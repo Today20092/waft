@@ -294,19 +294,16 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
         if let Some(CoreEvent::Transfer(event)) = &event
             && let Some(entry) = deliveries.get(&event.id).cloned()
         {
-            match &event.change {
-                TransferChange::Finished { outcome } => {
-                    deliveries.remove(&event.id);
-                    this.outbox.finished(&event.id, outcome);
-                    if *outcome == TransferOutcome::Completed {
-                        backoff.forget(&entry);
-                        returned.remove(&entry);
-                    } else {
-                        backoff.failed(&entry, now);
-                        early = returned.contains(&entry);
-                    }
+            if let TransferChange::Finished { outcome } = &event.change {
+                deliveries.remove(&event.id);
+                this.outbox.finished(&event.id, outcome);
+                if *outcome == TransferOutcome::Completed {
+                    backoff.forget(&entry);
+                    returned.remove(&entry);
+                } else {
+                    backoff.failed(&entry, now);
+                    early = returned.contains(&entry);
                 }
-                _ => {}
             }
             if !early {
                 continue;
