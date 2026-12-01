@@ -131,7 +131,8 @@ pub(crate) enum Flow {
     Link,
     /// A short code typed in person: both sides confirm the verification code.
     Code,
-    /// A request from Nearby: the asked device confirms.
+    /// A request from Nearby: no secret, so both sides confirm the
+    /// verification code.
     Nearby,
 }
 
@@ -142,6 +143,10 @@ struct Invite {
     /// Answers `Locate` for the short code until the invite is used or expires.
     rendezvous: Option<Router>,
 }
+
+/// A pair request waiting for the user: who asked (`None` for a pairing this
+/// device started) and where the answer goes.
+type Unanswered = (Option<String>, oneshot::Sender<bool>);
 
 /// Link payload: where the inviting device is and the one-time token.
 #[derive(Serialize, Deserialize)]
@@ -158,9 +163,7 @@ pub(crate) struct Contacts {
     /// Each with whether it is the one both sides keep (see `connected`).
     links: Mutex<HashMap<EndpointId, (Connection, bool)>>,
     invites: Mutex<Vec<Invite>>,
-    /// Pair requests waiting for the user, by id: who asked (`None` for a
-    /// pairing this device started) and the answer.
-    requests: Mutex<HashMap<PairRequestId, (Option<String>, oneshot::Sender<bool>)>>,
+    requests: Mutex<HashMap<PairRequestId, Unanswered>>,
     wrong_tokens: AtomicU32,
     /// Wakes presence to dial contacts now (start-up, network change).
     pub(crate) wake: Arc<Notify>,
