@@ -101,10 +101,32 @@ struct Saved {
     uri: String,
 }
 
+/// What `download_dir()` returns on Android: received files go through
+/// [`save_received`] into MediaStore Downloads, which the core can't write.
+pub const DOWNLOADS: &str = "content://media/external/downloads";
+
+#[derive(Serialize)]
+struct OpenArgs<'a> {
+    uri: &'a str,
+}
+
+#[derive(Deserialize)]
+struct Opened {
+    fd: i32,
+}
+
+/// Opens a content URI for reading. The plugin detaches the descriptor, so
+/// the returned file owns it.
+pub fn open_file(uri: &str) -> waft_core::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let Opened { fd } = call("openFile", OpenArgs { uri })?;
+    // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
 /// Copies a received file out of app storage into Downloads (MediaStore), or
-/// into a SAF folder from [`pick_directory`]. Returns the new content URI.
-// TODO(waft): call from the core's receive sink once Platform grows one.
-#[allow(dead_code)]
+/// into a SAF folder from [`pick_directory`]. `name` may hold `/` for files
+/// inside a sent folder. Returns the new content URI.
 pub fn save_received(path: &str, name: &str, tree_uri: Option<&str>) -> waft_core::Result<String> {
     let args = SaveArgs {
         path,

@@ -14,6 +14,7 @@ const KEYCHAIN_SERVICE: &str = "app.usewaft";
 
 pub struct AppPlatform {
     app: AppHandle,
+    data_dir: PathBuf,
     /// Where secrets lived before the keychain. Read once to migrate, and the
     /// fallback store on a Linux desktop with no Secret Service running.
     legacy_dir: PathBuf,
@@ -26,11 +27,14 @@ pub struct AppPlatform {
 }
 
 impl AppPlatform {
-    pub fn new(app: AppHandle, data_dir: PathBuf) -> Self {
+    /// `separate_secrets` keeps secrets in `data_dir` instead of the keychain,
+    /// so a second dev instance (`WAFT_DATA_DIR`) gets its own device key.
+    pub fn new(app: AppHandle, data_dir: PathBuf, separate_secrets: bool) -> Self {
         Self {
             app,
             legacy_dir: data_dir.join("secrets"),
-            keychain: init_keychain(),
+            keychain: !separate_secrets && init_keychain(),
+            data_dir,
             transfer_active: AtomicBool::new(false),
             presence: AtomicBool::new(false),
             service_running: Mutex::new(false),
@@ -186,5 +190,44 @@ impl Platform for AppPlatform {
     fn keep_alive(&self, active: bool) {
         self.transfer_active.store(active, Ordering::SeqCst);
         self.update_background();
+    }
+
+    fn data_dir(&self) -> Option<PathBuf> {
+        Some(self.data_dir.clone())
+    }
+
+    fn download_dir(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "android")]
+        return Some(crate::android::DOWNLOADS.into());
+        #[cfg(not(target_os = "android"))]
+        self.app.path().download_dir().ok()
+    }
+
+    #[cfg(target_os = "android")]
+    fn read_item(
+        &self,
+        source: waft_core::ItemSource,
+    ) -> waft_core::BoxFuture<waft_core::Result<waft_core::ItemData>> {
+        use waft_core::{ItemData, ItemSource};
+        Box::pin(async move {
+            match source {
+                ItemSource::Path { path } if path.starts_with("content://") => {
+                    tauri::async_runtime::spawn_blocking(move || crate::android::open_file(&path))
+                        .await
+                        .map_err(platform_error)?
+                        .map(ItemData::File)
+                }
+                ItemSource::Path { path } => Ok(ItemData::Path(path.into())),
+                ItemSource::Browser { .. } => Err(CoreError::Unimplemented {
+                    feature: "browser files".into(),
+                }),
+            }
+        })
+    }
+
+    #[cfg(target_os = "android")]
+    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> waft_core::Result<()> {
+        let tree = (folder != crate::android::DOWNLOADS).then_some(folder);
+        crate::android::save_received(&file.to_string_lossy(), name, tree).map(|_| ())
     }
 }

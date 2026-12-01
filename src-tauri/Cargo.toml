@@ -27,6 +27,9 @@ tauri-plugin-opener = "2"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 tokio = { workspace = true, features = ["sync"] }
 
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"
 

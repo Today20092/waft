@@ -16,8 +16,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Discoverability, FileStorage,
-    HistoryEntry, InviteLink, MyDevice, NearbyDevice, Offer, OutboxEntry, OutboxId, ReceiveSink,
-    Recipient, SendItem, Settings, SettingsPatch, TransferId,
+    HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer, OutboxEntry,
+    OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Settings, SettingsPatch, TransferId,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -155,6 +155,52 @@ fn enqueue_outbox(
 #[specta::specta]
 fn cancel_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.cancel_outbox(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn keep_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
+    core.keep_outbox(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn send_many(
+    core: CoreState<'_>,
+    items: Vec<SendItem>,
+    to: Vec<Recipient>,
+) -> Result<TransferId> {
+    core.send_many(items, to).await
+}
+
+#[tauri::command]
+#[specta::specta]
+fn respond_to_offer(core: CoreState<'_>, id: TransferId, accept: bool) -> Result<()> {
+    core.respond_to_offer(&id, accept)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn respond_to_pair_request(core: CoreState<'_>, id: PairRequestId, accept: bool) -> Result<()> {
+    core.respond_to_pair_request(&id, accept)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn resolve_conflict(core: CoreState<'_>, transfer: TransferId, replace: bool) -> Result<()> {
+    core.resolve_conflict(&transfer, replace)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn nearby_unavailable(core: CoreState<'_>) -> Option<NearbyUnavailable> {
+    core.nearby_unavailable()
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn resend(core: CoreState<'_>, id: TransferId) -> Result<TransferId> {
+    core.resend(&id).await
 }
 
 #[tauri::command]
@@ -313,6 +359,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             cancel_outbox,
             list_history,
             clear_history,
+            send_many,
+            respond_to_offer,
+            respond_to_pair_request,
+            resolve_conflict,
+            nearby_unavailable,
+            keep_outbox,
+            resend,
             pick_files,
             pick_folder,
             reveal_in_folder,
@@ -342,7 +395,26 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_bindings("../src/core/bindings.ts");
 
-    let app = tauri::Builder::default()
+    // Dev only: a second instance with its own state and device key, for
+    // testing two devices on one PC. It also skips the single-instance guard.
+    let separate_dir = std::env::var_os("WAFT_DATA_DIR")
+        .filter(|_| cfg!(debug_assertions))
+        .map(std::path::PathBuf::from);
+
+    let app = tauri::Builder::default();
+    #[cfg(desktop)]
+    let app = match separate_dir {
+        Some(_) => app,
+        // A second launch focuses the running window instead.
+        None => app.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        })),
+    };
+    let app = app
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
@@ -351,9 +423,17 @@ pub fn run() {
     app.invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
-            let data_dir = app.path().app_data_dir()?;
+            let separate = separate_dir.is_some();
+            let data_dir = match separate_dir {
+                Some(dir) => dir,
+                None => app.path().app_data_dir()?,
+            };
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
-            let platform = Arc::new(platform::AppPlatform::new(app.handle().clone(), data_dir));
+            let platform = Arc::new(platform::AppPlatform::new(
+                app.handle().clone(),
+                data_dir,
+                separate,
+            ));
             let core = Arc::new(tauri::async_runtime::block_on(Core::start(
                 platform.clone(),
                 storage,
