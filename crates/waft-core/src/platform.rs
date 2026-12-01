@@ -62,8 +62,8 @@ pub trait Platform: Send + Sync {
 
     /// Moves a received file into `folder`, a place the core can't write
     /// itself (an Android tree URI from the folder picker). `name` may hold
-    /// `/` for files inside a sent folder.
-    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> Result<()> {
+    /// `/` for files inside a sent folder. Returns where the file now is.
+    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> Result<String> {
         let _ = (file, name, folder);
         Err(CoreError::unimplemented("saving to this folder"))
     }

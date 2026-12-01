@@ -1495,6 +1495,7 @@ impl Inner {
             .ok_or_else(|| CoreError::platform("no place to stage received files"))?
             .join("received");
         let staging = std::path::absolute(staging).map_err(CoreError::storage)?;
+        let mut saved = Vec::new();
         for (name, hash) in files {
             let target = staging.join(safe_relative_path(&name)?);
             if let Some(parent) = target.parent() {
@@ -1507,9 +1508,13 @@ impl Inner {
                 .finish()
                 .await
                 .map_err(CoreError::storage)?;
-            self.platform.save_received(target, &name, folder)?;
+            saved.push(self.platform.save_received(target, &name, folder)?);
         }
-        Ok(Some(folder.to_owned()))
+        // As on desktop: one file is that file, several are the folder.
+        Ok(Some(match saved.as_slice() {
+            [one] => one.clone(),
+            _ => folder.to_owned(),
+        }))
     }
 }
 
