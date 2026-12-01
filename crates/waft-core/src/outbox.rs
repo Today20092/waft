@@ -19,7 +19,7 @@ use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
-    Content, Recipient, RecipientState, SendItem, TransferChange, TransferId, TransferOutcome,
+    Content, Recipient, SendItem, TransferChange, TransferId, TransferOutcome, declined,
 };
 
 const KEY: &str = "outbox";
@@ -62,8 +62,6 @@ pub(crate) struct Outbox {
     storage: Arc<dyn Storage>,
     events: EventBus,
     entries: Mutex<Vec<OutboxEntry>>,
-    /// Deliveries the contact declined: dropped when their transfer finishes.
-    declined: Mutex<Vec<TransferId>>,
 }
 
 impl Outbox {
@@ -82,7 +80,6 @@ impl Outbox {
             storage,
             events,
             entries: Mutex::new(entries),
-            declined: Mutex::new(Vec::new()),
         }
     }
 
@@ -170,12 +167,8 @@ impl Outbox {
 
     /// A delivery finished: drop the entry when done or declined, else queue it again.
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
-        let declined = {
-            let mut declined = lock(&self.declined);
-            let was = declined.contains(transfer);
-            declined.retain(|t| t != transfer);
-            was
-        };
+        // The outcome says it, so a missed event can't turn a "no" into a retry.
+        let declined = *outcome == TransferOutcome::Failed { error: declined() };
         let _ = self.change(|entries| {
             let delivering =
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
@@ -297,10 +290,6 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
             && let Some(entry) = deliveries.get(&event.id).cloned()
         {
             match &event.change {
-                TransferChange::Recipient {
-                    state: RecipientState::Declined,
-                    ..
-                } => lock(&this.outbox.declined).push(event.id.clone()),
                 TransferChange::Finished { outcome } => {
                     deliveries.remove(&event.id);
                     this.outbox.finished(&event.id, outcome);
@@ -613,6 +602,21 @@ mod tests {
         assert_eq!(outbox.list()[0].state, OutboxState::Stale);
         outbox.keep(&entry.id).unwrap();
         assert_eq!(outbox.due(&[c]).len(), 1);
+    }
+
+    #[test]
+    fn a_declined_delivery_is_dropped_even_if_nobody_saw_the_decline() {
+        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let t = TransferId("t".into());
+        outbox.set_state(
+            &entry.id,
+            OutboxState::Delivering {
+                transfer: t.clone(),
+            },
+        );
+        outbox.finished(&t, &TransferOutcome::Failed { error: declined() });
+        assert!(outbox.list().is_empty());
     }
 
     #[test]
