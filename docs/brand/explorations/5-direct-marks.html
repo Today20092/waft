@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=block">
+<style>
+body{font-family:'Plus Jakarta Sans',sans-serif}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px}
+.m{border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.sizes{display:flex;gap:8px;align-items:end}
+.ic{display:grid;place-items:center;color:#fff}.ic svg{width:74%;height:74%}
+.peri{background:#6f7cf7}.mint{background:linear-gradient(155deg,#3ba7e6,#4fd1b8)}.mix{background:linear-gradient(155deg,#6f7cf7,#4fd1b8)}
+.s80{width:80px;height:80px;border-radius:19px}.s32{width:32px;height:32px;border-radius:8px}.s16{width:16px;height:16px;border-radius:4px}
+.m b{display:block;margin-top:8px;font-size:14px}.m span{font-size:12px;color:var(--muted-foreground)}
+.legend{font-size:12px;color:var(--muted-foreground);margin:0 0 8px}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+ <!-- E1: two endpoints joined by an arc, plane at the top of the arc -->
+ <symbol id="e1" viewBox="0 0 64 64"><path d="M12 48C14 22 50 22 52 48" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="0.1 7"/><circle cx="12" cy="50" r="6" fill="currentColor"/><circle cx="52" cy="50" r="6" fill="currentColor"/><path d="M22 24 44 12 39 36 33 30z" fill="currentColor"/></symbol>
+ <symbol id="e1t" viewBox="0 0 64 64"><circle cx="12" cy="46" r="9" fill="currentColor"/><circle cx="52" cy="46" r="9" fill="currentColor"/><path d="M12 46C14 14 50 14 52 46" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/></symbol>
+ <!-- E2: the W itself is the direct path, with a device dot at each end -->
+ <symbol id="e2" viewBox="0 0 64 64"><path d="M10 18c3 0 5 30 11 30s6-20 11-20 5 20 11 20 8-30 11-30" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="16" r="6.5" fill="currentColor"/><circle cx="54" cy="16" r="6.5" fill="currentColor"/></symbol>
+ <!-- E3: point to point, plane in flight on a straight line between two dots -->
+ <symbol id="e3" viewBox="0 0 64 64"><path d="M14 48 50 16" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="0.1 7.5"/><circle cx="11" cy="51" r="7" fill="currentColor"/><circle cx="53" cy="13" r="7" fill="none" stroke="currentColor" stroke-width="4.5"/><path d="M22 36 42 24 37 44 32 38z" fill="currentColor"/></symbol>
+ <symbol id="e3t" viewBox="0 0 64 64"><path d="M14 50 50 14" stroke="currentColor" stroke-width="8" stroke-linecap="round"/><circle cx="12" cy="52" r="10" fill="currentColor"/><circle cx="52" cy="12" r="10" fill="currentColor"/></symbol>
+ <!-- E4: two devices handing a file across a breeze -->
+ <symbol id="e4" viewBox="0 0 64 64"><rect x="4" y="16" width="16" height="30" rx="4" fill="none" stroke="currentColor" stroke-width="4"/><rect x="44" y="16" width="16" height="30" rx="4" fill="none" stroke="currentColor" stroke-width="4"/><path d="M22 36c4-8 16-8 20 0" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="0.1 6.5"/><path d="M27 18h8l4 4v10H27z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+ <symbol id="e4t" viewBox="0 0 64 64"><rect x="4" y="14" width="20" height="36" rx="5" fill="currentColor"/><rect x="40" y="14" width="20" height="36" rx="5" fill="currentColor"/><path d="M24 32h16" stroke="currentColor" stroke-width="8"/></symbol>
+</defs></svg>
+<p class="legend">Each card: periwinkle 80 px, cerulean mint 80 px, periwinkle-into-mint 80 px, then 32 px and the 16 px fallback.</p>
+<div class="g">
+<script>
+const M=[["e1","e1t","E1. Arc between two","Two devices, the file arcs straight across. No middleman in the drawing"],
+["e2","e2","E2. W is the path","The W is the line itself, with a device at each end. Name and idea in one stroke"],
+["e3","e3t","E3. Point to point","Plane flying the straight line from one device to the other"],
+["e4","e4t","E4. Device to device","Two phones handing a file across. Most literal, weakest small"]];
+for(const [id,t,n,d] of M){const ic=(c,s,u)=>`<div class="ic ${c} ${s}"><svg><use href="#${u}"/></svg></div>`;
+document.write(`<div class="m"><div class="sizes">${ic('peri','s80',id)}${ic('mint','s80',id)}${ic('mix','s80',id)}${ic('peri','s32',id)}${ic('mint','s16',t)}</div><b>${n}</b><span>${d}</span></div>`)}
+</script>
+</div>
+</body></html>

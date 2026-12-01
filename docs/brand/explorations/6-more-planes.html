@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=block">
+<style>
+body{font-family:'Plus Jakarta Sans',sans-serif}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px}
+.m{border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.sizes{display:flex;gap:8px;align-items:end}
+.ic{display:grid;place-items:center;color:#fff}.ic svg{width:74%;height:74%}
+.peri{background:#6f7cf7}.mint{background:linear-gradient(155deg,#3ba7e6,#4fd1b8)}.mix{background:linear-gradient(155deg,#6f7cf7,#4fd1b8)}
+.s80{width:80px;height:80px;border-radius:19px}.s32{width:32px;height:32px;border-radius:8px}.s16{width:16px;height:16px;border-radius:4px}
+.m b{display:block;margin-top:8px;font-size:14px}.m span{font-size:12px;color:var(--muted-foreground)}
+.legend{font-size:12px;color:var(--muted-foreground);margin:0 0 8px}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+ <!-- shared folded plane: top wing solid, lower wing and keel lighter -->
+ <symbol id="fold" viewBox="0 0 64 64"><path d="M6 28 58 8 32 38z" fill="currentColor"/><path d="M32 38 58 8 44 56z" fill="currentColor" opacity=".78"/><path d="M32 38 30 52 38 46z" fill="currentColor" opacity=".55"/></symbol>
+ <!-- P1 folded plane alone, big -->
+ <symbol id="p1" viewBox="0 0 64 64"><use href="#fold"/></symbol>
+ <!-- P2 folded plane + W trail -->
+ <symbol id="p2" viewBox="0 0 64 64"><path d="M3 44c2.5 0 4 8 7.5 8s4-6 7-6 4 6 7 6c2.5 0 4-3 5.5-6" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(14 -2) scale(.78)"><use href="#fold"/></g></symbol>
+ <!-- P3 plane climbing on one long smooth swoosh -->
+ <symbol id="p3" viewBox="0 0 64 64"><path d="M4 56C18 58 30 50 36 38" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><g transform="translate(16 -4) scale(.74)"><use href="#fold"/></g></symbol>
+ <!-- P4 heavy outline plane with fading dots -->
+ <symbol id="p4" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"><path d="M16 28 58 8 47 52 37 40z"/><path d="M37 40 58 8"/></g><circle cx="22" cy="44" r="3.6" fill="currentColor"/><circle cx="14" cy="50" r="3" fill="currentColor" opacity=".7"/><circle cx="7" cy="55" r="2.4" fill="currentColor" opacity=".45"/></symbol>
+ <!-- P5 the file becomes the plane: a sheet with a folded corner, wings folded from it -->
+ <symbol id="p5" viewBox="0 0 64 64"><path d="M8 30 50 10v10l8 0-12 34-12-14z" fill="currentColor"/><path d="M50 10l8 10h-8z" fill="currentColor" opacity=".55"/><path d="M34 40 50 20" stroke="#000" stroke-opacity=".18" stroke-width="2.5" stroke-linecap="round"/><path d="M4 50c5 0 8-2 12-5" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/></symbol>
+ <!-- P6 plane with a tapered ribbon trail -->
+ <symbol id="p6" viewBox="0 0 64 64"><path d="M4 50c8 2 14 2 20-2" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" opacity=".6"/><path d="M14 52c8 0 14-4 18-10" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round"/><g transform="translate(18 -6) scale(.72)"><use href="#fold"/></g></symbol>
+ <symbol id="t-fold" viewBox="0 0 64 64"><use href="#fold"/></symbol>
+ <symbol id="t-line" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"><path d="M10 30 56 10 46 54 36 42z"/></g></symbol>
+</defs></svg>
+<p class="legend">Each card: periwinkle 80 px, cerulean mint 80 px, periwinkle-into-mint 80 px, then 32 px and the 16 px fallback.</p>
+<div class="g">
+<script>
+const M=[["p1","t-fold","P1. Folded plane","Two-tone folds make it look like real paper. No trail; cleanest"],
+["p2","t-fold","P2. Folded + W trail","1b with real folds: the plane leaves a W"],
+["p3","t-fold","P3. Climbing swoosh","One smooth breeze lifting the plane up and away"],
+["p4","t-line","P4. Outline + puffs","Rounded line plane leaving three fading puffs of air"],
+["p5","t-fold","P5. File-plane","A sheet with a folded corner, folded into a plane"],
+["p6","t-fold","P6. Ribbon trail","A tapered breeze that thins out behind the plane"]];
+for(const [id,t,n,d] of M){const ic=(c,s,u)=>`<div class="ic ${c} ${s}"><svg><use href="#${u}"/></svg></div>`;
+document.write(`<div class="m"><div class="sizes">${ic('peri','s80',id)}${ic('mint','s80',id)}${ic('mix','s80',id)}${ic('peri','s32',id)}${ic('mint','s16',t)}</div><b>${n}</b><span>${d}</span></div>`)}
+</script>
+</div>
+</body></html>
