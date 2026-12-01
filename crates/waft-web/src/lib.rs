@@ -355,6 +355,10 @@ impl WaftCore {
                 "requestNearbyPair" => {
                     settle(core.request_nearby_pair(&from_js::<String>(arg(0))?).await)
                 }
+                // The page describes its own `File`s; paths error here.
+                "describePaths" => {
+                    settle(core.describe_paths(from_js::<Vec<String>>(arg(0))?).await)
+                }
                 "send" => settle(
                     core.send(
                         from_js::<Vec<SendItem>>(arg(0))?,
