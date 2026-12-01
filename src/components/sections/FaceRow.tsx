@@ -29,7 +29,7 @@ export function FaceRow({
 								type="button"
 								aria-pressed={isSelected}
 								onClick={() => onSelect?.(i)}
-								className="rounded-full outline-none transition-transform focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
+								className="rounded-full outline-none transition-transform focus-visible:ring-2 focus-visible:ring-ring motion-safe:active:scale-95"
 							>
 								<ContactFace contact={c} selected={isSelected} />
 							</button>
@@ -41,7 +41,7 @@ export function FaceRow({
 						<button
 							type="button"
 							onClick={onAdd}
-							className="rounded-full active:scale-95"
+							className="rounded-full motion-safe:active:scale-95"
 						>
 							<AddFace label={add} />
 						</button>

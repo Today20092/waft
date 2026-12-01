@@ -5,7 +5,7 @@ import {
 	PaperPlaneTiltIcon,
 	UsersThreeIcon,
 } from '@phosphor-icons/react'
-import { useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import lockupInk from '@/assets/brand/lockup-ink.svg'
 import lockupWhite from '@/assets/brand/lockup-white.svg'
 import { cn } from '@/lib/utils'
@@ -39,7 +39,6 @@ export function AppNav({
 	className?: string
 }) {
 	const bar = variant === 'bar'
-	const navigate = useNavigate()
 	return (
 		<nav
 			aria-label="Main"
@@ -57,10 +56,10 @@ export function AppNav({
 				</div>
 			)}
 			{items.map(({ key, label, Icon }) => (
-				<button
+				// Links, so the browser's open-in-new-tab and history work.
+				<Link
 					key={key}
-					type="button"
-					onClick={() => navigate(paths[key])}
+					to={paths[key]}
 					aria-current={key === active ? 'page' : undefined}
 					className={cn(
 						'flex items-center text-muted-foreground aria-[current=page]:text-foreground',
@@ -70,11 +69,12 @@ export function AppNav({
 					)}
 				>
 					<Icon
+						aria-hidden
 						className="size-5"
 						weight={key === active ? 'fill' : 'regular'}
 					/>
 					{label}
-				</button>
+				</Link>
 			))}
 		</nav>
 	)
