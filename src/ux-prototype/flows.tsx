@@ -1,0 +1,1385 @@
+/**
+ * Dev-only UX prototype: every job and state of the Contacts design
+ * (docs/ux/contacts-design.md), built from real layout/section/ui pieces with sample data.
+ */
+import {
+	FileIcon,
+	FolderSimpleIcon,
+	ImageIcon,
+	LinkIcon,
+	QrCodeIcon,
+	WifiHighIcon,
+} from '@phosphor-icons/react'
+import type { ReactNode } from 'react'
+import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { TextMorph } from '@/components/motion/text-morph'
+import { CodeCompare } from '@/components/sections/CodeCompare'
+import { type Contact, ContactFace } from '@/components/sections/ContactFace'
+import { ContactList } from '@/components/sections/ContactList'
+import { DropTarget } from '@/components/sections/DropTarget'
+import { FaceRow } from '@/components/sections/FaceRow'
+import { HistoryList } from '@/components/sections/HistoryList'
+import { NearbyFallback } from '@/components/sections/NearbyFallback'
+import { RecipientProgress } from '@/components/sections/RecipientProgress'
+import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
+import { SettingsList } from '@/components/sections/SettingsList'
+import { ShareLink } from '@/components/sections/ShareLink'
+import { SheetPreview } from '@/components/sections/SheetPreview'
+import { StatusNotice } from '@/components/sections/StatusNotice'
+import { UndoSend } from '@/components/sections/UndoSend'
+import { Waiting } from '@/components/sections/Waiting'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+
+export interface State {
+	id: string
+	label: string
+	screen: ReactNode
+}
+export interface Flow {
+	id: string
+	title: string
+	quote: string
+	/** What the person needs to know → the one primary action → recovery, per decision. */
+	decisions: [string, string, string][]
+	counts: { today: string; proposed: string }
+	gaps: string[]
+	states: State[]
+}
+
+// ---------- sample data ----------
+const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
+const myPhone: Contact = {
+	name: 'Ayoub',
+	device: 'Pixel 8',
+	presence: 'online',
+}
+const sara: Contact = { name: 'Sara', device: 'iPhone', presence: 'online' }
+const saraLaptop: Contact = {
+	name: 'Sara',
+	device: 'Laptop',
+	presence: 'offline',
+}
+const omar: Contact = { name: 'Omar', device: 'Galaxy', presence: 'online' }
+const mum: Contact = { name: 'Mum', device: 'iPad', presence: 'offline' }
+const sam: Contact = { name: 'Sam', device: 'Pixel', presence: 'online' }
+const everyone = [myPhone, sara, saraLaptop, omar, mum]
+
+const items: Item[] = [
+	{ name: 'Holiday 2026', kind: 'folder', size: '1.2 GB', detail: '214 items' },
+	{ name: 'IMG_2041.HEIC', kind: 'image', size: '3.1 MB' },
+	{ name: 'kids-beach.mov', kind: 'video', size: '412 MB' },
+	{ name: 'tickets.pdf', kind: 'file', size: '220 KB' },
+]
+const sel = (editable = false) => (
+	<SelectionCard
+		title="1 folder, 3 files"
+		total="1.6 GB"
+		items={items}
+		editable={editable}
+	/>
+)
+/** Primary action; its label morphs as the state changes (Send → Sending → Sent). */
+const P = (label: string) => (
+	<Button size="lg">
+		<TextMorph as="span">{label}</TextMorph>
+	</Button>
+)
+const S = (
+	label: string,
+	variant:
+		| 'outline'
+		| 'destructive-outline'
+		| 'ghost'
+		| 'secondary' = 'secondary'
+) => (
+	<Button size="lg" variant={variant}>
+		{label}
+	</Button>
+)
+const url = 'https://dashbeam.app/r/k7f2-9qxa-hold'
+const sendIdle = (
+	<ScreenShell title="Send">
+		<FaceRow label="Send to" contacts={everyone} add="Add" />
+		<DropTarget />
+	</ScreenShell>
+)
+const addTabs = (active: 'qr' | 'nearby' | 'link') => (
+	<div className="flex gap-1 rounded-full bg-muted p-1">
+		{(
+			[
+				['qr', 'My QR', QrCodeIcon],
+				['nearby', 'Nearby', WifiHighIcon],
+				['link', 'Link', LinkIcon],
+			] as const
+		).map(([k, label, Icon]) => (
+			<button
+				key={k}
+				type="button"
+				aria-pressed={k === active}
+				className="flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-sm text-muted-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm"
+			>
+				<Icon className="size-4" />
+				{label}
+			</button>
+		))}
+	</div>
+)
+const contactsBehind = (
+	<ScreenShell title="Contacts" nav="contacts">
+		<ContactList
+			label="My devices"
+			rows={[{ contact: myPhone, status: 'Online' }]}
+		/>
+	</ScreenShell>
+)
+
+/** Mock of an OS menu (Explorer/Finder context menu or tray) listing contact faces. */
+const osMenu = (title: string, note: string) => (
+	<div className="flex h-full flex-col items-center justify-center gap-4 bg-muted/50 p-6">
+		<div className="w-64 rounded-xl border bg-background p-1.5 text-sm shadow-xl">
+			<div className="px-2 py-1 text-muted-foreground text-xs">{title}</div>
+			{[myPhone, sara, omar].map((c) => (
+				<div
+					key={c.name + c.device}
+					className="flex items-center gap-2 rounded-lg px-2 py-1.5 first:bg-muted"
+				>
+					<ContactFace contact={c} size={24} showLabel={false} />
+					{c.name} · {c.device}
+				</div>
+			))}
+			<div className="mt-1 border-t px-2 pt-1.5 pb-1 text-muted-foreground">
+				More contacts…
+			</div>
+		</div>
+		<p className="max-w-xs text-center text-muted-foreground text-xs">{note}</p>
+	</div>
+)
+const sendWithUndo = (
+	<ScreenShell title="Send">
+		<FaceRow label="Send to" contacts={everyone} add="Add" />
+		<DropTarget compact />
+		<div className="mt-auto">
+			<UndoSend contact={sara} what="3 photos" secondsLeft={4} />
+		</div>
+	</ScreenShell>
+)
+
+// ---------- flows ----------
+export const flows: Flow[] = [
+	{
+		id: 'send',
+		title: 'Send to contacts',
+		quote: 'Put this on my phone / send this to Sara',
+		decisions: [
+			[
+				'Who I can send to, as faces. Online dot, or greyed out when offline.',
+				'Tap one or more faces',
+				'Tap again to unpick.',
+			],
+			[
+				'What is going (files and folders, total size).',
+				'Send to Sara + 1',
+				'Edit the selection before sending.',
+			],
+			[
+				'Each recipient’s own progress on their face.',
+				'— (Cancel secondary)',
+				'Offline recipient → outbox; failed recipient retries alone.',
+			],
+			['Who has it.', 'Done', 'Outbox lists anyone still waiting.'],
+		],
+		counts: {
+			today:
+				'Choose → Start sharing → ticket/QR page → scroll → Send to a device → pick = 4 taps + scroll, one device at a time.',
+			proposed:
+				'Drop files → tap faces → Send = 2–3 taps, any number of contacts. Share-sheet shortcut: 1 tap.',
+		},
+		gaps: [
+			'Fan-out to several recipients with per-recipient progress (engine).',
+			'Does a face row scale past ~12 contacts? (search/recent ordering)',
+			'Phone backgrounding mid-send.',
+		],
+		states: [
+			{ id: 'idle', label: 'Idle', screen: sendIdle },
+			{
+				id: 'picked',
+				label: 'Files picked, choosing who',
+				screen: (
+					<ScreenShell
+						title="Send"
+						back
+						action={
+							<>
+								{S('Share a link', 'ghost')}
+								{P('Send to Sara + 1')}
+							</>
+						}
+					>
+						{sel(true)}
+						<FaceRow
+							label="Send to"
+							contacts={everyone}
+							selected={['SaraiPhone', 'AyoubPixel 8']}
+							add="Add"
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'sending',
+				label: 'Sending to several',
+				screen: (
+					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
+						<RecipientProgress
+							recipients={[
+								{ contact: myPhone, value: 72, status: '38 MB/s · ~10 s left' },
+								{
+									contact: sara,
+									value: 31,
+									status: 'via relay · 9 MB/s · ~1 min',
+								},
+							]}
+						/>
+						<p className="text-center text-muted-foreground text-xs">
+							You can close this screen — it keeps going.
+						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'mixed',
+				label: 'One offline, one stalled',
+				screen: (
+					<ScreenShell
+						title="Sending"
+						back
+						action={
+							<>
+								{S('Cancel', 'ghost')}
+								{P('Retry Omar')}
+							</>
+						}
+					>
+						<RecipientProgress
+							recipients={[
+								{
+									contact: myPhone,
+									value: 100,
+									status: 'Delivered',
+									tone: 'success',
+								},
+								{
+									contact: omar,
+									value: 44,
+									status: 'No data for 12 s — progress saved',
+									tone: 'warning',
+								},
+								{
+									contact: mum,
+									value: 0,
+									status: 'Offline — in your outbox',
+									tone: 'default',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'done',
+				label: 'Done',
+				screen: (
+					<ScreenShell
+						title="Sent"
+						back
+						action={
+							<>
+								{S('Send more')}
+								{P('Sent ✓')}
+							</>
+						}
+					>
+						<div className="flex justify-center gap-6 py-6">
+							<ContactFace contact={myPhone} progress={100} tone="success" />
+							<ContactFace contact={sara} progress={100} tone="success" />
+						</div>
+						<p className="text-center text-sm">
+							1 folder, 3 files · 1.6 GB delivered to both.
+						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'refused',
+				label: 'Refused (they removed you)',
+				screen: (
+					<ScreenShell title="Not delivered" back action={P('OK')}>
+						<StatusNotice tone="error" title="Not delivered">
+							Omar isn’t accepting files from this device.
+						</StatusNotice>
+						<Button variant="ghost" className="self-center rounded-full">
+							Remove Omar from contacts
+						</Button>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'empty',
+				label: 'Empty (no contacts yet)',
+				screen: (
+					<ScreenShell title="Send">
+						<section className="flex flex-col items-center gap-3 py-6 text-center">
+							<div className="flex -space-x-3">
+								<ContactFace
+									contact={{ name: 'You' }}
+									size={56}
+									showLabel={false}
+								/>
+								<ContactFace
+									contact={{ name: 'Phone' }}
+									size={56}
+									showLabel={false}
+								/>
+								<ContactFace
+									contact={{ name: 'Friend' }}
+									size={56}
+									showLabel={false}
+								/>
+							</div>
+							<h2 className="font-semibold text-lg">Send with a tap</h2>
+							<p className="max-w-xs text-muted-foreground text-sm">
+								Add your other devices or the people you send to most.
+							</p>
+							<div className="flex gap-2">
+								<Button className="rounded-full" variant="secondary">
+									Add my device
+								</Button>
+								<Button className="rounded-full">Add a contact</Button>
+							</div>
+						</section>
+						<DropTarget compact />
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'fast',
+		title: 'Fast paths',
+		quote: 'Just send it, I already picked who',
+		decisions: [
+			[
+				'Who and what were chosen outside the app.',
+				'— (already sending)',
+				'Undo within 5 s.',
+			],
+			[
+				'With nothing picked, a face means "send to them".',
+				'Photos / Files / Folder',
+				'Close the sheet.',
+			],
+		],
+		counts: {
+			today: 'Share shortcut opens the Send screen; another tap to send.',
+			proposed:
+				'Share-sheet face or right-click → face = 0 taps in the app. Face first = same taps, starts with who.',
+		},
+		gaps: [
+			'Is 5 s long enough to notice a wrong pick?',
+			'Explorer/Finder context menu and tray integration (platform work).',
+		],
+		states: [
+			{
+				id: 'share-undo',
+				label: 'Share sheet → face: sending with Undo',
+				screen: sendWithUndo,
+			},
+			{
+				id: 'context-menu',
+				label: 'Desktop right-click',
+				screen: osMenu(
+					'Send with DashBeam',
+					'Right-click files in Explorer or Finder. Picking a face sends straight away, with Undo.'
+				),
+			},
+			{
+				id: 'tray',
+				label: 'Tray menu',
+				screen: osMenu(
+					'DashBeam · send clipboard files to',
+					'Recent contacts in the tray or menu bar.'
+				),
+			},
+			{
+				id: 'face-first',
+				label: 'Face first',
+				screen: (
+					<SheetPreview title="Send to Sara" behind={sendIdle}>
+						<div className="flex justify-center">
+							<ContactFace contact={sara} size={64} selected />
+						</div>
+						<div className="grid grid-cols-3 gap-2">
+							{(
+								[
+									['Photos', ImageIcon],
+									['Files', FileIcon],
+									['Folder', FolderSimpleIcon],
+								] as const
+							).map(([label, Icon]) => (
+								<button
+									key={label}
+									type="button"
+									className="flex flex-col items-center gap-1.5 rounded-3xl bg-muted/60 py-4 text-sm active:scale-95"
+								>
+									<Icon weight="fill" className="size-6" />
+									{label}
+								</button>
+							))}
+						</div>
+					</SheetPreview>
+				),
+			},
+		],
+	},
+	{
+		id: 'link',
+		title: 'Send to someone new (link)',
+		quote: 'Send this to Sam once',
+		decisions: [
+			[
+				'They are not a contact; a link or QR works anywhere.',
+				'Share a link',
+				'Add them as a contact instead.',
+			],
+			[
+				'The link, and that DashBeam must stay open.',
+				'Copy link',
+				'Closed/expired → new link, same files.',
+			],
+			[
+				'They have it — want them as a contact?',
+				'Add Sam as a contact',
+				'Not now.',
+			],
+		],
+		counts: {
+			today: 'Link, QR and devices crammed on one page.',
+			proposed: 'Share a link → Copy = 2 taps; one question per sheet.',
+		},
+		gaps: ['Do senders keep the app open until the download ends?'],
+		states: [
+			{
+				id: 'sheet',
+				label: 'Link sheet',
+				screen: (
+					<SheetPreview title="Share a link" behind={sendIdle}>
+						<ShareLink url={url} note="Keep DashBeam open until they finish." />
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Stop')}
+							{P('Copy link')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'progress',
+				label: 'Someone is downloading',
+				screen: (
+					<ScreenShell title="Link" back action={S('Stop sharing', 'ghost')}>
+						<RecipientProgress
+							recipients={[
+								{
+									contact: { name: 'Someone with the link' },
+									value: 28,
+									status: 'via relay · 6 MB/s · ~3 min',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'done',
+				label: 'Done → add as contact?',
+				screen: (
+					<SheetPreview title="Downloaded" behind={sendIdle}>
+						<p className="text-sm">
+							Sam’s Pixel got 1 folder, 3 files. You can close DashBeam now.
+						</p>
+						<div className="flex items-center gap-3 rounded-3xl bg-muted/60 p-3">
+							<ContactFace contact={sam} size={44} showLabel={false} />
+							<span className="flex-1 text-sm">
+								Send to Sam with a tap next time?
+							</span>
+						</div>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Not now')}
+							{P('Add Sam')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'expired',
+				label: 'Expired',
+				screen: (
+					<ScreenShell title="Link stopped" back action={P('New link')}>
+						<StatusNotice tone="error" title="This link no longer works">
+							DashBeam closed before anyone finished. Nothing was sent.
+						</StatusNotice>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'add-contact',
+		title: 'Add a contact',
+		quote: 'Add my wife so I can send her stuff',
+		decisions: [
+			[
+				'Three ways: show my QR, nearby, or a link for far away.',
+				'Pick one tab',
+				'—',
+			],
+			['Who wants to add me, with name and face.', 'Accept', 'Decline.'],
+			[
+				'Same code on both screens (in person).',
+				'Codes match',
+				'Mismatch cancels, explains.',
+			],
+			[
+				'Added; added-by-link is labelled.',
+				'Send something',
+				'Remove any time.',
+			],
+		],
+		counts: {
+			today: 'Settings → Devices → Pair → confirm on other device.',
+			proposed: '+ on face row → QR → they accept = 2 taps each side.',
+		},
+		gaps: [
+			'Do people compare codes or just tap Accept?',
+			'Is the “Added by link” label understood?',
+		],
+		states: [
+			{
+				id: 'qr',
+				label: 'My QR',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('qr')}
+						<ShareLink
+							url="https://dashbeam.app/add/7Q2M-PX4K"
+							note="Ask them to scan this with DashBeam."
+						/>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'nearby',
+				label: 'Nearby',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('nearby')}
+						<ContactList
+							rows={[
+								{
+									contact: { name: 'iPhone (unknown)' },
+									status: 'On this Wi-Fi',
+									trailing: (
+										<Button size="sm" className="rounded-full">
+											Add
+										</Button>
+									),
+								},
+								{
+									contact: { name: 'DESKTOP-4KQ' },
+									status: 'On this Wi-Fi',
+									trailing: (
+										<Button
+											size="sm"
+											variant="secondary"
+											className="rounded-full"
+										>
+											Add
+										</Button>
+									),
+								},
+							]}
+						/>
+						<p className="text-muted-foreground text-xs">
+							Names and photos appear after you’re connected.
+						</p>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'nearby-scanning',
+				label: 'Nearby: first scan',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('nearby')}
+						<Waiting title="Looking for people on this Wi-Fi…" />
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'nearby-empty',
+				label: 'Nearby: no one found',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('nearby')}
+						<NearbyFallback
+							primary={{ label: 'Show QR code', onClick: () => {} }}
+							secondary={{ label: 'Share link', onClick: () => {} }}
+						/>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'nearby-blocked',
+				label: 'Nearby: network blocks it',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('nearby')}
+						<NearbyFallback
+							blocked="This network doesn’t let devices find each other"
+							details="mDNS: failed to bind multicast socket: Address in use (os error 10048)"
+							primary={{ label: 'Share link', onClick: () => {} }}
+							secondary={{ label: 'Type a code instead', onClick: () => {} }}
+						/>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'link',
+				label: 'Link (far away)',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('link')}
+						<ShareLink
+							url="https://dashbeam.app/add/QX8D-22LM"
+							note="Works once, for 10 minutes. Send it in any chat."
+						/>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'request',
+				label: 'Request (their side)',
+				screen: (
+					<SheetPreview title="New contact" behind={sendIdle}>
+						<div className="flex flex-col items-center gap-2 py-2 text-center">
+							<ContactFace contact={me} size={80} showLabel={false} />
+							<div className="font-semibold">Ayoub wants to add you</div>
+							<div className="text-muted-foreground text-sm">
+								MacBook · added by link
+							</div>
+						</div>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Decline')}
+							{P('Accept')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'verify',
+				label: 'Check the code (in person)',
+				screen: (
+					<SheetPreview title="Check the code" behind={sendIdle}>
+						<CodeCompare
+							code="482913"
+							hint="Sara’s screen should show the same code."
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Cancel')}
+							{P('Codes match')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'waiting',
+				label: 'Waiting for them',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						<Waiting title="Waiting for Sara to accept…">
+							She’ll see your name and photo.
+						</Waiting>
+						{S('Cancel', 'ghost')}
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'added',
+				label: 'Added',
+				screen: (
+					<SheetPreview title="Sara added" behind={sendIdle}>
+						<div className="flex flex-col items-center gap-2 py-2">
+							<ContactFace contact={sara} size={80} />
+						</div>
+						<SettingsList
+							rows={[
+								{
+									kind: 'toggle',
+									label: 'Accept files from Sara without asking',
+									on: false,
+								},
+							]}
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{P('Send something to Sara')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'failed',
+				label: 'Failed',
+				screen: (
+					<SheetPreview title="Not added" behind={sendIdle}>
+						<StatusNotice tone="error" title="The codes didn’t match">
+							Nothing was saved. Another device nearby may have answered.
+						</StatusNotice>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Use a link')}
+							{P('Try again')}
+						</div>
+					</SheetPreview>
+				),
+			},
+		],
+	},
+	{
+		id: 'add-device',
+		title: 'Add my device',
+		quote: 'Put my laptop and phone together',
+		decisions: [
+			['My profile: name, photo, my devices.', 'Add device', '—'],
+			['Scan this from the other device.', 'Scan', 'Use a link if no camera.'],
+			[
+				'It’s mine: auto-accept on.',
+				'Done',
+				'Turn auto-accept off per device.',
+			],
+		],
+		counts: {
+			today: 'Same flow as anyone else; no notion of “mine”.',
+			proposed: 'Profile → Add device → scan = 2 taps.',
+		},
+		gaps: ['Profile sync between own devices (engine).'],
+		states: [
+			{
+				id: 'profile',
+				label: 'My profile',
+				screen: (
+					<ScreenShell title="Me" back nav="contacts" action={P('Add device')}>
+						<div className="flex flex-col items-center gap-2 py-2">
+							<ContactFace contact={me} size={88} showLabel={false} />
+							<div className="font-semibold text-lg">Ayoub</div>
+							<Button size="xs" variant="ghost" className="rounded-full">
+								Edit name & photo
+							</Button>
+						</div>
+						<ContactList
+							label="My devices"
+							rows={[
+								{
+									contact: me,
+									status: 'This device',
+									tone: 'success',
+									trailing: <span />,
+								},
+								{ contact: myPhone, status: 'Online · accepts automatically' },
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'scan',
+				label: 'Show QR',
+				screen: (
+					<SheetPreview title="Add my device" behind={contactsBehind}>
+						<ShareLink
+							url="https://dashbeam.app/mine/9F3K-T7QA"
+							note="On your other device: Add device → Scan."
+						/>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'done',
+				label: 'Added',
+				screen: (
+					<SheetPreview title="Pixel 8 is yours now" behind={contactsBehind}>
+						<div className="flex justify-center py-2">
+							<ContactFace contact={myPhone} size={80} />
+						</div>
+						<SettingsList
+							rows={[
+								{
+									kind: 'toggle',
+									label: 'Accept without asking',
+									description: 'Your own devices',
+									on: true,
+								},
+							]}
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{P('Done')}
+						</div>
+					</SheetPreview>
+				),
+			},
+		],
+	},
+	{
+		id: 'receive',
+		title: 'Receive',
+		quote: 'Sara sent me something',
+		decisions: [
+			['Who (face), what, how big.', 'Accept', 'Decline.'],
+			[
+				'Progress on their face.',
+				'— (Cancel secondary)',
+				'Stall → saved, continues.',
+			],
+			['Where it is now.', 'Open', 'Name conflict → keep both / replace.'],
+		],
+		counts: {
+			today: '“Download in progress” without real progress.',
+			proposed: 'Accept → Open = 2 taps; 0 from own devices.',
+		},
+		gaps: [
+			'iOS: only while open — do people notice the notice?',
+			'Notification layout is OS-drawn.',
+		],
+		states: [
+			{
+				id: 'request',
+				label: 'Incoming request',
+				screen: (
+					<SheetPreview title="Sara wants to send you" behind={sendIdle}>
+						<div className="flex items-center gap-3">
+							<ContactFace contact={sara} size={56} showLabel={false} />
+							<div className="text-sm">
+								<div className="font-medium">1 folder, 3 files</div>
+								<div className="text-muted-foreground">
+									1.6 GB · saves to Downloads/DashBeam
+								</div>
+							</div>
+						</div>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Decline')}
+							{P('Accept')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'progress',
+				label: 'Receiving',
+				screen: (
+					<ScreenShell
+						title="Receiving"
+						back
+						nav="receive"
+						action={S('Cancel', 'ghost')}
+					>
+						<RecipientProgress
+							recipients={[
+								{
+									contact: sara,
+									value: 64,
+									status: 'kids-beach.mov · 31 MB/s · ~20 s',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'done',
+				label: 'Received',
+				screen: (
+					<ScreenShell
+						title="Received"
+						back
+						nav="receive"
+						action={
+							<>
+								{S('Show in folder')}
+								{P('Open')}
+							</>
+						}
+					>
+						<div className="flex justify-center py-4">
+							<ContactFace
+								contact={sara}
+								size={80}
+								progress={100}
+								tone="success"
+							/>
+						</div>
+						<p className="text-center text-sm">
+							1 folder, 3 files from Sara · Downloads/DashBeam
+						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'landed',
+				label: 'Auto-accepted (own device)',
+				screen: (
+					<ScreenShell title="Send">
+						<StatusNotice
+							tone="success"
+							title="3 photos from your Pixel 8"
+							action={
+								<Button size="xs" variant="ghost">
+									Open
+								</Button>
+							}
+						>
+							Saved just now.
+						</StatusNotice>
+						<FaceRow label="Send to" contacts={everyone} add="Add" />
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'conflict',
+				label: 'Name conflict',
+				screen: (
+					<SheetPreview title="tickets.pdf already exists" behind={sendIdle}>
+						<p className="text-sm">
+							Keep both saves the new one as “tickets (1).pdf”.
+						</p>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Replace')}
+							{P('Keep both')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'ios',
+				label: 'Receive tab (iOS note)',
+				screen: (
+					<ScreenShell title="Receive" nav="receive" action={P('Receive')}>
+						<StatusNotice tone="info" title="Keep DashBeam open to receive">
+							iPhone pauses apps in the background. Your contacts can still send
+							when you open it.
+						</StatusNotice>
+						<Input
+							className="rounded-full"
+							placeholder="Paste a DashBeam link"
+							aria-label="DashBeam link"
+						/>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'contacts',
+		title: 'Contacts',
+		quote: 'Who can I send to?',
+		decisions: [
+			[
+				'My devices first, then people; who is online.',
+				'Tap a contact',
+				'Add from the + button.',
+			],
+			[
+				'Their name/photo, my nickname, auto-accept.',
+				'Change and leave',
+				'Remove (silent).',
+			],
+		],
+		counts: { today: 'Settings → Devices.', proposed: 'Contacts tab = 1 tap.' },
+		gaps: ['Is silent removal fair to the other person?'],
+		states: [
+			{
+				id: 'list',
+				label: 'List',
+				screen: (
+					<ScreenShell title="Contacts" nav="contacts">
+						<button
+							type="button"
+							className="-mx-2 flex items-center gap-3 rounded-2xl p-2 text-left hover:bg-muted/60"
+						>
+							<ContactFace contact={me} size={52} showLabel={false} />
+							<span className="flex-1">
+								<span className="block font-semibold">Ayoub</span>
+								<span className="block text-muted-foreground text-xs">
+									My profile · 2 devices
+								</span>
+							</span>
+						</button>
+						<ContactList
+							label="My devices"
+							rows={[
+								{ contact: myPhone, status: 'Online · accepts automatically' },
+							]}
+						/>
+						<ContactList
+							label="People"
+							action={
+								<Button size="xs" variant="ghost" className="rounded-full">
+									+ Add
+								</Button>
+							}
+							rows={[
+								{ contact: sara, status: 'Online', tone: 'success' },
+								{ contact: saraLaptop, status: 'Seen 2 h ago' },
+								{
+									contact: omar,
+									status: 'Online',
+									tone: 'success',
+									badge: 'Added by link',
+								},
+								{ contact: mum, status: 'Seen yesterday' },
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'detail',
+				label: 'Contact',
+				screen: (
+					<ScreenShell
+						title="Sara · iPhone"
+						back
+						nav="contacts"
+						action={P('Send to Sara')}
+					>
+						<div className="flex flex-col items-center gap-1 py-2">
+							<ContactFace contact={sara} size={88} showLabel={false} />
+							<div className="font-semibold text-lg">Sara</div>
+							<div className="text-muted-foreground text-xs">
+								Verified in person · Nov 28
+							</div>
+						</div>
+						<SettingsList
+							rows={[
+								{ kind: 'value', label: 'Name on this device', value: 'Wife' },
+								{ kind: 'value', label: 'Photo', value: 'Theirs' },
+								{ kind: 'toggle', label: 'Accept without asking', on: true },
+							]}
+						/>
+						<Button
+							variant="ghost"
+							className="self-center rounded-full text-destructive-foreground"
+						>
+							Remove contact
+						</Button>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'empty',
+				label: 'Empty',
+				screen: (
+					<ScreenShell
+						title="Contacts"
+						nav="contacts"
+						action={
+							<>
+								{S('Add my device')}
+								{P('Add a contact')}
+							</>
+						}
+					>
+						<section className="flex flex-col items-center gap-2 py-10 text-center">
+							<ContactFace contact={me} size={72} showLabel={false} />
+							<h2 className="font-semibold text-lg">Just you so far</h2>
+							<p className="max-w-xs text-muted-foreground text-sm">
+								Add your other devices and the people you send to.
+							</p>
+						</section>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'outbox',
+		title: 'Outbox',
+		quote: 'Send it when she’s back',
+		decisions: [
+			[
+				'What is waiting, for whom, since when.',
+				'— (sends by itself)',
+				'Cancel one.',
+			],
+			['After 7 days: still send?', 'Keep waiting', 'Cancel.'],
+			[
+				'A file moved before delivery.',
+				'Send the rest',
+				'Find the file / cancel.',
+			],
+		],
+		counts: {
+			today: 'Unfinished sends with Resume (this branch’s predecessor).',
+			proposed: '0 taps; it goes when you’re both online.',
+		},
+		gaps: ['Persistent outbox and moved-file detection (engine).'],
+		states: [
+			{
+				id: 'list',
+				label: 'Waiting',
+				screen: (
+					<ScreenShell title="Outbox" back>
+						<ContactList
+							rows={[
+								{
+									contact: mum,
+									status: '1 folder, 3 files · waiting since yesterday',
+									trailing: (
+										<Button size="xs" variant="ghost">
+											Cancel
+										</Button>
+									),
+								},
+								{
+									contact: saraLaptop,
+									status: 'report.pdf · waiting 2 h',
+									trailing: (
+										<Button size="xs" variant="ghost">
+											Cancel
+										</Button>
+									),
+								},
+							]}
+						/>
+						<p className="text-center text-muted-foreground text-xs">
+							Sends automatically when you’re both online. Keep DashBeam
+							running.
+						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'stale',
+				label: '7 days later',
+				screen: (
+					<SheetPreview title="Still send to Mum?" behind={sendIdle}>
+						<p className="text-sm">Mum’s iPad hasn’t been online for 7 days.</p>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Cancel send')}
+							{P('Keep waiting')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'moved',
+				label: 'File moved',
+				screen: (
+					<SheetPreview title="A file moved" behind={sendIdle}>
+						<StatusNotice
+							tone="warning"
+							title="kids-beach.mov is no longer where it was"
+						>
+							The other 3 items can still go to Mum.
+						</StatusNotice>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Cancel')}
+							{P('Send the rest')}
+						</div>
+					</SheetPreview>
+				),
+			},
+		],
+	},
+	{
+		id: 'first-run',
+		title: 'First run',
+		quote: 'Get this working',
+		decisions: [
+			[
+				'Your name and an optional photo; only contacts see them.',
+				'Continue',
+				'Edit later in Me.',
+			],
+			['Ready: add a device or a person.', 'Add my device', 'Skip to Send.'],
+		],
+		counts: { today: 'No first run.', proposed: '1–2 taps to Ready.' },
+		gaps: ['Do people add a photo?'],
+		states: [
+			{
+				id: 'profile',
+				label: 'Your profile',
+				screen: (
+					<ScreenShell title="Hi! Who’s sending?" back action={P('Continue')}>
+						<div className="flex flex-col items-center gap-3 py-4">
+							<ContactFace contact={me} size={96} showLabel={false} />
+							<Button size="sm" variant="secondary" className="rounded-full">
+								Add a photo
+							</Button>
+						</div>
+						<Input
+							className="rounded-full text-center"
+							defaultValue="Ayoub"
+							aria-label="Your name"
+						/>
+						<p className="text-center text-muted-foreground text-xs">
+							Only your contacts see your name and photo.
+						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'ready',
+				label: 'Ready',
+				screen: (
+					<ScreenShell
+						title="You’re set"
+						back
+						action={
+							<>
+								{S('Skip')}
+								{P('Add my device')}
+							</>
+						}
+					>
+						<section className="flex flex-col items-center gap-2 py-10 text-center">
+							<ContactFace contact={me} size={88} showLabel={false} />
+							<h2 className="font-semibold text-lg">Add your phone next</h2>
+							<p className="max-w-xs text-muted-foreground text-sm">
+								Then sending to it is one tap, from anywhere.
+							</p>
+						</section>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'history',
+		title: 'History',
+		quote: 'Where did that file go?',
+		decisions: [
+			['Who (face), what, when.', 'Tap → Open', 'Missing file → show folder.'],
+		],
+		counts: { today: 'Rows led by tickets/IDs.', proposed: '1 tap to open.' },
+		gaps: ['Search by person or file name?'],
+		states: [
+			{
+				id: 'list',
+				label: 'List',
+				screen: (
+					<ScreenShell title="History" nav="history">
+						<HistoryList
+							groups={[
+								{
+									day: 'Today',
+									entries: [
+										{
+											direction: 'in',
+											title: '3 photos',
+											who: myPhone,
+											when: '09:12',
+											status: 'Saved',
+											tone: 'success',
+										},
+										{
+											direction: 'out',
+											title: 'Holiday 2026 + 3',
+											who: sara,
+											when: '08:40',
+											status: 'Delivered',
+											tone: 'success',
+										},
+										{
+											direction: 'out',
+											title: 'Holiday 2026 + 3',
+											who: mum,
+											when: '08:40',
+											status: 'In outbox',
+											tone: 'warning',
+										},
+									],
+								},
+								{
+									day: 'Yesterday',
+									entries: [
+										{
+											direction: 'in',
+											title: 'tickets.pdf',
+											who: omar,
+											when: '11:20',
+											status: 'Failed',
+											tone: 'error',
+										},
+									],
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'settings',
+		title: 'Settings',
+		quote: 'Change where files go',
+		decisions: [
+			[
+				'Current value of each setting.',
+				'Tap to change',
+				'Applies immediately.',
+			],
+		],
+		counts: {
+			today: '4 settings pages.',
+			proposed: 'One page, frequent first.',
+		},
+		gaps: ['Which settings are visited?'],
+		states: [
+			{
+				id: 'main',
+				label: 'Main',
+				screen: (
+					<ScreenShell title="Settings" nav="settings">
+						<SettingsList
+							label="Receiving"
+							rows={[
+								{
+									kind: 'value',
+									label: 'Save to',
+									value: 'Downloads/DashBeam',
+								},
+								{ kind: 'toggle', label: 'Show me on nearby Wi-Fi', on: true },
+							]}
+						/>
+						<SettingsList
+							label="App"
+							rows={[
+								{ kind: 'value', label: 'Theme', value: 'System' },
+								{
+									kind: 'toggle',
+									label: 'Start at login',
+									description: 'So contacts can reach you',
+									on: false,
+								},
+							]}
+						/>
+						<div className="flex items-center justify-between px-1 text-muted-foreground text-xs">
+							<span>Relay</span>
+							<Switch defaultChecked aria-label="Use relay" />
+						</div>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+]

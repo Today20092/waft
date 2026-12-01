@@ -1,0 +1,483 @@
+import {
+	FileIcon,
+	FolderSimpleIcon,
+	type Icon,
+	ImageIcon,
+} from '@phosphor-icons/react'
+import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { TextMorph } from '@/components/motion/text-morph'
+import { ContactFace } from '@/components/sections/ContactFace'
+import { DropTarget } from '@/components/sections/DropTarget'
+import { FaceRow } from '@/components/sections/FaceRow'
+import {
+	type Recipient as ProgressRow,
+	RecipientProgress,
+} from '@/components/sections/RecipientProgress'
+import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
+import { ShareLink } from '@/components/sections/ShareLink'
+import { StatusNotice } from '@/components/sections/StatusNotice'
+import { UndoSend } from '@/components/sections/UndoSend'
+import { useSenderContext } from '@/components/sender/SenderProvider'
+import { Button } from '@/components/ui/button'
+import {
+	Drawer,
+	DrawerPanel,
+	DrawerPopup,
+	DrawerTitle,
+} from '@/components/ui/drawer'
+import { toastManager } from '@/components/ui/toast'
+import {
+	type Contact,
+	errorMessage,
+	type SendItem,
+	type TransferView,
+	useClient,
+	useContacts,
+	useTransfers,
+} from '@/core'
+import type { SendAttempt } from '@/hooks/useSender'
+import { useTranslation } from '@/i18n'
+import { formatFileSize, routeLabel, toFace } from '@/lib/format'
+
+const UNDO_SECONDS = 5
+
+const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i
+const VIDEO = /\.(mp4|mov|mkv|avi|webm|m4v)$/i
+
+function toItem(item: SendItem): Item {
+	return {
+		name: item.name,
+		// TODO(waft): sizes for picked paths come from the core once it reads files.
+		size: item.size > 0 ? formatFileSize(item.size) : '…',
+		kind: IMAGE.test(item.name)
+			? 'image'
+			: VIDEO.test(item.name)
+				? 'video'
+				: 'file',
+	}
+}
+
+/** A row's state is final: delivered, declined, failed or never started. */
+function isSettled(attempt: SendAttempt, transfer: TransferView | undefined) {
+	return !!attempt.error || !!transfer?.outcome
+}
+
+export function SendPage() {
+	const { t } = useTranslation()
+	const navigate = useNavigate()
+	const client = useClient()
+	// The app-wide sender, so a send keeps going while you visit other screens.
+	const sender = useSenderContext()
+	const { items, attempts, link } = sender
+	const transfers = useTransfers()
+
+	// Own devices first, then online contacts.
+	const allContacts = useContacts().data
+	const devices = useMemo(
+		() =>
+			(allContacts ?? [])
+				.filter((c) => !c.blocked)
+				.sort(
+					(a, b) =>
+						Number(b.kind === 'myDevice') - Number(a.kind === 'myDevice') ||
+						Number(b.online) - Number(a.online)
+				),
+		[allContacts]
+	)
+	const byId = (id: string) => devices.find((d) => d.id === id)
+
+	// "Send to <contact>" arrives with that contact's id in route state.
+	const sendTo = (useLocation().state as { sendTo?: string } | null)?.sendTo
+	const [picked, setPicked] = useState<string[]>(() =>
+		sendTo && items.length ? [sendTo] : []
+	)
+	const [linkOpen, setLinkOpen] = useState(false)
+	const [faceFirst, setFaceFirst] = useState<string | null>(() =>
+		sendTo && !items.length ? sendTo : null
+	)
+	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
+
+	/** Offline contacts go to the Outbox; the core sends once they're online. */
+	const queue = async (contacts: Contact[]) => {
+		for (const contact of contacts) {
+			try {
+				await client.enqueueOutbox(contact.id, items)
+				toastManager.add({
+					title: t('sendScreen.queued', { name: contact.name }),
+					type: 'info',
+				})
+			} catch (error) {
+				toastManager.add({
+					title: t('sendScreen.failed'),
+					description: errorMessage(error),
+					type: 'error',
+				})
+			}
+		}
+	}
+
+	const send = async (ids: string[]) => {
+		if (!ids.length || !items.length) return
+		const chosen = ids.map(byId).filter((d): d is Contact => !!d)
+		const online = chosen.filter((d) => d.online)
+		await queue(chosen.filter((d) => !d.online))
+		if (!online.length) return finish()
+		await sender.send(online.map((d) => ({ kind: 'contact', id: d.id })))
+	}
+
+	// Face-first: picking files after a face sends after a short Undo window.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-running per render would reset the timer
+	useEffect(() => {
+		if (!undo) return
+		if (undo.left <= 0) {
+			setUndo(null)
+			void send([undo.id])
+			return
+		}
+		const timer = setTimeout(
+			() => setUndo((u) => u && { ...u, left: u.left - 1 }),
+			1000
+		)
+		return () => clearTimeout(timer)
+	}, [undo])
+
+	const pickFor = async (id: string, browse: () => Promise<SendItem[]>) => {
+		if (!(await browse()).length) return
+		setFaceFirst(null)
+		setPicked([id])
+		setUndo({ id, left: UNDO_SECONDS })
+	}
+
+	const onFace = (i: number) => {
+		const d = devices[i]
+		// Offline devices can be picked too: their send waits in the Outbox.
+		if (!d) return
+		if (!items.length) return setFaceFirst(d.id)
+		setPicked((p) =>
+			p.includes(d.id) ? p.filter((x) => x !== d.id) : [...p, d.id]
+		)
+	}
+
+	const finish = () => {
+		sender.reset()
+		setPicked([])
+	}
+
+	const openLink = async () => {
+		setLinkOpen(true)
+		if (!link) await sender.shareLink()
+	}
+
+	const contacts = devices.map(toFace)
+	const selectedKeys = picked
+		.map(byId)
+		.filter((d): d is Contact => !!d)
+		.map((d) => toFace(d))
+		.map((c) => c.name + (c.device ?? ''))
+
+	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
+	const linkError = link?.error && (
+		<StatusNotice tone="error" title={t('sendScreen.failed')}>
+			{link.error}
+		</StatusNotice>
+	)
+
+	// ---------- sending to contacts ----------
+	if (attempts) {
+		const rows: ProgressRow[] = attempts.map((attempt) => {
+			const recipient = attempt.recipient
+			const d = recipient.kind === 'contact' ? byId(recipient.id) : undefined
+			const contact = d ? toFace(d) : { name: t('history.row.unknownDevice') }
+			if (attempt.error)
+				return { contact, value: 0, status: attempt.error, tone: 'error' }
+			const transfer = attempt.transfer
+				? transfers[attempt.transfer]
+				: undefined
+			if (!transfer)
+				return { contact, value: 0, status: t('sendScreen.asking') }
+			const state = transfer.states[sender.keyOf(recipient)]
+			const value =
+				transfer.total > 0
+					? Math.round((transfer.done / transfer.total) * 100)
+					: 0
+			if (state?.kind === 'declined')
+				return {
+					contact,
+					value: 0,
+					status: t('sendScreen.declined'),
+					tone: 'error',
+				}
+			if (transfer.outcome?.kind === 'failed' || state?.kind === 'failed')
+				return {
+					contact,
+					value,
+					status: t('sendScreen.peerFailed'),
+					tone: 'error',
+				}
+			if (transfer.outcome?.kind === 'completed')
+				return {
+					contact,
+					value: 100,
+					status: t('sendScreen.delivered'),
+					tone: 'success',
+				}
+			if (state?.kind === 'transferring') {
+				const sending = t('sendScreen.sending')
+				return {
+					contact,
+					value,
+					status: transfer.route
+						? `${routeLabel(transfer.route)} · ${sending}`
+						: sending,
+					// TODO(waft): the relay hint (firewall help) when a route stays on the relay.
+				}
+			}
+			return {
+				contact,
+				value: 0,
+				status: t('sendScreen.waitingAccept'),
+			}
+		})
+		const done = attempts.every((a) =>
+			isSettled(a, a.transfer ? transfers[a.transfer] : undefined)
+		)
+		return (
+			<ScreenShell
+				title={t(done ? 'sendScreen.sent' : 'sendScreen.sending')}
+				action={
+					done ? (
+						<Button size="lg" onClick={finish}>
+							<TextMorph as="span">{t('sendScreen.sendMore')}</TextMorph>
+						</Button>
+					) : (
+						<Button
+							size="lg"
+							variant="ghost"
+							onClick={() => void sender.cancel()}
+						>
+							{t('sendScreen.cancel')}
+						</Button>
+					)
+				}
+			>
+				<RecipientProgress recipients={rows} />
+				{!done && (
+					<p className="text-center text-muted-foreground text-xs">
+						{t('sendScreen.keepsGoing')}
+					</p>
+				)}
+			</ScreenShell>
+		)
+	}
+
+	// ---------- someone is downloading from the link ----------
+	if (linkTransfer && linkTransfer.done > 0) {
+		const done = linkTransfer.outcome?.kind === 'completed'
+		const pct =
+			linkTransfer.total > 0
+				? Math.round((linkTransfer.done / linkTransfer.total) * 100)
+				: 0
+		return (
+			<ScreenShell
+				title={t('sendScreen.linkTitle')}
+				action={
+					<Button
+						size="lg"
+						variant={done ? 'default' : 'ghost'}
+						onClick={() => (done ? finish() : void sender.stopLink())}
+					>
+						{t(done ? 'sendScreen.sendMore' : 'sendScreen.stopSharing')}
+					</Button>
+				}
+			>
+				<RecipientProgress
+					recipients={[
+						{
+							contact: { name: t('sendScreen.someoneWithLink') },
+							value: done ? 100 : pct,
+							status: done
+								? t('sendScreen.delivered')
+								: t('sendScreen.sending'),
+							tone: done ? 'success' : 'default',
+						},
+					]}
+				/>
+			</ScreenShell>
+		)
+	}
+
+	// ---------- idle / picked ----------
+	const hasFiles = items.length > 0
+	const first = picked.map(byId).find(Boolean)
+	const total = items.reduce((sum, item) => sum + item.size, 0)
+	const sendLabel = !first
+		? t('sendScreen.pickWho')
+		: picked.length > 1
+			? t('sendScreen.sendToMany', {
+					name: first.name,
+					count: picked.length - 1,
+				})
+			: t('sendScreen.sendToOne', { name: first.name })
+	const faceFirstDevice = faceFirst ? byId(faceFirst) : undefined
+	const undoDevice = undo ? byId(undo.id) : undefined
+	const pickers: [string, Icon, () => Promise<SendItem[]>][] = [
+		// TODO(waft): a photo-library picker on Android; Photos opens the file picker.
+		[t('sendScreen.photos'), ImageIcon, () => sender.pickFiles()],
+		[t('sendScreen.files'), FileIcon, () => sender.pickFiles()],
+		[t('sendScreen.folder'), FolderSimpleIcon, () => sender.pickFolder()],
+	]
+
+	return (
+		<>
+			<ScreenShell
+				title={t('sendScreen.title')}
+				action={
+					hasFiles && !undo ? (
+						<>
+							<Button size="lg" variant="ghost" onClick={openLink}>
+								{t('sendScreen.shareLink')}
+							</Button>
+							<Button
+								size="lg"
+								disabled={!picked.length}
+								onClick={() => send(picked)}
+							>
+								<TextMorph as="span">{sendLabel}</TextMorph>
+							</Button>
+						</>
+					) : undefined
+				}
+			>
+				{hasFiles && (
+					<SelectionCard
+						title={t('sendScreen.items', {
+							count: items.length,
+						})}
+						total={total ? formatFileSize(total) : '…'}
+						items={items.map(toItem)}
+					/>
+				)}
+				{devices.length ? (
+					<FaceRow
+						label={t('sendScreen.sendTo')}
+						contacts={contacts}
+						selected={selectedKeys}
+						add={t('sendScreen.add')}
+						onSelect={onFace}
+						onAdd={() => navigate('/contacts')}
+					/>
+				) : (
+					<section className="flex flex-col items-center gap-3 py-6 text-center">
+						<div className="flex -space-x-3">
+							{['You', 'Phone', 'Friend'].map((name) => (
+								<ContactFace
+									key={name}
+									contact={{ name }}
+									size={56}
+									showLabel={false}
+								/>
+							))}
+						</div>
+						<h2 className="font-semibold text-lg">
+							{t('sendScreen.emptyTitle')}
+						</h2>
+						<p className="max-w-xs text-muted-foreground text-sm">
+							{t('sendScreen.emptyBody')}
+						</p>
+						<Button
+							className="rounded-full"
+							onClick={() => navigate('/contacts')}
+						>
+							{t('sendScreen.addContact')}
+						</Button>
+					</section>
+				)}
+				{/* TODO(waft): drag and drop (Tauri's webview drag-drop event gives paths). */}
+				<DropTarget
+					compact={hasFiles || !devices.length}
+					onFiles={() => void sender.pickFiles(hasFiles)}
+					onFolder={() => void sender.pickFolder(hasFiles)}
+				/>
+				{undo && undoDevice && (
+					<div className="mt-auto">
+						<UndoSend
+							contact={toFace(undoDevice)}
+							what={t('sendScreen.items', {
+								count: items.length,
+							})}
+							secondsLeft={undo.left}
+							onUndo={() => setUndo(null)}
+						/>
+					</div>
+				)}
+			</ScreenShell>
+
+			<Drawer
+				open={!!faceFirstDevice}
+				onOpenChange={(o) => !o && setFaceFirst(null)}
+			>
+				<DrawerPopup showBar>
+					<DrawerPanel className="flex flex-col gap-4">
+						<DrawerTitle>
+							{faceFirstDevice &&
+								t('sendScreen.sendToOne', {
+									name: faceFirstDevice.name,
+								})}
+						</DrawerTitle>
+						{faceFirstDevice && (
+							<div className="flex justify-center">
+								<ContactFace
+									contact={toFace(faceFirstDevice)}
+									size={64}
+									selected
+								/>
+							</div>
+						)}
+						<div className="grid grid-cols-3 gap-2">
+							{pickers.map(([label, PickerIcon, browse]) => (
+								<button
+									key={label}
+									type="button"
+									onClick={() => faceFirst && pickFor(faceFirst, browse)}
+									className="flex flex-col items-center gap-1.5 rounded-3xl bg-muted/60 py-4 text-sm active:scale-95"
+								>
+									<PickerIcon weight="fill" className="size-6" />
+									{label}
+								</button>
+							))}
+						</div>
+					</DrawerPanel>
+				</DrawerPopup>
+			</Drawer>
+
+			<Drawer open={linkOpen} onOpenChange={setLinkOpen}>
+				<DrawerPopup showBar>
+					<DrawerPanel className="flex flex-col gap-4">
+						<DrawerTitle>{t('sendScreen.shareLink')}</DrawerTitle>
+						{linkError}
+						{linkTransfer?.link && (
+							<ShareLink
+								url={linkTransfer.link}
+								note={t('sendScreen.linkNote')}
+							/>
+						)}
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							<Button
+								size="lg"
+								variant="secondary"
+								onClick={async () => {
+									setLinkOpen(false)
+									await sender.stopLink()
+								}}
+							>
+								{t('sendScreen.stop')}
+							</Button>
+						</div>
+					</DrawerPanel>
+				</DrawerPopup>
+			</Drawer>
+		</>
+	)
+}
