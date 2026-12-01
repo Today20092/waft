@@ -20,7 +20,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
 use crate::net::{self, CONTROL_ALPN};
-use crate::platform::{Storage, load_json, lock, save_json};
+use crate::platform::{Storage, load_json, lock, random_bytes, save_json};
 use crate::settings::Discoverability;
 use crate::text;
 use crate::wire::{self, InviteHint, Profile, Reply, Request};
@@ -448,12 +448,6 @@ fn valid_name(name: &str) -> Result<String> {
         )));
     }
     Ok(name)
-}
-
-fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut bytes = [0u8; N];
-    getrandom::fill(&mut bytes).expect("the OS random source is available");
-    bytes
 }
 
 fn new_code() -> String {

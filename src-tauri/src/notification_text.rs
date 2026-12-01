@@ -1,6 +1,8 @@
 //! Words a core [`Notification`] for the desktop and Android shells, with the
 //! same strings the UI uses (`src/i18n`).
 
+use std::sync::OnceLock;
+
 use serde_json::Value;
 use waft_core::{CoreError, Notification};
 
@@ -10,7 +12,8 @@ const EN: &str = include_str!("../../src/i18n/notify.en.json");
 /// The title and body to show. Each message has at most one placeholder, so a
 /// peer's name is never read as another one.
 pub fn text(note: &Notification) -> (String, String) {
-    let en: Value = serde_json::from_str(EN).unwrap_or_default();
+    static PARSED: OnceLock<Value> = OnceLock::new();
+    let en = PARSED.get_or_init(|| serde_json::from_str(EN).unwrap_or_default());
     let t = |key: &str| en[key].as_str().unwrap_or(key).to_owned();
     let items = |count: u32| {
         let form = if count == 1 { "one" } else { "other" };

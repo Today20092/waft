@@ -40,6 +40,25 @@ function fakeFolder() {
 				return { done: true }
 			},
 		}),
+		/** Sub-folders that exist, and those a probe or a receive created. */
+		dirs: new Set<string>(),
+		created: [] as string[],
+		getDirectoryHandle: async (
+			name: string,
+			options?: { create?: boolean }
+		) => {
+			if (!folder.dirs.has(name)) {
+				if (!options?.create) throw new DOMException('', 'NotFoundError')
+				folder.dirs.add(name)
+				folder.created.push(name)
+			}
+			return {
+				getFileHandle: async (_: string, create?: { create?: boolean }) => {
+					if (!create?.create) throw new DOMException('', 'NotFoundError')
+					return { createWritable: async () => ({}) }
+				},
+			}
+		},
 		getFileHandle: async (name: string) => {
 			folder.written.push(name)
 			return {
@@ -152,4 +171,40 @@ test('the user can go back to downloads, and it stays that way', async () => {
 	expect(await page.saveFolderName()).toBeUndefined()
 	await receive(page, 'b.jpg')
 	expect(folder.written).toEqual([])
+})
+
+test('asking whether a file exists creates no folders', async () => {
+	await (await load()).chooseSaveFolder()
+	const sink = await (await load()).createBrowserSink()
+
+	expect(await sink.exists('Trip/a.jpg')).toBe(false)
+	expect(folder.created).toEqual([])
+	// Saving into it does create the folder.
+	await sink.open('Trip/a.jpg')
+	expect(folder.created).toEqual(['Trip'])
+})
+
+test('an offer accepted without a click says when the folder needs permission again', async () => {
+	await (await load()).chooseSaveFolder()
+	folder.permission = 'prompt'
+
+	// After a reload nothing has asked yet, and an auto-accepted offer can't.
+	const page = await load()
+	const unavailable = vi.fn()
+	const sink = await page.createBrowserSink(unavailable)
+	expect(unavailable).toHaveBeenCalledExactlyOnceWith('Photos')
+	await sink.open('a.jpg')
+	expect(folder.written).toEqual([])
+})
+
+test('a folder the user was just asked about is not warned about twice', async () => {
+	await (await load()).chooseSaveFolder()
+	folder.permission = 'prompt'
+	folder.answer = 'denied'
+
+	const page = await load()
+	expect(await page.allowSaveFolder()).toBe('Photos')
+	const unavailable = vi.fn()
+	await page.createBrowserSink(unavailable)
+	expect(unavailable).not.toHaveBeenCalled()
 })

@@ -34,9 +34,9 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::{History, now_ms};
 use crate::net::{self, CONTROL_ALPN};
-use crate::platform::{FileSink, ItemData, Platform, lock};
+use crate::platform::{FileSink, ItemData, Platform, lock, random_bytes};
 use crate::settings::{Discoverability, DownloadDir};
-use crate::text::safe_relative_path;
+use crate::text::{display_name, safe_relative_path};
 use crate::wire::{self, OfferMsg, Reply, Request};
 
 /// Link and QR shares: `waft://receive#<ticket>`. A web host can use the same fragment.
@@ -70,9 +70,11 @@ pub struct TransferId(pub String);
 
 impl TransferId {
     pub(crate) fn random() -> Self {
-        let mut bytes = [0u8; 12];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        Self(data_encoding::BASE32_NOPAD.encode(&bytes).to_lowercase())
+        Self(
+            data_encoding::BASE32_NOPAD
+                .encode(&random_bytes::<12>())
+                .to_lowercase(),
+        )
     }
 }
 
@@ -399,15 +401,16 @@ impl Transfers {
     }
 
     /// The only way transfer events leave this module: History records each one
-    /// before the UI hears about it.
+    /// before the UI hears about it. A transfer is in History before it stops
+    /// running, so no one sees it as neither (the Outbox would send it again).
     pub(crate) fn emit(&self, event: TransferEvent) {
+        self.history.record(&event);
         if let TransferChange::Finished { .. } = &event.change {
             let mut running = lock(&self.running);
             if running.remove(&event.id).is_some() && running.is_empty() {
                 self.platform.keep_alive(false);
             }
         }
-        self.history.record(&event);
         self.events.emit(CoreEvent::Transfer(event));
     }
 
@@ -503,7 +506,7 @@ impl Inner {
                         RecipientState::Failed { error } => Some(error),
                         _ => None,
                     })
-                    .unwrap_or_else(|| CoreError::invalid("the recipient declined"));
+                    .unwrap_or_else(declined);
                 TransferOutcome::Failed { error }
             };
             inner
@@ -539,9 +542,7 @@ impl Inner {
     pub(crate) async fn describe(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
         let mut items = Vec::with_capacity(paths.len());
         for path in paths {
-            // The last segment, which a drive root and a content URI have too.
-            let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
-            let name = name.unwrap_or(&path).to_owned();
+            let name = display_name(&path);
             let source = ItemSource::Path { path };
             let (size, files) = match self.platform.read_item(source.clone()).await? {
                 ItemData::Bytes(bytes) => (bytes.len() as u64, None),
@@ -1295,6 +1296,8 @@ impl Inner {
                 .map_err(stopped)?;
         let mut next = connected.next().await.map_err(stopped)?;
         let (mut done, mut last) = (0u64, Instant::now());
+        // The hashes already pin each size; this stops a lie about the offer too.
+        let mut budget = Budget::new(fetch.total);
         let closing = loop {
             let child = match next {
                 ConnectedNext::StartChild(child) => child,
@@ -1315,7 +1318,9 @@ impl Inner {
                     BlobContentNext::More((more, item)) => {
                         content = more;
                         if let BaoContentItem::Leaf(leaf) = item.map_err(stopped)? {
-                            done += leaf.data.len() as u64;
+                            let len = leaf.data.len() as u64;
+                            budget.take(len)?;
+                            done += len;
                             chunk.extend_from_slice(&leaf.data);
                             if chunk.len() >= SINK_CHUNK {
                                 out.write_chunk(std::mem::take(&mut chunk)).await?;
@@ -1476,7 +1481,8 @@ impl Inner {
             let rel = safe_relative_path(name)?;
             if through_link(&dir, &rel) {
                 return Err(CoreError::invalid(format!(
-                    "{name:?} would be saved through a link in the download folder"
+                    "{} would be saved through a link in the download folder",
+                    crate::text::quoted(name)
                 )));
             }
             Ok(dir.join(rel))
@@ -1570,13 +1576,37 @@ fn default_sink() -> ReceiveSink {
     }
 }
 
-/// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
 /// Any failure while streaming a download. The error can quote the sender's
 /// reason for closing, so none of it is passed on.
 fn stopped<E>(_: E) -> CoreError {
     CoreError::network("the download stopped")
 }
 
+/// How a send ends when the only recipient said no. The Outbox tells a "no"
+/// (dropped) from a failure (retried) by this.
+pub(crate) fn declined() -> CoreError {
+    CoreError::invalid("the recipient declined")
+}
+
+/// What a streamed receive may still take: the total the sender offered.
+struct Budget(u64);
+
+impl Budget {
+    fn new(offered: u64) -> Self {
+        Self(offered)
+    }
+
+    /// Spends `n` bytes, or refuses when the sender goes past its offer.
+    fn take(&mut self, n: u64) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(n)
+            .ok_or_else(|| CoreError::network("the sender sent more than it offered"))?;
+        Ok(())
+    }
+}
+
+/// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
 fn numbered(name: &str, n: u32) -> String {
     let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
     let (stem, ext) = match file.rsplit_once('.') {
@@ -1758,6 +1788,76 @@ mod tests {
         }
         fn notify(&self, _: crate::platform::Notification) {}
         fn keep_alive(&self, _: bool) {}
+    }
+
+    /// Reports, when the last transfer stops running, whether History had
+    /// already recorded it: the Outbox reads both and tells "still running" from
+    /// "ended" by the first, then looks the outcome up in the second.
+    struct Watch {
+        history: Arc<History>,
+        id: TransferId,
+        recorded: Mutex<Option<bool>>,
+    }
+
+    impl Platform for Watch {
+        fn default_device_name(&self) -> String {
+            String::new()
+        }
+        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn notify(&self, _: crate::platform::Notification) {}
+        fn keep_alive(&self, on: bool) {
+            if !on {
+                *lock(&self.recorded) = Some(self.history.get(&self.id).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_transfer_is_in_history_before_it_stops_running() {
+        let events = EventBus::new();
+        let history = Arc::new(History::load(
+            Arc::new(crate::platform::MemoryStorage::default()),
+            events.clone(),
+        ));
+        let id = TransferId("t".into());
+        let platform = Arc::new(Watch {
+            history: history.clone(),
+            id: id.clone(),
+            recorded: Mutex::new(None),
+        });
+        let transfers = Transfers::new(events, history, platform.clone());
+        transfers.begin(&id, vec![]).unwrap();
+        transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Send,
+                items: vec![],
+                recipients: vec![],
+            },
+        );
+        transfers.change(
+            &id,
+            TransferChange::Finished {
+                outcome: TransferOutcome::Completed,
+            },
+        );
+        assert!(!transfers.is_running(&id));
+        assert_eq!(*lock(&platform.recorded), Some(true));
+    }
+
+    #[test]
+    fn a_sender_that_overruns_its_offer_is_refused() {
+        let mut budget = Budget::new(10);
+        budget.take(6).unwrap();
+        budget.take(4).unwrap();
+        assert!(budget.take(1).is_err(), "one byte over the offered total");
+        let mut budget = Budget::new(10);
+        assert!(budget.take(u64::MAX).is_err(), "no overflow");
     }
 
     #[test]
