@@ -43,6 +43,7 @@ class PickArgs {
 @InvokeArg
 class ActiveArgs {
   var active: Boolean = false
+  var transfer: Boolean = false
 }
 
 @InvokeArg
@@ -399,8 +400,10 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
     val intent = Intent(activity, PresenceService::class.java)
+      .putExtra(PresenceService.EXTRA_PRESENCE, args.active)
+      .putExtra(PresenceService.EXTRA_TRANSFER, args.transfer)
     try {
-      if (args.active) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
+      if (args.active || args.transfer) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
       invoke.resolve()
     } catch (e: Exception) {
       // Android 12+ refuses to start one from the background; the next change retries.

@@ -93,6 +93,12 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 - Version name and code come from `version` in `src-tauri/tauri.conf.json` (the Tauri CLI writes `app/tauri.properties`; code = major × 1000000 + minor × 1000 + patch).
 - Afterwards delete the Gradle output under `src-tauri/gen/android`: `app/build`, `app/src/main/jniLibs`, `build`, `buildSrc/build`, `buildSrc/.gradle` and `.gradle`. Leave the shared `CARGO_TARGET_DIR`. Don't `git clean -X` there: it also deletes `keystore.properties`.
 
+### Background service
+
+`PresenceService` is one foreground service with two types. `connectedDevice` keeps the endpoint reachable while the device has Contacts or is discoverable. `dataSync` is added only while a Transfer runs (core `Platform::keep_alive`), with a partial wake lock (6 h timeout as a safety net) and a high-perf Wi-Fi lock so transfers continue with the screen off. Android 15+ allows `dataSync` 6 h a day; `onTimeout` drops the type and the locks.
+
+Play Console impact: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
+
 ### Release signing
 
 `pnpm tauri android build --apk` writes to `.../apk/universal/release/`. It signs (`app-universal-release.apk`) when these are set, and otherwise writes `app-universal-release-unsigned.apk`:
