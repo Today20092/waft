@@ -1,6 +1,9 @@
 // What the browser build of the core needs from the page (see `BrowserPlatform`
 // in crates/waft-web): decrypted secrets, a way to store them, notifications and
-// a wake lock while transfers run.
+// a wake lock while transfers run, and the browser's files to send and save.
+
+import { browserFile } from '@/lib/browser-files'
+import { type BrowserSink, createBrowserSink } from '@/lib/browser-save'
 
 /** The object `WaftCore.start` receives. */
 export type BrowserHost = {
@@ -8,6 +11,10 @@ export type BrowserHost = {
 	storeSecret(name: string, secret: Uint8Array): void
 	notify(notification: { title: string; body: string }): void
 	keepAlive(active: boolean): void
+	/** A picked or dropped `File`, by the handle in `ItemSource::Browser`. */
+	openFile(handle: number): File | undefined
+	/** Where a `ReceiveSink::Browser` receive writes. */
+	createSink(): BrowserSink
 }
 
 const DB_NAME = 'waft'
@@ -126,5 +133,7 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 			}
 		},
 		keepAlive: 'wakeLock' in navigator ? createWakeLock() : () => {},
+		openFile: browserFile,
+		createSink: createBrowserSink,
 	}
 }

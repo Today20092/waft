@@ -30,7 +30,9 @@ export function browserFile(handle: number): File | undefined {
 	return files.get(handle)
 }
 
-function readEntries(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
+function readEntries(
+	dir: FileSystemDirectoryEntry
+): Promise<FileSystemEntry[]> {
 	const reader = dir.createReader()
 	const all: FileSystemEntry[] = []
 	// readEntries returns at most ~100 entries per call; read until it's empty.

@@ -67,6 +67,7 @@ export const en = {
 	'receiveScreen.sender': 'Sender',
 	'receiveScreen.saveTo': 'Save to',
 	'receiveScreen.downloads': 'Downloads',
+	'receiveScreen.pickedFolder': 'The folder you picked',
 	'receiveScreen.iosTitle': 'Keep Waft open',
 	'receiveScreen.iosBody':
 		'iPhone pauses apps in the background, so stay on this screen until it finishes.',
