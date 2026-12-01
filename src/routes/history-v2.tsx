@@ -1,19 +1,35 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import {
 	type HistoryEntry,
 	HistoryList,
 } from '@/components/sections/HistoryList'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { Button } from '@/components/ui/button'
+import {
+	Drawer,
+	DrawerDescription,
+	DrawerFooter,
+	DrawerHeader,
+	DrawerPopup,
+	DrawerTitle,
+} from '@/components/ui/drawer'
+import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
+	errorMessage,
 	type HistoryEntry as HistoryRecord,
 	type TransferOutcome,
+	useClient,
 	useContacts,
 	useHistory,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { itemsTitle, toFace } from '@/lib/format'
+import { IS_MOBILE, IS_WEB } from '@/lib/platform'
+
+// Only desktop shells can show a file in its folder.
+const CAN_REVEAL = !IS_WEB && !IS_MOBILE
 
 const tones = {
 	completed: 'success',
@@ -50,7 +66,22 @@ export function HistoryPage2() {
 	const { t } = useTranslation()
 	const { data: records, error } = useHistory()
 	const devices = useContacts().data ?? []
-	// TODO(waft): open a received file's folder, and resend a stopped send, from its row.
+	const client = useClient()
+	const [openId, setOpenId] = useState<string | null>(null)
+	const open = records?.find((r) => r.id === openId)
+	const canResend = !!open?.sources.length
+	const revealPath = CAN_REVEAL ? open?.savedTo : null
+
+	const act = (run: () => Promise<unknown>) => {
+		setOpenId(null)
+		run().catch((error) =>
+			toastManager.add({
+				title: t('contacts.failed'),
+				description: errorMessage(error),
+				type: 'error',
+			})
+		)
+	}
 
 	const groups = useMemo(() => {
 		const byDay = new Map<string, HistoryEntry[]>()
@@ -85,6 +116,51 @@ export function HistoryPage2() {
 			) : (
 				<HistoryList groups={groups} />
 			)}
+
+			<Drawer open={!!open} onOpenChange={(o) => !o && setOpenId(null)}>
+				<DrawerPopup showBar>
+					{open && (
+						<>
+							<DrawerHeader>
+								<DrawerTitle>{itemsTitle(open.items)}</DrawerTitle>
+								<DrawerDescription>
+									{t(statusKeys[open.outcome.kind])} ·{' '}
+									{new Date(open.startedAtMs).toLocaleString(undefined, {
+										dateStyle: 'medium',
+										timeStyle: 'short',
+									})}
+								</DrawerDescription>
+							</DrawerHeader>
+							<DrawerFooter className="*:rounded-full">
+								{canResend && (
+									<Button
+										size="lg"
+										onClick={() => act(() => client.resend(open.id))}
+									>
+										{t('history.sendAgain')}
+									</Button>
+								)}
+								{revealPath && (
+									<Button
+										size="lg"
+										variant="secondary"
+										onClick={() => act(() => client.revealInFolder(revealPath))}
+									>
+										{t('history.showInFolder')}
+									</Button>
+								)}
+								<Button
+									size="lg"
+									variant="ghost"
+									onClick={() => setOpenId(null)}
+								>
+									{t('pairing.verification.close')}
+								</Button>
+							</DrawerFooter>
+						</>
+					)}
+				</DrawerPopup>
+			</Drawer>
 		</ScreenShell>
 	)
 }

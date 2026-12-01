@@ -1,22 +1,24 @@
 // The UI's names for the generated core types. Inputs use the `_Deserialize`
 // shape (what Rust accepts), outputs the `_Serialize` shape (what Rust sends).
 export type {
-	Contact,
 	ContactId,
 	ContactKind,
 	CoreError,
 	Direction,
 	Discoverability,
 	DownloadDir,
+	IncomingOffer,
 	InviteLink,
 	ItemSource,
 	ItemSummary,
 	MyDevice,
-	NearbyDevice,
+	NearbyUnavailable,
 	Offer,
-	OutboxEntry,
 	OutboxId,
 	OutboxState,
+	PairRequestId,
+	PairWaiting,
+	ReceiveConflict,
 	ReceiveSink,
 	Recipient,
 	RecipientState,
@@ -30,13 +32,21 @@ export type {
 } from './bindings'
 
 import type {
+	Contact_Serialize,
 	CoreEvent_Serialize,
 	HistoryEntry_Serialize,
+	NearbyDevice_Serialize,
+	OutboxEntry_Serialize,
+	PairRequest_Serialize,
 	Settings_Serialize,
 	SettingsPatch_Deserialize,
 } from './bindings'
 
+export type Contact = Contact_Serialize
 export type CoreEvent = CoreEvent_Serialize
 export type HistoryEntry = HistoryEntry_Serialize
+export type NearbyDevice = NearbyDevice_Serialize
+export type OutboxEntry = OutboxEntry_Serialize
+export type PairRequest = PairRequest_Serialize
 export type Settings = Settings_Serialize
 export type SettingsPatch = SettingsPatch_Deserialize

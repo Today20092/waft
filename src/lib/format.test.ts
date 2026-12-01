@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyTransferEvent, type Route } from '@/core'
-import { routeStatus } from './format'
+import { routeStatus, timeAgo } from './format'
 
 function running(route: Route) {
 	let state = applyTransferEvent(
@@ -18,7 +18,7 @@ function running(route: Route) {
 	)
 	state = applyTransferEvent(
 		state,
-		{ id: 't', change: { kind: 'route', route } },
+		{ id: 't', change: { kind: 'route', recipient: { kind: 'link' }, route } },
 		0
 	)
 	// 38 MB in the first second.
@@ -26,7 +26,12 @@ function running(route: Route) {
 		state,
 		{
 			id: 't',
-			change: { kind: 'progress', done: 38 * 1024 * 1024, total: 1 },
+			change: {
+				kind: 'progress',
+				recipient: { kind: 'link' },
+				done: 38 * 1024 * 1024,
+				total: 1,
+			},
 		},
 		1000
 	)
@@ -44,5 +49,13 @@ describe('routeStatus', () => {
 	it('waits 5 s before calling a route relayed, since it may go direct', () => {
 		expect(routeStatus(running('relay'), 1000)).toBeUndefined()
 		expect(routeStatus(running('relay'), 5000)).toBe('Via relay · 38 MB/s')
+	})
+})
+
+describe('timeAgo', () => {
+	it('picks the largest whole unit', () => {
+		expect(timeAgo(0, 30_000)).toBe('now')
+		expect(timeAgo(0, 2 * 3_600_000 + 5)).toBe('2 hours ago')
+		expect(timeAgo(0, 86_400_000)).toBe('yesterday')
 	})
 })

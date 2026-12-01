@@ -9,7 +9,7 @@ import { toastManager } from '@/components/ui/toast'
 import { errorMessage, useClient, useContacts, useMyDevice } from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
-import { setMyPhoto, squarePhoto, useMyPhoto } from '@/lib/photo'
+import { squarePhoto, useMyPhoto } from '@/lib/photo'
 import { presenceLabel } from './contacts'
 
 /** My profile: name, photo, my devices, Add device. */
@@ -46,9 +46,9 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	}
 
 	const pickPhoto = async (file: File | undefined) => {
-		if (!file) return setMyPhoto(undefined)
 		try {
-			setMyPhoto(await squarePhoto(file))
+			// An empty string removes the photo.
+			await client.patchSettings({ photo: file ? await squarePhoto(file) : '' })
 		} catch {
 			toastManager.add({ title: t('contacts.photoFailed'), type: 'error' })
 		}

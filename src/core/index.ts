@@ -5,16 +5,7 @@ export {
 	type WaftClient,
 	WaftError,
 } from './client'
-export {
-	answer,
-	type IncomingOffer,
-	type NearbyUnavailable,
-	type PairRequest,
-	type PromptEvent,
-	type ReceiveConflict,
-	useNearbyUnavailable,
-	usePrompts,
-} from './prompts'
+export { usePairWaiting, usePrompts } from './prompts'
 export {
 	CoreProvider,
 	useClient,
@@ -23,6 +14,7 @@ export {
 	useHistory,
 	useMyDevice,
 	useNearby,
+	useNearbyUnavailable,
 	useOutbox,
 	useSettings,
 } from './react'

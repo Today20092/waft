@@ -17,6 +17,7 @@ import {
 	useContacts,
 	useNearby,
 	useNearbyUnavailable,
+	usePairWaiting,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { copyText, toFace } from '@/lib/format'
@@ -24,6 +25,7 @@ import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
 import { ContactFace } from './ContactFace'
 import { ContactList } from './ContactList'
 import { NearbyFallback } from './NearbyFallback'
+import { VerificationSheet } from './PairRequestSheet'
 import { SettingsList } from './SettingsList'
 import { ShareLink } from './ShareLink'
 import { StatusNotice } from './StatusNotice'
@@ -341,8 +343,15 @@ function NearbyTab({
 	const client = useClient()
 	const devices = useNearby().data ?? []
 	const unavailableReason = useNearbyUnavailable()?.reason ?? null
-	const [pending, setPending] = useState<string | null>(null)
+	const [pending, setPending] = useState<{ id: string; name: string } | null>(
+		null
+	)
+	const [hidden, setHidden] = useState(false)
+	const [waiting, clearWaiting] = usePairWaiting()
 	const [scanned, setScanned] = useState(false)
+	// The code to compare arrives once the other device has picked up.
+	const code =
+		pending && waiting?.deviceId === pending.id ? waiting.code : undefined
 
 	// Hold the empty state through the first scan so it doesn't flash.
 	useEffect(() => {
@@ -387,11 +396,11 @@ function NearbyTab({
 	}
 
 	const add = async (endpointId: string, name: string) => {
-		setPending(endpointId)
+		clearWaiting()
+		setHidden(false)
+		setPending({ id: endpointId, name })
 		try {
 			await client.requestNearbyPair(endpointId)
-			// TODO(waft): show VerificationSheet with this device's code until they answer.
-			void name
 			onSent()
 		} catch {
 			toastManager.add({
@@ -405,11 +414,16 @@ function NearbyTab({
 
 	return (
 		<>
+			<VerificationSheet
+				target={code && !hidden ? pending : null}
+				code={code}
+				onClose={() => setHidden(true)}
+			/>
 			<ContactList
 				rows={devices.map((d) => {
 					const name = d.name || `${d.id.slice(0, 8)}…`
 					return {
-						contact: { name },
+						contact: { name, photo: d.photo ?? undefined },
 						status: t('contacts.add.onThisNetwork'),
 						trailing: (
 							<Button
