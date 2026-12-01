@@ -11,21 +11,21 @@ Legend: **pass** ran and worked · **n/a** the combination can't exist · **not 
 Two or three in-process Cores over loopback, through the `Core` interface. The relay never
 answers in tests, so every test runs on direct addresses and mDNS, like an offline LAN.
 
-| Case | Test | Result |
-| --- | --- | --- |
-| Paired send, resend from History | `pair_then_send_on_the_lan_and_resend_from_history` | pass (existing) |
-| Paired send after a restart (mDNS reconnect) | `after_a_restart_contacts_reconnect_over_mdns_and_send` | pass (existing) |
-| Pair by short code / by link / from Nearby | `pairing_by_short_code_works_without_a_relay`, `paired()`, `nearby()` | pass (existing) |
-| Link receive (incl. with the relay down) | `a_link_share_works_when_the_relay_never_comes_online` | pass (existing) |
-| Conflict: replace | `an_untrusted_offer_waits_and_replace_overwrites` | pass (existing) |
-| Conflict: keep both (`name (1).ext`) | `pair_then_send_on_the_lan_and_resend_from_history` | pass (existing) |
-| Cancel at the conflict question | `cancelling_at_the_conflict_question_drops_the_partial_download` | pass (existing) |
-| Multi-recipient send (`send_many` to two contacts) | `one_send_reaches_two_contacts` | pass (new) |
-| Nearby send, receiver accepts | `a_device_in_nearby_sends_after_its_receiver_accepts` | pass (new) |
-| Cancel mid-way, by receiver and by sender | `either_side_can_cancel_mid_way` | pass (new) |
-| Network change mid-transfer | `a_transfer_carries_on_through_a_network_change` | pass (new), weak: see below |
-| Cut-off download resumes when sent again | `a_cut_off_download_resumes_when_sent_again` | pass (new) |
-| 1 GiB | `a_gigabyte_arrives_intact` (`#[ignore]`) | pass (new): 57 s, about 3 GiB of temp files, removed on exit |
+| Case                                               | Test                                                                  | Result                                                       |
+| -------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Paired send, resend from History                   | `pair_then_send_on_the_lan_and_resend_from_history`                   | pass (existing)                                              |
+| Paired send after a restart (mDNS reconnect)       | `after_a_restart_contacts_reconnect_over_mdns_and_send`               | pass (existing)                                              |
+| Pair by short code / by link / from Nearby         | `pairing_by_short_code_works_without_a_relay`, `paired()`, `nearby()` | pass (existing)                                              |
+| Link receive (incl. with the relay down)           | `a_link_share_works_when_the_relay_never_comes_online`                | pass (existing)                                              |
+| Conflict: replace                                  | `an_untrusted_offer_waits_and_replace_overwrites`                     | pass (existing)                                              |
+| Conflict: keep both (`name (1).ext`)               | `pair_then_send_on_the_lan_and_resend_from_history`                   | pass (existing)                                              |
+| Cancel at the conflict question                    | `cancelling_at_the_conflict_question_drops_the_partial_download`      | pass (existing)                                              |
+| Multi-recipient send (`send_many` to two contacts) | `one_send_reaches_two_contacts`                                       | pass (new)                                                   |
+| Nearby send, receiver accepts                      | `a_device_in_nearby_sends_after_its_receiver_accepts`                 | pass (new)                                                   |
+| Cancel mid-way, by receiver and by sender          | `either_side_can_cancel_mid_way`                                      | pass (new)                                                   |
+| Network change mid-transfer                        | `a_transfer_carries_on_through_a_network_change`                      | pass (new), weak: see below                                  |
+| Cut-off download resumes when sent again           | `a_cut_off_download_resumes_when_sent_again`                          | pass (new)                                                   |
+| 1 GiB                                              | `a_gigabyte_arrives_intact` (`#[ignore]`)                             | pass (new): 57 s, about 3 GiB of temp files, removed on exit |
 
 Run the 1 GiB test with `cargo test -p waft-core a_gigabyte -- --ignored`. It is ignored by
 default so `cargo test` stays light. The five new default tests add about 12 s and use 128 MiB
@@ -56,34 +56,34 @@ The browser has no mDNS and no UDP, so it only ever has a relay address: its inv
 `addrs: [{"Relay": "https://use1-1.relay.n0.iroh.link./"}]`, and the Send screen reads "Via relay".
 That is why the LAN and Nearby cells are n/a.
 
-| Mode | Network | Direction | Result | Ran on |
-| --- | --- | --- | --- | --- |
-| Paired | LAN | either | n/a | browser is relay-only |
-| Paired | relay | Windows → browser | pass | Core harness hosted an invite link; browser joined by pasting it (Contacts → Add a contact → Link); host accepted; browser accepted the offer; the 3 MB file downloaded and matched byte for byte. Took 10–20 s after Accept |
-| Paired | relay | browser → Windows | pass | same pairing; browser picked the contact and sent; the Core harness accepted the offer; file matched byte for byte. Screen read "Via relay · about 120 KB/s", 3 MB in about 15 s |
-| Nearby | LAN | either | n/a | Add a contact → Nearby says "Nearby doesn't work in a browser" |
-| Nearby | relay | either | n/a | Nearby is mDNS only |
-| Link | LAN | either | n/a | browser is relay-only |
-| Link | relay | Windows → browser | pass | Core harness shared a file; browser pasted the link on Receive; browser download matched |
-| Link | relay | browser → Windows | pass | browser's "Share a link" gave a link; the Core harness received it; file matched |
+| Mode   | Network | Direction         | Result | Ran on                                                                                                                                                                                                                       |
+| ------ | ------- | ----------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Paired | LAN     | either            | n/a    | browser is relay-only                                                                                                                                                                                                        |
+| Paired | relay   | Windows → browser | pass   | Core harness hosted an invite link; browser joined by pasting it (Contacts → Add a contact → Link); host accepted; browser accepted the offer; the 3 MB file downloaded and matched byte for byte. Took 10–20 s after Accept |
+| Paired | relay   | browser → Windows | pass   | same pairing; browser picked the contact and sent; the Core harness accepted the offer; file matched byte for byte. Screen read "Via relay · about 120 KB/s", 3 MB in about 15 s                                             |
+| Nearby | LAN     | either            | n/a    | Add a contact → Nearby says "Nearby doesn't work in a browser"                                                                                                                                                               |
+| Nearby | relay   | either            | n/a    | Nearby is mDNS only                                                                                                                                                                                                          |
+| Link   | LAN     | either            | n/a    | browser is relay-only                                                                                                                                                                                                        |
+| Link   | relay   | Windows → browser | pass   | Core harness shared a file; browser pasted the link on Receive; browser download matched                                                                                                                                     |
+| Link   | relay   | browser → Windows | pass   | browser's "Share a link" gave a link; the Core harness received it; file matched                                                                                                                                             |
 
 ### Windows ↔ Windows (two desktop instances)
 
-| Mode | Network | Result | Ran on |
-| --- | --- | --- | --- |
-| Paired | LAN | pass | automated tests above (two Cores, one process, loopback + mDNS). Two real app windows: **not run**, the Tauri windows can't be driven from here |
-| Nearby | LAN | pass | automated (`a_device_in_nearby_sends_after_its_receiver_accepts`). App windows: **not run**, same reason |
-| Link | LAN | pass | automated (link receive tests). App windows: **not run** |
-| any | relay | not run for the app. The browser rows above exercise the relay with a Windows Core, but no Windows↔Windows pair did |
+| Mode   | Network | Result                                                                                                              | Ran on                                                                                                                                          |
+| ------ | ------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Paired | LAN     | pass                                                                                                                | automated tests above (two Cores, one process, loopback + mDNS). Two real app windows: **not run**, the Tauri windows can't be driven from here |
+| Nearby | LAN     | pass                                                                                                                | automated (`a_device_in_nearby_sends_after_its_receiver_accepts`). App windows: **not run**, same reason                                        |
+| Link   | LAN     | pass                                                                                                                | automated (link receive tests). App windows: **not run**                                                                                        |
+| any    | relay   | not run for the app. The browser rows above exercise the relay with a Windows Core, but no Windows↔Windows pair did |
 
 Both Windows instances would share one PC, which can't tell LAN from loopback anyway.
 
 ### Windows ↔ Android, Android ↔ browser
 
-| Pair | Mode × network | Result | Reason |
-| --- | --- | --- | --- |
+| Pair              | Mode × network                             | Result  | Reason                                                              |
+| ----------------- | ------------------------------------------ | ------- | ------------------------------------------------------------------- |
 | Windows ↔ Android | paired, Nearby, link × LAN, relay (6 rows) | not run | the emulator tools don't work on this machine (`device_open` fails) |
-| Android ↔ browser | paired, Nearby, link × LAN, relay (6 rows) | not run | same; Nearby and LAN are n/a for the browser side anyway |
+| Android ↔ browser | paired, Nearby, link × LAN, relay (6 rows) | not run | same; Nearby and LAN are n/a for the browser side anyway            |
 
 Not changed on this machine: network, firewall, router. A LAN-versus-relay choice was only
 possible where the transport decides it (the browser).
