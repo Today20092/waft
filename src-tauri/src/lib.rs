@@ -1,13 +1,18 @@
 //! The Tauri shell: one typed command per [`Core`] method, one typed event for
 //! every [`CoreEvent`]. No behaviour lives here.
 
+#[cfg(target_os = "android")]
+mod android;
+mod external;
 mod platform;
+#[cfg(desktop)]
+mod tray;
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Discoverability, FileStorage,
@@ -164,6 +169,122 @@ fn clear_history(core: CoreState<'_>) -> Result<()> {
     core.clear_history()
 }
 
+// Shell: things only the OS can do.
+
+fn shell_error(err: impl ToString) -> CoreError {
+    CoreError::Platform {
+        reason: err.to_string(),
+    }
+}
+
+/// Opens the system file picker (`media`: photos and videos) and describes the
+/// chosen files as items to send. Empty when the user cancels.
+#[tauri::command]
+#[specta::specta]
+async fn pick_files(app: AppHandle, media: bool) -> Result<Vec<SendItem>> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut dialog = app.dialog().file();
+        if media {
+            dialog = dialog.add_filter(
+                "Photos and videos",
+                &[
+                    "jpg", "jpeg", "png", "gif", "webp", "heic", "avif", "mp4", "mov", "mkv",
+                    "webm",
+                ],
+            );
+        }
+        dialog.pick_files(move |paths| {
+            let _ = tx.send(paths);
+        });
+        let paths = rx.await.map_err(shell_error)?.unwrap_or_default();
+        paths
+            .into_iter()
+            .map(|p| {
+                let path = p.into_path().map_err(shell_error)?;
+                external::item_for_path(&path).map_err(shell_error)
+            })
+            .collect()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(move || android::pick_files(media))
+            .await
+            .map_err(shell_error)?
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app, media);
+        Err(CoreError::Unimplemented {
+            feature: "iOS file picker".into(),
+        })
+    }
+}
+
+/// Opens the system folder picker. A path on desktop, a SAF tree URI on Android.
+#[tauri::command]
+#[specta::specta]
+async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog().file().pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
+        Ok(rx.await.map_err(shell_error)?.map(|p| p.to_string()))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(android::pick_directory)
+            .await
+            .map_err(shell_error)?
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        Err(CoreError::Unimplemented {
+            feature: "iOS folder picker".into(),
+        })
+    }
+}
+
+/// Shows a received file or folder selected in the system file manager.
+#[tauri::command]
+#[specta::specta]
+fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().reveal_item_in_dir(path).map_err(shell_error)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, path);
+        // TODO(waft): Android has no "reveal"; open the Downloads app instead.
+        Err(CoreError::Unimplemented {
+            feature: "reveal in folder".into(),
+        })
+    }
+}
+
+/// Items dropped or shared before the UI was listening (a share that launched
+/// the app). Call once at startup; later ones arrive as `ExternalItems` events.
+#[tauri::command]
+#[specta::specta]
+fn take_external_items() -> Vec<SendItem> {
+    external::take()
+}
+
+/// Android keeps a foreground service while this device should stay reachable.
+fn wants_presence(core: &Core) -> bool {
+    !core.contacts().is_empty() || core.settings().discoverability == Discoverability::Everyone
+}
+
 /// The command and event list. The wasm build mirrors these names in
 /// `crates/waft-web/src/lib.rs`.
 fn specta_builder() -> Builder<tauri::Wry> {
@@ -192,8 +313,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             cancel_outbox,
             list_history,
             clear_history,
+            pick_files,
+            pick_folder,
+            reveal_in_folder,
+            take_external_items,
         ])
-        .events(collect_events![CoreUpdate])
+        .events(collect_events![CoreUpdate, external::ExternalItems])
         .error_handling(ErrorHandlingMode::Result)
         // Byte counts stay far below 2^53.
         .dangerously_cast_bigints_to_number()
@@ -217,26 +342,35 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_bindings("../src/core/bindings.ts");
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(builder.invoke_handler())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(target_os = "android")]
+    let app = app.plugin(android::init());
+    app.invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
             let data_dir = app.path().app_data_dir()?;
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
-            let platform = Arc::new(platform::AppPlatform::new(data_dir));
+            let platform = Arc::new(platform::AppPlatform::new(app.handle().clone(), data_dir));
             let core = Arc::new(tauri::async_runtime::block_on(Core::start(
-                platform, storage,
+                platform.clone(),
+                storage,
             ))?);
+            platform.set_presence(wants_presence(&core));
 
             let mut events = core.subscribe();
             let handle = app.handle().clone();
+            let watched = core.clone();
             tauri::async_runtime::spawn(async move {
                 use tokio::sync::broadcast::error::RecvError;
                 loop {
                     match events.recv().await {
                         Ok(event) => {
+                            if matches!(event, CoreEvent::Contacts(_) | CoreEvent::Settings(_)) {
+                                platform.set_presence(wants_presence(&watched));
+                            }
                             let _ = CoreUpdate(event).emit(&handle);
                         }
                         Err(RecvError::Lagged(_)) => continue,
@@ -244,8 +378,39 @@ pub fn run() {
                     }
                 }
             });
-            // TODO(waft): on Android, call `core.network_changed()` from a
-            // ConnectivityManager callback (needs a small Kotlin plugin).
+            #[cfg(desktop)]
+            {
+                tray::init(app)?;
+                if let Some(window) = app.get_webview_window("main") {
+                    let handle = app.handle().clone();
+                    window.on_window_event(move |event| {
+                        if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+                            paths,
+                            ..
+                        }) = event
+                        {
+                            let items = paths
+                                .iter()
+                                .filter_map(|p| external::item_for_path(p).ok())
+                                .collect();
+                            external::offer(Some(&handle), items);
+                        }
+                    });
+                }
+            }
+            #[cfg(target_os = "android")]
+            {
+                // The plugin calls `core.network_changed()` and delivers shares.
+                android::attach(app.handle().clone(), core.clone());
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    use tauri_plugin_notification::{NotificationExt, PermissionState};
+                    let notifications = handle.notification();
+                    if notifications.permission_state().ok() != Some(PermissionState::Granted) {
+                        let _ = notifications.request_permission();
+                    }
+                });
+            }
             app.manage(core);
             Ok(())
         })
