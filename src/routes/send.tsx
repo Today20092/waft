@@ -439,7 +439,7 @@ export function SendPage() {
 									key={label}
 									type="button"
 									onClick={() => faceFirst && pickFor(faceFirst, browse)}
-									className="flex flex-col items-center gap-1.5 rounded-3xl bg-muted/60 py-4 text-sm active:scale-95"
+									className="flex flex-col items-center gap-1.5 rounded-3xl bg-muted/60 py-4 text-sm motion-safe:active:scale-95"
 								>
 									<PickerIcon weight="fill" className="size-6" />
 									{label}

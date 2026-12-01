@@ -222,14 +222,17 @@
 	}
 }
 
-/* biome-ignore-start lint/complexity/noImportantStyles: reduced motion must beat component animations */
+/* Reduced motion: drop spatial movement case by case and keep colour and
+   opacity changes (a blanket 0.01ms rule makes some animations jumpier and
+   freezes loading spinners). Toasts and motion/react handle themselves. */
 @media (prefers-reduced-motion: reduce) {
-	*,
-	::before,
-	::after {
-		animation-duration: 0.01ms !important;
-		animation-iteration-count: 1 !important;
-		transition-duration: 0.01ms !important;
+	/* Drawers fade instead of sliding. */
+	[data-slot="drawer-popup"],
+	[data-slot="drawer-viewport"] {
+		transition-property: opacity;
+	}
+	/* Spinners still say "working", just slowly. */
+	.animate-spin {
+		animation-duration: 3s;
 	}
 }
-/* biome-ignore-end lint/complexity/noImportantStyles: reduced motion must beat component animations */

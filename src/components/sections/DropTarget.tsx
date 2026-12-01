@@ -24,7 +24,7 @@ export function DropTarget({
 		<section
 			aria-label={t('sendScreen.dropLabel')}
 			className={cn(
-				'flex flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed px-4 text-center transition-colors',
+				'flex flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed px-4 text-center',
 				compact ? 'py-5' : 'py-10',
 				dragging ? 'border-primary bg-primary/10' : 'border-border bg-muted/30'
 			)}
