@@ -17,7 +17,7 @@ struct TestPlatform {
     secrets: Mutex<Vec<(String, Vec<u8>)>>,
     data: tempfile::TempDir,
     downloads: tempfile::TempDir,
-    notes: Mutex<Vec<String>>,
+    notes: Mutex<Vec<Notification>>,
 }
 
 impl TestPlatform {
@@ -52,7 +52,7 @@ impl Platform for TestPlatform {
     }
 
     fn notify(&self, note: Notification) {
-        self.notes.lock().unwrap().push(note.title);
+        self.notes.lock().unwrap().push(note);
     }
 
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
@@ -242,7 +242,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
             .notes
             .lock()
             .unwrap()
-            .contains(&"Received".to_owned())
+            .contains(&Notification::Received { count: 1 })
     })
     .await;
 
