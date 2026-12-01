@@ -11,6 +11,7 @@ mod event;
 mod history;
 mod nearby;
 mod net;
+mod notify;
 mod outbox;
 mod platform;
 mod settings;
@@ -91,6 +92,7 @@ impl Core {
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone()));
+        n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(nearby::run_discovery(weak));
         Ok(Self { inner })

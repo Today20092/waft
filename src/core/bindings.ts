@@ -11,23 +11,23 @@ export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	patchSettings: (patch: SettingsPatch_Deserialize, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("patch_settings", { patch }, options)),
 	myDevice: (options?: InvokeOptions) => __TAURI_INVOKE<MyDevice>("my_device", undefined, options),
-	listContacts: (options?: InvokeOptions) => __TAURI_INVOKE<Contact[]>("list_contacts", undefined, options),
-	pairByCode: (code: string, options?: InvokeOptions) => typedError<Contact, CoreError>(__TAURI_INVOKE("pair_by_code", { code }, options)),
-	pairByLink: (link: string, options?: InvokeOptions) => typedError<Contact, CoreError>(__TAURI_INVOKE("pair_by_link", { link }, options)),
+	listContacts: (options?: InvokeOptions) => __TAURI_INVOKE<Contact_Serialize[]>("list_contacts", undefined, options),
+	pairByCode: (code: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_code", { code }, options)),
+	pairByLink: (link: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_link", { link }, options)),
 	createInviteLink: (options?: InvokeOptions) => typedError<InviteLink, CoreError>(__TAURI_INVOKE("create_invite_link", undefined, options)),
 	renameContact: (id: ContactId, name: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("rename_contact", { id, name }, options)),
 	setContactTrusted: (id: ContactId, trusted: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_trusted", { id, trusted }, options)),
 	setContactKind: (id: ContactId, kind: ContactKind, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_kind", { id, kind }, options)),
 	setContactBlocked: (id: ContactId, blocked: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_blocked", { id, blocked }, options)),
 	forgetContact: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("forget_contact", { id }, options)),
-	listNearby: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyDevice[]>("list_nearby", undefined, options),
+	listNearby: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyDevice_Serialize[]>("list_nearby", undefined, options),
 	setDiscoverability: (value: Discoverability, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("set_discoverability", { value }, options)),
 	requestNearbyPair: (deviceId: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("request_nearby_pair", { deviceId }, options)),
 	send: (items: SendItem[], to: Recipient, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),
 	cancelTransfer: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_transfer", { id }, options)),
-	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry[]>("list_outbox", undefined, options),
-	enqueueOutbox: (contact: ContactId, items: SendItem[], options?: InvokeOptions) => typedError<OutboxEntry, CoreError>(__TAURI_INVOKE("enqueue_outbox", { contact, items }, options)),
+	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry_Serialize[]>("list_outbox", undefined, options),
+	enqueueOutbox: (contact: ContactId, items: SendItem[], options?: InvokeOptions) => typedError<OutboxEntry_Serialize, CoreError>(__TAURI_INVOKE("enqueue_outbox", { contact, items }, options)),
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
@@ -54,17 +54,7 @@ export const events = {
 };
 
 /* Types */
-export type Contact = {
-	id: ContactId,
-	name: string,
-	kind: ContactKind,
-	/**  Trusted contacts can send without a prompt. */
-	trusted: boolean,
-	/**  Blocked contacts can't reach this device; they stay listed so the block sticks. */
-	blocked: boolean,
-	pairedAtMs: number,
-	online: boolean,
-};
+export type Contact = Contact_Serialize | Contact_Deserialize;
 
 /**  A contact's device key (its iroh endpoint id). */
 export type ContactId = string;
@@ -74,6 +64,42 @@ export type ContactKind =
 "myDevice" | 
 /**  Someone else's device. */
 "person";
+
+export type Contact_Deserialize = {
+	id: ContactId,
+	name: string,
+	kind: ContactKind,
+	/**  Trusted contacts can send without a prompt. */
+	trusted: boolean,
+	/**  Blocked contacts can't reach this device; they stay listed so the block sticks. */
+	blocked: boolean,
+	pairedAtMs: number,
+	online: boolean,
+	/**  When the contact was last connected; `None` if never since pairing. */
+	lastSeenMs?: number | null,
+	/**  The contact's own profile photo (an image data URL). */
+	photo?: string | null,
+	/**  The name was set here, so the contact's own profile name no longer replaces it. */
+	renamed?: boolean,
+};
+
+export type Contact_Serialize = {
+	id: ContactId,
+	name: string,
+	kind: ContactKind,
+	/**  Trusted contacts can send without a prompt. */
+	trusted: boolean,
+	/**  Blocked contacts can't reach this device; they stay listed so the block sticks. */
+	blocked: boolean,
+	pairedAtMs: number,
+	online: boolean,
+	/**  When the contact was last connected; `None` if never since pairing. */
+	lastSeenMs: number | null,
+	/**  The contact's own profile photo (an image data URL). */
+	photo: string | null,
+	/**  The name was set here, so the contact's own profile name no longer replaces it. */
+	renamed: boolean,
+};
 
 /**
  *  Every error the core reports to a shell or the UI.
@@ -104,13 +130,29 @@ export type CoreEvent = CoreEvent_Serialize | CoreEvent_Deserialize;
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact[] } | { kind: "nearby"; data: NearbyDevice[] } | { kind: "outbox"; data: OutboxEntry[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize };
+export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Deserialize[] } | 
+/**  A device wants to send; the transfer waits for `respond_to_offer`. */
+{ kind: "incomingOffer"; data: IncomingOffer } | 
+/**  A pairing waits for `respond_to_pair_request`. */
+{ kind: "pairRequest"; data: PairRequest_Deserialize } | 
+/**  A receive waits for `resolve_conflict`. */
+{ kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
+/**  Why Nearby can't run here; `None` once it runs again. */
+{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact[] } | { kind: "nearby"; data: NearbyDevice[] } | { kind: "outbox"; data: OutboxEntry[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize };
+export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Serialize[] } | 
+/**  A device wants to send; the transfer waits for `respond_to_offer`. */
+{ kind: "incomingOffer"; data: IncomingOffer } | 
+/**  A pairing waits for `respond_to_pair_request`. */
+{ kind: "pairRequest"; data: PairRequest_Serialize } | 
+/**  A receive waits for `resolve_conflict`. */
+{ kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
+/**  Why Nearby can't run here; `None` once it runs again. */
+{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize };
 
 /**  Carries every core event to the UI. */
 export type CoreUpdate = CoreUpdate_Serialize | CoreUpdate_Deserialize;
@@ -152,6 +194,10 @@ export type HistoryEntry_Deserialize = {
 	outcome: TransferOutcome,
 	startedAtMs: number,
 	finishedAtMs: number,
+	/**  What was sent, so the row can be sent again. Empty for receives. */
+	sources?: SendItem[],
+	/**  Where received items were saved (a file, or the folder for several). */
+	savedTo?: string | null,
 };
 
 export type HistoryEntry_Serialize = {
@@ -164,11 +210,30 @@ export type HistoryEntry_Serialize = {
 	outcome: TransferOutcome,
 	startedAtMs: number,
 	finishedAtMs: number,
+	/**  What was sent, so the row can be sent again. Empty for receives. */
+	sources: SendItem[],
+	/**  Where received items were saved (a file, or the folder for several). */
+	savedTo: string | null,
 };
 
-/**  A link that lets someone pair with this device. */
+/**
+ *  A device wants to send; answer with `respond_to_offer`. The transfer has
+ *  already emitted `Started`.
+ */
+export type IncomingOffer = {
+	id: TransferId,
+	/**  The sender: a contact, or for a Nearby device its device id. */
+	from: ContactId,
+	items: ItemSummary[],
+};
+
+/**
+ *  A one-time invitation to pair with this device, valid for 10 minutes: a link
+ *  (also shown as a QR code) and a short code to type in person.
+ */
 export type InviteLink = {
 	url: string,
+	code: string,
 	expiresAtMs: number,
 };
 
@@ -193,22 +258,53 @@ export type MyDevice = {
 };
 
 /**  An unpaired device seen on the local network. */
-export type NearbyDevice = {
+export type NearbyDevice = NearbyDevice_Serialize | NearbyDevice_Deserialize;
+
+/**  An unpaired device seen on the local network. */
+export type NearbyDevice_Deserialize = {
 	id: string,
 	name: string,
+	photo?: string | null,
 };
 
-/**  What a receiver is offered: a link or QR ticket, or an incoming request. */
+/**  An unpaired device seen on the local network. */
+export type NearbyDevice_Serialize = {
+	id: string,
+	name: string,
+	photo: string | null,
+};
+
+/**  Why Nearby can't run here (multicast blocked, no network). */
+export type NearbyUnavailable = {
+	/**  The network stack's own words, for a details line. */
+	reason: string,
+};
+
+/**  A link or QR ticket to receive from. */
 export type Offer = {
 	ticket: string,
 };
 
-export type OutboxEntry = {
+export type OutboxEntry = OutboxEntry_Serialize | OutboxEntry_Deserialize;
+
+export type OutboxEntry_Deserialize = {
 	id: OutboxId,
 	contact: ContactId,
 	items: SendItem[],
 	state: OutboxState,
 	createdAtMs: number,
+	/**  When the current 7-day wait started (creation, or the last "keep"). */
+	waitingSinceMs?: number,
+};
+
+export type OutboxEntry_Serialize = {
+	id: OutboxId,
+	contact: ContactId,
+	items: SendItem[],
+	state: OutboxState,
+	createdAtMs: number,
+	/**  When the current 7-day wait started (creation, or the last "keep"). */
+	waitingSinceMs: number,
 };
 
 export type OutboxId = string;
@@ -217,7 +313,57 @@ export type OutboxState =
 /**  Waiting for the contact to come online. */
 { kind: "queued" } | 
 /**  A transfer is running for this entry. */
-{ kind: "delivering"; transfer: TransferId };
+{ kind: "delivering"; transfer: TransferId } | 
+/**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
+{ kind: "stale" };
+
+/**
+ *  A pairing this device must answer with `respond_to_pair_request`: someone
+ *  redeemed an invite or asked from Nearby, or (when joining by short code)
+ *  this device confirms the codes match.
+ */
+export type PairRequest = PairRequest_Serialize | PairRequest_Deserialize;
+
+export type PairRequestId = string;
+
+/**
+ *  A pairing this device must answer with `respond_to_pair_request`: someone
+ *  redeemed an invite or asked from Nearby, or (when joining by short code)
+ *  this device confirms the codes match.
+ */
+export type PairRequest_Deserialize = {
+	id: PairRequestId,
+	deviceId: string,
+	name: string,
+	photo?: string | null,
+	/**  The code both screens show; `None` when they redeemed an invite link. */
+	code?: string | null,
+	viaLink: boolean,
+};
+
+/**
+ *  A pairing this device must answer with `respond_to_pair_request`: someone
+ *  redeemed an invite or asked from Nearby, or (when joining by short code)
+ *  this device confirms the codes match.
+ */
+export type PairRequest_Serialize = {
+	id: PairRequestId,
+	deviceId: string,
+	name: string,
+	photo: string | null,
+	/**  The code both screens show; `None` when they redeemed an invite link. */
+	code: string | null,
+	viaLink: boolean,
+};
+
+/**
+ *  A receive would write over files that already exist; answer with
+ *  `resolve_conflict` (replace, or keep both as "name (1).ext").
+ */
+export type ReceiveConflict = {
+	transfer: TransferId,
+	names: string[],
+};
 
 /**  Where received items go. */
 export type ReceiveSink = 
@@ -266,6 +412,8 @@ export type SettingsPatch_Deserialize = {
 	theme?: Theme | null,
 	notifications?: boolean | null,
 	autoAcceptFromMyDevices?: boolean | null,
+	/**  A new photo as an image data URL; an empty string removes it. */
+	photo?: string | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -276,6 +424,8 @@ export type SettingsPatch_Serialize = {
 	theme: Theme | null,
 	notifications: boolean | null,
 	autoAcceptFromMyDevices: boolean | null,
+	/**  A new photo as an image data URL; an empty string removes it. */
+	photo: string | null,
 };
 
 export type Settings_Deserialize = {
@@ -287,6 +437,8 @@ export type Settings_Deserialize = {
 	notifications?: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices?: boolean,
+	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
+	photo?: string | null,
 };
 
 export type Settings_Serialize = {
@@ -298,11 +450,15 @@ export type Settings_Serialize = {
 	notifications: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices: boolean,
+	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
+	photo: string | null,
 };
 
 export type Theme = "system" | "light" | "dark";
 
-export type TransferChange = { kind: "started"; direction: Direction; items: ItemSummary[]; recipients: Recipient[] } | { kind: "progress"; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState } | { kind: "route"; route: Route } | 
+export type TransferChange = { kind: "started"; direction: Direction; items: ItemSummary[]; recipients: Recipient[] } | 
+/**  Bytes moved for one recipient (for a receive: the sender). */
+{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState } | { kind: "route"; recipient: Recipient; route: Route } | 
 /**  A Link send is ready: anyone with `url` can receive. */
 { kind: "linkReady"; url: string } | { kind: "finished"; outcome: TransferOutcome };
 
