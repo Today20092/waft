@@ -875,6 +875,53 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
     b.core.shutdown().await;
 }
 
+/// Every file under `dir` at least `size` bytes long.
+fn files_of_size(dir: &std::path::Path, size: u64) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(files_of_size(&path, size));
+        } else if entry.metadata().unwrap().len() >= size {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_received_file_is_moved_out_of_the_store_not_copied() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // Past the 16 KiB the store keeps inline, so it gets a data file.
+    let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let sent = b.file("big.bin", &body);
+    b.core.send(vec![sent], Recipient::Link).await.unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("big.bin"), body);
+    assert_eq!(
+        files_of_size(a.platform.data.path(), 200_000),
+        Vec::<PathBuf>::new()
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_receive_streams_each_file_into_the_sink() {
     let mut a = Device::start("Alpha").await;
