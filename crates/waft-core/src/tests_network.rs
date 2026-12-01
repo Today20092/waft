@@ -581,6 +581,57 @@ async fn a_link_with_an_oversized_list_of_files_is_refused() {
     b.core.shutdown().await;
 }
 
+/// A folder link: a symlink, or on Windows a junction (needs no admin rights).
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_saved_through_a_link_in_the_download_folder() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let outside = tempfile::tempdir().unwrap();
+    link_dir(outside.path(), &a.platform.downloads.path().join("docs"));
+
+    let folder = b.platform.data.path().join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), b"a").unwrap();
+    let item = SendItem {
+        name: "docs".into(),
+        size: 1,
+        source: ItemSource::Path {
+            path: folder.to_string_lossy().into_owned(),
+        },
+    };
+    let (sent, url) = b.share(item).await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    let outcome = a.finished(&got).await;
+    assert!(
+        matches!(&outcome, TransferOutcome::Failed { error } if error.to_string().contains("through a link")),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_outbox_delivers_when_the_contact_comes_back() {
     let (mut a, mut b) = paired().await;
