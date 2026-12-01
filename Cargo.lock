@@ -6936,6 +6936,7 @@ dependencies = [
  "tauri-specta",
  "tokio",
  "waft-core",
+ "windows",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]

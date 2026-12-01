@@ -55,6 +55,12 @@ export const commands = {
 	 *  the app). Call once at startup; later ones arrive as `ExternalItems` events.
 	 */
 	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<SendItem[]>("take_external_items", undefined, options),
+	/**  Whether this device's firewall keeps others from connecting to Waft. */
+	firewallBlocksWaft: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("firewall_blocks_waft", undefined, options)),
+	/**  Asks Windows (a UAC prompt) to let other devices connect to Waft. */
+	allowThroughFirewall: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("allow_through_firewall", undefined, options)),
+	/**  Opens Windows' "Allow an app through the firewall" page. */
+	openFirewallSettings: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("open_firewall_settings", undefined, options)),
 };
 
 /** Events */
