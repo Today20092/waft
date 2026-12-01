@@ -29,7 +29,8 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                 name: this.contacts.get(&offer.from).map(|c| c.name),
                 count: offer.items.len() as u32,
             }),
-            CoreEvent::PairRequest(request) => {
+            // Not for a pairing this device started: its user is looking at it.
+            CoreEvent::PairRequest(request) if request.incoming => {
                 Some(Notification::PairRequest { name: request.name })
             }
             CoreEvent::Transfer(TransferEvent { id, change }) => match change {
@@ -128,20 +129,25 @@ mod tests {
         let error = CoreError::Network {
             reason: "timed out".into(),
         };
+        let pair_request = |name: &str, incoming| {
+            CoreEvent::PairRequest(PairRequest {
+                id: crate::PairRequestId(name.into()),
+                device_id: name.into(),
+                name: name.into(),
+                photo: None,
+                code: None,
+                via_link: false,
+                incoming,
+            })
+        };
         for event in [
             CoreEvent::IncomingOffer(IncomingOffer {
                 id: TransferId("offer".into()),
                 from: ContactId("stranger".into()),
                 items: vec![],
             }),
-            CoreEvent::PairRequest(PairRequest {
-                id: crate::PairRequestId("p".into()),
-                device_id: "bravo".into(),
-                name: "Bravo".into(),
-                photo: None,
-                code: None,
-                via_link: false,
-            }),
+            pair_request("Bravo", true),
+            pair_request("Mine", false),
             started("in", Direction::Receive),
             finished("in", TransferOutcome::Completed),
             started("out", Direction::Send),

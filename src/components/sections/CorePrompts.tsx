@@ -56,6 +56,7 @@ export function CorePrompts() {
 					who: { name: pair.name, photo: pair.photo ?? undefined },
 					code: pair.code ?? undefined,
 					viaLink: pair.viaLink,
+					outgoing: !pair.incoming,
 				}}
 				onRespond={(accept) => fail(prompts.respondToPair(accept))}
 			/>
