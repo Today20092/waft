@@ -1,12 +1,18 @@
 //! Files that reach Waft from outside the UI: dropped on the window (desktop)
 //! or shared from another app (Android). The UI gets them as one typed event.
 
+#[cfg(desktop)]
+use std::path::PathBuf;
+#[cfg(desktop)]
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
 use tauri_specta::Event;
+#[cfg(desktop)]
+use waft_core::Core;
 use waft_core::SendItem;
 
 /// Items dropped on the window or shared from another app, ready to send.
@@ -40,24 +46,16 @@ pub fn take() -> Vec<SendItem> {
         .unwrap_or_default()
 }
 
-/// Describes a file or folder on disk as a [`SendItem`].
+/// Offers dropped files and folders, one at a time so that one the core can't
+/// read doesn't take the others with it.
 #[cfg(desktop)]
-pub fn item_for_path(path: &std::path::Path) -> std::io::Result<SendItem> {
-    fn size(path: &std::path::Path) -> std::io::Result<u64> {
-        let meta = std::fs::metadata(path)?;
-        if !meta.is_dir() {
-            return Ok(meta.len());
+pub async fn offer_paths(app: AppHandle, core: Arc<Core>, paths: Vec<PathBuf>) {
+    let mut items = Vec::new();
+    for path in paths {
+        match core.describe_paths(vec![path.display().to_string()]).await {
+            Ok(described) => items.extend(described),
+            Err(err) => eprintln!("waft: dropped item skipped: {err}"),
         }
-        std::fs::read_dir(path)?.try_fold(0, |sum, entry| Ok(sum + size(&entry?.path())?))
     }
-    Ok(SendItem {
-        name: path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string()),
-        size: size(path)?,
-        source: waft_core::ItemSource::Path {
-            path: path.display().to_string(),
-        },
-    })
+    offer(Some(&app), items);
 }

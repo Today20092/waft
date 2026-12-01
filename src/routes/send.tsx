@@ -49,16 +49,23 @@ const UNDO_SECONDS = 5
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i
 const VIDEO = /\.(mp4|mov|mkv|avi|webm|m4v)$/i
 
-function toItem(item: SendItem): Item {
+function toItem(
+	item: SendItem,
+	t: ReturnType<typeof useTranslation>['t']
+): Item {
+	const { name, files } = item
+	const size = formatFileSize(item.size)
+	if (files != null)
+		return {
+			name,
+			size,
+			kind: 'folder',
+			detail: t('incomingRequest.files', { count: files }),
+		}
 	return {
-		name: item.name,
-		// TODO(waft): sizes for picked paths come from the core once it reads files.
-		size: item.size > 0 ? formatFileSize(item.size) : '…',
-		kind: IMAGE.test(item.name)
-			? 'image'
-			: VIDEO.test(item.name)
-				? 'video'
-				: 'file',
+		name,
+		size,
+		kind: IMAGE.test(name) ? 'image' : VIDEO.test(name) ? 'video' : 'file',
 	}
 }
 
@@ -367,8 +374,8 @@ export function SendPage() {
 						title={t('sendScreen.items', {
 							count: items.length,
 						})}
-						total={total ? formatFileSize(total) : '…'}
-						items={items.map(toItem)}
+						total={formatFileSize(total)}
+						items={items.map((item) => toItem(item, t))}
 					/>
 				)}
 				{devices.length ? (
