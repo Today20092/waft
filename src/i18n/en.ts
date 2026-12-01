@@ -71,7 +71,9 @@ export const en = {
 	'receiveScreen.sender': 'Sender',
 	'receiveScreen.saveTo': 'Save to',
 	'receiveScreen.downloads': 'Downloads',
-	'receiveScreen.pickedFolder': 'The folder you picked',
+	'receiveScreen.useDownloads': 'Use Downloads instead',
+	'receiveScreen.savingToDownloads': 'Saving to Downloads',
+	'receiveScreen.folderUnavailable': "Waft can't save to “{name}” right now.",
 	'receiveScreen.iosTitle': 'Keep Waft open',
 	'receiveScreen.iosBody':
 		'iPhone pauses apps in the background, so stay on this screen until it finishes.',
