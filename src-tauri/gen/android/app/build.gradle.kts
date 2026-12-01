@@ -14,6 +14,19 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release signing: environment first, else the git-ignored ../keystore.properties.
+// Without WAFT_KEYSTORE_PATH the release APK is left unsigned.
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
+// Empty counts as unset: CI passes a missing secret as an empty variable.
+fun signingValue(name: String): String? =
+    providers.environmentVariable(name).orNull?.ifEmpty { null } ?: keystoreProperties.getProperty(name)
+
 android {
     compileSdk = 37
     namespace = "app.usewaft.android"
@@ -24,6 +37,16 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        signingValue("WAFT_KEYSTORE_PATH")?.let { path ->
+            create("release") {
+                storeFile = rootProject.file(path)
+                storePassword = signingValue("WAFT_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("WAFT_KEY_ALIAS")
+                keyPassword = signingValue("WAFT_KEY_PASSWORD")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +62,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                enable = true
             }
