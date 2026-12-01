@@ -44,6 +44,11 @@ class ActiveArgs {
 }
 
 @InvokeArg
+class OpenArgs {
+  lateinit var uri: String
+}
+
+@InvokeArg
 class SaveArgs {
   lateinit var path: String
   lateinit var name: String
@@ -180,6 +185,21 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(response)
   }
 
+  /** Opens a content URI to send; Rust takes ownership of the descriptor. */
+  @Command
+  fun openFile(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenArgs::class.java)
+    try {
+      val pfd = activity.contentResolver.openFileDescriptor(Uri.parse(args.uri), "r")
+        ?: error("could not open ${args.uri}")
+      val response = JSObject()
+      response.put("fd", pfd.detachFd())
+      invoke.resolve(response)
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "could not open ${args.uri}")
+    }
+  }
+
   /** Moves a received file from app storage into Downloads or a picked folder. */
   @Command
   fun saveReceived(invoke: Invoke) {
@@ -197,30 +217,37 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   private fun save(args: SaveArgs): Uri {
     val resolver = activity.contentResolver
-    val extension = args.name.substringAfterLast('.', "").lowercase()
+    // "Trip/a.jpg": a file inside a sent folder.
+    val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
+    val name = args.name.substringAfterLast('/')
+    val extension = name.substringAfterLast('.', "").lowercase()
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
       ?: "application/octet-stream"
     val pending = args.treeUri == null && Build.VERSION.SDK_INT >= 29
     val target: Uri = when {
       args.treeUri != null -> {
         val tree = Uri.parse(args.treeUri)
-        val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        DocumentsContract.createDocument(resolver, dir, mime, args.name)
+        var dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        for (folder in folders) dir = childFolder(tree, dir, folder)
+        DocumentsContract.createDocument(resolver, dir, mime, name)
       }
       pending -> {
         val values = ContentValues().apply {
-          put(MediaStore.Downloads.DISPLAY_NAME, args.name)
+          put(MediaStore.Downloads.DISPLAY_NAME, name)
           put(MediaStore.Downloads.MIME_TYPE, mime)
           put(MediaStore.Downloads.IS_PENDING, 1)
+          if (folders.isNotEmpty()) {
+            put(MediaStore.Downloads.RELATIVE_PATH, (listOf(Environment.DIRECTORY_DOWNLOADS) + folders).joinToString("/"))
+          }
         }
         resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
       }
       else -> {
         // Android 9 and older: the public folder, with WRITE_EXTERNAL_STORAGE.
         @Suppress("DEPRECATION")
-        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folders.joinToString("/"))
         dir.mkdirs()
-        Uri.fromFile(freeFile(dir, args.name))
+        Uri.fromFile(freeFile(dir, name))
       }
     } ?: error("could not create ${args.name}")
 
@@ -232,6 +259,26 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     // Only after a full copy, so a failure never loses the file.
     source.delete()
     return target
+  }
+
+  /** The folder `name` inside `parent` (a document in `tree`), created if missing. */
+  private fun childFolder(tree: Uri, parent: Uri, name: String): Uri {
+    val resolver = activity.contentResolver
+    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
+    val columns = arrayOf(
+      DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+      DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+      DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    resolver.query(children, columns, null, null, null)?.use { cursor ->
+      while (cursor.moveToNext()) {
+        if (cursor.getString(1) == name && cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+          return DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
+        }
+      }
+    }
+    return DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
+      ?: error("could not create folder $name")
   }
 
   /** `name`, or `name (2)`, `name (3)`… so an existing download is never overwritten. */

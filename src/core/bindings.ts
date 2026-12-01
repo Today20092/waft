@@ -31,6 +31,13 @@ export const commands = {
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
+	sendMany: (items: SendItem[], to: Recipient[], options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send_many", { items, to }, options)),
+	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
+	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
+	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
+	nearbyUnavailable: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyUnavailable | null>("nearby_unavailable", undefined, options),
+	keepOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("keep_outbox", { id }, options)),
+	resend: (id: TransferId, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("resend", { id }, options)),
 	/**
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
 	 *  chosen files as items to send. Empty when the user cancels.
@@ -135,6 +142,13 @@ export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | 
 { kind: "incomingOffer"; data: IncomingOffer } | 
 /**  A pairing waits for `respond_to_pair_request`. */
 { kind: "pairRequest"; data: PairRequest_Deserialize } | 
+/**
+ *  A pair request is no longer waiting (answered, timed out, or the other
+ *  side gave up): close its sheet.
+ */
+{ kind: "pairRequestClosed"; data: PairRequestId } | 
+/**  This device asked a Nearby device to pair: show this code until it answers. */
+{ kind: "pairWaiting"; data: PairWaiting } | 
 /**  A receive waits for `resolve_conflict`. */
 { kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
@@ -149,6 +163,13 @@ export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { 
 { kind: "incomingOffer"; data: IncomingOffer } | 
 /**  A pairing waits for `respond_to_pair_request`. */
 { kind: "pairRequest"; data: PairRequest_Serialize } | 
+/**
+ *  A pair request is no longer waiting (answered, timed out, or the other
+ *  side gave up): close its sheet.
+ */
+{ kind: "pairRequestClosed"; data: PairRequestId } | 
+/**  This device asked a Nearby device to pair: show this code until it answers. */
+{ kind: "pairWaiting"; data: PairWaiting } | 
 /**  A receive waits for `resolve_conflict`. */
 { kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
@@ -354,6 +375,12 @@ export type PairRequest_Serialize = {
 	/**  The code both screens show; `None` when they redeemed an invite link. */
 	code: string | null,
 	viaLink: boolean,
+};
+
+/**  The code to show while a device this one asked from Nearby decides. */
+export type PairWaiting = {
+	deviceId: string,
+	code: string,
 };
 
 /**
