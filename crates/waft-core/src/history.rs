@@ -25,7 +25,8 @@ pub struct HistoryEntry {
     pub direction: Direction,
     pub items: Vec<ItemSummary>,
     pub recipients: Vec<Recipient>,
-    /// The last route seen; `None` if bytes never moved.
+    /// The route that carried most bytes (the last one seen if none were
+    /// counted); `None` if no route was ever seen.
     pub route: Option<Route>,
     pub outcome: TransferOutcome,
     pub started_at_ms: u64,
@@ -51,7 +52,23 @@ struct Running {
     items: Vec<ItemSummary>,
     recipients: Vec<Recipient>,
     route: Option<Route>,
+    /// Per recipient: its current route and the bytes it had moved so far.
+    paths: HashMap<Recipient, (Route, u64)>,
+    /// Bytes carried on each route.
+    carried: Vec<(Route, u64)>,
     started_at_ms: u64,
+}
+
+impl Running {
+    /// The route that carried most bytes, else the last one seen.
+    fn main_route(&self) -> Option<Route> {
+        self.carried
+            .iter()
+            .filter(|(_, bytes)| *bytes > 0)
+            .max_by_key(|(_, bytes)| *bytes)
+            .map(|(route, _)| *route)
+            .or(self.route)
+    }
 }
 
 pub(crate) struct History {
@@ -115,13 +132,33 @@ impl History {
                         items: items.clone(),
                         recipients: recipients.clone(),
                         route: None,
+                        paths: HashMap::new(),
+                        carried: Vec::new(),
                         started_at_ms: now_ms(),
                     },
                 );
             }
-            TransferChange::Route { route, .. } => {
+            TransferChange::Route { recipient, route } => {
                 if let Some(r) = running.get_mut(&event.id) {
                     r.route = Some(*route);
+                    r.paths.entry(recipient.clone()).or_insert((*route, 0)).0 = *route;
+                }
+            }
+            TransferChange::Progress {
+                recipient, done, ..
+            } => {
+                let Some(r) = running.get_mut(&event.id) else {
+                    return;
+                };
+                let Some((route, seen)) = r.paths.get_mut(recipient) else {
+                    return;
+                };
+                let moved = done.saturating_sub(*seen);
+                *seen = (*seen).max(*done);
+                let route = *route;
+                match r.carried.iter_mut().find(|(k, _)| *k == route) {
+                    Some((_, bytes)) => *bytes += moved,
+                    None => r.carried.push((route, moved)),
                 }
             }
             TransferChange::Finished { outcome } => {
@@ -129,13 +166,14 @@ impl History {
                     return;
                 };
                 drop(running);
+                let route = r.main_route();
                 let details = lock(&self.details).remove(&event.id).unwrap_or_default();
                 self.push(HistoryEntry {
                     id: event.id.clone(),
                     direction: r.direction,
                     items: r.items,
                     recipients: r.recipients,
-                    route: r.route,
+                    route,
                     outcome: outcome.clone(),
                     started_at_ms: r.started_at_ms,
                     finished_at_ms: now_ms(),
@@ -143,9 +181,7 @@ impl History {
                     saved_to: details.saved_to,
                 });
             }
-            TransferChange::Progress { .. }
-            | TransferChange::Recipient { .. }
-            | TransferChange::LinkReady { .. } => {}
+            TransferChange::Recipient { .. } | TransferChange::LinkReady { .. } => {}
         }
     }
 
@@ -204,40 +240,53 @@ mod tests {
         event(id, TransferChange::Finished { outcome })
     }
 
-    #[test]
-    fn records_a_finished_transfer_with_its_last_route() {
-        let (h, _) = history();
-        h.record(&started("a"));
-        h.record(&event(
-            "a",
+    fn route(id: &str, route: Route) -> TransferEvent {
+        event(
+            id,
             TransferChange::Route {
                 recipient: Recipient::Link,
-                route: Route::Relay,
+                route,
             },
-        ));
-        h.record(&event(
-            "a",
-            TransferChange::Route {
-                recipient: Recipient::Link,
-                route: Route::Direct,
-            },
-        ));
-        h.record(&event(
-            "a",
+        )
+    }
+
+    fn progress(id: &str, done: u64) -> TransferEvent {
+        event(
+            id,
             TransferChange::Progress {
                 recipient: Recipient::Link,
-                done: 5,
+                done,
                 total: 10,
             },
-        ));
+        )
+    }
+
+    #[test]
+    fn records_a_finished_transfer_with_the_route_that_carried_most_bytes() {
+        let (h, _) = history();
+        h.record(&started("a"));
+        h.record(&route("a", Route::Relay));
+        h.record(&progress("a", 7));
+        h.record(&route("a", Route::Direct));
+        h.record(&progress("a", 10));
         assert!(h.list().is_empty(), "nothing is recorded until it finishes");
         h.record(&finished("a", TransferOutcome::Completed));
 
         let entries = h.list();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].route, Some(Route::Direct));
+        assert_eq!(entries[0].route, Some(Route::Relay));
         assert_eq!(entries[0].items[0].name, "photo.jpg");
         assert!(entries[0].finished_at_ms >= entries[0].started_at_ms);
+    }
+
+    #[test]
+    fn without_bytes_the_last_route_is_recorded() {
+        let (h, _) = history();
+        h.record(&started("a"));
+        h.record(&route("a", Route::Relay));
+        h.record(&route("a", Route::Local));
+        h.record(&finished("a", TransferOutcome::Completed));
+        assert_eq!(h.list()[0].route, Some(Route::Local));
     }
 
     #[test]

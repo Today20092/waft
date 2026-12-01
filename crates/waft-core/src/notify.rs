@@ -53,7 +53,7 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                             (_, TransferOutcome::Failed { error }) => {
                                 Some(Notification::TransferFailed { error })
                             }
-                            (_, TransferOutcome::Cancelled) => None,
+                            (_, TransferOutcome::Cancelled | TransferOutcome::Expired) => None,
                         })
                 }
                 _ => None,
