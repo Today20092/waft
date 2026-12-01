@@ -20,6 +20,64 @@ struct TestPlatform {
     data: tempfile::TempDir,
     downloads: tempfile::TempDir,
     notes: Mutex<Vec<Notification>>,
+    /// What a `ReceiveSink::Browser` receive wrote.
+    sunk: Arc<Mutex<Sunk>>,
+}
+
+/// A `FileSink` that keeps what it is given, and the largest piece it got.
+#[derive(Default)]
+struct Sunk {
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+    open: Option<String>,
+    biggest_chunk: usize,
+    aborted: bool,
+    finished: bool,
+    taken: Vec<String>,
+}
+
+struct TestSink(Arc<Mutex<Sunk>>);
+
+impl FileSink for TestSink {
+    fn exists(&self, path: String) -> BoxFuture<Result<bool>> {
+        let sunk = self.0.lock().unwrap();
+        let there = sunk.taken.contains(&path) || sunk.files.contains_key(&path);
+        Box::pin(async move { Ok(there) })
+    }
+
+    fn open(&self, path: String) -> BoxFuture<Result<()>> {
+        let mut sunk = self.0.lock().unwrap();
+        assert!(sunk.open.is_none(), "one file at a time");
+        sunk.files.insert(path.clone(), Vec::new());
+        sunk.open = Some(path);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>> {
+        let mut sunk = self.0.lock().unwrap();
+        sunk.biggest_chunk = sunk.biggest_chunk.max(data.len());
+        let path = sunk.open.clone().expect("a file is open");
+        sunk.files.get_mut(&path).unwrap().extend(data);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn close(&self) -> BoxFuture<Result<()>> {
+        self.0.lock().unwrap().open = None;
+        Box::pin(async { Ok(()) })
+    }
+
+    fn abort(&self) -> BoxFuture<Result<()>> {
+        let mut sunk = self.0.lock().unwrap();
+        sunk.aborted = true;
+        if let Some(path) = sunk.open.take() {
+            sunk.files.remove(&path);
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn finish(&self) -> BoxFuture<Result<()>> {
+        self.0.lock().unwrap().finished = true;
+        Box::pin(async { Ok(()) })
+    }
 }
 
 impl TestPlatform {
@@ -31,6 +89,7 @@ impl TestPlatform {
             data: tempfile::tempdir().unwrap(),
             downloads: tempfile::tempdir().unwrap(),
             notes: Mutex::default(),
+            sunk: Arc::default(),
         })
     }
 }
@@ -66,9 +125,13 @@ impl Platform for TestPlatform {
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
         Box::pin(async move {
             match source {
+                // `mem:<text>` stands in for a browser `File`: its bytes, in memory.
                 ItemSource::Path { path } => Ok(match path.strip_prefix("fd:") {
                     Some(path) => ItemData::File(std::fs::File::open(path).unwrap()),
-                    None => ItemData::Path(path.into()),
+                    None => match path.strip_prefix("mem:") {
+                        Some(text) => ItemData::Bytes(text.as_bytes().to_vec()),
+                        None => ItemData::Path(path.into()),
+                    },
                 }),
                 ItemSource::Browser { .. } => Err(CoreError::unimplemented("browser")),
             }
@@ -76,6 +139,19 @@ impl Platform for TestPlatform {
     }
 
     fn keep_alive(&self, _: bool) {}
+
+    /// Stands in for Android's folder picker: "saves" into `downloads` and
+    /// returns a content URI for the new file.
+    fn save_received(&self, file: PathBuf, name: &str, _folder: &str) -> Result<String> {
+        let target = self.downloads.path().join(name.replace('/', "_"));
+        std::fs::copy(file, target).map_err(CoreError::storage)?;
+        Ok(format!("content://saved/{name}"))
+    }
+
+    fn create_sink(&self) -> BoxFuture<Result<Box<dyn FileSink>>> {
+        let sink = TestSink(self.sunk.clone());
+        Box::pin(async move { Ok(Box::new(sink) as Box<dyn FileSink>) })
+    }
 
     fn data_dir(&self) -> Option<PathBuf> {
         Some(self.data.path().to_owned())
@@ -721,6 +797,170 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_receive_streams_each_file_into_the_sink() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // Bigger than a few chunks, and not one repeated block.
+    let big: Vec<u8> = (0..3_000_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    a.platform
+        .sunk
+        .lock()
+        .unwrap()
+        .taken
+        .push("note.txt".into());
+    let items = vec![b.file("big.bin", &big), b.file("note.txt", b"hello")];
+    let (sent, url) = {
+        let sent = b.core.send(items, Recipient::Link).await.unwrap();
+        let url = b
+            .wait(|e| match e {
+                CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::LinkReady { url },
+                    ..
+                }) => Some(url.clone()),
+                _ => None,
+            })
+            .await;
+        (sent, url)
+    };
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::Browser)
+        .await
+        .unwrap();
+    // `note.txt` is already there: keep both.
+    a.conflict().await;
+    a.core.resolve_conflict(&got, false).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+
+    // The file went through, not into the blob store (in the browser, that's memory).
+    let held = a
+        .core
+        .inner
+        .node
+        .store
+        .blobs()
+        .has(iroh_blobs::Hash::new(&big))
+        .await
+        .unwrap();
+    assert!(!held, "the receiver kept the whole file");
+    {
+        let sunk = a.platform.sunk.lock().unwrap();
+        assert_eq!(sunk.files["big.bin"], big);
+        assert_eq!(sunk.files["note (1).txt"], b"hello");
+        assert!(sunk.finished && !sunk.aborted);
+        assert!(
+            sunk.biggest_chunk <= 1 << 20,
+            "pieces stay small, got {}",
+            sunk.biggest_chunk
+        );
+    }
+
+    b.core.cancel_transfer(&sent).unwrap();
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let part = |name: &str, text: &str| SendItem {
+        name: name.into(),
+        size: text.len() as u64,
+        files: None,
+        source: ItemSource::Path {
+            path: format!("mem:{text}"),
+        },
+    };
+    let (sent, url) = {
+        let sent = b
+            .core
+            .send(
+                vec![part("Trip/a.jpg", "aaa"), part("Trip/sub/b.jpg", "bb")],
+                Recipient::Link,
+            )
+            .await
+            .unwrap();
+        let url = b
+            .wait(|e| match e {
+                CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::LinkReady { url },
+                    ..
+                }) => Some(url.clone()),
+                _ => None,
+            })
+            .await;
+        (sent, url)
+    };
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("Trip/a.jpg"), b"aaa");
+    assert_eq!(a.downloaded("Trip/sub/b.jpg"), b"bb");
+    let items = &a.core.history()[0].items;
+    assert_eq!(
+        (items.len(), items[0].name.as_str(), items[0].size),
+        (1, "Trip", 5)
+    );
+
+    // A plain item can't name a path.
+    let bad = SendItem {
+        source: ItemSource::Path {
+            path: "../x".into(),
+        },
+        ..part("Trip/x.jpg", "")
+    };
+    assert!(b.core.send(vec![bad], Recipient::Link).await.is_err());
+
+    b.core.cancel_transfer(&sent).unwrap();
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_into_a_picked_android_folder_reports_the_file_when_it_is_one() {
+    let mut a = Device::start("Alpha").await;
+    let folder = "content://tree/Pictures";
+    for (names, saved_to) in [
+        (vec!["one.jpg"], "content://saved/one.jpg"),
+        (vec!["x.jpg", "y.jpg"], folder),
+    ] {
+        // A fresh sender each round (a second send from one test device fails in its store).
+        let mut b = Device::start("Bravo").await;
+        let items = names.iter().map(|n| b.file(n, b"pic")).collect();
+        let (sent, url) = {
+            let sent = b.core.send(items, Recipient::Link).await.unwrap();
+            let url = b
+                .wait(|e| match e {
+                    CoreEvent::Transfer(TransferEvent {
+                        change: TransferChange::LinkReady { url },
+                        ..
+                    }) => Some(url.clone()),
+                    _ => None,
+                })
+                .await;
+            (sent, url)
+        };
+        let sink = ReceiveSink::Directory {
+            path: folder.into(),
+        };
+        let got = a.core.receive(Offer { ticket: url }, sink).await.unwrap();
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
+        assert_eq!(row.saved_to.as_deref(), Some(saved_to));
+        b.core.cancel_transfer(&sent).unwrap();
+        b.finished(&sent).await;
+        b.core.shutdown().await;
+    }
+    a.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
