@@ -630,6 +630,77 @@ async fn raw_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
         .unwrap()
 }
 
+/// Sends to a fake device that answers the offer with `replies`; the error the
+/// transfer finishes with, which is also the failure notification's text.
+async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>) -> CoreError {
+    let mut b = Device::start("Bravo").await;
+    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let listener = fake.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            let replies = replies.clone();
+            tokio::spawn(async move {
+                let conn = incoming.await.unwrap();
+                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    if wire::read::<wire::Request>(&mut recv).await.is_ok() {
+                        for reply in &replies {
+                            wire::write(&mut send, reply).await.unwrap();
+                        }
+                    }
+                    let _ = send.finish();
+                    let _ = send.stopped().await;
+                }
+            });
+        }
+    });
+    // Teaches `b` the fake's address, as mDNS would.
+    let known = b
+        .core
+        .inner
+        .node
+        .endpoint
+        .connect(fake.addr(), CONTROL_ALPN)
+        .await
+        .unwrap();
+    let to = Recipient::Nearby {
+        device_id: fake.id().to_string(),
+    };
+    let item = b.file("a.txt", b"a");
+    let sent = b.core.send(vec![item], to).await.unwrap();
+    let outcome = b.finished(&sent).await;
+    drop(known);
+    fake.close().await;
+    b.core.shutdown().await;
+    match outcome {
+        TransferOutcome::Failed { error } => error,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receivers_own_words_never_reach_the_error() {
+    use serde_json::json;
+    const WORDS: &str = "Your bank needs you";
+    let hostile = [
+        vec![json!({ "Failed": { "reason": WORDS } })],
+        vec![json!({ "Reveal": { "nonce": WORDS } })],
+        vec![json!("Accepted"), json!({ "Reveal": { "nonce": WORDS } })],
+        vec![json!("Accepted"), json!({ "Failed": { "reason": WORDS } })],
+        // An unknown message: the parser's error would quote it.
+        vec![json!({ WORDS: null })],
+        vec![json!("Accepted"), json!({ WORDS: null })],
+    ];
+    for replies in hostile {
+        assert_eq!(
+            send_to_hostile_receiver(replies.clone()).await,
+            CoreError::Network {
+                reason: "the receiving device stopped".into()
+            },
+            "{replies:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_opens_its_share_and_nothing_else() {
     let mut b = Device::start("Bravo").await;

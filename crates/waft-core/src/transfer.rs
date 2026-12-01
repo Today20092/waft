@@ -621,7 +621,7 @@ impl Inner {
         self.transfers
             .state(id, recipient, RecipientState::Connecting);
         let conn = self.control_conn(peer).await?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
         let offer = Request::Offer(OfferMsg {
             transfer: id.clone(),
             items: content.items.clone(),
@@ -630,16 +630,16 @@ impl Inner {
         });
         wire::write(&mut send, &offer).await?;
         self.transfers.state(id, recipient, RecipientState::Waiting);
-        match wire::read(&mut recv).await? {
+        match wire::read(&mut recv).await.map_err(receiver_stopped)? {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(RecipientState::Declined),
-            other => return Err(unexpected(&other)),
+            other => return Err(receiver_stopped(other)),
         }
         self.transfers
             .state(id, recipient, RecipientState::Transferring);
         let _route = self.follow_route(id, recipient, conn);
         loop {
-            match wire::read(&mut recv).await? {
+            match wire::read(&mut recv).await.map_err(receiver_stopped)? {
                 Reply::Progress { done } => self.transfers.change(
                     id,
                     TransferChange::Progress {
@@ -649,11 +649,7 @@ impl Inner {
                     },
                 ),
                 Reply::Done => return Ok(RecipientState::Done),
-                // The receiver's own words stay out of the UI and notifications.
-                Reply::Failed { .. } => {
-                    return Err(CoreError::network("the receiving device stopped"));
-                }
-                other => return Err(unexpected(&other)),
+                other => return Err(receiver_stopped(other)),
             }
         }
     }
@@ -669,7 +665,7 @@ impl Inner {
         )
         .await
         .map_err(|_| CoreError::network("the device didn't answer"))?
-        .map_err(CoreError::network)
+        .map_err(|_| CoreError::network("couldn't connect to the device"))
     }
 
     /// Emits `Route` events for `conn` until the returned handle drops.
@@ -1087,8 +1083,9 @@ impl Inner {
                         }
                     }
                     iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
-                    iroh_blobs::api::remote::GetProgressItem::Error(e) => {
-                        return Err(CoreError::network(e));
+                    // The error can quote the sender's reason for closing.
+                    iroh_blobs::api::remote::GetProgressItem::Error(_) => {
+                        return Err(CoreError::network("the download stopped"));
                     }
                 }
             }
@@ -1171,7 +1168,7 @@ impl Inner {
             _ => timeout(CONNECT_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
                 .await
                 .map_err(|_| CoreError::network("the sender didn't answer"))?
-                .map_err(CoreError::network),
+                .map_err(|_| CoreError::network("couldn't connect to the sender")),
         }
     }
 
@@ -1417,8 +1414,11 @@ impl<F: FnOnce()> Drop for Defer<F> {
     }
 }
 
-fn unexpected(reply: &Reply) -> CoreError {
-    CoreError::network(format!("unexpected reply {reply:?}"))
+/// Why a send ended when the receiver's side went wrong. A peer controls its
+/// replies, the parse errors they cause and its reason for closing, so none of
+/// that reaches the UI or a notification.
+fn receiver_stopped<T>(_: T) -> CoreError {
+    CoreError::network("the receiving device stopped")
 }
 
 /// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.
