@@ -186,6 +186,7 @@ impl Device {
         SendItem {
             name: name.into(),
             size: contents.len() as u64,
+            files: None,
             source: ItemSource::Path {
                 path: path.to_string_lossy().into_owned(),
             },
@@ -656,6 +657,7 @@ async fn nothing_is_saved_through_a_link_in_the_download_folder() {
     let item = SendItem {
         name: "docs".into(),
         size: 1,
+        files: None,
         source: ItemSource::Path {
             path: folder.to_string_lossy().into_owned(),
         },
@@ -677,6 +679,56 @@ async fn nothing_is_saved_through_a_link_in_the_download_folder() {
     b.finished(&sent).await;
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn described_paths_carry_the_sizes_a_send_would() {
+    let device = Device::start("Alpha").await;
+    let root = device.platform.data.path();
+    let folder = root.join("pics");
+    std::fs::create_dir_all(folder.join("trip")).unwrap();
+    std::fs::create_dir(folder.join("empty")).unwrap();
+    std::fs::write(folder.join("a.jpg"), [0; 3]).unwrap();
+    std::fs::write(folder.join("trip").join("b.jpg"), [0; 5]).unwrap();
+    // A link inside a sent folder isn't sent, so it adds nothing.
+    link_dir(&folder.join("trip"), &folder.join("again"));
+    let note = root.join("note.txt");
+    std::fs::write(&note, b"note").unwrap();
+
+    let folder = folder.to_string_lossy().into_owned();
+    // `fd:` is the test platform's content URI: the size comes from the open file.
+    let note = format!("fd:{}", note.to_string_lossy());
+    let items = device
+        .core
+        .describe_paths(vec![folder.clone(), note.clone()])
+        .await
+        .unwrap();
+    let path = |path| ItemSource::Path { path };
+    assert_eq!(
+        items,
+        [
+            SendItem {
+                name: "pics".into(),
+                size: 8,
+                files: Some(2),
+                source: path(folder),
+            },
+            SendItem {
+                name: "note.txt".into(),
+                size: 4,
+                files: None,
+                source: path(note),
+            },
+        ]
+    );
+    assert!(
+        device
+            .core
+            .describe_paths(vec![root.join("gone").to_string_lossy().into_owned()])
+            .await
+            .is_err()
+    );
+    device.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

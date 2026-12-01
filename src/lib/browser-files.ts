@@ -18,6 +18,7 @@ export function registerBrowserFiles(
 		return {
 			name: paths?.[i] || file.webkitRelativePath || file.name,
 			size: file.size,
+			files: null,
 			source: { kind: 'browser', handle },
 		}
 	})
