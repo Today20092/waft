@@ -249,6 +249,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
         .await
         .unwrap();
     let got = a.incoming().await;
+    assert_ne!(got, sent, "the receiver mints its own transfer id");
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello.txt"), b"hello over the lan");
@@ -337,6 +338,31 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         b.finished(&sent).await,
         TransferOutcome::Failed { .. }
     ));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
+    // The question and the transfer both wake on cancel, so one try can pass
+    // by luck.
+    for _ in 0..16 {
+        let item = b.file("note.txt", b"new");
+        let to = Recipient::Contact { id: a.id() };
+        b.core.send(vec![item], to).await.unwrap();
+        let got = a.incoming().await;
+        a.conflict().await;
+        a.core.cancel_transfer(&got).unwrap();
+        assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+        let tags = a.core.inner.node.store.tags();
+        let partials = tags.list_prefix("waft-recv-").await.unwrap();
+        assert_eq!(n0_future::StreamExt::count(partials).await, 0);
+    }
+    assert_eq!(a.downloaded("note.txt"), b"old");
 
     a.core.shutdown().await;
     b.core.shutdown().await;
