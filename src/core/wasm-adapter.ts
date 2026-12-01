@@ -1,4 +1,5 @@
 import { commands } from './bindings'
+import { type BrowserHost, createBrowserHost } from './browser-host'
 import { type WaftClient, WaftError } from './client'
 import type { CoreError, CoreEvent } from './types'
 
@@ -10,18 +11,30 @@ type WasmCore = {
 
 type WasmModule = {
 	default: (input?: unknown) => Promise<unknown>
-	WaftCore: { start(): Promise<WasmCore> }
+	WaftCore: { start(host: BrowserHost): Promise<WasmCore> }
 }
 
-/** Where the web build serves the wasm-bindgen output. */
-const MODULE_URL = `${import.meta.env.BASE_URL}wasm/waft_web.js`
+/** Where `pnpm build:wasm` puts the wasm-bindgen output (served from `public/`). */
+// Absolute, so Vite's dev server serves it as a plain public file instead of
+// rejecting a source import from public/.
+const MODULE_URL = new URL(
+	`${import.meta.env.BASE_URL}wasm/waft_web.js`,
+	location.origin
+).href
 
 /** The browser client: the same core compiled to wasm, same command names. */
 export async function createWasmClient(): Promise<WaftClient> {
-	// TODO(waft): a `pnpm build:wasm` script (cargo build + wasm-bindgen into public/wasm).
-	const wasm = (await import(/* @vite-ignore */ MODULE_URL)) as WasmModule
+	const wasm = (await import(/* @vite-ignore */ MODULE_URL).catch(() => {
+		throw new Error(
+			'the browser core is missing. Run `pnpm build:wasm`, then reload.'
+		)
+	})) as WasmModule
 	await wasm.default()
-	const core = await wasm.WaftCore.start()
+	const core = await wasm.WaftCore.start(await createBrowserHost()).catch(
+		(error: CoreError) => {
+			throw new WaftError(error)
+		}
+	)
 	const listeners = new Set<(event: CoreEvent) => void>()
 	core.subscribe((event) => {
 		for (const listener of listeners) listener(event)

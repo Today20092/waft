@@ -3,7 +3,9 @@
 //! JS objects shaped like the generated TypeScript types in `src/core/bindings.ts`.
 #![cfg(target_family = "wasm")]
 
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use js_sys::{Function, Promise};
 use serde::Serialize;
@@ -46,46 +48,90 @@ impl Storage for LocalStorage {
     }
 }
 
-/// Browser platform adapter.
-struct BrowserPlatform;
+/// Browser platform adapter. Secrets and device services live in JavaScript
+/// (`src/core/browser-host.ts`): secrets are encrypted with a non-extractable
+/// WebCrypto key in IndexedDB. IndexedDB is async and [`Platform`] is not, so the
+/// host decrypts every secret before [`WaftCore::start`] and this adapter keeps
+/// them in memory; writes go back to the host, which persists them in the background.
+struct BrowserPlatform {
+    secrets: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+thread_local! {
+    // wasm32 runs on one thread, and `JsValue` isn't `Send`, so the host object
+    // lives here rather than in the `Send + Sync` platform.
+    static HOST: RefCell<JsValue> = const { RefCell::new(JsValue::UNDEFINED) };
+}
+
+/// Calls `host[method](...args)`, ignoring a missing method. Best effort by design:
+/// the host logs its own failures.
+fn call_host(method: &str, args: &[JsValue]) {
+    HOST.with(|host| {
+        let host = host.borrow();
+        let Ok(f) = js_sys::Reflect::get(&host, &JsValue::from_str(method)) else {
+            return;
+        };
+        let Some(f) = f.dyn_ref::<Function>() else {
+            return;
+        };
+        let _ = f.apply(&host, &args.iter().collect::<js_sys::Array>());
+    });
+}
 
 impl Platform for BrowserPlatform {
     fn default_device_name(&self) -> String {
         "Web browser".into()
     }
 
-    // shortcut: the browser device key lives in localStorage, readable by any script
-    // on this origin; move it to a non-extractable WebCrypto key in IndexedDB before
-    // the web build ships.
     fn load_secret(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
-        let Some(hex) = LocalStorage.load(&format!("secret-{name}"))? else {
-            return Ok(None);
-        };
-        decode_hex(&hex)
-            .map(Some)
-            .ok_or_else(|| CoreError::Platform {
-                reason: "stored secret is corrupt".into(),
-            })
+        Ok(lock(&self.secrets).get(name).cloned())
     }
 
     fn store_secret(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
-        let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-        LocalStorage.save(&format!("secret-{name}"), &hex)
+        lock(&self.secrets).insert(name.to_owned(), secret.to_vec());
+        call_host(
+            "storeSecret",
+            &[
+                JsValue::from_str(name),
+                js_sys::Uint8Array::from(secret).into(),
+            ],
+        );
+        Ok(())
     }
 
-    fn notify(&self, _notification: Notification) {
-        // TODO(waft): the Notifications API, after the user grants permission.
+    fn notify(&self, notification: Notification) {
+        if let Ok(value) = to_js(&notification) {
+            call_host("notify", &[value]);
+        }
     }
 
-    fn keep_alive(&self, _active: bool) {
-        // TODO(waft): a Screen Wake Lock while a transfer runs.
+    fn keep_alive(&self, active: bool) {
+        call_host("keepAlive", &[JsValue::from_bool(active)]);
     }
 }
 
-fn decode_hex(hex: &str) -> Option<Vec<u8>> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Reads `host.secrets`, a `{ name: Uint8Array }` object.
+fn host_secrets(host: &JsValue) -> HashMap<String, Vec<u8>> {
+    let Ok(secrets) = js_sys::Reflect::get(host, &JsValue::from_str("secrets")) else {
+        return HashMap::new();
+    };
+    let Some(secrets) = secrets.dyn_ref::<js_sys::Object>() else {
+        return HashMap::new();
+    };
+    js_sys::Object::entries(secrets)
+        .iter()
+        .filter_map(|entry| {
+            let entry = js_sys::Array::from(&entry);
+            let name = entry.get(0).as_string()?;
+            let bytes = entry.get(1).dyn_into::<js_sys::Uint8Array>().ok()?;
+            Some((name, bytes.to_vec()))
+        })
         .collect()
 }
 
@@ -120,9 +166,14 @@ pub struct WaftCore {
 
 #[wasm_bindgen]
 impl WaftCore {
-    /// Starts the core. Call once per page.
-    pub async fn start() -> Result<WaftCore, JsValue> {
-        let core = Core::start(Arc::new(BrowserPlatform), Arc::new(LocalStorage))
+    /// Starts the core. Call once per page. `host` carries the decrypted
+    /// `secrets` and the `storeSecret`, `notify` and `keepAlive` functions.
+    pub async fn start(host: JsValue) -> Result<WaftCore, JsValue> {
+        let platform = BrowserPlatform {
+            secrets: Mutex::new(host_secrets(&host)),
+        };
+        HOST.with(|slot| *slot.borrow_mut() = host);
+        let core = Core::start(Arc::new(platform), Arc::new(LocalStorage))
             .await
             .map_err(|e| to_js(&e).unwrap_or_else(|e| e))?;
         Ok(WaftCore {

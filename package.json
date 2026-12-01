@@ -6,6 +6,9 @@
 	"license": "MIT OR Apache-2.0",
 	"scripts": {
 		"dev": "vite",
+		"dev:web": "node crates/waft-web/build.mjs --dev && vite --host",
+		"build:wasm": "node crates/waft-web/build.mjs",
+		"build:web": "node crates/waft-web/build.mjs && pnpm build",
 		"build": "tsc --noEmit -p . && vite build",
 		"preview": "vite preview",
 		"tauri": "tauri",
