@@ -49,6 +49,18 @@ impl CoreError {
             reason: reason.to_string(),
         }
     }
+
+    pub(crate) fn network(reason: impl ToString) -> Self {
+        Self::Network {
+            reason: reason.to_string(),
+        }
+    }
+
+    pub(crate) fn platform(reason: impl ToString) -> Self {
+        Self::Platform {
+            reason: reason.to_string(),
+        }
+    }
 }
 
 pub type Result<T, E = CoreError> = std::result::Result<T, E>;

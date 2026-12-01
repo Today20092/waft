@@ -1,0 +1,445 @@
+//! Two (or three) in-process Cores talking over loopback, through the `Core`
+//! interface only. The relay never answers in tests (`net::relay_mode`), so
+//! everything here runs on direct addresses, as on an offline LAN.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::broadcast;
+
+use crate::*;
+
+const WAIT: Duration = Duration::from_secs(60);
+
+struct TestPlatform {
+    name: String,
+    secrets: Mutex<Vec<(String, Vec<u8>)>>,
+    data: tempfile::TempDir,
+    downloads: tempfile::TempDir,
+}
+
+impl TestPlatform {
+    fn new(name: &str) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.into(),
+            secrets: Mutex::default(),
+            data: tempfile::tempdir().unwrap(),
+            downloads: tempfile::tempdir().unwrap(),
+        })
+    }
+}
+
+impl Platform for TestPlatform {
+    fn default_device_name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let secrets = self.secrets.lock().unwrap();
+        Ok(secrets
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, s)| s.clone()))
+    }
+
+    fn store_secret(&self, name: &str, secret: &[u8]) -> Result<()> {
+        let mut secrets = self.secrets.lock().unwrap();
+        secrets.push((name.into(), secret.to_vec()));
+        Ok(())
+    }
+
+    fn notify(&self, _: Notification) {}
+
+    fn keep_alive(&self, _: bool) {}
+
+    fn data_dir(&self) -> Option<PathBuf> {
+        Some(self.data.path().to_owned())
+    }
+
+    fn download_dir(&self) -> Option<PathBuf> {
+        Some(self.downloads.path().to_owned())
+    }
+}
+
+struct Device {
+    core: Core,
+    platform: Arc<TestPlatform>,
+    events: broadcast::Receiver<CoreEvent>,
+}
+
+impl Device {
+    async fn start(name: &str) -> Self {
+        let platform = TestPlatform::new(name);
+        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+            .await
+            .unwrap();
+        // Nobody on the test LAN should see these devices.
+        core.set_discoverability(Discoverability::ContactsOnly)
+            .unwrap();
+        let events = core.subscribe();
+        Self {
+            core,
+            platform,
+            events,
+        }
+    }
+
+    fn id(&self) -> ContactId {
+        ContactId(self.core.my_device().id)
+    }
+
+    /// Waits for the first event `pick` returns something for.
+    async fn wait<T>(&mut self, mut pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                match self.events.recv().await {
+                    Ok(event) => {
+                        if let Some(found) = pick(&event) {
+                            return found;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(e) => panic!("events closed: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("event in time")
+    }
+
+    async fn finished(&mut self, id: &TransferId) -> TransferOutcome {
+        self.wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id: got,
+                change: TransferChange::Finished { outcome },
+            }) if got == id => Some(outcome.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// The next incoming transfer's id.
+    /// Waits until `check` holds for the current state (not for a buffered event).
+    async fn until(&self, mut check: impl FnMut(&Core) -> bool) {
+        tokio::time::timeout(WAIT, async {
+            while !check(&self.core) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("state in time");
+    }
+
+    async fn conflict(&mut self) -> ReceiveConflict {
+        self.wait(|e| match e {
+            CoreEvent::ReceiveConflict(c) => Some(c.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn incoming(&mut self) -> TransferId {
+        self.wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change:
+                    TransferChange::Started {
+                        direction: Direction::Receive,
+                        ..
+                    },
+            }) => Some(id.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    fn file(&self, name: &str, contents: &[u8]) -> SendItem {
+        let path = self.platform.data.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        SendItem {
+            name: name.into(),
+            size: contents.len() as u64,
+            source: ItemSource::Path {
+                path: path.to_string_lossy().into_owned(),
+            },
+        }
+    }
+
+    fn downloaded(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.platform.downloads.path().join(name)).unwrap()
+    }
+}
+
+/// `a` invites, `b` joins by link; both end up with the other as a contact.
+async fn paired() -> (Device, Device) {
+    let mut a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    let invite = a.core.create_invite_link().await.unwrap();
+    assert_eq!(invite.code.len(), 9, "XXXX-XXXX");
+    let host = async {
+        let request = a
+            .wait(|e| match e {
+                CoreEvent::PairRequest(r) => Some(r.clone()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(request.name, "Bravo");
+        assert!(request.via_link && request.code.is_none());
+        a.core.respond_to_pair_request(&request.id, true).unwrap();
+    };
+    let (contact, ()) = tokio::join!(b.core.pair_by_link(&invite.url), host);
+    let contact = contact.unwrap();
+    assert_eq!(contact.id, a.id());
+    assert_eq!(contact.name, "Alpha", "the profile name arrives on pairing");
+    let b_id = b.id();
+    a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
+        .await;
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_then_send_on_the_lan_and_resend_from_history() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+
+    let item = b.file("hello.txt", b"hello over the lan");
+    let sent = b
+        .core
+        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("hello.txt"), b"hello over the lan");
+
+    let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert_eq!(row.route, Some(Route::Local), "loopback counts as local");
+    assert_eq!(row.sources, vec![item]);
+
+    let received = a.core.history().into_iter().find(|h| h.id == got).unwrap();
+    assert!(received.saved_to.unwrap().ends_with("hello.txt"));
+
+    // Resend: same bytes, same name, so the receiver is asked about the conflict.
+    let again = b.core.resend(&sent).await.unwrap();
+    let got = a.incoming().await;
+    let conflict = a.conflict().await;
+    assert_eq!(conflict.transfer, got);
+    assert_eq!(conflict.names, vec!["hello.txt".to_owned()]);
+    a.core.resolve_conflict(&got, false).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("hello (1).txt"), b"hello over the lan");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_offer_waits_and_replace_overwrites() {
+    let (mut a, mut b) = paired().await;
+    std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
+
+    let sent = b
+        .core
+        .send(
+            vec![b.file("note.txt", b"new")],
+            Recipient::Contact { id: a.id() },
+        )
+        .await
+        .unwrap();
+    let offer = a
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(offer.from, b.id());
+    assert_eq!(offer.items[0].name, "note.txt");
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    let got = offer.id;
+    a.conflict().await;
+    a.core.resolve_conflict(&got, true).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("note.txt"), b"new");
+
+    // Declining: the sender sees `declined`.
+    let sent = b
+        .core
+        .send(
+            vec![b.file("no.txt", b"x")],
+            Recipient::Contact { id: a.id() },
+        )
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    a.wait(|e| matches!(e, CoreEvent::IncomingOffer(_)).then_some(()))
+        .await;
+    a.core.respond_to_offer(&got, false).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    assert!(matches!(
+        b.finished(&sent).await,
+        TransferOutcome::Failed { .. }
+    ));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_is_refused() {
+    let mut a = Device::start("Alpha").await;
+    let mut stranger = Device::start("Stranger").await;
+    let invite = a.core.create_invite_link().await.unwrap();
+
+    // Declined once, and the invite is used up: a second try is refused outright.
+    let host = async {
+        let request = a
+            .wait(|e| match e {
+                CoreEvent::PairRequest(r) => Some(r.clone()),
+                _ => None,
+            })
+            .await;
+        a.core.respond_to_pair_request(&request.id, false).unwrap();
+    };
+    let (first, ()) = tokio::join!(stranger.core.pair_by_link(&invite.url), host);
+    assert!(first.is_err());
+    assert!(stranger.core.pair_by_link(&invite.url).await.is_err());
+
+    // A contactsOnly device takes no files from strangers.
+    let sent = stranger
+        .core
+        .send(
+            vec![stranger.file("spam.txt", b"spam")],
+            Recipient::Nearby {
+                device_id: a.id().0,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stranger.finished(&sent).await,
+        TransferOutcome::Failed { .. }
+    ));
+    assert!(a.core.contacts().is_empty());
+    assert!(a.core.history().is_empty());
+
+    a.core.shutdown().await;
+    stranger.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocking_mid_transfer_cuts_it_off() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let big = vec![7u8; 96 * 1024 * 1024];
+    let sent = b
+        .core
+        .send(
+            vec![b.file("big.bin", &big)],
+            Recipient::Contact { id: a.id() },
+        )
+        .await
+        .unwrap();
+    drop(big);
+    let got = a.incoming().await;
+    a.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            change: TransferChange::Progress { .. },
+            id,
+        }) if *id == got => Some(()),
+        _ => None,
+    })
+    .await;
+    b.core.set_contact_blocked(&a.id(), true).unwrap();
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert!(!a.platform.downloads.path().join("big.bin").exists());
+    assert!(
+        b.core
+            .send(vec![b.file("x", b"x")], Recipient::Contact { id: a.id() })
+            .await
+            .is_err(),
+        "a blocked contact can't be sent to"
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_share_works_when_the_relay_never_comes_online() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let sent = b
+        .core
+        .send(vec![b.file("pic.jpg", b"jpeg bytes")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("pic.jpg"), b"jpeg bytes");
+    let row = &a.core.history()[0];
+    assert_eq!(row.items[0].name, "pic.jpg");
+    assert_eq!(row.items[0].size, 10);
+
+    b.core.cancel_transfer(&sent).unwrap();
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_outbox_delivers_when_the_contact_comes_back() {
+    let (mut a, mut b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let online = |id: &ContactId, want: bool| {
+        let id = id.clone();
+        move |core: &Core| {
+            core.contacts()
+                .iter()
+                .any(|c| c.id == id && c.online == want)
+        }
+    };
+    b.until(online(&a_id, true)).await;
+
+    // `a` goes away (blocks `b` for a moment), so `b` sees it offline.
+    a.core.set_contact_blocked(&b_id, true).unwrap();
+    b.until(online(&a_id, false)).await;
+    let entry = b
+        .core
+        .enqueue(a_id.clone(), vec![b.file("later.txt", b"queued")])
+        .unwrap();
+    assert_eq!(b.core.outbox()[0].state, OutboxState::Queued);
+
+    // `a` comes back: presence reconnects and the outbox delivers.
+    a.core.set_contact_blocked(&b_id, false).unwrap();
+    a.core.set_contact_trusted(&b_id, true).unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("later.txt"), b"queued");
+    b.wait(|e| match e {
+        CoreEvent::Outbox(list) => list.iter().all(|e| e.id != entry.id).then_some(()),
+        _ => None,
+    })
+    .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}

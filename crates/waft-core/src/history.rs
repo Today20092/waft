@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::event::{CoreEvent, EventBus};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
-    Direction, ItemSummary, Recipient, Route, TransferChange, TransferEvent, TransferId,
+    Direction, ItemSummary, Recipient, Route, SendItem, TransferChange, TransferEvent, TransferId,
     TransferOutcome,
 };
 
@@ -30,6 +30,19 @@ pub struct HistoryEntry {
     pub outcome: TransferOutcome,
     pub started_at_ms: u64,
     pub finished_at_ms: u64,
+    /// What was sent, so the row can be sent again. Empty for receives.
+    #[serde(default)]
+    pub sources: Vec<SendItem>,
+    /// Where received items were saved (a file, or the folder for several).
+    #[serde(default)]
+    pub saved_to: Option<String>,
+}
+
+/// What Transfer tells History beyond its events.
+#[derive(Default)]
+struct Details {
+    sources: Vec<SendItem>,
+    saved_to: Option<String>,
 }
 
 /// A transfer that has started but not finished.
@@ -46,6 +59,7 @@ pub(crate) struct History {
     events: EventBus,
     entries: Mutex<Vec<HistoryEntry>>,
     running: Mutex<HashMap<TransferId, Running>>,
+    details: Mutex<HashMap<TransferId, Details>>,
 }
 
 impl History {
@@ -56,11 +70,24 @@ impl History {
             events,
             entries: Mutex::new(entries),
             running: Mutex::new(HashMap::new()),
+            details: Mutex::new(HashMap::new()),
         }
     }
 
     pub(crate) fn list(&self) -> Vec<HistoryEntry> {
         lock(&self.entries).clone()
+    }
+
+    pub(crate) fn get(&self, id: &TransferId) -> Option<HistoryEntry> {
+        lock(&self.entries).iter().find(|e| &e.id == id).cloned()
+    }
+
+    pub(crate) fn remember_sources(&self, id: &TransferId, sources: Vec<SendItem>) {
+        lock(&self.details).entry(id.clone()).or_default().sources = sources;
+    }
+
+    pub(crate) fn remember_saved(&self, id: &TransferId, saved_to: Option<String>) {
+        lock(&self.details).entry(id.clone()).or_default().saved_to = saved_to;
     }
 
     pub(crate) fn clear(&self) -> Result<()> {
@@ -92,7 +119,7 @@ impl History {
                     },
                 );
             }
-            TransferChange::Route { route } => {
+            TransferChange::Route { route, .. } => {
                 if let Some(r) = running.get_mut(&event.id) {
                     r.route = Some(*route);
                 }
@@ -102,6 +129,7 @@ impl History {
                     return;
                 };
                 drop(running);
+                let details = lock(&self.details).remove(&event.id).unwrap_or_default();
                 self.push(HistoryEntry {
                     id: event.id.clone(),
                     direction: r.direction,
@@ -111,6 +139,8 @@ impl History {
                     outcome: outcome.clone(),
                     started_at_ms: r.started_at_ms,
                     finished_at_ms: now_ms(),
+                    sources: details.sources,
+                    saved_to: details.saved_to,
                 });
             }
             TransferChange::Progress { .. }
@@ -181,16 +211,25 @@ mod tests {
         h.record(&event(
             "a",
             TransferChange::Route {
+                recipient: Recipient::Link,
                 route: Route::Relay,
             },
         ));
         h.record(&event(
             "a",
             TransferChange::Route {
+                recipient: Recipient::Link,
                 route: Route::Direct,
             },
         ));
-        h.record(&event("a", TransferChange::Progress { done: 5, total: 10 }));
+        h.record(&event(
+            "a",
+            TransferChange::Progress {
+                recipient: Recipient::Link,
+                done: 5,
+                total: 10,
+            },
+        ));
         assert!(h.list().is_empty(), "nothing is recorded until it finishes");
         h.record(&finished("a", TransferOutcome::Completed));
 

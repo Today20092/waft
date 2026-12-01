@@ -1,33 +1,89 @@
-//! The device's one long-lived iroh endpoint and the protocol names it speaks.
+//! The device's one long-lived iroh endpoint, its blob store, the guest list
+//! that guards the store, and the protocol names it speaks.
 
-use iroh::endpoint::presets;
-use iroh::{Endpoint, SecretKey};
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iroh::endpoint::{Connection, presets};
+use iroh::protocol::Router;
+use iroh::{Endpoint, EndpointId, RelayMode, SecretKey, TransportAddr};
+use iroh_blobs::Hash;
+use iroh_blobs::api::Store;
+use iroh_blobs::provider::events::{
+    AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
+    ThrottleMode,
+};
+use iroh_blobs::store::GcConfig;
+use n0_future::StreamExt;
+use n0_future::time::Instant;
 
 use crate::error::{CoreError, Result};
-use crate::platform::Platform;
+use crate::platform::{Platform, lock};
+use crate::transfer::Route;
 
 /// Pairing, presence and send offers between Waft devices.
 pub const CONTROL_ALPN: &[u8] = b"waft/control/1";
 
 const DEVICE_KEY: &str = "device-key";
+/// How long an invited recipient may start fetching after being invited.
+const GUEST_TTL: Duration = Duration::from_secs(60 * 60);
+const GC_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How long a send waits for a relay before using direct addresses only.
+pub(crate) const RELAY_WAIT: Duration = Duration::from_secs(4);
 
 pub(crate) struct Node {
-    endpoint: Endpoint,
+    pub(crate) endpoint: Endpoint,
+    pub(crate) store: Store,
+    pub(crate) guests: Arc<Guests>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) mdns: Arc<mdns::Mdns>,
+    router: Mutex<Option<Router>>,
+    /// Keeps the store's actor (and its runtime, for the file store) alive.
+    _store: Box<dyn std::any::Any + Send + Sync>,
 }
 
 impl Node {
     pub(crate) async fn start(platform: &dyn Platform) -> Result<Self> {
         let secret = device_key(platform)?;
-        // TODO(waft): register ALPN handlers (control, iroh-blobs) with a Router once
-        // Transfer and Contacts speak them; until then the endpoint only gives identity.
+        // presets::N0 already holds the one pkarr publisher; don't add another.
+        // Presence holds one control connection per contact; keep it from idling out.
+        let quic = iroh::endpoint::QuicTransportConfig::builder()
+            .keep_alive_interval(Duration::from_secs(10))
+            .build();
         let endpoint = Endpoint::builder(presets::N0)
+            .relay_mode(relay_mode())
             .secret_key(secret)
+            .transport_config(quic)
             .bind()
             .await
-            .map_err(|err| CoreError::Network {
-                reason: err.to_string(),
-            })?;
-        Ok(Self { endpoint })
+            .map_err(CoreError::network)?;
+        let gc = Some(GcConfig {
+            interval: GC_INTERVAL,
+            add_protected: None,
+        });
+        let (store, keep) = open_store(platform, gc).await?;
+        Ok(Self {
+            #[cfg(not(target_family = "wasm"))]
+            mdns: mdns::Mdns::attach(&endpoint)?,
+            endpoint,
+            store,
+            guests: Arc::new(Guests::default()),
+            router: Mutex::new(None),
+            _store: keep,
+        })
+    }
+
+    /// Starts accepting connections: `control` for `waft/control/1`, the blob
+    /// store (behind the guest list) for iroh-blobs.
+    pub(crate) fn serve(&self, control: impl iroh::protocol::ProtocolHandler) {
+        let blobs = iroh_blobs::BlobsProtocol::new(&self.store, Some(self.guests.clone().sender()));
+        let router = Router::builder(self.endpoint.clone())
+            .accept(CONTROL_ALPN, control)
+            .accept(iroh_blobs::ALPN, blobs)
+            .spawn();
+        *lock(&self.router) = Some(router);
     }
 
     pub(crate) fn device_id(&self) -> String {
@@ -39,19 +95,352 @@ impl Node {
     }
 
     pub(crate) async fn shutdown(&self) {
-        self.endpoint.close().await;
+        let router = lock(&self.router).take();
+        match router {
+            Some(router) => {
+                let _ = router.shutdown().await;
+            }
+            None => self.endpoint.close().await,
+        }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn open_store(
+    platform: &dyn Platform,
+    gc: Option<GcConfig>,
+) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
+    use iroh_blobs::store::{fs, mem};
+    if let Some(dir) = platform.data_dir() {
+        let dir = std::path::absolute(dir.join("blobs")).map_err(CoreError::storage)?;
+        std::fs::create_dir_all(&dir).map_err(CoreError::storage)?;
+        let mut options = fs::options::Options::new(&dir);
+        options.gc = gc;
+        let store = fs::FsStore::load_with_opts(dir.join("blobs.db"), options)
+            .await
+            .map_err(CoreError::storage)?;
+        return Ok(((*store).clone(), Box::new(store)));
+    }
+    let store = mem::MemStore::new_with_opts(mem::Options { gc_config: gc });
+    Ok(((*store).clone(), Box::new(store)))
+}
+
+#[cfg(target_family = "wasm")]
+async fn open_store(
+    _: &dyn Platform,
+    gc: Option<GcConfig>,
+) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
+    use iroh_blobs::store::mem;
+    let store = mem::MemStore::new_with_opts(mem::Options { gc_config: gc });
+    Ok(((*store).clone(), Box::new(store)))
+}
+
+/// A throwaway endpoint for link shares and link receives: it keeps the device
+/// key out of tickets that can be forwarded, and publishes nothing to DNS.
+pub(crate) async fn ephemeral_endpoint() -> Result<Endpoint> {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(relay_mode())
+        .bind()
+        .await
+        .map_err(CoreError::network)
+}
+
+/// n0's relays. Tests point at a relay that never answers, so they stay off
+/// the internet and every link share takes the relay-timeout path.
+pub(crate) fn relay_mode() -> RelayMode {
+    if cfg!(test) {
+        RelayMode::custom(["http://127.0.0.1:9".parse().expect("valid url")])
+    } else {
+        RelayMode::Default
+    }
+}
+
+/// Waits briefly for a home relay; a send carries on with direct addresses
+/// when none comes online (an offline LAN).
+pub(crate) async fn wait_for_relay(endpoint: &Endpoint) {
+    let _ = n0_future::time::timeout(RELAY_WAIT, endpoint.online()).await;
 }
 
 /// Loads this device's key, creating it on first run.
 fn device_key(platform: &dyn Platform) -> Result<SecretKey> {
     if let Some(bytes) = platform.load_secret(DEVICE_KEY)? {
-        let bytes: [u8; 32] = bytes.try_into().map_err(|_| CoreError::Platform {
-            reason: "stored device key has the wrong length".into(),
-        })?;
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| CoreError::platform("stored device key has the wrong length"))?;
         return Ok(SecretKey::from_bytes(&bytes));
     }
     let secret = SecretKey::generate();
     platform.store_secret(DEVICE_KEY, &secret.to_bytes())?;
     Ok(secret)
+}
+
+pub(crate) fn parse_id(id: &str) -> Result<EndpointId> {
+    id.parse()
+        .map_err(|_| CoreError::invalid("that isn't a device id"))
+}
+
+/// Which route a path takes. `Local` is a direct path to a private, link-local
+/// or unique-local address.
+pub(crate) fn route_of(addr: &TransportAddr) -> Route {
+    match addr {
+        TransportAddr::Ip(addr) if is_local(addr.ip()) => Route::Local,
+        TransportAddr::Ip(_) => Route::Direct,
+        _ => Route::Relay,
+    }
+}
+
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_local(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+            }
+        },
+    }
+}
+
+/// Calls `on_route` with the connection's selected route now and whenever it
+/// changes. Returns when the connection closes.
+pub(crate) async fn watch_route(conn: &Connection, mut on_route: impl FnMut(Route)) {
+    let mut events = conn.path_events();
+    if let Some(path) = conn.paths().iter().find(|p| p.is_selected()) {
+        on_route(route_of(path.remote_addr()));
+    }
+    while let Some(event) = events.next().await {
+        if let iroh::endpoint::PathEvent::Selected { remote_addr, .. } = event {
+            on_route(route_of(&remote_addr));
+        }
+    }
+}
+
+/// Who may fetch what from the device's blob store: one guest list per
+/// transfer root. Checked when a connection opens, on every request, and on
+/// every chunk, so a revoked guest is cut off mid-transfer.
+#[derive(Default)]
+pub(crate) struct Guests {
+    inner: Mutex<GuestState>,
+}
+
+#[derive(Default)]
+struct GuestState {
+    lists: HashMap<Hash, (HashSet<EndpointId>, Instant)>,
+    conns: HashMap<u64, EndpointId>,
+    requests: HashMap<(u64, u64), Hash>,
+}
+
+impl Guests {
+    pub(crate) fn invite(&self, root: Hash, guest: EndpointId) {
+        let mut state = lock(&self.inner);
+        let (list, expires) = state
+            .lists
+            .entry(root)
+            .or_insert_with(|| (HashSet::new(), Instant::now()));
+        list.insert(guest);
+        *expires = Instant::now() + GUEST_TTL;
+    }
+
+    pub(crate) fn revoke(&self, root: Hash, guest: EndpointId) {
+        let mut state = lock(&self.inner);
+        if let Some((list, _)) = state.lists.get_mut(&root) {
+            list.remove(&guest);
+            if list.is_empty() {
+                state.lists.remove(&root);
+            }
+        }
+    }
+
+    /// Drops `guest` from every list (block, forget).
+    pub(crate) fn revoke_everywhere(&self, guest: EndpointId) {
+        let mut state = lock(&self.inner);
+        for (list, _) in state.lists.values_mut() {
+            list.remove(&guest);
+        }
+        state.lists.retain(|_, (list, _)| !list.is_empty());
+    }
+
+    fn check(&self, msg: &ProviderMessage) -> Option<std::result::Result<(), AbortReason>> {
+        let mut state = lock(&self.inner);
+        let allowed = match msg {
+            ProviderMessage::ClientConnected(msg) => {
+                let Some(id) = msg.endpoint_id else {
+                    return Some(Err(AbortReason::Permission));
+                };
+                state.conns.insert(msg.connection_id, id);
+                state.lists.values().any(|(list, _)| list.contains(&id))
+            }
+            ProviderMessage::ConnectionClosed(msg) => {
+                let conn = msg.connection_id;
+                state.conns.remove(&conn);
+                state.requests.retain(|(c, _), _| *c != conn);
+                return None;
+            }
+            ProviderMessage::GetRequestReceived(msg) => {
+                // Invites expire for new requests; a fetch already running carries on.
+                let key = (msg.connection_id, msg.request_id);
+                let hash = msg.request.hash;
+                let fresh = state
+                    .lists
+                    .get(&hash)
+                    .is_some_and(|(_, expires)| *expires > Instant::now());
+                let ok = fresh && state.admits(msg.connection_id, hash);
+                if ok {
+                    state.requests.insert(key, hash);
+                }
+                ok
+            }
+            ProviderMessage::Throttle(msg) => {
+                let hash = state.requests.get(&(msg.connection_id, msg.request_id));
+                hash.copied()
+                    .is_some_and(|hash| state.admits(msg.connection_id, hash))
+            }
+            _ => false,
+        };
+        Some(if allowed {
+            Ok(())
+        } else {
+            Err(AbortReason::Permission)
+        })
+    }
+
+    /// An [`EventSender`] that asks this guest list about every connection,
+    /// request and chunk. Pattern from iroh-blobs' `examples/limit.rs` (MIT/Apache-2.0).
+    fn sender(self: Arc<Self>) -> EventSender {
+        let mask = EventMask {
+            connected: ConnectMode::Intercept,
+            get: RequestMode::Intercept,
+            get_many: RequestMode::Disabled,
+            push: RequestMode::Disabled,
+            // Refused in `check`: it would tell anyone which blobs this device has.
+            observe: ObserveMode::Intercept,
+            throttle: ThrottleMode::Intercept,
+        };
+        let (tx, mut rx) = EventSender::channel(64, mask);
+        n0_future::task::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                let verdict = self.check(&msg);
+                match (msg, verdict) {
+                    (ProviderMessage::ClientConnected(m), Some(v)) => {
+                        m.tx.send(v).await.ok();
+                    }
+                    (ProviderMessage::GetRequestReceived(m), Some(v)) => {
+                        m.tx.send(v).await.ok();
+                    }
+                    (ProviderMessage::Throttle(m), Some(v)) => {
+                        m.tx.send(v).await.ok();
+                    }
+                    (ProviderMessage::ObserveRequestReceived(m), Some(v)) => {
+                        m.tx.send(v).await.ok();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        tx
+    }
+}
+
+impl GuestState {
+    fn admits(&self, conn: u64, hash: Hash) -> bool {
+        let Some(id) = self.conns.get(&conn) else {
+            return false;
+        };
+        self.lists
+            .get(&hash)
+            .is_some_and(|(list, _)| list.contains(id))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod mdns {
+    //! mDNS on the device endpoint, swappable so Discoverability can turn
+    //! advertising on and off without rebuilding the endpoint.
+
+    use std::sync::{Arc, RwLock};
+
+    use iroh::Endpoint;
+    use iroh::address_lookup::{AddressLookup, EndpointData, Error, Item};
+    use iroh_mdns_address_lookup::MdnsAddressLookup;
+    use n0_future::boxed::BoxStream;
+    use tokio::sync::Notify;
+
+    use crate::error::{CoreError, Result};
+
+    /// Only Waft devices, not every iroh app on the network.
+    pub(crate) const SERVICE: &str = "waft";
+
+    #[derive(Debug, Default)]
+    pub(crate) struct Mdns {
+        current: RwLock<Option<Arc<MdnsAddressLookup>>>,
+        /// Fires when `current` is replaced, so subscribers resubscribe.
+        pub(crate) swapped: Notify,
+    }
+
+    impl Mdns {
+        pub(super) fn attach(endpoint: &Endpoint) -> Result<Arc<Self>> {
+            let mdns = Arc::new(Self::default());
+            endpoint
+                .address_lookup()
+                .map_err(CoreError::network)?
+                .add(mdns.clone());
+            Ok(mdns)
+        }
+
+        /// Starts (or restarts) mDNS; `advertise: false` listens and resolves only.
+        pub(crate) fn set(&self, endpoint: &Endpoint, advertise: bool) -> Result<()> {
+            let next = MdnsAddressLookup::builder()
+                .service_name(SERVICE)
+                .advertise(advertise)
+                .build(endpoint.id())
+                .map_err(CoreError::network)?;
+            if advertise {
+                next.publish(&EndpointData::new(
+                    endpoint.addr().addrs.into_iter().collect(),
+                ));
+            }
+            *self.current.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(next));
+            self.swapped.notify_waiters();
+            Ok(())
+        }
+
+        pub(crate) fn current(&self) -> Option<Arc<MdnsAddressLookup>> {
+            self.current
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+    }
+
+    impl AddressLookup for Mdns {
+        fn publish(&self, data: &EndpointData) {
+            if let Some(m) = self.current() {
+                m.publish(data);
+            }
+        }
+
+        fn resolve(
+            &self,
+            endpoint_id: iroh::EndpointId,
+        ) -> Option<BoxStream<std::result::Result<Item, Error>>> {
+            self.current()?.resolve(endpoint_id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_routes_are_private_link_local_or_ula() {
+        let ip = |s: &str| TransportAddr::Ip(format!("{s}:1").parse().unwrap());
+        assert_eq!(route_of(&ip("192.168.1.4")), Route::Local);
+        assert_eq!(route_of(&ip("169.254.0.9")), Route::Local);
+        assert_eq!(route_of(&ip("[fd12::1]")), Route::Local);
+        assert_eq!(route_of(&ip("[fe80::1]")), Route::Local);
+        assert_eq!(route_of(&ip("8.8.8.8")), Route::Direct);
+        assert_eq!(route_of(&ip("[2001:db8::1]")), Route::Direct);
+    }
 }

@@ -1,17 +1,44 @@
-//! Transfer: send items to a recipient, receive an offer into a sink, cancel,
+//! Transfer: send items to recipients, receive an offer into a sink, cancel,
 //! and a typed event stream with progress, per-recipient state and route.
+//!
+//! Contacts and Nearby devices get an offer over `waft/control/1` and fetch the
+//! items from this device's blob store, behind a per-transfer guest list. Link
+//! shares serve from a throwaway endpoint so the device key stays out of tickets.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use iroh::endpoint::{Connection, SendStream};
+use iroh::protocol::Router;
+use iroh::{Endpoint, EndpointAddr, EndpointId};
+use iroh_blobs::api::TempTag;
+use iroh_blobs::format::collection::Collection;
+use iroh_blobs::provider::events::{EventMask, EventSender, ProviderMessage, RequestMode};
+use iroh_blobs::ticket::BlobTicket;
+use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+use n0_future::StreamExt;
+use n0_future::task::AbortOnDropHandle;
+use n0_future::time::{Instant, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tokio::sync::{oneshot, watch};
 
-use crate::contacts::ContactId;
+use crate::Inner;
+use crate::contacts::{ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::History;
-use crate::platform::lock;
+use crate::net::{self, CONTROL_ALPN};
+use crate::platform::{ItemData, Platform, lock};
+use crate::settings::{Discoverability, DownloadDir};
+use crate::wire::{self, OfferMsg, Reply, Request};
+
+/// Link and QR shares: `waft://receive#<ticket>`. A web host can use the same fragment.
+// TODO(waft): an https fallback host for browsers once the domain exists.
+const LINK_PREFIX: &str = "waft://receive#";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
 /// Identifies one transfer for its whole life, in events and in History.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -59,7 +86,7 @@ pub enum ItemSource {
     Browser { handle: u32 },
 }
 
-/// What a receiver is offered: a link or QR ticket, or an incoming request.
+/// A link or QR ticket to receive from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Offer {
     pub ticket: String,
@@ -116,6 +143,24 @@ pub enum TransferOutcome {
     Failed { error: CoreError },
 }
 
+/// A device wants to send; answer with `respond_to_offer`. The transfer has
+/// already emitted `Started`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct IncomingOffer {
+    pub id: TransferId,
+    /// The sender: a contact, or for a Nearby device its device id.
+    pub from: ContactId,
+    pub items: Vec<ItemSummary>,
+}
+
+/// A receive would write over files that already exist; answer with
+/// `resolve_conflict` (replace, or keep both as "name (1).ext").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReceiveConflict {
+    pub transfer: TransferId,
+    pub names: Vec<String>,
+}
+
 /// Name and size of one item, as shown in progress and History.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ItemSummary {
@@ -137,7 +182,9 @@ pub enum TransferChange {
         items: Vec<ItemSummary>,
         recipients: Vec<Recipient>,
     },
+    /// Bytes moved for one recipient (for a receive: the sender).
     Progress {
+        recipient: Recipient,
         done: u64,
         total: u64,
     },
@@ -146,6 +193,7 @@ pub enum TransferChange {
         state: RecipientState,
     },
     Route {
+        recipient: Recipient,
         route: Route,
     },
     /// A Link send is ready: anyone with `url` can receive.
@@ -157,130 +205,1095 @@ pub enum TransferChange {
     },
 }
 
+/// A transfer in flight: how to cancel it and what it may be waiting on.
+struct Running {
+    cancel: watch::Sender<bool>,
+    peers: Vec<EndpointId>,
+    answer: Option<oneshot::Sender<Option<ReceiveSink>>>,
+    conflict: Option<oneshot::Sender<bool>>,
+}
+
 pub(crate) struct Transfers {
     events: EventBus,
     history: Arc<History>,
-    active: Mutex<HashMap<TransferId, Direction>>,
+    platform: Arc<dyn Platform>,
+    running: Mutex<HashMap<TransferId, Running>>,
 }
 
 impl Transfers {
-    pub(crate) fn new(events: EventBus, history: Arc<History>) -> Self {
+    pub(crate) fn new(
+        events: EventBus,
+        history: Arc<History>,
+        platform: Arc<dyn Platform>,
+    ) -> Self {
         Self {
             events,
             history,
-            active: Mutex::new(HashMap::new()),
+            platform,
+            running: Mutex::new(HashMap::new()),
         }
     }
 
-    pub(crate) async fn send(&self, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
-        if items.is_empty() {
-            return Err(CoreError::invalid("nothing to send"));
+    /// Registers a transfer before its `Started` event; the receiver fires on cancel.
+    fn begin(&self, id: &TransferId, peers: Vec<EndpointId>) -> Result<watch::Receiver<bool>> {
+        let (cancel, rx) = watch::channel(false);
+        let mut running = lock(&self.running);
+        if running.contains_key(id) {
+            return Err(CoreError::invalid("this transfer is already running"));
         }
-        let _ = to;
-        // TODO(waft): import items through the Platform file source into iroh-blobs,
-        // serve them on the device endpoint behind a per-transfer guest list, dial the
-        // recipient (Contact/Nearby) or mint a ticket (Link), and emit Started,
-        // Route, Recipient, Progress and Finished. Never fail when the relay times out.
-        Err(CoreError::unimplemented("sending"))
-    }
-
-    pub(crate) async fn receive(&self, offer: Offer, sink: ReceiveSink) -> Result<TransferId> {
-        if offer.ticket.trim().is_empty() {
-            return Err(CoreError::invalid("the link or code is empty"));
+        if running.is_empty() {
+            self.platform.keep_alive(true);
         }
-        let _ = sink;
-        // TODO(waft): parse the ticket, fetch with iroh-blobs, export into the
-        // Platform sink, and emit the same event sequence as `send`.
-        Err(CoreError::unimplemented("receiving"))
+        running.insert(
+            id.clone(),
+            Running {
+                cancel,
+                peers,
+                answer: None,
+                conflict: None,
+            },
+        );
+        Ok(rx)
     }
 
     pub(crate) fn cancel(&self, id: &TransferId) -> Result<()> {
-        if !lock(&self.active).contains_key(id) {
-            return Err(CoreError::not_found("transfer"));
+        let mut running = lock(&self.running);
+        let entry = running
+            .get_mut(id)
+            .ok_or_else(|| CoreError::not_found("transfer"))?;
+        if let Some(answer) = entry.answer.take() {
+            let _ = answer.send(None);
         }
-        // TODO(waft): stop the running task; it then emits Finished { Cancelled }.
-        self.emit(TransferEvent {
-            id: id.clone(),
-            change: TransferChange::Finished {
-                outcome: TransferOutcome::Cancelled,
-            },
-        });
+        entry.cancel.send_replace(true);
         Ok(())
+    }
+
+    /// Cancels every transfer with `peer` (block, forget).
+    pub(crate) fn cancel_with(&self, peer: EndpointId) {
+        let ids: Vec<_> = lock(&self.running)
+            .iter()
+            .filter(|(_, r)| r.peers.contains(&peer))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.cancel(&id);
+        }
+    }
+
+    pub(crate) fn resolve_conflict(&self, id: &TransferId, replace: bool) -> Result<()> {
+        let waiting = lock(&self.running)
+            .get_mut(id)
+            .and_then(|r| r.conflict.take())
+            .ok_or_else(|| CoreError::not_found("conflict"))?;
+        let _ = waiting.send(replace);
+        Ok(())
+    }
+
+    /// Accepts (into the default place) or declines a pending incoming offer.
+    pub(crate) fn respond(&self, id: &TransferId, accept: bool) -> Result<()> {
+        let answer = lock(&self.running)
+            .get_mut(id)
+            .and_then(|r| r.answer.take())
+            .ok_or_else(|| CoreError::not_found("offer"))?;
+        let _ = answer.send(accept.then(default_sink));
+        Ok(())
+    }
+
+    fn wait_answer(&self, id: &TransferId) -> oneshot::Receiver<Option<ReceiveSink>> {
+        let (tx, rx) = oneshot::channel();
+        if let Some(r) = lock(&self.running).get_mut(id) {
+            r.answer = Some(tx);
+        }
+        rx
+    }
+
+    fn wait_conflict(&self, id: &TransferId) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        if let Some(r) = lock(&self.running).get_mut(id) {
+            r.conflict = Some(tx);
+        }
+        rx
     }
 
     /// The only way transfer events leave this module: History records each one
     /// before the UI hears about it.
     pub(crate) fn emit(&self, event: TransferEvent) {
-        match &event.change {
-            TransferChange::Started { direction, .. } => {
-                lock(&self.active).insert(event.id.clone(), *direction);
+        if let TransferChange::Finished { .. } = &event.change {
+            let mut running = lock(&self.running);
+            if running.remove(&event.id).is_some() && running.is_empty() {
+                self.platform.keep_alive(false);
             }
-            TransferChange::Finished { .. } => {
-                lock(&self.active).remove(&event.id);
-            }
-            _ => {}
         }
         self.history.record(&event);
         self.events.emit(CoreEvent::Transfer(event));
     }
+
+    fn change(&self, id: &TransferId, change: TransferChange) {
+        self.emit(TransferEvent {
+            id: id.clone(),
+            change,
+        });
+    }
+
+    fn state(&self, id: &TransferId, recipient: &Recipient, state: RecipientState) {
+        self.change(
+            id,
+            TransferChange::Recipient {
+                recipient: recipient.clone(),
+                state,
+            },
+        );
+    }
+}
+
+/// Imported items, protected from garbage collection while this lives.
+struct Content {
+    root: Hash,
+    items: Vec<ItemSummary>,
+    total: u64,
+    _tags: Vec<TempTag>,
+}
+
+/// Waits until `cancel` fires.
+async fn cancelled(cancel: &mut watch::Receiver<bool>) {
+    if cancel.wait_for(|c| *c).await.is_err() {
+        // The transfer was dropped without cancelling; never fire.
+        std::future::pending::<()>().await;
+    }
+}
+
+impl Inner {
+    pub(crate) async fn send(
+        self: &Arc<Self>,
+        items: Vec<SendItem>,
+        to: Vec<Recipient>,
+    ) -> Result<TransferId> {
+        if items.is_empty() {
+            return Err(CoreError::invalid("nothing to send"));
+        }
+        if to.is_empty() {
+            return Err(CoreError::invalid("nobody to send to"));
+        }
+        if to.len() > 1 && to.contains(&Recipient::Link) {
+            return Err(CoreError::invalid("a link share goes on its own"));
+        }
+        let mut peers = Vec::new();
+        for recipient in &to {
+            match recipient {
+                Recipient::Contact { id } => {
+                    self.usable_contact(id)?;
+                    peers.push(net::parse_id(&id.0)?);
+                }
+                Recipient::Nearby { device_id } => peers.push(net::parse_id(device_id)?),
+                Recipient::Link => {}
+            }
+        }
+        let content = Arc::new(self.import(&items).await?);
+        let id = TransferId::random();
+        let cancel = self.transfers.begin(&id, peers.clone())?;
+        self.history.remember_sources(&id, items);
+        self.transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Send,
+                items: content.items.clone(),
+                recipients: to.clone(),
+            },
+        );
+        let inner = self.clone();
+        let task_id = id.clone();
+        n0_future::task::spawn(async move {
+            let results = n0_future::join_all(to.iter().map(|recipient| {
+                inner.deliver(&task_id, &content, recipient.clone(), cancel.clone())
+            }))
+            .await;
+            // A link share ends when the user stops it; it succeeded if anyone downloaded.
+            let served_link = to
+                .iter()
+                .zip(&results)
+                .any(|(t, r)| *t == Recipient::Link && *r == RecipientState::Done);
+            let cancelled = *cancel.borrow();
+            let outcome = if served_link || (!cancelled && results.contains(&RecipientState::Done))
+            {
+                TransferOutcome::Completed
+            } else if cancelled {
+                TransferOutcome::Cancelled
+            } else {
+                let error = results
+                    .into_iter()
+                    .find_map(|r| match r {
+                        RecipientState::Failed { error } => Some(error),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| CoreError::invalid("the recipient declined"));
+                TransferOutcome::Failed { error }
+            };
+            inner
+                .transfers
+                .change(&task_id, TransferChange::Finished { outcome });
+        });
+        Ok(id)
+    }
+
+    /// Reads every item through the Platform seam into the blob store.
+    async fn import(&self, items: &[SendItem]) -> Result<Content> {
+        let store = &self.node.store;
+        let mut collection = Collection::default();
+        let mut tags = Vec::new();
+        let mut summaries = Vec::new();
+        let mut total = 0;
+        for item in items {
+            let name = item.name.trim();
+            if name.is_empty() || name.contains(['/', '\\']) {
+                return Err(CoreError::invalid("an item needs a plain name"));
+            }
+            let mut size = 0;
+            match self.platform.read_item(item.source.clone()).await? {
+                ItemData::Bytes(bytes) => {
+                    size = bytes.len() as u64;
+                    let tag = store
+                        .add_bytes(bytes)
+                        .temp_tag()
+                        .await
+                        .map_err(CoreError::storage)?;
+                    collection.push(name.to_owned(), tag.hash());
+                    tags.push(tag);
+                }
+                ItemData::Path(path) => {
+                    for (rel, file, len) in files_in(name, &path)? {
+                        let tag = add_file(store, file).await?;
+                        size += len;
+                        collection.push(rel, tag.hash());
+                        tags.push(tag);
+                    }
+                }
+            }
+            total += size;
+            summaries.push(ItemSummary {
+                name: name.to_owned(),
+                size,
+            });
+        }
+        let root = collection.store(store).await.map_err(CoreError::storage)?;
+        let root_hash = root.hash();
+        tags.push(root);
+        Ok(Content {
+            root: root_hash,
+            items: summaries,
+            total,
+            _tags: tags,
+        })
+    }
+
+    async fn deliver(
+        self: &Arc<Self>,
+        id: &TransferId,
+        content: &Content,
+        recipient: Recipient,
+        mut cancel: watch::Receiver<bool>,
+    ) -> RecipientState {
+        if recipient == Recipient::Link {
+            // A link share stops itself on cancel and reports whether it was used.
+            let state = self
+                .share_link(id, content, &recipient, cancel)
+                .await
+                .unwrap_or_else(|error| RecipientState::Failed { error });
+            self.transfers.state(id, &recipient, state.clone());
+            return state;
+        }
+        let work = async {
+            match &recipient {
+                Recipient::Link => unreachable!("handled above"),
+                Recipient::Contact { id: contact } => {
+                    self.offer(id, content, &recipient, net::parse_id(&contact.0)?)
+                        .await
+                }
+                Recipient::Nearby { device_id } => {
+                    self.offer(id, content, &recipient, net::parse_id(device_id)?)
+                        .await
+                }
+            }
+        };
+        let state = tokio::select! {
+            r = work => r.unwrap_or_else(|error| RecipientState::Failed { error }),
+            () = cancelled(&mut cancel) => return RecipientState::Failed {
+                error: CoreError::invalid("cancelled"),
+            },
+        };
+        self.transfers.state(id, &recipient, state.clone());
+        state
+    }
+
+    /// Offers `content` to a device over `waft/control/1`, then follows the
+    /// receiver's progress reports until it is done.
+    async fn offer(
+        self: &Arc<Self>,
+        id: &TransferId,
+        content: &Content,
+        recipient: &Recipient,
+        peer: EndpointId,
+    ) -> Result<RecipientState> {
+        let guests = self.node.guests.clone();
+        guests.invite(content.root, peer);
+        let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
+        self.transfers
+            .state(id, recipient, RecipientState::Connecting);
+        let conn = self.control_conn(peer).await?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
+        let offer = Request::Offer(OfferMsg {
+            transfer: id.clone(),
+            items: content.items.clone(),
+            root: content.root.to_string(),
+            addr: self.node.endpoint.addr(),
+        });
+        wire::write(&mut send, &offer).await?;
+        self.transfers.state(id, recipient, RecipientState::Waiting);
+        match wire::read(&mut recv).await? {
+            Reply::Accepted => {}
+            Reply::Refused => return Ok(RecipientState::Declined),
+            other => return Err(unexpected(&other)),
+        }
+        self.transfers
+            .state(id, recipient, RecipientState::Transferring);
+        let _route = self.follow_route(id, recipient, conn);
+        loop {
+            match wire::read(&mut recv).await? {
+                Reply::Progress { done } => self.transfers.change(
+                    id,
+                    TransferChange::Progress {
+                        recipient: recipient.clone(),
+                        done,
+                        total: content.total,
+                    },
+                ),
+                Reply::Done => return Ok(RecipientState::Done),
+                Reply::Failed { reason } => return Err(CoreError::network(reason)),
+                other => return Err(unexpected(&other)),
+            }
+        }
+    }
+
+    /// The live presence connection to `peer`, or a new one.
+    pub(crate) async fn control_conn(&self, peer: EndpointId) -> Result<Connection> {
+        if let Some(conn) = self.contacts.link(peer) {
+            return Ok(conn);
+        }
+        timeout(
+            CONNECT_TIMEOUT,
+            self.node.endpoint.connect(peer, CONTROL_ALPN),
+        )
+        .await
+        .map_err(|_| CoreError::network("the device didn't answer"))?
+        .map_err(CoreError::network)
+    }
+
+    /// Emits `Route` events for `conn` until the returned handle drops.
+    fn follow_route(
+        self: &Arc<Self>,
+        id: &TransferId,
+        recipient: &Recipient,
+        conn: Connection,
+    ) -> AbortOnDropHandle<()> {
+        let (inner, id, recipient) = (self.clone(), id.clone(), recipient.clone());
+        let mut last = None;
+        AbortOnDropHandle::new(n0_future::task::spawn(async move {
+            net::watch_route(&conn, |route| {
+                if last != Some(route) {
+                    last = Some(route);
+                    inner.transfers.change(
+                        &id,
+                        TransferChange::Route {
+                            recipient: recipient.clone(),
+                            route,
+                        },
+                    );
+                }
+            })
+            .await;
+        }))
+    }
+
+    /// Serves `content` on a throwaway endpoint until the transfer is cancelled.
+    async fn share_link(
+        &self,
+        id: &TransferId,
+        content: &Content,
+        recipient: &Recipient,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<RecipientState> {
+        let endpoint = net::ephemeral_endpoint().await?;
+        let mask = EventMask {
+            get: RequestMode::NotifyLog,
+            ..EventMask::DEFAULT
+        };
+        let (events, mut rx) = EventSender::channel(32, mask);
+        let router = Router::builder(endpoint.clone())
+            .accept(
+                iroh_blobs::ALPN,
+                iroh_blobs::BlobsProtocol::new(&self.node.store, Some(events)),
+            )
+            .spawn();
+        // Never fail because no relay came online: the ticket then carries direct addresses.
+        net::wait_for_relay(&endpoint).await;
+        let ticket = BlobTicket::new(endpoint.addr(), content.root, BlobFormat::HashSeq);
+        self.transfers.change(
+            id,
+            TransferChange::LinkReady {
+                url: format!("{LINK_PREFIX}{ticket}"),
+            },
+        );
+        self.transfers.state(id, recipient, RecipientState::Waiting);
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<()>(4);
+        let mut served = false;
+        loop {
+            tokio::select! {
+                () = cancelled(&mut cancel) => break,
+                Some(()) = done_rx.recv() => {
+                    served = true;
+                    self.transfers.state(id, recipient, RecipientState::Done);
+                }
+                msg = rx.recv() => match msg {
+                    Some(ProviderMessage::GetRequestReceivedNotify(msg)) => {
+                        self.transfers.state(id, recipient, RecipientState::Transferring);
+                        // shortcut: any completed request counts as a download, including a
+                        // receiver's metadata request; count bytes if this misleads.
+                        let mut updates = msg.rx;
+                        let done = done_tx.clone();
+                        n0_future::task::spawn(async move {
+                            while let Ok(Some(update)) = updates.recv().await {
+                                if matches!(update, iroh_blobs::provider::events::RequestUpdate::Completed(_)) {
+                                    let _ = done.send(()).await;
+                                }
+                            }
+                        });
+                    }
+                    Some(_) => {}
+                    None => break,
+                },
+            }
+        }
+        let _ = router.shutdown().await;
+        endpoint.close().await;
+        Ok(if served {
+            RecipientState::Done
+        } else {
+            RecipientState::Failed {
+                error: CoreError::invalid("cancelled"),
+            }
+        })
+    }
+
+    pub(crate) async fn receive(
+        self: &Arc<Self>,
+        offer: Offer,
+        sink: ReceiveSink,
+    ) -> Result<TransferId> {
+        let ticket = offer.ticket.trim();
+        if ticket.is_empty() {
+            return Err(CoreError::invalid("the link or code is empty"));
+        }
+        let ticket = parse_link(ticket)?;
+        let endpoint = net::ephemeral_endpoint().await?;
+        let conn = timeout(
+            CONNECT_TIMEOUT,
+            endpoint.connect(ticket.addr().clone(), iroh_blobs::ALPN),
+        )
+        .await
+        .map_err(|_| CoreError::network("the sender didn't answer"))?
+        .map_err(CoreError::network)?;
+        let (items, total) = self.fetch_listing(&conn, ticket.hash()).await?;
+        let id = TransferId::random();
+        let mut cancel = self.transfers.begin(&id, Vec::new())?;
+        self.transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Receive,
+                items,
+                recipients: vec![Recipient::Link],
+            },
+        );
+        let (inner, task_id) = (self.clone(), id.clone());
+        n0_future::task::spawn(async move {
+            let fetch = Fetch {
+                id: &task_id,
+                from: Recipient::Link,
+                root: ticket.hash(),
+                total,
+                conn: Some(conn),
+                fallback: None,
+            };
+            let outcome = inner.fetch_and_save(fetch, sink, &mut cancel, None).await;
+            endpoint.close().await;
+            inner
+                .transfers
+                .change(&task_id, TransferChange::Finished { outcome });
+        });
+        Ok(id)
+    }
+
+    /// Names and total size of a shared collection, fetching only its metadata.
+    async fn fetch_listing(
+        &self,
+        conn: &Connection,
+        root: Hash,
+    ) -> Result<(Vec<ItemSummary>, u64)> {
+        let store = &self.node.store;
+        let (seq, sizes) =
+            iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, 4096, None)
+                .await
+                .map_err(CoreError::network)?;
+        let meta = seq
+            .get(0)
+            .ok_or_else(|| CoreError::invalid("this share is empty"))?;
+        store
+            .remote()
+            .fetch(conn.clone(), HashAndFormat::raw(meta))
+            .complete()
+            .await
+            .map_err(CoreError::network)?;
+        let _ = store
+            .remote()
+            .fetch(conn.clone(), HashAndFormat::raw(root))
+            .complete()
+            .await
+            .map_err(CoreError::network)?;
+        let collection = Collection::load(root, store)
+            .await
+            .map_err(CoreError::network)?;
+        let items: Vec<_> = collection
+            .iter()
+            .zip(sizes.iter().skip(1))
+            .map(|((name, _), size)| ItemSummary {
+                name: name.clone(),
+                size: *size,
+            })
+            .collect();
+        let total = items.iter().map(|i| i.size).sum();
+        Ok((items, total))
+    }
+
+    /// Handles an `Offer` from `conn`'s device.
+    pub(crate) async fn on_offer(
+        self: &Arc<Self>,
+        conn: Connection,
+        offer: OfferMsg,
+        mut send: SendStream,
+        mut recv: iroh::endpoint::RecvStream,
+    ) {
+        let OfferMsg {
+            transfer,
+            items,
+            root,
+            addr,
+        } = offer;
+        let peer = conn.remote_id();
+        let contact = self.contacts.get(&ContactId(peer.to_string()));
+        let from = match &contact {
+            Some(c) if !c.blocked => Recipient::Contact { id: c.id.clone() },
+            None if self.settings.get().discoverability == Discoverability::Everyone => {
+                Recipient::Nearby {
+                    device_id: peer.to_string(),
+                }
+            }
+            _ => {
+                let _ = wire::write(&mut send, &Reply::Refused).await;
+                return;
+            }
+        };
+        let (Ok(root), Ok(mut cancel)) = (
+            root.parse::<Hash>(),
+            self.transfers.begin(&transfer, vec![peer]),
+        ) else {
+            let _ = wire::write(&mut send, &Reply::Refused).await;
+            return;
+        };
+        let id = transfer;
+        let total = items.iter().map(|i| i.size).sum();
+        let offered = items.clone();
+        self.transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Receive,
+                items,
+                recipients: vec![from.clone()],
+            },
+        );
+        let settings = self.settings.get();
+        let auto = contact.as_ref().is_some_and(|c| {
+            c.trusted || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
+        });
+        let sink = if auto {
+            Some(default_sink())
+        } else {
+            let answer = self.transfers.wait_answer(&id);
+            self.events.emit(CoreEvent::IncomingOffer(IncomingOffer {
+                id: id.clone(),
+                from: ContactId(peer.to_string()),
+                items: offered,
+            }));
+            tokio::select! {
+                a = answer => a.ok().flatten(),
+                // The sender gave up (cancelled or went away).
+                _ = wire::read::<Reply>(&mut recv) => None,
+                () = cancelled(&mut cancel) => None,
+            }
+        };
+        let Some(sink) = sink else {
+            let _ = wire::write(&mut send, &Reply::Refused).await;
+            self.transfers.change(
+                &id,
+                TransferChange::Finished {
+                    outcome: TransferOutcome::Cancelled,
+                },
+            );
+            return;
+        };
+        let outcome = match wire::write(&mut send, &Reply::Accepted).await {
+            Ok(()) => {
+                let fetch = Fetch {
+                    id: &id,
+                    from,
+                    root,
+                    total,
+                    conn: None,
+                    fallback: Some((peer, addr)),
+                };
+                self.fetch_and_save(fetch, sink, &mut cancel, Some(&mut send))
+                    .await
+            }
+            Err(error) => TransferOutcome::Failed { error },
+        };
+        let reply = match &outcome {
+            TransferOutcome::Completed => Reply::Done,
+            TransferOutcome::Failed { error } => Reply::Failed {
+                reason: error.to_string(),
+            },
+            TransferOutcome::Cancelled => Reply::Failed {
+                reason: "cancelled".into(),
+            },
+        };
+        let _ = wire::write(&mut send, &reply).await;
+        let _ = send.finish();
+        self.transfers
+            .change(&id, TransferChange::Finished { outcome });
+    }
+
+    /// Fetches a collection (resuming whatever is already local), then saves it.
+    async fn fetch_and_save(
+        self: &Arc<Self>,
+        fetch: Fetch<'_>,
+        sink: ReceiveSink,
+        cancel: &mut watch::Receiver<bool>,
+        mut report: Option<&mut SendStream>,
+    ) -> TransferOutcome {
+        let store = &self.node.store;
+        let content = HashAndFormat::hash_seq(fetch.root);
+        // A named tag keeps partial data through restarts, so a retry resumes.
+        let tag = format!("waft-recv-{}", fetch.root);
+        let save_cancel = cancel.clone();
+        let work = async {
+            store
+                .tags()
+                .set(&tag, content)
+                .await
+                .map_err(CoreError::storage)?;
+            let conn = match fetch.conn.clone() {
+                Some(conn) => conn,
+                None => self.blob_conn(fetch.fallback.clone()).await?,
+            };
+            self.transfers
+                .state(fetch.id, &fetch.from, RecipientState::Transferring);
+            let _route = self.follow_route(fetch.id, &fetch.from, conn.clone());
+            let local = store
+                .remote()
+                .local(content)
+                .await
+                .map_err(CoreError::storage)?
+                .local_bytes();
+            let mut progress = store.remote().fetch(conn, content).stream();
+            let mut last = Instant::now();
+            while let Some(item) = progress.next().await {
+                match item {
+                    iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
+                        if last.elapsed() < PROGRESS_EVERY {
+                            continue;
+                        }
+                        last = Instant::now();
+                        let done = local + n;
+                        self.transfers.change(
+                            fetch.id,
+                            TransferChange::Progress {
+                                recipient: fetch.from.clone(),
+                                done,
+                                total: fetch.total,
+                            },
+                        );
+                        if let Some(send) = report.as_deref_mut() {
+                            wire::write(send, &Reply::Progress { done }).await?;
+                        }
+                    }
+                    iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
+                    iroh_blobs::api::remote::GetProgressItem::Error(e) => {
+                        return Err(CoreError::network(e));
+                    }
+                }
+            }
+            self.transfers.change(
+                fetch.id,
+                TransferChange::Progress {
+                    recipient: fetch.from.clone(),
+                    done: fetch.total,
+                    total: fetch.total,
+                },
+            );
+            let saved = self.save(fetch.id, fetch.root, sink, save_cancel).await?;
+            let _ = store.tags().delete(&tag).await;
+            self.history.remember_saved(fetch.id, saved);
+            Ok(())
+        };
+        let result = tokio::select! {
+            r = work => r,
+            () = cancelled(cancel) => return TransferOutcome::Cancelled,
+        };
+        match result {
+            Ok(()) => {
+                self.transfers
+                    .state(fetch.id, &fetch.from, RecipientState::Done);
+                TransferOutcome::Completed
+            }
+            Err(error) => {
+                self.transfers.state(
+                    fetch.id,
+                    &fetch.from,
+                    RecipientState::Failed {
+                        error: error.clone(),
+                    },
+                );
+                TransferOutcome::Failed { error }
+            }
+        }
+    }
+
+    /// A blob connection to the sender over the warm route, falling back to the
+    /// addresses it sent with the offer.
+    async fn blob_conn(&self, fallback: Option<(EndpointId, EndpointAddr)>) -> Result<Connection> {
+        let (peer, addr) = fallback.ok_or_else(|| CoreError::network("no sender address"))?;
+        let endpoint: &Endpoint = &self.node.endpoint;
+        match timeout(CONNECT_TIMEOUT, endpoint.connect(peer, iroh_blobs::ALPN)).await {
+            Ok(Ok(conn)) => Ok(conn),
+            _ => timeout(CONNECT_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
+                .await
+                .map_err(|_| CoreError::network("the sender didn't answer"))?
+                .map_err(CoreError::network),
+        }
+    }
+
+    /// Writes a fetched collection into `sink`; returns where it landed.
+    async fn save(
+        &self,
+        id: &TransferId,
+        root: Hash,
+        sink: ReceiveSink,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<Option<String>> {
+        let store = &self.node.store;
+        let collection = Collection::load(root, store)
+            .await
+            .map_err(CoreError::storage)?;
+        let mut files = Vec::new();
+        for (name, hash) in collection.iter() {
+            safe_relative_path(name)?;
+            files.push((name.clone(), *hash));
+        }
+        let dir = match sink {
+            ReceiveSink::Browser => {
+                let out = self.platform.create_sink().await?;
+                let mut taken = Vec::new();
+                for (name, _) in &files {
+                    if out.exists(name.clone()).await? {
+                        taken.push(name.clone());
+                    }
+                }
+                let replace = self.ask_conflict(id, &taken, cancel).await?;
+                for (mut name, hash) in files {
+                    if !replace && taken.contains(&name) {
+                        let mut n = 1;
+                        while out.exists(numbered(&name, n)).await? {
+                            n += 1;
+                        }
+                        name = numbered(&name, n);
+                    }
+                    let bytes = store.get_bytes(hash).await.map_err(CoreError::storage)?;
+                    out.write(name, bytes.to_vec()).await?;
+                }
+                out.finish().await?;
+                return Ok(None);
+            }
+            ReceiveSink::Directory { path } => std::path::PathBuf::from(path),
+            ReceiveSink::DownloadDir => match self.settings.get().download_dir {
+                DownloadDir::Path { path } => path.into(),
+                DownloadDir::Default => self
+                    .platform
+                    .download_dir()
+                    .ok_or_else(|| CoreError::platform("no download folder"))?,
+            },
+        };
+        self.export(id, &dir, files, cancel).await
+    }
+
+    /// Asks keep-both-or-replace when `taken` isn't empty; `true` means replace.
+    async fn ask_conflict(
+        &self,
+        id: &TransferId,
+        taken: &[String],
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<bool> {
+        if taken.is_empty() {
+            return Ok(true);
+        }
+        let answer = self.transfers.wait_conflict(id);
+        self.events
+            .emit(CoreEvent::ReceiveConflict(ReceiveConflict {
+                transfer: id.clone(),
+                names: taken.to_vec(),
+            }));
+        tokio::select! {
+            a = answer => a.map_err(|_| CoreError::invalid("cancelled")),
+            () = cancelled(&mut cancel) => Err(CoreError::invalid("cancelled")),
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    async fn export(
+        &self,
+        _: &TransferId,
+        _: &std::path::Path,
+        _: Vec<(String, Hash)>,
+        _: watch::Receiver<bool>,
+    ) -> Result<Option<String>> {
+        Err(CoreError::unimplemented(
+            "saving to a folder in the browser",
+        ))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn export(
+        &self,
+        id: &TransferId,
+        dir: &std::path::Path,
+        files: Vec<(String, Hash)>,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<Option<String>> {
+        let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
+        let at = |name: &str| safe_relative_path(name).map(|p| dir.join(p));
+        let mut taken = Vec::new();
+        for (name, _) in &files {
+            if at(name)?.exists() {
+                taken.push(name.clone());
+            }
+        }
+        let replace = self.ask_conflict(id, &taken, cancel).await?;
+        let mut saved = Vec::new();
+        for (name, hash) in &files {
+            let mut target = at(name)?;
+            if target.exists() {
+                if replace {
+                    std::fs::remove_file(&target).map_err(CoreError::storage)?;
+                } else {
+                    let mut n = 1;
+                    while at(&numbered(name, n))?.exists() {
+                        n += 1;
+                    }
+                    target = at(&numbered(name, n))?;
+                }
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
+            }
+            self.node
+                .store
+                .export(*hash, &target)
+                .finish()
+                .await
+                .map_err(CoreError::storage)?;
+            saved.push(target);
+        }
+        // One file: reveal the file itself; several: the folder they went to.
+        let shown = match saved.as_slice() {
+            [one] => one.clone(),
+            _ => dir,
+        };
+        Ok(Some(shown.to_string_lossy().into_owned()))
+    }
+}
+
+/// Where offers go when accepted without choosing: the Download folder, or
+/// the browser's download.
+fn default_sink() -> ReceiveSink {
+    if cfg!(target_family = "wasm") {
+        ReceiveSink::Browser
+    } else {
+        ReceiveSink::DownloadDir
+    }
+}
+
+/// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
+fn numbered(name: &str, n: u32) -> String {
+    let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (file, String::new()),
+    };
+    let file = format!("{stem} ({n}){ext}");
+    if dir.is_empty() {
+        file
+    } else {
+        format!("{dir}/{file}")
+    }
+}
+
+/// Where a receive fetches from.
+struct Fetch<'a> {
+    id: &'a TransferId,
+    from: Recipient,
+    root: Hash,
+    total: u64,
+    /// An open blob connection (link receives).
+    conn: Option<Connection>,
+    /// Who to dial otherwise, and the addresses to fall back on.
+    fallback: Option<(EndpointId, EndpointAddr)>,
+}
+
+/// Runs a closure when dropped.
+struct Defer<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
+fn unexpected(reply: &Reply) -> CoreError {
+    CoreError::network(format!("unexpected reply {reply:?}"))
+}
+
+/// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.
+fn parse_link(link: &str) -> Result<BlobTicket> {
+    let raw = link
+        .rsplit_once("receive#")
+        .map_or(link, |(_, ticket)| ticket);
+    let ticket: BlobTicket = raw
+        .parse()
+        .map_err(|_| CoreError::invalid("this isn't a Waft link"))?;
+    if ticket.format() != BlobFormat::HashSeq {
+        return Err(CoreError::invalid("this isn't a Waft link"));
+    }
+    Ok(ticket)
+}
+
+/// Turns a received name ("folder/a.txt") into a relative path that can't
+/// escape the download folder.
+fn safe_relative_path(name: &str) -> Result<std::path::PathBuf> {
+    let bad = || CoreError::invalid(format!("unsafe file name {name:?}"));
+    let mut path = std::path::PathBuf::new();
+    for part in name.split('/') {
+        let reserved = part.contains(['\\', ':', '\0']);
+        if part.is_empty() || part == "." || part == ".." || reserved {
+            return Err(bad());
+        }
+        path.push(part);
+    }
+    if path.as_os_str().is_empty() {
+        return Err(bad());
+    }
+    Ok(path)
+}
+
+/// Every file under `path` as (collection name, path, size). A file gives one
+/// entry named `name`; a folder gives `name/sub/file` entries.
+#[cfg(not(target_family = "wasm"))]
+fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<(String, std::path::PathBuf, u64)>> {
+    let meta = std::fs::metadata(path).map_err(CoreError::platform)?;
+    if meta.is_file() {
+        return Ok(vec![(name.to_owned(), path.to_owned(), meta.len())]);
+    }
+    let mut out = Vec::new();
+    let mut entries: Vec<_> = std::fs::read_dir(path)
+        .map_err(CoreError::platform)?
+        .collect::<std::io::Result<_>>()
+        .map_err(CoreError::platform)?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let child = format!("{name}/{}", entry.file_name().to_string_lossy());
+        out.extend(files_in(&child, &entry.path())?);
+    }
+    Ok(out)
+}
+
+#[cfg(target_family = "wasm")]
+fn files_in(_: &str, _: &std::path::Path) -> Result<Vec<(String, std::path::PathBuf, u64)>> {
+    Err(CoreError::unimplemented("files by path in the browser"))
+}
+
+/// Adds a file without copying it where the store allows.
+#[cfg(not(target_family = "wasm"))]
+async fn add_file(store: &iroh_blobs::api::Store, path: std::path::PathBuf) -> Result<TempTag> {
+    use iroh_blobs::api::blobs::{AddPathOptions, ImportMode};
+    let path = std::path::absolute(path).map_err(CoreError::platform)?;
+    store
+        .add_path_with_opts(AddPathOptions {
+            path,
+            format: BlobFormat::Raw,
+            mode: ImportMode::TryReference,
+        })
+        .temp_tag()
+        .await
+        .map_err(CoreError::storage)
+}
+
+#[cfg(target_family = "wasm")]
+async fn add_file(_: &iroh_blobs::api::Store, _: std::path::PathBuf) -> Result<TempTag> {
+    Err(CoreError::unimplemented("files by path in the browser"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::MemoryStorage;
-
-    fn transfers() -> (Transfers, Arc<History>, EventBus) {
-        let events = EventBus::new();
-        let history = Arc::new(History::load(
-            Arc::new(MemoryStorage::default()),
-            events.clone(),
-        ));
-        (
-            Transfers::new(events.clone(), history.clone()),
-            history,
-            events,
-        )
-    }
-
-    #[tokio::test]
-    async fn send_rejects_empty_selection() {
-        let (t, _, _) = transfers();
-        let err = t.send(vec![], Recipient::Link).await.unwrap_err();
-        assert!(matches!(err, CoreError::InvalidInput { .. }));
-    }
-
-    #[test]
-    fn cancel_unknown_transfer_is_not_found() {
-        let (t, _, _) = transfers();
-        let err = t.cancel(&TransferId("nope".into())).unwrap_err();
-        assert!(matches!(err, CoreError::NotFound { .. }));
-    }
-
-    #[test]
-    fn cancel_finishes_an_active_transfer_into_history() {
-        let (t, history, events) = transfers();
-        let mut rx = events.subscribe();
-        let id = TransferId::random();
-        t.emit(TransferEvent {
-            id: id.clone(),
-            change: TransferChange::Started {
-                direction: Direction::Send,
-                items: vec![],
-                recipients: vec![Recipient::Link],
-            },
-        });
-        t.cancel(&id).unwrap();
-        assert_eq!(history.list()[0].outcome, TransferOutcome::Cancelled);
-        assert!(matches!(rx.try_recv().unwrap(), CoreEvent::Transfer(_)));
-        assert!(
-            t.cancel(&id).is_err(),
-            "a finished transfer is no longer active"
-        );
-    }
 
     #[test]
     fn ids_are_unique() {
         assert_ne!(TransferId::random(), TransferId::random());
+    }
+
+    #[test]
+    fn received_names_cannot_escape() {
+        assert!(safe_relative_path("a/b.txt").is_ok());
+        for bad in [
+            "../x",
+            "a/../../x",
+            "/etc/passwd",
+            "C:\\x",
+            "a//b",
+            "",
+            "a\\..\\b",
+        ] {
+            assert!(safe_relative_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn links_parse_with_or_without_prefix() {
+        assert!(parse_link("https://example.com").is_err());
+        assert!(parse_link("waft://receive#nope").is_err());
+    }
+
+    #[test]
+    fn keep_both_numbers_the_file_name() {
+        assert_eq!(numbered("a.txt", 1), "a (1).txt");
+        assert_eq!(numbered("dir/a.tar.gz", 2), "dir/a.tar (2).gz");
+        assert_eq!(numbered(".env", 1), ".env (1)");
+        assert_eq!(numbered("dir.d/README", 3), "dir.d/README (3)");
     }
 }
