@@ -39,7 +39,7 @@ import {
 } from '@/core'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
-import { formatFileSize, routeLabel, toFace } from '@/lib/format'
+import { formatFileSize, routeStatus, toFace } from '@/lib/format'
 
 const UNDO_SECONDS = 5
 
@@ -224,13 +224,10 @@ export function SendPage() {
 					tone: 'success',
 				}
 			if (state?.kind === 'transferring') {
-				const sending = t('sendScreen.sending')
 				return {
 					contact,
 					value,
-					status: transfer.route
-						? `${routeLabel(transfer.route)} · ${sending}`
-						: sending,
+					status: routeStatus(transfer) ?? t('sendScreen.sending'),
 					// TODO(waft): the relay hint (firewall help) when a route stays on the relay.
 				}
 			}
