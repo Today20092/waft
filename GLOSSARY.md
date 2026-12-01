@@ -1,0 +1,25 @@
+# Glossary
+
+**Contact**: a paired device, mine or someone else's, that this device trusts by its device key. Can be renamed (locally), trusted (accepts without asking), blocked or forgotten. In code: `Contact`, `ContactKind`.
+
+**My device**: a Contact of kind `myDevice`: another device the same person owns. Listed first; files from it can arrive without asking.
+
+**Pairing**: the handshake that makes two devices Contacts. Both screens show the same short code to compare. Started by code, invite link, or Nearby request.
+
+**Invite link**: a one-time, expiring link that starts Pairing with this device. Not the same as a Link share, which sends files.
+
+**Nearby**: unpaired devices on the same local network, found by mDNS.
+
+**Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN.
+
+**Transfer**: one send or receive of a set of items, identified by a `TransferId` from start to finish. Reports progress, per-Recipient state and Route through events, and ends with an outcome: completed, cancelled or failed.
+
+**Recipient**: who a send goes to: a Contact, a Nearby device, or a Link.
+
+**Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
+
+**Outbox**: sends waiting for an offline Contact. The core delivers them when the Contact comes online; the UI only lists and cancels.
+
+**History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.
+
+**Link/QR share**: a send to `Recipient::Link`: anyone with the URL (or its QR code) can receive, including in a browser. The URL arrives in a `linkReady` event.
