@@ -438,6 +438,32 @@ pub(crate) struct Content {
     pub(crate) items: Vec<ItemSummary>,
     total: u64,
     _tags: Vec<TempTag>,
+    /// Files the store reads in place, as they were when imported.
+    referenced: Vec<Referenced>,
+}
+
+/// A file sent from where it lies, and how it looked when imported.
+struct Referenced {
+    name: String,
+    path: std::path::PathBuf,
+    stamp: Option<(u64, std::time::SystemTime)>,
+}
+
+/// A file's length and last change, if it can still be read.
+fn stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+impl Content {
+    /// The first sent file that changed or vanished since it was imported.
+    /// Its bytes no longer match the hash, so no receiver can finish it.
+    pub(crate) fn changed(&self) -> Option<&str> {
+        self.referenced
+            .iter()
+            .find(|f| stamp(&f.path) != f.stamp)
+            .map(|f| f.name.as_str())
+    }
 }
 
 /// Waits until `cancel` fires.
@@ -573,6 +599,7 @@ impl Inner {
         let mut tags = Vec::new();
         let mut summaries: Vec<ItemSummary> = Vec::new();
         let mut total = 0;
+        let mut referenced = Vec::new();
         for item in items {
             let name = item.name.trim();
             if name.is_empty() || name.contains('\\') {
@@ -612,7 +639,14 @@ impl Inner {
                 }
                 ItemData::Path(path) => {
                     for (rel, file, len) in files_in(name, &path)? {
-                        let tag = add_file(store, file).await?;
+                        let file = std::path::absolute(file).map_err(CoreError::platform)?;
+                        let before = stamp(&file);
+                        let tag = add_file(store, file.clone()).await?;
+                        referenced.push(Referenced {
+                            name: rel.clone(),
+                            path: file,
+                            stamp: before,
+                        });
                         size += len;
                         collection.push(rel, tag.hash());
                         tags.push(tag);
@@ -636,6 +670,7 @@ impl Inner {
             items: summaries,
             total,
             _tags: tags,
+            referenced,
         })
     }
 
@@ -669,7 +704,15 @@ impl Inner {
             }
         };
         let state = tokio::select! {
-            r = work => r.unwrap_or_else(|error| RecipientState::Failed { error }),
+            r = work => r.unwrap_or_else(|error| RecipientState::Failed {
+                error: match content.changed() {
+                    Some(name) => CoreError::invalid(format!(
+                        "{} changed while it was being sent; send it again",
+                        crate::text::quoted(name)
+                    )),
+                    None => error,
+                },
+            }),
             () = cancelled(&mut cancel) => return RecipientState::Failed {
                 error: CoreError::invalid("cancelled"),
             },

@@ -2465,6 +2465,34 @@ async fn either_side_can_cancel_mid_way() {
     b.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_edited_mid_send_fails_with_send_it_again() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("live.bin", 128);
+    let ItemSource::Path { path } = item.source.clone() else {
+        unreachable!()
+    };
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send(vec![item], to).await.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(MIB as u64)
+        .unwrap();
+    let TransferOutcome::Failed { error } = b.finished(&sent).await else {
+        panic!("the send should fail");
+    };
+    assert!(error.to_string().contains("changed"), "{error}");
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// Android calls `network_changed` when Wi-Fi or mobile data switches; a
 /// transfer under way must carry on over whatever path iroh finds.
 #[tokio::test(flavor = "multi_thread")]

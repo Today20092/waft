@@ -362,12 +362,14 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 id: entry.contact.clone(),
             }];
             let content = match imported.get(&entry.id) {
-                Some(content) => content.clone(),
-                None => match this.import(&entry.items).await {
-                    Ok(content) => imported
-                        .entry(entry.id.clone())
-                        .or_insert(Arc::new(content))
-                        .clone(),
+                // A file changed since: its old hash can't be sent, so read it again.
+                Some(content) if content.changed().is_none() => content.clone(),
+                _ => match this.import(&entry.items).await {
+                    Ok(content) => {
+                        let content = Arc::new(content);
+                        imported.insert(entry.id.clone(), content.clone());
+                        content
+                    }
                     // shortcut: an entry that can't be read (a file gone missing)
                     // stays queued and backs off; surface it once there's a
                     // diagnostics event.
