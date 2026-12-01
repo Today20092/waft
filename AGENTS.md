@@ -32,6 +32,20 @@ Rust types are the source of truth. After changing a `Core` method, a command or
 
 No string event names, no `Result<_, String>`.
 
+## Releases
+
+`package.json` holds the version. `tauri.conf.json` reads it; `Cargo.toml` and `Cargo.lock` hold copies. Change it only with `node scripts/release.mjs set <version>`; `pnpm test` fails when they drift. Versions start at 0.8.0 and look like `X.Y.Z` or `X.Y.Z-rc.N`. There is no nightly channel.
+
+To cut a release (the owner's call): Actions → **Cut release** → run on `main` with the version, without `v` (`gh workflow run release.yml -f version=0.8.0-rc.1`). Add `-f dry_run=true` to build without pushing or releasing. The workflow:
+
+1. builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions) and the Android APK and AAB;
+2. commits the version bump, if any, and pushes it with the tag `v<version>`;
+3. opens a draft release with the files and generated notes. Check it, then publish it.
+
+If `main` moves during the run, the push is rejected: run it again. If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v<version>`) and run it again. An rc and its final release share an Android version code, so Google Play accepts only one of them.
+
+Signing uses repo secrets only: `WAFT_KEYSTORE_BASE64` (`base64 -w0 <keystore>`), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. If any is missing, the Android files are built unsigned and the release notes say so. Windows installers are always unsigned (signing isn't set up). macOS and Linux packages wait for #29.
+
 ## Build and test
 
 Set these first; C: is short on space and one target dir is shared:
