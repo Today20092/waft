@@ -6,6 +6,14 @@ export {
 	WaftError,
 } from './client'
 export {
+	answer,
+	type IncomingOffer,
+	type PairRequest,
+	type PromptEvent,
+	type ReceiveConflict,
+	usePrompts,
+} from './prompts'
+export {
 	CoreProvider,
 	useClient,
 	useContacts,

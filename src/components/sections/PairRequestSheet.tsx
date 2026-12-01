@@ -27,7 +27,6 @@ export interface PairRequest {
  * Receiver side of a pair request: who wants to add you, the code to compare,
  * Accept/Decline. Dismissing declines.
  */
-// TODO(waft): mount from a pair-request event once Contacts emits one.
 export function PairRequestSheet({
 	request,
 	onRespond,

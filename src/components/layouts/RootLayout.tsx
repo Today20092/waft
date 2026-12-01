@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Outlet } from 'react-router-dom'
+import { CorePrompts } from '@/components/sections/CorePrompts'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
@@ -23,6 +24,7 @@ export function RootLayout() {
 				<SenderProvider>
 					<ToastProvider>
 						<ThemeSync />
+						<CorePrompts />
 						<div className="h-dvh">
 							<Outlet />
 						</div>

@@ -16,7 +16,6 @@ const SHOWN = 3
  * the first and default answer; dismissing the sheet keeps both too, so a file
  * is only replaced when the user taps Replace.
  */
-// TODO(waft): mount from a receive-conflict event once Transfer exports files.
 export function ReceiveConflictSheet({
 	names,
 	onResolve,
