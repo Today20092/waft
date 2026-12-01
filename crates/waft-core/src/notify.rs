@@ -145,6 +145,7 @@ mod tests {
                 id: TransferId("offer".into()),
                 from: ContactId("stranger".into()),
                 items: vec![],
+                sender: None,
             }),
             pair_request("Bravo", true),
             pair_request("Mine", false),

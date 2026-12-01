@@ -68,7 +68,11 @@ export function CorePrompts() {
 					? {
 							sender: from
 								? toFace(from)
-								: { name: t('history.row.unknownDevice') },
+								: {
+										name: offer.sender?.name ?? t('history.row.unknownDevice'),
+										photo: offer.sender?.photo ?? undefined,
+									},
+							unverified: !from,
 							fileCount: offer.items.length,
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,

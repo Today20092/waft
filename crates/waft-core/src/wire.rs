@@ -106,6 +106,11 @@ pub(crate) struct OfferMsg {
     pub root: String,
     /// The sender's addresses, for when the warm route fails.
     pub addr: EndpointAddr,
+    /// Who is sending, for a receiver that doesn't know them: sent only to a
+    /// Nearby stranger (a contact has it already). Cleaned on arrival, and
+    /// never taken as proof of who the sender is.
+    #[serde(default)]
+    pub profile: Option<Profile>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

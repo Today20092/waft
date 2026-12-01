@@ -176,6 +176,18 @@ pub struct IncomingOffer {
     /// The sender: a contact, or for a Nearby device its device id.
     pub from: ContactId,
     pub items: Vec<ItemSummary>,
+    /// Who is asking; `None` for a stranger that didn't say.
+    pub sender: Option<OfferSender>,
+}
+
+/// The sender as shown to the person asked. A contact is shown by the name and
+/// photo saved here, whatever the offer says; a stranger by what it claims,
+/// cleaned, with `known` false so the screen can say it is unverified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OfferSender {
+    pub name: String,
+    pub photo: Option<String>,
+    pub known: bool,
 }
 
 /// A receive would write over files that already exist; answer with
@@ -686,6 +698,8 @@ impl Inner {
             items: content.items.clone(),
             root: content.root.to_string(),
             addr: self.node.endpoint.addr(),
+            // A contact has our profile already; only a stranger needs it.
+            profile: matches!(recipient, Recipient::Nearby { .. }).then(|| self.profile()),
         });
         wire::write(&mut send, &offer).await?;
         self.transfers.state(id, recipient, RecipientState::Waiting);
@@ -977,9 +991,22 @@ impl Inner {
         if items != offer.items {
             return None;
         }
+        let sender = match &contact {
+            Some(c) => Some(OfferSender {
+                name: c.name.clone(),
+                photo: c.photo.clone(),
+                known: true,
+            }),
+            None => offer.profile.map(|p| OfferSender {
+                name: p.name,
+                photo: p.photo,
+                known: false,
+            }),
+        };
         Some(CheckedOffer {
             from,
             contact,
+            sender,
             root,
             items,
             total,
@@ -1003,6 +1030,7 @@ impl Inner {
         let Some(CheckedOffer {
             from,
             contact,
+            sender,
             root,
             items,
             total,
@@ -1042,6 +1070,7 @@ impl Inner {
                 id: id.clone(),
                 from: ContactId(peer.to_string()),
                 items: offered,
+                sender,
             }));
             tokio::select! {
                 a = answer => a.ok().flatten(),
@@ -1566,6 +1595,7 @@ fn numbered(name: &str, n: u32) -> String {
 struct CheckedOffer {
     from: Recipient,
     contact: Option<Contact>,
+    sender: Option<OfferSender>,
     root: Hash,
     items: Vec<ItemSummary>,
     total: u64,

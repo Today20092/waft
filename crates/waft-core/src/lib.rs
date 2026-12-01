@@ -43,9 +43,9 @@ pub use platform::{
 };
 pub use settings::{Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
-    Direction, IncomingOffer, ItemSource, ItemSummary, Offer, ReceiveConflict, ReceiveSink,
-    Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent, TransferId,
-    TransferOutcome,
+    Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
+    ReceiveSink, Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent,
+    TransferId, TransferOutcome,
 };
 
 /// This device as others see it.
