@@ -49,7 +49,8 @@ export function ReceivePage() {
 	const transfer = useTransfer(id)
 	const { data: history } = useHistory()
 	const savedTo = history?.find((record) => record.id === id)?.savedTo
-	// TODO(waft): name and face of the sender once offers carry who sent them.
+	// A link names no device, so there is no sender to show here; offers from a
+	// contact or a Nearby device show who sent them in the accept sheet.
 	const sender: Contact = { name: t('receiveScreen.sender') }
 
 	const receive = async () => {

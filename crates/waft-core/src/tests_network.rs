@@ -640,6 +640,7 @@ async fn raw_offer_stream(
     items: &[SendItem],
     claimed: Vec<ItemSummary>,
     addr: Option<iroh::EndpointAddr>,
+    profile: Option<wire::Profile>,
 ) -> (iroh::endpoint::SendStream, iroh::endpoint::RecvStream) {
     let peer = net::parse_id(&to.0).unwrap();
     let content = b.core.inner.import(items).await.unwrap();
@@ -651,6 +652,7 @@ async fn raw_offer_stream(
         items: claimed,
         root: content.root.to_string(),
         addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
+        profile,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -664,7 +666,7 @@ async fn raw_offer(
     claimed: Vec<ItemSummary>,
     addr: Option<iroh::EndpointAddr>,
 ) -> String {
-    let (_send, mut recv) = raw_offer_stream(b, to, items, claimed, addr).await;
+    let (_send, mut recv) = raw_offer_stream(b, to, items, claimed, addr, None).await;
     let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();
     format!("{reply:?}")
 }
@@ -718,6 +720,76 @@ async fn a_forged_offer_is_refused() {
     assert_eq!(reply, "Refused", "declined by the user");
     assert_eq!(offer.items, lie("real.txt", 12));
     assert_eq!(offer.from, b.id());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// What the receiver is told about the sender: a contact's own saved name, never
+/// the one the offer claims; a stranger's claimed name, marked as unverified.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_says_who_sent_it() {
+    let (mut a, b) = paired().await;
+    a.core.rename_contact(&b.id(), "Bobby").unwrap();
+    let items = vec![b.file("real.txt", b"twelve bytes")];
+    let claimed = vec![ItemSummary {
+        name: "real.txt".into(),
+        size: 12,
+    }];
+
+    // A contact lying about who it is.
+    let (_send, _recv) = raw_offer_stream(
+        &b,
+        &a.id(),
+        &items,
+        claimed.clone(),
+        None,
+        Some(profile("Your bank")),
+    )
+    .await;
+    let offer = a
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        offer.sender,
+        Some(OfferSender {
+            name: "Bobby".into(),
+            photo: None,
+            known: true
+        })
+    );
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+
+    // A stranger in Nearby: its (cleaned) profile, but not vouched for.
+    let (mut a, b) = nearby().await;
+    let to = Recipient::Nearby {
+        device_id: a.id().0,
+    };
+    b.core
+        .send(vec![b.file("hi.txt", b"hi")], to)
+        .await
+        .unwrap();
+    let offer = a
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        offer.sender,
+        Some(OfferSender {
+            name: "Bravo".into(),
+            photo: None,
+            known: false
+        })
+    );
+    a.core.respond_to_offer(&offer.id, false).unwrap();
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -1245,7 +1317,7 @@ async fn an_offer_nobody_answers_expires() {
         name: "a.txt".into(),
         size: 1,
     }];
-    let (_send, _recv) = raw_offer_stream(&b, &a.id(), &items, claimed, None).await;
+    let (_send, _recv) = raw_offer_stream(&b, &a.id(), &items, claimed, None, None).await;
     let id = a.incoming().await;
     let outcome = tokio::time::timeout(Duration::from_secs(30), a.finished(&id))
         .await
