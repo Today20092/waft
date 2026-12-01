@@ -301,18 +301,25 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
 }
 
 /// Shows a received file or folder selected in the system file manager.
+/// Android has no "reveal": it opens the file or folder, or the Downloads app.
 #[tauri::command]
 #[specta::specta]
-fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
+async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
     #[cfg(desktop)]
     {
         use tauri_plugin_opener::OpenerExt;
         app.opener().reveal_item_in_dir(path).map_err(shell_error)
     }
-    #[cfg(mobile)]
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(move || android::open_received(&path))
+            .await
+            .map_err(shell_error)?
+    }
+    #[cfg(target_os = "ios")]
     {
         let _ = (app, path);
-        // TODO(waft): Android has no "reveal"; open the Downloads app instead.
         Err(CoreError::Unimplemented {
             feature: "reveal in folder".into(),
         })

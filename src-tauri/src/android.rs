@@ -124,6 +124,12 @@ pub fn open_file(uri: &str) -> waft_core::Result<std::fs::File> {
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Shows what a receive saved: a file or picked folder in whatever app views
+/// it, and [`DOWNLOADS`] in the Downloads app.
+pub fn open_received(uri: &str) -> waft_core::Result<()> {
+    call::<serde_json::Value>("openReceived", OpenArgs { uri }).map(|_| ())
+}
+
 /// Copies a received file out of app storage into Downloads (MediaStore), or
 /// into a SAF folder from [`pick_directory`]. `name` may hold `/` for files
 /// inside a sent folder. Returns the new content URI.

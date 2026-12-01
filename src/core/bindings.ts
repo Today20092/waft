@@ -45,7 +45,10 @@ export const commands = {
 	pickFiles: (media: boolean, options?: InvokeOptions) => typedError<SendItem[], CoreError>(__TAURI_INVOKE("pick_files", { media }, options)),
 	/**  Opens the system folder picker. A path on desktop, a SAF tree URI on Android. */
 	pickFolder: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("pick_folder", undefined, options)),
-	/**  Shows a received file or folder selected in the system file manager. */
+	/**
+	 *  Shows a received file or folder selected in the system file manager.
+	 *  Android has no "reveal": it opens the file or folder, or the Downloads app.
+	 */
 	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
 	/**
 	 *  Items dropped or shared before the UI was listening (a share that launched
