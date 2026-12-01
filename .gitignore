@@ -9,3 +9,4 @@ src-tauri/gen/schemas/
 crates/waft-web/pkg/
 src/wasm/pkg/
 *.tsbuildinfo
+public/wasm/
