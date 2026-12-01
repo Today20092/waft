@@ -9,11 +9,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bao_tree::io::BaoContentItem;
 use iroh::endpoint::{Connection, SendStream};
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
+use iroh_blobs::get::fsm::{BlobContentNext, ConnectedNext, EndBlobNext};
 use iroh_blobs::provider::events::{
     AbortReason, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
 };
@@ -32,7 +34,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::{History, now_ms};
 use crate::net::{self, CONTROL_ALPN};
-use crate::platform::{ItemData, Platform, lock};
+use crate::platform::{FileSink, ItemData, Platform, lock};
 use crate::settings::{Discoverability, DownloadDir};
 use crate::text::safe_relative_path;
 use crate::wire::{self, OfferMsg, Reply, Request};
@@ -42,6 +44,8 @@ use crate::wire::{self, OfferMsg, Reply, Request};
 const LINK_PREFIX: &str = "waft://receive#";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// How much of a browser receive is handed to the page at a time.
+const SINK_CHUNK: usize = 1 << 20;
 /// Partial downloads are tagged `waft-recv-<started ms>-<root>` and kept a week.
 const PARTIAL_TAG: &str = "waft-recv-";
 const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -547,15 +551,28 @@ impl Inner {
         let store = &self.node.store;
         let mut collection = Collection::default();
         let mut tags = Vec::new();
-        let mut summaries = Vec::new();
+        let mut summaries: Vec<ItemSummary> = Vec::new();
         let mut total = 0;
         for item in items {
             let name = item.name.trim();
-            if name.is_empty() || name.contains(['/', '\\']) {
+            if name.is_empty() || name.contains('\\') {
                 return Err(CoreError::invalid("an item needs a plain name"));
             }
+            let data = self.platform.read_item(item.source.clone()).await?;
+            // A browser file inside a picked folder is named by its path
+            // ("Trip/a.jpg") and shows as one item, the folder.
+            let top = match &data {
+                ItemData::Bytes(_) if name.contains('/') => {
+                    safe_relative_path(name)?;
+                    name.split('/').next().unwrap_or(name)
+                }
+                _ if name.contains('/') => {
+                    return Err(CoreError::invalid("an item needs a plain name"));
+                }
+                _ => name,
+            };
             let mut size = 0;
-            match self.platform.read_item(item.source.clone()).await? {
+            match data {
                 ItemData::Bytes(bytes) => {
                     size = bytes.len() as u64;
                     let tag = store
@@ -583,10 +600,13 @@ impl Inner {
                 }
             }
             total += size;
-            summaries.push(ItemSummary {
-                name: name.to_owned(),
-                size,
-            });
+            match summaries.iter_mut().find(|i| i.name == top) {
+                Some(folder) => folder.size += size,
+                None => summaries.push(ItemSummary {
+                    name: top.to_owned(),
+                    size,
+                }),
+            }
         }
         let root = collection.store(store).await.map_err(CoreError::storage)?;
         let root_hash = root.hash();
@@ -1072,6 +1092,8 @@ impl Inner {
         // its name carries the time, so a startup sweep can drop old ones.
         let tag = format!("{PARTIAL_TAG}{}-{}", now_ms(), fetch.root);
         let save_cancel = cancel.clone();
+        // The browser's page sink, kept outside `work` so a failure can abort it.
+        let opened: Mutex<Option<Arc<dyn FileSink>>> = Mutex::new(None);
         let work = async {
             self.drop_partial_tags(|_, root| root == fetch.root).await;
             store
@@ -1086,6 +1108,17 @@ impl Inner {
             self.transfers
                 .state(fetch.id, &fetch.from, RecipientState::Transferring);
             let _route = self.follow_route(fetch.id, &fetch.from, conn.clone());
+            if matches!(sink, ReceiveSink::Browser) {
+                // Streamed file by file into the page: the browser's blob store
+                // is memory, so the data never lands in it.
+                let out: Arc<dyn FileSink> = self.platform.create_sink().await?.into();
+                *lock(&opened) = Some(out.clone());
+                self.stream_to_sink(&fetch, conn, &*out, save_cancel, report)
+                    .await?;
+                let _ = store.tags().delete(&tag).await;
+                self.history.remember_saved(fetch.id, None);
+                return Ok(());
+            }
             let local = store
                 .remote()
                 .local(content)
@@ -1101,18 +1134,8 @@ impl Inner {
                             continue;
                         }
                         last = Instant::now();
-                        let done = local + n;
-                        self.transfers.change(
-                            fetch.id,
-                            TransferChange::Progress {
-                                recipient: fetch.from.clone(),
-                                done,
-                                total: fetch.total,
-                            },
-                        );
-                        if let Some(send) = report.as_deref_mut() {
-                            wire::write(send, &Reply::Progress { done }).await?;
-                        }
+                        self.report_progress(&fetch, local + n, report.as_deref_mut())
+                            .await?;
                     }
                     iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
                     // The error can quote the sender's reason for closing.
@@ -1121,14 +1144,8 @@ impl Inner {
                     }
                 }
             }
-            self.transfers.change(
-                fetch.id,
-                TransferChange::Progress {
-                    recipient: fetch.from.clone(),
-                    done: fetch.total,
-                    total: fetch.total,
-                },
-            );
+            self.report_progress(&fetch, fetch.total, report.as_deref_mut())
+                .await?;
             let saved = self.save(fetch.id, fetch.root, sink, save_cancel).await?;
             let _ = store.tags().delete(&tag).await;
             self.history.remember_saved(fetch.id, saved);
@@ -1138,6 +1155,12 @@ impl Inner {
             r = work => r,
             () = cancelled(cancel) => Err(CoreError::invalid("cancelled")),
         };
+        if result.is_err() {
+            let out = lock(&opened).take();
+            if let Some(out) = out {
+                let _ = out.abort().await;
+            }
+        }
         // `work` can fail from the same cancel first (the conflict question
         // watches it too), so ask the flag, not which branch won.
         if result.is_err() && *cancel.borrow() {
@@ -1162,6 +1185,134 @@ impl Inner {
                 TransferOutcome::Failed { error }
             }
         }
+    }
+
+    /// Tells the UI (and the sender, on a nearby receive) how much has arrived.
+    async fn report_progress(
+        &self,
+        fetch: &Fetch<'_>,
+        done: u64,
+        report: Option<&mut SendStream>,
+    ) -> Result<()> {
+        self.transfers.change(
+            fetch.id,
+            TransferChange::Progress {
+                recipient: fetch.from.clone(),
+                done,
+                total: fetch.total,
+            },
+        );
+        if let Some(send) = report {
+            wire::write(send, &Reply::Progress { done }).await?;
+        }
+        Ok(())
+    }
+
+    /// Streams a collection's files from the sender into `out`, one request on
+    /// the root so a link share still opens it, holding at most one chunk.
+    async fn stream_to_sink(
+        &self,
+        fetch: &Fetch<'_>,
+        conn: Connection,
+        out: &dyn FileSink,
+        cancel: watch::Receiver<bool>,
+        mut report: Option<&mut SendStream>,
+    ) -> Result<()> {
+        let files = self.collection_files(fetch.root).await?;
+        let mut taken = Vec::new();
+        for (name, _) in &files {
+            if out.exists(name.clone()).await? {
+                taken.push(name.clone());
+            }
+        }
+        let replace = self.ask_conflict(fetch.id, &taken, cancel).await?;
+        let mut names = Vec::new();
+        for (name, _) in &files {
+            let mut name = name.clone();
+            if !replace && taken.contains(&name) {
+                let mut n = 1;
+                while out.exists(numbered(&name, n)).await? {
+                    n += 1;
+                }
+                name = numbered(&name, n);
+            }
+            names.push(name);
+        }
+
+        // Child 0 is the list of names (already here); the files follow it.
+        let mut request = iroh_blobs::protocol::GetRequest::builder()
+            .root(iroh_blobs::protocol::ChunkRanges::empty())
+            .next(iroh_blobs::protocol::ChunkRanges::empty());
+        for _ in &files {
+            request = request.next(iroh_blobs::protocol::ChunkRanges::all());
+        }
+        let connected =
+            iroh_blobs::get::fsm::start(conn, request.build(fetch.root), Default::default())
+                .next()
+                .await
+                .map_err(stopped)?;
+        let mut next = connected.next().await.map_err(stopped)?;
+        let (mut done, mut last) = (0u64, Instant::now());
+        let closing = loop {
+            let child = match next {
+                ConnectedNext::StartChild(child) => child,
+                ConnectedNext::Closing(closing) => break closing,
+                ConnectedNext::StartRoot(_) => return Err(stopped(())),
+            };
+            // Offset 1 is the names, so the files start at 2.
+            let index = usize::try_from(child.offset())
+                .ok()
+                .and_then(|offset| offset.checked_sub(2))
+                .filter(|index| *index < files.len())
+                .ok_or_else(|| stopped(()))?;
+            let (mut content, _size) = child.next(files[index].1).next().await.map_err(stopped)?;
+            out.open(names[index].clone()).await?;
+            let mut chunk = Vec::new();
+            let end = loop {
+                match content.next().await {
+                    BlobContentNext::More((more, item)) => {
+                        content = more;
+                        if let BaoContentItem::Leaf(leaf) = item.map_err(stopped)? {
+                            done += leaf.data.len() as u64;
+                            chunk.extend_from_slice(&leaf.data);
+                            if chunk.len() >= SINK_CHUNK {
+                                out.write_chunk(std::mem::take(&mut chunk)).await?;
+                            }
+                            if last.elapsed() >= PROGRESS_EVERY {
+                                last = Instant::now();
+                                self.report_progress(fetch, done, report.as_deref_mut())
+                                    .await?;
+                            }
+                        }
+                    }
+                    BlobContentNext::Done(end) => break end,
+                }
+            };
+            if !chunk.is_empty() {
+                out.write_chunk(chunk).await?;
+            }
+            out.close().await?;
+            next = match end.next() {
+                EndBlobNext::MoreChildren(child) => ConnectedNext::StartChild(child),
+                EndBlobNext::Closing(closing) => break closing,
+            };
+        };
+        closing.next().await.map_err(stopped)?;
+        self.report_progress(fetch, fetch.total, report).await?;
+        out.finish().await
+    }
+
+    /// The names and hashes in a collection already in the store, each name checked.
+    async fn collection_files(&self, root: Hash) -> Result<Vec<(String, Hash)>> {
+        let collection = Collection::load(root, &self.node.store)
+            .await
+            .map_err(CoreError::storage)?;
+        let mut files = Vec::new();
+        for (name, hash) in collection.iter() {
+            safe_relative_path(name)?;
+            files.push((name.clone(), *hash));
+        }
+        Ok(files)
     }
 
     /// Deletes partial-download tags for which `drop(started_ms, root)` holds.
@@ -1215,39 +1366,10 @@ impl Inner {
         sink: ReceiveSink,
         cancel: watch::Receiver<bool>,
     ) -> Result<Option<String>> {
-        let store = &self.node.store;
-        let collection = Collection::load(root, store)
-            .await
-            .map_err(CoreError::storage)?;
-        let mut files = Vec::new();
-        for (name, hash) in collection.iter() {
-            safe_relative_path(name)?;
-            files.push((name.clone(), *hash));
-        }
+        let files = self.collection_files(root).await?;
         let dir = match sink {
-            ReceiveSink::Browser => {
-                let out = self.platform.create_sink().await?;
-                let mut taken = Vec::new();
-                for (name, _) in &files {
-                    if out.exists(name.clone()).await? {
-                        taken.push(name.clone());
-                    }
-                }
-                let replace = self.ask_conflict(id, &taken, cancel).await?;
-                for (mut name, hash) in files {
-                    if !replace && taken.contains(&name) {
-                        let mut n = 1;
-                        while out.exists(numbered(&name, n)).await? {
-                            n += 1;
-                        }
-                        name = numbered(&name, n);
-                    }
-                    let bytes = store.get_bytes(hash).await.map_err(CoreError::storage)?;
-                    out.write(name, bytes.to_vec()).await?;
-                }
-                out.finish().await?;
-                return Ok(None);
-            }
+            // Streamed by `stream_to_sink`, never saved after the fact.
+            ReceiveSink::Browser => return Err(CoreError::invalid("a browser receive streams")),
             ReceiveSink::Directory { path } => std::path::PathBuf::from(path),
             ReceiveSink::DownloadDir => match self.settings.get().download_dir {
                 DownloadDir::Path { path } => path.into(),
@@ -1402,6 +1524,12 @@ fn default_sink() -> ReceiveSink {
 }
 
 /// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
+/// Any failure while streaming a download. The error can quote the sender's
+/// reason for closing, so none of it is passed on.
+fn stopped<E>(_: E) -> CoreError {
+    CoreError::network("the download stopped")
+}
+
 fn numbered(name: &str, n: u32) -> String {
     let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
     let (stem, ext) = match file.rsplit_once('.') {
