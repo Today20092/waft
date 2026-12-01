@@ -1,0 +1,202 @@
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { useState } from 'react'
+import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { type Contact, ContactFace } from '@/components/sections/ContactFace'
+import { RecipientProgress } from '@/components/sections/RecipientProgress'
+import { SettingsList } from '@/components/sections/SettingsList'
+import { StatusNotice } from '@/components/sections/StatusNotice'
+import { Button } from '@/components/ui/button'
+import {
+	Drawer,
+	DrawerDescription,
+	DrawerFooter,
+	DrawerHeader,
+	DrawerPopup,
+	DrawerTitle,
+} from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
+import {
+	errorMessage,
+	type TransferId,
+	useClient,
+	useSettings,
+	useTransfer,
+} from '@/core'
+import { useTranslation } from '@/i18n'
+import { formatFileSize, itemsTitle } from '@/lib/format'
+import { IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
+
+export function ReceivePage() {
+	const { t } = useTranslation()
+	const client = useClient()
+	const { data: settings } = useSettings()
+	const [ticket, setTicket] = useState('')
+	const [id, setId] = useState<TransferId>()
+	const [error, setError] = useState<string | null>(null)
+	const transfer = useTransfer(id)
+	// TODO(waft): name and face of the sender once offers carry who sent them.
+	const sender: Contact = { name: t('receiveScreen.sender') }
+
+	const receive = async () => {
+		try {
+			setId(
+				await client.receive({ ticket: ticket.trim() }, { kind: 'downloadDir' })
+			)
+		} catch (e) {
+			setError(errorMessage(e))
+		}
+	}
+	const reset = () => {
+		setId(undefined)
+		setTicket('')
+	}
+	const cancel = () => {
+		if (id) void client.cancelTransfer(id).catch(() => {})
+		reset()
+	}
+	const chooseFolder = async () => {
+		const path = await openDialog({ directory: true })
+		if (typeof path !== 'string') return
+		await client
+			.patchSettings({ downloadDir: { kind: 'path', path } })
+			.catch((e) => setError(errorMessage(e)))
+	}
+	const folder =
+		settings?.downloadDir.kind === 'path'
+			? settings.downloadDir.path
+			: t('receiveScreen.downloads')
+
+	// Receive outcomes arrive through `alertDialog`, including which files were
+	// renamed after the user chose keep both. The choice itself is asked before
+	// writing by ReceiveConflictSheet (mounted in ReceiverProvider).
+	const notice = (
+		<Drawer
+			open={error != null}
+			onOpenChange={(open) => {
+				if (!open) setError(null)
+			}}
+		>
+			<DrawerPopup showBar>
+				<DrawerHeader>
+					<DrawerTitle>{t('errors.receiveFailed')}</DrawerTitle>
+					<DrawerDescription className="whitespace-pre-line">
+						{error}
+					</DrawerDescription>
+				</DrawerHeader>
+				<DrawerFooter className="*:rounded-full">
+					<Button size="lg" onClick={() => setError(null)}>
+						{t('ok')}
+					</Button>
+				</DrawerFooter>
+			</DrawerPopup>
+		</Drawer>
+	)
+
+	if (!id) {
+		return (
+			<ScreenShell
+				title={t('receiveScreen.title')}
+				nav="receive"
+				action={
+					<Button
+						size="lg"
+						disabled={!ticket.trim()}
+						onClick={() => void receive()}
+					>
+						{t('receiveScreen.receive')}
+					</Button>
+				}
+			>
+				{IS_IOS && (
+					<StatusNotice tone="info" title={t('receiveScreen.iosTitle')}>
+						{t('receiveScreen.iosBody')}
+					</StatusNotice>
+				)}
+				<Input
+					className="rounded-full"
+					value={ticket}
+					onValueChange={(value) => setTicket(value)}
+					placeholder={t('receiveScreen.placeholder')}
+					aria-label={t('receiveScreen.linkLabel')}
+				/>
+				{IS_TAURI && (
+					<SettingsList
+						rows={[
+							{
+								kind: 'value',
+								label: t('receiveScreen.saveTo'),
+								value: folder,
+								onClick: () => void chooseFolder(),
+							},
+						]}
+					/>
+				)}
+				{notice}
+			</ScreenShell>
+		)
+	}
+
+	if (transfer?.outcome) {
+		const stopped = transfer.outcome.kind !== 'completed'
+		return (
+			<ScreenShell
+				title={t(stopped ? 'receiveScreen.stopped' : 'receiveScreen.received')}
+				nav="receive"
+				action={
+					<>
+						<Button size="lg" variant="secondary" onClick={reset}>
+							{t('receiveScreen.done')}
+						</Button>
+						{!IS_WEB && !stopped && (
+							// TODO(waft): reveal the received files (tauri-plugin-opener revealItemInDir).
+							<Button size="lg" disabled>
+								{t('receiveScreen.showInFolder')}
+							</Button>
+						)}
+					</>
+				}
+			>
+				<div className="flex justify-center py-4">
+					<ContactFace
+						contact={sender}
+						size={80}
+						progress={100}
+						tone={stopped ? 'warning' : 'success'}
+						showLabel={false}
+					/>
+				</div>
+				<p className="text-center text-sm">
+					{itemsTitle(transfer.items)} · {formatFileSize(transfer.total)}
+				</p>
+				{notice}
+			</ScreenShell>
+		)
+	}
+
+	const p = transfer
+	const value = p && p.total > 0 ? Math.round((p.done / p.total) * 100) : 0
+	return (
+		<ScreenShell
+			title={t('receiveScreen.receiving')}
+			nav="receive"
+			action={
+				<Button size="lg" variant="ghost" onClick={cancel}>
+					{t('cancel')}
+				</Button>
+			}
+		>
+			<RecipientProgress
+				recipients={[
+					{
+						contact: sender,
+						value,
+						status: p
+							? `${itemsTitle(p.items)} · ${formatFileSize(p.done)} / ${formatFileSize(p.total)}`
+							: t('receiver.connectingToSender'),
+					},
+				]}
+			/>
+			{notice}
+		</ScreenShell>
+	)
+}

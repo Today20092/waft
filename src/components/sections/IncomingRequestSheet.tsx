@@ -1,0 +1,87 @@
+import { Button } from '@/components/ui/button'
+import {
+	Drawer,
+	DrawerFooter,
+	DrawerHeader,
+	DrawerPanel,
+	DrawerPopup,
+	DrawerTitle,
+} from '@/components/ui/drawer'
+import { useTranslation } from '@/i18n'
+import { formatFileSize } from '@/lib/format'
+import { type Contact, ContactFace } from './ContactFace'
+
+/** Someone paired wants to send files; shown until accepted or declined. */
+export interface IncomingRequest {
+	sender: Contact
+	fileCount: number
+	totalSize: number
+	/** Where accepted files will be saved, as shown to the user. */
+	savesTo: string
+}
+
+/**
+ * Accept prompt for a paired, not-auto-accepted sender, drawn as a sheet.
+ * Dismissing it declines.
+ */
+// TODO(waft): mount from an incoming-offer event once Transfer emits one.
+export function IncomingRequestSheet({
+	request,
+	onRespond,
+}: {
+	request: IncomingRequest | null
+	onRespond: (accepted: boolean) => void
+}) {
+	const { t } = useTranslation()
+	const invite = request
+	const senderName = request?.sender.name ?? ''
+	const respond = onRespond
+
+	return (
+		<Drawer
+			open={invite != null}
+			onOpenChange={(open) => {
+				if (!open) respond(false)
+			}}
+		>
+			<DrawerPopup showBar>
+				<DrawerHeader>
+					<DrawerTitle>
+						{t('incomingRequest.title', { name: senderName })}
+					</DrawerTitle>
+				</DrawerHeader>
+				<DrawerPanel>
+					{invite && (
+						<div className="flex items-center gap-3">
+							<ContactFace
+								contact={invite.sender}
+								size={56}
+								showLabel={false}
+							/>
+							<div className="text-sm">
+								<div className="font-medium">
+									{t('incomingRequest.files', {
+										count: invite.fileCount,
+									})}
+								</div>
+								<div className="text-muted-foreground">
+									{invite.totalSize > 0 &&
+										`${formatFileSize(invite.totalSize)} · `}
+									{t('incomingRequest.savesTo', { path: invite.savesTo })}
+								</div>
+							</div>
+						</div>
+					)}
+				</DrawerPanel>
+				<DrawerFooter className="flex-row *:flex-1 *:rounded-full">
+					<Button size="lg" variant="secondary" onClick={() => respond(false)}>
+						{t('receiver.declineInvite')}
+					</Button>
+					<Button size="lg" onClick={() => respond(true)}>
+						{t('receiver.acceptInvite')}
+					</Button>
+				</DrawerFooter>
+			</DrawerPopup>
+		</Drawer>
+	)
+}
