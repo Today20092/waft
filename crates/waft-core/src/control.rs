@@ -50,7 +50,15 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
     };
     match request {
         Request::Hello(profile) => inner.on_hello(conn, profile, send).await,
-        Request::Pair { token, profile } => inner.on_pair(conn, token, profile, send, recv).await,
+        Request::Pair {
+            token,
+            profile,
+            commit,
+        } => {
+            inner
+                .on_pair(conn, token, profile, commit, send, recv)
+                .await;
+        }
         Request::Offer(offer) => inner.on_offer(conn, offer, send, recv).await,
         // Only a short code's rendezvous endpoint answers `Locate`.
         Request::Locate => {

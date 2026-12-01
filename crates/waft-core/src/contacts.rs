@@ -3,6 +3,7 @@
 //! forget.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -33,6 +34,10 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Unambiguous characters for short codes (no 0/O, 1/I/L, U).
 const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_LEN: usize = 8;
+/// Pair requests waiting for this device's user at once.
+const MAX_PAIR_REQUESTS: usize = 4;
+/// Wrong invite tokens tolerated before every open invite is withdrawn.
+const MAX_WRONG_TOKENS: u32 = 20;
 const PAIR_LINK_PREFIX: &str = "waft://pair#";
 
 /// A contact's device key (its iroh endpoint id).
@@ -143,7 +148,9 @@ pub(crate) struct Contacts {
     links: Mutex<HashMap<EndpointId, Connection>>,
     invites: Mutex<Vec<Invite>>,
     /// Pair requests waiting for the user, by id.
-    requests: Mutex<HashMap<PairRequestId, oneshot::Sender<bool>>>,
+    /// Pair requests waiting for the user: the asking device and the answer.
+    requests: Mutex<HashMap<PairRequestId, (String, oneshot::Sender<bool>)>>,
+    wrong_tokens: AtomicU32,
     /// Wakes presence to dial contacts now (start-up, network change).
     pub(crate) wake: Arc<Notify>,
 }
@@ -162,6 +169,7 @@ impl Contacts {
             links: Mutex::new(HashMap::new()),
             invites: Mutex::new(Vec::new()),
             requests: Mutex::new(HashMap::new()),
+            wrong_tokens: AtomicU32::new(0),
             wake: Arc::new(Notify::new()),
         }
     }
@@ -283,18 +291,29 @@ impl Contacts {
     }
 
     pub(crate) fn respond(&self, id: &PairRequestId, accept: bool) -> Result<()> {
-        let tx = lock(&self.requests)
+        let (_, tx) = lock(&self.requests)
             .remove(id)
             .ok_or_else(|| CoreError::not_found("pair request"))?;
         let _ = tx.send(accept);
         Ok(())
     }
 
-    /// Asks the user about `request`; resolves `false` on decline or timeout.
+    /// Asks the user about `request`; resolves `false` on decline or timeout,
+    /// or at once if this device already asks about too many (one per device).
     async fn ask(&self, request: PairRequest) -> bool {
         let (tx, rx) = oneshot::channel();
         let id = request.id.clone();
-        lock(&self.requests).insert(id.clone(), tx);
+        {
+            let mut requests = lock(&self.requests);
+            let busy = requests.len() >= MAX_PAIR_REQUESTS
+                || requests
+                    .values()
+                    .any(|(device, _)| *device == request.device_id);
+            if busy {
+                return false;
+            }
+            requests.insert(id.clone(), (request.device_id.clone(), tx));
+        }
         self.events.emit(CoreEvent::PairRequest(request));
         let accepted = matches!(timeout(ANSWER_TIMEOUT, rx).await, Ok(Ok(true)));
         self.close_request(&id);
@@ -308,14 +327,29 @@ impl Contacts {
         self.events.emit(CoreEvent::PairRequestClosed(id.clone()));
     }
 
-    /// Uses up the invite `token` names: one try per invite.
+    /// Uses up the invite `token` names: one try per invite. After too many
+    /// wrong tokens every open invite is withdrawn, so codes can't be guessed.
     fn take_invite(&self, token: &str) -> Option<Flow> {
         let mut invites = lock(&self.invites);
         let now = now_ms();
         invites.retain(|i| i.expires_at_ms > now);
-        let index = invites
+        let Some(index) = invites
             .iter()
-            .position(|i| i.token == token || i.code == token)?;
+            .position(|i| i.token == token || i.code == token)
+        else {
+            let misses = self.wrong_tokens.fetch_add(1, Ordering::Relaxed) + 1;
+            if misses >= MAX_WRONG_TOKENS {
+                for invite in invites.drain(..) {
+                    if let Some(router) = invite.rendezvous {
+                        n0_future::task::spawn(async move {
+                            let _ = router.shutdown().await;
+                        });
+                    }
+                }
+                self.wrong_tokens.store(0, Ordering::Relaxed);
+            }
+            return None;
+        };
         let invite = invites.remove(index);
         if let Some(router) = invite.rendezvous {
             n0_future::task::spawn(async move {
@@ -375,10 +409,19 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 }
 
 fn new_code() -> String {
-    random_bytes::<CODE_LEN>()
-        .iter()
-        .map(|b| CODE_ALPHABET[usize::from(*b) % CODE_ALPHABET.len()] as char)
-        .collect()
+    // Rejection sampling: bytes at or above the last whole multiple of the
+    // alphabet's size would favour its first letters.
+    let limit = 256 - 256 % CODE_ALPHABET.len();
+    let mut code = String::with_capacity(CODE_LEN);
+    while code.len() < CODE_LEN {
+        for b in random_bytes::<16>() {
+            let b = usize::from(b);
+            if b < limit && code.len() < CODE_LEN {
+                code.push(CODE_ALPHABET[b % CODE_ALPHABET.len()] as char);
+            }
+        }
+    }
+    code
 }
 
 /// "abcd-efgh " → "ABCDEFGH", or an error if it can't be a code.
@@ -404,19 +447,42 @@ fn rendezvous_key(code: &str) -> SecretKey {
     SecretKey::from_bytes(hash.as_bytes())
 }
 
-/// Six digits both devices derive from their two ids.
-fn verification_code(a: EndpointId, b: EndpointId) -> String {
+/// Six digits both devices derive from their two ids and this session's two
+/// nonces. The joiner commits to its nonce before it sees the host's, and the
+/// host picks its nonce before it sees the joiner's, so a device in the middle
+/// can't search for keys or nonces that make both screens match.
+fn verification_code(a: EndpointId, b: EndpointId, nonces: &Nonces) -> String {
     let (lo, hi) = if a.as_bytes() <= b.as_bytes() {
         (a, b)
     } else {
         (b, a)
     };
-    let mut input = b"waft/verify/1:".to_vec();
+    let mut input = b"waft/verify/2:".to_vec();
     input.extend_from_slice(lo.as_bytes());
     input.extend_from_slice(hi.as_bytes());
+    input.extend_from_slice(&nonces.joiner);
+    input.extend_from_slice(&nonces.host);
     let hash = iroh_blobs::Hash::new(input);
     let n = u32::from_be_bytes(hash.as_bytes()[..4].try_into().expect("4 bytes")) % 1_000_000;
     format!("{:03} {:03}", n / 1000, n % 1000)
+}
+
+/// The two random values a pairing session mixes into its verification code.
+struct Nonces {
+    joiner: [u8; 32],
+    host: [u8; 32],
+}
+
+fn commitment(nonce: &[u8; 32]) -> String {
+    iroh_blobs::Hash::new(nonce).to_hex().to_string()
+}
+
+fn parse_nonce(hex: &str) -> Result<[u8; 32]> {
+    data_encoding::HEXLOWER
+        .decode(hex.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| CoreError::network("bad pairing nonce"))
 }
 
 /// Answers `Locate` on a short code's rendezvous endpoint.
@@ -561,17 +627,31 @@ impl Inner {
             .map_err(|_| CoreError::network("the device didn't answer"))?
             .map_err(CoreError::network)?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
+        let joiner = random_bytes::<32>();
         let request = Request::Pair {
             token,
             profile: self.profile(),
+            commit: commitment(&joiner),
         };
         wire::write(&mut send, &request).await?;
-        let profile = match wire::read(&mut recv).await? {
-            Reply::Hello(profile) => profile,
+        let (profile, host) = match wire::read(&mut recv).await? {
+            Reply::PairHello { profile, nonce } => (profile, parse_nonce(&nonce)?),
             _ => return Err(CoreError::invalid("the device refused to pair")),
         };
+        let reveal = Reply::Reveal {
+            nonce: data_encoding::HEXLOWER.encode(&joiner),
+        };
+        wire::write(&mut send, &reveal).await?;
+        let nonces = Nonces { joiner, host };
         let paired = self
-            .agree(&conn, &profile, flow, false, &mut send, &mut recv)
+            .agree(
+                &conn,
+                &profile,
+                flow,
+                false,
+                &nonces,
+                (&mut send, &mut recv),
+            )
             .await?;
         if !paired {
             return Err(CoreError::invalid("pairing was declined"));
@@ -585,27 +665,41 @@ impl Inner {
         conn: Connection,
         token: Option<String>,
         profile: Profile,
+        commit: String,
         mut send: SendStream,
         mut recv: RecvStream,
     ) {
+        let peer = conn.remote_id();
+        // A request without an invite comes only from a device this one lists
+        // in Nearby, and only while this device is visible to everyone.
         let flow = match &token {
             Some(token) => self.contacts.take_invite(token),
-            None => (self.settings.get().discoverability == Discoverability::Everyone)
-                .then_some(Flow::Nearby),
+            None => (self.settings.get().discoverability == Discoverability::Everyone
+                && self.nearby.lists(peer))
+            .then_some(Flow::Nearby),
         };
         let Some(flow) = flow else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
-        if wire::write(&mut send, &Reply::Hello(self.profile()))
-            .await
-            .is_err()
-        {
+        let host = random_bytes::<32>();
+        let hello = Reply::PairHello {
+            profile: self.profile(),
+            nonce: data_encoding::HEXLOWER.encode(&host),
+        };
+        if wire::write(&mut send, &hello).await.is_err() {
             return;
         }
-        let peer = conn.remote_id();
+        let joiner = match wire::read(&mut recv).await {
+            Ok(Reply::Reveal { nonce }) => match parse_nonce(&nonce) {
+                Ok(nonce) if commitment(&nonce) == commit => nonce,
+                _ => return,
+            },
+            _ => return,
+        };
+        let nonces = Nonces { joiner, host };
         if let Ok(true) = self
-            .agree(&conn, &profile, flow, true, &mut send, &mut recv)
+            .agree(&conn, &profile, flow, true, &nonces, (&mut send, &mut recv))
             .await
         {
             let _ = self.finish_pairing(peer, conn, profile, false);
@@ -619,14 +713,15 @@ impl Inner {
         peer_profile: &Profile,
         flow: Flow,
         incoming: bool,
-        send: &mut SendStream,
-        recv: &mut RecvStream,
+        nonces: &Nonces,
+        (send, recv): (&mut SendStream, &mut RecvStream),
     ) -> Result<bool> {
         let peer = conn.remote_id();
         // The asked device always answers; the joiner confirms only a short code
         // (a link or a Nearby request it started is its consent already).
         let must_answer = incoming || flow == Flow::Code;
-        let code = (flow != Flow::Link).then(|| verification_code(self.node.endpoint.id(), peer));
+        let code =
+            (flow != Flow::Link).then(|| verification_code(self.node.endpoint.id(), peer, nonces));
         if let (false, Flow::Nearby, Some(code)) = (incoming, flow, &code) {
             self.events.emit(CoreEvent::PairWaiting(PairWaiting {
                 device_id: peer.to_string(),
@@ -918,10 +1013,67 @@ mod tests {
     }
 
     #[test]
-    fn verification_codes_match_on_both_sides() {
+    fn verification_codes_match_on_both_sides_and_change_per_session() {
         let a = SecretKey::generate().public();
         let b = SecretKey::generate().public();
-        assert_eq!(verification_code(a, b), verification_code(b, a));
-        assert_eq!(verification_code(a, b).len(), 7);
+        let nonces = Nonces {
+            joiner: random_bytes(),
+            host: random_bytes(),
+        };
+        let code = verification_code(a, b, &nonces);
+        assert_eq!(code, verification_code(b, a, &nonces));
+        assert_eq!(code.len(), 7);
+        let other = Nonces {
+            joiner: nonces.joiner,
+            host: random_bytes(),
+        };
+        let codes: std::collections::HashSet<_> = (0..4)
+            .map(|_| {
+                verification_code(
+                    a,
+                    b,
+                    &Nonces {
+                        joiner: random_bytes(),
+                        host: other.host,
+                    },
+                )
+            })
+            .collect();
+        assert!(codes.len() > 1, "the joiner nonce changes the code");
+        assert_eq!(
+            parse_nonce(&data_encoding::HEXLOWER.encode(&nonces.host)).unwrap(),
+            nonces.host
+        );
+        assert!(parse_nonce("zz").is_err());
+    }
+
+    #[test]
+    fn wrong_tokens_withdraw_open_invites() {
+        let (c, _) = contacts();
+        lock(&c.invites).push(Invite {
+            token: "t".into(),
+            code: "C".into(),
+            expires_at_ms: now_ms() + 60_000,
+            rendezvous: None,
+        });
+        for _ in 0..MAX_WRONG_TOKENS {
+            assert_eq!(c.take_invite("guess"), None);
+        }
+        assert_eq!(c.take_invite("t"), None, "the invite was withdrawn");
+    }
+
+    #[test]
+    fn codes_use_the_whole_alphabet_evenly() {
+        let mut counts = [0u32; 30];
+        for _ in 0..3000 {
+            for b in new_code().bytes() {
+                let i = CODE_ALPHABET.iter().position(|a| *a == b).unwrap();
+                counts[i] += 1;
+            }
+        }
+        // 24 000 letters, 800 expected each: the old modulo bias gave the first
+        // 16 letters 9/8 of the rest.
+        let (lo, hi) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
+        assert!(*lo > 650 && *hi < 950, "{counts:?}");
     }
 }
