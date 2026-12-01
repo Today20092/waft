@@ -23,6 +23,7 @@ import {
 	useTransfer,
 } from '@/core'
 import { useTranslation } from '@/i18n'
+import { CAN_PICK_FOLDER, chooseSaveFolder } from '@/lib/browser-save'
 import { formatFileSize, itemsTitle, routeStatus } from '@/lib/format'
 import { IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
@@ -33,6 +34,9 @@ export function ReceivePage() {
 	const [ticket, setTicket] = useState('')
 	const [id, setId] = useState<TransferId>()
 	const [error, setError] = useState<string | null>(null)
+	// shortcut: the browser forgets the picked folder on reload; persist the
+	// handle in IndexedDB (and re-ask permission) if people pick one often.
+	const [webFolder, setWebFolder] = useState<string>()
 	const transfer = useTransfer(id)
 	// TODO(waft): name and face of the sender once offers carry who sent them.
 	const sender: Contact = { name: t('receiveScreen.sender') }
@@ -58,14 +62,20 @@ export function ReceivePage() {
 		reset()
 	}
 	const chooseFolder = async () => {
+		if (IS_WEB) {
+			if (await chooseSaveFolder())
+				setWebFolder(t('receiveScreen.pickedFolder'))
+			return
+		}
 		const path = await openDialog({ directory: true })
 		if (typeof path !== 'string') return
 		await client
 			.patchSettings({ downloadDir: { kind: 'path', path } })
 			.catch((e) => setError(errorMessage(e)))
 	}
-	const folder =
-		settings?.downloadDir.kind === 'path'
+	const folder = IS_WEB
+		? (webFolder ?? t('receiveScreen.downloads'))
+		: settings?.downloadDir.kind === 'path'
 			? settings.downloadDir.path
 			: t('receiveScreen.downloads')
 
@@ -122,7 +132,7 @@ export function ReceivePage() {
 					placeholder={t('receiveScreen.placeholder')}
 					aria-label={t('receiveScreen.linkLabel')}
 				/>
-				{IS_TAURI && (
+				{(IS_TAURI || CAN_PICK_FOLDER) && (
 					<SettingsList
 						rows={[
 							{

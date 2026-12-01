@@ -28,8 +28,7 @@ export function useFileDrop(onItems: (items: SendItem[]) => void): boolean {
 			}
 		}
 
-		const hasFiles = (e: DragEvent) =>
-			!!e.dataTransfer?.types.includes('Files')
+		const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files')
 		// dragenter/leave fire for every child; count them to know when it really left.
 		let depth = 0
 		const enter = (e: DragEvent) => {
