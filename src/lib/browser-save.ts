@@ -1,6 +1,8 @@
 // Where the browser build saves received files: a folder the user picks
-// (File System Access API), or else the browser's downloads, zipped when there
-// is more than one file.
+// (File System Access API, remembered in IndexedDB), or else the browser's
+// downloads, zipped when there is more than one file.
+
+import { request } from './idb'
 
 type DirectoryPicker = (options?: {
 	id?: string
@@ -23,7 +25,12 @@ export type BrowserSink = {
 	finish(): Promise<void>
 }
 
-let folder: FileSystemDirectoryHandle | null = null
+type Access = { mode: 'readwrite' }
+type SaveFolder = FileSystemDirectoryHandle & {
+	queryPermission(access: Access): Promise<PermissionState>
+	requestPermission(access: Access): Promise<PermissionState>
+	keys(): AsyncIterator<string>
+}
 
 const picker = (globalThis as { showDirectoryPicker?: DirectoryPicker })
 	.showDirectoryPicker
@@ -31,22 +38,100 @@ const picker = (globalThis as { showDirectoryPicker?: DirectoryPicker })
 /** Whether this browser can save straight into a folder. */
 export const CAN_PICK_FOLDER = typeof picker === 'function'
 
-/**
- * Asks for the folder to save into. Call from a click: the picker needs a user
- * gesture. Returns false if the user cancels; saving then falls back to downloads.
- */
-export async function chooseSaveFolder(): Promise<boolean> {
-	if (!picker) return false
+// A database of its own, so the secrets store never sees this row.
+const STORE = 'folder'
+
+async function stored<T>(
+	mode: IDBTransactionMode,
+	run: (store: IDBObjectStore) => IDBRequest<T>
+): Promise<T> {
+	const open = indexedDB.open('waft-save', 1)
+	open.onupgradeneeded = () => open.result.createObjectStore(STORE)
+	const db = await request(open)
 	try {
-		folder = await picker({
+		return await request(run(db.transaction(STORE, mode).objectStore(STORE)))
+	} finally {
+		db.close()
+	}
+}
+
+let folder: Promise<SaveFolder | undefined> | undefined
+
+function remembered() {
+	folder ??= picker
+		? stored<SaveFolder | undefined>('readonly', (s) => s.get(STORE)).catch(
+				() => undefined
+			)
+		: Promise.resolve(undefined)
+	return folder
+}
+
+/** The remembered folder's name; undefined when saving goes to downloads. */
+export async function saveFolderName(): Promise<string | undefined> {
+	return (await remembered())?.name
+}
+
+/**
+ * Asks for the folder to save into and remembers it. Call from a click: the
+ * picker needs a user gesture. Resolves to its name, or undefined if the user
+ * cancels, which keeps the previous choice.
+ */
+export async function chooseSaveFolder(): Promise<string | undefined> {
+	if (!picker) return
+	let picked: SaveFolder
+	try {
+		picked = (await picker({
 			id: 'waft-receive',
 			mode: 'readwrite',
 			startIn: 'downloads',
-		})
+		})) as SaveFolder
+	} catch {
+		return
+	}
+	folder = Promise.resolve(picked)
+	// Storage blocked (private window): the pick lasts until the page closes.
+	await stored('readwrite', (s) => s.put(picked, STORE)).catch((error) => {
+		console.warn("Couldn't remember the save folder", error)
+	})
+	return picked.name
+}
+
+/** Saves go to downloads again, also after a reload. */
+export async function forgetSaveFolder(): Promise<void> {
+	folder = Promise.resolve(undefined)
+	await stored('readwrite', (s) => s.delete(STORE)).catch((error) => {
+		console.warn("Couldn't forget the save folder", error)
+	})
+}
+
+/** Whether files can be written to `root` now; `ask` may show the browser's prompt. */
+async function usable(root: SaveFolder, ask: boolean) {
+	const access: Access = { mode: 'readwrite' }
+	try {
+		let state = await root.queryPermission(access)
+		if (state === 'prompt' && ask) state = await root.requestPermission(access)
+		if (state !== 'granted') return false
+		// A folder deleted or moved since it was picked throws here.
+		await root.keys().next()
 		return true
 	} catch {
 		return false
 	}
+}
+
+let asked: Promise<unknown> = Promise.resolve()
+
+/**
+ * Call from the click that starts a receive: after a reload the browser wants the
+ * user's OK for the remembered folder again, and only asks during a click.
+ * Resolves to the folder's name if files will go to downloads instead.
+ */
+export function allowSaveFolder(): Promise<string | undefined> {
+	const answer = remembered().then(async (root) =>
+		root && !(await usable(root, true)) ? root.name : undefined
+	)
+	asked = answer
+	return answer
 }
 
 async function parentOf(root: FileSystemDirectoryHandle, path: string) {
@@ -119,8 +204,11 @@ function downloadSink(): BrowserSink {
 }
 
 /** The sink for a receive that's starting now. */
-export function createBrowserSink(): BrowserSink {
-	return folder ? folderSink(folder) : downloadSink()
+export async function createBrowserSink(): Promise<BrowserSink> {
+	// A small receive can finish while the permission prompt is still open.
+	await asked
+	const root = await remembered()
+	return root && (await usable(root, false)) ? folderSink(root) : downloadSink()
 }
 
 // ---------- a store-only zip, enough to bundle a receive into one download ----------
