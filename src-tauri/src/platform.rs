@@ -25,7 +25,8 @@ pub struct AppPlatform {
     transfer_active: AtomicBool,
     /// Asked for by the shell while this device should stay reachable.
     presence: AtomicBool,
-    service_running: Mutex<bool>,
+    /// What the Android service was last told: (presence, transfer).
+    service_running: Mutex<(bool, bool)>,
 }
 
 impl AppPlatform {
@@ -39,7 +40,7 @@ impl AppPlatform {
             data_dir,
             transfer_active: AtomicBool::new(false),
             presence: AtomicBool::new(false),
-            service_running: Mutex::new(false),
+            service_running: Mutex::new((false, false)),
         }
     }
 
@@ -51,8 +52,10 @@ impl AppPlatform {
     }
 
     fn update_background(&self) {
-        let want =
-            self.presence.load(Ordering::SeqCst) || self.transfer_active.load(Ordering::SeqCst);
+        let want = (
+            self.presence.load(Ordering::SeqCst),
+            self.transfer_active.load(Ordering::SeqCst),
+        );
         let mut running = self
             .service_running
             .lock()
@@ -62,7 +65,7 @@ impl AppPlatform {
         }
         *running = want;
         #[cfg(target_os = "android")]
-        crate::android::set_background_service(want);
+        crate::android::set_background_service(want.0, want.1);
         // Desktop keeps running in the tray, so it needs nothing here.
     }
 

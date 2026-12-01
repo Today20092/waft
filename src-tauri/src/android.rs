@@ -52,11 +52,14 @@ fn call<T: serde::de::DeserializeOwned>(
 #[serde(rename_all = "camelCase")]
 struct Active {
     active: bool,
+    transfer: bool,
 }
 
-/// Starts or stops the foreground service that keeps the endpoint reachable.
-pub fn set_background_service(active: bool) {
-    if let Err(err) = call::<serde_json::Value>("setBackgroundService", Active { active }) {
+/// Starts, updates or stops the foreground service: `active` keeps the
+/// endpoint reachable, `transfer` holds the wake and Wi-Fi locks.
+pub fn set_background_service(active: bool, transfer: bool) {
+    if let Err(err) = call::<serde_json::Value>("setBackgroundService", Active { active, transfer })
+    {
         eprintln!("waft: background service: {err}");
     }
 }
