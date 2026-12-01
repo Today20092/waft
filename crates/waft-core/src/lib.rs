@@ -93,6 +93,8 @@ impl Core {
         inner.node.serve(control::Control(Arc::downgrade(&inner)));
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
+        let sweeper = inner.clone();
+        n0_future::task::spawn(async move { sweeper.sweep_partials().await });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));

@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use n0_future::time::Instant;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast::error::RecvError;
@@ -17,13 +19,16 @@ use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
-    Recipient, RecipientState, SendItem, TransferChange, TransferId, TransferOutcome,
+    Content, Recipient, RecipientState, SendItem, TransferChange, TransferId, TransferOutcome,
 };
 
 const KEY: &str = "outbox";
 const STALE_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
-/// How often queued entries are retried for contacts that are online.
-const RETRY_EVERY: Duration = Duration::from_secs(60);
+/// How often queued entries are looked at for contacts that are online.
+const RETRY_TICK: Duration = Duration::from_secs(60);
+/// Backoff after a failed delivery: 1 minute, doubling to 1 hour.
+const RETRY_FIRST: Duration = Duration::from_secs(60);
+const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
@@ -198,30 +203,59 @@ impl Outbox {
     }
 }
 
-/// Delivers queued entries: on presence changes, on a timer, and follows each
-/// delivery's transfer to its end.
+/// When an entry may be tried again: the first try is immediate, then the wait
+/// doubles from 1 minute to 1 hour after each failure.
+#[derive(Default)]
+struct Backoff {
+    next: HashMap<OutboxId, (Instant, Duration)>,
+}
+
+impl Backoff {
+    fn ready(&self, id: &OutboxId, now: Instant) -> bool {
+        self.next.get(id).is_none_or(|(at, _)| *at <= now)
+    }
+
+    fn failed(&mut self, id: &OutboxId, now: Instant) {
+        let wait = self
+            .next
+            .get(id)
+            .map_or(RETRY_FIRST, |(_, wait)| (*wait * 2).min(RETRY_MAX));
+        self.next.insert(id.clone(), (now + wait, wait));
+    }
+
+    fn forget(&mut self, id: &OutboxId) {
+        self.next.remove(id);
+    }
+}
+
+/// Delivers queued entries: on presence changes and on a timer, with backoff
+/// per entry, and follows each delivery's transfer to its end.
 pub(crate) async fn run_delivery(inner: Weak<Inner>) {
     let Some(mut rx) = inner.upgrade().map(|i| i.events.subscribe()) else {
         return;
     };
-    let mut tick = n0_future::time::interval(RETRY_EVERY);
+    let mut tick = n0_future::time::interval(RETRY_TICK);
     // Which outbox entry each running delivery belongs to.
     let mut deliveries: HashMap<TransferId, OutboxId> = HashMap::new();
+    // Imported once per entry and kept between tries.
+    let mut imported: HashMap<OutboxId, Arc<Content>> = HashMap::new();
+    let mut backoff = Backoff::default();
     loop {
-        let event = tokio::select! {
+        let (event, lagged) = tokio::select! {
             event = rx.recv() => match event {
-                Ok(event) => Some(event),
-                Err(RecvError::Lagged(_)) => None,
+                Ok(event) => (Some(event), false),
+                Err(RecvError::Lagged(_)) => (None, true),
                 Err(RecvError::Closed) => return,
             },
-            _ = tick.tick() => None,
+            _ = tick.tick() => (None, false),
         };
         let Some(this) = inner.upgrade() else { return };
         if this.node.endpoint.is_closed() {
             return;
         }
+        let now = Instant::now();
         if let Some(CoreEvent::Transfer(event)) = &event
-            && deliveries.contains_key(&event.id)
+            && let Some(entry) = deliveries.get(&event.id).cloned()
         {
             match &event.change {
                 TransferChange::Recipient {
@@ -231,6 +265,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 TransferChange::Finished { outcome } => {
                     deliveries.remove(&event.id);
                     this.outbox.finished(&event.id, outcome);
+                    if *outcome == TransferOutcome::Completed {
+                        backoff.forget(&entry);
+                    } else {
+                        backoff.failed(&entry, now);
+                    }
                 }
                 _ => {}
             }
@@ -239,6 +278,20 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
         if !matches!(event, None | Some(CoreEvent::Contacts(_))) {
             continue;
         }
+        // A delivery whose end this loop can't have seen (events skipped while
+        // lagging, or not started by it) and that no longer runs goes back to the queue.
+        for entry in this.outbox.list() {
+            if let OutboxState::Delivering { transfer } = &entry.state
+                && (lagged || !deliveries.contains_key(transfer))
+                && !this.transfers.is_running(transfer)
+            {
+                deliveries.remove(transfer);
+                this.outbox.set_state(&entry.id, OutboxState::Queued);
+                backoff.failed(&entry.id, now);
+            }
+        }
+        let entries = this.outbox.list();
+        imported.retain(|id, _| entries.iter().any(|e| &e.id == id));
         let online: Vec<ContactId> = this
             .contacts
             .list()
@@ -247,15 +300,35 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
             .map(|c| c.id)
             .collect();
         for entry in this.outbox.due(&online) {
+            if !backoff.ready(&entry.id, now) {
+                continue;
+            }
             let to = vec![Recipient::Contact {
                 id: entry.contact.clone(),
             }];
-            // shortcut: an entry that can't start (a file gone missing) stays
-            // queued and retries each tick; surface it once there's a diagnostics event.
-            if let Ok(transfer) = this.send(entry.items.clone(), to).await {
-                deliveries.insert(transfer.clone(), entry.id.clone());
-                this.outbox
-                    .set_state(&entry.id, OutboxState::Delivering { transfer });
+            let content = match imported.get(&entry.id) {
+                Some(content) => content.clone(),
+                None => match this.import(&entry.items).await {
+                    Ok(content) => imported
+                        .entry(entry.id.clone())
+                        .or_insert(Arc::new(content))
+                        .clone(),
+                    // shortcut: an entry that can't be read (a file gone missing)
+                    // stays queued and backs off; surface it once there's a
+                    // diagnostics event.
+                    Err(_) => {
+                        backoff.failed(&entry.id, now);
+                        continue;
+                    }
+                },
+            };
+            match this.send_imported(content, entry.items.clone(), to) {
+                Ok(transfer) => {
+                    deliveries.insert(transfer.clone(), entry.id.clone());
+                    this.outbox
+                        .set_state(&entry.id, OutboxState::Delivering { transfer });
+                }
+                Err(_) => backoff.failed(&entry.id, now),
             }
         }
     }
@@ -289,6 +362,23 @@ mod tests {
         assert_eq!(outbox.cancel(&entry.id).unwrap(), None);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
+    }
+
+    #[test]
+    fn retries_back_off_from_a_minute_to_an_hour() {
+        let mut backoff = Backoff::default();
+        let id = OutboxId("e".into());
+        let now = Instant::now();
+        assert!(backoff.ready(&id, now), "the first try is immediate");
+        backoff.failed(&id, now);
+        assert!(!backoff.ready(&id, now + RETRY_FIRST / 2));
+        assert!(backoff.ready(&id, now + RETRY_FIRST));
+        for _ in 0..10 {
+            backoff.failed(&id, now);
+        }
+        assert_eq!(backoff.next[&id].1, RETRY_MAX);
+        backoff.forget(&id);
+        assert!(backoff.ready(&id, now));
     }
 
     #[test]

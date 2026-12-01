@@ -686,3 +686,25 @@ async fn a_hidden_device_says_nothing_to_mdns_strangers() {
     fake.close().await;
     a.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_partial_downloads_are_swept() {
+    let device = Device::start("Alpha").await;
+    let inner = &device.core.inner;
+    let tags = inner.node.store.tags();
+    let root = iroh_blobs::Hash::new(b"partial");
+    let content = iroh_blobs::HashAndFormat::hash_seq(root);
+    let old = format!("waft-recv-1-{root}");
+    let fresh = format!("waft-recv-{}-{root}", crate::history::now_ms());
+    tags.set(&old, content).await.unwrap();
+    tags.set(&fresh, content).await.unwrap();
+    tags.set("waft-recv-garbage", content).await.unwrap();
+    inner.sweep_partials().await;
+    let left: Vec<String> = n0_future::StreamExt::collect::<Vec<_>>(tags.list().await.unwrap())
+        .await
+        .into_iter()
+        .map(|t| String::from_utf8_lossy(t.unwrap().name.as_ref()).into_owned())
+        .collect();
+    assert_eq!(left, vec![fresh]);
+    device.core.shutdown().await;
+}
