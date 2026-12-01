@@ -64,6 +64,8 @@ export const en = {
 	'receiveScreen.stopped': 'Stopped',
 	'receiveScreen.done': 'Done',
 	'receiveScreen.showInFolder': 'Show in folder',
+	'receiveScreen.open': 'Open',
+	'receiveScreen.openFailed': "Couldn't open that",
 	'receiveScreen.sender': 'Sender',
 	'receiveScreen.saveTo': 'Save to',
 	'receiveScreen.downloads': 'Downloads',
