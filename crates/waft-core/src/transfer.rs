@@ -440,6 +440,9 @@ pub(crate) struct Content {
     _tags: Vec<TempTag>,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
+    /// Descriptors the store reads through `/proc/self/fd/N`: open while sent.
+    #[cfg(not(target_family = "wasm"))]
+    _open: Vec<std::fs::File>,
 }
 
 /// A file sent from where it lies, and how it looked when imported.
@@ -601,6 +604,8 @@ impl Inner {
         let mut summaries: Vec<ItemSummary> = Vec::new();
         let mut total = 0;
         let mut referenced = Vec::new();
+        #[cfg(not(target_family = "wasm"))]
+        let mut open = Vec::new();
         for item in items {
             let name = item.name.trim();
             if name.is_empty() || name.contains('\\') {
@@ -640,7 +645,17 @@ impl Inner {
                 #[cfg(not(target_family = "wasm"))]
                 ItemData::File(file) => {
                     size = file.metadata().map_err(CoreError::platform)?.len();
-                    let tag = add_open_file(store, file).await?;
+                    let in_place = match descriptor_path(&file) {
+                        Some(path) => add_file(store, path).await.ok(),
+                        None => None,
+                    };
+                    let tag = match in_place {
+                        Some(tag) => {
+                            open.push(file);
+                            tag
+                        }
+                        None => add_open_file(store, file).await?,
+                    };
                     collection.push(name.to_owned(), tag.hash());
                     tags.push(tag);
                 }
@@ -678,6 +693,8 @@ impl Inner {
             total,
             _tags: tags,
             referenced,
+            #[cfg(not(target_family = "wasm"))]
+            _open: open,
         })
     }
 
@@ -1593,36 +1610,26 @@ impl Inner {
         Ok(Some(shown.to_string_lossy().into_owned()))
     }
 
-    /// For a folder only the platform can write (an Android tree URI): stage
-    /// each file in app storage, then hand it over. The platform names
-    /// duplicates, so there is no conflict question.
+    /// For a folder only the platform can write (Android): stream each file
+    /// straight into a file the platform opens, so it is never staged in app
+    /// storage. The platform names duplicates, so there is no conflict question.
     #[cfg(not(target_family = "wasm"))]
     async fn export_via_platform(
         &self,
         folder: &str,
         files: Vec<(String, Hash)>,
     ) -> Result<Option<String>> {
-        let staging = self
-            .platform
-            .data_dir()
-            .or_else(|| self.platform.download_dir())
-            .ok_or_else(|| CoreError::platform("no place to stage received files"))?
-            .join("received");
-        let staging = std::path::absolute(staging).map_err(CoreError::storage)?;
         let mut saved = Vec::new();
         for (name, hash) in files {
-            let target = staging.join(safe_relative_path(&name)?);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
-            }
-            let _ = std::fs::remove_file(&target);
-            self.node
-                .store
-                .export(hash, &target)
-                .finish()
-                .await
-                .map_err(CoreError::storage)?;
-            saved.push(self.platform.save_received(target, &name, folder)?);
+            safe_relative_path(&name)?;
+            let (file, handle) = self.platform.create_received(&name, folder)?;
+            let written = write_blob(&self.node.store, hash, file).await;
+            // An unfinished file is deleted, never left looking complete.
+            let kept = self
+                .platform
+                .finish_received(&handle, &name, written.is_ok());
+            written?;
+            saved.push(kept?);
         }
         // As on desktop: one file is that file, several are the folder.
         Ok(Some(match saved.as_slice() {
@@ -1882,6 +1889,53 @@ async fn move_out(
     let _ = std::fs::remove_file(target);
     export(ExportMode::Copy).await.map_err(CoreError::storage)?;
     Ok(())
+}
+
+/// Writes a finished blob into `file`, a megabyte at a time.
+#[cfg(not(target_family = "wasm"))]
+async fn write_blob(
+    store: &iroh_blobs::api::Store,
+    hash: Hash,
+    mut file: std::fs::File,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut reader = store.reader(hash);
+    let mut buf = vec![0; 1024 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await.map_err(CoreError::storage)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = buf[..n].to_vec();
+        file = tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            file.write_all(&chunk).map(|()| file)
+        })
+        .await
+        .map_err(CoreError::storage)?
+        .map_err(CoreError::storage)?;
+    }
+    tokio::task::spawn_blocking(move || file.sync_all())
+        .await
+        .map_err(CoreError::storage)?
+        .map_err(CoreError::storage)
+}
+
+/// A path the store can reopen an open file by (Android content URIs hand
+/// over a descriptor, not a path), when it is a regular, seekable file: bao
+/// serves ranges, so pipes from cloud providers are copied instead.
+/// The path lives only as long as this process keeps `file` open.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn descriptor_path(file: &std::fs::File) -> Option<std::path::PathBuf> {
+    use std::os::fd::AsRawFd;
+    let meta = file.metadata().ok()?;
+    meta.is_file()
+        .then(|| format!("/proc/self/fd/{}", file.as_raw_fd()).into())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux", target_family = "wasm")))]
+fn descriptor_path(_: &std::fs::File) -> Option<std::path::PathBuf> {
+    None
 }
 
 /// Copies an open file into the store, reading it off the async threads.
