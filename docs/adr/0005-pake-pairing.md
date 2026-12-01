@@ -16,7 +16,9 @@ Every pairing runs SPAKE2 on the `waft/control/1` pairing stream, using the Rust
 | Invite link | the link's token             | the inviting device's user, no digits |
 | Nearby      | none (a fixed public string) | both users compare six digits         |
 
-Messages: `Pair` (invite name, profile, BLAKE3 hash of the joiner's SPAKE2 message), `PairHello` (host's message), `Reveal` (joiner's message and its proof), `Confirm` (host's proof), then each side's `Paired` answer. A proof is a BLAKE3 keyed hash of the side's name under the session key. The host checks the hash and the joiner's proof before it asks its user anything; neither side saves a contact before it has the other's proof.
+Messages: `Pair` (invite name, BLAKE3 hash of the joiner's SPAKE2 message), `PairHello` (host's message), `Reveal` (joiner's message and its proof), `Confirm` (host's proof and profile), `Hello` (joiner's profile), then each side's `Paired` answer. A proof is a BLAKE3 keyed hash of the side's name under the session key. The host checks the hash and the joiner's proof before it asks its user anything; neither side saves a contact before it has the other's proof.
+
+A profile (name and photo) goes only to a side that has proven the key, so knowing an invite's public half learns nothing. It can't wait for the users' accept, because both prompts show the other side's name and photo. In the Nearby flow the password is public; there only a device visible to everyone asks or answers.
 
 - **Invite name.** `Pair` names the invite by the first 4 characters of its code or token, and the code's rendezvous key derives from those 4 only. That key is published (mDNS, DNS), so anyone can search for what went into it; deriving it from the whole code would let them recover the PAKE password offline.
 - **One try per invite.** The invite is used up as soon as a `Pair` names it. A wrong proof or an unknown name counts as a miss; 20 misses withdraw every open invite.
