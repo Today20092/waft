@@ -31,11 +31,26 @@ export const commands = {
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
+	/**
+	 *  Opens the system file picker (`media`: photos and videos) and describes the
+	 *  chosen files as items to send. Empty when the user cancels.
+	 */
+	pickFiles: (media: boolean, options?: InvokeOptions) => typedError<SendItem[], CoreError>(__TAURI_INVOKE("pick_files", { media }, options)),
+	/**  Opens the system folder picker. A path on desktop, a SAF tree URI on Android. */
+	pickFolder: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("pick_folder", undefined, options)),
+	/**  Shows a received file or folder selected in the system file manager. */
+	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
+	/**
+	 *  Items dropped or shared before the UI was listening (a share that launched
+	 *  the app). Call once at startup; later ones arrive as `ExternalItems` events.
+	 */
+	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<SendItem[]>("take_external_items", undefined, options),
 };
 
 /** Events */
 export const events = {
 	coreUpdate: makeEvent<CoreUpdate_Serialize, CoreUpdate_Deserialize>("core-update"),
+	externalItems: makeEvent<ExternalItems, ExternalItems>("external-items"),
 };
 
 /* Types */
@@ -121,6 +136,9 @@ export type Discoverability =
 export type DownloadDir = 
 /**  The platform's Downloads folder. */
 { kind: "default" } | { kind: "path"; path: string };
+
+/**  Items dropped on the window or shared from another app, ready to send. */
+export type ExternalItems = SendItem[];
 
 export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
 

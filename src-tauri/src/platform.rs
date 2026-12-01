@@ -1,35 +1,126 @@
 //! Desktop and Android adapters for the core's [`Platform`] seam.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use keyring_core::{Entry, Error as KeyringError};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_notification::NotificationExt;
 use waft_core::{CoreError, Notification, Platform};
 
+/// The keychain service every Waft secret is filed under.
+const KEYCHAIN_SERVICE: &str = "app.usewaft";
+
 pub struct AppPlatform {
-    secrets_dir: PathBuf,
+    app: AppHandle,
+    /// Where secrets lived before the keychain. Read once to migrate, and the
+    /// fallback store on a Linux desktop with no Secret Service running.
+    legacy_dir: PathBuf,
+    keychain: bool,
+    /// Asked for by the core while a transfer runs.
+    transfer_active: AtomicBool,
+    /// Asked for by the shell while this device should stay reachable.
+    presence: AtomicBool,
+    service_running: Mutex<bool>,
 }
 
 impl AppPlatform {
-    pub fn new(data_dir: PathBuf) -> Self {
+    pub fn new(app: AppHandle, data_dir: PathBuf) -> Self {
         Self {
-            secrets_dir: data_dir.join("secrets"),
+            app,
+            legacy_dir: data_dir.join("secrets"),
+            keychain: init_keychain(),
+            transfer_active: AtomicBool::new(false),
+            presence: AtomicBool::new(false),
+            service_running: Mutex::new(false),
         }
     }
 
-    fn secret_path(&self, name: &str) -> PathBuf {
-        self.secrets_dir.join(format!("{name}.key"))
+    /// Keeps the device reachable in the background (Android foreground
+    /// service) while it has Contacts or is discoverable.
+    pub fn set_presence(&self, active: bool) {
+        self.presence.store(active, Ordering::SeqCst);
+        self.update_background();
+    }
+
+    fn update_background(&self) {
+        let want =
+            self.presence.load(Ordering::SeqCst) || self.transfer_active.load(Ordering::SeqCst);
+        let mut running = self
+            .service_running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *running == want {
+            return;
+        }
+        *running = want;
+        #[cfg(target_os = "android")]
+        crate::android::set_background_service(want);
+        // Desktop keeps running in the tray, so it needs nothing here.
+    }
+
+    fn legacy_path(&self, name: &str) -> PathBuf {
+        self.legacy_dir.join(format!("{name}.key"))
+    }
+
+    fn read_legacy(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.legacy_path(name)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(platform_error(err)),
+        }
+    }
+
+    fn write_legacy(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
+        std::fs::create_dir_all(&self.legacy_dir).map_err(platform_error)?;
+        std::fs::write(self.legacy_path(name), secret).map_err(platform_error)
     }
 }
 
-fn platform_error(err: std::io::Error) -> CoreError {
+/// Registers the OS keychain as the default credential store. False when the
+/// OS has none (a Linux desktop without a Secret Service).
+fn init_keychain() -> bool {
+    #[cfg(windows)]
+    let store = windows_native_keyring_store::Store::new();
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new();
+    #[cfg(target_os = "linux")]
+    let store = zbus_secret_service_keyring_store::Store::new();
+    // Tauri initialises ndk-context, which this store needs.
+    #[cfg(target_os = "android")]
+    let store = android_native_keyring_store::Store::new();
+    #[cfg(target_os = "ios")]
+    let store: keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> = Err(
+        KeyringError::BadStoreFormat("TODO(waft): iOS keychain".into()),
+    );
+
+    match store {
+        Ok(store) => {
+            keyring_core::set_default_store(store);
+            true
+        }
+        Err(err) => {
+            eprintln!("waft: no OS keychain ({err}); keeping secrets in the app data folder");
+            false
+        }
+    }
+}
+
+fn platform_error(err: impl ToString) -> CoreError {
     CoreError::Platform {
         reason: err.to_string(),
     }
 }
 
+fn entry(name: &str) -> waft_core::Result<Entry> {
+    Entry::new(KEYCHAIN_SERVICE, name).map_err(platform_error)
+}
+
 impl Platform for AppPlatform {
     fn default_device_name(&self) -> String {
         // TODO(waft): the user-facing device name (Windows: GetComputerNameEx,
-        // Android: Settings.Global DEVICE_NAME through a plugin).
+        // Android: Settings.Global DEVICE_NAME through the plugin).
         std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| {
@@ -41,26 +132,59 @@ impl Platform for AppPlatform {
             })
     }
 
-    // shortcut: the device key is a plain file in the app's data folder; move it to
-    // the OS keychain (Windows Credential Manager, Android Keystore) before release.
     fn load_secret(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
-        match std::fs::read(self.secret_path(name)) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        if !self.keychain {
+            return self.read_legacy(name);
+        }
+        match entry(name)?.get_secret() {
+            Ok(secret) => Ok(Some(secret)),
+            Err(KeyringError::NoEntry) => {
+                // Migrate a key saved as a plain file by earlier builds, and delete
+                // the file only once the keychain hands the same bytes back.
+                let Some(secret) = self.read_legacy(name)? else {
+                    return Ok(None);
+                };
+                self.store_secret(name, &secret)?;
+                if entry(name)?.get_secret().ok().as_deref() == Some(secret.as_slice()) {
+                    let _ = std::fs::remove_file(self.legacy_path(name));
+                }
+                Ok(Some(secret))
+            }
             Err(err) => Err(platform_error(err)),
         }
     }
 
     fn store_secret(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
-        std::fs::create_dir_all(&self.secrets_dir).map_err(platform_error)?;
-        std::fs::write(self.secret_path(name), secret).map_err(platform_error)
+        if !self.keychain {
+            return self.write_legacy(name, secret);
+        }
+        entry(name)?.set_secret(secret).map_err(platform_error)
     }
 
-    fn notify(&self, _notification: Notification) {
-        // TODO(waft): tauri-plugin-notification.
+    fn notify(&self, notification: Notification) {
+        // The user is looking at the app; the UI already shows it.
+        let focused = self
+            .app
+            .get_webview_window("main")
+            .and_then(|w| Some(w.is_visible().ok()? && w.is_focused().ok()?))
+            .unwrap_or(false);
+        if focused {
+            return;
+        }
+        let result = self
+            .app
+            .notification()
+            .builder()
+            .title(notification.title)
+            .body(notification.body)
+            .show();
+        if let Err(err) = result {
+            eprintln!("waft: notification failed: {err}");
+        }
     }
 
-    fn keep_alive(&self, _active: bool) {
-        // TODO(waft): Android foreground service while a transfer runs.
+    fn keep_alive(&self, active: bool) {
+        self.transfer_active.store(active, Ordering::SeqCst);
+        self.update_background();
     }
 }
