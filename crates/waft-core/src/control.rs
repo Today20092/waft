@@ -49,15 +49,10 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
         return;
     };
     match request {
-        Request::Hello(profile) => inner.on_hello(conn, profile, send).await,
-        Request::Pair {
-            invite,
-            profile,
-            commit,
-        } => {
-            inner
-                .on_pair(conn, invite, profile, commit, send, recv)
-                .await;
+        Request::Hello(profile) => inner.on_hello(conn, Some(profile), send).await,
+        Request::Probe => inner.on_hello(conn, None, send).await,
+        Request::Pair { invite, commit } => {
+            inner.on_pair(conn, invite, commit, send, recv).await;
         }
         Request::Offer(offer) => inner.on_offer(conn, offer, send, recv).await,
         // Only a short code's rendezvous endpoint answers `Locate`.
