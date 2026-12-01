@@ -1,0 +1,66 @@
+/* Waft colour and type tokens. Source of truth: docs/brand/BRAND.md.
+   Every text pair here meets WCAG 2.2 AA (4.5:1); see the contrast table in BRAND.md. */
+
+:root {
+	--font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+
+	/* Brand colours: the icon, the hero and illustrations. Not for text. */
+	--brand-periwinkle: #6f7cf7;
+	--brand-mint: #4fd1b8;
+	--brand-gradient: linear-gradient(155deg, #6f7cf7, #4fd1b8);
+
+	/* Light theme */
+	--background: #f7f8ff;
+	--foreground: #1b1f3b;
+	--card: #ffffff;
+	--card-foreground: #1b1f3b;
+	--muted: #eceefb;
+	--muted-foreground: #5a5f7d;
+	--border: #e0e3f5;
+	--ring: #6f7cf7;
+	--primary: #5562e8; /* periwinkle darkened so white text passes AA */
+	--primary-foreground: #ffffff;
+	--success: #127a66; /* text and icons */
+	--success-surface: #4fd1b8; /* fills, "connected" chips */
+	--success-surface-foreground: #0b3d33;
+	--destructive: #c93a54;
+	--destructive-foreground: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]) {
+		--background: #12142a;
+		--foreground: #eef0ff;
+		--card: #1a1d38;
+		--card-foreground: #eef0ff;
+		--muted: #22264a;
+		--muted-foreground: #a3a8cc;
+		--border: #2c3060;
+		--ring: #8b95ff;
+		--primary: #8b95ff;
+		--primary-foreground: #12142a;
+		--success: #4fd1b8;
+		--success-surface: #4fd1b8;
+		--success-surface-foreground: #0b3d33;
+		--destructive: #ff7a8f;
+		--destructive-foreground: #12142a;
+	}
+}
+
+:root[data-theme="dark"] {
+	--background: #12142a;
+	--foreground: #eef0ff;
+	--card: #1a1d38;
+	--card-foreground: #eef0ff;
+	--muted: #22264a;
+	--muted-foreground: #a3a8cc;
+	--border: #2c3060;
+	--ring: #8b95ff;
+	--primary: #8b95ff;
+	--primary-foreground: #12142a;
+	--success: #4fd1b8;
+	--success-surface: #4fd1b8;
+	--success-surface-foreground: #0b3d33;
+	--destructive: #ff7a8f;
+	--destructive-foreground: #12142a;
+}

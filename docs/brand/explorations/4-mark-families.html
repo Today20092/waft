@@ -1,0 +1,54 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=block">
+<style>
+body{font-family:'Plus Jakarta Sans',sans-serif}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted-foreground);margin:16px 0 10px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px}
+.m{border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.sizes{display:flex;gap:8px;align-items:end}
+.ic{display:grid;place-items:center;color:#fff}.ic svg{width:72%;height:72%}
+.peri{background:#6f7cf7}.mint{background:linear-gradient(155deg,#3ba7e6,#4fd1b8)}.mix{background:linear-gradient(155deg,#6f7cf7,#4fd1b8)}
+.s80{width:80px;height:80px;border-radius:19px}.s32{width:32px;height:32px;border-radius:8px}.s16{width:16px;height:16px;border-radius:4px}
+.m b{display:block;margin-top:8px;font-size:14px}.m span{font-size:12px;color:var(--muted-foreground)}
+.legend{font-size:12px;color:var(--muted-foreground);margin:0 0 6px}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+ <!-- Family 1: W trail -->
+ <symbol id="a1" viewBox="0 0 64 64"><path d="M4 44c2.5 0 4 9 8 9s4.5-7 7.5-7 4 7 7.5 7 5-6 8-11" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M28 30 60 8 50 48 40 38z" fill="currentColor"/></symbol>
+ <symbol id="a2" viewBox="0 0 64 64"><path d="M3 38c3 0 5 14 10 14s5-10 9-10 5 10 9 10 6-8 9-14" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M30 26 61 6 53 44 43 35z" fill="currentColor"/></symbol>
+ <symbol id="a3" viewBox="0 0 64 64"><path d="M4 44c2.5 0 4 9 8 9s4.5-7 7.5-7 4 7 7.5 7 5-6 8-11" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-dasharray="0.1 7.5"/><path d="M28 30 60 8 50 48 40 38z" fill="currentColor"/></symbol>
+ <symbol id="a4" viewBox="0 0 64 64"><path d="M5 46c2.5 0 4 8 7.5 8s4-6 7-6 4 6 7 6 5-6 8-11" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".6"/><path d="M26 30 60 8 50 48 39 38z" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/><path d="M39 38 60 8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/></symbol>
+ <!-- Family 4: soft shape with plane cut out -->
+ <mask id="c1"><rect width="64" height="64" fill="#fff"/><path d="M16 36 48 20 40 50 31 41z"/></mask>
+ <symbol id="b1" viewBox="0 0 64 64"><path d="M18 52a12 12 0 0 1-2-24 16 16 0 0 1 31-4 12 12 0 0 1 3 28z" fill="currentColor" mask="url(#c1)"/></symbol>
+ <mask id="c2"><rect width="64" height="64" fill="#fff"/><path d="M14 34 50 16 41 50 31 40z"/></mask>
+ <symbol id="b2" viewBox="0 0 64 64"><circle cx="32" cy="33" r="25" fill="currentColor" mask="url(#c2)"/></symbol>
+ <mask id="c3"><rect width="64" height="64" fill="#fff"/><path d="M18 34 48 20 40 48 32 40z"/></mask>
+ <symbol id="b3" viewBox="0 0 64 64"><path d="M6 40c0-14 12-24 28-24 12 0 22 6 24 16 1 8-5 14-13 14H14c-5 0-8-2-8-6z" fill="currentColor" mask="url(#c3)"/><path d="M4 54c8 0 12-3 20-3" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" fill="none"/></symbol>
+ <mask id="c4"><rect width="64" height="64" fill="#fff"/><path d="M16 34 50 16 41 50 31 40z"/></mask>
+ <symbol id="b4" viewBox="0 0 64 64"><rect x="8" y="8" width="48" height="48" rx="18" fill="currentColor" mask="url(#c4)"/></symbol>
+ <!-- Family 6: rounded outline plane -->
+ <symbol id="d1" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 30 56 10 46 50 36 40z"/><path d="M36 40 56 10"/><path d="M6 50c6 0 9-3 14-7"/></g></symbol>
+ <symbol id="d2" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 30 56 10 46 50 36 40z"/><path d="M36 40 56 10"/><path d="M5 52c5 0 8-2 12-6"/></g></symbol>
+ <symbol id="d3" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 28 58 8 49 46 40 37z"/><path d="M40 37 58 8"/><path d="M3 42c2.5 0 4 9 8 9s4.5-7 7.5-7 4 7 7.5 7 4-3 6-6"/></g></symbol>
+ <symbol id="d4" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 30 58 10 48 50 38 40z"/><path d="M38 40 58 10"/><path d="M4 38c5 0 8-1 12-3"/><path d="M8 50c6 0 10-2 16-6"/></g></symbol>
+ <symbol id="tiny" viewBox="0 0 64 64"><path d="M8 32 58 8 48 56 36 42z" fill="currentColor"/></symbol>
+ <mask id="ct"><rect width="64" height="64" fill="#fff"/><path d="M14 34 52 14 42 52 31 41z"/></mask>
+ <symbol id="tinyb" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="currentColor" mask="url(#ct)"/></symbol>
+ <symbol id="tinyd" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"><path d="M10 32 56 10 46 54 36 42z"/></g></symbol>
+</defs></svg>
+
+<p class="legend">Each card: periwinkle 80 px, cerulean mint 80 px, periwinkle-into-mint 80 px, then 32 px and the 16 px fallback.</p>
+<script>
+const F=[
+ ["Family 1: W trail",[["a1","1a. Original","Filled plane, W trail","tiny"],["a2","1b. Bold","Bigger plane, thicker W; strongest at small sizes","tiny"],["a3","1c. Dotted","The W drawn as puffs of air","tiny"],["a4","1d. Outline + faded trail","Bridges family 1 and family 6","tinyd"]]],
+ ["Family 4: plane cut out of a soft shape",[["b1","4a. Cloud (original)","Careful: reads as cloud storage","tinyb"],["b2","4b. Circle","Simplest, a badge or sticker","tinyb"],["b3","4c. Gust","A wind-blown puff with a trailing wisp","tinyb"],["b4","4d. Pebble","A soft squircle; the plane is the hole","tinyb"]]],
+ ["Family 6: rounded outline plane",[["d1","6a. Original","Line plane with one wisp","tinyd"],["d2","6b. Heavy","Thicker line, holds up at 32 px","tinyd"],["d3","6c. With W trail","The outline plane trailing a W","tinyd"],["d4","6d. Two wisps","More breeze, no letter","tinyd"]]],
+];
+for(const [h,items] of F){document.write(`<h2>${h}</h2><div class="g">`);
+for(const [id,n,d,t] of items){const ic=(c,s,u)=>`<div class="ic ${c} ${s}"><svg><use href="#${u}"/></svg></div>`;
+document.write(`<div class="m"><div class="sizes">${ic('peri','s80',id)}${ic('mint','s80',id)}${ic('mix','s80',id)}${ic('peri','s32',id)}${ic('mint','s16',t)}</div><b>${n}</b><span>${d}</span></div>`)}
+document.write('</div>')}
+</script>
+</body></html>

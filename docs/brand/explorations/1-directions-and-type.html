@@ -1,0 +1,62 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&family=Nunito:wght@400;600;800&family=Manrope:wght@400;600;800&family=Outfit:wght@400;600;800&family=DM+Sans:wght@400;600;800&family=Plus+Jakarta+Sans:wght@400;600;800&display=block">
+<style>
+:root{--coral:#F2704F;--ink:#1F1B18;--paper:#FBF8F5;--line:#ECE5DF;--sub:#6F655D}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted-foreground);margin:8px 0 12px}
+.marks{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:24px}
+.mark{border:1px solid var(--border);border-radius:var(--radius);padding:16px;text-align:center}
+.icon{width:96px;height:96px;border-radius:22px;background:var(--coral);display:grid;place-items:center;margin:0 auto 10px}
+.icon svg{width:64px;height:64px}
+.small{display:flex;gap:10px;justify-content:center;align-items:center;margin-top:6px}
+.small .icon{width:32px;height:32px;border-radius:8px;margin:0}.small .icon svg{width:22px;height:22px}
+.small .tiny{width:16px;height:16px;border-radius:4px}.small .tiny svg{width:12px;height:12px}
+.mark b{display:block;font-size:14px}.mark span{font-size:12px;color:var(--muted-foreground)}
+.fonts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.card{background:var(--paper);color:var(--ink);border-radius:16px;padding:16px;border:1px solid var(--line)}
+.top{display:flex;justify-content:space-between;align-items:baseline}
+.wm{font-size:34px;font-weight:800;letter-spacing:-.03em}.wm i{color:var(--coral);font-style:normal}
+.fname{font-size:12px;color:var(--sub)}
+.row{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:12px}
+.av{width:36px;height:36px;border-radius:50%;background:#F7D9CF;display:grid;place-items:center;font-weight:600;color:#9A3B22}
+.who{flex:1}.who div{font-weight:600;font-size:15px}.who small{font-size:12.5px;color:var(--sub)}
+.btn{background:var(--coral);color:#fff;border:0;border-radius:999px;padding:8px 16px;font:inherit;font-weight:600;font-size:14px}
+.body{font-size:13.5px;line-height:1.45;color:var(--sub);margin-top:10px}
+.bar{height:6px;border-radius:3px;background:var(--line);margin-top:10px;overflow:hidden}.bar i{display:block;height:100%;width:62%;background:var(--coral)}
+</style></head><body>
+<h2>Logo directions (on the coral accent)</h2>
+<div class="marks">
+  <div class="mark">
+    <div class="icon"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 22c4 0 6 22 12 22s7-16 12-16 6 16 12 16 8-22 12-22"/><path d="M14 13h24a5 5 0 1 0-5-5" stroke-width="4"/></svg></div>
+    <b>A. Breeze W</b><span>W drawn as an air current, with a wisp above</span>
+    <div class="small"><div class="icon"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"><path d="M8 26c4 0 6 22 12 22s7-16 12-16 6 16 12 16 8-22 12-22"/></svg></div><div class="icon tiny"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round"><path d="M8 26c4 0 6 22 12 22s7-16 12-16 6 16 12 16 8-22 12-22"/></svg></div></div>
+  </div>
+  <div class="mark">
+    <div class="icon"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round"><path d="M8 50c10 0 14-12 24-14" stroke-width="4" stroke-dasharray="1 8"/><path d="M30 34 56 10 44 52 36 40z" fill="#fff" stroke-width="3"/><path d="M36 40 56 10" stroke="#F2704F" stroke-width="2.5"/></svg></div>
+    <b>B. Plane on a breeze</b><span>Paper plane riding a dotted drift path</span>
+    <div class="small"><div class="icon"><svg viewBox="0 0 64 64"><path d="M14 36 56 10 44 52 34 40z" fill="#fff"/></svg></div><div class="icon tiny"><svg viewBox="0 0 64 64"><path d="M14 36 56 10 44 52 34 40z" fill="#fff"/></svg></div></div>
+  </div>
+  <div class="mark">
+    <div class="icon"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round"><path d="M30 10h14l10 10v32a3 3 0 0 1-3 3H30a3 3 0 0 1-3-3V13a3 3 0 0 1 3-3z" fill="#fff" stroke-width="3"/><path d="M44 10v10h10" stroke="#F2704F" stroke-width="3"/><path d="M6 26h14M10 34h12M6 42h14" stroke-width="4"/></svg></div>
+    <b>C. Drifting file</b><span>A file sheet with wind lines trailing it</span>
+    <div class="small"><div class="icon"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-linecap="round"><path d="M30 10h14l10 10v32a3 3 0 0 1-3 3H30a3 3 0 0 1-3-3V13a3 3 0 0 1 3-3z" fill="#fff" stroke-width="3"/><path d="M6 26h14M6 42h14" stroke-width="6"/></svg></div><div class="icon tiny"><svg viewBox="0 0 64 64"><rect x="20" y="10" width="34" height="46" rx="4" fill="#fff"/></svg></div></div>
+  </div>
+  <div class="mark">
+    <div class="icon"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round"><path d="M6 40c4 0 6 12 11 12s6-10 10-10 6 10 10 10" stroke-width="5"/><path d="M30 26 58 8 50 40 42 32z" fill="#fff" stroke-width="2.5"/></svg></div>
+    <b>D. W + plane</b><span>Breeze W that lifts a plane off its last stroke</span>
+    <div class="small"><div class="icon"><svg viewBox="0 0 64 64" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round"><path d="M6 40c4 0 6 12 11 12s6-10 10-10 6 10 10 10" stroke-width="7"/><path d="M30 26 58 8 50 40 42 32z" fill="#fff"/></svg></div><div class="icon tiny"><svg viewBox="0 0 64 64"><path d="M20 34 58 8 50 50 40 40z" fill="#fff"/></svg></div></div>
+  </div>
+</div>
+<h2>Typeface options (same mock UI, coral accent)</h2>
+<div class="fonts">
+<script>
+for (const f of ["Figtree","Nunito","Manrope","Outfit","DM Sans","Plus Jakarta Sans"]) document.write(`
+<div class="card" style="font-family:'${f}'">
+  <div class="top"><div class="wm">waft<i>.</i></div><div class="fname">${f}</div></div>
+  <div class="row"><div class="av">MA</div><div class="who"><div>Maryam's Pixel 9</div><small>Nearby · 2 files, 48.2 MB</small></div><button class="btn">Send</button></div>
+  <div class="bar"><i></i></div>
+  <div class="body">Send files to your devices and the people near you. Directly, privately, no account. 0123456789</div>
+</div>`)
+</script>
+</div>
+</body></html>

@@ -1,0 +1,72 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=block">
+<style>
+body{font-family:'Plus Jakarta Sans',sans-serif}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted-foreground);margin:8px 0 12px}
+.marks{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:24px}
+.m{border:1px solid var(--border);border-radius:var(--radius);padding:14px}
+.sizes{display:flex;gap:10px;align-items:end}
+.ic{display:grid;place-items:center;background:linear-gradient(155deg,#6ec6ff,#7b6cf6);color:#fff}
+.ic svg{width:72%;height:72%}
+.s96{width:96px;height:96px;border-radius:23px}.s48{width:48px;height:48px;border-radius:11px}
+.s32{width:32px;height:32px;border-radius:8px}.s16{width:16px;height:16px;border-radius:4px}
+.m b{display:block;margin-top:10px;font-size:14px}.m span{font-size:12px;color:var(--muted-foreground)}
+.pals{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.p{border-radius:16px;padding:14px;border:1px solid #0001}
+.p .row{display:flex;gap:10px;align-items:center}
+.p .ic{width:64px;height:64px;border-radius:15px}
+.wm{font-weight:800;font-size:28px;letter-spacing:-.02em}
+.p b{font-size:13px;display:block;margin-top:8px}.p small{font-size:12px;opacity:.75}
+.btn{display:inline-block;margin-top:8px;border-radius:999px;padding:6px 14px;font-weight:600;font-size:13px;color:#fff}
+.sw{display:flex;gap:4px;margin-top:8px}.sw i{width:22px;height:22px;border-radius:6px;border:1px solid #0001}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+ <!-- M1 plane + W-shaped breeze trail -->
+ <symbol id="m1" viewBox="0 0 64 64"><path d="M4 44c2.5 0 4 9 8 9s4.5-7 7.5-7 4 7 7.5 7 5-6 8-11" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M28 30 60 8 50 48 40 38z" fill="currentColor"/></symbol>
+ <!-- M2 plane with three curved breeze lines -->
+ <symbol id="m2" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"><path d="M4 30c8 0 12-3 18-6"/><path d="M8 41c8 0 14-3 20-7"/><path d="M14 52c8 0 13-4 18-9"/></g><path d="M26 26 60 8 50 48 38 38z" fill="currentColor"/></symbol>
+ <!-- M3 one big swoosh that curls, plane at its tip -->
+ <symbol id="m3" viewBox="0 0 64 64"><path d="M8 54c-2-12 14-14 12-4s-10 4-4-6c6-10 18-14 26-18" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M34 26 60 8 54 40 46 32z" fill="currentColor"/></symbol>
+ <!-- M4 soft cloud-puff with a plane cut out -->
+ <symbol id="m4" viewBox="0 0 64 64"><mask id="k4"><rect width="64" height="64" fill="#fff"/><path d="M16 36 48 20 40 50 31 41z" fill="#000"/></mask><path d="M18 52a12 12 0 0 1-2-24 16 16 0 0 1 31-4 12 12 0 0 1 3 28z" fill="currentColor" mask="url(#k4)"/></symbol>
+ <!-- M5 folded file sheet taking off on a breeze -->
+ <symbol id="m5" viewBox="0 0 64 64"><g transform="rotate(-18 40 28)"><path d="M28 8h16l9 9v24a3 3 0 0 1-3 3H28a3 3 0 0 1-3-3V11a3 3 0 0 1 3-3z" fill="currentColor"/><path d="M44 8v9h9" fill="none" stroke="#000" stroke-opacity=".25" stroke-width="2.5" stroke-linejoin="round"/></g><path d="M4 50c6 0 8 6 14 6s8-6 14-6 8 6 14 6" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></symbol>
+ <!-- M6 plane drawn as one rounded outline, with a wisp -->
+ <symbol id="m6" viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 30 56 10 46 50 36 40z"/><path d="M36 40 56 10"/><path d="M6 50c6 0 9-3 14-7"/></g></symbol>
+ <symbol id="tiny" viewBox="0 0 64 64"><path d="M8 32 58 8 48 56 36 42z" fill="currentColor"/></symbol>
+</defs></svg>
+
+<h2>Plane + breeze marks, at 96 / 48 / 32 / 16 px</h2>
+<div class="marks">
+<script>
+const M=[["m1","1. W trail","The plane leaves a W-shaped breeze (last round's D2)"],
+["m2","2. Breeze lines","Three soft gusts pushing the plane"],
+["m3","3. Loop-de-loop","One playful swoosh that curls, then takes off"],
+["m4","4. Cloud cut-out","A soft puff with the plane cut out of it"],
+["m5","5. Flying file","A file sheet lifting off a wave of breeze"],
+["m6","6. Outline plane","A rounded line-drawn plane with a wisp"]];
+for(const [id,n,d] of M){const ic=(s,u)=>`<div class="ic ${s}"><svg><use href="#${u}"/></svg></div>`;
+document.write(`<div class="m"><div class="sizes">${ic('s96',id)}${ic('s48',id)}${ic('s32',id)}${ic('s16',id)}${ic('s16','tiny')}</div><b>${n}</b><span>${d}</span></div>`)}
+</script>
+</div>
+<p style="font-size:12px;color:var(--muted-foreground);margin:-14px 0 20px">The last square in each row is the plane-only version that every mark switches to at 16 px.</p>
+
+<h2>Breezy palettes, steering away from Telegram's flat sky blue</h2>
+<div class="pals">
+<script>
+const P=[
+["Sky (last round)","Closest to Telegram","linear-gradient(155deg,#5fb2ff,#2f6fe0)","#2f6fe0","#f2f7ff","#16326b",["#5fb2ff","#2f6fe0","#f2f7ff"]],
+["Breeze","Sky into lavender: blue and purple together","linear-gradient(155deg,#6ec6ff,#7b6cf6)","#5b5be6","#f5f6ff","#1f2160",["#6ec6ff","#7b6cf6","#f5f6ff"]],
+["Periwinkle","One soft blue-violet","#6f7cf7","#5562e8","#f4f5ff","#1d2160",["#6f7cf7","#dce1ff","#f4f5ff"]],
+["Iris","The purple you liked, lighter","linear-gradient(155deg,#a58cff,#6a4fd8)","#6a4fd8","#f8f5ff","#2a1a5e",["#a58cff","#6a4fd8","#f8f5ff"]],
+["Dusk","Blue to violet to pink, like evening air","linear-gradient(155deg,#5a7bff,#b06ad8)","#6f5be0","#f8f5ff","#251a5a",["#5a7bff","#b06ad8","#f8f5ff"]],
+["Cerulean mint","Sky into sea-mint, fresh","linear-gradient(155deg,#3ba7e6,#4fd1b8)","#1f8fcc","#f1fbfa","#0f3a4f",["#3ba7e6","#4fd1b8","#f1fbfa"]],
+];
+for(const [n,d,bg,btn,card,ink,sw] of P)document.write(`<div class="p" style="background:${card};color:${ink}">
+<div class="row"><div class="ic" style="background:${bg}"><svg><use href="#m1"/></svg></div><div class="wm">waft</div></div>
+<b>${n}</b><small>${d}</small><div class="sw">${sw.map(c=>`<i style="background:${c}"></i>`).join('')}</div>
+<span class="btn" style="background:${btn}">Send</span></div>`);
+</script>
+</div>
+</body></html>

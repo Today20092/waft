@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&family=Nunito:wght@400;700;800;900&family=Plus+Jakarta+Sans:wght@400;600;800&display=block">
+<style>
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted-foreground);margin:8px 0 12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:24px}
+.card{border-radius:16px;padding:16px;font-family:'Plus Jakarta Sans'}
+.icons{display:flex;gap:10px;align-items:end}
+.ic{width:72px;height:72px;border-radius:17px;display:grid;place-items:center}
+.ic svg{width:52px;height:52px}
+.ic.s{width:32px;height:32px;border-radius:8px}.ic.s svg{width:24px;height:24px}
+.ic.t{width:16px;height:16px;border-radius:4px}.ic.t svg{width:13px;height:13px}
+.wm{font-weight:800;font-size:30px;letter-spacing:-.02em;margin:12px 0 2px}
+.name{font-size:13px;font-weight:600}.note{font-size:12px;opacity:.75;margin-top:2px}
+.btn{display:inline-block;margin-top:10px;border-radius:999px;padding:7px 16px;font-weight:600;font-size:13.5px}
+.fonts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.f{border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+.f .wm{margin:0;font-size:40px}.f p{font-size:14.5px;line-height:1.45;margin:8px 0 0}
+.f small{color:var(--muted-foreground);font-size:12px}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute">
+ <defs>
+  <!-- D1: breeze W, plane lifting off the last stroke -->
+  <symbol id="d1" viewBox="0 0 64 64"><path d="M5 30c3 0 5 20 10 20s6-13 10-13 6 13 10 13c3 0 5-5 7-10" fill="none" stroke="var(--fg)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M34 22 60 6 53 38 45 30z" fill="var(--ac)"/><path d="M45 30 60 6" stroke="var(--bg)" stroke-width="2" stroke-linecap="round"/></symbol>
+  <!-- D2: plane leaving a W-shaped breeze trail -->
+  <symbol id="d2" viewBox="0 0 64 64"><path d="M4 44c2.5 0 4 9 8 9s4.5-7 7.5-7 4 7 7.5 7 5-6 8-11" fill="none" stroke="var(--fg)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/><path d="M28 30 60 8 50 48 40 38z" fill="var(--ac)"/><path d="M40 38 60 8" stroke="var(--bg)" stroke-width="2.2" stroke-linecap="round"/><path d="M40 38v9l5-5" fill="var(--ac)" opacity=".7"/></symbol>
+  <!-- tiny: plane only -->
+  <symbol id="tp" viewBox="0 0 64 64"><path d="M10 32 58 8 48 54 36 42z" fill="var(--ac)"/></symbol>
+ </defs>
+</svg>
+<h2>Refined direction D, in five palettes</h2>
+<div class="grid">
+<script>
+const P=[
+ ["Navy &amp; gold","Sibling to Our Jamaah (#1f3461 / #c8963e / cream)","#1f3461","#fdf9ef","#e2b35f","#fdf9ef","#1f3461"],
+ ["Deep teal &amp; mint","Calm, airy, fresh; unusual for file apps","#0f4c55","#f3fbf8","#7fe0c4","#f3fbf8","#0f4c55"],
+ ["Indigo &amp; sky","Trustworthy, techy-calm","#2b2f7a","#f4f6ff","#8fc1ff","#f4f6ff","#2b2f7a"],
+ ["Plum &amp; lilac","Playful and distinctive","#4a2a73","#faf6ff","#c9a6ff","#faf6ff","#4a2a73"],
+ ["Ink &amp; sky gradient","Lightest, most 'breezy'","linear-gradient(160deg,#5fb2ff,#2f6fe0)","#ffffff","#ffffff","#f2f7ff","#1e4fae"],
+];
+for(const [n,note,bg,fg,ac,card,ink] of P){
+ const solid=bg.startsWith('#')?bg:'#2f6fe0';
+ const ic=(c,id)=>`<div class="ic ${c}" style="background:${bg};--bg:${solid};--fg:${fg};--ac:${ac}"><svg><use href="#${id}"/></svg></div>`;
+ document.write(`<div class="card" style="background:${card};color:${ink};border:1px solid ${ink}22">
+ <div class="icons">${ic('','d1')}${ic('','d2')}${ic('s','d1')}${ic('t','tp')}</div>
+ <div class="wm">waft</div><div class="name">${n}</div><div class="note">${note}</div>
+ <span class="btn" style="background:${bg};color:${fg}">Send</span></div>`)}
+</script>
+</div>
+<h2>Friendlier typefaces (wordmark + body)</h2>
+<div class="fonts">
+ <div class="f" style="font-family:'Plus Jakarta Sans'"><div class="wm">waft</div><small>Plus Jakarta Sans 800</small><p>Send files to your devices and the people near you. Directly, privately, no account.</p></div>
+ <div class="f" style="font-family:'Figtree'"><div class="wm">waft</div><small>Figtree 800</small><p>Send files to your devices and the people near you. Directly, privately, no account.</p></div>
+ <div class="f"><div class="wm" style="font-family:'Nunito';font-weight:900">waft</div><small>Nunito 900 wordmark + Figtree body (Our Jamaah's pairing)</small><p style="font-family:'Figtree'">Send files to your devices and the people near you. Directly, privately, no account.</p></div>
+</div>
+</body></html>
