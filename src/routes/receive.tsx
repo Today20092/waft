@@ -23,7 +23,7 @@ import {
 	useTransfer,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { formatFileSize, itemsTitle } from '@/lib/format'
+import { formatFileSize, itemsTitle, routeStatus } from '@/lib/format'
 import { IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
 export function ReceivePage() {
@@ -40,7 +40,10 @@ export function ReceivePage() {
 	const receive = async () => {
 		try {
 			setId(
-				await client.receive({ ticket: ticket.trim() }, { kind: 'downloadDir' })
+				await client.receive(
+					{ ticket: ticket.trim() },
+					IS_WEB ? { kind: 'browser' } : { kind: 'downloadDir' }
+				)
 			)
 		} catch (e) {
 			setError(errorMessage(e))
@@ -191,7 +194,7 @@ export function ReceivePage() {
 						contact: sender,
 						value,
 						status: p
-							? `${itemsTitle(p.items)} · ${formatFileSize(p.done)} / ${formatFileSize(p.total)}`
+							? `${itemsTitle(p.items)} · ${routeStatus(p) ?? `${formatFileSize(p.done)} / ${formatFileSize(p.total)}`}`
 							: t('receiver.connectingToSender'),
 					},
 				]}

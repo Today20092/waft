@@ -46,7 +46,7 @@ export const en = {
 	'sendScreen.failed': "Couldn't send",
 	'sendScreen.peerFailed': 'Stopped before it finished',
 	'sendScreen.keepsGoing': 'You can leave this screen. Sending keeps going.',
-	'sendScreen.routeLocal': 'Same network',
+	'sendScreen.routeLocal': 'On local network',
 	'sendScreen.routeDirect': 'Direct',
 	'sendScreen.routeRelay': 'Via relay',
 

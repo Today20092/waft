@@ -1,5 +1,5 @@
 import type { Contact as Face } from '@/components/sections/ContactFace'
-import type { Contact, ItemSummary, Route } from '@/core'
+import type { Contact, ItemSummary, Route, TransferView } from '@/core'
 import { t } from '@/i18n'
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -48,6 +48,28 @@ export function routeLabel(route: Route): string {
 				? 'sendScreen.routeDirect'
 				: 'sendScreen.routeRelay'
 	)
+}
+
+/** Before this, a relay route may still upgrade to direct, so it isn't named yet. */
+export const RELAY_LABEL_AFTER_MS = 5000
+
+/**
+ * How a running transfer travels and how fast: "On local network · 38 MB/s",
+ * "Direct · 4.2 MB/s", "Via relay · 900 KB/s". Undefined until there's a route.
+ */
+export function routeStatus(
+	transfer: TransferView,
+	now = Date.now()
+): string | undefined {
+	const { route } = transfer
+	if (!route) return undefined
+	if (route === 'relay' && now - transfer.startedAtMs < RELAY_LABEL_AFTER_MS)
+		return undefined
+	const speed =
+		transfer.bytesPerSecond > 0
+			? `${formatFileSize(transfer.bytesPerSecond)}/s`
+			: '…'
+	return `${routeLabel(route)} · ${speed}`
 }
 
 export async function copyText(text: string): Promise<void> {

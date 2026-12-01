@@ -22,6 +22,12 @@ export type TransferView = {
 	/** Per recipient, keyed by {@link recipientKey}. */
 	states: Record<string, RecipientState>
 	route?: Route
+	/** When the transfer started, from the UI's clock. */
+	startedAtMs: number
+	/** Recent speed in bytes per second, smoothed; 0 until bytes move. */
+	bytesPerSecond: number
+	/** When the last progress event arrived. */
+	progressAtMs?: number
 	link?: string
 	outcome?: TransferOutcome
 }
@@ -37,10 +43,11 @@ export function recipientKey(recipient: Recipient): string {
 			: 'link'
 }
 
-/** Applies one transfer event. Events for a transfer that never started are dropped. */
+/** Applies one transfer event, received at `now`. Events for a transfer that never started are dropped. */
 export function applyTransferEvent(
 	transfers: Transfers,
-	{ id, change }: TransferEvent
+	{ id, change }: TransferEvent,
+	now = Date.now()
 ): Transfers {
 	if (change.kind === 'started') {
 		return {
@@ -53,6 +60,8 @@ export function applyTransferEvent(
 				done: 0,
 				total: change.items.reduce((sum, item) => sum + item.size, 0),
 				states: {},
+				startedAtMs: now,
+				bytesPerSecond: 0,
 			},
 		}
 	}
@@ -60,9 +69,21 @@ export function applyTransferEvent(
 	if (!current) return transfers
 	let next: TransferView
 	switch (change.kind) {
-		case 'progress':
-			next = { ...current, done: change.done, total: change.total }
+		case 'progress': {
+			const since = (now - (current.progressAtMs ?? current.startedAtMs)) / 1000
+			const rate = since > 0 ? (change.done - current.done) / since : 0
+			next = {
+				...current,
+				done: change.done,
+				total: change.total,
+				progressAtMs: now,
+				// Smooths bursty progress events into a readable speed.
+				bytesPerSecond: current.bytesPerSecond
+					? current.bytesPerSecond * 0.7 + Math.max(rate, 0) * 0.3
+					: Math.max(rate, 0),
+			}
 			break
+		}
 		case 'recipient':
 			next = {
 				...current,
@@ -89,9 +110,13 @@ const TransfersContext = createContext<Transfers>({})
 
 /** Tracks every transfer for the app's lifetime, so progress survives route changes. */
 export function TransfersProvider({ children }: { children: ReactNode }) {
-	const [transfers, apply] = useReducer(applyTransferEvent, {})
+	const [transfers, apply] = useReducer(
+		(state: Transfers, action: { event: TransferEvent; at: number }) =>
+			applyTransferEvent(state, action.event, action.at),
+		{}
+	)
 	useCoreEvents((event) => {
-		if (event.kind === 'transfer') apply(event.data)
+		if (event.kind === 'transfer') apply({ event: event.data, at: Date.now() })
 	})
 	return (
 		<TransfersContext.Provider value={transfers}>
