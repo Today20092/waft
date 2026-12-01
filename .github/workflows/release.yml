@@ -27,7 +27,6 @@ env:
 
 # Nothing is pushed until every build has passed: each job applies the version to
 # its own checkout, and `draft` commits the same change.
-# TODO(waft): add macOS and Linux jobs once #29 lands.
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -146,8 +145,14 @@ jobs:
           path: dist-android/
           if-no-files-found: error
 
+  unix:
+    needs: prepare
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ inputs.version }}
+
   draft:
-    needs: [windows, android]
+    needs: [windows, android, unix]
     runs-on: ubuntu-latest
     permissions:
       contents: write
