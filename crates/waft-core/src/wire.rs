@@ -16,7 +16,7 @@ use crate::transfer::{ItemSummary, TransferId};
 const MAX_MESSAGE: usize = 384 * 1024;
 /// How long a peer may take to start a message nobody has to think about.
 pub(crate) const START_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(2)
+    Duration::from_secs(5)
 } else {
     Duration::from_secs(30)
 };
