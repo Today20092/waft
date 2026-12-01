@@ -364,6 +364,7 @@ mod tests {
         SendItem {
             name: "a.txt".into(),
             size: 1,
+            files: None,
             source: ItemSource::Path {
                 path: "C:/a.txt".into(),
             },
