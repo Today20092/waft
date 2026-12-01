@@ -66,6 +66,8 @@ function notes(androidSigned) {
 	console.log(`## Signing
 
 - Windows installers are **unsigned**, so SmartScreen warns before running them.
+- The macOS app is ad-hoc signed and **not notarized**, so macOS blocks the first launch: allow it under System Settings → Privacy & Security → Open Anyway.
+- Linux packages are **unsigned**.
 - ${android}`)
 }
 
