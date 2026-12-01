@@ -25,7 +25,7 @@ import {
 	usePairWaiting,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { copyText, toFace } from '@/lib/format'
+import { copyText, deviceLabel, toFace } from '@/lib/format'
 import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
 import { ContactFace } from './ContactFace'
 import { ContactList } from './ContactList'
@@ -483,7 +483,11 @@ function NearbyTab({
 				rows={devices.map((d) => {
 					const name = d.name || `${d.id.slice(0, 8)}…`
 					return {
-						contact: { name, photo: d.photo ?? undefined },
+						contact: {
+							name,
+							photo: d.photo ?? undefined,
+							device: deviceLabel(d.deviceKind),
+						},
 						status: t('contacts.add.onThisNetwork'),
 						trailing: (
 							<Button

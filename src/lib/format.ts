@@ -22,11 +22,16 @@ function deviceKind(kind: string | undefined) {
 	return KINDS.find((k) => k === kind) ?? 'computer'
 }
 
+/** "Phone", "Computer"…: what kind of device this is, in words. */
+export function deviceLabel(kind: string | undefined) {
+	return t(`device.kind.${deviceKind(kind)}`)
+}
+
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
 	return {
 		name: contact.name,
-		device: t(`device.kind.${deviceKind(contact.deviceKind)}`),
+		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
 		presence:
 			contact.kind === 'myDevice'
