@@ -79,11 +79,21 @@ pub trait Platform: Send + Sync {
         None
     }
 
-    /// Moves a received file into `folder`, a place the core can't write
-    /// itself (an Android tree URI from the folder picker). `name` may hold
-    /// `/` for files inside a sent folder. Returns where the file now is.
-    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> Result<String> {
-        let _ = (file, name, folder);
+    /// Creates an unfinished file for `name` in `folder`, a place the core
+    /// can't write itself (Android Downloads or a picked tree URI), and opens
+    /// it for writing. `name` may hold `/` for files inside a sent folder.
+    /// Returns the file and a handle for [`Platform::finish_received`].
+    #[cfg(not(target_family = "wasm"))]
+    fn create_received(&self, name: &str, folder: &str) -> Result<(std::fs::File, String)> {
+        let _ = (name, folder);
+        Err(CoreError::unimplemented("saving to this folder"))
+    }
+
+    /// Gives a file from [`Platform::create_received`] its real name once
+    /// written (`keep`), or deletes it. Returns where the file now is.
+    #[cfg(not(target_family = "wasm"))]
+    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> Result<String> {
+        let _ = (handle, name, keep);
         Err(CoreError::unimplemented("saving to this folder"))
     }
 }

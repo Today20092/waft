@@ -318,8 +318,17 @@ impl Platform for AppPlatform {
     }
 
     #[cfg(target_os = "android")]
-    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> waft_core::Result<String> {
+    fn create_received(
+        &self,
+        name: &str,
+        folder: &str,
+    ) -> waft_core::Result<(std::fs::File, String)> {
         let tree = (folder != crate::android::DOWNLOADS).then_some(folder);
-        crate::android::save_received(&file.to_string_lossy(), name, tree)
+        crate::android::create_received(name, tree)
+    }
+
+    #[cfg(target_os = "android")]
+    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> waft_core::Result<String> {
+        crate::android::finish_received(handle, name, keep)
     }
 }

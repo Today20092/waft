@@ -150,11 +150,24 @@ impl Platform for TestPlatform {
 
     fn keep_alive(&self, _: bool) {}
 
-    /// Stands in for Android's folder picker: "saves" into `downloads` and
-    /// returns a content URI for the new file.
-    fn save_received(&self, file: PathBuf, name: &str, _folder: &str) -> Result<String> {
+    /// Stands in for Android's folder picker: writes `<name>.part` in
+    /// `downloads`, renamed (or deleted) when finished.
+    fn create_received(&self, name: &str, _folder: &str) -> Result<(std::fs::File, String)> {
+        let part = self
+            .downloads
+            .path()
+            .join(format!("{}.part", name.replace('/', "_")));
+        let file = std::fs::File::create(&part).map_err(CoreError::storage)?;
+        Ok((file, part.to_string_lossy().into_owned()))
+    }
+
+    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> Result<String> {
+        if !keep {
+            std::fs::remove_file(handle).map_err(CoreError::storage)?;
+            return Err(CoreError::storage("not kept"));
+        }
         let target = self.downloads.path().join(name.replace('/', "_"));
-        std::fs::copy(file, target).map_err(CoreError::storage)?;
+        std::fs::rename(handle, target).map_err(CoreError::storage)?;
         Ok(format!("content://saved/{name}"))
     }
 
@@ -1089,6 +1102,11 @@ async fn a_receive_into_a_picked_android_folder_reports_the_file_when_it_is_one(
         assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
         let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
         assert_eq!(row.saved_to.as_deref(), Some(saved_to));
+        for n in &names {
+            assert_eq!(a.downloaded(n), b"pic");
+            let part = a.platform.downloads.path().join(format!("{n}.part"));
+            assert!(!part.exists());
+        }
         b.core.cancel_transfer(&sent).unwrap();
         b.finished(&sent).await;
         b.core.shutdown().await;

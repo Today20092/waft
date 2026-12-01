@@ -101,10 +101,22 @@ pub fn pick_directory() -> waft_core::Result<Option<String>> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SaveArgs<'a> {
-    path: &'a str,
+struct CreateArgs<'a> {
     name: &'a str,
     tree_uri: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct Created {
+    fd: i32,
+    uri: String,
+}
+
+#[derive(Serialize)]
+struct FinishArgs<'a> {
+    uri: &'a str,
+    name: &'a str,
+    keep: bool,
 }
 
 #[derive(Deserialize)]
@@ -141,16 +153,24 @@ pub fn open_received(uri: &str) -> waft_core::Result<()> {
     call::<serde_json::Value>("openReceived", OpenArgs { uri }).map(|_| ())
 }
 
-/// Copies a received file out of app storage into Downloads (MediaStore), or
-/// into a SAF folder from [`pick_directory`]. `name` may hold `/` for files
-/// inside a sent folder. Returns the new content URI.
-pub fn save_received(path: &str, name: &str, tree_uri: Option<&str>) -> waft_core::Result<String> {
-    let args = SaveArgs {
-        path,
-        name,
-        tree_uri,
-    };
-    Ok(call::<Saved>("saveReceived", args)?.uri)
+/// Creates an unfinished received file in Downloads (MediaStore, pending) or
+/// in a SAF folder from [`pick_directory`] (as `name.part`) and opens it for
+/// writing. `name` may hold `/` for files inside a sent folder. Returns the
+/// file and its content URI.
+pub fn create_received(
+    name: &str,
+    tree_uri: Option<&str>,
+) -> waft_core::Result<(std::fs::File, String)> {
+    use std::os::fd::FromRawFd;
+    let Created { fd, uri } = call("createReceived", CreateArgs { name, tree_uri })?;
+    // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
+    Ok((unsafe { std::fs::File::from_raw_fd(fd) }, uri))
+}
+
+/// Publishes a file from [`create_received`] under its real name, or deletes
+/// it. Returns its final content URI.
+pub fn finish_received(uri: &str, name: &str, keep: bool) -> waft_core::Result<String> {
+    Ok(call::<Saved>("finishReceived", FinishArgs { uri, name, keep })?.uri)
 }
 
 /// Called by `WaftPlugin` (debounced) when the default network changes.

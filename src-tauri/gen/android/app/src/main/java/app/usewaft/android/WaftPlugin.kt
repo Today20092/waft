@@ -51,10 +51,16 @@ class OpenArgs {
 }
 
 @InvokeArg
-class SaveArgs {
-  lateinit var path: String
+class CreateArgs {
   lateinit var name: String
   var treeUri: String? = null
+}
+
+@InvokeArg
+class FinishArgs {
+  lateinit var uri: String
+  lateinit var name: String
+  var keep: Boolean = false
 }
 
 /**
@@ -238,14 +244,22 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** Moves a received file from app storage into Downloads or a picked folder. */
+  /**
+   * Creates an unfinished received file and hands Rust a descriptor to write
+   * it through: pending in Downloads (hidden until finished), or `name.part`
+   * in a picked folder. Nothing is staged in app storage.
+   */
   @Command
-  fun saveReceived(invoke: Invoke) {
-    val args = invoke.parseArgs(SaveArgs::class.java)
+  fun createReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(CreateArgs::class.java)
     Thread {
       try {
+        val target = create(args)
+        val pfd = activity.contentResolver.openFileDescriptor(target, "w")
+          ?: error("could not open ${args.name}")
         val response = JSObject()
-        response.put("uri", save(args).toString())
+        response.put("fd", pfd.detachFd())
+        response.put("uri", target.toString())
         invoke.resolve(response)
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not save ${args.name}")
@@ -253,7 +267,22 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }.start()
   }
 
-  private fun save(args: SaveArgs): Uri {
+  /** Publishes a written file under its real name, or deletes an unfinished one. */
+  @Command
+  fun finishReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(FinishArgs::class.java)
+    Thread {
+      try {
+        val response = JSObject()
+        response.put("uri", finish(args).toString())
+        invoke.resolve(response)
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "could not save ${args.name}")
+      }
+    }.start()
+  }
+
+  private fun create(args: CreateArgs): Uri {
     val resolver = activity.contentResolver
     // "Trip/a.jpg": a file inside a sent folder.
     val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
@@ -261,15 +290,14 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     val extension = name.substringAfterLast('.', "").lowercase()
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
       ?: "application/octet-stream"
-    val pending = args.treeUri == null && Build.VERSION.SDK_INT >= 29
-    val target: Uri = when {
+    return when {
       args.treeUri != null -> {
         val tree = Uri.parse(args.treeUri)
         var dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         for (folder in folders) dir = childFolder(tree, dir, folder)
-        DocumentsContract.createDocument(resolver, dir, mime, name)
+        DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
       }
-      pending -> {
+      Build.VERSION.SDK_INT >= 29 -> {
         val values = ContentValues().apply {
           put(MediaStore.Downloads.DISPLAY_NAME, name)
           put(MediaStore.Downloads.MIME_TYPE, mime)
@@ -285,18 +313,42 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         @Suppress("DEPRECATION")
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folders.joinToString("/"))
         dir.mkdirs()
-        Uri.fromFile(freeFile(dir, name))
+        Uri.fromFile(freeFile(dir, "$name.part"))
       }
     } ?: error("could not create ${args.name}")
+  }
 
-    val source = File(args.path)
-    resolver.openOutputStream(target)!!.use { out -> source.inputStream().use { it.copyTo(out) } }
-    if (pending) {
-      resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+  private fun finish(args: FinishArgs): Uri {
+    val resolver = activity.contentResolver
+    val uri = Uri.parse(args.uri)
+    val name = args.name.substringAfterLast('/')
+    when {
+      uri.scheme == "file" -> {
+        val part = File(uri.path!!)
+        if (!args.keep) {
+          part.delete()
+          return uri
+        }
+        val done = freeFile(part.parentFile!!, name)
+        if (!part.renameTo(done)) error("could not rename ${args.name}")
+        return Uri.fromFile(done)
+      }
+      uri.authority == MediaStore.AUTHORITY -> {
+        if (!args.keep) {
+          resolver.delete(uri, null, null)
+          return uri
+        }
+        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        return uri
+      }
+      else -> {
+        if (!args.keep) {
+          DocumentsContract.deleteDocument(resolver, uri)
+          return uri
+        }
+        return DocumentsContract.renameDocument(resolver, uri, name) ?: uri
+      }
     }
-    // Only after a full copy, so a failure never loses the file.
-    source.delete()
-    return target
   }
 
   /** The folder `name` inside `parent` (a document in `tree`), created if missing. */
