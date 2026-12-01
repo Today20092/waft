@@ -38,7 +38,9 @@ pub use net::CONTROL_ALPN;
 pub use outbox::{OutboxEntry, OutboxId, OutboxState};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
-pub use platform::{BoxFuture, FileSink, ItemData, MemoryStorage, Notification, Platform, Storage};
+pub use platform::{
+    BoxFuture, DeviceKind, FileSink, ItemData, MemoryStorage, Notification, Platform, Storage,
+};
 pub use settings::{Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Direction, IncomingOffer, ItemSource, ItemSummary, Offer, ReceiveConflict, ReceiveSink,
@@ -332,6 +334,7 @@ impl Inner {
     fn profile(&self) -> wire::Profile {
         wire::Profile {
             name: self.device_name(),
+            kind: self.platform.device_kind(),
             photo: self.settings.get().photo,
         }
     }

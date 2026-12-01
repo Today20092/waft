@@ -138,6 +138,10 @@ export const en = {
 	'sender.unfinished.noDevice': 'Removed contact',
 
 	// Contacts and pairing
+	'device.kind.phone': 'Phone',
+	'device.kind.tablet': 'Tablet',
+	'device.kind.computer': 'Computer',
+	'device.kind.browser': 'Web browser',
 	'contacts.title': 'Contacts',
 	'contacts.me': 'Me',
 	'contacts.myProfile': { one: '{count} device', other: '{count} devices' },
