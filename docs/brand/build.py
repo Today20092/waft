@@ -6,7 +6,8 @@
 
 Run from the repo root:  uv run docs/brand/build.py
 Writes SVGs to docs/brand/assets/, platform icons to src-tauri/icons/ (via `pnpm tauri icon`)
-and PNGs to docs/brand/assets/png/ (via ImageMagick). Change this script, not the output.
+and PNGs to docs/brand/assets/png/ (via ImageMagick), then refreshes the copies the app ships
+(public/, src/assets/brand/, src-tauri/tray/, the Android res/ folder). Change this script, not the output.
 """
 
 import shutil
@@ -31,26 +32,85 @@ GRADIENT = (
 )
 
 
-def glyph(color: str, flat: bool = False) -> str:
-    """The P3 mark in a 64-unit box: a folded paper plane climbing a breeze swoosh.
+# The mark is a dandelion seed. Three compositions share it (see BRAND.md):
+#   glyph()       "Gap": a dandelion head missing two seeds, one flying off. Free-standing uses.
+#   crop()        The same, scaled up and cut by a tile edge. App icons; the caller clips it.
+#   small_glyph() The seed alone, heavier, for 16-24 px (favicon, tray, status bar).
+SEED_HUB = (32, 22)  # where the filaments meet, upright seed
+SEED_TIPS = [(13.6, 17.1), (20.4, 6.9), (32, 3), (43.6, 6.9), (50.4, 17.1)]
+ACHENE = "M32 38C36 44 36 52 32 60C28 52 28 44 32 38Z"  # seed body, tapered at both ends
+SEED_TILT = (30, 32, 31)  # degrees and pivot: leans into the flight, up and right
+HEAD_HUB = (20, 42)
+HEAD_TIPS = [(30, 42), (28.66, 47), (11.34, 47), (10, 42), (11.34, 37), (15, 33.34), (20, 32)]  # the up-right two have left
+HEAD_STEM = "M20 46Q21.5 55 19 63"
 
-    flat=True draws every fold at full opacity (for one-colour and template icons).
-    """
-    lower, keel = ("1", "1") if flat else (".78", ".55")
+
+def rays(hub: tuple[float, float], tips: list[tuple[float, float]]) -> str:
+    return "".join(f"M{hub[0]} {hub[1]} {x} {y}" for x, y in tips)
+
+
+def seed(color: str, bold: bool = False) -> str:
+    """One dandelion seed in a 64-unit box, tilted mid-flight. bold=True survives 16 px."""
+    sw, r = (4.2, 3.4) if bold else (3, 2.6)
+    dots = "".join(f'<circle cx="{x}" cy="{y}" r="{r}"/>' for x, y in SEED_TIPS)
+    a, px, py = SEED_TILT
     return (
-        f'<path d="M4 56C18 58 30 50 36 38" fill="none" stroke="{color}" stroke-width="5" stroke-linecap="round"/>'
-        f'<g transform="translate(16 -4) scale(.74)" fill="{color}">'
-        '<path d="M6 28 58 8 32 38z"/>'
-        f'<path d="M32 38 58 8 44 56z" opacity="{lower}"/>'
-        f'<path d="M32 38 30 52 38 46z" opacity="{keel}"/></g>'
+        f'<g transform="rotate({a} {px} {py})">'
+        f'<path d="{rays(SEED_HUB, SEED_TIPS)}M32 22V40" fill="none" stroke="{color}" stroke-width="{sw}" stroke-linecap="round"/>'
+        f'<g fill="{color}">{dots}<path d="{ACHENE}"/></g></g>'
     )
 
 
-def small_glyph(color: str) -> str:
-    """16 px fallback: the plane alone, larger, with no swoosh."""
+def head(color: str) -> str:
+    """Dandelion clock in a 64-unit box, centred on HEAD_HUB."""
+    dots = "".join(f'<circle cx="{x}" cy="{y}" r="2.4"/>' for x, y in HEAD_TIPS)
     return (
-        f'<g fill="{color}"><path d="M6 28 58 8 32 38z"/>'
-        '<path d="M32 38 58 8 44 56z" opacity=".78"/><path d="M32 38 30 52 38 46z" opacity=".55"/></g>'
+        f'<path d="{rays(HEAD_HUB, HEAD_TIPS)}" fill="none" stroke="{color}" stroke-width="2.4" stroke-linecap="round"/>'
+        f'<path d="{HEAD_STEM}" fill="none" stroke="{color}" stroke-width="3" stroke-linecap="round"/>'
+        f'<g fill="{color}">{dots}<circle cx="{HEAD_HUB[0]}" cy="{HEAD_HUB[1]}" r="3.4"/></g>'
+    )
+
+
+def glyph(color: str) -> str:
+    """"Gap" in a 64-unit box: the head with one seed flying off up and right."""
+    return head(color) + placed(seed(color), 30, 0, 32)
+
+
+def crop(color: str) -> str:
+    """Head scaled past the bottom-left edge, seed kept clear of rounded corners. Clip to the tile."""
+    return f'<g transform="translate(-14 -22) scale(1.55)">{head(color)}</g>' + placed(seed(color), 30, 4, 32)
+
+
+def small_glyph(color: str) -> str:
+    """The seed alone, bold and nudged left so its tilted outline sits centred."""
+    return placed(seed(color, bold=True), -5, 0, 64)
+
+
+def cropped_tile(x: float, y: float, size: float, rx: float, fill: str, color: str, cid: str = "tile") -> str:
+    """A filled tile with crop() inside it, clipped to the tile's own shape."""
+    rect = f'x="{x}" y="{y}" width="{size}" height="{size}" rx="{rx}"'
+    return (
+        f'<clipPath id="{cid}"><rect {rect}/></clipPath><rect {rect} fill="{fill}"/>'
+        f'<g clip-path="url(#{cid})">{placed(crop(color), x, y, size)}</g>'
+    )
+
+
+def android_status_icon() -> str:
+    """small_glyph() as an Android VectorDrawable (the status bar can't use SVG)."""
+    a, px, py = SEED_TILT
+    rays_d = rays(SEED_HUB, SEED_TIPS).replace(" ", ",").replace("M", " M").strip() + " M32,22 L32,40"
+    dots = " ".join(f"M{x - 3.4:g},{y} a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0" for x, y in SEED_TIPS)
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<!-- Status-bar icon: the seed from docs/brand/assets/tray-white.svg. Generated by docs/brand/build.py. -->\n"
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+        '    android:width="24dp"\n    android:height="24dp"\n'
+        '    android:viewportWidth="64"\n    android:viewportHeight="64">\n'
+        f'    <group android:translateX="-5" android:rotation="{a}" android:pivotX="{px}" android:pivotY="{py}">\n'
+        f'        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4.2" android:strokeLineCap="round" android:pathData="{rays_d}" />\n'
+        f'        <path android:fillColor="#FFFFFFFF" android:pathData="{dots}" />\n'
+        f'        <path android:fillColor="#FFFFFFFF" android:pathData="{ACHENE}" />\n'
+        "    </group>\n</vector>\n"
     )
 
 
@@ -94,37 +154,34 @@ def build_svgs() -> dict[str, str]:
     user_gradient = GRADIENT.replace('x1=".29" y1=".05" x2=".71" y2=".95"', 'gradientUnits="userSpaceOnUse" x1="10" y1="0" x2="54" y2="64"')
 
     # App icon for desktop: rounded tile on the macOS 1024 grid (824 tile, 100 margin).
-    files["icon.svg"] = svg(1024, 1024, bg + '<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#g)"/>'
-                            + placed(glyph(WHITE), 248, 244, 528))
+    files["icon.svg"] = svg(1024, 1024, bg + cropped_tile(100, 100, 824, 185, "url(#g)", WHITE))
     # Full-bleed square for iOS and stores: the OS applies its own mask.
-    files["icon-fullbleed.svg"] = svg(1024, 1024, bg + '<rect width="1024" height="1024" fill="url(#g)"/>'
-                                      + placed(glyph(WHITE), 192, 186, 640))
+    files["icon-fullbleed.svg"] = svg(1024, 1024, bg + cropped_tile(0, 0, 1024, 0, "url(#g)", WHITE))
     # Android adaptive layers (108 dp canvas; keep the mark inside the 66 dp safe circle).
+    # Gap, not crop: launchers mask to circles, squircles or teardrops, so there's no fixed edge to crop against.
     files["android-bg.svg"] = svg(1024, 1024, bg + '<rect width="1024" height="1024" fill="url(#g)"/>')
     files["android-fg.svg"] = svg(1024, 1024, placed(glyph(WHITE), 272, 268, 480))
-    files["android-monochrome.svg"] = svg(1024, 1024, placed(glyph(WHITE, flat=True), 272, 268, 480))
+    files["android-monochrome.svg"] = svg(1024, 1024, placed(glyph(WHITE), 272, 268, 480))
     # iOS 18 dark and tinted variants.
-    files["icon-ios-dark.svg"] = svg(1024, 1024, f"<defs>{user_gradient}</defs>" + '<rect width="1024" height="1024" fill="#12142a"/>'
-                                     + placed(glyph("url(#g)"), 192, 186, 640))
-    files["icon-ios-tinted.svg"] = svg(1024, 1024, '<rect width="1024" height="1024" fill="#000"/>'
-                                       + placed(glyph("#fff"), 192, 186, 640))
+    files["icon-ios-dark.svg"] = svg(1024, 1024, f"<defs>{user_gradient}</defs>" + cropped_tile(0, 0, 1024, 0, "#12142a", "url(#g)"))
+    files["icon-ios-tinted.svg"] = svg(1024, 1024, cropped_tile(0, 0, 1024, 0, "#000", "#fff"))
     # One-colour marks.
     for name, color in (("white", WHITE), ("ink", INK)):
-        files[f"mark-{name}.svg"] = svg(64, 64, glyph(color, flat=True))
-    files["mark-color.svg"] = svg(64, 64, f"<defs>{user_gradient}</defs>" + glyph("url(#g)", flat=True))
-    # Tray icons: plane only, flat. macOS template must be black on transparent.
-    files["tray-template.svg"] = svg(64, 64, small_glyph("#000").replace('opacity=".78"', "").replace('opacity=".55"', ""))
-    files["tray-white.svg"] = svg(64, 64, small_glyph(WHITE).replace('opacity=".78"', "").replace('opacity=".55"', ""))
-    # Favicon: tile with the small plane so it reads at 16 px.
+        files[f"mark-{name}.svg"] = svg(64, 64, glyph(color))
+    files["mark-color.svg"] = svg(64, 64, f"<defs>{user_gradient}</defs>" + glyph("url(#g)"))
+    # Tray icons: the seed alone. macOS template must be black on transparent.
+    files["tray-template.svg"] = svg(64, 64, small_glyph("#000"))
+    files["tray-white.svg"] = svg(64, 64, small_glyph(WHITE))
+    # Favicon: tile with the bold seed so it reads at 16 px.
     files["favicon.svg"] = svg(64, 64, bg + '<rect width="64" height="64" rx="14" fill="url(#g)"/>'
-                               + placed(small_glyph(WHITE), 10, 10, 44))
+                               + placed(small_glyph(WHITE), 5, 5, 54))
 
     # Wordmark and lockup.
     for name, color in (("ink", INK), ("white", WHITE)):
         word, w, cap = text_path("waft", 800, 100, color)
         h = round(cap * 1.45)
         files[f"wordmark-{name}.svg"] = svg(round(w), h, f'<g transform="translate(0 {h - cap * 0.2})">{word}</g>')
-        tile = f'<rect width="{h}" height="{h}" rx="{h * 0.225}" fill="url(#g)"/>' + placed(glyph(WHITE), h * 0.16, h * 0.15, h * 0.68)
+        tile = cropped_tile(0, 0, h, h * 0.225, "url(#g)", WHITE)  # the lockup's tile is the app icon
         gap = h * 0.3
         files[f"lockup-{name}.svg"] = svg(round(h + gap + w), h, bg + tile
                                           + f'<g transform="translate({h + gap} {h - cap * 0.2})">{word}</g>')
@@ -176,6 +233,23 @@ def main() -> None:
         subprocess.run(["magick", "-background", "none", "-density", "600", str(DIST / src), "-resize", f"{size}x{size}", "-depth", "8", str(png / out)], check=True)
     subprocess.run(["magick", "-density", "144", str(DIST / "social.svg"), "-resize", "1280x640", "-depth", "8", str(png / "social-1280x640.png")], check=True)
     subprocess.run(["magick", *[str(png / f"favicon-{s}.png") for s in (16, 32, 48)], str(DIST / "favicon.ico")], check=True)
+
+    # Copies the app ships. Refreshed here so no copy can drift from the brand files.
+    for name in ("favicon.svg", "favicon.ico"):
+        shutil.copy(DIST / name, ROOT / "public" / name)
+    for size in (180, 192, 512):
+        shutil.copy(png / f"icon-{size}.png", ROOT / "public" / f"icon-{size}.png")
+    for name in ("lockup-ink.svg", "lockup-white.svg", "mark-color.svg"):
+        shutil.copy(DIST / name, ROOT / "src/assets/brand" / name)
+    tray = ROOT / "src-tauri/tray"
+    for src, size in (("tray-template.svg", 44), ("tray-white.svg", 64)):
+        subprocess.run(["magick", "-background", "none", "-density", "600", str(DIST / src), "-resize", f"{size}x{size}", "-depth", "8", "PNG32:" + str(tray / src.replace(".svg", ".png"))], check=True)  # include_image! needs RGBA
+    res = ROOT / "src-tauri/gen/android/app/src/main/res"
+    # With an Android project present, `tauri icon` writes launcher icons straight into its res/
+    # folder, so mirror them back to keep src-tauri/icons/android current.
+    for folder in (icons / "android").iterdir():
+        shutil.copytree(res / folder.name, folder, dirs_exist_ok=True)
+    (res / "drawable/ic_stat_waft.xml").write_text(android_status_icon(), encoding="utf-8")
 
 
 if __name__ == "__main__":

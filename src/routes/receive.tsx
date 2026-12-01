@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
+import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { StatusNotice } from '@/components/sections/StatusNotice'
@@ -14,17 +15,24 @@ import {
 	DrawerTitle,
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
+import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
 	type TransferId,
 	useClient,
+	useHistory,
 	useSettings,
 	useTransfer,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { CAN_PICK_FOLDER, chooseSaveFolder } from '@/lib/browser-save'
+import {
+	CAN_PICK_FOLDER,
+	chooseSaveFolder,
+	forgetSaveFolder,
+	saveFolderName,
+} from '@/lib/browser-save'
 import { formatFileSize, itemsTitle, routeStatus } from '@/lib/format'
-import { IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
+import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
 export function ReceivePage() {
 	const { t } = useTranslation()
@@ -33,14 +41,19 @@ export function ReceivePage() {
 	const [ticket, setTicket] = useState('')
 	const [id, setId] = useState<TransferId>()
 	const [error, setError] = useState<string | null>(null)
-	// shortcut: the browser forgets the picked folder on reload; persist the
-	// handle in IndexedDB (and re-ask permission) if people pick one often.
 	const [webFolder, setWebFolder] = useState<string>()
+	const saveTo = useRef<HTMLDivElement>(null)
+	useEffect(() => {
+		if (IS_WEB) void saveFolderName().then(setWebFolder)
+	}, [])
 	const transfer = useTransfer(id)
+	const { data: history } = useHistory()
+	const savedTo = history?.find((record) => record.id === id)?.savedTo
 	// TODO(waft): name and face of the sender once offers carry who sent them.
 	const sender: Contact = { name: t('receiveScreen.sender') }
 
 	const receive = async () => {
+		void prepareSaveFolder()
 		try {
 			setId(
 				await client.receive(
@@ -62,8 +75,8 @@ export function ReceivePage() {
 	}
 	const chooseFolder = async () => {
 		if (IS_WEB) {
-			if (await chooseSaveFolder())
-				setWebFolder(t('receiveScreen.pickedFolder'))
+			const name = await chooseSaveFolder()
+			if (name) setWebFolder(name)
 			return
 		}
 		try {
@@ -74,6 +87,14 @@ export function ReceivePage() {
 			setError(errorMessage(e))
 		}
 	}
+	const open = (path: string) =>
+		client.revealInFolder(path).catch((e) =>
+			toastManager.add({
+				title: t('receiveScreen.openFailed'),
+				description: errorMessage(e),
+				type: 'error',
+			})
+		)
 	const folder = IS_WEB
 		? (webFolder ?? t('receiveScreen.downloads'))
 		: settings?.downloadDir.kind === 'path'
@@ -134,16 +155,33 @@ export function ReceivePage() {
 					aria-label={t('receiveScreen.linkLabel')}
 				/>
 				{(IS_TAURI || CAN_PICK_FOLDER) && (
-					<SettingsList
-						rows={[
-							{
-								kind: 'value',
-								label: t('receiveScreen.saveTo'),
-								value: folder,
-								onClick: () => void chooseFolder(),
-							},
-						]}
-					/>
+					<div ref={saveTo} className="flex flex-col gap-2">
+						<SettingsList
+							rows={[
+								{
+									kind: 'value',
+									label: t('receiveScreen.saveTo'),
+									value: folder,
+									onClick: () => void chooseFolder(),
+								},
+							]}
+						/>
+						{webFolder && (
+							<Button
+								size="lg"
+								variant="ghost"
+								className="self-center rounded-full"
+								onClick={() => {
+									void forgetSaveFolder()
+									setWebFolder(undefined)
+									// This button is going away; keep focus on the choice.
+									saveTo.current?.querySelector('button')?.focus()
+								}}
+							>
+								{t('receiveScreen.useDownloads')}
+							</Button>
+						)}
+					</div>
 				)}
 				{notice}
 			</ScreenShell>
@@ -161,10 +199,14 @@ export function ReceivePage() {
 						<Button size="lg" variant="secondary" onClick={reset}>
 							{t('receiveScreen.done')}
 						</Button>
-						{!IS_WEB && !stopped && (
-							// TODO(waft): reveal the received files (tauri-plugin-opener revealItemInDir).
-							<Button size="lg" disabled>
-								{t('receiveScreen.showInFolder')}
+						{!IS_WEB && !IS_IOS && savedTo && (
+							<Button size="lg" onClick={() => void open(savedTo)}>
+								{/* Android has no "reveal": it opens the file or its folder. */}
+								{t(
+									IS_ANDROID
+										? 'receiveScreen.open'
+										: 'receiveScreen.showInFolder'
+								)}
 							</Button>
 						)}
 					</>

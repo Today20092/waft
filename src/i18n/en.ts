@@ -1,5 +1,9 @@
 // English UI strings. Keys group by screen; `{name}` placeholders are filled by t().
+// `notify.*` lives in JSON so the desktop and Android shell can read it too.
+import notify from './notify.en.json'
+
 export const en = {
+	...notify,
 	cancel: 'Cancel',
 	ok: 'OK',
 
@@ -54,6 +58,22 @@ export const en = {
 	'sendScreen.routeDirect': 'Direct',
 	'sendScreen.routeRelay': 'Via relay',
 
+	// A send that stays on the relay
+	'relayHint.title': "Going through a relay, so it's slower",
+	'relayHint.body':
+		"On the same network? Check that a firewall, VPN or guest Wi-Fi isn't blocking Waft.",
+	'relayHint.blockedTitle': 'Windows Firewall is blocking Waft',
+	'relayHint.blockedBody':
+		'That can force sends through a slower relay. Fix lets other devices connect to Waft. Windows will ask you to confirm.',
+	'relayHint.fix': 'Fix',
+	'relayHint.fixing': 'Waiting for Windows…',
+	'relayHint.settings': 'Firewall settings',
+	'relayHint.stillBlocked':
+		'Waft is still blocked. Try allowing it in the firewall settings.',
+	'relayHint.allowedTitle': 'Waft is allowed through the firewall',
+	'relayHint.allowedBody':
+		'If this send stays on the relay, the next one should go straight across.',
+
 	// Receive
 	'receiveScreen.title': 'Receive',
 	'receiveScreen.linkLabel': 'Link or code',
@@ -64,10 +84,14 @@ export const en = {
 	'receiveScreen.stopped': 'Stopped',
 	'receiveScreen.done': 'Done',
 	'receiveScreen.showInFolder': 'Show in folder',
+	'receiveScreen.open': 'Open',
+	'receiveScreen.openFailed': "Couldn't open that",
 	'receiveScreen.sender': 'Sender',
 	'receiveScreen.saveTo': 'Save to',
 	'receiveScreen.downloads': 'Downloads',
-	'receiveScreen.pickedFolder': 'The folder you picked',
+	'receiveScreen.useDownloads': 'Use Downloads instead',
+	'receiveScreen.savingToDownloads': 'Saving to Downloads',
+	'receiveScreen.folderUnavailable': "Waft can't save to “{name}” right now.",
 	'receiveScreen.iosTitle': 'Keep Waft open',
 	'receiveScreen.iosBody':
 		'iPhone pauses apps in the background, so stay on this screen until it finishes.',
@@ -175,7 +199,7 @@ export const en = {
 	'contacts.add.linkSent': 'Request sent',
 	'contacts.add.linkFailed': "Couldn't use that link",
 	'contacts.add.onThisNetwork': 'On this network',
-	'contacts.add.nearbyNote': "They'll see a request and a code to compare.",
+	'contacts.add.nearbyNote': "You'll both get a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
 	'contacts.add.nearbyNotSupported': "Nearby doesn't work in a browser",
 	'contacts.add.nearbyBlocked': "Nearby can't run on this network",
@@ -196,6 +220,8 @@ export const en = {
 	'contacts.request.viaLink': '{name} used your invite link.',
 	'contacts.request.codeHint': 'Check {name} sees the same code.',
 	'contacts.verify.title': 'Compare codes',
+	'contacts.verify.add': 'Add {name}?',
+	'contacts.verify.match': 'Codes match',
 	'contacts.verify.codeHint': 'Check {name} sees the same code.',
 	'pairing.verification.description': 'Waiting for {name} to accept.',
 	'pairing.verification.unavailable':
