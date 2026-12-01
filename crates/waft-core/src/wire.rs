@@ -56,21 +56,35 @@ impl From<UncheckedProfile> for Profile {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Request {
-    /// Presence and profile exchange. Answered with [`Reply::Hello`] or [`Reply::Refused`].
+    /// Presence and profile exchange, sent to Contacts only. Answered with
+    /// [`Reply::Hello`] or [`Reply::Refused`].
     Hello(Profile),
-    /// Start pairing, committing to the joiner's nonce (its hash, hex). Answered
-    /// with `PairHello` (the host's nonce), then the joiner sends `Reveal`, then
-    /// both sides send `Paired` with their answer.
+    /// A Nearby look-up: asks for a profile without sending one. Answered like
+    /// `Hello`.
+    Probe,
+    /// Start pairing (ADR 0005), naming the invite (`None` from Nearby) and
+    /// committing to the joiner's PAKE message by its hash. Answered with
+    /// `PairHello` (the host's message); the joiner sends `Reveal` (its message
+    /// and proof of the shared key), the host `Confirm` (its proof and
+    /// profile), the joiner `Hello` (its profile), then both send `Paired` with
+    /// their answer. A profile goes only to a side that has proven the key.
     Pair {
-        token: Option<String>,
-        profile: Profile,
-        commit: String,
+        invite: Option<InviteHint>,
+        commit: [u8; 32],
     },
     /// Asked of a short-code rendezvous endpoint: where is the device behind this code?
     Locate,
     /// Files waiting to be fetched over iroh-blobs. Answered with `Accepted` or
     /// `Refused`, then `Progress`… and `Done` or `Failed`.
     Offer(OfferMsg),
+}
+
+/// The public first characters of an invite's short code or link token: enough
+/// to find the invite, while the whole of it stays the PAKE's password.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum InviteHint {
+    Code(String),
+    Link(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -87,8 +101,9 @@ pub(crate) struct OfferMsg {
 pub(crate) enum Reply {
     Hello(Profile),
     Refused,
-    PairHello { profile: Profile, nonce: String },
-    Reveal { nonce: String },
+    PairHello { pake: Vec<u8> },
+    Reveal { pake: Vec<u8>, proof: [u8; 32] },
+    Confirm { proof: [u8; 32], profile: Profile },
     Paired { accepted: bool },
     Located(EndpointAddr),
     Accepted,

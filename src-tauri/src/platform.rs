@@ -235,6 +235,17 @@ impl Platform for AppPlatform {
         use waft_core::{ItemData, ItemSource};
         Box::pin(async move {
             match source {
+                // TODO(waft): send a picked folder (a SAF tree URI, which has no
+                // descriptor to open).
+                ItemSource::Path { path }
+                    if path.starts_with("content://")
+                        && path.contains("/tree/")
+                        && !path.contains("/document/") =>
+                {
+                    Err(CoreError::Unimplemented {
+                        feature: "sending folders on Android".into(),
+                    })
+                }
                 ItemSource::Path { path } if path.starts_with("content://") => {
                     tauri::async_runtime::spawn_blocking(move || crate::android::open_file(&path))
                         .await

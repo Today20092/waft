@@ -85,6 +85,8 @@ pub enum Recipient {
 pub struct SendItem {
     pub name: String,
     pub size: u64,
+    /// How many files a folder holds, when its path was described. `None` for a file.
+    pub files: Option<u32>,
     pub source: ItemSource,
 }
 
@@ -508,6 +510,36 @@ impl Inner {
             }
         }
         Ok(peers)
+    }
+
+    /// Names and measures each path as [`Self::import`] will read it.
+    pub(crate) async fn describe(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
+        let mut items = Vec::with_capacity(paths.len());
+        for path in paths {
+            // The last segment, which a drive root and a content URI have too.
+            let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
+            let name = name.unwrap_or(&path).to_owned();
+            let source = ItemSource::Path { path };
+            let (size, files) = match self.platform.read_item(source.clone()).await? {
+                ItemData::Bytes(bytes) => (bytes.len() as u64, None),
+                #[cfg(not(target_family = "wasm"))]
+                ItemData::File(file) => (file.metadata().map_err(CoreError::platform)?.len(), None),
+                // shortcut: walks on the async thread, as `import` does; use
+                // spawn_blocking if describing a huge folder stalls transfers.
+                ItemData::Path(path) => {
+                    let found = files_in(&name, &path)?;
+                    let size = found.iter().map(|(_, _, len)| len).sum();
+                    (size, path.is_dir().then_some(found.len() as u32))
+                }
+            };
+            items.push(SendItem {
+                name,
+                size,
+                files,
+                source,
+            });
+        }
+        Ok(items)
     }
 
     /// Reads every item through the Platform seam into the blob store.

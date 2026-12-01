@@ -1,6 +1,6 @@
 //! Nearby: Waft devices on the local network (mDNS), and who may see this one.
 //!
-//! A device found by mDNS is listed once it answers `Hello` with its profile;
+//! A device found by mDNS is listed once it answers `Probe` with its profile;
 //! devices set to `contactsOnly` or `off` refuse strangers, so they stay hidden.
 
 use std::collections::{HashMap, HashSet};
@@ -218,8 +218,8 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>) {
 #[cfg(not(target_family = "wasm"))]
 impl Inner {
     /// Asks a discovered device for its profile and lists it if it answers.
-    /// Only a device visible to everyone looks others up: saying hello sends
-    /// this device's id, name and photo.
+    /// Only a device visible to everyone looks others up: even a `Probe`, which
+    /// carries no profile, shows them this device's id.
     /// Returns whether the device answered (with a profile or a refusal).
     pub(crate) async fn look_up(self: std::sync::Arc<Self>, addr: iroh::EndpointAddr) -> bool {
         if self.settings.get().discoverability != Discoverability::Everyone {
@@ -232,7 +232,7 @@ impl Inner {
         else {
             return false;
         };
-        let answer = self.hello(&conn).await;
+        let answer = self.ask_profile(&conn, &crate::wire::Request::Probe).await;
         conn.close(0u32.into(), b"looked up");
         match answer {
             Ok(Some(profile)) => {
