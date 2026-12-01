@@ -1,0 +1,54 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+/// Every error the core reports to a shell or the UI.
+///
+/// Serialized as `{ "kind": "...", ...fields }` so the UI can switch on `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CoreError {
+    /// The thing the caller named does not exist (a contact, transfer or outbox entry).
+    #[error("{what} not found")]
+    NotFound { what: String },
+    /// The caller passed something the core rejects; `reason` is safe to show.
+    #[error("invalid input: {reason}")]
+    InvalidInput { reason: String },
+    /// The feature is designed but not built yet.
+    #[error("{feature} is not implemented yet")]
+    Unimplemented { feature: String },
+    /// Reading or writing the core's persisted state failed.
+    #[error("storage failed: {reason}")]
+    Storage { reason: String },
+    /// The network endpoint failed.
+    #[error("network failed: {reason}")]
+    Network { reason: String },
+    /// A platform adapter (secrets, files, notifications) failed.
+    #[error("platform failed: {reason}")]
+    Platform { reason: String },
+}
+
+impl CoreError {
+    pub(crate) fn not_found(what: impl Into<String>) -> Self {
+        Self::NotFound { what: what.into() }
+    }
+
+    pub(crate) fn invalid(reason: impl Into<String>) -> Self {
+        Self::InvalidInput {
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn unimplemented(feature: impl Into<String>) -> Self {
+        Self::Unimplemented {
+            feature: feature.into(),
+        }
+    }
+
+    pub(crate) fn storage(reason: impl ToString) -> Self {
+        Self::Storage {
+            reason: reason.to_string(),
+        }
+    }
+}
+
+pub type Result<T, E = CoreError> = std::result::Result<T, E>;

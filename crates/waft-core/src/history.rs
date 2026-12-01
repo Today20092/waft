@@ -1,0 +1,252 @@
+//! History: finished transfers, newest first. Records itself from Transfer events.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::error::Result;
+use crate::event::{CoreEvent, EventBus};
+use crate::platform::{Storage, load_json, lock, save_json};
+use crate::transfer::{
+    Direction, ItemSummary, Recipient, Route, TransferChange, TransferEvent, TransferId,
+    TransferOutcome,
+};
+
+const KEY: &str = "history";
+/// Oldest entries drop off past this many.
+pub(crate) const MAX_ENTRIES: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: TransferId,
+    pub direction: Direction,
+    pub items: Vec<ItemSummary>,
+    pub recipients: Vec<Recipient>,
+    /// The last route seen; `None` if bytes never moved.
+    pub route: Option<Route>,
+    pub outcome: TransferOutcome,
+    pub started_at_ms: u64,
+    pub finished_at_ms: u64,
+}
+
+/// A transfer that has started but not finished.
+struct Running {
+    direction: Direction,
+    items: Vec<ItemSummary>,
+    recipients: Vec<Recipient>,
+    route: Option<Route>,
+    started_at_ms: u64,
+}
+
+pub(crate) struct History {
+    storage: Arc<dyn Storage>,
+    events: EventBus,
+    entries: Mutex<Vec<HistoryEntry>>,
+    running: Mutex<HashMap<TransferId, Running>>,
+}
+
+impl History {
+    pub(crate) fn load(storage: Arc<dyn Storage>, events: EventBus) -> Self {
+        let entries = load_json(storage.as_ref(), KEY);
+        Self {
+            storage,
+            events,
+            entries: Mutex::new(entries),
+            running: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn list(&self) -> Vec<HistoryEntry> {
+        lock(&self.entries).clone()
+    }
+
+    pub(crate) fn clear(&self) -> Result<()> {
+        let mut entries = lock(&self.entries);
+        save_json(self.storage.as_ref(), KEY, &Vec::<HistoryEntry>::new())?;
+        entries.clear();
+        drop(entries);
+        self.events.emit(CoreEvent::History(Vec::new()));
+        Ok(())
+    }
+
+    /// Folds one transfer event into History. Only `Finished` adds an entry.
+    pub(crate) fn record(&self, event: &TransferEvent) {
+        let mut running = lock(&self.running);
+        match &event.change {
+            TransferChange::Started {
+                direction,
+                items,
+                recipients,
+            } => {
+                running.insert(
+                    event.id.clone(),
+                    Running {
+                        direction: *direction,
+                        items: items.clone(),
+                        recipients: recipients.clone(),
+                        route: None,
+                        started_at_ms: now_ms(),
+                    },
+                );
+            }
+            TransferChange::Route { route } => {
+                if let Some(r) = running.get_mut(&event.id) {
+                    r.route = Some(*route);
+                }
+            }
+            TransferChange::Finished { outcome } => {
+                let Some(r) = running.remove(&event.id) else {
+                    return;
+                };
+                drop(running);
+                self.push(HistoryEntry {
+                    id: event.id.clone(),
+                    direction: r.direction,
+                    items: r.items,
+                    recipients: r.recipients,
+                    route: r.route,
+                    outcome: outcome.clone(),
+                    started_at_ms: r.started_at_ms,
+                    finished_at_ms: now_ms(),
+                });
+            }
+            TransferChange::Progress { .. } | TransferChange::Recipient { .. } => {}
+        }
+    }
+
+    fn push(&self, entry: HistoryEntry) {
+        let mut entries = lock(&self.entries);
+        entries.insert(0, entry);
+        entries.truncate(MAX_ENTRIES);
+        // shortcut: a failed write keeps the entry in memory only; it is lost on
+        // restart. Surface it once the core has a diagnostics event.
+        let _ = save_json(self.storage.as_ref(), KEY, &*entries);
+        let snapshot = entries.clone();
+        drop(entries);
+        self.events.emit(CoreEvent::History(snapshot));
+    }
+}
+
+pub(crate) fn now_ms() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::CoreError;
+    use crate::platform::MemoryStorage;
+
+    fn history() -> (History, Arc<MemoryStorage>) {
+        let storage = Arc::new(MemoryStorage::default());
+        (History::load(storage.clone(), EventBus::new()), storage)
+    }
+
+    fn event(id: &str, change: TransferChange) -> TransferEvent {
+        TransferEvent {
+            id: TransferId(id.into()),
+            change,
+        }
+    }
+
+    fn started(id: &str) -> TransferEvent {
+        event(
+            id,
+            TransferChange::Started {
+                direction: Direction::Receive,
+                items: vec![ItemSummary {
+                    name: "photo.jpg".into(),
+                    size: 10,
+                }],
+                recipients: vec![Recipient::Link],
+            },
+        )
+    }
+
+    fn finished(id: &str, outcome: TransferOutcome) -> TransferEvent {
+        event(id, TransferChange::Finished { outcome })
+    }
+
+    #[test]
+    fn records_a_finished_transfer_with_its_last_route() {
+        let (h, _) = history();
+        h.record(&started("a"));
+        h.record(&event(
+            "a",
+            TransferChange::Route {
+                route: Route::Relay,
+            },
+        ));
+        h.record(&event(
+            "a",
+            TransferChange::Route {
+                route: Route::Direct,
+            },
+        ));
+        h.record(&event("a", TransferChange::Progress { done: 5, total: 10 }));
+        assert!(h.list().is_empty(), "nothing is recorded until it finishes");
+        h.record(&finished("a", TransferOutcome::Completed));
+
+        let entries = h.list();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].route, Some(Route::Direct));
+        assert_eq!(entries[0].items[0].name, "photo.jpg");
+        assert!(entries[0].finished_at_ms >= entries[0].started_at_ms);
+    }
+
+    #[test]
+    fn records_failures_newest_first() {
+        let (h, _) = history();
+        h.record(&started("a"));
+        h.record(&started("b"));
+        h.record(&finished("a", TransferOutcome::Completed));
+        let error = CoreError::Network {
+            reason: "gone".into(),
+        };
+        h.record(&finished("b", TransferOutcome::Failed { error }));
+        let ids: Vec<_> = h.list().into_iter().map(|e| e.id.0).collect();
+        assert_eq!(ids, ["b", "a"]);
+    }
+
+    #[test]
+    fn ignores_finish_without_start() {
+        let (h, _) = history();
+        h.record(&finished("ghost", TransferOutcome::Completed));
+        assert!(h.list().is_empty());
+    }
+
+    #[test]
+    fn persists_and_clears() {
+        let (h, storage) = history();
+        h.record(&started("a"));
+        h.record(&finished("a", TransferOutcome::Cancelled));
+        let reloaded = History::load(storage.clone(), EventBus::new());
+        assert_eq!(reloaded.list(), h.list());
+
+        let events = EventBus::new();
+        let mut rx = events.subscribe();
+        let reloaded = History::load(storage.clone(), events);
+        reloaded.clear().unwrap();
+        assert!(reloaded.list().is_empty());
+        assert_eq!(rx.try_recv().unwrap(), CoreEvent::History(vec![]));
+        assert!(History::load(storage, EventBus::new()).list().is_empty());
+    }
+
+    #[test]
+    fn keeps_at_most_max_entries() {
+        let (h, _) = history();
+        for i in 0..MAX_ENTRIES + 3 {
+            let id = i.to_string();
+            h.record(&started(&id));
+            h.record(&finished(&id, TransferOutcome::Completed));
+        }
+        let entries = h.list();
+        assert_eq!(entries.len(), MAX_ENTRIES);
+        assert_eq!(entries[0].id.0, (MAX_ENTRIES + 2).to_string());
+    }
+}
