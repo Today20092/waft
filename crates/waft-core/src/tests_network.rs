@@ -186,6 +186,21 @@ impl Device {
     fn downloaded(&self, name: &str) -> Vec<u8> {
         std::fs::read(self.platform.downloads.path().join(name)).unwrap()
     }
+
+    /// Shares `item` by link; the transfer and its URL.
+    async fn share(&mut self, item: SendItem) -> (TransferId, String) {
+        let sent = self.core.send(vec![item], Recipient::Link).await.unwrap();
+        let url = self
+            .wait(|e| match e {
+                CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::LinkReady { url },
+                    ..
+                }) => Some(url.clone()),
+                _ => None,
+            })
+            .await;
+        (sent, url)
+    }
 }
 
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
@@ -537,6 +552,30 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
 
     b.core.cancel_transfer(&sent).unwrap();
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_with_an_oversized_list_of_files_is_refused() {
+    let a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // One name alone passes the 4 MiB a receiver reads for a share's names.
+    let mut item = b.file("big", b"x");
+    item.name = "n".repeat(4 << 20);
+    let (_, url) = b.share(item).await;
+    let received = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await;
+    assert_eq!(
+        received,
+        Err(CoreError::InvalidInput {
+            reason: "this share's list of files is unusable".into()
+        })
+    );
+    assert!(a.core.history().is_empty());
 
     a.core.shutdown().await;
     b.core.shutdown().await;
