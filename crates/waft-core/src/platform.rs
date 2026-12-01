@@ -59,13 +59,25 @@ pub trait Platform: Send + Sync {
     fn download_dir(&self) -> Option<PathBuf> {
         None
     }
+
+    /// Moves a received file into `folder`, a place the core can't write
+    /// itself (an Android tree URI from the folder picker). `name` may hold
+    /// `/` for files inside a sent folder.
+    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> Result<()> {
+        let _ = (file, name, folder);
+        Err(CoreError::unimplemented("saving to this folder"))
+    }
 }
 
 /// An item opened for sending.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ItemData {
-    /// A file, or a folder sent with everything inside it.
+    /// A file, or a folder sent with everything inside it. The core may serve
+    /// it in place, so the path must stay valid while the send runs.
     Path(PathBuf),
+    /// An open file the core copies in (an Android content URI's descriptor).
+    #[cfg(not(target_family = "wasm"))]
+    File(std::fs::File),
     /// The whole item in memory (browser files).
     Bytes(Vec<u8>),
 }

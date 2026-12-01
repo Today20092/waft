@@ -17,6 +17,7 @@ struct TestPlatform {
     secrets: Mutex<Vec<(String, Vec<u8>)>>,
     data: tempfile::TempDir,
     downloads: tempfile::TempDir,
+    notes: Mutex<Vec<String>>,
 }
 
 impl TestPlatform {
@@ -26,6 +27,7 @@ impl TestPlatform {
             secrets: Mutex::default(),
             data: tempfile::tempdir().unwrap(),
             downloads: tempfile::tempdir().unwrap(),
+            notes: Mutex::default(),
         })
     }
 }
@@ -49,7 +51,22 @@ impl Platform for TestPlatform {
         Ok(())
     }
 
-    fn notify(&self, _: Notification) {}
+    fn notify(&self, note: Notification) {
+        self.notes.lock().unwrap().push(note.title);
+    }
+
+    /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
+    fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
+        Box::pin(async move {
+            match source {
+                ItemSource::Path { path } => Ok(match path.strip_prefix("fd:") {
+                    Some(path) => ItemData::File(std::fs::File::open(path).unwrap()),
+                    None => ItemData::Path(path.into()),
+                }),
+                ItemSource::Browser { .. } => Err(CoreError::unimplemented("browser")),
+            }
+        })
+    }
 
     fn keep_alive(&self, _: bool) {}
 
@@ -213,6 +230,14 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello.txt"), b"hello over the lan");
+    a.until(|_| {
+        a.platform
+            .notes
+            .lock()
+            .unwrap()
+            .contains(&"Received".to_owned())
+    })
+    .await;
 
     let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
     assert_eq!(row.route, Some(Route::Local), "loopback counts as local");
@@ -373,11 +398,12 @@ async fn blocking_mid_transfer_cuts_it_off() {
 async fn a_link_share_works_when_the_relay_never_comes_online() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
-    let sent = b
-        .core
-        .send(vec![b.file("pic.jpg", b"jpeg bytes")], Recipient::Link)
-        .await
-        .unwrap();
+    let mut pic = b.file("pic.jpg", b"jpeg bytes");
+    let ItemSource::Path { path } = &mut pic.source else {
+        unreachable!()
+    };
+    *path = format!("fd:{path}");
+    let sent = b.core.send(vec![pic], Recipient::Link).await.unwrap();
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {

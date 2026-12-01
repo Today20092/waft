@@ -459,6 +459,13 @@ impl Inner {
                     collection.push(name.to_owned(), tag.hash());
                     tags.push(tag);
                 }
+                #[cfg(not(target_family = "wasm"))]
+                ItemData::File(file) => {
+                    size = file.metadata().map_err(CoreError::platform)?.len();
+                    let tag = add_open_file(store, file).await?;
+                    collection.push(name.to_owned(), tag.hash());
+                    tags.push(tag);
+                }
                 ItemData::Path(path) => {
                     for (rel, file, len) in files_in(name, &path)? {
                         let tag = add_file(store, file).await?;
@@ -1084,6 +1091,10 @@ impl Inner {
         files: Vec<(String, Hash)>,
         cancel: watch::Receiver<bool>,
     ) -> Result<Option<String>> {
+        let folder = dir.to_string_lossy().into_owned();
+        if folder.starts_with("content://") {
+            return self.export_via_platform(&folder, files).await;
+        }
         let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
         let at = |name: &str| safe_relative_path(name).map(|p| dir.join(p));
         let mut taken = Vec::new();
@@ -1124,6 +1135,39 @@ impl Inner {
             _ => dir,
         };
         Ok(Some(shown.to_string_lossy().into_owned()))
+    }
+
+    /// For a folder only the platform can write (an Android tree URI): stage
+    /// each file in app storage, then hand it over. The platform names
+    /// duplicates, so there is no conflict question.
+    #[cfg(not(target_family = "wasm"))]
+    async fn export_via_platform(
+        &self,
+        folder: &str,
+        files: Vec<(String, Hash)>,
+    ) -> Result<Option<String>> {
+        let staging = self
+            .platform
+            .data_dir()
+            .or_else(|| self.platform.download_dir())
+            .ok_or_else(|| CoreError::platform("no place to stage received files"))?
+            .join("received");
+        let staging = std::path::absolute(staging).map_err(CoreError::storage)?;
+        for (name, hash) in files {
+            let target = staging.join(safe_relative_path(&name)?);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
+            }
+            let _ = std::fs::remove_file(&target);
+            self.node
+                .store
+                .export(hash, &target)
+                .finish()
+                .await
+                .map_err(CoreError::storage)?;
+            self.platform.save_received(target, &name, folder)?;
+        }
+        Ok(Some(folder.to_owned()))
     }
 }
 
@@ -1248,6 +1292,36 @@ async fn add_file(store: &iroh_blobs::api::Store, path: std::path::PathBuf) -> R
             format: BlobFormat::Raw,
             mode: ImportMode::TryReference,
         })
+        .temp_tag()
+        .await
+        .map_err(CoreError::storage)
+}
+
+/// Copies an open file into the store, reading it off the async threads.
+#[cfg(not(target_family = "wasm"))]
+async fn add_open_file(store: &iroh_blobs::api::Store, mut file: std::fs::File) -> Result<TempTag> {
+    use std::io::Read;
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<bytes::Bytes>>(4);
+    tokio::task::spawn_blocking(move || {
+        let mut buf = vec![0; 256 * 1024];
+        loop {
+            let chunk = match file.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => Ok(bytes::Bytes::copy_from_slice(&buf[..n])),
+                Err(e) => Err(e),
+            };
+            let failed = chunk.is_err();
+            if tx.blocking_send(chunk).is_err() || failed {
+                return;
+            }
+        }
+    });
+    let chunks = n0_future::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|chunk| (chunk, rx))
+    });
+    store
+        .add_stream(chunks)
+        .await
         .temp_tag()
         .await
         .map_err(CoreError::storage)
