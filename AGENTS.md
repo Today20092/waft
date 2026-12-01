@@ -12,14 +12,12 @@ The brand thread owns `docs/brand/`, `README.md` and `src-tauri/icons/`. Read th
 
 ## Module map
 
-| Path | What |
-| --- | --- |
-| `crates/waft-core` | The core. `Core` (in `lib.rs`) is the facade and the only public entry. Modules: `transfer`, `contacts`, `nearby`, `outbox`, `history`, `settings`; `net` holds the iroh endpoint; `platform` holds the `Platform` and `Storage` seams. No Tauri. |
-| `crates/waft-web` | wasm-bindgen wrapper of the core for the browser, plus the browser adapters. |
-| `src-tauri` | Thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters. |
-| `src/core` | The UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`. |
-| `src/routes`, `src/components/sections` | Screens and their sections (the owner's UI). |
-| `src/components/ui` | coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor. |
+- `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. Modules: `transfer`, `contacts`, `nearby`, `outbox`, `history`, `settings`; `net` holds the iroh endpoint; `platform` holds the `Platform` and `Storage` seams. No Tauri.
+- `crates/waft-web`: wasm-bindgen wrapper of the core for the browser, plus the browser adapters.
+- `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters.
+- `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`.
+- `src/routes`, `src/components/sections`: screens and their sections (the owner's UI).
+- `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor.
 
 ## Deep modules
 
@@ -42,13 +40,12 @@ Set these first; C: is short on space and one target dir is shared:
 export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
 ```
 
-| Check | Command |
-| --- | --- |
-| Rust tests | `cargo test -p waft-core` |
-| Rust lint | `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` |
-| Shell | `cargo check -p waft` |
-| Browser core | `cargo check -p waft-web --target wasm32-unknown-unknown` (ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown=".../llvm-ar.exe"`) |
-| UI | `pnpm lint`, `pnpm typecheck`, `pnpm test` |
-| App | `pnpm tauri dev` |
+- Rust tests: `cargo test --workspace`
+- Rust lint: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`
+- Shell: `cargo check -p waft`
+- Browser core: `cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings` (no `--all-targets`: test dependencies don't build for wasm). ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/llvm-ar.exe"`.
+- Browser build: `pnpm build:wasm` (or `pnpm build:web`) needs `wasm-bindgen` CLI **0.2.130**, matching the `wasm-bindgen` crate. A copy is at `C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`: `export WASM_BINDGEN=C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`. Delete `public/wasm` afterwards; it is build output.
+- UI: `pnpm lint`, `pnpm typecheck`, `pnpm test`
+- App: `pnpm tauri dev`. For a second instance on the same PC (two-device tests), run a debug build with `WAFT_DATA_DIR=<empty folder>`: it gets its own state and device key and skips the single-instance guard.
 
 Tauri test binaries can't start on Windows (no app manifest), which is why bindings export from a bin, not a test.
