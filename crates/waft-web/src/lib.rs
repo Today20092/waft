@@ -11,11 +11,12 @@ use js_sys::{Function, Promise};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_core::{
-    ContactId, ContactKind, Core, CoreError, Discoverability, Notification, Offer, OutboxId,
-    Platform, ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId,
+    BoxFuture, ContactId, ContactKind, Core, CoreError, Discoverability, FileSink, ItemData,
+    ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform, ReceiveSink, Recipient,
+    SendItem, SettingsPatch, Storage, TransferId,
 };
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::future_to_promise;
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 /// Browser storage adapter: `localStorage`, one key per document.
 struct LocalStorage;
@@ -108,6 +109,115 @@ impl Platform for BrowserPlatform {
     fn keep_alive(&self, active: bool) {
         call_host("keepAlive", &[JsValue::from_bool(active)]);
     }
+
+    fn read_item(&self, source: ItemSource) -> BoxFuture<waft_core::Result<ItemData>> {
+        Box::pin(async move {
+            let ItemSource::Browser { handle } = source else {
+                return Err(CoreError::Unimplemented {
+                    feature: "sending files by path in the browser".into(),
+                });
+            };
+            let file = call_js(&host(), "openFile", &[handle.into()]).await?;
+            if file.is_undefined() {
+                return Err(CoreError::NotFound {
+                    what: "that file (pick it again)".into(),
+                });
+            }
+            let buffer = call_js(&file, "arrayBuffer", &[]).await?;
+            Ok(ItemData::Bytes(js_sys::Uint8Array::new(&buffer).to_vec()))
+        })
+    }
+
+    fn create_sink(&self) -> BoxFuture<waft_core::Result<Box<dyn FileSink>>> {
+        Box::pin(async {
+            let sink = call_js(&host(), "createSink", &[]).await?;
+            let id = NEXT_SINK.with(|n| {
+                let id = n.get();
+                n.set(id.wrapping_add(1));
+                id
+            });
+            SINKS.with(|s| s.borrow_mut().insert(id, sink));
+            Ok(Box::new(BrowserSink(id)) as Box<dyn FileSink>)
+        })
+    }
+}
+
+thread_local! {
+    // The page's sink objects, by `BrowserSink` id; `JsValue` isn't `Send`.
+    static SINKS: RefCell<HashMap<u32, JsValue>> = RefCell::new(HashMap::new());
+    static NEXT_SINK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A receive's destination on the page (`BrowserSink` in `src/lib/browser-save.ts`).
+struct BrowserSink(u32);
+
+impl BrowserSink {
+    fn js(&self) -> JsValue {
+        SINKS.with(|s| {
+            s.borrow()
+                .get(&self.0)
+                .cloned()
+                .unwrap_or(JsValue::UNDEFINED)
+        })
+    }
+}
+
+impl Drop for BrowserSink {
+    fn drop(&mut self) {
+        SINKS.with(|s| s.borrow_mut().remove(&self.0));
+    }
+}
+
+impl FileSink for BrowserSink {
+    fn exists(&self, path: String) -> BoxFuture<waft_core::Result<bool>> {
+        let sink = self.js();
+        Box::pin(async move { Ok(call_js(&sink, "exists", &[path.into()]).await?.is_truthy()) })
+    }
+
+    fn write(&self, path: String, data: Vec<u8>) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move {
+            let file = call_js(&sink, "file", &[path.into()]).await?;
+            let bytes = js_sys::Uint8Array::from(data.as_slice());
+            call_js(&file, "write", &[bytes.into()]).await?;
+            call_js(&file, "close", &[]).await?;
+            Ok(())
+        })
+    }
+
+    fn finish(&self) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move { call_js(&sink, "finish", &[]).await.map(|_| ()) })
+    }
+}
+
+fn host() -> JsValue {
+    HOST.with(|host| host.borrow().clone())
+}
+
+/// Calls `target[method](...args)` and awaits the result if it's a promise.
+async fn call_js(target: &JsValue, method: &str, args: &[JsValue]) -> waft_core::Result<JsValue> {
+    let js_error = |e: JsValue| CoreError::Platform {
+        reason: e
+            .as_string()
+            .or_else(|| {
+                e.dyn_ref::<js_sys::Error>()
+                    .map(|e| String::from(e.message()))
+            })
+            .unwrap_or_else(|| format!("{method} failed")),
+    };
+    let f = js_sys::Reflect::get(target, &JsValue::from_str(method))
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok())
+        .ok_or_else(|| CoreError::Platform {
+            reason: format!("the page has no {method}"),
+        })?;
+    let value = f
+        .apply(target, &args.iter().collect::<js_sys::Array>())
+        .map_err(js_error)?;
+    JsFuture::from(Promise::resolve(&value))
+        .await
+        .map_err(js_error)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -263,8 +373,34 @@ impl WaftCore {
                     from_js::<Vec<SendItem>>(arg(1))?,
                 )),
                 "cancelOutbox" => settle(core.cancel_outbox(&from_js::<OutboxId>(arg(0))?)),
+                "keepOutbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg(0))?)),
                 "listHistory" => settle(Ok(core.history())),
                 "clearHistory" => settle(core.clear_history()),
+                "resend" => settle(core.resend(&from_js::<TransferId>(arg(0))?).await),
+                "sendMany" => settle(
+                    core.send_many(
+                        from_js::<Vec<SendItem>>(arg(0))?,
+                        from_js::<Vec<Recipient>>(arg(1))?,
+                    )
+                    .await,
+                ),
+                "respondToOffer" => {
+                    settle(core.respond_to_offer(
+                        &from_js::<TransferId>(arg(0))?,
+                        from_js::<bool>(arg(1))?,
+                    ))
+                }
+                "respondToPairRequest" => settle(core.respond_to_pair_request(
+                    &from_js::<PairRequestId>(arg(0))?,
+                    from_js::<bool>(arg(1))?,
+                )),
+                "resolveConflict" => {
+                    settle(core.resolve_conflict(
+                        &from_js::<TransferId>(arg(0))?,
+                        from_js::<bool>(arg(1))?,
+                    ))
+                }
+                "nearbyUnavailable" => settle(Ok(core.nearby_unavailable())),
                 other => settle::<()>(Err(CoreError::Unimplemented {
                     feature: format!("browser command {other}"),
                 })),
