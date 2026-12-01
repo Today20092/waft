@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
-use crate::contacts::{Contact, PairRequest};
+use crate::contacts::{Contact, PairRequest, PairRequestId, PairWaiting};
 use crate::history::HistoryEntry;
 use crate::nearby::{NearbyDevice, NearbyUnavailable};
 use crate::outbox::OutboxEntry;
@@ -20,6 +20,11 @@ pub enum CoreEvent {
     IncomingOffer(IncomingOffer),
     /// A pairing waits for `respond_to_pair_request`.
     PairRequest(PairRequest),
+    /// A pair request is no longer waiting (answered, timed out, or the other
+    /// side gave up): close its sheet.
+    PairRequestClosed(PairRequestId),
+    /// This device asked a Nearby device to pair: show this code until it answers.
+    PairWaiting(PairWaiting),
     /// A receive waits for `resolve_conflict`.
     ReceiveConflict(ReceiveConflict),
     Nearby(Vec<NearbyDevice>),

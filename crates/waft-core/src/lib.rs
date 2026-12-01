@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
-pub use contacts::{Contact, ContactId, ContactKind, InviteLink, PairRequest, PairRequestId};
+pub use contacts::{
+    Contact, ContactId, ContactKind, InviteLink, PairRequest, PairRequestId, PairWaiting,
+};
 pub use error::{CoreError, Result};
 pub use event::CoreEvent;
 pub use history::HistoryEntry;

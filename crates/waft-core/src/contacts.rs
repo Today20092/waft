@@ -101,6 +101,14 @@ pub struct PairRequest {
     pub via_link: bool,
 }
 
+/// The code to show while a device this one asked from Nearby decides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWaiting {
+    pub device_id: String,
+    pub code: String,
+}
+
 /// How a pairing started, which decides who confirms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -289,8 +297,15 @@ impl Contacts {
         lock(&self.requests).insert(id.clone(), tx);
         self.events.emit(CoreEvent::PairRequest(request));
         let accepted = matches!(timeout(ANSWER_TIMEOUT, rx).await, Ok(Ok(true)));
-        lock(&self.requests).remove(&id);
+        self.close_request(&id);
         accepted
+    }
+
+    /// Forgets an unanswered request and tells the UI to close its sheet
+    /// (answered, timed out, or the other side gave up).
+    fn close_request(&self, id: &PairRequestId) {
+        lock(&self.requests).remove(id);
+        self.events.emit(CoreEvent::PairRequestClosed(id.clone()));
     }
 
     /// Uses up the invite `token` names: one try per invite.
@@ -609,14 +624,22 @@ impl Inner {
         // The asked device always answers; the joiner confirms only a short code
         // (a link or a Nearby request it started is its consent already).
         let must_answer = incoming || flow == Flow::Code;
+        let code = (flow != Flow::Link).then(|| verification_code(self.node.endpoint.id(), peer));
+        if let (false, Flow::Nearby, Some(code)) = (incoming, flow, &code) {
+            self.events.emit(CoreEvent::PairWaiting(PairWaiting {
+                device_id: peer.to_string(),
+                code: code.clone(),
+            }));
+        }
         let request = PairRequest {
             id: PairRequestId(data_encoding::BASE32_NOPAD.encode(&random_bytes::<10>())),
             device_id: peer.to_string(),
             name: peer_profile.name.clone(),
             photo: peer_profile.photo.clone(),
-            code: (flow != Flow::Link).then(|| verification_code(self.node.endpoint.id(), peer)),
+            code,
             via_link: flow == Flow::Link,
         };
+        let id = request.id.clone();
         let mine = async {
             let accepted = !must_answer || self.contacts.ask(request).await;
             wire::write(send, &Reply::Paired { accepted }).await?;
@@ -628,8 +651,18 @@ impl Inner {
                 _ => false,
             }
         };
-        let (mine, theirs) = tokio::join!(mine, theirs);
-        Ok(mine? && theirs)
+        tokio::pin!(mine, theirs);
+        tokio::select! {
+            mine = &mut mine => Ok(mine? && theirs.await),
+            theirs = &mut theirs => {
+                if !theirs {
+                    // They declined or left: stop asking here.
+                    self.contacts.close_request(&id);
+                    return Ok(false);
+                }
+                mine.await
+            }
+        }
     }
 
     fn finish_pairing(
