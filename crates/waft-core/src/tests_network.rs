@@ -83,13 +83,30 @@ impl Platform for TestPlatform {
 struct Device {
     core: Core,
     platform: Arc<TestPlatform>,
+    storage: Arc<MemoryStorage>,
     events: broadcast::Receiver<CoreEvent>,
 }
 
 impl Device {
     async fn start(name: &str) -> Self {
-        let platform = TestPlatform::new(name);
-        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+        Self::open(TestPlatform::new(name), Arc::default()).await
+    }
+
+    /// Quits and starts again on the same saved state, on a new port.
+    async fn restart(self) -> Self {
+        let Self {
+            core,
+            platform,
+            storage,
+            ..
+        } = self;
+        core.shutdown().await;
+        drop(core);
+        Self::open(platform, storage).await
+    }
+
+    async fn open(platform: Arc<TestPlatform>, storage: Arc<MemoryStorage>) -> Self {
+        let core = Core::start(platform.clone(), storage.clone())
             .await
             .unwrap();
         // Nobody on the test LAN should see these devices.
@@ -99,6 +116,7 @@ impl Device {
         Self {
             core,
             platform,
+            storage,
             events,
         }
     }
@@ -108,22 +126,8 @@ impl Device {
     }
 
     /// Waits for the first event `pick` returns something for.
-    async fn wait<T>(&mut self, mut pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                match self.events.recv().await {
-                    Ok(event) => {
-                        if let Some(found) = pick(&event) {
-                            return found;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(e) => panic!("events closed: {e}"),
-                }
-            }
-        })
-        .await
-        .expect("event in time")
+    async fn wait<T>(&mut self, pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
+        next_event(&mut self.events, pick).await
     }
 
     async fn finished(&mut self, id: &TransferId) -> TransferOutcome {
@@ -213,6 +217,27 @@ impl Device {
     }
 }
 
+async fn next_event<T>(
+    events: &mut broadcast::Receiver<CoreEvent>,
+    mut pick: impl FnMut(&CoreEvent) -> Option<T>,
+) -> T {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if let Some(found) = pick(&event) {
+                        return found;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(e) => panic!("events closed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("event in time")
+}
+
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
 async fn paired() -> (Device, Device) {
     let mut a = Device::start("Alpha").await;
@@ -296,6 +321,75 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello (1).txt"), b"hello over the lan");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A device that restarts on an offline LAN holds no address for its contact
+/// and no relay or DNS record can supply one: mDNS is the only way back.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_contacts_reconnect_over_mdns_and_send() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    // Only `b` restarts: if both did, their simultaneous dials race and the
+    // first send can land on the link the other side is about to close.
+    let mut b = b.restart().await;
+    let a_id = a.id();
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+
+    let sent = b
+        .core
+        .send(
+            vec![b.file("again.txt", b"still on the lan")],
+            Recipient::Contact { id: a_id },
+        )
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("again.txt"), b"still on the lan");
+    let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert!(
+        matches!(row.route, Some(Route::Local | Route::Direct)),
+        "{:?}",
+        row.route
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A short code carries no address: the joiner has to find the host over mDNS.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_by_short_code_works_without_a_relay() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // Other software on a LAN sends mDNS packets over 1472 bytes. Windows
+    // reports one as a receive error, which must not end discovery. Sent before
+    // the invite exists, so the joiner can't have found its host already.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let other = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    other.set_multicast_ttl_v4(0).unwrap(); // stays on this machine
+    other.send_to(&[0; 4000], "224.0.0.251:5353").unwrap();
+    let invite = a.core.create_invite_link().await.unwrap();
+    let confirm = async {
+        let mut codes = Vec::new();
+        for (core, events) in [(&a.core, &mut a.events), (&b.core, &mut b.events)] {
+            let request = next_event(events, |e| match e {
+                CoreEvent::PairRequest(r) => Some(r.clone()),
+                _ => None,
+            })
+            .await;
+            core.respond_to_pair_request(&request.id, true).unwrap();
+            codes.push(request.code.expect("a verification code"));
+        }
+        assert_eq!(codes[0], codes[1], "both sides show the same code");
+    };
+    let (contact, ()) = tokio::join!(b.core.pair_by_code(&invite.code), confirm);
+    assert_eq!(contact.unwrap().id, a.id());
 
     a.core.shutdown().await;
     b.core.shutdown().await;
