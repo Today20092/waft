@@ -705,12 +705,11 @@ impl Inner {
         let (pake, mine) = start_pake(password, self.node.endpoint.id(), peer, true);
         let request = Request::Pair {
             invite,
-            profile: self.profile(),
             commit: blake3::hash(&mine).into(),
         };
         wire::write(&mut send, &request).await?;
-        let (profile, theirs) = match wire::read(&mut recv).await? {
-            Reply::PairHello { profile, pake } => (profile, pake),
+        let theirs = match wire::read(&mut recv).await? {
+            Reply::PairHello { pake } => pake,
             _ => return Err(CoreError::invalid("the device refused to pair")),
         };
         let key = finish_pake(pake, &theirs)?;
@@ -719,10 +718,14 @@ impl Inner {
             proof: proof(&key, JOINER_PROOF).into(),
         };
         wire::write(&mut send, &reveal).await?;
-        match wire::read(&mut recv).await? {
-            Reply::Confirm { proof: theirs } if proof(&key, HOST_PROOF) == theirs => {}
+        let profile = match wire::read(&mut recv).await? {
+            Reply::Confirm {
+                proof: theirs,
+                profile,
+            } if proof(&key, HOST_PROOF) == theirs => profile,
             _ => return Err(unverified()),
-        }
+        };
+        wire::write(&mut send, &Reply::Hello(self.profile())).await?;
         let paired = self
             .agree(&conn, &profile, flow, false, &key, (&mut send, &mut recv))
             .await?;
@@ -737,7 +740,6 @@ impl Inner {
         self: &Arc<Self>,
         conn: Connection,
         invite: Option<InviteHint>,
-        profile: Profile,
         commit: [u8; 32],
         mut send: SendStream,
         mut recv: RecvStream,
@@ -756,10 +758,7 @@ impl Inner {
             return;
         };
         let (pake, mine) = start_pake(&password, peer, self.node.endpoint.id(), false);
-        let hello = Reply::PairHello {
-            profile: self.profile(),
-            pake: mine,
-        };
+        let hello = Reply::PairHello { pake: mine };
         if wire::write(&mut send, &hello).await.is_err() {
             return;
         }
@@ -785,10 +784,14 @@ impl Inner {
         };
         let confirm = Reply::Confirm {
             proof: proof(&key, HOST_PROOF).into(),
+            profile: self.profile(),
         };
         if wire::write(&mut send, &confirm).await.is_err() {
             return;
         }
+        let Ok(Reply::Hello(profile)) = wire::read(&mut recv).await else {
+            return;
+        };
         if let Ok(true) = self
             .agree(&conn, &profile, flow, true, &key, (&mut send, &mut recv))
             .await
@@ -921,11 +924,12 @@ impl Inner {
         });
     }
 
-    /// Handles `Hello`: presence for contacts, a name lookup for Nearby.
+    /// Handles `Hello` (presence for contacts) and `Probe` (a Nearby look-up,
+    /// which carries no profile).
     pub(crate) async fn on_hello(
         self: &Arc<Self>,
         conn: Connection,
-        profile: Profile,
+        profile: Option<Profile>,
         mut send: SendStream,
     ) {
         let peer = conn.remote_id();
@@ -941,15 +945,23 @@ impl Inner {
             return;
         }
         let _ = send.finish();
-        if ok && contact.is_some() {
+        if ok
+            && contact.is_some()
+            && let Some(profile) = profile
+        {
             self.keep_link(peer, conn, profile, false);
         }
     }
 
-    /// Says hello to `peer` and returns its profile, or `None` if it refused.
-    pub(crate) async fn hello(&self, conn: &Connection) -> Result<Option<Profile>> {
+    /// Sends `request` (`Hello` or `Probe`) and returns the peer's profile, or
+    /// `None` if it refused.
+    pub(crate) async fn ask_profile(
+        &self,
+        conn: &Connection,
+        request: &Request,
+    ) -> Result<Option<Profile>> {
         let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
-        wire::write(&mut send, &Request::Hello(self.profile())).await?;
+        wire::write(&mut send, request).await?;
         Ok(match wire::read(&mut recv).await? {
             Reply::Hello(profile) => Some(profile),
             _ => None,
@@ -961,7 +973,8 @@ impl Inner {
             .await
             .map_err(|_| CoreError::network("offline"))?
             .map_err(CoreError::network)?;
-        match self.hello(&conn).await? {
+        let hello = Request::Hello(self.profile());
+        match self.ask_profile(&conn, &hello).await? {
             Some(profile) => {
                 self.keep_link(peer, conn, profile, true);
                 Ok(())
