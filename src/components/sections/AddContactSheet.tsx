@@ -350,7 +350,7 @@ function NearbyTab({
 	const [hidden, setHidden] = useState(false)
 	const [waiting, clearWaiting] = usePairWaiting()
 	const [scanned, setScanned] = useState(false)
-	// The code to compare arrives once the other device has picked up.
+	// Set once you've confirmed the code; it stays up while they decide.
 	const code =
 		pending && waiting?.deviceId === pending.id ? waiting.code : undefined
 
