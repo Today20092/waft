@@ -1074,9 +1074,47 @@ async fn a_hidden_device_says_nothing_to_mdns_strangers() {
         .unwrap();
     a.core.inner.clone().look_up(fake.addr()).await;
     let heard = heard.lock().unwrap().clone();
-    assert!(heard.iter().any(|r| r.contains("Alpha")), "{heard:?}");
+    assert_eq!(
+        heard,
+        ["Probe"],
+        "a look-up asks without introducing itself"
+    );
 
     fake.close().await;
+    a.core.shutdown().await;
+}
+
+/// What a stranger who knows this device's id learns by asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_sees_the_profile_only_when_visible_to_everyone() {
+    let a = Device::start("Alpha").await;
+    let stranger = raw_endpoint(vec![]).await;
+    let host = a.core.inner.node.endpoint.addr();
+    let conn = stranger.connect(host, CONTROL_ALPN).await.unwrap();
+    for setting in [
+        Discoverability::Everyone,
+        Discoverability::ContactsOnly,
+        Discoverability::Off,
+    ] {
+        a.core.set_discoverability(setting).unwrap();
+        for request in [
+            wire::Request::Probe,
+            wire::Request::Hello(profile("Mallory")),
+        ] {
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            wire::write(&mut send, &request).await.unwrap();
+            match wire::read(&mut recv).await.unwrap() {
+                wire::Reply::Hello(seen) => {
+                    assert_eq!(setting, Discoverability::Everyone);
+                    assert_eq!(seen.name, "Alpha");
+                }
+                wire::Reply::Refused => assert_ne!(setting, Discoverability::Everyone),
+                reply => panic!("{setting:?}: {reply:?}"),
+            }
+        }
+    }
+
+    stranger.close().await;
     a.core.shutdown().await;
 }
 
@@ -1113,9 +1151,12 @@ async fn nearby_follows_a_rename_and_a_device_hiding() {
             .unwrap();
     }
     let addr = b.core.inner.node.endpoint.addr();
+    // Only Bravo: other tests' devices on the LAN may be listed too.
+    let b_id = b.id().0;
     let names = |core: &Core| {
         core.nearby()
             .into_iter()
+            .filter(|d| d.id == b_id)
             .map(|d| d.name)
             .collect::<Vec<_>>()
     };
@@ -1333,7 +1374,6 @@ async fn a_joiner_that_swaps_its_committed_message_is_refused() {
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         let request = wire::Request::Pair {
             invite: Some(wire::InviteHint::Link(token[..4].into())),
-            profile: profile("Mallory"),
             commit: blake3::hash(&committed).into(),
         };
         wire::write(&mut send, &request).await.unwrap();
@@ -1348,7 +1388,7 @@ async fn a_joiner_that_swaps_its_committed_message_is_refused() {
         wire::write(&mut send, &reveal).await.unwrap();
         let reply: wire::Reply = wire::read(&mut recv).await.unwrap();
         match (swap, reply) {
-            (false, wire::Reply::Confirm { proof }) => {
+            (false, wire::Reply::Confirm { proof, .. }) => {
                 assert_eq!(blake3::Hash::from(proof), blake3::keyed_hash(&key, b"host"));
             }
             (true, wire::Reply::Refused) => {}
@@ -1372,24 +1412,31 @@ async fn a_host_that_cannot_prove_the_key_is_not_saved() {
     let invite = a.core.create_invite_link().await.unwrap();
     let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
     let host = fake.clone();
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = heard.clone();
     tokio::spawn(async move {
         let conn = host.accept().await.unwrap().await.unwrap();
         let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-        let _: wire::Request = wire::read(&mut recv).await.unwrap();
+        let request: wire::Request = wire::read(&mut recv).await.unwrap();
+        log.lock().unwrap().push(format!("{request:?}"));
         let (_, pake) = Spake2::<Ed25519Group>::start_b(
             &Password::new("a guess"),
             &Identity::new(conn.remote_id().as_bytes()),
             &Identity::new(host.id().as_bytes()),
         );
-        let hello = wire::Reply::PairHello {
-            profile: profile("Alpha"),
-            pake,
-        };
+        let hello = wire::Reply::PairHello { pake };
         wire::write(&mut send, &hello).await.unwrap();
-        let _: wire::Reply = wire::read(&mut recv).await.unwrap();
-        let confirm = wire::Reply::Confirm { proof: [0; 32] };
+        let reveal: wire::Reply = wire::read(&mut recv).await.unwrap();
+        log.lock().unwrap().push(format!("{reveal:?}"));
+        let confirm = wire::Reply::Confirm {
+            proof: [0; 32],
+            profile: profile("Alpha"),
+        };
         wire::write(&mut send, &confirm).await.unwrap();
         let _ = wire::write(&mut send, &wire::Reply::Paired { accepted: true }).await;
+        while let Ok(more) = wire::read::<wire::Reply>(&mut recv).await {
+            log.lock().unwrap().push(format!("{more:?}"));
+        }
         conn.closed().await;
     });
 
@@ -1401,10 +1448,58 @@ async fn a_host_that_cannot_prove_the_key_is_not_saved() {
         .to_string();
     assert!(error.contains("verify"), "{error}");
     assert!(b.core.contacts().is_empty());
+    let heard = heard.lock().unwrap().clone();
+    assert!(
+        !heard.iter().any(|m| m.contains("Bravo")),
+        "no profile for an unproven host: {heard:?}"
+    );
 
     fake.close().await;
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// An invite's first half can be searched for; it alone buys no profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_with_half_an_invite_learns_no_profile() {
+    let a = Device::start("Alpha").await;
+    let stranger = raw_endpoint(vec![]).await;
+    let host = a.core.inner.node.endpoint.addr();
+    for setting in [Discoverability::ContactsOnly, Discoverability::Off] {
+        a.core.set_discoverability(setting).unwrap();
+        let invite = a.core.create_invite_link().await.unwrap();
+        let token = link_payload(&invite.url)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let conn = stranger.connect(host.clone(), CONTROL_ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let (_, guess) = spake2::Spake2::<spake2::Ed25519Group>::start_a(
+            &spake2::Password::new("a guess"),
+            &spake2::Identity::new(stranger.id().as_bytes()),
+            &spake2::Identity::new(host.id.as_bytes()),
+        );
+        let request = wire::Request::Pair {
+            invite: Some(wire::InviteHint::Link(token[..4].into())),
+            commit: blake3::hash(&guess).into(),
+        };
+        wire::write(&mut send, &request).await.unwrap();
+        let hello: wire::Reply = wire::read(&mut recv).await.unwrap();
+        assert!(matches!(hello, wire::Reply::PairHello { .. }), "{hello:?}");
+        let reveal = wire::Reply::Reveal {
+            pake: guess,
+            proof: [0; 32],
+        };
+        wire::write(&mut send, &reveal).await.unwrap();
+        let refused: wire::Reply = wire::read(&mut recv).await.unwrap();
+        assert!(matches!(refused, wire::Reply::Refused), "{refused:?}");
+        let heard = format!("{hello:?} {refused:?}");
+        assert!(!heard.contains("Alpha"), "{setting:?}: {heard}");
+        conn.close(0u32.into(), b"done");
+    }
+
+    stranger.close().await;
+    a.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
