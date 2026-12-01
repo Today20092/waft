@@ -15,6 +15,7 @@ import {
 	type Recipient as ProgressRow,
 	RecipientProgress,
 } from '@/components/sections/RecipientProgress'
+import { RelayHint } from '@/components/sections/RelayHint'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
 import { ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
@@ -41,22 +42,30 @@ import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import { formatFileSize, routeStatus, toFace } from '@/lib/format'
+import { IS_TAURI } from '@/lib/platform'
 
 const UNDO_SECONDS = 5
 
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i
 const VIDEO = /\.(mp4|mov|mkv|avi|webm|m4v)$/i
 
-function toItem(item: SendItem): Item {
+function toItem(
+	item: SendItem,
+	t: ReturnType<typeof useTranslation>['t']
+): Item {
+	const { name, files } = item
+	const size = formatFileSize(item.size)
+	if (files != null)
+		return {
+			name,
+			size,
+			kind: 'folder',
+			detail: t('incomingRequest.files', { count: files }),
+		}
 	return {
-		name: item.name,
-		// TODO(waft): sizes for picked paths come from the core once it reads files.
-		size: item.size > 0 ? formatFileSize(item.size) : '…',
-		kind: IMAGE.test(item.name)
-			? 'image'
-			: VIDEO.test(item.name)
-				? 'video'
-				: 'file',
+		name,
+		size,
+		kind: IMAGE.test(name) ? 'image' : VIDEO.test(name) ? 'video' : 'file',
 	}
 }
 
@@ -230,7 +239,6 @@ export function SendPage() {
 					contact,
 					value,
 					status: routeStatus(transfer) ?? t('sendScreen.sending'),
-					// TODO(waft): the relay hint (firewall help) when a route stays on the relay.
 				}
 			}
 			return {
@@ -242,6 +250,18 @@ export function SendPage() {
 		const done = attempts.every((a) =>
 			isSettled(a, a.transfer ? transfers[a.transfer] : undefined)
 		)
+		// A browser always goes through the relay, so only the app has advice.
+		const relayed =
+			IS_TAURI &&
+			attempts.some((a) => {
+				const transfer = a.transfer ? transfers[a.transfer] : undefined
+				const key = sender.keyOf(a.recipient)
+				return (
+					!transfer?.outcome &&
+					transfer?.states[key]?.kind === 'transferring' &&
+					transfer.routes[key] === 'relay'
+				)
+			})
 		return (
 			<ScreenShell
 				title={t(done ? 'sendScreen.sent' : 'sendScreen.sending')}
@@ -262,6 +282,7 @@ export function SendPage() {
 				}
 			>
 				<RecipientProgress recipients={rows} />
+				{relayed && <RelayHint />}
 				{!done && (
 					<p className="text-center text-muted-foreground text-xs">
 						{t('sendScreen.keepsGoing')}
@@ -353,8 +374,8 @@ export function SendPage() {
 						title={t('sendScreen.items', {
 							count: items.length,
 						})}
-						total={total ? formatFileSize(total) : '…'}
-						items={items.map(toItem)}
+						total={formatFileSize(total)}
+						items={items.map((item) => toItem(item, t))}
 					/>
 				)}
 				{devices.length ? (

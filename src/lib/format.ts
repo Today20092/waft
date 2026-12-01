@@ -47,11 +47,6 @@ export function timeAgo(ms: number, now = Date.now()): string {
 	return relative.format(0, 'second')
 }
 
-/** Last path segment, for either slash. */
-export function baseName(path: string): string {
-	return path.split(/[\\/]/).filter(Boolean).pop() ?? path
-}
-
 /** "photo.jpg" or "photo.jpg + 3". */
 export function itemsTitle(items: ItemSummary[]): string {
 	const first = items[0]?.name ?? t('history.row.unknownItem')

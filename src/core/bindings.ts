@@ -23,15 +23,16 @@ export const commands = {
 	listNearby: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyDevice_Serialize[]>("list_nearby", undefined, options),
 	setDiscoverability: (value: Discoverability, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("set_discoverability", { value }, options)),
 	requestNearbyPair: (deviceId: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("request_nearby_pair", { deviceId }, options)),
-	send: (items: SendItem[], to: Recipient, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
+	describePaths: (paths: string[], options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("describe_paths", { paths }, options)),
+	send: (items: SendItem_Deserialize[], to: Recipient, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),
 	cancelTransfer: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_transfer", { id }, options)),
 	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry_Serialize[]>("list_outbox", undefined, options),
-	enqueueOutbox: (contact: ContactId, items: SendItem[], options?: InvokeOptions) => typedError<OutboxEntry_Serialize, CoreError>(__TAURI_INVOKE("enqueue_outbox", { contact, items }, options)),
+	enqueueOutbox: (contact: ContactId, items: SendItem_Deserialize[], options?: InvokeOptions) => typedError<OutboxEntry_Serialize, CoreError>(__TAURI_INVOKE("enqueue_outbox", { contact, items }, options)),
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
-	sendMany: (items: SendItem[], to: Recipient[], options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send_many", { items, to }, options)),
+	sendMany: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send_many", { items, to }, options)),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
 	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
@@ -42,22 +43,31 @@ export const commands = {
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
 	 *  chosen files as items to send. Empty when the user cancels.
 	 */
-	pickFiles: (media: boolean, options?: InvokeOptions) => typedError<SendItem[], CoreError>(__TAURI_INVOKE("pick_files", { media }, options)),
+	pickFiles: (media: boolean, options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("pick_files", { media }, options)),
 	/**  Opens the system folder picker. A path on desktop, a SAF tree URI on Android. */
 	pickFolder: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("pick_folder", undefined, options)),
-	/**  Shows a received file or folder selected in the system file manager. */
+	/**
+	 *  Shows a received file or folder selected in the system file manager.
+	 *  Android has no "reveal": it opens the file or folder, or the Downloads app.
+	 */
 	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
 	/**
 	 *  Items dropped or shared before the UI was listening (a share that launched
 	 *  the app). Call once at startup; later ones arrive as `ExternalItems` events.
 	 */
-	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<SendItem[]>("take_external_items", undefined, options),
+	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<SendItem_Serialize[]>("take_external_items", undefined, options),
+	/**  Whether this device's firewall keeps others from connecting to Waft. */
+	firewallBlocksWaft: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("firewall_blocks_waft", undefined, options)),
+	/**  Asks Windows (a UAC prompt) to let other devices connect to Waft. */
+	allowThroughFirewall: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("allow_through_firewall", undefined, options)),
+	/**  Opens Windows' "Allow an app through the firewall" page. */
+	openFirewallSettings: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("open_firewall_settings", undefined, options)),
 };
 
 /** Events */
 export const events = {
 	coreUpdate: makeEvent<CoreUpdate_Serialize, CoreUpdate_Deserialize>("core-update"),
-	externalItems: makeEvent<ExternalItems, ExternalItems>("external-items"),
+	externalItems: makeEvent<ExternalItems_Serialize, ExternalItems_Deserialize>("external-items"),
 };
 
 /* Types */
@@ -147,7 +157,10 @@ export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | 
  *  side gave up): close its sheet.
  */
 { kind: "pairRequestClosed"; data: PairRequestId } | 
-/**  This device asked a Nearby device to pair: show this code until it answers. */
+/**
+ *  The user confirmed a pairing they asked of a Nearby device: show this
+ *  code until it answers too.
+ */
 { kind: "pairWaiting"; data: PairWaiting } | 
 /**  A receive waits for `resolve_conflict`. */
 { kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
@@ -168,7 +181,10 @@ export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { 
  *  side gave up): close its sheet.
  */
 { kind: "pairRequestClosed"; data: PairRequestId } | 
-/**  This device asked a Nearby device to pair: show this code until it answers. */
+/**
+ *  The user confirmed a pairing they asked of a Nearby device: show this
+ *  code until it answers too.
+ */
 { kind: "pairWaiting"; data: PairWaiting } | 
 /**  A receive waits for `resolve_conflict`. */
 { kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
@@ -201,7 +217,13 @@ export type DownloadDir =
 { kind: "default" } | { kind: "path"; path: string };
 
 /**  Items dropped on the window or shared from another app, ready to send. */
-export type ExternalItems = SendItem[];
+export type ExternalItems = ExternalItems_Serialize | ExternalItems_Deserialize;
+
+/**  Items dropped on the window or shared from another app, ready to send. */
+export type ExternalItems_Deserialize = SendItem_Deserialize[];
+
+/**  Items dropped on the window or shared from another app, ready to send. */
+export type ExternalItems_Serialize = SendItem_Serialize[];
 
 export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
 
@@ -216,7 +238,7 @@ export type HistoryEntry_Deserialize = {
 	startedAtMs: number,
 	finishedAtMs: number,
 	/**  What was sent, so the row can be sent again. Empty for receives. */
-	sources?: SendItem[],
+	sources?: SendItem_Deserialize[],
 	/**  Where received items were saved (a file, or the folder for several). */
 	savedTo?: string | null,
 };
@@ -232,7 +254,7 @@ export type HistoryEntry_Serialize = {
 	startedAtMs: number,
 	finishedAtMs: number,
 	/**  What was sent, so the row can be sent again. Empty for receives. */
-	sources: SendItem[],
+	sources: SendItem_Serialize[],
 	/**  Where received items were saved (a file, or the folder for several). */
 	savedTo: string | null,
 };
@@ -333,7 +355,7 @@ export type OutboxEntry = OutboxEntry_Serialize | OutboxEntry_Deserialize;
 export type OutboxEntry_Deserialize = {
 	id: OutboxId,
 	contact: ContactId,
-	items: SendItem[],
+	items: SendItem_Deserialize[],
 	state: OutboxState,
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
@@ -343,7 +365,7 @@ export type OutboxEntry_Deserialize = {
 export type OutboxEntry_Serialize = {
 	id: OutboxId,
 	contact: ContactId,
-	items: SendItem[],
+	items: SendItem_Serialize[],
 	state: OutboxState,
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
@@ -362,8 +384,8 @@ export type OutboxState =
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
- *  redeemed an invite or asked from Nearby, or (when joining by short code)
- *  this device confirms the codes match.
+ *  redeemed an invite or asked from Nearby, or (when this device joined by
+ *  short code or asked from Nearby) its user confirms the codes match.
  */
 export type PairRequest = PairRequest_Serialize | PairRequest_Deserialize;
 
@@ -371,8 +393,8 @@ export type PairRequestId = string;
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
- *  redeemed an invite or asked from Nearby, or (when joining by short code)
- *  this device confirms the codes match.
+ *  redeemed an invite or asked from Nearby, or (when this device joined by
+ *  short code or asked from Nearby) its user confirms the codes match.
  */
 export type PairRequest_Deserialize = {
 	id: PairRequestId,
@@ -382,12 +404,17 @@ export type PairRequest_Deserialize = {
 	/**  The code both screens show; `None` when they redeemed an invite link. */
 	code?: string | null,
 	viaLink: boolean,
+	/**
+	 *  The other device asked; `false` when this one confirms a pairing it
+	 *  started.
+	 */
+	incoming: boolean,
 };
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
- *  redeemed an invite or asked from Nearby, or (when joining by short code)
- *  this device confirms the codes match.
+ *  redeemed an invite or asked from Nearby, or (when this device joined by
+ *  short code or asked from Nearby) its user confirms the codes match.
  */
 export type PairRequest_Serialize = {
 	id: PairRequestId,
@@ -397,6 +424,11 @@ export type PairRequest_Serialize = {
 	/**  The code both screens show; `None` when they redeemed an invite link. */
 	code: string | null,
 	viaLink: boolean,
+	/**
+	 *  The other device asked; `false` when this one confirms a pairing it
+	 *  started.
+	 */
+	incoming: boolean,
 };
 
 /**  The code to show while a device this one asked from Nearby decides. */
@@ -442,9 +474,23 @@ export type Route =
 "relay";
 
 /**  One file or folder to send. */
-export type SendItem = {
+export type SendItem = SendItem_Serialize | SendItem_Deserialize;
+
+/**  One file or folder to send. */
+export type SendItem_Deserialize = {
 	name: string,
 	size: number,
+	/**  How many files a folder holds, when its path was described. `None` for a file. */
+	files?: number | null,
+	source: ItemSource,
+};
+
+/**  One file or folder to send. */
+export type SendItem_Serialize = {
+	name: string,
+	size: number,
+	/**  How many files a folder holds, when its path was described. `None` for a file. */
+	files: number | null,
 	source: ItemSource,
 };
 
