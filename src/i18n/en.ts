@@ -256,6 +256,10 @@ export const en = {
 	'settingsScreen.historyCleared': 'History cleared',
 	'settingsScreen.about': 'About',
 	'settingsScreen.version': 'Version',
+	'settingsScreen.updateAvailable': 'Update available: {version}',
+	'settingsScreen.updateRestart': 'Restart to update',
+	'settingsScreen.updating': 'Updating…',
+	'settingsScreen.updateFailed': "Couldn't update",
 	'webPromo.notice':
 		'This is the web version. The app can find devices nearby and send faster.',
 	'webPromo.linksLabel': 'Project links',

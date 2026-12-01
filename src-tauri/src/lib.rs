@@ -9,6 +9,7 @@ mod notification_text;
 mod platform;
 #[cfg(desktop)]
 mod tray;
+mod updater;
 
 use std::sync::Arc;
 
@@ -387,6 +388,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::firewall_blocks_waft,
             firewall::allow_through_firewall,
             firewall::open_firewall_settings,
+            updater::check_for_update,
+            updater::install_update,
         ])
         .events(collect_events![CoreUpdate, external::ExternalItems])
         // The browser build words notifications in the page.
@@ -440,6 +443,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let app = app.plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(target_os = "android")]
     let app = app.plugin(android::init());
     app.invoke_handler(builder.invoke_handler())

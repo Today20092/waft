@@ -123,3 +123,64 @@ describe('release set', () => {
 		expect(read('Cargo.toml')).toContain('"0.8.0"')
 	})
 })
+
+describe('release feed', () => {
+	const BASE = 'https://example.test/releases/download/v0.9.0'
+	const FILES = {
+		'Waft_0.9.0_x64-setup.exe': 'sig-windows',
+		'Waft_0.9.0_amd64.AppImage': 'sig-linux',
+		'Waft.app.tar.gz': 'sig-macos',
+	}
+	let dir
+	const feed = (version = '0.9.0') => run(['feed', dir, version, BASE])
+	const put = (files) => {
+		for (const [name, signature] of Object.entries(files)) {
+			write(join('artifacts', name), 'bundle')
+			if (signature) write(join('artifacts', `${name}.sig`), `${signature}\n`)
+		}
+	}
+
+	beforeEach(() => {
+		mkdirSync(join(repo, 'artifacts'))
+		dir = join(repo, 'artifacts')
+	})
+
+	it('lists each platform with its signature and download link', () => {
+		put(FILES)
+		const result = feed()
+		expect(result.status).toBe(0)
+		const { version, platforms } = JSON.parse(result.stdout)
+		expect(version).toBe('0.9.0')
+		expect(platforms).toEqual({
+			'windows-x86_64': {
+				signature: 'sig-windows',
+				url: `${BASE}/Waft_0.9.0_x64-setup.exe`,
+			},
+			'linux-x86_64': {
+				signature: 'sig-linux',
+				url: `${BASE}/Waft_0.9.0_amd64.AppImage`,
+			},
+			// One universal app serves both Macs.
+			'darwin-aarch64': {
+				signature: 'sig-macos',
+				url: `${BASE}/Waft.app.tar.gz`,
+			},
+			'darwin-x86_64': {
+				signature: 'sig-macos',
+				url: `${BASE}/Waft.app.tar.gz`,
+			},
+		})
+	})
+
+	it('refuses a feed that leaves a platform out', () => {
+		put({ ...FILES, 'Waft_0.9.0_amd64.AppImage': '' })
+		const result = feed()
+		expect(result.status).toBe(1)
+		expect(result.stderr).toContain('AppImage')
+	})
+
+	it('refuses a version that is not one', () => {
+		put(FILES)
+		expect(feed('v0.9.0').status).toBe(1)
+	})
+})

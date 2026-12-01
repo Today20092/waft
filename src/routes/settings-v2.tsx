@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
@@ -14,11 +14,12 @@ import {
 	errorMessage,
 	type SettingsPatch,
 	type Theme,
+	type UpdateInfo,
 	useClient,
 	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { IS_WEB } from '@/lib/platform'
+import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { version } from '../../package.json'
 
 // TODO(waft): the website and download links once they exist.
@@ -52,6 +53,59 @@ const THEME_LABELS = {
 	dark: 'settingsScreen.themeDark',
 } as const
 
+/**
+ * A newer version, once the feed has one. The check fails quietly: offline, or
+ * before the first release has published a feed. The desktop app only.
+ */
+function UpdateRow() {
+	const { t } = useTranslation()
+	const client = useClient()
+	const [update, setUpdate] = useState<UpdateInfo | null>(null)
+	const [installing, setInstalling] = useState(false)
+
+	useEffect(() => {
+		if (!IS_TAURI || IS_MOBILE) return
+		let current = true
+		client.checkForUpdate().then(
+			(found) => current && setUpdate(found),
+			() => {}
+		)
+		return () => {
+			current = false
+		}
+	}, [client])
+
+	if (!update) return null
+	const install = () => {
+		setInstalling(true)
+		client.installUpdate().catch((e) => {
+			setInstalling(false)
+			toastManager.add({
+				title: t('settingsScreen.updateFailed'),
+				description: errorMessage(e),
+				type: 'error',
+			})
+		})
+	}
+	return (
+		<FramePanel className="flex items-center justify-between gap-3">
+			<FrameTitle role="status">
+				{t('settingsScreen.updateAvailable', { version: update.version })}
+			</FrameTitle>
+			<Button
+				size="sm"
+				className="rounded-full"
+				disabled={installing}
+				onClick={install}
+			>
+				{installing
+					? t('settingsScreen.updating')
+					: t('settingsScreen.updateRestart')}
+			</Button>
+		</FramePanel>
+	)
+}
+
 /** Version and project links. */
 function About() {
 	const { t } = useTranslation()
@@ -63,6 +117,7 @@ function About() {
 					{version}
 				</span>
 			</FramePanel>
+			<UpdateRow />
 			{IS_WEB && (
 				<FramePanel>
 					<FrameDescription>{t('webPromo.notice')}</FrameDescription>

@@ -62,6 +62,16 @@ export const commands = {
 	allowThroughFirewall: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("allow_through_firewall", undefined, options)),
 	/**  Opens Windows' "Allow an app through the firewall" page. */
 	openFirewallSettings: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("open_firewall_settings", undefined, options)),
+	/**
+	 *  Whether the feed has a newer version. Failing to reach it is an error the
+	 *  UI ignores: offline, or before the first release publishes a feed.
+	 */
+	checkForUpdate: (options?: InvokeOptions) => typedError<UpdateInfo | null, CoreError>(__TAURI_INVOKE("check_for_update", undefined, options)),
+	/**
+	 *  Downloads the newer version, verifies its signature, installs it and
+	 *  restarts. The installer needs the same key as the one in `tauri.conf.json`.
+	 */
+	installUpdate: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("install_update", undefined, options)),
 };
 
 /** Events */
@@ -590,6 +600,11 @@ export type TransferEvent = {
 export type TransferId = string;
 
 export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } | { kind: "failed"; error: CoreError };
+
+/**  A newer version that can be installed. */
+export type UpdateInfo = {
+	version: string,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

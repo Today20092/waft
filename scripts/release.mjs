@@ -3,7 +3,9 @@
 //   node scripts/release.mjs check
 //   node scripts/release.mjs set <version>
 //   node scripts/release.mjs notes <true|false: is the Android build signed>
-import { readFileSync, writeFileSync } from 'node:fs'
+//   node scripts/release.mjs feed <folder of signed bundles> <version> <download base URL>
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const read = (path) => readFileSync(path, 'utf8')
 
@@ -71,14 +73,42 @@ function notes(androidSigned) {
 - ${android}`)
 }
 
-const [command, argument] = process.argv.slice(2)
+// The updater feed (`latest.json`): which signed bundle updates which platform.
+const BUNDLES = [
+	[/-setup\.exe$/, ['windows-x86_64']],
+	[/\.AppImage$/, ['linux-x86_64']],
+	// One universal app serves both Macs.
+	[/\.app\.tar\.gz$/, ['darwin-aarch64', 'darwin-x86_64']],
+]
+
+function feed(folder, version, base) {
+	if (!SEMVER.test(version ?? '') || !folder || !base)
+		throw new Error('usage: feed <folder> <version> <download base URL>')
+	const files = readdirSync(folder)
+	const platforms = {}
+	for (const [pattern, keys] of BUNDLES) {
+		const name = files.find((file) => pattern.test(file))
+		if (!name || !files.includes(`${name}.sig`))
+			throw new Error(`no signed bundle matching ${pattern} in ${folder}`)
+		const entry = {
+			signature: read(join(folder, `${name}.sig`)).trim(),
+			url: `${base}/${encodeURIComponent(name)}`,
+		}
+		for (const key of keys) platforms[key] = entry
+	}
+	const pub_date = new Date().toISOString()
+	console.log(JSON.stringify({ version, pub_date, platforms }, null, 2))
+}
+
+const [command, argument, ...rest] = process.argv.slice(2)
 try {
 	if (command === 'check') check()
 	else if (command === 'set') set(argument)
 	else if (command === 'notes') notes(argument)
+	else if (command === 'feed') feed(argument, ...rest)
 	else
 		throw new Error(
-			'usage: node scripts/release.mjs check | set <version> | notes <true|false>'
+			'usage: node scripts/release.mjs check | set <version> | notes <true|false> | feed <folder> <version> <base URL>'
 		)
 } catch (error) {
 	console.error(error.message)

@@ -47,5 +47,13 @@
 		"macOS": {
 			"signingIdentity": "-"
 		}
+	},
+	"plugins": {
+		"updater": {
+			"pubkey": "REPLACE with the public key from `pnpm tauri signer generate` (AGENTS.md, Releases). Until then updates stay off.",
+			"endpoints": [
+				"https://github.com/Today20092/waft/releases/latest/download/latest.json"
+			]
+		}
 	}
 }
