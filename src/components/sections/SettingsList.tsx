@@ -1,4 +1,6 @@
 import { CaretRightIcon } from '@phosphor-icons/react'
+import { useId } from 'react'
+import { Radio, RadioGroup } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
 
 export type Setting =
@@ -17,8 +19,16 @@ export type Setting =
 			value: string
 			onClick?: () => void
 	  }
+	| {
+			kind: 'choice'
+			label: string
+			description?: string
+			value: string
+			options: { value: string; label: string }[]
+			onChange: (value: string) => void
+	  }
 
-/** Grouped settings rows: toggles act immediately; values open a picker. */
+/** Grouped settings rows: toggles and choices act immediately; values open a picker. */
 export function SettingsList({
 	label,
 	rows,
@@ -36,37 +46,41 @@ export function SettingsList({
 			<ul className="divide-y divide-border/60 rounded-3xl bg-muted/60">
 				{rows.map((r) => (
 					<li key={r.label}>
-						<Row onClick={r.kind === 'value' ? r.onClick : undefined}>
-							<span className="min-w-0 flex-1">
-								<span className="block font-medium text-sm">{r.label}</span>
-								{r.description && (
-									<span className="block text-muted-foreground text-xs">
-										{r.description}
+						{r.kind === 'choice' ? (
+							<ChoiceRow row={r} />
+						) : (
+							<Row onClick={r.kind === 'value' ? r.onClick : undefined}>
+								<span className="min-w-0 flex-1">
+									<span className="block font-medium text-sm">{r.label}</span>
+									{r.description && (
+										<span className="block text-muted-foreground text-xs">
+											{r.description}
+										</span>
+									)}
+								</span>
+								{r.kind === 'toggle' ? (
+									r.onChange ? (
+										<Switch
+											checked={r.on}
+											disabled={r.disabled}
+											onCheckedChange={r.onChange}
+											aria-label={r.label}
+										/>
+									) : (
+										<Switch
+											defaultChecked={r.on}
+											disabled={r.disabled}
+											aria-label={r.label}
+										/>
+									)
+								) : (
+									<span className="flex items-center gap-1 text-muted-foreground text-sm">
+										{r.value}
+										<CaretRightIcon aria-hidden className="size-4" />
 									</span>
 								)}
-							</span>
-							{r.kind === 'toggle' ? (
-								r.onChange ? (
-									<Switch
-										checked={r.on}
-										disabled={r.disabled}
-										onCheckedChange={r.onChange}
-										aria-label={r.label}
-									/>
-								) : (
-									<Switch
-										defaultChecked={r.on}
-										disabled={r.disabled}
-										aria-label={r.label}
-									/>
-								)
-							) : (
-								<span className="flex items-center gap-1 text-muted-foreground text-sm">
-									{r.value}
-									<CaretRightIcon className="size-4" />
-								</span>
-							)}
-						</Row>
+							</Row>
+						)}
 					</li>
 				))}
 			</ul>
@@ -93,5 +107,45 @@ function Row({
 		</button>
 	) : (
 		<div className={className}>{children}</div>
+	)
+}
+
+/** A setting with a few named options, all shown, picked with one tap. */
+function ChoiceRow({ row }: { row: Extract<Setting, { kind: 'choice' }> }) {
+	const id = useId()
+	return (
+		<div className="flex flex-col gap-3 px-4 py-3.5">
+			<span>
+				<span id={`${id}-label`} className="block font-medium text-sm">
+					{row.label}
+				</span>
+				{row.description && (
+					<span
+						id={`${id}-hint`}
+						className="block text-muted-foreground text-xs"
+					>
+						{row.description}
+					</span>
+				)}
+			</span>
+			<RadioGroup
+				value={row.value}
+				onValueChange={(value) => row.onChange(value as string)}
+				aria-labelledby={`${id}-label`}
+				aria-describedby={row.description ? `${id}-hint` : undefined}
+				className="flex flex-wrap gap-2"
+			>
+				{row.options.map((option) => (
+					// biome-ignore lint/a11y/noLabelWithoutControl: Radio renders the control inside
+					<label
+						key={option.value}
+						className="flex min-h-11 cursor-pointer items-center gap-2 rounded-full bg-background px-4 text-sm has-data-checked:font-medium has-data-checked:ring-2 has-data-checked:ring-primary has-focus-visible:outline-2 has-focus-visible:outline-ring"
+					>
+						<Radio value={option.value} />
+						{option.label}
+					</label>
+				))}
+			</RadioGroup>
+		</div>
 	)
 }
