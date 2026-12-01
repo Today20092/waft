@@ -50,6 +50,12 @@ impl Nearby {
         lock(&self.devices).clone()
     }
 
+    /// Whether `peer` is listed in Nearby now.
+    pub(crate) fn lists(&self, peer: iroh::EndpointId) -> bool {
+        let id = peer.to_string();
+        lock(&self.devices).iter().any(|d| d.id == id)
+    }
+
     pub(crate) fn unavailable(&self) -> Option<NearbyUnavailable> {
         lock(&self.unavailable).clone()
     }

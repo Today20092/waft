@@ -58,10 +58,13 @@ impl From<UncheckedProfile> for Profile {
 pub(crate) enum Request {
     /// Presence and profile exchange. Answered with [`Reply::Hello`] or [`Reply::Refused`].
     Hello(Profile),
-    /// Start pairing. Answered with `Hello`, then both sides send `Paired` with their answer.
+    /// Start pairing, committing to the joiner's nonce (its hash, hex). Answered
+    /// with `PairHello` (the host's nonce), then the joiner sends `Reveal`, then
+    /// both sides send `Paired` with their answer.
     Pair {
         token: Option<String>,
         profile: Profile,
+        commit: String,
     },
     /// Asked of a short-code rendezvous endpoint: where is the device behind this code?
     Locate,
@@ -84,6 +87,8 @@ pub(crate) struct OfferMsg {
 pub(crate) enum Reply {
     Hello(Profile),
     Refused,
+    PairHello { profile: Profile, nonce: String },
+    Reveal { nonce: String },
     Paired { accepted: bool },
     Located(EndpointAddr),
     Accepted,
