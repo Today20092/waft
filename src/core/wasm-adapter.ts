@@ -37,6 +37,10 @@ export const browserShell = {
 	pickFolder: async () => null,
 	revealInFolder: () => unavailable('showing files in a folder'),
 	takeExternalItems: async () => [],
+	// A browser has no firewall rules of its own.
+	firewallBlocksWaft: async () => false,
+	allowThroughFirewall: () => unavailable('changing the firewall'),
+	openFirewallSettings: () => unavailable('changing the firewall'),
 } satisfies Partial<WaftClient>
 
 /** The browser client: the same core compiled to wasm, same command names. */

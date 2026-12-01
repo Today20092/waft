@@ -58,6 +58,22 @@ export const en = {
 	'sendScreen.routeDirect': 'Direct',
 	'sendScreen.routeRelay': 'Via relay',
 
+	// A send that stays on the relay
+	'relayHint.title': "Going through a relay, so it's slower",
+	'relayHint.body':
+		"On the same network? Check that a firewall, VPN or guest Wi-Fi isn't blocking Waft.",
+	'relayHint.blockedTitle': 'Windows Firewall is blocking Waft',
+	'relayHint.blockedBody':
+		'That can force sends through a slower relay. Fix lets other devices connect to Waft. Windows will ask you to confirm.',
+	'relayHint.fix': 'Fix',
+	'relayHint.fixing': 'Waiting for Windows…',
+	'relayHint.settings': 'Firewall settings',
+	'relayHint.stillBlocked':
+		'Waft is still blocked. Try allowing it in the firewall settings.',
+	'relayHint.allowedTitle': 'Waft is allowed through the firewall',
+	'relayHint.allowedBody':
+		'If this send stays on the relay, the next one should go straight across.',
+
 	// Receive
 	'receiveScreen.title': 'Receive',
 	'receiveScreen.linkLabel': 'Link or code',

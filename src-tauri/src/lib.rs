@@ -4,6 +4,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod external;
+mod firewall;
 mod notification_text;
 mod platform;
 #[cfg(desktop)]
@@ -378,6 +379,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             pick_folder,
             reveal_in_folder,
             take_external_items,
+            firewall::firewall_blocks_waft,
+            firewall::allow_through_firewall,
+            firewall::open_firewall_settings,
         ])
         .events(collect_events![CoreUpdate, external::ExternalItems])
         // The browser build words notifications in the page.
@@ -400,6 +404,9 @@ pub fn export_bindings(path: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    firewall::exit_if_helper();
+
     let builder = specta_builder();
 
     #[cfg(debug_assertions)]
