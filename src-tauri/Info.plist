@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Tauri merges this into the macOS bundle's Info.plist. -->
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Waft uses the local network to find nearby devices and send files straight to them.</string>
+	<!-- The mDNS service Nearby announces: `SERVICE` in crates/waft-core/src/net.rs. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_waft._udp</string>
+	</array>
+</dict>
+</plist>
