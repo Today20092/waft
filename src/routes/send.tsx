@@ -322,8 +322,7 @@ export function SendPage() {
 	const faceFirstDevice = faceFirst ? byId(faceFirst) : undefined
 	const undoDevice = undo ? byId(undo.id) : undefined
 	const pickers: [string, Icon, () => Promise<SendItem[]>][] = [
-		// TODO(waft): a photo-library picker on Android; Photos opens the file picker.
-		[t('sendScreen.photos'), ImageIcon, () => sender.pickFiles()],
+		[t('sendScreen.photos'), ImageIcon, () => sender.pickMedia()],
 		[t('sendScreen.files'), FileIcon, () => sender.pickFiles()],
 		[t('sendScreen.folder'), FolderSimpleIcon, () => sender.pickFolder()],
 	]

@@ -1,3 +1,4 @@
+import { pickBrowserFiles } from '@/lib/browser-files'
 import { commands } from './bindings'
 import { type BrowserHost, createBrowserHost } from './browser-host'
 import { type WaftClient, WaftError } from './client'
@@ -22,6 +23,22 @@ const MODULE_URL = new URL(
 	location.origin
 ).href
 
+const unavailable = (feature: string) =>
+	Promise.reject(new WaftError({ kind: 'unimplemented', feature }))
+
+/**
+ * The Tauri shell's own commands (not `Core` methods), done by the page in a
+ * browser. Every other command goes to the wasm core.
+ */
+export const browserShell = {
+	pickFiles: (media: boolean) => pickBrowserFiles(false, media),
+	// The browser sends folders through pickBrowserFiles and saves through
+	// File System Access, so there's no folder path to return.
+	pickFolder: async () => null,
+	revealInFolder: () => unavailable('showing files in a folder'),
+	takeExternalItems: async () => [],
+} satisfies Partial<WaftClient>
+
 /** The browser client: the same core compiled to wasm, same command names. */
 export async function createWasmClient(): Promise<WaftClient> {
 	const wasm = (await import(/* @vite-ignore */ MODULE_URL).catch(() => {
@@ -41,22 +58,27 @@ export async function createWasmClient(): Promise<WaftClient> {
 	})
 
 	const methods = Object.fromEntries(
-		Object.keys(commands).map((name) => [
-			name,
-			async (...args: unknown[]) => {
-				try {
-					return await core.call(name, args)
-				} catch (error) {
-					throw new WaftError(error as CoreError)
-				}
-			},
-		])
+		Object.keys(commands)
+			.filter((name) => !(name in browserShell))
+			.map((name) => [
+				name,
+				async (...args: unknown[]) => {
+					try {
+						return await core.call(name, args)
+					} catch (error) {
+						throw new WaftError(error as CoreError)
+					}
+				},
+			])
 	)
 	return {
-		...(methods as Omit<WaftClient, 'onEvent'>),
+		...(methods as Omit<WaftClient, 'onEvent' | 'onExternalItems'>),
+		...browserShell,
 		onEvent(listener) {
 			listeners.add(listener)
 			return () => listeners.delete(listener)
 		},
+		// Drops reach the page directly (useFileDrop); nothing is shared in.
+		onExternalItems: () => () => {},
 	}
 }

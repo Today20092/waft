@@ -23,6 +23,25 @@ export function registerBrowserFiles(
 	})
 }
 
+/** Asks the browser for files (or one folder's files) through a hidden input. */
+export function pickBrowserFiles(
+	directory: boolean,
+	media = false
+): Promise<SendItem[]> {
+	return new Promise((resolve) => {
+		const input = document.createElement('input')
+		input.type = 'file'
+		input.multiple = true
+		input.webkitdirectory = directory
+		if (media) input.accept = 'image/*,video/*'
+		input.addEventListener('change', () =>
+			resolve(registerBrowserFiles(input.files ?? []))
+		)
+		input.addEventListener('cancel', () => resolve([]))
+		input.click()
+	})
+}
+
 /** The file behind a handle, for the browser core to read with `slice()`. */
 // TODO(waft): the wasm Platform's `open_item` reads through this once Transfer
 // imports files; release handles when a send finishes.

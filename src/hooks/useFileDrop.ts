@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { SendItem } from '@/core'
 import { droppedItems } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
-import { pathItems } from './useSender'
 
 /**
- * Files and folders dropped anywhere on the window. In the app the webview
- * hands over paths; in a browser the drop carries `File`s.
+ * Files and folders dropped anywhere on the window. In a browser the drop
+ * carries `File`s and `onItems` gets them; in the app the shell turns drops
+ * into `ExternalItems` (see useSender), so this only tracks the hover.
  * Returns whether something is being dragged over the window.
  */
 export function useFileDrop(onItems: (items: SendItem[]) => void): boolean {
@@ -17,12 +17,9 @@ export function useFileDrop(onItems: (items: SendItem[]) => void): boolean {
 
 	useEffect(() => {
 		if (IS_TAURI) {
-			const stop = getCurrentWebview().onDragDropEvent(({ payload }) => {
-				if (payload.type === 'drop') {
-					setDragging(false)
-					if (payload.paths.length) latest.current(pathItems(payload.paths))
-				} else setDragging(payload.type !== 'leave')
-			})
+			const stop = getCurrentWebview().onDragDropEvent(({ payload }) =>
+				setDragging(payload.type === 'enter' || payload.type === 'over')
+			)
 			return () => {
 				stop.then((unlisten) => unlisten())
 			}
