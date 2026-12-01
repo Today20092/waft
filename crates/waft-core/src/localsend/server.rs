@@ -4,21 +4,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use iroh_blobs::api::TempTag;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
-use super::{API, Info, PORT, query, tls};
+use super::{API, Info, PORT, is_local, query, tls};
 use crate::Inner;
 use crate::platform::lock;
 use crate::settings::Discoverability;
@@ -26,11 +26,17 @@ use crate::text::safe_relative_path;
 use crate::transfer::Pushed;
 
 /// Caps on what a sender may ask: JSON bodies (previews make them big), files
-/// per offer (as for Waft shares), and connections at once.
+/// per offer (as for Waft shares), and connections at once, in all and from
+/// one address.
 const MAX_JSON: usize = 4 << 20;
 const MAX_FILES: usize = 32 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+const MAX_CONNECTIONS_PER_IP: usize = 4;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A sender that stops sending headers, or body bytes, this long is dropped,
+/// so idle connections can't hold every slot.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const BODY_IDLE: Duration = Duration::from_secs(30);
 
 type Reply = Response<Full<Bytes>>;
 
@@ -91,18 +97,26 @@ pub(super) async fn serve(
 ) {
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let per_ip = Arc::new(Mutex::new(HashMap::<IpAddr, usize>::new()));
     loop {
         let Ok((tcp, remote)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
-        // Full: drop the connection rather than queue it.
+        let ip = remote.ip().to_canonical();
+        // Not from this network, or full: drop the connection rather than queue it.
+        if !is_local(ip) {
+            continue;
+        }
+        let Some(from_ip) = IpSlot::take(&per_ip, ip) else {
+            continue;
+        };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             continue;
         };
         let (acceptor, inner) = (acceptor.clone(), inner.clone());
         n0_future::task::spawn(async move {
-            let _permit = permit;
+            let _slots = (permit, from_ip);
             let Ok(Ok(stream)) =
                 tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await
             else {
@@ -114,15 +128,51 @@ pub(super) async fn serve(
                 .peer_certificates()
                 .and_then(|certs| certs.first())
                 .map(|cert| tls::fingerprint_of(cert));
-            let ip = remote.ip().to_canonical();
             let service = hyper::service::service_fn(move |req| {
                 let (inner, client) = (inner.clone(), client.clone());
                 async move { Ok::<_, std::convert::Infallible>(handle(inner, ip, client, req).await) }
             });
+            // One request per connection, as LocalSend apps send them.
             let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_TIMEOUT)
+                .keep_alive(false)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
+    }
+}
+
+/// A connection counted against its address's cap; freed when dropped.
+struct IpSlot {
+    counts: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl IpSlot {
+    fn take(counts: &Arc<Mutex<HashMap<IpAddr, usize>>>, ip: IpAddr) -> Option<Self> {
+        let mut map = lock(counts);
+        let n = map.entry(ip).or_insert(0);
+        if *n >= MAX_CONNECTIONS_PER_IP {
+            return None;
+        }
+        *n += 1;
+        Some(Self {
+            counts: counts.clone(),
+            ip,
+        })
+    }
+}
+
+impl Drop for IpSlot {
+    fn drop(&mut self) {
+        let mut map = lock(&self.counts);
+        if let Some(n) = map.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.ip);
+            }
+        }
     }
 }
 
@@ -160,11 +210,12 @@ async fn handle(
                 return status(StatusCode::BAD_REQUEST);
             };
             // The certificate proves who it is; the body only claims it.
+            let proven = client.is_some();
             if let Some(fingerprint) = client {
                 info.fingerprint = fingerprint;
             }
             if !info.fingerprint.is_empty() {
-                inner.nearby.saw_localsend(&info, ip);
+                inner.nearby.saw_localsend(&info, ip, proven);
             }
             json(&inner.localsend_info(None))
         }
@@ -204,6 +255,7 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
     let Some(Prepare { mut info, files }) = read_json::<Prepare>(body).await else {
         return status(StatusCode::BAD_REQUEST);
     };
+    let proven = client.is_some();
     if let Some(fingerprint) = client {
         info.fingerprint = fingerprint;
     }
@@ -215,7 +267,12 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
         && files.len() <= MAX_FILES
         && files.iter().all(|(key, f)| {
             *key == f.id && safe_relative_path(&f.file_name).is_ok() && names.insert(&f.file_name)
-        });
+        })
+        // The sizes are the sender's word: their sum must fit.
+        && files
+            .values()
+            .try_fold(0u64, |sum, f| sum.checked_add(f.size))
+            .is_some();
     if !valid {
         return status(StatusCode::BAD_REQUEST);
     }
@@ -252,7 +309,7 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
         });
     }
     // Listed first, so the question can name the sender.
-    let device = inner.nearby.saw_localsend(&info, ip);
+    let device = inner.nearby.saw_localsend(&info, ip, proven);
     let (answer, accepted) = oneshot::channel();
     inner.receive_pushed(device, listing, answer, pushed);
     let accepted = accepted.await.unwrap_or(false);
@@ -314,7 +371,20 @@ async fn upload(
                 status(StatusCode::CONFLICT)
             }
         }
-        Err(code) => status(code),
+        Err(code) => {
+            // A file that didn't arrive fails the receive now, rather than
+            // leaving it waiting for bytes that won't come. CONFLICT: the
+            // receive already ended.
+            if code != StatusCode::CONFLICT {
+                let error = if code == StatusCode::UNPROCESSABLE_ENTITY {
+                    crate::CoreError::invalid("a file arrived damaged (its checksum didn't match)")
+                } else {
+                    crate::CoreError::network("a file didn't arrive whole")
+                };
+                let _ = to_transfer.send(Pushed::Failed(error)).await;
+            }
+            status(code)
+        }
     }
 }
 
@@ -333,8 +403,11 @@ async fn receive_file(
     let reading = async move {
         let mut hasher = file.sha256.as_ref().map(|_| Sha256::new());
         let mut got = 0u64;
-        while let Some(frame) = body.frame().await {
-            // A broken connection: the sender cancels or retries; not our failure.
+        loop {
+            let frame = tokio::time::timeout(BODY_IDLE, body.frame())
+                .await
+                .map_err(|_| StatusCode::REQUEST_TIMEOUT)?;
+            let Some(frame) = frame else { break };
             let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
             let Ok(data) = frame.into_data() else {
                 continue;
@@ -370,8 +443,6 @@ async fn receive_file(
     if let (Some(want), Some(got)) = (&file.sha256, digest)
         && !want.eq_ignore_ascii_case(&got)
     {
-        let error = crate::CoreError::invalid("a file arrived damaged (its checksum didn't match)");
-        let _ = to_transfer.send(Pushed::Failed(error)).await;
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     Ok(tag)
@@ -385,9 +456,12 @@ fn token() -> String {
 }
 
 async fn read_json<T: serde::de::DeserializeOwned>(body: Incoming) -> Option<T> {
-    let bytes = Limited::new(body, MAX_JSON)
-        .collect()
+    // shortcut: one deadline for the whole JSON body rather than per read; 4 MiB
+    // on a LAN takes well under it.
+    let collect = Limited::new(body, MAX_JSON).collect();
+    let bytes = tokio::time::timeout(BODY_IDLE, collect)
         .await
+        .ok()?
         .ok()?
         .to_bytes();
     serde_json::from_slice(&bytes).ok()

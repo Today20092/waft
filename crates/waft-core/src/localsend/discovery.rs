@@ -15,28 +15,36 @@ const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 /// list fresh; one that stops answering leaves Nearby.
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(30);
 const FORGET_AFTER: Duration = Duration::from_secs(100);
+/// The whole `/register` answer to one announcement, connection included.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) async fn run(inner: Weak<Inner>) {
-    // No multicast here: the server still answers devices that find us.
-    let Ok(socket) = socket() else {
-        return std::future::pending().await;
-    };
+    // No multicast here: the server still answers devices that find us, and
+    // devices it heard from still leave Nearby when they go quiet.
+    let socket = socket().ok();
     let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
     let mut buf = vec![0u8; 16 * 1024];
     loop {
+        let heard = async {
+            match &socket {
+                Some(socket) => socket.recv_from(&mut buf).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = tick.tick() => {
                 let Some(this) = inner.upgrade() else { return };
                 this.nearby.forget_quiet_localsend(FORGET_AFTER);
+                let Some(socket) = &socket else { continue };
                 let ours = own_v4(&this);
                 for ip in &ours {
                     // Already joined on most ticks; the error says so.
                     let _ = socket.join_multicast_v4(GROUP, *ip);
                 }
                 let Ok(message) = serde_json::to_vec(&this.localsend_info(Some(true))) else { continue };
-                announce(&socket, &ours, &message).await;
+                announce(socket, &ours, &message).await;
             }
-            got = socket.recv_from(&mut buf) => {
+            got = heard => {
                 let Ok((n, from)) = got else { continue };
                 let Some(this) = inner.upgrade() else { return };
                 this.localsend_heard(&buf[..n], from.ip().to_canonical());
@@ -52,26 +60,41 @@ impl Inner {
         let Ok(info) = serde_json::from_slice::<Info>(message) else {
             return;
         };
-        if info.fingerprint.is_empty()
+        if !super::is_local(from)
+            || info.fingerprint.is_empty()
             || info
                 .fingerprint
                 .eq_ignore_ascii_case(&self.localsend.identity.fingerprint)
         {
             return;
         }
-        self.nearby.saw_localsend(&info, from);
-        if info.announce == Some(true) {
-            let inner = self.clone();
-            let peer = Peer::of(&info, from);
-            n0_future::task::spawn(async move {
-                // shortcut: no multicast fallback when this fails; the device
-                // still finds us at our next announcement.
-                let _ = inner
-                    .localsend
-                    .register(&inner.localsend_info(None), &peer)
-                    .await;
-            });
+        // Anyone can multicast: this only claims the fingerprint.
+        self.nearby.saw_localsend(&info, from, false);
+        // One answer per device and address at a time, a few in all; a
+        // device skipped while busy is answered at its next announcement.
+        let key = format!("register:{}@{from}", info.fingerprint);
+        if info.announce != Some(true)
+            || info.protocol.as_deref() == Some("http")
+            || !self.nearby.start_lookup(&key)
+        {
+            return;
         }
+        let inner = self.clone();
+        let peer = Peer::of(&info, from);
+        n0_future::task::spawn(async move {
+            let me = inner.localsend_info(None);
+            let register = inner.localsend.register(&me, &peer);
+            // shortcut: no multicast fallback when this fails; the device
+            // still finds us at our next announcement.
+            if let Ok(Ok(mut reply)) = tokio::time::timeout(REGISTER_TIMEOUT, register).await {
+                // The answer came over TLS pinned to the fingerprint: proven.
+                reply.fingerprint = peer.fingerprint;
+                reply.port = Some(peer.addr.port());
+                reply.protocol = Some("https".into());
+                inner.nearby.saw_localsend(&reply, from, true);
+            }
+            inner.nearby.end_lookup(&key);
+        });
     }
 }
 

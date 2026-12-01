@@ -31,6 +31,9 @@ pub enum CoreError {
     /// The receiving device wants a PIN before it takes files.
     #[error("the device asks for a PIN")]
     PinRequired,
+    /// The receiving device is busy with another transfer; try again later.
+    #[error("the device is busy with another transfer")]
+    Busy,
 }
 
 impl CoreError {

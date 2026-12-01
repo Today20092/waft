@@ -87,22 +87,30 @@ async fn next_offer(device: &mut Device) -> IncomingOffer {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_announcement_is_listed_and_answered() {
     let (a, _) = visible("Alpha").await;
-    // A LocalSend device in HTTP mode, played by hand.
+    // A LocalSend device, played by hand.
+    let phone = Identity::load(&MemoryStorage::default()).unwrap();
     let peer = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
-    let announcement = json!({
-        "alias": "Nice Orange", "version": "2.0", "deviceModel": "Samsung", "deviceType": "mobile",
-        "fingerprint": "random-string", "port": peer.local_addr().unwrap().port(),
-        "protocol": "http", "download": false, "announce": true
-    });
+    let port = peer.local_addr().unwrap().port();
+    let announcement = |port: u16, protocol: &str| {
+        let message = json!({
+            "alias": "Nice Orange", "version": "2.0", "deviceModel": "Samsung",
+            "deviceType": "mobile", "fingerprint": phone.fingerprint, "port": port,
+            "protocol": protocol, "download": false, "announce": true
+        });
+        message.to_string().into_bytes()
+    };
+    // HTTP mode: not listed, since files would travel in cleartext.
     a.core
         .inner
-        .localsend_heard(announcement.to_string().as_bytes(), LOCALHOST);
+        .localsend_heard(&announcement(port, "http"), LOCALHOST);
+    assert!(a.core.nearby().is_empty());
 
+    a.core
+        .inner
+        .localsend_heard(&announcement(port, "https"), LOCALHOST);
+    let id = format!("localsend:{}", phone.fingerprint);
     let listed = a.core.nearby();
-    let device = listed
-        .iter()
-        .find(|d| d.id == "localsend:RANDOM-STRING")
-        .expect("listed");
+    let device = listed.iter().find(|d| d.id == id).expect("listed");
     assert_eq!(
         (device.name.as_str(), device.app),
         ("Nice Orange", NearbyApp::LocalSend)
@@ -112,11 +120,21 @@ async fn an_announcement_is_listed_and_answered() {
         Err(CoreError::NotPairable)
     );
 
-    // The answer: `POST /register` with this device's info.
-    let (mut conn, _) = tokio::time::timeout(WAIT, peer.accept())
+    // Someone else claiming its fingerprint can't move it.
+    a.core
+        .inner
+        .localsend_heard(&announcement(1, "https"), LOCALHOST);
+    let addr = || a.core.inner.nearby.localsend_peer(&id).unwrap().addr.port();
+    assert_eq!(addr(), port);
+
+    // The answer: `POST /register` with this device's info, over TLS pinned to
+    // the announced fingerprint.
+    let (tcp, _) = tokio::time::timeout(WAIT, peer.accept())
         .await
         .unwrap()
         .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(phone.server_config().unwrap());
+    let mut conn = acceptor.accept(tcp).await.unwrap();
     let mut request = Vec::new();
     let mut buf = [0u8; 4096];
     let body = loop {
@@ -146,12 +164,17 @@ async fn an_announcement_is_listed_and_answered() {
     assert_eq!(info["fingerprint"], fingerprint(&a));
     assert_eq!(info["protocol"], "https");
     assert!(info.get("announce").is_none());
-    let reply = r#"{"alias":"Nice Orange","version":"2.0","fingerprint":"random-string"}"#;
+    let reply = r#"{"alias":"Orange Phone","version":"2.0","fingerprint":"whatever"}"#;
     let answer = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
         reply.len()
     );
     conn.write_all(answer.as_bytes()).await.unwrap();
+    conn.flush().await.unwrap();
+    // The pinned answer proves the device: it may rename its entry.
+    a.until(|c| c.nearby().iter().any(|d| d.name == "Orange Phone"))
+        .await;
+    assert_eq!(addr(), port);
 
     // Its own echo, other Waft devices (listed by mDNS) and junk are skipped.
     let own = a.core.inner.localsend_info(Some(true));
@@ -246,6 +269,44 @@ async fn a_hand_written_client_follows_the_upload_api() {
         TransferOutcome::Failed { .. }
     ));
 
+    // Sizes that overflow when summed: 400.
+    let huge = json!({ "info": sender_info(), "files": {
+        "a": { "id": "a", "fileName": "a", "size": u64::MAX, "fileType": "text/plain" },
+        "b": { "id": "b", "fileName": "b", "size": 1, "fileType": "text/plain" }
+    }});
+    let (status, _) = raw_post(&phone2, &server, port, prepare, huge.to_string().as_bytes()).await;
+    assert_eq!(status, 400);
+
+    // Accepted, but more bytes than promised: 400, and the receive fails at
+    // once rather than waiting for the rest, which frees the session.
+    let asked = {
+        let (server, body) = (server.clone(), one.to_string());
+        tokio::spawn(async move {
+            let (status, body) = raw_post(&phone2, &server, port, prepare, body.as_bytes()).await;
+            (phone2, status, body)
+        })
+    };
+    let offer = next_offer(&mut b).await;
+    b.core.respond_to_offer(&offer.id, true).unwrap();
+    let (_, status, body) = asked.await.unwrap();
+    assert_eq!(status, 200);
+    let session: Value = serde_json::from_slice(&body).unwrap();
+    let (sid, token) = (
+        session["sessionId"].as_str().unwrap(),
+        session["files"]["f1"].as_str().unwrap(),
+    );
+    let upload = format!("/api/localsend/v2/upload?sessionId={sid}&fileId=f1&token={token}");
+    assert_eq!(
+        raw_post(&phone, &server, port, &upload, b"hello world")
+            .await
+            .0,
+        400
+    );
+    let failed = tokio::time::timeout(Duration::from_secs(10), b.finished(&offer.id))
+        .await
+        .expect("fails at once, not after the idle timeout");
+    assert!(matches!(failed, TransferOutcome::Failed { .. }));
+
     // A folder arrives as relative names, verified, into the Download folder.
     let digest = |data: &[u8]| {
         use sha2::Digest;
@@ -283,6 +344,7 @@ async fn a_hand_written_client_follows_the_upload_api() {
     assert_eq!(b.finished(&offer.id).await, TransferOutcome::Completed);
     assert_eq!(b.downloaded("pics/a.txt"), b"one");
     assert_eq!(b.downloaded("pics/sub/b.txt"), b"two");
+    assert_eq!(b.core.history()[0].peer_name.as_deref(), Some("Phone"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -309,6 +371,8 @@ async fn waft_sends_to_a_localsend_server_and_off_stops_it() {
     assert_eq!(b.finished(&offer.id).await, TransferOutcome::Completed);
     assert_eq!(a.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(b.downloaded("hello.txt"), b"hello over LocalSend");
+    // History names the device, whether or not Nearby still lists it.
+    assert_eq!(a.core.history()[0].peer_name.as_deref(), Some("Bravo"));
 
     // Declined: the recipient shows Declined.
     let sent = a.core.send(vec![item.clone()], to.clone()).await.unwrap();

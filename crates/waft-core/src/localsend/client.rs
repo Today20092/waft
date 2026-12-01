@@ -15,8 +15,10 @@ use hyper_util::rt::TokioIo;
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use serde::Deserialize;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::{API, Info, LocalSend, Peer, encode};
 use crate::error::{CoreError, Result};
@@ -39,8 +41,8 @@ pub(crate) enum Step {
     Waiting,
     /// Accepted; bytes are moving.
     Sending,
-    /// Bytes sent so far, over all files.
-    Progress(u64),
+    /// Bytes sent so far, of the files the receiver accepted.
+    Progress { done: u64, total: u64 },
 }
 
 #[derive(Deserialize)]
@@ -51,8 +53,13 @@ struct Accepted {
     files: HashMap<String, String>,
 }
 
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+/// What the receiver said to `/prepare-upload`.
+enum Answer {
+    Accepted(Accepted),
+    /// Nothing needed sending.
+    Nothing,
+    Declined,
+}
 
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
@@ -60,33 +67,27 @@ type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 #[derive(Clone)]
 struct Client {
     peer: Peer,
-    tls: Option<tokio_rustls::TlsConnector>,
+    tls: tokio_rustls::TlsConnector,
 }
 
 impl Client {
     fn new(local: &LocalSend, peer: &Peer) -> Result<Self> {
-        let tls = match peer.https {
-            true => Some(local.identity.client_config(&peer.fingerprint)?.into()),
-            false => None,
-        };
         Ok(Self {
             peer: peer.clone(),
-            tls,
+            tls: local.identity.client_config(&peer.fingerprint)?.into(),
         })
     }
 
     async fn post(&self, path: &str, body: Body, length: u64) -> Result<Response<Incoming>> {
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(self.peer.addr))
+        let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(self.peer.addr))
             .await
             .map_err(|_| CoreError::network("the device didn't answer"))?
             .map_err(CoreError::network)?;
-        let io: Box<dyn Io> = match &self.tls {
-            Some(tls) => {
-                let name = rustls::pki_types::ServerName::IpAddress(self.peer.addr.ip().into());
-                Box::new(tls.connect(name, tcp).await.map_err(CoreError::network)?)
-            }
-            None => Box::new(tcp),
-        };
+        let name = rustls::pki_types::ServerName::IpAddress(self.peer.addr.ip().into());
+        let io = timeout(CONNECT_TIMEOUT, self.tls.connect(name, tcp))
+            .await
+            .map_err(|_| CoreError::network("the device didn't answer"))?
+            .map_err(CoreError::network)?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
             .await
             .map_err(CoreError::network)?;
@@ -169,29 +170,49 @@ impl LocalSend {
             .collect();
         step(Step::Waiting);
         let prepare = serde_json::json!({ "info": me, "files": listing });
-        let response = client
-            .post_json(&format!("{API}/prepare-upload"), &prepare)
-            .await?;
-        let accepted: Accepted = match response.status() {
-            StatusCode::OK => read_json(response).await?,
-            // Nothing needed sending.
-            StatusCode::NO_CONTENT => return Ok(true),
-            StatusCode::FORBIDDEN => return Ok(false),
-            StatusCode::UNAUTHORIZED => return Err(CoreError::PinRequired),
-            StatusCode::CONFLICT => {
-                return Err(CoreError::network(
-                    "the device is busy with another transfer",
-                ));
-            }
-            other => return Err(CoreError::network(format!("the device answered {other}"))),
+        // Armed before the answer: a send cancelled while the person chooses
+        // still tells the device, once the session id arrives.
+        let (armed, session) = oneshot::channel();
+        let mut cancel = CancelOnDrop(Some((client.clone(), session)));
+        let asking = {
+            let client = client.clone();
+            n0_future::task::spawn(async move {
+                let response = client
+                    .post_json(&format!("{API}/prepare-upload"), &prepare)
+                    .await?;
+                let accepted: Accepted = match response.status() {
+                    StatusCode::OK => read_json(response).await?,
+                    // Nothing needed sending.
+                    StatusCode::NO_CONTENT => return Ok(Answer::Nothing),
+                    StatusCode::FORBIDDEN => return Ok(Answer::Declined),
+                    StatusCode::UNAUTHORIZED => return Err(CoreError::PinRequired),
+                    StatusCode::CONFLICT => return Err(CoreError::Busy),
+                    other => {
+                        return Err(CoreError::network(format!("the device answered {other}")));
+                    }
+                };
+                let _ = armed.send(accepted.session_id.clone());
+                Ok(Answer::Accepted(accepted))
+            })
         };
-        let mut cancel = CancelOnDrop(Some((client.clone(), accepted.session_id.clone())));
+        let accepted = match asking.await {
+            Ok(Ok(Answer::Accepted(accepted))) => accepted,
+            Ok(Ok(Answer::Nothing)) => return Ok(true),
+            Ok(Ok(Answer::Declined)) => return Ok(false),
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(CoreError::network("the send stopped")),
+        };
         step(Step::Sending);
+        // The receiver may take only some files; only those count.
+        let total = files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| accepted.files.contains_key(&i.to_string()))
+            .map(|(_, f)| f.size)
+            .sum();
         let mut done = 0;
         for (i, file) in files.iter().enumerate() {
-            // The receiver may take only some files.
             let Some(token) = accepted.files.get(&i.to_string()) else {
-                done += file.size;
                 continue;
             };
             let sent = Arc::new(AtomicU64::new(0));
@@ -206,7 +227,7 @@ impl LocalSend {
             let response = loop {
                 tokio::select! {
                     r = &mut request => break r?,
-                    _ = tick.tick() => step(Step::Progress(done + sent.load(Ordering::Relaxed))),
+                    _ = tick.tick() => step(Step::Progress { done: done + sent.load(Ordering::Relaxed), total }),
                 }
             };
             match response.status() {
@@ -220,7 +241,7 @@ impl LocalSend {
                 other => return Err(CoreError::network(format!("the device answered {other}"))),
             }
             done += file.size;
-            step(Step::Progress(done));
+            step(Step::Progress { done, total });
         }
         cancel.0 = None;
         Ok(true)
@@ -249,13 +270,16 @@ fn file_body(store: &Store, hash: Hash, sent: Arc<AtomicU64>) -> Body {
     BodyExt::boxed_unsync(StreamBody::new(chunks))
 }
 
-/// Tells the device a send stopped half-way, unless defused.
-struct CancelOnDrop(Option<(Client, String)>);
+/// Tells the device a send stopped half-way, unless defused: once its session
+/// id arrives, if it hasn't yet.
+struct CancelOnDrop(Option<(Client, oneshot::Receiver<String>)>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         if let Some((client, session)) = self.0.take() {
             n0_future::task::spawn(async move {
+                // Declined or never answered: there's no session to cancel.
+                let Ok(session) = session.await else { return };
                 let path = format!("{API}/cancel?sessionId={}", encode(&session));
                 let empty = Full::new(Bytes::new())
                     .map_err(|never| match never {})

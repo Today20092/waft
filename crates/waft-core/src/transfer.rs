@@ -464,6 +464,7 @@ impl Inner {
         let id = TransferId::random();
         let cancel = self.transfers.begin(&id, peers)?;
         self.history.remember_sources(&id, items);
+        self.remember_peer_name(&id, &to);
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -744,12 +745,12 @@ impl Inner {
                     self.transfers
                         .change(id, TransferChange::Route { recipient, route });
                 }
-                Step::Progress(done) => self.transfers.change(
+                Step::Progress { done, total } => self.transfers.change(
                     id,
                     TransferChange::Progress {
                         recipient: recipient.clone(),
                         done,
-                        total: content.total,
+                        total,
                     },
                 ),
             })
@@ -969,9 +970,7 @@ impl Inner {
             safe_relative_path(name)?;
             files.push((name.as_str(), *size));
         }
-        let items = top_level(files);
-        let total = items.iter().map(|i| i.size).sum();
-        Ok((items, total))
+        top_level(files).ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
     }
 
     /// Decides whether to consider an offer at all, and what it really holds.
@@ -1055,6 +1054,7 @@ impl Inner {
             return;
         };
         let offered = items.clone();
+        self.remember_peer_name(&id, std::slice::from_ref(&from));
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -1117,6 +1117,24 @@ impl Inner {
             .change(&id, TransferChange::Finished { outcome });
     }
 
+    /// Tells History who a one-device transfer is with, by name, while the
+    /// name is at hand: a Nearby device may be gone by the time it ends.
+    fn remember_peer_name(&self, id: &TransferId, with: &[Recipient]) {
+        let name = match with {
+            [Recipient::Contact { id }] => self.contacts.get(id).map(|c| c.name),
+            [Recipient::Nearby { device_id }] => self
+                .nearby
+                .list()
+                .into_iter()
+                .find(|d| &d.id == device_id)
+                .map(|d| d.name),
+            _ => None,
+        };
+        if let Some(name) = name {
+            self.history.remember_peer_name(id, name);
+        }
+    }
+
     /// Asks the user about an offer from device `from` (`IncomingOffer`).
     /// `None`: declined, cancelled, or the sender gave up first (`gone`).
     async fn ask(
@@ -1167,6 +1185,13 @@ impl Inner {
         mut answer: oneshot::Sender<bool>,
         mut pushed: mpsc::Receiver<Pushed>,
     ) {
+        // The server refuses sizes that overflow; this only double-checks.
+        let Some((items, total)) =
+            top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
+        else {
+            let _ = answer.send(false);
+            return;
+        };
         let Some(slot) = self.transfers.reserve_offer(&from) else {
             let _ = answer.send(false);
             return;
@@ -1176,11 +1201,10 @@ impl Inner {
             let _ = answer.send(false);
             return;
         };
-        let items = top_level(files.iter().map(|(name, size)| (name.as_str(), *size)));
-        let total = items.iter().map(|i| i.size).sum();
         let recipient = Recipient::Nearby {
             device_id: from.clone(),
         };
+        self.remember_peer_name(&id, std::slice::from_ref(&recipient));
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -1667,13 +1691,19 @@ pub(crate) enum Pushed {
     Stopped,
 }
 
-/// The top-level items of a file list, with summed sizes: a folder's files
-/// ("folder/a.txt") make one item.
-fn top_level<'a>(files: impl IntoIterator<Item = (&'a str, u64)>) -> Vec<ItemSummary> {
+/// The top-level items of a file list, with summed sizes, and the total: a
+/// folder's files ("folder/a.txt") make one item. `None` when the sizes (the
+/// sender's word) overflow.
+fn top_level<'a>(
+    files: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Option<(Vec<ItemSummary>, u64)> {
     let mut items: Vec<ItemSummary> = Vec::new();
+    let mut total = 0u64;
     for (name, size) in files {
+        total = total.checked_add(size)?;
         let top = name.split('/').next().unwrap_or(name);
         match items.iter_mut().find(|i| i.name == top) {
+            // Can't overflow: no item is bigger than the total.
             Some(item) => item.size += size,
             None => items.push(ItemSummary {
                 name: top.to_owned(),
@@ -1681,7 +1711,7 @@ fn top_level<'a>(files: impl IntoIterator<Item = (&'a str, u64)>) -> Vec<ItemSum
             }),
         }
     }
-    items
+    Some((items, total))
 }
 
 /// An offer worth asking about, with what its collection really holds.

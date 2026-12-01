@@ -129,7 +129,9 @@ export type CoreError =
 /**  Pairing is only for Waft devices; this Nearby device runs LocalSend. */
 { kind: "notPairable" } | 
 /**  The receiving device wants a PIN before it takes files. */
-{ kind: "pinRequired" };
+{ kind: "pinRequired" } | 
+/**  The receiving device is busy with another transfer; try again later. */
+{ kind: "busy" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -223,6 +225,11 @@ export type HistoryEntry_Deserialize = {
 	sources?: SendItem[],
 	/**  Where received items were saved (a file, or the folder for several). */
 	savedTo?: string | null,
+	/**
+	 *  The device's name when the transfer started, for a transfer with one
+	 *  device: names a Nearby device that has since gone, or a removed contact.
+	 */
+	peerName?: string | null,
 };
 
 export type HistoryEntry_Serialize = {
@@ -239,6 +246,11 @@ export type HistoryEntry_Serialize = {
 	sources: SendItem[],
 	/**  Where received items were saved (a file, or the folder for several). */
 	savedTo: string | null,
+	/**
+	 *  The device's name when the transfer started, for a transfer with one
+	 *  device: names a Nearby device that has since gone, or a removed contact.
+	 */
+	peerName: string | null,
 };
 
 /**
