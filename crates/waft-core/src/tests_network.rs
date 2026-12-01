@@ -362,11 +362,98 @@ async fn a_stranger_is_refused() {
         stranger.finished(&sent).await,
         TransferOutcome::Failed { .. }
     ));
+    // Visible to everyone, but the stranger isn't in this device's Nearby list.
+    a.core
+        .set_discoverability(Discoverability::Everyone)
+        .unwrap();
+    let sent = stranger
+        .core
+        .send(
+            vec![stranger.file("spam2.txt", b"spam")],
+            Recipient::Nearby {
+                device_id: a.id().0,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stranger.finished(&sent).await,
+        TransferOutcome::Failed { .. }
+    ));
     assert!(a.core.contacts().is_empty());
     assert!(a.core.history().is_empty());
 
     a.core.shutdown().await;
     stranger.core.shutdown().await;
+}
+
+/// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list, and
+/// returns its first reply.
+async fn raw_offer(
+    b: &Device,
+    to: &ContactId,
+    items: &[SendItem],
+    claimed: Vec<ItemSummary>,
+) -> String {
+    let peer = net::parse_id(&to.0).unwrap();
+    let content = b.core.inner.import(items).await.unwrap();
+    b.core.inner.node.guests.invite(content.root, peer);
+    let conn = b.core.inner.control_conn(peer).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let offer = wire::Request::Offer(wire::OfferMsg {
+        transfer: TransferId::random(),
+        items: claimed,
+        root: content.root.to_string(),
+        addr: b.core.inner.node.endpoint.addr(),
+    });
+    wire::write(&mut send, &offer).await.unwrap();
+    let reply: wire::Reply = wire::read(&mut recv).await.unwrap();
+    format!("{reply:?}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_offer_is_refused() {
+    let (mut a, b) = paired().await;
+    let a_id = a.id();
+    let items = vec![b.file("real.txt", b"twelve bytes")];
+    let lie = |name: &str, size| {
+        vec![ItemSummary {
+            name: name.into(),
+            size,
+        }]
+    };
+    assert_eq!(
+        raw_offer(&b, &a_id, &items, lie("real.txt", 1)).await,
+        "Refused"
+    );
+    assert_eq!(
+        raw_offer(&b, &a_id, &items, lie("cute.jpg", 12)).await,
+        "Refused"
+    );
+    assert_eq!(
+        raw_offer(&b, &a_id, &items, lie("CON.txt", 12)).await,
+        "Refused"
+    );
+    assert!(a.core.history().is_empty());
+
+    // The truth is asked about, with the verified list and a local id.
+    let asked = async {
+        let offer = a
+            .wait(|e| match e {
+                CoreEvent::IncomingOffer(o) => Some(o.clone()),
+                _ => None,
+            })
+            .await;
+        a.core.respond_to_offer(&offer.id, false).unwrap();
+        offer
+    };
+    let (offer, reply) = tokio::join!(asked, raw_offer(&b, &a_id, &items, lie("real.txt", 12)));
+    assert_eq!(reply, "Refused", "declined by the user");
+    assert_eq!(offer.items, lie("real.txt", 12));
+    assert_eq!(offer.from, b.id());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

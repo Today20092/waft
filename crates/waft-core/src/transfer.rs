@@ -27,7 +27,7 @@ use specta::Type;
 use tokio::sync::{oneshot, watch};
 
 use crate::Inner;
-use crate::contacts::{ContactId, ContactKind};
+use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::History;
@@ -42,6 +42,9 @@ use crate::wire::{self, OfferMsg, Reply, Request};
 const LINK_PREFIX: &str = "waft://receive#";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// Offers waiting for the user, in all and from one device.
+const MAX_OFFERS_WAITING: usize = 8;
+const MAX_OFFERS_PER_DEVICE: usize = 2;
 /// Caps on a share's metadata: 32 768 files, 4 MiB of names.
 const MAX_LISTING: u64 = 32 * 32 * 1024;
 const MAX_META: u64 = 4 << 20;
@@ -305,6 +308,14 @@ impl Transfers {
         Ok(())
     }
 
+    /// Offers waiting for an answer: in all, and from `peer`.
+    fn offers_waiting(&self, peer: EndpointId) -> (usize, usize) {
+        let running = lock(&self.running);
+        let waiting = running.values().filter(|r| r.answer.is_some());
+        let from_peer = waiting.clone().filter(|r| r.peers.contains(&peer)).count();
+        (waiting.count(), from_peer)
+    }
+
     fn wait_answer(&self, id: &TransferId) -> oneshot::Receiver<Option<ReceiveSink>> {
         let (tx, rx) = oneshot::channel();
         if let Some(r) = lock(&self.running).get_mut(id) {
@@ -353,9 +364,9 @@ impl Transfers {
 }
 
 /// Imported items, protected from garbage collection while this lives.
-struct Content {
-    root: Hash,
-    items: Vec<ItemSummary>,
+pub(crate) struct Content {
+    pub(crate) root: Hash,
+    pub(crate) items: Vec<ItemSummary>,
     total: u64,
     _tags: Vec<TempTag>,
 }
@@ -442,7 +453,7 @@ impl Inner {
     }
 
     /// Reads every item through the Platform seam into the blob store.
-    async fn import(&self, items: &[SendItem]) -> Result<Content> {
+    pub(crate) async fn import(&self, items: &[SendItem]) -> Result<Content> {
         let store = &self.node.store;
         let mut collection = Collection::default();
         let mut tags = Vec::new();
@@ -562,7 +573,7 @@ impl Inner {
         wire::write(&mut send, &offer).await?;
         self.transfers.state(id, recipient, RecipientState::Waiting);
         match wire::read(&mut recv).await? {
-            Reply::Accepted => {}
+            Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(RecipientState::Declined),
             other => return Err(unexpected(&other)),
         }
@@ -580,7 +591,10 @@ impl Inner {
                     },
                 ),
                 Reply::Done => return Ok(RecipientState::Done),
-                Reply::Failed { reason } => return Err(CoreError::network(reason)),
+                // The receiver's own words stay out of the UI and notifications.
+                Reply::Failed { .. } => {
+                    return Err(CoreError::network("the receiving device stopped"));
+                }
                 other => return Err(unexpected(&other)),
             }
         }
@@ -804,6 +818,55 @@ impl Inner {
         Ok((items, total))
     }
 
+    /// Decides whether to consider an offer at all, and what it really holds.
+    /// Contacts may offer; a stranger only while this device is visible to
+    /// everyone and lists it in Nearby. Pending offers are capped. The items
+    /// shown are read from the sender's collection (sizes verified), and an
+    /// offer whose own list disagrees is refused.
+    async fn check_offer(
+        self: &Arc<Self>,
+        peer: EndpointId,
+        offer: OfferMsg,
+    ) -> Option<CheckedOffer> {
+        let contact = self.contacts.get(&ContactId(peer.to_string()));
+        let visible = self.settings.get().discoverability == Discoverability::Everyone;
+        let from = match &contact {
+            Some(c) if !c.blocked => Recipient::Contact { id: c.id.clone() },
+            None if visible && self.nearby.lists(peer) => Recipient::Nearby {
+                device_id: peer.to_string(),
+            },
+            _ => return None,
+        };
+        let (total_waiting, from_peer) = self.transfers.offers_waiting(peer);
+        if total_waiting >= MAX_OFFERS_WAITING || from_peer >= MAX_OFFERS_PER_DEVICE {
+            return None;
+        }
+        let root = offer.root.parse::<Hash>().ok()?;
+        let named_safely = offer
+            .items
+            .iter()
+            .all(|i| !i.name.contains('/') && safe_relative_path(&i.name).is_ok());
+        if offer.items.is_empty() || !named_safely {
+            return None;
+        }
+        let conn = self
+            .blob_conn(Some((peer, offer.addr.clone())))
+            .await
+            .ok()?;
+        let (items, total) = self.fetch_listing(&conn, root).await.ok()?;
+        if items != offer.items {
+            return None;
+        }
+        Some(CheckedOffer {
+            from,
+            contact,
+            root,
+            items,
+            total,
+            addr: offer.addr,
+        })
+    }
+
     /// Handles an `Offer` from `conn`'s device.
     pub(crate) async fn on_offer(
         self: &Arc<Self>,
@@ -812,35 +875,25 @@ impl Inner {
         mut send: SendStream,
         mut recv: iroh::endpoint::RecvStream,
     ) {
-        let OfferMsg {
-            transfer,
-            items,
-            root,
-            addr,
-        } = offer;
         let peer = conn.remote_id();
-        let contact = self.contacts.get(&ContactId(peer.to_string()));
-        let from = match &contact {
-            Some(c) if !c.blocked => Recipient::Contact { id: c.id.clone() },
-            None if self.settings.get().discoverability == Discoverability::Everyone => {
-                Recipient::Nearby {
-                    device_id: peer.to_string(),
-                }
-            }
-            _ => {
-                let _ = wire::write(&mut send, &Reply::Refused).await;
-                return;
-            }
-        };
-        let (Ok(root), Ok(mut cancel)) = (
-            root.parse::<Hash>(),
-            self.transfers.begin(&transfer, vec![peer]),
-        ) else {
+        let Some(CheckedOffer {
+            from,
+            contact,
+            root,
+            items,
+            total,
+            addr,
+        }) = self.check_offer(peer, offer).await
+        else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
-        let id = transfer;
-        let total = items.iter().map(|i| i.size).sum();
+        // A local id: the sender's id names its own transfer, not this one.
+        let id = TransferId::random();
+        let Ok(mut cancel) = self.transfers.begin(&id, vec![peer]) else {
+            let _ = wire::write(&mut send, &Reply::Refused).await;
+            return;
+        };
         let offered = items.clone();
         self.transfers.change(
             &id,
@@ -1219,6 +1272,16 @@ fn numbered(name: &str, n: u32) -> String {
     } else {
         format!("{dir}/{file}")
     }
+}
+
+/// An offer worth asking about, with what its collection really holds.
+struct CheckedOffer {
+    from: Recipient,
+    contact: Option<Contact>,
+    root: Hash,
+    items: Vec<ItemSummary>,
+    total: u64,
+    addr: EndpointAddr,
 }
 
 /// Where a receive fetches from.
