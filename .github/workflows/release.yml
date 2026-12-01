@@ -1,0 +1,183 @@
+# How to cut a release, and the signing secrets: AGENTS.md, "Releases".
+name: Cut release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without the "v", for example 0.8.0 or 0.8.0-rc.1
+        required: true
+        type: string
+      dry_run:
+        description: Build everything, but push nothing and create no release
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  # Reaches scripts only as "$VERSION", never pasted into them; `prepare` validates it.
+  VERSION: ${{ inputs.version }}
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# Nothing is pushed until every build has passed: each job applies the version to
+# its own checkout, and `draft` commits the same change.
+# TODO(waft): add macOS and Linux jobs once #29 lands.
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the branch, version and tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" != branch ]; then
+            echo "::error::Run this from a branch."
+            exit 1
+          fi
+          node scripts/release.mjs check
+          node scripts/release.mjs set "$VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"; then
+            echo "::error::Tag v$VERSION already exists."
+            exit 1
+          fi
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: node scripts/release.mjs set "$VERSION"
+      - run: pnpm install --frozen-lockfile
+      - name: Build installers
+        run: |
+          # MSI only takes numeric versions, so a pre-release ships NSIS alone.
+          case "$VERSION" in
+            *-*) bundles=nsis ;;
+            *) bundles=nsis,msi ;;
+          esac
+          pnpm tauri build --bundles "$bundles"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.collect.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Android NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - run: node scripts/release.mjs set "$VERSION"
+      - run: pnpm install --frozen-lockfile
+      - name: Build APK and AAB
+        env:
+          KEYSTORE_BASE64: ${{ secrets.WAFT_KEYSTORE_BASE64 }}
+          WAFT_KEYSTORE_PASSWORD: ${{ secrets.WAFT_KEYSTORE_PASSWORD }}
+          WAFT_KEY_ALIAS: ${{ secrets.WAFT_KEY_ALIAS }}
+          WAFT_KEY_PASSWORD: ${{ secrets.WAFT_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$WAFT_KEYSTORE_PASSWORD" ] &&
+            [ -n "$WAFT_KEY_ALIAS" ] && [ -n "$WAFT_KEY_PASSWORD" ]; then
+            export WAFT_KEYSTORE_PATH="$RUNNER_TEMP/waft.keystore"
+            base64 --decode <<< "$KEYSTORE_BASE64" > "$WAFT_KEYSTORE_PATH"
+          else
+            echo "::warning::Android signing secrets are missing, so this build is unsigned."
+          fi
+          pnpm tauri android build --apk --aab
+      - name: Collect the files
+        id: collect
+        # Ask the APK itself, so the release notes can't claim a signature it lacks.
+        run: |
+          outputs=src-tauri/gen/android/app/build/outputs
+          apk=$(find "$outputs/apk" -path '*/release/*' -name '*.apk')
+          aab=$(find "$outputs/bundle" -name '*.aab')
+          apksigner=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          if "$apksigner" verify "$apk"; then
+            signed=true suffix=
+          elif [ -f "$RUNNER_TEMP/waft.keystore" ]; then
+            echo "::error::The signing secrets are set, but the APK is not signed."
+            exit 1
+          else
+            signed=false suffix=-unsigned
+          fi
+          mkdir dist-android
+          cp "$apk" "dist-android/Waft_${VERSION}_android$suffix.apk"
+          cp "$aab" "dist-android/Waft_${VERSION}_android$suffix.aab"
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist-android/
+          if-no-files-found: error
+
+  draft:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: true
+      - name: Release notes
+        env:
+          ANDROID_SIGNED: ${{ needs.android.outputs.signed }}
+        run: |
+          node scripts/release.mjs notes "$ANDROID_SIGNED" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          find "$RUNNER_TEMP/artifacts" -type f -printf '%f %s bytes\n' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Tag and draft the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release.mjs set "$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git diff --quiet || git commit -am "chore: release v$VERSION"
+          git tag "v$VERSION"
+          # Both or neither; rejected if the branch moved while building.
+          git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/v$VERSION"
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          mapfile -t files < <(find "$RUNNER_TEMP/artifacts" -type f)
+          gh release create "v$VERSION" "${files[@]}" --verify-tag --draft "${prerelease[@]}" \
+            --title "Waft $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
