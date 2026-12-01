@@ -399,15 +399,16 @@ impl Transfers {
     }
 
     /// The only way transfer events leave this module: History records each one
-    /// before the UI hears about it.
+    /// before the UI hears about it. A transfer is in History before it stops
+    /// running, so no one sees it as neither (the Outbox would send it again).
     pub(crate) fn emit(&self, event: TransferEvent) {
+        self.history.record(&event);
         if let TransferChange::Finished { .. } = &event.change {
             let mut running = lock(&self.running);
             if running.remove(&event.id).is_some() && running.is_empty() {
                 self.platform.keep_alive(false);
             }
         }
-        self.history.record(&event);
         self.events.emit(CoreEvent::Transfer(event));
     }
 
@@ -1780,6 +1781,66 @@ mod tests {
         }
         fn notify(&self, _: crate::platform::Notification) {}
         fn keep_alive(&self, _: bool) {}
+    }
+
+    /// Reports, when the last transfer stops running, whether History had
+    /// already recorded it: the Outbox reads both and tells "still running" from
+    /// "ended" by the first, then looks the outcome up in the second.
+    struct Watch {
+        history: Arc<History>,
+        id: TransferId,
+        recorded: Mutex<Option<bool>>,
+    }
+
+    impl Platform for Watch {
+        fn default_device_name(&self) -> String {
+            String::new()
+        }
+        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn notify(&self, _: crate::platform::Notification) {}
+        fn keep_alive(&self, on: bool) {
+            if !on {
+                *lock(&self.recorded) = Some(self.history.get(&self.id).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_transfer_is_in_history_before_it_stops_running() {
+        let events = EventBus::new();
+        let history = Arc::new(History::load(
+            Arc::new(crate::platform::MemoryStorage::default()),
+            events.clone(),
+        ));
+        let id = TransferId("t".into());
+        let platform = Arc::new(Watch {
+            history: history.clone(),
+            id: id.clone(),
+            recorded: Mutex::new(None),
+        });
+        let transfers = Transfers::new(events, history, platform.clone());
+        transfers.begin(&id, vec![]).unwrap();
+        transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Send,
+                items: vec![],
+                recipients: vec![],
+            },
+        );
+        transfers.change(
+            &id,
+            TransferChange::Finished {
+                outcome: TransferOutcome::Completed,
+            },
+        );
+        assert!(!transfers.is_running(&id));
+        assert_eq!(*lock(&platform.recorded), Some(true));
     }
 
     #[test]
