@@ -1,0 +1,259 @@
+package app.usewaft.android
+
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import android.webkit.WebView
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import app.tauri.annotation.ActivityCallback
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+@InvokeArg
+class PickArgs {
+  var media: Boolean = false
+}
+
+@InvokeArg
+class ActiveArgs {
+  var active: Boolean = false
+}
+
+@InvokeArg
+class SaveArgs {
+  lateinit var path: String
+  lateinit var name: String
+  var treeUri: String? = null
+}
+
+/**
+ * Android services for the Rust shell (`src-tauri/src/android.rs`): network
+ * changes, shares from other apps, system pickers, saving received files and
+ * the background presence service.
+ */
+@TauriPlugin
+class WaftPlugin(private val activity: Activity) : Plugin(activity) {
+  /** Implemented in Rust; tells the iroh endpoint the network changed. */
+  private external fun nativeNetworkChanged()
+
+  /** Implemented in Rust; a JSON array of SendItems another app shared. */
+  private external fun nativeItemsShared(json: String)
+
+  private val handler = Handler(Looper.getMainLooper())
+  private val notifyNetwork = Runnable { nativeNetworkChanged() }
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+  override fun load(webView: WebView) {
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) = networkChanged()
+      override fun onLost(network: Network) = networkChanged()
+      override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
+        networkChanged()
+    }
+    activity.getSystemService(ConnectivityManager::class.java)
+      .registerDefaultNetworkCallback(callback)
+    networkCallback = callback
+    handleShare(activity.intent)
+  }
+
+  override fun onDestroy(activity: AppCompatActivity) {
+    networkCallback?.let {
+      activity.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
+    }
+    networkCallback = null
+  }
+
+  /** A Wi-Fi hand-over fires several callbacks; report once, 500 ms after the last. */
+  private fun networkChanged() {
+    handler.removeCallbacks(notifyNetwork)
+    handler.postDelayed(notifyNetwork, 500)
+  }
+
+  override fun onNewIntent(intent: Intent) = handleShare(intent)
+
+  private fun handleShare(intent: Intent?) {
+    val uris = when (intent?.action) {
+      Intent.ACTION_SEND ->
+        listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+      Intent.ACTION_SEND_MULTIPLE ->
+        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+          .orEmpty()
+      else -> return
+    }
+    // Handled: a configuration change must not deliver it again.
+    intent.action = null
+    if (uris.isNotEmpty()) nativeItemsShared(JSONArray(uris.map(::describe)).toString())
+  }
+
+  /** A content URI as the core's SendItem JSON. */
+  private fun describe(uri: Uri): JSONObject {
+    var name = uri.lastPathSegment ?: "file"
+    var size = 0L
+    val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+    activity.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+      if (cursor.moveToFirst()) {
+        cursor.getString(0)?.let { name = it }
+        if (!cursor.isNull(1)) size = cursor.getLong(1)
+      }
+    }
+    val source = JSONObject().put("kind", "path").put("path", uri.toString())
+    return JSONObject().put("name", name).put("size", size).put("source", source)
+  }
+
+  @Command
+  fun pickFiles(invoke: Invoke) {
+    val args = invoke.parseArgs(PickArgs::class.java)
+    val intent = if (args.media) {
+      ActivityResultContracts.PickMultipleVisualMedia()
+        .createIntent(activity, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+    } else {
+      Intent(Intent.ACTION_OPEN_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        .setType("*/*")
+        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    }
+    startActivityForResult(invoke, intent, "pickedFiles")
+  }
+
+  @ActivityCallback
+  fun pickedFiles(invoke: Invoke, result: ActivityResult) {
+    val data = result.data
+    val uris = if (result.resultCode != Activity.RESULT_OK || data == null) {
+      emptyList()
+    } else {
+      data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } }
+        ?: listOfNotNull(data.data)
+    }
+    // Keep read access across restarts so an Outbox send can still read them.
+    uris.forEach { uri ->
+      try {
+        activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      } catch (_: SecurityException) {
+        // Not persistable (older photo picker fallback): readable while the app runs.
+      }
+    }
+    val response = JSObject()
+    response.put("items", JSONArray(uris.map(::describe)))
+    invoke.resolve(response)
+  }
+
+  @Command
+  fun pickDirectory(invoke: Invoke) {
+    startActivityForResult(invoke, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), "pickedDirectory")
+  }
+
+  @ActivityCallback
+  fun pickedDirectory(invoke: Invoke, result: ActivityResult) {
+    val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
+    uri?.let {
+      activity.contentResolver.takePersistableUriPermission(
+        it,
+        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+      )
+    }
+    val response = JSObject()
+    response.put("uri", uri?.toString())
+    invoke.resolve(response)
+  }
+
+  /** Moves a received file from app storage into Downloads or a picked folder. */
+  @Command
+  fun saveReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(SaveArgs::class.java)
+    Thread {
+      try {
+        val response = JSObject()
+        response.put("uri", save(args).toString())
+        invoke.resolve(response)
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "could not save ${args.name}")
+      }
+    }.start()
+  }
+
+  private fun save(args: SaveArgs): Uri {
+    val resolver = activity.contentResolver
+    val extension = args.name.substringAfterLast('.', "").lowercase()
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+      ?: "application/octet-stream"
+    val pending = args.treeUri == null && Build.VERSION.SDK_INT >= 29
+    val target: Uri = when {
+      args.treeUri != null -> {
+        val tree = Uri.parse(args.treeUri)
+        val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        DocumentsContract.createDocument(resolver, dir, mime, args.name)
+      }
+      pending -> {
+        val values = ContentValues().apply {
+          put(MediaStore.Downloads.DISPLAY_NAME, args.name)
+          put(MediaStore.Downloads.MIME_TYPE, mime)
+          put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+      }
+      else -> {
+        // Android 9 and older: the public folder, with WRITE_EXTERNAL_STORAGE.
+        @Suppress("DEPRECATION")
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        dir.mkdirs()
+        Uri.fromFile(freeFile(dir, args.name))
+      }
+    } ?: error("could not create ${args.name}")
+
+    val source = File(args.path)
+    resolver.openOutputStream(target)!!.use { out -> source.inputStream().use { it.copyTo(out) } }
+    if (pending) {
+      resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+    }
+    // Only after a full copy, so a failure never loses the file.
+    source.delete()
+    return target
+  }
+
+  /** `name`, or `name (2)`, `name (3)`… so an existing download is never overwritten. */
+  private fun freeFile(dir: File, name: String): File {
+    val stem = name.substringBeforeLast('.')
+    val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+    var file = File(dir, name)
+    var n = 2
+    while (file.exists()) file = File(dir, "$stem ($n)$ext").also { n++ }
+    return file
+  }
+
+  @Command
+  fun setBackgroundService(invoke: Invoke) {
+    val args = invoke.parseArgs(ActiveArgs::class.java)
+    val intent = Intent(activity, PresenceService::class.java)
+    try {
+      if (args.active) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
+      invoke.resolve()
+    } catch (e: Exception) {
+      // Android 12+ refuses to start one from the background; the next change retries.
+      invoke.reject(e.message ?: "background service refused")
+    }
+  }
+}

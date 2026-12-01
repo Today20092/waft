@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar icon: the plane from docs/brand/assets/tray-white.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M6,28 L58,8 L32,38 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M32,38 L58,8 L44,56 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M32,38 L30,52 L38,46 Z" />
+</vector>
