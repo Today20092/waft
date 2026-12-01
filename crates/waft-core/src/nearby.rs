@@ -32,6 +32,15 @@ pub struct NearbyUnavailable {
     pub reason: String,
 }
 
+/// At most this many devices are listed, looked up at once, and remembered.
+#[cfg_attr(
+    target_family = "wasm",
+    expect(dead_code, reason = "no mDNS in browsers")
+)]
+const MAX_DEVICES: usize = 64;
+const MAX_LOOKUPS: usize = 8;
+const MAX_ASKED: usize = 256;
+
 pub(crate) struct Nearby {
     events: EventBus,
     devices: Mutex<Vec<NearbyDevice>>,
@@ -66,7 +75,9 @@ impl Nearby {
     )]
     fn should_ask(&self, id: &str, version: &Option<String>) -> bool {
         let unchanged = lock(&self.asked).get(id) == Some(version);
-        !unchanged && lock(&self.asking).insert(id.to_owned())
+        let mut asking = lock(&self.asking);
+        // A device skipped while busy is asked at its next announcement.
+        !unchanged && asking.len() < MAX_LOOKUPS && asking.insert(id.to_owned())
     }
 
     /// A lookup ended; `answered` is false when it never reached the device.
@@ -77,7 +88,13 @@ impl Nearby {
     fn asked(&self, id: &str, version: Option<String>, answered: bool) {
         lock(&self.asking).remove(id);
         if answered {
-            lock(&self.asked).insert(id.to_owned(), version);
+            let mut asked = lock(&self.asked);
+            if asked.len() >= MAX_ASKED && !asked.contains_key(id) {
+                // shortcut: forget everyone rather than track age; they are
+                // asked again at their next announcement.
+                asked.clear();
+            }
+            asked.insert(id.to_owned(), version);
         }
     }
 
@@ -224,11 +241,14 @@ impl Inner {
                     name: profile.name,
                     photo: profile.photo,
                 };
-                self.nearby
-                    .edit(|d| match d.iter_mut().find(|d| d.id == device.id) {
+                self.nearby.edit(|d| {
+                    let full = d.len() >= MAX_DEVICES;
+                    match d.iter_mut().find(|d| d.id == device.id) {
                         Some(listed) => *listed = device,
-                        None => d.push(device),
-                    });
+                        None if !full => d.push(device),
+                        None => {}
+                    }
+                });
                 true
             }
             // It hides from strangers now: stop showing it.
@@ -283,5 +303,23 @@ mod tests {
             nearby.should_ask("d", &Some("v2".into())),
             "unreachable isn't remembered"
         );
+    }
+
+    #[test]
+    fn lookups_and_memory_are_bounded() {
+        let nearby = Nearby::new(EventBus::new());
+        for i in 0..MAX_LOOKUPS {
+            assert!(nearby.should_ask(&format!("d{i}"), &None));
+        }
+        assert!(!nearby.should_ask("one-more", &None), "at most 8 at once");
+        for i in 0..MAX_LOOKUPS {
+            nearby.asked(&format!("d{i}"), None, true);
+        }
+        for i in 0..MAX_ASKED * 2 {
+            let id = format!("e{i}");
+            assert!(nearby.should_ask(&id, &None));
+            nearby.asked(&id, None, true);
+        }
+        assert!(lock(&nearby.asked).len() <= MAX_ASKED);
     }
 }

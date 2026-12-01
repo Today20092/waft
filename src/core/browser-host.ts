@@ -4,6 +4,7 @@
 
 import { browserFile } from '@/lib/browser-files'
 import { type BrowserSink, createBrowserSink } from '@/lib/browser-save'
+import { request } from '@/lib/idb'
 
 /** The object `WaftCore.start` receives. */
 export type BrowserHost = {
@@ -14,7 +15,7 @@ export type BrowserHost = {
 	/** A picked or dropped `File`, by the handle in `ItemSource::Browser`. */
 	openFile(handle: number): File | undefined
 	/** Where a `ReceiveSink::Browser` receive writes. */
-	createSink(): BrowserSink
+	createSink(): Promise<BrowserSink>
 }
 
 const DB_NAME = 'waft'
@@ -23,13 +24,6 @@ const STORE = 'secrets'
 const KEY_ID = '#key'
 
 type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer }
-
-function request<T>(req: IDBRequest<T>): Promise<T> {
-	return new Promise((resolve, reject) => {
-		req.onsuccess = () => resolve(req.result)
-		req.onerror = () => reject(req.error)
-	})
-}
 
 function openDb(): Promise<IDBDatabase> {
 	const open = indexedDB.open(DB_NAME, 1)
