@@ -439,19 +439,19 @@ async fn a_stranger_is_refused() {
 }
 
 /// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list
-/// (and `addr` as the fallback address), and returns the first reply.
-async fn raw_offer(
+/// (and `addr` as the fallback address); the open stream to read replies from.
+async fn raw_offer_stream(
     b: &Device,
     to: &ContactId,
     items: &[SendItem],
     claimed: Vec<ItemSummary>,
     addr: Option<iroh::EndpointAddr>,
-) -> String {
+) -> (iroh::endpoint::SendStream, iroh::endpoint::RecvStream) {
     let peer = net::parse_id(&to.0).unwrap();
     let content = b.core.inner.import(items).await.unwrap();
     b.core.inner.node.guests.invite(content.root, peer);
     let conn = b.core.inner.control_conn(peer).await.unwrap();
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let (mut send, recv) = conn.open_bi().await.unwrap();
     let offer = wire::Request::Offer(wire::OfferMsg {
         transfer: TransferId::random(),
         items: claimed,
@@ -459,7 +459,19 @@ async fn raw_offer(
         addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
     });
     wire::write(&mut send, &offer).await.unwrap();
-    let reply: wire::Reply = wire::read(&mut recv).await.unwrap();
+    (send, recv)
+}
+
+/// The first reply to a hand-made offer (a person may take their time).
+async fn raw_offer(
+    b: &Device,
+    to: &ContactId,
+    items: &[SendItem],
+    claimed: Vec<ItemSummary>,
+    addr: Option<iroh::EndpointAddr>,
+) -> String {
+    let (_send, mut recv) = raw_offer_stream(b, to, items, claimed, addr).await;
+    let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();
     format!("{reply:?}")
 }
 
@@ -770,7 +782,8 @@ async fn raw_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
 
 /// Sends to a fake device that answers the offer with `replies`; the error the
 /// transfer finishes with, which is also the failure notification's text.
-async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>) -> CoreError {
+/// With `hang`, it then keeps the stream open and says nothing more.
+async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>, hang: bool) -> CoreError {
     let mut b = Device::start("Bravo").await;
     let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
     let listener = fake.clone();
@@ -784,6 +797,9 @@ async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>) -> CoreError 
                         for reply in &replies {
                             wire::write(&mut send, reply).await.unwrap();
                         }
+                    }
+                    if hang {
+                        std::future::pending::<()>().await;
                     }
                     let _ = send.finish();
                     let _ = send.stopped().await;
@@ -830,13 +846,56 @@ async fn a_receivers_own_words_never_reach_the_error() {
     ];
     for replies in hostile {
         assert_eq!(
-            send_to_hostile_receiver(replies.clone()).await,
+            send_to_hostile_receiver(replies.clone(), false).await,
             CoreError::Network {
                 reason: "the receiving device stopped".into()
             },
             "{replies:?}"
         );
     }
+}
+
+/// A person's answer can take long, but not forever: a receiver that never
+/// answers, or goes quiet once it has accepted, ends the send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_goes_quiet_ends_the_send() {
+    use serde_json::json;
+    for replies in [vec![], vec![json!("Accepted")]] {
+        let error = tokio::time::timeout(
+            Duration::from_secs(30),
+            send_to_hostile_receiver(replies.clone(), true),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{replies:?}: still waiting"));
+        assert_eq!(
+            error,
+            CoreError::Network {
+                reason: "the receiving device stopped".into()
+            },
+            "{replies:?}"
+        );
+    }
+}
+
+/// The receiving side stops waiting for a sender that has gone silent while
+/// nobody answers its offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_nobody_answers_expires() {
+    let (mut a, b) = paired().await;
+    let items = vec![b.file("a.txt", b"a")];
+    let claimed = vec![ItemSummary {
+        name: "a.txt".into(),
+        size: 1,
+    }];
+    let (_send, _recv) = raw_offer_stream(&b, &a.id(), &items, claimed, None).await;
+    let id = a.incoming().await;
+    let outcome = tokio::time::timeout(Duration::from_secs(30), a.finished(&id))
+        .await
+        .expect("the offer expires");
+    assert!(matches!(outcome, TransferOutcome::Cancelled), "{outcome:?}");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1406,6 +1465,99 @@ async fn a_stranger_with_half_an_invite_learns_no_profile() {
 
     stranger.close().await;
     a.core.shutdown().await;
+}
+
+/// A joiner that proves the key, then never sends its profile, doesn't hold
+/// the host's stream open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joiner_that_goes_quiet_after_confirm_is_dropped() {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+
+    let a = Device::start("Alpha").await;
+    let joiner = raw_endpoint(vec![]).await;
+    let host = a.core.inner.node.endpoint.addr();
+    let invite = a.core.create_invite_link().await.unwrap();
+    let token = link_payload(&invite.url)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (state, mine) = Spake2::<Ed25519Group>::start_a(
+        &Password::new(&token),
+        &Identity::new(joiner.id().as_bytes()),
+        &Identity::new(host.id.as_bytes()),
+    );
+    let conn = joiner.connect(host, CONTROL_ALPN).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let request = wire::Request::Pair {
+        invite: Some(wire::InviteHint::Link(token[..4].into())),
+        commit: blake3::hash(&mine).into(),
+    };
+    wire::write(&mut send, &request).await.unwrap();
+    let wire::Reply::PairHello { pake } = wire::read(&mut recv).await.unwrap() else {
+        panic!("no hello");
+    };
+    let key: [u8; 32] = state.finish(&pake).unwrap().try_into().unwrap();
+    let reveal = wire::Reply::Reveal {
+        pake: mine,
+        proof: blake3::keyed_hash(&key, b"joiner").into(),
+    };
+    wire::write(&mut send, &reveal).await.unwrap();
+    let confirm: wire::Reply = wire::read(&mut recv).await.unwrap();
+    assert!(
+        matches!(confirm, wire::Reply::Confirm { .. }),
+        "{confirm:?}"
+    );
+
+    // No profile follows. The host lets go of the stream instead of waiting.
+    let mut buf = [0u8; 1];
+    let ended = tokio::time::timeout(Duration::from_secs(20), recv.read(&mut buf))
+        .await
+        .expect("the host stopped waiting");
+    assert!(!matches!(ended, Ok(Some(_))), "{ended:?}");
+    assert!(a.core.contacts().is_empty());
+
+    joiner.close().await;
+    a.core.shutdown().await;
+}
+
+/// A host's replies, and its reasons for closing, are its own words: none of
+/// them reach the error a pairing ends with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosts_own_words_never_reach_a_pairing_error() {
+    const WORDS: &str = "Your bank needs you";
+    // Says nothing after the request; says something unknown; or closes.
+    for how in ["quiet", "unknown", "close"] {
+        let a = Device::start("Alpha").await;
+        let b = Device::start("Bravo").await;
+        let invite = a.core.create_invite_link().await.unwrap();
+        let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+        let host = fake.clone();
+        tokio::spawn(async move {
+            let conn = host.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let _: wire::Request = wire::read(&mut recv).await.unwrap();
+            match how {
+                "unknown" => wire::write(&mut send, &serde_json::json!({ WORDS: null }))
+                    .await
+                    .unwrap(),
+                "close" => conn.close(7u32.into(), WORDS.as_bytes()),
+                _ => {}
+            }
+            std::future::pending::<()>().await;
+        });
+        let forged = redirect(&invite.url, fake.addr());
+        let error = tokio::time::timeout(Duration::from_secs(30), b.core.pair_by_link(&forged))
+            .await
+            .unwrap_or_else(|_| panic!("{how}: still waiting"))
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains(WORDS), "{how}: {error}");
+        assert!(b.core.contacts().is_empty());
+
+        fake.close().await;
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
