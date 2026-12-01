@@ -90,6 +90,10 @@ impl Inner {
         #[cfg(not(target_family = "wasm"))]
         {
             let advertise = value != Discoverability::Off;
+            if value != Discoverability::Everyone {
+                // Strangers aren't looked up any more; don't keep showing them.
+                self.nearby.edit(Vec::clear);
+            }
             match self.node.mdns.set(&self.node.endpoint, advertise) {
                 Ok(()) => self.nearby.set_unavailable(None),
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
@@ -137,7 +141,8 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>) {
                         || this.contacts.get(&crate::ContactId(id)).is_some()
                         || peer == this.node.endpoint.id();
                     if !known {
-                        n0_future::task::spawn(async move { this.look_up(peer).await });
+                        let addr = endpoint_info.into_endpoint_addr();
+                        n0_future::task::spawn(async move { this.look_up(addr).await });
                     }
                 }
                 Some(DiscoveryEvent::Expired { endpoint_id }) => {
@@ -154,8 +159,14 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>) {
 #[cfg(not(target_family = "wasm"))]
 impl Inner {
     /// Asks a discovered device for its profile and lists it if it answers.
-    async fn look_up(self: std::sync::Arc<Self>, peer: iroh::EndpointId) {
-        let connect = self.node.endpoint.connect(peer, crate::CONTROL_ALPN);
+    /// Only a device visible to everyone looks others up: saying hello sends
+    /// this device's id, name and photo.
+    pub(crate) async fn look_up(self: std::sync::Arc<Self>, addr: iroh::EndpointAddr) {
+        if self.settings.get().discoverability != Discoverability::Everyone {
+            return;
+        }
+        let peer = addr.id;
+        let connect = self.node.endpoint.connect(addr, crate::CONTROL_ALPN);
         let Ok(Ok(conn)) =
             n0_future::time::timeout(std::time::Duration::from_secs(5), connect).await
         else {
