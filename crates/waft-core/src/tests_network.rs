@@ -633,19 +633,60 @@ async fn a_link_opens_its_share_and_nothing_else() {
             .is_err(),
         "another hash in the sender's store stays closed"
     );
+    fetch(iroh_blobs::HashAndFormat::hash_seq(ticket.hash()))
+        .await
+        .expect("the share opens");
     assert!(
-        fetch(iroh_blobs::HashAndFormat::raw(ticket.hash()))
+        mine.blobs()
+            .has(iroh_blobs::Hash::new(b"shared"))
             .await
-            .is_ok()
+            .unwrap(),
+        "the shared file comes with it"
     );
-    let observed: Vec<_> = n0_future::StreamExt::collect(mine.remote().observe(
+    // The first answer: an observe that is let in would never end.
+    let mut observed = Box::pin(mine.remote().observe(
         conn.clone(),
         iroh_blobs::protocol::ObserveRequest::new(other.hash()),
-    ))
-    .await;
+    ));
+    let first = n0_future::StreamExt::next(&mut observed).await;
     assert!(
-        observed.iter().all(|r| r.is_err()),
-        "observe is refused: {observed:?}"
+        matches!(first, Some(Err(_))),
+        "observe is refused: {first:?}"
+    );
+    // Refused even for the shared hash: a link only takes plain `get`.
+    let many = [ticket.hash()].into_iter().collect();
+    assert!(
+        mine.remote()
+            .execute_get_many(conn.clone(), many)
+            .complete()
+            .await
+            .is_err(),
+        "get_many is refused"
+    );
+    // Bigger than a QUIC stream window, so a refusal reaches the pusher.
+    let pushed = mine.add_bytes(vec![7; 8 << 20]).temp_tag().await.unwrap();
+    let push = iroh_blobs::protocol::PushRequest::new(
+        pushed.hash(),
+        iroh_blobs::protocol::GetRequest::blob(pushed.hash()).ranges,
+    );
+    assert!(
+        mine.remote()
+            .execute_push(conn.clone(), push)
+            .complete()
+            .await
+            .is_err(),
+        "push is refused"
+    );
+    assert!(
+        !b.core
+            .inner
+            .node
+            .store
+            .blobs()
+            .has(pushed.hash())
+            .await
+            .unwrap(),
+        "nothing lands in the sender's store"
     );
 
     b.core.cancel_transfer(&sent).unwrap();
