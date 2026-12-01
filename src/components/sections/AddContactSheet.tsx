@@ -330,7 +330,8 @@ function LinkTab({
 	)
 }
 
-const FIRST_SCAN_MS = 5000
+/** How long to look before offering another way to pair. */
+const FIRST_SCAN_MS = 10_000
 
 function NearbyTab({
 	onSent,
@@ -367,13 +368,12 @@ function NearbyTab({
 				: undefined
 		if (!blocked && !scanned)
 			return <Waiting title={t('contacts.add.nearbyScanning')} />
-		// Phones show a QR to the person beside them; desktops share a link.
-		const qr = {
-			label: t('contacts.add.showQr'),
+		const withCode = {
+			label: t('contacts.add.pairWithCode'),
 			onClick: () => onFallback('qr'),
 		}
-		const link = {
-			label: t('contacts.add.shareLink'),
+		const withLink = {
+			label: t('contacts.add.shareInvite'),
 			onClick: () => onFallback('link'),
 		}
 		return (
@@ -385,12 +385,9 @@ function NearbyTab({
 						: t('contacts.add.nearbyBrowserDetails')
 				}
 				scanning={!blocked}
-				primary={IS_MOBILE ? qr : link}
-				secondary={
-					IS_MOBILE
-						? link
-						: { label: t('contacts.add.typeCode'), onClick: qr.onClick }
-				}
+				// Phones show a code to the person beside them; desktops share a link.
+				primary={IS_MOBILE ? withCode : withLink}
+				secondary={IS_MOBILE ? withLink : withCode}
 			/>
 		)
 	}
