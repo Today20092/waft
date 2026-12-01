@@ -1,10 +1,13 @@
+import { useEffect, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import { errorMessage, useContacts, usePrompts, useSettings } from '@/core'
 import { useTranslation } from '@/i18n'
+import { saveFolderName } from '@/lib/browser-save'
 import { toFace } from '@/lib/format'
 import { IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
+import { prepareSaveFolder } from './prepareSaveFolder'
 import { ReceiveConflictSheet } from './ReceiveConflictSheet'
 
 /** The sheets for the core's questions, on every screen. One at a time. */
@@ -25,10 +28,18 @@ export function CorePrompts() {
 
 	const { offer, pair, conflict } = prompts
 	const from = offer && contacts.find((c) => c.id === offer.from)
+	const [webFolder, setWebFolder] = useState<string>()
+	const offerId = offer?.id
+	// Read per offer: the folder can change on the Receive screen meanwhile.
+	useEffect(() => {
+		if (IS_WEB && offerId) void saveFolderName().then(setWebFolder)
+	}, [offerId])
 	const savesTo =
-		!IS_WEB && settings?.downloadDir.kind === 'path'
-			? settings.downloadDir.path
-			: t('receiveScreen.downloads')
+		(IS_WEB
+			? webFolder
+			: settings?.downloadDir.kind === 'path'
+				? settings.downloadDir.path
+				: undefined) ?? t('receiveScreen.downloads')
 
 	// Conflicts block a running receive, so they come first.
 	if (conflict)
@@ -64,7 +75,10 @@ export function CorePrompts() {
 						}
 					: null
 			}
-			onRespond={(accept) => fail(prompts.respondToOffer(accept))}
+			onRespond={(accept) => {
+				if (accept) void prepareSaveFolder()
+				fail(prompts.respondToOffer(accept))
+			}}
 		/>
 	)
 }
