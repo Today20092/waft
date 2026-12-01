@@ -28,6 +28,7 @@ export type {
 	TransferEvent,
 	TransferId,
 	TransferOutcome,
+	UpdateInfo,
 } from './bindings'
 
 import type {

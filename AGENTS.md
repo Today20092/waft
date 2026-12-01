@@ -46,6 +46,18 @@ If `main` moves during the run, the push is rejected: run it again. If it fails 
 
 Signing uses repo secrets only: `WAFT_KEYSTORE_BASE64` (`base64 -w0 <keystore>`), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. If any is missing, the Android files are built unsigned and the release notes say so. Windows installers and Linux packages are always unsigned, and the macOS app is ad-hoc signed and not notarized (signing isn't set up).
 
+### In-place updates (desktop)
+
+The desktop app checks `https://github.com/Today20092/waft/releases/latest/download/latest.json` when Settings opens and offers "Restart to update". Updates are signed with Waft's own minisign key, separate from the Android keystore. The public key in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) is a **placeholder**, and while it stays one the updater is off: no check, no prompt. The owner:
+
+1. Generates the key pair outside the repo: `pnpm tauri signer generate -w <folder>/waft-updater.key` (it asks for a password).
+2. Stores the private key file's contents and the password as repo secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and backs the key up: an app can only update to bundles signed with the key it shipped with, so losing it strands every install.
+3. Pastes the public key (the `.key.pub` file's contents) over the placeholder in `tauri.conf.json` and commits it. **Cut-release fails** if the secret is set and the placeholder is still there.
+
+With the secret set, the release builds updater bundles (`bundle.createUpdaterArtifacts`, switched on through `TAURI_CONFIG` only then, so CI and local builds need no key), signs them, and the draft job writes `latest.json` from the `.sig` files (`node scripts/release.mjs feed`). Without it, no `latest.json` is published and a warning says so.
+
+GitHub's `/releases/latest/` skips drafts and pre-releases: an rc is never offered to installed apps, and nothing is offered until the draft release is published. Never commit a private key.
+
 ## Build and test
 
 Set these first; C: is short on space and one target dir is shared:
