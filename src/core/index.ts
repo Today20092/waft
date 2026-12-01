@@ -8,9 +8,11 @@ export {
 export {
 	answer,
 	type IncomingOffer,
+	type NearbyUnavailable,
 	type PairRequest,
 	type PromptEvent,
 	type ReceiveConflict,
+	useNearbyUnavailable,
 	usePrompts,
 } from './prompts'
 export {

@@ -11,7 +11,13 @@ import {
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
-import { errorMessage, useClient, useContacts, useNearby } from '@/core'
+import {
+	errorMessage,
+	useClient,
+	useContacts,
+	useNearby,
+	useNearbyUnavailable,
+} from '@/core'
 import { useTranslation } from '@/i18n'
 import { copyText, toFace } from '@/lib/format'
 import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
@@ -334,8 +340,7 @@ function NearbyTab({
 	const { t } = useTranslation()
 	const client = useClient()
 	const devices = useNearby().data ?? []
-	// TODO(waft): Nearby reports why it can't run (no Wi-Fi, blocked multicast).
-	const unavailableReason: string | null = null
+	const unavailableReason = useNearbyUnavailable()?.reason ?? null
 	const [pending, setPending] = useState<string | null>(null)
 	const [scanned, setScanned] = useState(false)
 
@@ -365,7 +370,12 @@ function NearbyTab({
 		return (
 			<NearbyFallback
 				blocked={blocked}
-				details={unavailableReason}
+				details={
+					IS_NEARBY_CAPABLE
+						? unavailableReason
+						: t('contacts.add.nearbyBrowserDetails')
+				}
+				scanning={!blocked}
 				primary={IS_MOBILE ? qr : link}
 				secondary={
 					IS_MOBILE

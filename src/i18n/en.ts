@@ -176,6 +176,9 @@ export const en = {
 	'contacts.add.nearbyBlocked': "Nearby can't run on this network",
 	'contacts.add.nearbyFallbackBody': 'Share your code or a link instead.',
 	'contacts.add.nearbyDetails': 'Details',
+	'contacts.add.nearbyBrowserDetails':
+		"Browsers can't see other devices on your network. The Waft app can.",
+	'contacts.add.nearbyStillLooking': "Still looking. They'll show up here.",
 	'contacts.add.nearbyEmptyTitle': 'No one found yet',
 	'contacts.add.nearbyReasonWifi': 'Are you both on the same Wi-Fi?',
 	'contacts.add.nearbyReasonOpen': 'Is Waft open on their device?',
