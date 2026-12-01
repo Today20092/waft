@@ -20,7 +20,7 @@ export type SendAttempt = {
 }
 
 /** Paths from the native picker, as items for the core. */
-function pathItems(paths: string[]): SendItem[] {
+export function pathItems(paths: string[]): SendItem[] {
 	// TODO(waft): sizes come from the Platform file source once Transfer imports files.
 	return paths.map((path) => ({
 		name: baseName(path),
@@ -115,6 +115,9 @@ export function useSender() {
 		link,
 		pickFiles: (add = false) => pick(false, add),
 		pickFolder: (add = false) => pick(true, add),
+		/** Adds dropped items to the selection. */
+		addItems: (more: SendItem[]) =>
+			setItems((current) => [...current, ...more]),
 		send,
 		shareLink,
 		stopLink: async () => {

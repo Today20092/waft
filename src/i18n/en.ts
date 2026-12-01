@@ -21,6 +21,10 @@ export const en = {
 	'sendScreen.photos': 'Photos',
 	'sendScreen.files': 'Files',
 	'sendScreen.folder': 'Folder',
+	'sendScreen.dropLabel': 'Add files',
+	'sendScreen.dropHint': 'Drop files or folders here, or choose them',
+	'sendScreen.dropNow': 'Drop to add',
+	'sendScreen.choose': 'Choose what to send',
 	'sendScreen.pickWho': 'Pick who to send to',
 	'sendScreen.sendToOne': 'Send to {name}',
 	'sendScreen.sendToMany': {
