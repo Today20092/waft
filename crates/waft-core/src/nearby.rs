@@ -9,11 +9,11 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::Inner;
 use crate::error::Result;
 use crate::event::{CoreEvent, EventBus};
 use crate::platform::lock;
 use crate::settings::Discoverability;
+use crate::{DeviceKind, Inner};
 
 /// An unpaired device seen on the local network.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -23,6 +23,8 @@ pub struct NearbyDevice {
     pub name: String,
     #[serde(default)]
     pub photo: Option<String>,
+    #[serde(default)]
+    pub device_kind: DeviceKind,
 }
 
 /// Why Nearby can't run here (multicast blocked, no network).
@@ -240,6 +242,7 @@ impl Inner {
                     id,
                     name: profile.name,
                     photo: profile.photo,
+                    device_kind: profile.kind,
                 };
                 self.nearby.edit(|d| {
                     let full = d.len() >= MAX_DEVICES;

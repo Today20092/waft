@@ -15,11 +15,18 @@ export function formatFileSize(bytes: number): string {
 	return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
 }
 
+const KINDS = ['phone', 'tablet', 'browser'] as const
+
+/** A kind from a newer version, or none from an older one, reads as a computer. */
+function deviceKind(kind: string | undefined) {
+	return KINDS.find((k) => k === kind) ?? 'computer'
+}
+
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
-	// TODO(waft): device type once Contacts carries it.
 	return {
 		name: contact.name,
+		device: t(`device.kind.${deviceKind(contact.deviceKind)}`),
 		photo: contact.photo ?? undefined,
 		presence:
 			contact.kind === 'myDevice'

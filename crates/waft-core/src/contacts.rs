@@ -16,7 +16,6 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use specta::Type;
 use tokio::sync::{Notify, oneshot};
 
-use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
@@ -25,6 +24,7 @@ use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::Discoverability;
 use crate::text;
 use crate::wire::{self, InviteHint, Profile, Reply, Request};
+use crate::{DeviceKind, Inner};
 
 const KEY: &str = "contacts";
 const INVITE_TTL_MS: u64 = 10 * 60 * 1000;
@@ -79,6 +79,9 @@ pub struct Contact {
     /// The contact's own profile photo (an image data URL).
     #[serde(default)]
     pub photo: Option<String>,
+    /// What sort of device the contact says it is.
+    #[serde(default)]
+    pub device_kind: DeviceKind,
     /// The name was set here, so the contact's own profile name no longer replaces it.
     #[serde(default)]
     pub renamed: bool,
@@ -295,6 +298,7 @@ impl Contacts {
             c.online = true;
             c.last_seen_ms = Some(now_ms());
             c.photo = profile.photo;
+            c.device_kind = profile.kind;
             if !c.renamed
                 && let Ok(name) = valid_name(&profile.name)
             {
@@ -893,6 +897,7 @@ impl Inner {
             online: false,
             last_seen_ms: None,
             photo: None,
+            device_kind: profile.kind,
             renamed: false,
         });
         contact.blocked = false;
@@ -1054,6 +1059,7 @@ mod tests {
             online: true,
             last_seen_ms: None,
             photo: None,
+            device_kind: DeviceKind::default(),
             renamed: false,
         }
     }

@@ -15,6 +15,7 @@ const WAIT: Duration = Duration::from_secs(60);
 
 struct TestPlatform {
     name: String,
+    kind: DeviceKind,
     secrets: Mutex<Vec<(String, Vec<u8>)>>,
     data: tempfile::TempDir,
     downloads: tempfile::TempDir,
@@ -22,9 +23,10 @@ struct TestPlatform {
 }
 
 impl TestPlatform {
-    fn new(name: &str) -> Arc<Self> {
+    fn new(name: &str, kind: DeviceKind) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
+            kind,
             secrets: Mutex::default(),
             data: tempfile::tempdir().unwrap(),
             downloads: tempfile::tempdir().unwrap(),
@@ -36,6 +38,10 @@ impl TestPlatform {
 impl Platform for TestPlatform {
     fn default_device_name(&self) -> String {
         self.name.clone()
+    }
+
+    fn device_kind(&self) -> DeviceKind {
+        self.kind
     }
 
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
@@ -89,7 +95,11 @@ struct Device {
 
 impl Device {
     async fn start(name: &str) -> Self {
-        Self::open(TestPlatform::new(name), Arc::default()).await
+        Self::start_as(name, DeviceKind::Computer).await
+    }
+
+    async fn start_as(name: &str, kind: DeviceKind) -> Self {
+        Self::open(TestPlatform::new(name, kind), Arc::default()).await
     }
 
     /// Quits and starts again on the same saved state, on a new port.
@@ -240,8 +250,13 @@ async fn next_event<T>(
 
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
 async fn paired() -> (Device, Device) {
+    paired_as(DeviceKind::Computer).await
+}
+
+/// Like [`paired`], with the joining device `b` announcing itself as `kind`.
+async fn paired_as(kind: DeviceKind) -> (Device, Device) {
     let mut a = Device::start("Alpha").await;
-    let b = Device::start("Bravo").await;
+    let b = Device::start_as("Bravo", kind).await;
     let invite = a.core.create_invite_link().await.unwrap();
     assert_eq!(invite.code.len(), 9, "XXXX-XXXX");
     let host = async {
@@ -270,6 +285,15 @@ async fn paired() -> (Device, Device) {
     a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
         .await;
     (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_keeps_the_device_kind_its_profile_announced() {
+    let (a, b) = paired_as(DeviceKind::Phone).await;
+    let seen_by_a = a.core.contacts().into_iter().find(|c| c.id == b.id());
+    assert_eq!(seen_by_a.unwrap().device_kind, DeviceKind::Phone);
+    let seen_by_b = b.core.contacts().into_iter().find(|c| c.id == a.id());
+    assert_eq!(seen_by_b.unwrap().device_kind, DeviceKind::Computer);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1317,6 +1341,7 @@ fn redirect(link: &str, to: iroh::EndpointAddr) -> String {
 fn profile(name: &str) -> wire::Profile {
     wire::Profile {
         name: name.into(),
+        kind: DeviceKind::Computer,
         photo: None,
     }
 }
