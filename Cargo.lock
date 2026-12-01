@@ -6945,6 +6945,7 @@ dependencies = [
 name = "waft-core"
 version = "0.8.0"
 dependencies = [
+ "bao-tree",
  "blake3",
  "bytes",
  "data-encoding",

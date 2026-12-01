@@ -82,15 +82,20 @@ pub enum ItemData {
     Bytes(Vec<u8>),
 }
 
-/// Received files on their way into the browser. Paths use `/` and stay
+/// Received files on their way into the browser, one file at a time and in
+/// chunks, so a big file never has to fit in memory. Paths use `/` and stay
 /// inside the sink.
 pub trait FileSink: Send + Sync {
     /// Whether a file is already there, so the core can ask keep both or replace.
     fn exists(&self, path: String) -> BoxFuture<Result<bool>>;
-    /// Writes one whole file, replacing any file at `path`.
-    // shortcut: whole files in memory, like the browser's blob store; stream
-    // chunks if browser receives of very large files run out of memory.
-    fn write(&self, path: String, data: Vec<u8>) -> BoxFuture<Result<()>>;
+    /// Starts the file at `path`, replacing any file there once it closes.
+    fn open(&self, path: String) -> BoxFuture<Result<()>>;
+    /// Appends the next piece of the open file.
+    fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>>;
+    /// The open file is complete.
+    fn close(&self) -> BoxFuture<Result<()>>;
+    /// The receive failed: drop the open file, leaving nothing half-written.
+    fn abort(&self) -> BoxFuture<Result<()>>;
     /// Called once after the last file (closes a zip, for example).
     fn finish(&self) -> BoxFuture<Result<()>>;
 }
