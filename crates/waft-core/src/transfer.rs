@@ -1728,6 +1728,8 @@ fn gigabytes(n: u64) -> String {
 
 /// Bytes free on the disk holding `path` (or its nearest existing parent).
 #[cfg(unix)]
+// statvfs field widths differ by target (u32 on 32-bit, u64 on 64-bit Android).
+#[allow(clippy::useless_conversion)]
 fn free_space(path: &std::path::Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = path.ancestors().find(|p| p.exists())?;
