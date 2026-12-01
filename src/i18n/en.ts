@@ -36,9 +36,17 @@ export const en = {
 		other: 'Send to {name} and {count} others',
 	},
 	'sendScreen.shareLink': 'Share a link',
+	'shareLink.expires': 'Expires {time}',
+	'browserRelay.title': 'Browser transfers use a relay',
+	'browserRelay.body':
+		'In a browser, transfers always go through a relay, which only sees encrypted data. They may be slower than in the Waft app.',
+	'browserRelay.dismiss': 'Got it',
 	'sendScreen.linkNote':
 		'Anyone with this link can download the files while this screen is open.',
 	'sendScreen.linkTitle': 'Sending by link',
+	'sendScreen.linkExpired': 'This link has expired',
+	'sendScreen.linkExpiredBody':
+		'Links stop working after 24 hours. Share a new link to send these files again.',
 	'sendScreen.someoneWithLink': 'Someone with the link',
 	'sendScreen.stop': 'Stop sharing',
 	'sendScreen.stopSharing': 'Stop sharing',
@@ -124,6 +132,7 @@ export const en = {
 	'history.status.completed': 'Done',
 	'history.status.failed': 'Failed',
 	'history.status.cancelled': 'Cancelled',
+	'history.status.expired': 'Link expired',
 	'history.sendAgain': 'Send again',
 	'history.showInFolder': 'Show in folder',
 
