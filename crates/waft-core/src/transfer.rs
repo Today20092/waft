@@ -14,7 +14,9 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
-use iroh_blobs::provider::events::{EventMask, EventSender, ProviderMessage, RequestMode};
+use iroh_blobs::provider::events::{
+    AbortReason, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
+};
 use iroh_blobs::ticket::BlobTicket;
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
 use n0_future::StreamExt;
@@ -39,6 +41,9 @@ use crate::wire::{self, OfferMsg, Reply, Request};
 const LINK_PREFIX: &str = "waft://receive#";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// Caps on a share's metadata: 32 768 files, 4 MiB of names.
+const MAX_LISTING: u64 = 32 * 32 * 1024;
+const MAX_META: u64 = 4 << 20;
 
 /// Identifies one transfer for its whole life, in events and in History.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -629,8 +634,13 @@ impl Inner {
         mut cancel: watch::Receiver<bool>,
     ) -> Result<RecipientState> {
         let endpoint = net::ephemeral_endpoint().await?;
+        // A link opens this share and nothing else in the store: `get` only for
+        // its root, no `observe` (it would reveal what else the store holds).
         let mask = EventMask {
-            get: RequestMode::NotifyLog,
+            get: RequestMode::InterceptLog,
+            get_many: RequestMode::Disabled,
+            push: RequestMode::Disabled,
+            observe: ObserveMode::Intercept,
             ..EventMask::DEFAULT
         };
         let (events, mut rx) = EventSender::channel(32, mask);
@@ -660,7 +670,15 @@ impl Inner {
                     self.transfers.state(id, recipient, RecipientState::Done);
                 }
                 msg = rx.recv() => match msg {
-                    Some(ProviderMessage::GetRequestReceivedNotify(msg)) => {
+                    Some(ProviderMessage::ObserveRequestReceived(msg)) => {
+                        msg.tx.send(Err(AbortReason::Permission)).await.ok();
+                    }
+                    Some(ProviderMessage::GetRequestReceived(msg)) => {
+                        if msg.request.hash != content.root {
+                            msg.tx.send(Err(AbortReason::Permission)).await.ok();
+                            continue;
+                        }
+                        msg.tx.send(Ok(())).await.ok();
                         self.transfers.state(id, recipient, RecipientState::Transferring);
                         // shortcut: any completed request counts as a download, including a
                         // receiver's metadata request; count bytes if this misleads.
@@ -738,7 +756,9 @@ impl Inner {
         Ok(id)
     }
 
-    /// Names and total size of a shared collection, fetching only its metadata.
+    /// The items of a shared collection and their total size, read from what
+    /// the sender proves (sizes are verified), fetching only the metadata.
+    /// Items are the top-level names, so a sent folder is one item.
     async fn fetch_listing(
         &self,
         conn: &Connection,
@@ -746,35 +766,39 @@ impl Inner {
     ) -> Result<(Vec<ItemSummary>, u64)> {
         let store = &self.node.store;
         let (seq, sizes) =
-            iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, 4096, None)
+            iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
                 .await
                 .map_err(CoreError::network)?;
-        let meta = seq
-            .get(0)
-            .ok_or_else(|| CoreError::invalid("this share is empty"))?;
+        if seq.get(0).is_none() || sizes[0] > MAX_META {
+            return Err(CoreError::invalid("this share's list of files is unusable"));
+        }
+        // The hash sequence and its first child, the names, in one request on the
+        // root: a link only opens requests for its root.
+        let request = iroh_blobs::protocol::GetRequest::builder()
+            .root(iroh_blobs::protocol::ChunkRanges::all())
+            .next(iroh_blobs::protocol::ChunkRanges::all())
+            .build(root);
         store
             .remote()
-            .fetch(conn.clone(), HashAndFormat::raw(meta))
-            .complete()
-            .await
-            .map_err(CoreError::network)?;
-        let _ = store
-            .remote()
-            .fetch(conn.clone(), HashAndFormat::raw(root))
+            .execute_get(conn.clone(), request)
             .complete()
             .await
             .map_err(CoreError::network)?;
         let collection = Collection::load(root, store)
             .await
             .map_err(CoreError::network)?;
-        let items: Vec<_> = collection
-            .iter()
-            .zip(sizes.iter().skip(1))
-            .map(|((name, _), size)| ItemSummary {
-                name: name.clone(),
-                size: *size,
-            })
-            .collect();
+        let mut items: Vec<ItemSummary> = Vec::new();
+        for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
+            safe_relative_path(name)?;
+            let top = name.split('/').next().unwrap_or(name);
+            match items.iter_mut().find(|i| i.name == top) {
+                Some(item) => item.size += size,
+                None => items.push(ItemSummary {
+                    name: top.to_owned(),
+                    size: *size,
+                }),
+            }
+        }
         let total = items.iter().map(|i| i.size).sum();
         Ok((items, total))
     }

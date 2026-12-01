@@ -483,3 +483,119 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
+
+/// A bare endpoint, standing in for a hostile or fake peer.
+async fn raw_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
+    iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .relay_mode(net::relay_mode())
+        .alpns(alpns)
+        .bind()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_opens_its_share_and_nothing_else() {
+    let mut b = Device::start("Bravo").await;
+    let other = b
+        .core
+        .inner
+        .node
+        .store
+        .add_bytes(b"another transfer".to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    let sent = b
+        .core
+        .send(vec![b.file("shared.txt", b"shared")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let ticket: iroh_blobs::ticket::BlobTicket = url.rsplit_once('#').unwrap().1.parse().unwrap();
+
+    let holder = raw_endpoint(vec![]).await;
+    let conn = holder
+        .connect(ticket.addr().clone(), iroh_blobs::ALPN)
+        .await
+        .unwrap();
+    let mine = iroh_blobs::store::mem::MemStore::new();
+    let fetch =
+        |content: iroh_blobs::HashAndFormat| mine.remote().fetch(conn.clone(), content).complete();
+    assert!(
+        fetch(iroh_blobs::HashAndFormat::raw(other.hash()))
+            .await
+            .is_err(),
+        "another hash in the sender's store stays closed"
+    );
+    assert!(
+        fetch(iroh_blobs::HashAndFormat::raw(ticket.hash()))
+            .await
+            .is_ok()
+    );
+    let observed: Vec<_> = n0_future::StreamExt::collect(mine.remote().observe(
+        conn.clone(),
+        iroh_blobs::protocol::ObserveRequest::new(other.hash()),
+    ))
+    .await;
+    assert!(
+        observed.iter().all(|r| r.is_err()),
+        "observe is refused: {observed:?}"
+    );
+
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
+    holder.close().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_device_says_nothing_to_mdns_strangers() {
+    use iroh::endpoint::Connection;
+    let a = Device::start("Alpha").await; // contactsOnly
+    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (listener, log) = (fake.clone(), heard.clone());
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            let Ok(conn): std::result::Result<Connection, _> = async { incoming.await }.await
+            else {
+                continue;
+            };
+            let log = log.clone();
+            tokio::spawn(async move {
+                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    if let Ok(request) = wire::read::<wire::Request>(&mut recv).await {
+                        log.lock().unwrap().push(format!("{request:?}"));
+                    }
+                    let _ = wire::write(&mut send, &wire::Reply::Refused).await;
+                }
+            });
+        }
+    });
+
+    a.core.inner.clone().look_up(fake.addr()).await;
+    for off in [Discoverability::Off, Discoverability::ContactsOnly] {
+        a.core.set_discoverability(off).unwrap();
+        a.core.inner.clone().look_up(fake.addr()).await;
+    }
+    assert!(heard.lock().unwrap().is_empty(), "no hello while hidden");
+
+    a.core
+        .set_discoverability(Discoverability::Everyone)
+        .unwrap();
+    a.core.inner.clone().look_up(fake.addr()).await;
+    let heard = heard.lock().unwrap().clone();
+    assert!(heard.iter().any(|r| r.contains("Alpha")), "{heard:?}");
+
+    fake.close().await;
+    a.core.shutdown().await;
+}
