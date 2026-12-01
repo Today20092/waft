@@ -134,6 +134,14 @@ impl Platform for TestPlatform {
 
     fn keep_alive(&self, _: bool) {}
 
+    /// Stands in for Android's folder picker: "saves" into `downloads` and
+    /// returns a content URI for the new file.
+    fn save_received(&self, file: PathBuf, name: &str, _folder: &str) -> Result<String> {
+        let target = self.downloads.path().join(name.replace('/', "_"));
+        std::fs::copy(file, target).map_err(CoreError::storage)?;
+        Ok(format!("content://saved/{name}"))
+    }
+
     fn create_sink(&self) -> BoxFuture<Result<Box<dyn FileSink>>> {
         let sink = TestSink(self.sunk.clone());
         Box::pin(async move { Ok(Box::new(sink) as Box<dyn FileSink>) })
@@ -785,6 +793,44 @@ async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
     b.core.cancel_transfer(&sent).unwrap();
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_into_a_picked_android_folder_reports_the_file_when_it_is_one() {
+    let mut a = Device::start("Alpha").await;
+    let folder = "content://tree/Pictures";
+    for (names, saved_to) in [
+        (vec!["one.jpg"], "content://saved/one.jpg"),
+        (vec!["x.jpg", "y.jpg"], folder),
+    ] {
+        // A fresh sender each round (a second send from one test device fails in its store).
+        let mut b = Device::start("Bravo").await;
+        let items = names.iter().map(|n| b.file(n, b"pic")).collect();
+        let (sent, url) = {
+            let sent = b.core.send(items, Recipient::Link).await.unwrap();
+            let url = b
+                .wait(|e| match e {
+                    CoreEvent::Transfer(TransferEvent {
+                        change: TransferChange::LinkReady { url },
+                        ..
+                    }) => Some(url.clone()),
+                    _ => None,
+                })
+                .await;
+            (sent, url)
+        };
+        let sink = ReceiveSink::Directory {
+            path: folder.into(),
+        };
+        let got = a.core.receive(Offer { ticket: url }, sink).await.unwrap();
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
+        assert_eq!(row.saved_to.as_deref(), Some(saved_to));
+        b.core.cancel_transfer(&sent).unwrap();
+        b.finished(&sent).await;
+        b.core.shutdown().await;
+    }
+    a.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
