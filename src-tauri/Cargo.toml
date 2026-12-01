@@ -1,0 +1,26 @@
+[package]
+name = "waft"
+description = "Waft desktop and mobile shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+default-run = "waft"
+
+[lib]
+name = "waft_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+waft-core = { path = "../crates/waft-core" }
+serde.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+tokio = { workspace = true, features = ["sync"] }

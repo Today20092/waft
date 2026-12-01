@@ -5,3 +5,6 @@ dist/
 *.log
 .env
 .env.*
+src-tauri/gen/
+crates/waft-web/pkg/
+src/wasm/pkg/

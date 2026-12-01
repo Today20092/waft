@@ -1,0 +1,37 @@
+{
+	"$schema": "https://schema.tauri.app/config/2",
+	"productName": "Waft",
+	"version": "0.1.0",
+	"identifier": "app.waft.desktop",
+	"build": {
+		"beforeDevCommand": "pnpm dev",
+		"devUrl": "http://localhost:1420",
+		"beforeBuildCommand": "pnpm build",
+		"frontendDist": "../dist"
+	},
+	"app": {
+		"windows": [
+			{
+				"label": "main",
+				"title": "Waft",
+				"width": 480,
+				"height": 820,
+				"minWidth": 360,
+				"minHeight": 560
+			}
+		],
+		"security": {
+			"csp": null
+		}
+	},
+	"bundle": {
+		"active": true,
+		"targets": "all",
+		"icon": [
+			"dev-icons/32x32.png",
+			"dev-icons/128x128.png",
+			"dev-icons/128x128@2x.png",
+			"dev-icons/icon.ico"
+		]
+	}
+}
