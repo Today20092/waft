@@ -32,7 +32,14 @@ export type ReceiveConflict = {
 	names: string[]
 }
 
+/**
+ * Nearby can't run here (no Wi-Fi, multicast blocked, permission denied);
+ * `reason` is the engine's words, shown under Details. `null` once it runs again.
+ */
+export type NearbyUnavailable = { reason: string } | null
+
 export type PromptEvent =
+	| { kind: 'nearbyUnavailable'; data: NearbyUnavailable }
 	| { kind: 'incomingOffer'; data: IncomingOffer }
 	| { kind: 'pairRequest'; data: PairRequest }
 	| { kind: 'receiveConflict'; data: ReceiveConflict }
@@ -58,6 +65,16 @@ export function answer<K extends keyof PromptCommands>(
 		return Promise.reject(new WaftError(error))
 	}
 	return fn(...args)
+}
+
+/** Why Nearby can't run, from the proposed `nearbyUnavailable` event. */
+export function useNearbyUnavailable(): NearbyUnavailable {
+	const [status, setStatus] = useState<NearbyUnavailable>(null)
+	useCoreEvents((event) => {
+		const e = event as unknown as PromptEvent
+		if (e.kind === 'nearbyUnavailable') setStatus(e.data)
+	})
+	return status
 }
 
 /** The oldest unanswered prompt of each kind, and a way to answer it. */

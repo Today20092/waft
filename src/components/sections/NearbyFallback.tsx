@@ -13,11 +13,14 @@ type Action = { label: string; onClick: () => void }
 export function NearbyFallback({
 	blocked,
 	details,
+	scanning,
 	primary,
 	secondary,
 }: {
 	blocked?: string
 	details?: string | null
+	/** Still looking in the background; anyone found replaces this view. */
+	scanning?: boolean
 	primary: Action
 	secondary?: Action
 }) {
@@ -47,7 +50,12 @@ export function NearbyFallback({
 			) : (
 				<section className="flex flex-col gap-2 text-sm">
 					<h3 className="font-medium">{t('contacts.add.nearbyEmptyTitle')}</h3>
-					<ul className="list-disc space-y-1 ps-5 text-muted-foreground">
+					{scanning && (
+						<p className="text-muted-foreground" role="status">
+							{t('contacts.add.nearbyStillLooking')}
+						</p>
+					)}
+					<ul className="flex list-disc flex-col gap-1 ps-5 text-muted-foreground">
 						{reasons.map((r) => (
 							<li key={r}>{r}</li>
 						))}
