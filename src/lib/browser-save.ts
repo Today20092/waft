@@ -3,12 +3,12 @@
 // downloads, zipped when there is more than one file.
 //
 // Files arrive in chunks and are never held whole in memory. A picked folder
-// gets each chunk straight into a writable stream. A download collects the
-// chunks into a Blob, which browsers keep on disk (not in the JS heap), then
-// hands the finished file or ZIP64 to the browser. A Service Worker stream
-// would save that temporary copy, but it needs a registered worker and
-// behaves differently across browsers, so the Blob route is the one that
-// works everywhere; revisit if the temporary disk use matters.
+// gets each chunk straight into a writable stream. A download first tries the
+// browser's save dialog (`showSaveFilePicker`, Chromium, only while the
+// accepting click still counts) and streams into the file picked there.
+// Otherwise it collects the chunks into a Blob, which browsers keep on disk
+// (not in the JS heap), then hands the finished file or ZIP64 to the browser
+// (ADR 0006).
 
 import { request } from './idb'
 
@@ -45,6 +45,34 @@ type SaveFolder = FileSystemDirectoryHandle & {
 
 const picker = (globalThis as { showDirectoryPicker?: DirectoryPicker })
 	.showDirectoryPicker
+
+type SaveFilePicker = (options?: {
+	suggestedName?: string
+	startIn?: 'downloads'
+}) => Promise<FileSystemFileHandle>
+
+const savePicker = (globalThis as { showSaveFilePicker?: SaveFilePicker })
+	.showSaveFilePicker
+
+/**
+ * A file the user picks in the save dialog, open for writing, or undefined
+ * when the browser has no dialog, the click no longer counts, or the user
+ * cancels: the caller falls back to a Blob download.
+ */
+async function pickSaveFile(name: string) {
+	const activation = (navigator as { userActivation?: { isActive: boolean } })
+		.userActivation
+	if (!savePicker || !activation?.isActive) return undefined
+	try {
+		const handle = await savePicker({
+			suggestedName: name,
+			startIn: 'downloads',
+		})
+		return await handle.createWritable()
+	} catch {
+		return undefined
+	}
+}
 
 /** Whether this browser can save straight into a folder. */
 export const CAN_PICK_FOLDER = typeof picker === 'function'
@@ -254,6 +282,9 @@ function downloadSink(): BrowserSink {
 		if (!open) throw new Error('no file is open')
 		return open
 	}
+	// The first file may stream into the save dialog's file instead.
+	let streamed: FileSystemWritableFileStream | undefined
+	let first = true
 	const fold = (file: NonNullable<typeof open>) => {
 		file.data = new Blob([file.data, ...file.pending])
 		file.pending = []
@@ -261,9 +292,15 @@ function downloadSink(): BrowserSink {
 	return {
 		exists: async () => false,
 		async open(path) {
+			if (first) {
+				first = false
+				streamed = await pickSaveFile(path.split('/').pop() ?? path)
+				if (streamed) return
+			}
 			open = { path, data: new Blob([]), pending: [], crc: ~0, size: 0 }
 		},
 		async write(chunk) {
+			if (streamed) return streamed.write(chunk)
 			const file = current()
 			file.pending.push(chunk)
 			file.crc = crc32(chunk, file.crc)
@@ -271,6 +308,11 @@ function downloadSink(): BrowserSink {
 			if (file.pending.length >= FOLD_EVERY) fold(file)
 		},
 		async close() {
+			if (streamed) {
+				await streamed.close()
+				streamed = undefined
+				return
+			}
 			const file = current()
 			fold(file)
 			done.push({
@@ -282,6 +324,9 @@ function downloadSink(): BrowserSink {
 			open = undefined
 		},
 		async abort() {
+			// The browser drops a writable's temporary copy on abort.
+			await streamed?.abort().catch(() => {})
+			streamed = undefined
 			open = undefined
 			done.length = 0
 		},
