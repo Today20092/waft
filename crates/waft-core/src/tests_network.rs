@@ -1005,9 +1005,12 @@ async fn nearby_follows_a_rename_and_a_device_hiding() {
             .unwrap();
     }
     let addr = b.core.inner.node.endpoint.addr();
+    // Only Bravo: other tests' devices on the LAN may be listed too.
+    let b_id = b.id().0;
     let names = |core: &Core| {
         core.nearby()
             .into_iter()
+            .filter(|d| d.id == b_id)
             .map(|d| d.name)
             .collect::<Vec<_>>()
     };
