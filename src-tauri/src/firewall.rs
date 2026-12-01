@@ -195,32 +195,48 @@ mod defender {
         })
     }
 
-    /// Allows inbound UDP to `program` on the networks in use now, plus private
-    /// and work ones. Needs administrator rights.
+    /// The only networks the Fix opens: never Public, which is the café and
+    /// airport profile.
+    const OPENED: i32 = NET_FW_PROFILE2_PRIVATE.0 | NET_FW_PROFILE2_DOMAIN.0;
+
+    /// A block rule's profiles once the Fix has left Private and Domain out of
+    /// it; zero means nothing is left to block, so the rule can go off.
+    fn keep_blocking(profiles: i32) -> i32 {
+        profiles & NET_FW_PROFILE2_PUBLIC.0 & !OPENED
+    }
+
+    /// Allows inbound UDP from the local subnet to `program` on Private and
+    /// Domain networks. Needs administrator rights.
     fn allow(program: &Path) -> Result<()> {
         with_policy(|policy| {
             let rules = rules_for(policy, program)?;
             // SAFETY: plain COM calls on live interfaces.
             unsafe {
-                let wanted = policy.CurrentProfileTypes()?
-                    | NET_FW_PROFILE2_PRIVATE.0
-                    | NET_FW_PROFILE2_DOMAIN.0;
                 // Dismissing Windows' own prompt leaves block rules, which beat
-                // any allow rule. Disabled rather than removed: removal is by
-                // name, and names aren't unique.
+                // any allow rule. Only this program's rules are touched, and only
+                // on the networks being opened: a rule that also covers Public
+                // keeps blocking there. Disabled rather than removed: removal is
+                // by name, and names aren't unique.
                 for rule in rules {
-                    if rule.Action()? == NET_FW_ACTION_BLOCK && rule.Profiles()? & wanted != 0 {
-                        rule.SetEnabled(Default::default())?;
+                    if rule.Action()? != NET_FW_ACTION_BLOCK || rule.Profiles()? & OPENED == 0 {
+                        continue;
+                    }
+                    match keep_blocking(rule.Profiles()?) {
+                        0 => rule.SetEnabled(Default::default())?,
+                        left => rule.SetProfiles(left)?,
                     }
                 }
                 let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
                 rule.SetName(&BSTR::from("Waft"))?;
-                rule.SetDescription(&BSTR::from("Lets other devices send to and from Waft."))?;
+                rule.SetDescription(&BSTR::from(
+                    "Lets devices on your private network send to Waft.",
+                ))?;
                 rule.SetApplicationName(&BSTR::from(program.to_string_lossy().as_ref()))?;
                 rule.SetProtocol(NET_FW_IP_PROTOCOL_UDP.0)?;
                 rule.SetDirection(NET_FW_RULE_DIR_IN)?;
                 rule.SetAction(NET_FW_ACTION_ALLOW)?;
-                rule.SetProfiles(wanted)?;
+                rule.SetProfiles(OPENED)?;
+                rule.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
                 rule.SetEnabled(VARIANT_TRUE)?;
                 policy.Rules()?.Add(&rule)
             }
@@ -317,6 +333,18 @@ mod defender {
             assert!(!is_blocked(&[on(PRIVATE)], &rules));
             // Unless that network is in use too.
             assert!(is_blocked(&[on(PRIVATE), on(PUBLIC)], &rules));
+        }
+
+        #[test]
+        fn the_fix_never_opens_or_unblocks_public() {
+            assert_eq!(OPENED & PUBLIC, 0);
+            // A block rule meant for Private alone goes off.
+            assert_eq!(keep_blocking(PRIVATE), 0);
+            // One that also covers Public keeps blocking there.
+            assert_eq!(keep_blocking(PRIVATE | PUBLIC), PUBLIC);
+            assert_eq!(keep_blocking(PUBLIC), PUBLIC);
+            // "All networks" is a bit mask too.
+            assert_eq!(keep_blocking(i32::MAX), PUBLIC);
         }
 
         #[test]
