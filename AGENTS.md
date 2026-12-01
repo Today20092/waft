@@ -49,3 +49,37 @@ export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target CARGO_PROFILE_DEV_DEBUG
 - App: `pnpm tauri dev`. For a second instance on the same PC (two-device tests), run a debug build with `WAFT_DATA_DIR=<empty folder>`: it gets its own state and device key and skips the single-instance guard.
 
 Tauri test binaries can't start on Windows (no app manifest), which is why bindings export from a bin, not a test.
+
+## Android
+
+App ID `app.usewaft.android`; the Gradle project is `src-tauri/gen/android`. Needs JDK 21 (`JAVA_HOME`), the Android SDK with NDK, the Rust targets (`rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`) and, on Windows, Developer Mode (the Tauri CLI symlinks the `.so` into `jniLibs`).
+
+Set these as well as the variables under Build and test (Git Bash; use the NDK version installed under `ndk/`, CI pins 28.2.13676358):
+
+```sh
+export ANDROID_HOME="$(cygpath -m "$LOCALAPPDATA")/Android/Sdk"
+export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+```
+
+- Debug APK, all four ABIs: `pnpm tauri android build --debug --apk`. Add `--target aarch64` (phones) or `--target x86_64` (emulator) to build one ABI.
+- It lands in `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`, whichever targets you pick.
+- Install: `adb install -r <apk>`.
+- Version name and code come from `version` in `src-tauri/tauri.conf.json` (the Tauri CLI writes `app/tauri.properties`; code = major × 1000000 + minor × 1000 + patch).
+- Afterwards delete the Gradle output under `src-tauri/gen/android`: `app/build`, `app/src/main/jniLibs`, `build`, `buildSrc/build`, `buildSrc/.gradle` and `.gradle`. Leave the shared `CARGO_TARGET_DIR`. Don't `git clean -X` there: it also deletes `keystore.properties`.
+
+### Release signing
+
+`pnpm tauri android build --apk` writes to `.../apk/universal/release/`. It signs (`app-universal-release.apk`) when these are set, and otherwise writes `app-universal-release-unsigned.apk`:
+
+- `WAFT_KEYSTORE_PATH` (absolute path)
+- `WAFT_KEYSTORE_PASSWORD`
+- `WAFT_KEY_ALIAS`
+- `WAFT_KEY_PASSWORD`
+
+Each is read from the environment, else from the same name in `src-tauri/gen/android/keystore.properties` (git-ignored; use forward slashes in paths). Check a signed APK with `"$ANDROID_HOME/build-tools/<version>/apksigner.bat" verify --print-certs <apk>`.
+
+Never commit a keystore. Create the upload keystore only when the owner asks, outside the repo, and have the owner back it up (updates must be signed with the same key):
+
+```sh
+keytool -genkeypair -v -keystore <folder>/waft-upload.jks -alias waft-upload -keyalg RSA -keysize 4096 -validity 10000
+```
