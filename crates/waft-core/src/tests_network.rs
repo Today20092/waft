@@ -12,7 +12,7 @@ use crate::*;
 
 const WAIT: Duration = Duration::from_secs(60);
 
-struct TestPlatform {
+pub(crate) struct TestPlatform {
     name: String,
     secrets: Mutex<Vec<(String, Vec<u8>)>>,
     data: tempfile::TempDir,
@@ -79,14 +79,14 @@ impl Platform for TestPlatform {
     }
 }
 
-struct Device {
-    core: Core,
-    platform: Arc<TestPlatform>,
+pub(crate) struct Device {
+    pub(crate) core: Core,
+    pub(crate) platform: Arc<TestPlatform>,
     events: broadcast::Receiver<CoreEvent>,
 }
 
 impl Device {
-    async fn start(name: &str) -> Self {
+    pub(crate) async fn start(name: &str) -> Self {
         let platform = TestPlatform::new(name);
         let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
             .await
@@ -107,7 +107,7 @@ impl Device {
     }
 
     /// Waits for the first event `pick` returns something for.
-    async fn wait<T>(&mut self, mut pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
+    pub(crate) async fn wait<T>(&mut self, mut pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
         tokio::time::timeout(WAIT, async {
             loop {
                 match self.events.recv().await {
@@ -125,7 +125,7 @@ impl Device {
         .expect("event in time")
     }
 
-    async fn finished(&mut self, id: &TransferId) -> TransferOutcome {
+    pub(crate) async fn finished(&mut self, id: &TransferId) -> TransferOutcome {
         self.wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
                 id: got,
@@ -138,7 +138,7 @@ impl Device {
 
     /// The next incoming transfer's id.
     /// Waits until `check` holds for the current state (not for a buffered event).
-    async fn until(&self, mut check: impl FnMut(&Core) -> bool) {
+    pub(crate) async fn until(&self, mut check: impl FnMut(&Core) -> bool) {
         tokio::time::timeout(WAIT, async {
             while !check(&self.core) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -156,7 +156,7 @@ impl Device {
         .await
     }
 
-    async fn incoming(&mut self) -> TransferId {
+    pub(crate) async fn incoming(&mut self) -> TransferId {
         self.wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
                 id,
@@ -171,7 +171,7 @@ impl Device {
         .await
     }
 
-    fn file(&self, name: &str, contents: &[u8]) -> SendItem {
+    pub(crate) fn file(&self, name: &str, contents: &[u8]) -> SendItem {
         let path = self.platform.data.path().join(name);
         std::fs::write(&path, contents).unwrap();
         SendItem {
@@ -183,7 +183,7 @@ impl Device {
         }
     }
 
-    fn downloaded(&self, name: &str) -> Vec<u8> {
+    pub(crate) fn downloaded(&self, name: &str) -> Vec<u8> {
         std::fs::read(self.platform.downloads.path().join(name)).unwrap()
     }
 }

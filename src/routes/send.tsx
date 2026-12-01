@@ -8,7 +8,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
-import { ContactFace } from '@/components/sections/ContactFace'
+import {
+	ContactFace,
+	type Contact as Face,
+} from '@/components/sections/ContactFace'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import {
@@ -35,6 +38,7 @@ import {
 	type TransferView,
 	useClient,
 	useContacts,
+	useNearby,
 	useTransfers,
 } from '@/core'
 import { useFileDrop } from '@/hooks/useFileDrop'
@@ -65,6 +69,14 @@ function isSettled(attempt: SendAttempt, transfer: TransferView | undefined) {
 	return !!attempt.error || !!transfer?.outcome
 }
 
+/** Someone to send to: a contact, or a LocalSend device in Nearby. */
+interface Target {
+	id: string
+	name: string
+	face: Face
+	contact?: Contact
+}
+
 export function SendPage() {
 	const { t } = useTranslation()
 	const navigate = useNavigate()
@@ -87,7 +99,31 @@ export function SendPage() {
 				),
 		[allContacts]
 	)
-	const byId = (id: string) => devices.find((d) => d.id === id)
+	// Then LocalSend devices on this network: they can't be contacts, but take sends.
+	const nearby = useNearby().data
+	const targets = useMemo<Target[]>(
+		() => [
+			...devices.map((c) => ({
+				id: c.id,
+				name: c.name,
+				face: toFace(c),
+				contact: c,
+			})),
+			...(nearby ?? [])
+				.filter((d) => d.app === 'localSend')
+				.map((d) => ({
+					id: d.id,
+					name: d.name,
+					face: {
+						name: d.name,
+						device: t('nearby.localSend'),
+						presence: 'online' as const,
+					},
+				})),
+		],
+		[devices, nearby, t]
+	)
+	const byId = (id: string) => targets.find((d) => d.id === id)
 
 	// "Send to <contact>" arrives with that contact's id in route state.
 	const sendTo = (useLocation().state as { sendTo?: string } | null)?.sendTo
@@ -122,11 +158,18 @@ export function SendPage() {
 
 	const send = async (ids: string[]) => {
 		if (!ids.length || !items.length) return
-		const chosen = ids.map(byId).filter((d): d is Contact => !!d)
-		const online = chosen.filter((d) => d.online)
-		await queue(chosen.filter((d) => !d.online))
-		if (!online.length) return finish()
-		await sender.send(online.map((d) => ({ kind: 'contact', id: d.id })))
+		const chosen = ids.map(byId).filter((d): d is Target => !!d)
+		const contacts = chosen.flatMap((d) => (d.contact ? [d.contact] : []))
+		const online = contacts.filter((c) => c.online)
+		await queue(contacts.filter((c) => !c.online))
+		const recipients = [
+			...online.map((c) => ({ kind: 'contact', id: c.id }) as const),
+			...chosen
+				.filter((d) => !d.contact)
+				.map((d) => ({ kind: 'nearby', deviceId: d.id }) as const),
+		]
+		if (!recipients.length) return finish()
+		await sender.send(recipients)
 	}
 
 	// Face-first: picking files after a face sends after a short Undo window.
@@ -153,7 +196,7 @@ export function SendPage() {
 	}
 
 	const onFace = (i: number) => {
-		const d = devices[i]
+		const d = targets[i]
 		// Offline devices can be picked too: their send waits in the Outbox.
 		if (!d) return
 		if (!items.length) return setFaceFirst(d.id)
@@ -172,12 +215,11 @@ export function SendPage() {
 		if (!link) await sender.shareLink()
 	}
 
-	const contacts = devices.map(toFace)
+	const faces = targets.map((d) => d.face)
 	const selectedKeys = picked
 		.map(byId)
-		.filter((d): d is Contact => !!d)
-		.map((d) => toFace(d))
-		.map((c) => c.name + (c.device ?? ''))
+		.filter((d): d is Target => !!d)
+		.map(({ face }) => face.name + (face.device ?? ''))
 
 	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
 	const linkError = link?.error && (
@@ -190,8 +232,13 @@ export function SendPage() {
 	if (attempts) {
 		const rows: ProgressRow[] = attempts.map((attempt) => {
 			const recipient = attempt.recipient
-			const d = recipient.kind === 'contact' ? byId(recipient.id) : undefined
-			const contact = d ? toFace(d) : { name: t('history.row.unknownDevice') }
+			const d =
+				recipient.kind === 'contact'
+					? byId(recipient.id)
+					: recipient.kind === 'nearby'
+						? byId(recipient.deviceId)
+						: undefined
+			const contact = d?.face ?? { name: t('history.row.unknownDevice') }
 			if (attempt.error)
 				return { contact, value: 0, status: attempt.error, tone: 'error' }
 			const transfer = attempt.transfer
@@ -357,10 +404,10 @@ export function SendPage() {
 						items={items.map(toItem)}
 					/>
 				)}
-				{devices.length ? (
+				{targets.length ? (
 					<FaceRow
 						label={t('sendScreen.sendTo')}
-						contacts={contacts}
+						contacts={faces}
 						selected={selectedKeys}
 						add={t('sendScreen.add')}
 						onSelect={onFace}
@@ -393,7 +440,7 @@ export function SendPage() {
 					</section>
 				)}
 				<DropTarget
-					compact={hasFiles || !devices.length}
+					compact={hasFiles || !targets.length}
 					dragging={dragging}
 					onFiles={() => void sender.pickFiles(hasFiles)}
 					onFolder={() => void sender.pickFolder(hasFiles)}
@@ -401,7 +448,7 @@ export function SendPage() {
 				{undo && undoDevice && (
 					<div className="mt-auto">
 						<UndoSend
-							contact={toFace(undoDevice)}
+							contact={undoDevice.face}
 							what={t('sendScreen.items', {
 								count: items.length,
 							})}
@@ -427,7 +474,7 @@ export function SendPage() {
 						{faceFirstDevice && (
 							<div className="flex justify-center">
 								<ContactFace
-									contact={toFace(faceFirstDevice)}
+									contact={faceFirstDevice.face}
 									size={64}
 									selected
 								/>

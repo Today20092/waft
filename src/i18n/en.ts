@@ -175,6 +175,8 @@ export const en = {
 	'contacts.add.linkSent': 'Request sent',
 	'contacts.add.linkFailed': "Couldn't use that link",
 	'contacts.add.onThisNetwork': 'On this network',
+	'contacts.add.localSendNote': 'Send to it from the Send screen',
+	'nearby.localSend': 'LocalSend',
 	'contacts.add.nearbyNote': "They'll see a request and a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
 	'contacts.add.nearbyNotSupported': "Nearby doesn't work in a browser",

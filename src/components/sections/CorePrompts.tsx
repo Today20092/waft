@@ -1,5 +1,11 @@
 import { toastManager } from '@/components/ui/toast'
-import { errorMessage, useContacts, usePrompts, useSettings } from '@/core'
+import {
+	errorMessage,
+	useContacts,
+	useNearby,
+	usePrompts,
+	useSettings,
+} from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
 import { IS_WEB } from '@/lib/platform'
@@ -12,6 +18,7 @@ export function CorePrompts() {
 	const { t } = useTranslation()
 	const prompts = usePrompts()
 	const contacts = useContacts().data ?? []
+	const nearby = useNearby().data ?? []
 	const settings = useSettings().data
 
 	const fail = (answer: Promise<null> | null) =>
@@ -25,6 +32,8 @@ export function CorePrompts() {
 
 	const { offer, pair, conflict } = prompts
 	const from = offer && contacts.find((c) => c.id === offer.from)
+	// A Nearby sender (LocalSend devices always ask) is named from the Nearby list.
+	const near = offer && !from && nearby.find((d) => d.id === offer.from)
 	const savesTo =
 		!IS_WEB && settings?.downloadDir.kind === 'path'
 			? settings.downloadDir.path
@@ -56,7 +65,15 @@ export function CorePrompts() {
 					? {
 							sender: from
 								? toFace(from)
-								: { name: t('history.row.unknownDevice') },
+								: near
+									? {
+											name: near.name,
+											device:
+												near.app === 'localSend'
+													? t('nearby.localSend')
+													: undefined,
+										}
+									: { name: t('history.row.unknownDevice') },
 							fileCount: offer.items.length,
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,

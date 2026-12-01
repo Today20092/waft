@@ -1,7 +1,11 @@
-//! Nearby: Waft devices on the local network (mDNS), and who may see this one.
+//! Nearby: Waft and LocalSend devices on the local network, and who may see
+//! this one.
 //!
-//! A device found by mDNS is listed once it answers `Hello` with its profile;
-//! devices set to `contactsOnly` or `off` refuse strangers, so they stay hidden.
+//! Two ways in, one list: a Waft device found by mDNS is listed once it answers
+//! `Hello` with its profile (devices set to `contactsOnly` or `off` refuse
+//! strangers, so they stay hidden); a LocalSend device is listed when its
+//! multicast announcement or `/register` arrives (see `localsend`). Nearby
+//! remembers which protocol reaches each id; the UI treats ids as opaque.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -23,6 +27,24 @@ pub struct NearbyDevice {
     pub name: String,
     #[serde(default)]
     pub photo: Option<String>,
+    pub app: NearbyApp,
+}
+
+/// What a Nearby device runs. Only Waft devices can be paired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum NearbyApp {
+    Waft,
+    LocalSend,
+}
+
+/// LocalSend devices' ids: their certificate fingerprint behind this prefix,
+/// so they can't collide with Waft device ids.
+const LOCALSEND_PREFIX: &str = "localsend:";
+
+/// Whether a Nearby id names a LocalSend device.
+pub(crate) fn is_localsend(id: &str) -> bool {
+    id.starts_with(LOCALSEND_PREFIX)
 }
 
 /// Why Nearby can't run here (multicast blocked, no network).
@@ -50,6 +72,9 @@ pub(crate) struct Nearby {
     asked: Mutex<HashMap<String, Option<String>>>,
     /// Lookups running now, so a burst of announcements dials once.
     asking: Mutex<HashSet<String>>,
+    /// How to reach each listed LocalSend device, and when it was last heard.
+    #[cfg(not(target_family = "wasm"))]
+    localsend: Mutex<HashMap<String, (crate::localsend::Peer, std::time::Instant)>>,
 }
 
 impl Nearby {
@@ -60,6 +85,8 @@ impl Nearby {
             unavailable: Mutex::new(None),
             asked: Mutex::new(HashMap::new()),
             asking: Mutex::new(HashSet::new()),
+            #[cfg(not(target_family = "wasm"))]
+            localsend: Mutex::new(HashMap::new()),
         }
     }
 
@@ -147,6 +174,10 @@ impl Inner {
             // Strangers aren't looked up while hidden; start afresh either way.
             self.nearby.edit(Vec::clear);
             lock(&self.nearby.asked).clear();
+            lock(&self.nearby.localsend).clear();
+            // LocalSend opens a LAN port and accepts strangers' offers: only for everyone.
+            self.localsend
+                .set_enabled(value == Discoverability::Everyone);
             match self.node.mdns.set(&self.node.endpoint, advertise) {
                 Ok(()) => self.nearby.set_unavailable(None),
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
@@ -240,6 +271,7 @@ impl Inner {
                     id,
                     name: profile.name,
                     photo: profile.photo,
+                    app: NearbyApp::Waft,
                 };
                 self.nearby.edit(|d| {
                     let full = d.len() >= MAX_DEVICES;
@@ -270,6 +302,77 @@ impl Inner {
             data_encoding::HEXLOWER.encode(&bytes)
         });
         self.node.mdns.set_version(&self.node.endpoint, token);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Nearby {
+    /// Lists, or refreshes, a LocalSend device heard at `ip`. Returns its id,
+    /// also when the list is full or the device is a Waft device (those are
+    /// listed through mDNS instead).
+    pub(crate) fn saw_localsend(
+        &self,
+        info: &crate::localsend::Info,
+        ip: std::net::IpAddr,
+    ) -> String {
+        let id = format!(
+            "{LOCALSEND_PREFIX}{}",
+            info.fingerprint.to_ascii_uppercase()
+        );
+        if info.device_model.as_deref() == Some(crate::localsend::WAFT_MODEL) {
+            return id;
+        }
+        let name = crate::text::clean_name(&info.alias);
+        let device = NearbyDevice {
+            id: id.clone(),
+            name,
+            photo: None,
+            app: NearbyApp::LocalSend,
+        };
+        let mut listed = false;
+        self.edit(|d| {
+            let full = d.len() >= MAX_DEVICES;
+            match d.iter_mut().find(|d| d.id == device.id) {
+                Some(old) => {
+                    *old = device;
+                    listed = true;
+                }
+                None if !full => {
+                    d.push(device);
+                    listed = true;
+                }
+                None => {}
+            }
+        });
+        if listed {
+            let peer = crate::localsend::Peer::of(info, ip);
+            lock(&self.localsend).insert(id.clone(), (peer, std::time::Instant::now()));
+        }
+        id
+    }
+
+    /// How to reach a listed LocalSend device.
+    pub(crate) fn localsend_peer(&self, id: &str) -> Option<crate::localsend::Peer> {
+        lock(&self.localsend).get(id).map(|(peer, _)| peer.clone())
+    }
+
+    /// Drops LocalSend devices not heard from for `after`.
+    pub(crate) fn forget_quiet_localsend(&self, after: std::time::Duration) {
+        let gone: Vec<String> = {
+            let mut peers = lock(&self.localsend);
+            let gone: Vec<_> = peers
+                .iter()
+                .filter(|(_, (_, seen))| seen.elapsed() > after)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &gone {
+                peers.remove(id);
+            }
+            gone
+        };
+        if !gone.is_empty() {
+            self.edit(|d| d.retain(|d| !gone.contains(&d.id)));
+        }
     }
 }
 

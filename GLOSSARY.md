@@ -8,9 +8,11 @@
 
 **Invite link**: a one-time, expiring link that starts Pairing with this device. Not the same as a Link share, which sends files.
 
-**Nearby**: unpaired devices on the same local network, found by mDNS.
+**Nearby**: unpaired Waft and LocalSend devices on the same local network. Waft devices are found by mDNS, LocalSend devices by LocalSend's multicast announcements; both share one list.
 
-**Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN.
+**LocalSend device**: a Nearby device running LocalSend. It can send and receive, never be paired; its offers always ask. In code: `NearbyApp::LocalSend`.
+
+**Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN. LocalSend devices see this device, and can send to it, only with `everyone`.
 
 **Transfer**: one send or receive of a set of items, identified by a `TransferId` from start to finish. Reports progress, per-Recipient state and Route through events, and ends with an outcome: completed, cancelled or failed.
 
