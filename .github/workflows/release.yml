@@ -32,6 +32,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check the updater key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && grep -q '"pubkey": "REPLACE' src-tauri/tauri.conf.json; then
+            echo "::error::The signing key is set but tauri.conf.json still has the placeholder public key (AGENTS.md, Releases)."
+            exit 1
+          fi
       - name: Check the branch, version and tag
         run: |
           if [ "$GITHUB_REF_TYPE" != branch ]; then
@@ -63,7 +72,14 @@ jobs:
       - run: node scripts/release.mjs set "$VERSION"
       - run: pnpm install --frozen-lockfile
       - name: Build installers
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          # Update bundles are signed only when the owner has set the key.
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            export TAURI_CONFIG='{"bundle":{"createUpdaterArtifacts":true}}'
+          fi
           # MSI only takes numeric versions, so a pre-release ships NSIS alone.
           case "$VERSION" in
             *-*) bundles=nsis ;;
@@ -75,6 +91,7 @@ jobs:
           name: windows
           path: |
             target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
             target/release/bundle/msi/*.msi
           if-no-files-found: error
 
@@ -150,6 +167,9 @@ jobs:
     uses: ./.github/workflows/package.yml
     with:
       version: ${{ inputs.version }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   draft:
     needs: [windows, android, unix]
@@ -169,6 +189,17 @@ jobs:
           node scripts/release.mjs notes "$ANDROID_SIGNED" > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md" | tee -a "$GITHUB_STEP_SUMMARY"
           find "$RUNNER_TEMP/artifacts" -type f -printf '%f %s bytes\n' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Updater feed
+        # Signed bundles mean the key was set. Without them there is no feed, so
+        # installed apps simply never see an update.
+        run: |
+          dir="$RUNNER_TEMP/artifacts"
+          if [ -z "$(find "$dir" -name '*.sig' -print -quit)" ]; then
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: the bundles are unsigned and latest.json is not published, so installed apps will not update."
+          else
+            node scripts/release.mjs feed "$dir" "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" > "$dir/latest.json"
+            cat "$dir/latest.json"
+          fi
       - name: Tag and draft the release
         if: ${{ !inputs.dry_run }}
         env:

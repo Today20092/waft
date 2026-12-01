@@ -41,6 +41,9 @@ export const browserShell = {
 	firewallBlocksWaft: async () => false,
 	allowThroughFirewall: () => unavailable('changing the firewall'),
 	openFirewallSettings: () => unavailable('changing the firewall'),
+	// The page is always the latest version.
+	checkForUpdate: async () => null,
+	installUpdate: () => unavailable('updating'),
 } satisfies Partial<WaftClient>
 
 /** The browser client: the same core compiled to wasm, same command names. */
