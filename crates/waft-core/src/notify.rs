@@ -6,19 +6,17 @@ use std::sync::Weak;
 
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::Inner;
 use crate::event::CoreEvent;
 use crate::platform::Notification;
 use crate::transfer::{Direction, TransferChange, TransferEvent, TransferId, TransferOutcome};
-use crate::{ContactId, Inner};
 
-// shortcut: English text; pass message keys to the platform if notifications
-// need the UI's languages.
 pub(crate) async fn run_notifications(inner: Weak<Inner>) {
     let Some(mut rx) = inner.upgrade().map(|i| i.events.subscribe()) else {
         return;
     };
     // Direction and item count of each running transfer.
-    let mut running: HashMap<TransferId, (Direction, usize)> = HashMap::new();
+    let mut running: HashMap<TransferId, (Direction, u32)> = HashMap::new();
     loop {
         let event = match rx.recv().await {
             Ok(event) => event,
@@ -27,19 +25,19 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         };
         let Some(this) = inner.upgrade() else { return };
         let note = match event {
-            CoreEvent::IncomingOffer(offer) => Some((
-                format!("{} wants to send you files", this.name_of(&offer.from)),
-                items(offer.items.len()),
-            )),
-            CoreEvent::PairRequest(request) if request.incoming => Some((
-                "Pair request".to_owned(),
-                format!("{} wants to pair with this device", request.name),
-            )),
+            CoreEvent::IncomingOffer(offer) => Some(Notification::IncomingOffer {
+                name: this.contacts.get(&offer.from).map(|c| c.name),
+                count: offer.items.len() as u32,
+            }),
+            // Not for a pairing this device started: its user is looking at it.
+            CoreEvent::PairRequest(request) if request.incoming => {
+                Some(Notification::PairRequest { name: request.name })
+            }
             CoreEvent::Transfer(TransferEvent { id, change }) => match change {
                 TransferChange::Started {
                     direction, items, ..
                 } => {
-                    running.insert(id, (direction, items.len()));
+                    running.insert(id, (direction, items.len() as u32));
                     None
                 }
                 TransferChange::Finished { outcome } => {
@@ -47,13 +45,13 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                         .remove(&id)
                         .and_then(|(direction, count)| match (direction, outcome) {
                             (Direction::Receive, TransferOutcome::Completed) => {
-                                Some(("Received".to_owned(), items(count)))
+                                Some(Notification::Received { count })
                             }
                             (Direction::Send, TransferOutcome::Completed) => {
-                                Some(("Sent".to_owned(), items(count)))
+                                Some(Notification::Sent { count })
                             }
                             (_, TransferOutcome::Failed { error }) => {
-                                Some(("Transfer failed".to_owned(), error.to_string()))
+                                Some(Notification::TransferFailed { error })
                             }
                             (_, TransferOutcome::Cancelled) => None,
                         })
@@ -62,25 +60,128 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
             },
             _ => None,
         };
-        if let Some((title, body)) = note
+        if let Some(note) = note
             && this.settings.get().notifications
         {
-            this.platform.notify(Notification { title, body });
+            this.platform.notify(note);
         }
     }
 }
 
-fn items(count: usize) -> String {
-    match count {
-        1 => "1 item".to_owned(),
-        n => format!("{n} items"),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-impl Inner {
-    fn name_of(&self, id: &ContactId) -> String {
-        self.contacts
-            .get(id)
-            .map_or_else(|| "A nearby device".to_owned(), |c| c.name)
+    use super::*;
+    use crate::transfer::{IncomingOffer, ItemSummary};
+    use crate::{ContactId, Core, CoreError, MemoryStorage, PairRequest, Platform};
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<Notification>>);
+
+    impl Platform for Recorder {
+        fn default_device_name(&self) -> String {
+            "Test device".into()
+        }
+        fn load_secret(&self, _: &str) -> crate::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn store_secret(&self, _: &str, _: &[u8]) -> crate::Result<()> {
+            Ok(())
+        }
+        fn notify(&self, note: Notification) {
+            self.0.lock().unwrap().push(note);
+        }
+        fn keep_alive(&self, _: bool) {}
+    }
+
+    fn started(id: &str, direction: Direction) -> CoreEvent {
+        let item = ItemSummary {
+            name: "a.txt".into(),
+            size: 1,
+        };
+        CoreEvent::Transfer(TransferEvent {
+            id: TransferId(id.into()),
+            change: TransferChange::Started {
+                direction,
+                items: vec![item.clone(), item],
+                recipients: vec![],
+            },
+        })
+    }
+
+    fn finished(id: &str, outcome: TransferOutcome) -> CoreEvent {
+        CoreEvent::Transfer(TransferEvent {
+            id: TransferId(id.into()),
+            change: TransferChange::Finished { outcome },
+        })
+    }
+
+    #[tokio::test]
+    async fn each_event_becomes_a_message_key_with_parameters() {
+        let platform = Arc::new(Recorder::default());
+        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+            .await
+            .unwrap();
+        // Let the notification task subscribe.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let error = CoreError::Network {
+            reason: "timed out".into(),
+        };
+        let pair_request = |name: &str, incoming| {
+            CoreEvent::PairRequest(PairRequest {
+                id: crate::PairRequestId(name.into()),
+                device_id: name.into(),
+                name: name.into(),
+                photo: None,
+                code: None,
+                via_link: false,
+                incoming,
+            })
+        };
+        for event in [
+            CoreEvent::IncomingOffer(IncomingOffer {
+                id: TransferId("offer".into()),
+                from: ContactId("stranger".into()),
+                items: vec![],
+            }),
+            pair_request("Bravo", true),
+            pair_request("Mine", false),
+            started("in", Direction::Receive),
+            finished("in", TransferOutcome::Completed),
+            started("out", Direction::Send),
+            finished("out", TransferOutcome::Completed),
+            started("stop", Direction::Send),
+            finished("stop", TransferOutcome::Cancelled),
+            started("bad", Direction::Send),
+            finished(
+                "bad",
+                TransferOutcome::Failed {
+                    error: error.clone(),
+                },
+            ),
+        ] {
+            core.inner.events.emit(event);
+        }
+        let expected = [
+            Notification::IncomingOffer {
+                name: None,
+                count: 0,
+            },
+            Notification::PairRequest {
+                name: "Bravo".into(),
+            },
+            Notification::Received { count: 2 },
+            Notification::Sent { count: 2 },
+            Notification::TransferFailed { error },
+        ];
+        for _ in 0..200 {
+            if platform.0.lock().unwrap().len() >= expected.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(*platform.0.lock().unwrap(), expected);
     }
 }

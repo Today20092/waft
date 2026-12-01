@@ -1,0 +1,16 @@
+{
+	"notify.incomingOffer.title": "{name} wants to send you files",
+	"notify.nearbyDevice": "A nearby device",
+	"notify.items": { "one": "{count} item", "other": "{count} items" },
+	"notify.pairRequest.title": "Pair request",
+	"notify.pairRequest.body": "{name} wants to pair with this device",
+	"notify.received.title": "Received",
+	"notify.sent.title": "Sent",
+	"notify.transferFailed.title": "Transfer failed",
+	"notify.error.notFound": "{what} not found",
+	"notify.error.invalidInput": "invalid input: {reason}",
+	"notify.error.unimplemented": "{feature} is not implemented yet",
+	"notify.error.storage": "storage failed: {reason}",
+	"notify.error.network": "network failed: {reason}",
+	"notify.error.platform": "platform failed: {reason}"
+}
