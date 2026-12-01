@@ -11,7 +11,7 @@ use specta::Type;
 
 use crate::error::Result;
 use crate::event::{CoreEvent, EventBus};
-use crate::platform::{lock, random_bytes};
+use crate::platform::lock;
 use crate::settings::Discoverability;
 use crate::{DeviceKind, Inner};
 
@@ -267,7 +267,8 @@ impl Inner {
     /// while visible to everyone), so Nearby peers notice a new name or photo.
     pub(crate) fn announce_profile(&self) {
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
-        let token = visible.then(|| data_encoding::HEXLOWER.encode(&random_bytes::<6>()));
+        let token =
+            visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
     }
 }

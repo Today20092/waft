@@ -36,7 +36,7 @@ use crate::history::{History, now_ms};
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{FileSink, ItemData, Platform, lock, random_bytes};
 use crate::settings::{Discoverability, DownloadDir};
-use crate::text::{display_name, quoted, safe_relative_path};
+use crate::text::{display_name, safe_relative_path};
 use crate::wire::{self, OfferMsg, Reply, Request};
 
 /// Link and QR shares: `waft://receive#<ticket>`. A web host can use the same fragment.
@@ -1482,7 +1482,7 @@ impl Inner {
             if through_link(&dir, &rel) {
                 return Err(CoreError::invalid(format!(
                     "{} would be saved through a link in the download folder",
-                    quoted(name)
+                    crate::text::quoted(name)
                 )));
             }
             Ok(dir.join(rel))
