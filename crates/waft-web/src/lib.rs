@@ -178,15 +178,27 @@ impl FileSink for BrowserSink {
         Box::pin(async move { Ok(call_js(&sink, "exists", &[path.into()]).await?.is_truthy()) })
     }
 
-    fn write(&self, path: String, data: Vec<u8>) -> BoxFuture<waft_core::Result<()>> {
+    fn open(&self, path: String) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move { call_js(&sink, "open", &[path.into()]).await.map(|_| ()) })
+    }
+
+    fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<waft_core::Result<()>> {
         let sink = self.js();
         Box::pin(async move {
-            let file = call_js(&sink, "file", &[path.into()]).await?;
             let bytes = js_sys::Uint8Array::from(data.as_slice());
-            call_js(&file, "write", &[bytes.into()]).await?;
-            call_js(&file, "close", &[]).await?;
-            Ok(())
+            call_js(&sink, "write", &[bytes.into()]).await.map(|_| ())
         })
+    }
+
+    fn close(&self) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move { call_js(&sink, "close", &[]).await.map(|_| ()) })
+    }
+
+    fn abort(&self) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move { call_js(&sink, "abort", &[]).await.map(|_| ()) })
     }
 
     fn finish(&self) -> BoxFuture<waft_core::Result<()>> {
