@@ -12,7 +12,7 @@ import { useTranslation } from '@/i18n'
 import { CodeCompare } from './CodeCompare'
 import { type Contact, ContactFace } from './ContactFace'
 
-/** Someone asks to pair with this device. */
+/** A pairing that waits for this device's user. */
 export interface PairRequest {
 	who: Contact
 	/** Device type, e.g. "Android phone". */
@@ -21,11 +21,13 @@ export interface PairRequest {
 	code?: string
 	/** They redeemed this device's invite link, so there is no code to compare. */
 	viaLink?: boolean
+	/** This device asked them, and now confirms both screens show the code. */
+	outgoing?: boolean
 }
 
 /**
- * Receiver side of a pair request: who wants to add you, the code to compare,
- * Accept/Decline. Dismissing declines.
+ * A pairing to confirm: who it is with, the code to compare, and the answer.
+ * Asked by them, or by you (`outgoing`). Dismissing declines.
  */
 export function PairRequestSheet({
 	request,
@@ -38,6 +40,7 @@ export function PairRequestSheet({
 	const respond = (accepted: boolean) => request && onRespond(accepted)
 
 	const byLink = !!request?.viaLink
+	const outgoing = !!request?.outgoing
 	const name = request?.who.name ?? ''
 	const code = request?.code
 	const typeLabel = request?.deviceLabel ?? ''
@@ -51,7 +54,9 @@ export function PairRequestSheet({
 		>
 			<DrawerPopup showBar>
 				<DrawerHeader>
-					<DrawerTitle>{t('contacts.request.title')}</DrawerTitle>
+					<DrawerTitle>
+						{t(outgoing ? 'contacts.verify.title' : 'contacts.request.title')}
+					</DrawerTitle>
 				</DrawerHeader>
 				<DrawerPanel className="flex flex-col gap-4">
 					{request && (
@@ -63,7 +68,12 @@ export function PairRequestSheet({
 									showLabel={false}
 								/>
 								<div className="font-semibold">
-									{t('contacts.request.wantsToAdd', { name })}
+									{t(
+										outgoing
+											? 'contacts.verify.add'
+											: 'contacts.request.wantsToAdd',
+										{ name }
+									)}
 								</div>
 								{typeLabel && (
 									<div className="text-muted-foreground text-sm">
@@ -92,10 +102,10 @@ export function PairRequestSheet({
 				</DrawerPanel>
 				<DrawerFooter className="flex-row *:flex-1 *:rounded-full">
 					<Button size="lg" variant="secondary" onClick={() => respond(false)}>
-						{t('receiver.declineInvite')}
+						{t(outgoing ? 'cancel' : 'receiver.declineInvite')}
 					</Button>
 					<Button size="lg" onClick={() => respond(true)}>
-						{t('receiver.acceptInvite')}
+						{t(outgoing ? 'contacts.verify.match' : 'receiver.acceptInvite')}
 					</Button>
 				</DrawerFooter>
 			</DrawerPopup>
@@ -104,7 +114,7 @@ export function PairRequestSheet({
 }
 
 /**
- * Sender side: this device's code while the other side decides.
+ * After you confirm a Nearby pairing: the code stays up while they decide.
  */
 export function VerificationSheet({
 	target,
@@ -113,7 +123,7 @@ export function VerificationSheet({
 }: {
 	/** Who this device asked to pair with; null hides the sheet. */
 	target: { name: string } | null
-	/** This device's short code, shown until the other side decides. */
+	/** The code both screens show, until the other side decides. */
 	code?: string
 	onClose: () => void
 }) {
