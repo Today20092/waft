@@ -610,6 +610,12 @@ impl Inner {
     async fn start_rendezvous(&self, code: &str) -> Result<Router> {
         let builder = Endpoint::builder(presets::N0)
             .relay_mode(net::relay_mode())
+            .transport_config(
+                iroh::endpoint::QuicTransportConfig::builder()
+                    // One `Locate` per joiner; a peer can't open streams without end.
+                    .max_concurrent_bidi_streams(8u32.into())
+                    .build(),
+            )
             .secret_key(rendezvous_key(code));
         #[cfg(not(target_family = "wasm"))]
         let builder = builder.address_lookup(
@@ -646,7 +652,7 @@ impl Inner {
                 _ => return Err(CoreError::network("no device answered this code")),
             }
         };
-        let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
         wire::write(&mut send, &Request::Locate).await?;
         let addr = match wire::read(&mut recv).await? {
             Reply::Located(addr) => addr,
@@ -692,8 +698,8 @@ impl Inner {
         let conn = timeout(DIAL_TIMEOUT, self.node.endpoint.connect(addr, CONTROL_ALPN))
             .await
             .map_err(|_| CoreError::network("the device didn't answer"))?
-            .map_err(CoreError::network)?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
+            .map_err(wire::closed)?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
         let invite = secret.as_deref().map(|secret| {
             let name = invite_name(secret).to_owned();
             match flow {
@@ -848,8 +854,9 @@ impl Inner {
             Ok::<_, CoreError>(accepted)
         };
         let theirs = async {
-            match timeout(ANSWER_TIMEOUT * 2, wire::read::<Reply>(recv)).await {
-                Ok(Ok(Reply::Paired { accepted })) => accepted,
+            // The other side's person may still be deciding.
+            match wire::read_within::<Reply>(recv, ANSWER_TIMEOUT * 2).await {
+                Ok(Reply::Paired { accepted }) => accepted,
                 _ => false,
             }
         };
@@ -960,7 +967,7 @@ impl Inner {
         conn: &Connection,
         request: &Request,
     ) -> Result<Option<Profile>> {
-        let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
         wire::write(&mut send, request).await?;
         Ok(match wire::read(&mut recv).await? {
             Reply::Hello(profile) => Some(profile),

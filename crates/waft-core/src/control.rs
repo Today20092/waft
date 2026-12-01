@@ -5,12 +5,8 @@ use std::sync::{Arc, Weak};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 
-use n0_future::time::timeout;
-
 use crate::Inner;
 use crate::wire::{self, Reply, Request};
-
-const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(crate) struct Control(pub(crate) Weak<Inner>);
@@ -45,7 +41,7 @@ pub(crate) async fn serve(inner: Weak<Inner>, conn: Connection) {
 
 async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut recv: RecvStream) {
     // A request starts right away; a stream that stays silent is dropped.
-    let Ok(Ok(request)) = timeout(REQUEST_WAIT, wire::read::<Request>(&mut recv)).await else {
+    let Ok(request) = wire::read::<Request>(&mut recv).await else {
         return;
     };
     match request {
