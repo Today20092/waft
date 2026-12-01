@@ -10,3 +10,5 @@ crates/waft-web/pkg/
 src/wasm/pkg/
 *.tsbuildinfo
 public/wasm/
+*.jks
+*.keystore
