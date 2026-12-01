@@ -305,11 +305,7 @@ impl Guests {
         let mut state = lock(&self.inner);
         let allowed = match msg {
             ProviderMessage::ClientConnected(msg) => {
-                let Some(id) = msg.endpoint_id else {
-                    return Some(Err(AbortReason::Permission));
-                };
-                state.conns.insert(msg.connection_id, id);
-                state.invites.keys().any(|(_, invited)| *invited == id)
+                state.connected(msg.connection_id, msg.endpoint_id)
             }
             ProviderMessage::ConnectionClosed(msg) => {
                 let conn = msg.connection_id;
@@ -385,6 +381,20 @@ impl Guests {
 }
 
 impl GuestState {
+    /// Admits a connection from an invited guest. Only admitted connections are
+    /// remembered: a refused one never reports `ConnectionClosed`, so recording
+    /// it would let anyone grow this map without end.
+    fn connected(&mut self, conn: u64, id: Option<EndpointId>) -> bool {
+        let Some(id) = id else {
+            return false;
+        };
+        let invited = self.invites.keys().any(|(_, invited)| *invited == id);
+        if invited {
+            self.conns.insert(conn, id);
+        }
+        invited
+    }
+
     fn admits(&self, conn: u64, hash: Hash) -> bool {
         let Some(id) = self.conns.get(&conn) else {
             return false;
@@ -493,6 +503,23 @@ pub(crate) mod mdns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_connections_are_not_remembered() {
+        let guests = Guests::default();
+        let stranger = SecretKey::generate().public();
+        let mut state = lock(&guests.inner);
+        for conn in 0..100 {
+            assert!(!state.connected(conn, Some(stranger)));
+        }
+        assert!(!state.connected(100, None));
+        assert!(state.conns.is_empty());
+        drop(state);
+        let guest = SecretKey::generate().public();
+        guests.invite(Hash::new(b"root"), guest);
+        assert!(lock(&guests.inner).connected(7, Some(guest)));
+        assert_eq!(lock(&guests.inner).conns.len(), 1);
+    }
 
     #[test]
     fn invites_count_per_root_and_guest() {
