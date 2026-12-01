@@ -96,6 +96,8 @@ export type Contact_Deserialize = {
 	lastSeenMs?: number | null,
 	/**  The contact's own profile photo (an image data URL). */
 	photo?: string | null,
+	/**  What sort of device the contact says it is. */
+	deviceKind?: DeviceKind_Deserialize,
 	/**  The name was set here, so the contact's own profile name no longer replaces it. */
 	renamed?: boolean,
 };
@@ -114,6 +116,8 @@ export type Contact_Serialize = {
 	lastSeenMs: number | null,
 	/**  The contact's own profile photo (an image data URL). */
 	photo: string | null,
+	/**  What sort of device the contact says it is. */
+	deviceKind: DeviceKind_Serialize,
 	/**  The name was set here, so the contact's own profile name no longer replaces it. */
 	renamed: boolean,
 };
@@ -199,6 +203,24 @@ export type CoreUpdate_Deserialize = CoreEvent_Deserialize;
 
 /**  Carries every core event to the UI. */
 export type CoreUpdate_Serialize = CoreEvent_Serialize;
+
+/**
+ *  What sort of device this is, so others can show a phone apart from a laptop.
+ *  Sent in the profile; a kind this version doesn't know reads as `Computer`.
+ */
+export type DeviceKind = DeviceKind_Serialize | DeviceKind_Deserialize;
+
+/**
+ *  What sort of device this is, so others can show a phone apart from a laptop.
+ *  Sent in the profile; a kind this version doesn't know reads as `Computer`.
+ */
+export type DeviceKind_Deserialize = "phone" | "tablet" | "browser" | string;
+
+/**
+ *  What sort of device this is, so others can show a phone apart from a laptop.
+ *  Sent in the profile; a kind this version doesn't know reads as `Computer`.
+ */
+export type DeviceKind_Serialize = "phone" | "tablet" | "browser" | "computer";
 
 export type Direction = "send" | "receive";
 
@@ -308,6 +330,7 @@ export type NearbyDevice_Deserialize = {
 	id: string,
 	name: string,
 	photo?: string | null,
+	deviceKind?: DeviceKind_Deserialize,
 };
 
 /**  An unpaired device seen on the local network. */
@@ -315,6 +338,7 @@ export type NearbyDevice_Serialize = {
 	id: string,
 	name: string,
 	photo: string | null,
+	deviceKind: DeviceKind_Serialize,
 };
 
 /**  Why Nearby can't run here (multicast blocked, no network). */
