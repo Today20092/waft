@@ -93,6 +93,28 @@ describe('Nearby with no one to show', () => {
 	})
 })
 
+describe('Nearby with someone to show', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
+	})
+
+	it('says what kind of device each one is', async () => {
+		await openNearby(null, {
+			listNearby: async () => [
+				{ id: 'p', name: 'Sam', photo: null, deviceKind: 'phone' },
+				{ id: 'c', name: 'Kit', photo: null },
+			],
+		} as never)
+		expect(screen.queryByText(/Phone/)).not.toBeNull()
+		// Older devices send no kind, which reads as a computer.
+		expect(screen.queryByText(/Computer/)).not.toBeNull()
+	})
+})
+
 describe('pairing with a code', () => {
 	beforeEach(() => {
 		vi.useFakeTimers()
