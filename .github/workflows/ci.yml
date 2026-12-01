@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ticket/29-mac-linux] # TEMPORARY: remove ticket branch
   pull_request:
 
 env:
@@ -52,8 +52,11 @@ jobs:
       - name: Bindings are current
         if: runner.os == 'Linux'
         run: |
-          cargo run -p waft --bin export-bindings
+          cargo run -p waft --features bindings --bin export-bindings
           git diff --exit-code src/core/bindings.ts
+
+  package:
+    uses: ./.github/workflows/package.yml
 
   android:
     runs-on: ubuntu-latest

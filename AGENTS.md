@@ -38,13 +38,13 @@ No string event names, no `Result<_, String>`.
 
 To cut a release (the owner's call): Actions → **Cut release** → run on `main` with the version, without `v` (`gh workflow run release.yml -f version=0.8.0-rc.1`). Add `-f dry_run=true` to build without pushing or releasing. The workflow:
 
-1. builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions) and the Android APK and AAB;
+1. builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions), the Android APK and AAB, and the macOS and Linux packages (`package.yml`, which CI runs too: a universal .dmg, an AppImage and a .deb, each launched by `scripts/smoke-*.sh`);
 2. commits the version bump, if any, and pushes it with the tag `v<version>`;
 3. opens a draft release with the files and generated notes. Check it, then publish it.
 
 If `main` moves during the run, the push is rejected: run it again. If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v<version>`) and run it again. An rc and its final release share an Android version code, so Google Play accepts only one of them.
 
-Signing uses repo secrets only: `WAFT_KEYSTORE_BASE64` (`base64 -w0 <keystore>`), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. If any is missing, the Android files are built unsigned and the release notes say so. Windows installers are always unsigned (signing isn't set up). macOS and Linux packages wait for #29.
+Signing uses repo secrets only: `WAFT_KEYSTORE_BASE64` (`base64 -w0 <keystore>`), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. If any is missing, the Android files are built unsigned and the release notes say so. Windows installers and Linux packages are always unsigned, and the macOS app is ad-hoc signed and not notarized (signing isn't set up).
 
 ## Build and test
 
