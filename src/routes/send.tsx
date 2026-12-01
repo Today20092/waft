@@ -37,6 +37,7 @@ import {
 	useContacts,
 	useTransfers,
 } from '@/core'
+import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import { formatFileSize, routeStatus, toFace } from '@/lib/format'
@@ -98,6 +99,7 @@ export function SendPage() {
 		sendTo && !items.length ? sendTo : null
 	)
 	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
+	const dragging = useFileDrop(sender.addItems)
 
 	/** Offline contacts go to the Outbox; the core sends once they're online. */
 	const queue = async (contacts: Contact[]) => {
@@ -391,9 +393,9 @@ export function SendPage() {
 						</Button>
 					</section>
 				)}
-				{/* TODO(waft): drag and drop (Tauri's webview drag-drop event gives paths). */}
 				<DropTarget
 					compact={hasFiles || !devices.length}
+					dragging={dragging}
 					onFiles={() => void sender.pickFiles(hasFiles)}
 					onFolder={() => void sender.pickFolder(hasFiles)}
 				/>
