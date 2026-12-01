@@ -74,9 +74,10 @@ export function SettingsList({
 										/>
 									)
 								) : (
-									<span className="flex items-center gap-1 text-muted-foreground text-sm">
-										{r.value}
-										<CaretRightIcon aria-hidden className="size-4" />
+									// A long folder name or path wraps instead of leaving the row.
+									<span className="flex max-w-3/5 items-center gap-1 text-muted-foreground text-sm">
+										<span className="wrap-anywhere min-w-0">{r.value}</span>
+										<CaretRightIcon aria-hidden className="size-4 shrink-0" />
 									</span>
 								)}
 							</Row>
