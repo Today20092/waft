@@ -139,7 +139,7 @@ describe('a send that stays on the relay', () => {
 		})
 		send.route('relay')
 		await wait(5_000)
-		expect(text(/Windows Firewall is blocking Waft/)).not.toBeNull()
+		expect(text(/Windows Firewall may be blocking Waft/)).not.toBeNull()
 
 		fireEvent.click(screen.getByRole('button', { name: 'Firewall settings' }))
 		expect(openFirewallSettings).toHaveBeenCalledOnce()
@@ -147,7 +147,7 @@ describe('a send that stays on the relay', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Fix' }))
 		await wait(0)
 		expect(allowThroughFirewall).toHaveBeenCalledOnce()
-		expect(text(/Waft is allowed through the firewall/)).not.toBeNull()
+		expect(text(/Waft is allowed on your private network/)).not.toBeNull()
 		expect(button('Fix')).toBeNull()
 	})
 
