@@ -19,8 +19,8 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { IS_WEB } from '@/lib/platform'
+import { version } from '../../package.json'
 
-const VERSION = '0.1.0'
 // TODO(waft): the website and download links once they exist.
 const REPO_URL = 'https://github.com/Today20092/waft'
 
@@ -33,11 +33,6 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 			{children}
 		</section>
 	)
-}
-
-/** Cycles to the next option, for value rows without a picker yet. */
-function next<T>(options: readonly T[], current: T): T {
-	return options[(options.indexOf(current) + 1) % options.length] as T
 }
 
 const DISCOVERABILITY = [
@@ -65,7 +60,7 @@ function About() {
 			<FramePanel className="flex items-center justify-between gap-3">
 				<FrameTitle>{t('settingsScreen.version')}</FrameTitle>
 				<span className="text-muted-foreground text-sm tabular-nums">
-					{VERSION}
+					{version}
 				</span>
 			</FramePanel>
 			{IS_WEB && (
@@ -132,17 +127,17 @@ export function SettingsPage2() {
 			</ScreenShell>
 		)
 
-	// TODO(waft): proper pickers (radio sheets) instead of tap-to-cycle value rows.
 	const receiving: Setting[] = [
 		{
-			kind: 'value',
+			kind: 'choice',
 			label: t('settingsScreen.discoverability'),
 			description: t('settingsScreen.discoverabilityHint'),
-			value: t(DISCOVERABILITY_LABELS[settings.discoverability]),
-			onClick: () =>
-				patch({
-					discoverability: next(DISCOVERABILITY, settings.discoverability),
-				}),
+			value: settings.discoverability,
+			options: DISCOVERABILITY.map((value) => ({
+				value,
+				label: t(DISCOVERABILITY_LABELS[value]),
+			})),
+			onChange: (value) => patch({ discoverability: value as Discoverability }),
 		},
 		{
 			kind: 'toggle',
@@ -155,7 +150,12 @@ export function SettingsPage2() {
 			kind: 'toggle',
 			label: t('settingsScreen.notifications'),
 			on: settings.notifications,
-			onChange: (on) => patch({ notifications: on }),
+			onChange: async (on) => {
+				// The browser shows notifications only after the user allows them.
+				if (on && IS_WEB && 'Notification' in window)
+					await Notification.requestPermission()
+				patch({ notifications: on })
+			},
 		},
 	]
 
@@ -168,10 +168,14 @@ export function SettingsPage2() {
 				<SettingsList
 					rows={[
 						{
-							kind: 'value',
+							kind: 'choice',
 							label: t('settingsScreen.theme'),
-							value: t(THEME_LABELS[settings.theme]),
-							onClick: () => patch({ theme: next(THEMES, settings.theme) }),
+							value: settings.theme,
+							options: THEMES.map((value) => ({
+								value,
+								label: t(THEME_LABELS[value]),
+							})),
+							onChange: (value) => patch({ theme: value as Theme }),
 						},
 					]}
 				/>
