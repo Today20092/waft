@@ -30,7 +30,7 @@ use crate::Inner;
 use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
-use crate::history::History;
+use crate::history::{History, now_ms};
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{ItemData, Platform, lock};
 use crate::settings::{Discoverability, DownloadDir};
@@ -42,6 +42,9 @@ use crate::wire::{self, OfferMsg, Reply, Request};
 const LINK_PREFIX: &str = "waft://receive#";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// Partial downloads are tagged `waft-recv-<started ms>-<root>` and kept a week.
+const PARTIAL_TAG: &str = "waft-recv-";
+const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Offers waiting for the user, in all and from one device.
 const MAX_OFFERS_WAITING: usize = 8;
 const MAX_OFFERS_PER_DEVICE: usize = 2;
@@ -308,6 +311,10 @@ impl Transfers {
         Ok(())
     }
 
+    pub(crate) fn is_running(&self, id: &TransferId) -> bool {
+        lock(&self.running).contains_key(id)
+    }
+
     /// Offers waiting for an answer: in all, and from `peer`.
     fn offers_waiting(&self, peer: EndpointId) -> (usize, usize) {
         let running = lock(&self.running);
@@ -388,26 +395,21 @@ impl Inner {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
         }
-        if to.is_empty() {
-            return Err(CoreError::invalid("nobody to send to"));
-        }
-        if to.len() > 1 && to.contains(&Recipient::Link) {
-            return Err(CoreError::invalid("a link share goes on its own"));
-        }
-        let mut peers = Vec::new();
-        for recipient in &to {
-            match recipient {
-                Recipient::Contact { id } => {
-                    self.usable_contact(id)?;
-                    peers.push(net::parse_id(&id.0)?);
-                }
-                Recipient::Nearby { device_id } => peers.push(net::parse_id(device_id)?),
-                Recipient::Link => {}
-            }
-        }
+        self.peers_of(&to)?;
         let content = Arc::new(self.import(&items).await?);
+        self.send_imported(content, items, to)
+    }
+
+    /// Starts sending content already imported (the Outbox keeps it between tries).
+    pub(crate) fn send_imported(
+        self: &Arc<Self>,
+        content: Arc<Content>,
+        items: Vec<SendItem>,
+        to: Vec<Recipient>,
+    ) -> Result<TransferId> {
+        let peers = self.peers_of(&to)?;
         let id = TransferId::random();
-        let cancel = self.transfers.begin(&id, peers.clone())?;
+        let cancel = self.transfers.begin(&id, peers)?;
         self.history.remember_sources(&id, items);
         self.transfers.change(
             &id,
@@ -450,6 +452,28 @@ impl Inner {
                 .change(&task_id, TransferChange::Finished { outcome });
         });
         Ok(id)
+    }
+
+    /// The devices `to` names, after checking the list makes sense.
+    fn peers_of(&self, to: &[Recipient]) -> Result<Vec<EndpointId>> {
+        if to.is_empty() {
+            return Err(CoreError::invalid("nobody to send to"));
+        }
+        if to.len() > 1 && to.contains(&Recipient::Link) {
+            return Err(CoreError::invalid("a link share goes on its own"));
+        }
+        let mut peers = Vec::new();
+        for recipient in to {
+            match recipient {
+                Recipient::Contact { id } => {
+                    self.usable_contact(id)?;
+                    peers.push(net::parse_id(&id.0)?);
+                }
+                Recipient::Nearby { device_id } => peers.push(net::parse_id(device_id)?),
+                Recipient::Link => {}
+            }
+        }
+        Ok(peers)
     }
 
     /// Reads every item through the Platform seam into the blob store.
@@ -973,10 +997,12 @@ impl Inner {
     ) -> TransferOutcome {
         let store = &self.node.store;
         let content = HashAndFormat::hash_seq(fetch.root);
-        // A named tag keeps partial data through restarts, so a retry resumes.
-        let tag = format!("waft-recv-{}", fetch.root);
+        // A named tag keeps partial data through restarts, so a retry resumes;
+        // its name carries the time, so a startup sweep can drop old ones.
+        let tag = format!("{PARTIAL_TAG}{}-{}", now_ms(), fetch.root);
         let save_cancel = cancel.clone();
         let work = async {
+            self.drop_partial_tags(|_, root| root == fetch.root).await;
             store
                 .tags()
                 .set(&tag, content)
@@ -1038,7 +1064,11 @@ impl Inner {
         };
         let result = tokio::select! {
             r = work => r,
-            () = cancelled(cancel) => return TransferOutcome::Cancelled,
+            () = cancelled(cancel) => {
+                // Cancelled on purpose: nothing to resume, let the data go.
+                let _ = store.tags().delete(&tag).await;
+                return TransferOutcome::Cancelled;
+            }
         };
         match result {
             Ok(()) => {
@@ -1057,6 +1087,35 @@ impl Inner {
                 TransferOutcome::Failed { error }
             }
         }
+    }
+
+    /// Deletes partial-download tags for which `drop(started_ms, root)` holds.
+    async fn drop_partial_tags(&self, drop: impl Fn(u64, Hash) -> bool) {
+        let tags = &self.node.store.tags();
+        let Ok(list) = tags.list_prefix(PARTIAL_TAG).await else {
+            return;
+        };
+        let names: Vec<_> = list
+            .filter_map(|info| info.ok())
+            .map(|info| String::from_utf8_lossy(info.name.as_ref()).into_owned())
+            .collect()
+            .await;
+        for name in names {
+            let parsed = name
+                .strip_prefix(PARTIAL_TAG)
+                .and_then(|rest| rest.split_once('-'))
+                .and_then(|(ms, root)| Some((ms.parse().ok()?, root.parse().ok()?)));
+            // Unreadable names are ours too (the prefix says so): drop them.
+            if parsed.is_none_or(|(ms, root)| drop(ms, root)) {
+                let _ = tags.delete(&name).await;
+            }
+        }
+    }
+
+    /// Drops partial downloads nobody resumed within a week.
+    pub(crate) async fn sweep_partials(&self) {
+        let cutoff = now_ms().saturating_sub(PARTIAL_KEEP_MS);
+        self.drop_partial_tags(|started, _| started < cutoff).await;
     }
 
     /// A blob connection to the sender over the warm route, falling back to the
