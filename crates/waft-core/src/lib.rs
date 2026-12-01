@@ -5,6 +5,7 @@
 //! [`Platform`] and [`Storage`], with one adapter per platform.
 
 mod contacts;
+mod control;
 mod error;
 mod event;
 mod history;
@@ -13,7 +14,10 @@ mod net;
 mod outbox;
 mod platform;
 mod settings;
+#[cfg(test)]
+mod tests_network;
 mod transfer;
+mod wire;
 
 use std::sync::Arc;
 
@@ -21,20 +25,21 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
-pub use contacts::{Contact, ContactId, ContactKind, InviteLink};
+pub use contacts::{Contact, ContactId, ContactKind, InviteLink, PairRequest, PairRequestId};
 pub use error::{CoreError, Result};
 pub use event::CoreEvent;
 pub use history::HistoryEntry;
-pub use nearby::NearbyDevice;
+pub use nearby::{NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
 pub use outbox::{OutboxEntry, OutboxId, OutboxState};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
-pub use platform::{MemoryStorage, Notification, Platform, Storage};
+pub use platform::{BoxFuture, FileSink, ItemData, MemoryStorage, Notification, Platform, Storage};
 pub use settings::{Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
-    Direction, ItemSource, ItemSummary, Offer, ReceiveSink, Recipient, RecipientState, Route,
-    SendItem, TransferChange, TransferEvent, TransferId, TransferOutcome,
+    Direction, IncomingOffer, ItemSource, ItemSummary, Offer, ReceiveConflict, ReceiveSink,
+    Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent, TransferId,
+    TransferOutcome,
 };
 
 /// This device as others see it.
@@ -47,6 +52,11 @@ pub struct MyDevice {
 
 /// The facade. Create one per process with [`Core::start`].
 pub struct Core {
+    inner: Arc<Inner>,
+}
+
+/// Every module, shared with the background tasks and the protocol handler.
+pub(crate) struct Inner {
     platform: Arc<dyn Platform>,
     events: event::EventBus,
     node: net::Node,
@@ -59,167 +69,264 @@ pub struct Core {
 }
 
 impl Core {
-    /// Loads persisted state and starts the network endpoint.
+    /// Loads persisted state, starts the network endpoint and the background
+    /// work: presence, Nearby discovery and Outbox delivery.
     pub async fn start(platform: Arc<dyn Platform>, storage: Arc<dyn Storage>) -> Result<Self> {
         let events = event::EventBus::new();
         let history = Arc::new(history::History::load(storage.clone(), events.clone()));
         let node = net::Node::start(platform.as_ref()).await?;
-        Ok(Self {
+        let inner = Arc::new(Inner {
             settings: settings::SettingsStore::load(storage.clone(), events.clone()),
-            transfers: transfer::Transfers::new(events.clone(), history.clone()),
+            transfers: transfer::Transfers::new(events.clone(), history.clone(), platform.clone()),
             contacts: contacts::Contacts::load(storage.clone(), events.clone()),
-            nearby: nearby::Nearby::new(),
+            nearby: nearby::Nearby::new(events.clone()),
             outbox: outbox::Outbox::load(storage, events.clone()),
             history,
             node,
             events,
             platform,
-        })
+        });
+        inner.node.serve(control::Control(Arc::downgrade(&inner)));
+        inner.apply_discoverability(inner.settings.get().discoverability)?;
+        let weak = Arc::downgrade(&inner);
+        n0_future::task::spawn(contacts::run_presence(weak.clone()));
+        n0_future::task::spawn(outbox::run_delivery(weak.clone()));
+        #[cfg(not(target_family = "wasm"))]
+        n0_future::task::spawn(nearby::run_discovery(weak));
+        Ok(Self { inner })
     }
 
     /// Every [`CoreEvent`] from now on. A subscriber that falls behind skips ahead.
     pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
-        self.events.subscribe()
+        self.inner.events.subscribe()
     }
 
     pub fn my_device(&self) -> MyDevice {
-        let name = self.settings.get().device_name;
         MyDevice {
-            id: self.node.device_id(),
-            name: if name.is_empty() {
-                self.platform.default_device_name()
-            } else {
-                name
-            },
+            id: self.inner.node.device_id(),
+            name: self.inner.device_name(),
         }
     }
 
     /// Tells the endpoint the network changed. Android must call this from its
     /// connectivity callback; iroh can't see changes there itself.
     pub async fn network_changed(&self) {
-        self.node.network_changed().await;
+        self.inner.node.network_changed().await;
+        self.inner.contacts.wake.notify_one();
     }
 
     pub async fn shutdown(&self) {
-        self.node.shutdown().await;
+        self.inner.node.shutdown().await;
     }
 
     // Transfer
 
     pub async fn send(&self, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
-        if let Recipient::Contact { id } = &to {
-            self.usable_contact(id)?;
-        }
-        self.transfers.send(items, to).await
+        self.inner.send(items, vec![to]).await
     }
 
+    /// Sends one set of items to several recipients as one transfer, with
+    /// per-recipient state. A `Link` recipient must be the only one.
+    pub async fn send_many(&self, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<TransferId> {
+        self.inner.send(items, to).await
+    }
+
+    /// Receives from a link or QR ticket.
     pub async fn receive(&self, offer: Offer, sink: ReceiveSink) -> Result<TransferId> {
-        self.transfers.receive(offer, sink).await
+        self.inner.receive(offer, sink).await
     }
 
+    /// Cancels a running transfer, or declines an incoming offer.
     pub fn cancel_transfer(&self, id: &TransferId) -> Result<()> {
-        self.transfers.cancel(id)
+        self.inner.transfers.cancel(id)
+    }
+
+    /// Accepts an `incomingOffer` into the Download folder (the browser's
+    /// download in the browser), or declines it.
+    pub fn respond_to_offer(&self, id: &TransferId, accept: bool) -> Result<()> {
+        self.inner.transfers.respond(id, accept)
+    }
+
+    /// Answers a `receiveConflict`: replace the old files, or keep both.
+    pub fn resolve_conflict(&self, transfer: &TransferId, replace: bool) -> Result<()> {
+        self.inner.transfers.resolve_conflict(transfer, replace)
     }
 
     // Contacts
 
     pub fn contacts(&self) -> Vec<Contact> {
-        self.contacts.list()
+        self.inner.contacts.list()
     }
 
     pub async fn pair_by_code(&self, code: &str) -> Result<Contact> {
-        self.contacts.pair_by_code(code).await
+        let contact = self.inner.pair_by_code(code).await?;
+        self.inner.nearby.forget(&contact.id.0);
+        Ok(contact)
     }
 
     pub async fn pair_by_link(&self, link: &str) -> Result<Contact> {
-        self.contacts.pair_by_link(link).await
+        let contact = self.inner.pair_by_link(link).await?;
+        self.inner.nearby.forget(&contact.id.0);
+        Ok(contact)
     }
 
     pub async fn create_invite_link(&self) -> Result<InviteLink> {
-        self.contacts.create_invite_link().await
+        self.inner.create_invite_link().await
+    }
+
+    /// Answers a `pairRequest`: accept (the codes match) or decline.
+    pub fn respond_to_pair_request(&self, id: &PairRequestId, accept: bool) -> Result<()> {
+        self.inner.contacts.respond(id, accept)
     }
 
     pub fn rename_contact(&self, id: &ContactId, name: &str) -> Result<()> {
-        self.contacts.rename(id, name)
+        self.inner.contacts.rename(id, name)
     }
 
     pub fn set_contact_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
-        self.contacts.set_trusted(id, trusted)
+        self.inner.contacts.set_trusted(id, trusted)
     }
 
     /// Marks a contact as one of my devices or someone else's.
     pub fn set_contact_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
-        self.contacts.set_kind(id, kind)
+        self.inner.contacts.set_kind(id, kind)
     }
 
+    /// Blocking drops the contact's live connections and transfers at once.
     pub fn set_contact_blocked(&self, id: &ContactId, blocked: bool) -> Result<()> {
-        self.contacts.set_blocked(id, blocked)
+        self.inner.contacts.set_blocked(id, blocked)?;
+        if blocked {
+            self.inner.drop_peer(id);
+        } else {
+            self.inner.contacts.wake.notify_one();
+        }
+        Ok(())
     }
 
     pub fn forget_contact(&self, id: &ContactId) -> Result<()> {
-        self.contacts.forget(id)
+        self.inner.contacts.forget(id)?;
+        self.inner.drop_peer(id);
+        Ok(())
     }
 
     // Nearby
 
     pub fn nearby(&self) -> Vec<NearbyDevice> {
-        self.nearby.list()
+        self.inner.nearby.list()
+    }
+
+    /// Why Nearby can't run, as also sent in `nearbyUnavailable` events.
+    pub fn nearby_unavailable(&self) -> Option<NearbyUnavailable> {
+        self.inner.nearby.unavailable()
     }
 
     pub fn set_discoverability(&self, value: Discoverability) -> Result<Settings> {
-        self.settings.patch(SettingsPatch {
+        self.patch_settings(SettingsPatch {
             discoverability: Some(value),
             ..SettingsPatch::default()
         })
     }
 
+    /// Asks a Nearby device to pair. Resolves once both sides have answered.
     pub async fn request_nearby_pair(&self, device_id: &str) -> Result<()> {
-        self.nearby.request_pair(device_id).await
+        let contact = self.inner.request_nearby_pair(device_id).await?;
+        self.inner.nearby.forget(&contact.id.0);
+        Ok(())
     }
 
     // Outbox
 
     pub fn outbox(&self) -> Vec<OutboxEntry> {
-        self.outbox.list()
+        self.inner.outbox.list()
     }
 
     pub fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
-        self.usable_contact(&contact)?;
-        self.outbox.enqueue(contact, items)
+        self.inner.usable_contact(&contact)?;
+        let entry = self.inner.outbox.enqueue(contact, items)?;
+        // Delivery runs on presence changes; re-announce so an online contact gets it now.
+        self.inner
+            .events
+            .emit(CoreEvent::Contacts(self.inner.contacts.list()));
+        Ok(entry)
     }
 
+    /// Removes an entry, cancelling its delivery if one is running.
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
-        self.outbox.cancel(id)
+        if let Some(transfer) = self.inner.outbox.cancel(id)? {
+            let _ = self.inner.transfers.cancel(&transfer);
+        }
+        Ok(())
+    }
+
+    /// Keeps a stale entry waiting another 7 days.
+    pub fn keep_outbox(&self, id: &OutboxId) -> Result<()> {
+        self.inner.outbox.keep(id)
     }
 
     // History
 
     pub fn history(&self) -> Vec<HistoryEntry> {
-        self.history.list()
+        self.inner.history.list()
     }
 
     pub fn clear_history(&self) -> Result<()> {
-        self.history.clear()
+        self.inner.history.clear()
+    }
+
+    /// Sends a sent row's items again to the same recipients.
+    pub async fn resend(&self, id: &TransferId) -> Result<TransferId> {
+        let entry = self
+            .inner
+            .history
+            .get(id)
+            .ok_or_else(|| CoreError::not_found("history entry"))?;
+        if entry.sources.is_empty() {
+            return Err(CoreError::invalid("only sent rows can be sent again"));
+        }
+        self.inner.send(entry.sources, entry.recipients).await
     }
 
     // Settings
 
     pub fn settings(&self) -> Settings {
-        self.settings.get()
+        self.inner.settings.get()
     }
 
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
-        self.settings.patch(patch)
+        let before = self.inner.settings.get().discoverability;
+        let settings = self.inner.settings.patch(patch)?;
+        if settings.discoverability != before {
+            self.inner.apply_discoverability(settings.discoverability)?;
+        }
+        Ok(settings)
+    }
+}
+
+impl Inner {
+    fn device_name(&self) -> String {
+        let name = self.settings.get().device_name;
+        if name.is_empty() {
+            self.platform.default_device_name()
+        } else {
+            name
+        }
+    }
+
+    /// What this device tells other devices about itself.
+    fn profile(&self) -> wire::Profile {
+        wire::Profile {
+            name: self.device_name(),
+            photo: self.settings.get().photo,
+        }
     }
 
     fn usable_contact(&self, id: &ContactId) -> Result<Contact> {
-        let contact = self.contacts.get(id).ok_or_else(|| CoreError::NotFound {
-            what: "contact".into(),
-        })?;
+        let contact = self
+            .contacts
+            .get(id)
+            .ok_or_else(|| CoreError::not_found("contact"))?;
         if contact.blocked {
-            return Err(CoreError::InvalidInput {
-                reason: "this contact is blocked".into(),
-            });
+            return Err(CoreError::invalid("this contact is blocked"));
         }
         Ok(contact)
     }
@@ -279,9 +386,12 @@ mod tests {
             ..SettingsPatch::default()
         })
         .unwrap();
-        assert!(
-            matches!(rx.recv().await.unwrap(), CoreEvent::Settings(s) if s.device_name == "Desk")
-        );
+        let settings = loop {
+            if let CoreEvent::Settings(s) = rx.recv().await.unwrap() {
+                break s;
+            }
+        };
+        assert_eq!(settings.device_name, "Desk");
         assert_eq!(core.my_device().name, "Desk");
 
         let unknown = ContactId("nobody".into());
@@ -292,7 +402,11 @@ mod tests {
         assert!(matches!(
             core.receive(Offer { ticket: "x".into() }, ReceiveSink::DownloadDir)
                 .await,
-            Err(CoreError::Unimplemented { .. })
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            core.pair_by_link("https://example.com").await,
+            Err(CoreError::InvalidInput { .. })
         ));
         core.shutdown().await;
 

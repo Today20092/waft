@@ -4,12 +4,16 @@
 //! iOS later. [`MemoryStorage`] and [`FileStorage`] are provided here.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub use n0_future::boxed::BoxFuture;
+
 use crate::error::{CoreError, Result};
+use crate::transfer::ItemSource;
 
 /// What the core needs from the operating system, apart from persistence.
 pub trait Platform: Send + Sync {
@@ -29,8 +33,54 @@ pub trait Platform: Send + Sync {
     /// while `active` is true. The core calls it when transfers start and end.
     fn keep_alive(&self, active: bool);
 
-    // TODO(waft): file sources and sinks (`open_item`, `create_sink`) arrive with
-    // Transfer: desktop reads paths, Android content URIs, the browser `File` handles.
+    /// Opens an item to send. The default reads `ItemSource::Path` from the
+    /// filesystem; Android maps content URIs, the browser its `File` handles.
+    fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
+        Box::pin(async move {
+            match source {
+                ItemSource::Path { path } => Ok(ItemData::Path(path.into())),
+                ItemSource::Browser { .. } => Err(CoreError::unimplemented("browser files")),
+            }
+        })
+    }
+
+    /// Where a `ReceiveSink::Browser` receive writes: a picked folder or a download.
+    fn create_sink(&self) -> BoxFuture<Result<Box<dyn FileSink>>> {
+        Box::pin(async { Err(CoreError::unimplemented("saving in the browser")) })
+    }
+
+    /// A private directory for the blob store, so partial downloads survive a
+    /// restart. `None` keeps blobs in memory.
+    fn data_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Where `DownloadDir::Default` points.
+    fn download_dir(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// An item opened for sending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemData {
+    /// A file, or a folder sent with everything inside it.
+    Path(PathBuf),
+    /// The whole item in memory (browser files).
+    Bytes(Vec<u8>),
+}
+
+/// Received files on their way into the browser. Paths use `/` and stay
+/// inside the sink.
+pub trait FileSink: Send + Sync {
+    /// Whether a file is already there, so the core can ask keep both or replace.
+    fn exists(&self, path: String) -> BoxFuture<Result<bool>>;
+    /// Writes one whole file, replacing any file at `path`.
+    // shortcut: whole files in memory, like the browser's blob store; stream
+    // chunks if browser receives of very large files run out of memory.
+    fn write(&self, path: String, data: Vec<u8>) -> BoxFuture<Result<()>>;
+    /// Called once after the last file (closes a zip, for example).
+    fn finish(&self) -> BoxFuture<Result<()>>;
 }
 
 /// A notification the core asks the platform to show.

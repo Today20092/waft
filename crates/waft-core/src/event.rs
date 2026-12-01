@@ -2,12 +2,12 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
-use crate::contacts::Contact;
+use crate::contacts::{Contact, PairRequest};
 use crate::history::HistoryEntry;
-use crate::nearby::NearbyDevice;
+use crate::nearby::{NearbyDevice, NearbyUnavailable};
 use crate::outbox::OutboxEntry;
 use crate::settings::Settings;
-use crate::transfer::TransferEvent;
+use crate::transfer::{IncomingOffer, ReceiveConflict, TransferEvent};
 
 /// Everything the core tells the UI. List-shaped modules send their whole new
 /// snapshot, so the UI never has to merge deltas.
@@ -16,7 +16,15 @@ use crate::transfer::TransferEvent;
 pub enum CoreEvent {
     Transfer(TransferEvent),
     Contacts(Vec<Contact>),
+    /// A device wants to send; the transfer waits for `respond_to_offer`.
+    IncomingOffer(IncomingOffer),
+    /// A pairing waits for `respond_to_pair_request`.
+    PairRequest(PairRequest),
+    /// A receive waits for `resolve_conflict`.
+    ReceiveConflict(ReceiveConflict),
     Nearby(Vec<NearbyDevice>),
+    /// Why Nearby can't run here; `None` once it runs again.
+    NearbyUnavailable(Option<NearbyUnavailable>),
     Outbox(Vec<OutboxEntry>),
     History(Vec<HistoryEntry>),
     Settings(Settings),

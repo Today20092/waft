@@ -11,6 +11,8 @@ use crate::platform::{Storage, load_json, lock, save_json};
 
 const KEY: &str = "settings";
 const MAX_NAME_CHARS: usize = 64;
+/// Room for a ~256px JPEG or WebP as a data URL.
+const MAX_PHOTO_BYTES: usize = 256 * 1024;
 
 /// Who can see this device in Nearby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -57,6 +59,8 @@ pub struct Settings {
     pub notifications: bool,
     /// Accept files from my own devices without asking.
     pub auto_accept_from_my_devices: bool,
+    /// The profile photo contacts see: an image data URL (~256px), or `None`.
+    pub photo: Option<String>,
 }
 
 impl Default for Settings {
@@ -68,6 +72,7 @@ impl Default for Settings {
             theme: Theme::default(),
             notifications: true,
             auto_accept_from_my_devices: true,
+            photo: None,
         }
     }
 }
@@ -82,6 +87,8 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub notifications: Option<bool>,
     pub auto_accept_from_my_devices: Option<bool>,
+    /// A new photo as an image data URL; an empty string removes it.
+    pub photo: Option<String>,
 }
 
 pub(crate) struct SettingsStore {
@@ -122,6 +129,17 @@ impl SettingsStore {
             && path.trim().is_empty()
         {
             return Err(CoreError::invalid("download folder is empty"));
+        }
+        if let Some(photo) = patch.photo {
+            if photo.is_empty() {
+                next.photo = None;
+            } else if !photo.starts_with("data:image/") || photo.len() > MAX_PHOTO_BYTES {
+                return Err(CoreError::invalid(
+                    "a photo must be an image of at most 256 KB",
+                ));
+            } else {
+                next.photo = Some(photo);
+            }
         }
         if let Some(v) = patch.discoverability {
             next.discoverability = v;
