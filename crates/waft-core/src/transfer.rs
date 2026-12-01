@@ -42,6 +42,12 @@ use crate::wire::{self, OfferMsg, Reply, Request};
 /// Link and QR shares: `waft://receive#<ticket>`. A web host can use the same fragment.
 // TODO(waft): an https fallback host for browsers once the domain exists.
 const LINK_PREFIX: &str = "waft://receive#";
+/// How long a link share serves before it stops by itself.
+pub(crate) const LINK_LIFETIME: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(24 * 60 * 60)
+};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How much of a browser receive is handed to the page at a time.
@@ -167,7 +173,11 @@ pub enum RecipientState {
 pub enum TransferOutcome {
     Completed,
     Cancelled,
-    Failed { error: CoreError },
+    /// A link share reached its time limit and stopped serving.
+    Expired,
+    Failed {
+        error: CoreError,
+    },
 }
 
 /// A device wants to send; answer with `respond_to_offer`. The transfer has
@@ -238,6 +248,9 @@ pub enum TransferChange {
     /// A Link send is ready: anyone with `url` can receive.
     LinkReady {
         url: String,
+        /// When the link stops working (milliseconds since the Unix epoch).
+        #[serde(rename = "expiresAtMs")]
+        expires_at_ms: u64,
     },
     Finished {
         outcome: TransferOutcome,
@@ -523,8 +536,12 @@ impl Inner {
                 .zip(&results)
                 .any(|(t, r)| *t == Recipient::Link && *r == RecipientState::Done);
             let cancelled = *cancel.borrow();
-            let outcome = if served_link || (!cancelled && results.contains(&RecipientState::Done))
-            {
+            let expired = results
+                .iter()
+                .any(|r| matches!(r, RecipientState::Failed { error } if *error == link_expired()));
+            let outcome = if expired {
+                TransferOutcome::Expired
+            } else if served_link || (!cancelled && results.contains(&RecipientState::Done)) {
                 TransferOutcome::Completed
             } else if cancelled {
                 TransferOutcome::Cancelled
@@ -870,18 +887,25 @@ impl Inner {
         // Never fail because no relay came online: the ticket then carries direct addresses.
         net::wait_for_relay(&endpoint).await;
         let ticket = BlobTicket::new(endpoint.addr(), content.root, BlobFormat::HashSeq);
+        let deadline = n0_future::time::Instant::now() + LINK_LIFETIME;
         self.transfers.change(
             id,
             TransferChange::LinkReady {
                 url: format!("{LINK_PREFIX}{ticket}"),
+                expires_at_ms: now_ms() + LINK_LIFETIME.as_millis() as u64,
             },
         );
         self.transfers.state(id, recipient, RecipientState::Waiting);
         let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<()>(4);
         let mut served = false;
+        let mut expired = false;
         loop {
             tokio::select! {
                 () = cancelled(&mut cancel) => break,
+                () = n0_future::time::sleep_until(deadline) => {
+                    expired = true;
+                    break;
+                }
                 Some(()) = done_rx.recv() => {
                     served = true;
                     self.transfers.state(id, recipient, RecipientState::Done);
@@ -916,7 +940,11 @@ impl Inner {
         }
         let _ = router.shutdown().await;
         endpoint.close().await;
-        Ok(if served {
+        Ok(if expired {
+            RecipientState::Failed {
+                error: link_expired(),
+            }
+        } else if served {
             RecipientState::Done
         } else {
             RecipientState::Failed {
@@ -1178,7 +1206,7 @@ impl Inner {
             TransferOutcome::Failed { .. } => Reply::Failed {
                 reason: "failed".into(),
             },
-            TransferOutcome::Cancelled => Reply::Failed {
+            TransferOutcome::Cancelled | TransferOutcome::Expired => Reply::Failed {
                 reason: "cancelled".into(),
             },
         };
@@ -1790,6 +1818,11 @@ fn receiver_stopped<T>(_: T) -> CoreError {
 }
 
 /// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.
+/// What a link share's recipient reports when its time limit ends it.
+fn link_expired() -> CoreError {
+    CoreError::invalid("the link expired")
+}
+
 fn parse_link(link: &str) -> Result<BlobTicket> {
     let raw = link
         .rsplit_once("receive#")

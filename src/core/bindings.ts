@@ -264,7 +264,10 @@ export type HistoryEntry_Deserialize = {
 	direction: Direction,
 	items: ItemSummary[],
 	recipients: Recipient[],
-	/**  The last route seen; `None` if bytes never moved. */
+	/**
+	 *  The route that carried most bytes (the last one seen if none were
+	 *  counted); `None` if no route was ever seen.
+	 */
 	route?: Route | null,
 	outcome: TransferOutcome,
 	startedAtMs: number,
@@ -280,7 +283,10 @@ export type HistoryEntry_Serialize = {
 	direction: Direction,
 	items: ItemSummary[],
 	recipients: Recipient[],
-	/**  The last route seen; `None` if bytes never moved. */
+	/**
+	 *  The route that carried most bytes (the last one seen if none were
+	 *  counted); `None` if no route was ever seen.
+	 */
 	route: Route | null,
 	outcome: TransferOutcome,
 	startedAtMs: number,
@@ -639,7 +645,9 @@ export type TransferChange = { kind: "started"; direction: Direction; items: Ite
 /**  Bytes moved for one recipient (for a receive: the sender). */
 { kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState } | { kind: "route"; recipient: Recipient; route: Route } | 
 /**  A Link send is ready: anyone with `url` can receive. */
-{ kind: "linkReady"; url: string } | { kind: "finished"; outcome: TransferOutcome };
+{ kind: "linkReady"; url: string; 
+/**  When the link stops working (milliseconds since the Unix epoch). */
+expiresAtMs: number } | { kind: "finished"; outcome: TransferOutcome };
 
 export type TransferEvent = {
 	id: TransferId,
@@ -649,7 +657,9 @@ export type TransferEvent = {
 /**  Identifies one transfer for its whole life, in events and in History. */
 export type TransferId = string;
 
-export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } | { kind: "failed"; error: CoreError };
+export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } | 
+/**  A link share reached its time limit and stopped serving. */
+{ kind: "expired" } | { kind: "failed"; error: CoreError };
 
 /**  A newer version that can be installed. */
 export type UpdateInfo = {

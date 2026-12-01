@@ -316,7 +316,7 @@ impl Device {
         let url = self
             .wait(|e| match e {
                 CoreEvent::Transfer(TransferEvent {
-                    change: TransferChange::LinkReady { url },
+                    change: TransferChange::LinkReady { url, .. },
                     ..
                 }) => Some(url.clone()),
                 _ => None,
@@ -874,7 +874,7 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
-                change: TransferChange::LinkReady { url },
+                change: TransferChange::LinkReady { url, .. },
                 ..
             }) => Some(url.clone()),
             _ => None,
@@ -895,6 +895,30 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
 
     a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_share_stops_serving_when_it_expires() {
+    let mut b = Device::start("Bravo").await;
+    let before = crate::history::now_ms();
+    let sent = b
+        .core
+        .send(vec![b.file("a.txt", b"hi")], Recipient::Link)
+        .await
+        .unwrap();
+    let expires_at_ms = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { expires_at_ms, .. },
+                ..
+            }) => Some(*expires_at_ms),
+            _ => None,
+        })
+        .await;
+    assert!(expires_at_ms >= before + crate::transfer::LINK_LIFETIME.as_millis() as u64);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Expired);
+    assert_eq!(b.core.history()[0].outcome, TransferOutcome::Expired);
     b.core.shutdown().await;
 }
 
@@ -923,7 +947,7 @@ async fn a_received_file_is_moved_out_of_the_store_not_copied() {
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
-                change: TransferChange::LinkReady { url },
+                change: TransferChange::LinkReady { url, .. },
                 ..
             }) => Some(url.clone()),
             _ => None,
@@ -965,7 +989,7 @@ async fn a_browser_receive_streams_each_file_into_the_sink() {
         let url = b
             .wait(|e| match e {
                 CoreEvent::Transfer(TransferEvent {
-                    change: TransferChange::LinkReady { url },
+                    change: TransferChange::LinkReady { url, .. },
                     ..
                 }) => Some(url.clone()),
                 _ => None,
@@ -1035,7 +1059,7 @@ async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
         let url = b
             .wait(|e| match e {
                 CoreEvent::Transfer(TransferEvent {
-                    change: TransferChange::LinkReady { url },
+                    change: TransferChange::LinkReady { url, .. },
                     ..
                 }) => Some(url.clone()),
                 _ => None,
@@ -1087,7 +1111,7 @@ async fn a_receive_into_a_picked_android_folder_reports_the_file_when_it_is_one(
             let url = b
                 .wait(|e| match e {
                     CoreEvent::Transfer(TransferEvent {
-                        change: TransferChange::LinkReady { url },
+                        change: TransferChange::LinkReady { url, .. },
                         ..
                     }) => Some(url.clone()),
                     _ => None,
@@ -1427,7 +1451,7 @@ async fn a_link_opens_its_share_and_nothing_else() {
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
-                change: TransferChange::LinkReady { url },
+                change: TransferChange::LinkReady { url, .. },
                 ..
             }) => Some(url.clone()),
             _ => None,
