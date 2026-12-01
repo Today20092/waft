@@ -34,7 +34,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::{History, now_ms};
 use crate::net::{self, CONTROL_ALPN};
-use crate::platform::{FileSink, ItemData, Platform, lock};
+use crate::platform::{FileSink, ItemData, Platform, lock, random_bytes};
 use crate::settings::{Discoverability, DownloadDir};
 use crate::text::{display_name, quoted, safe_relative_path};
 use crate::wire::{self, OfferMsg, Reply, Request};
@@ -70,9 +70,11 @@ pub struct TransferId(pub String);
 
 impl TransferId {
     pub(crate) fn random() -> Self {
-        let mut bytes = [0u8; 12];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        Self(data_encoding::BASE32_NOPAD.encode(&bytes).to_lowercase())
+        Self(
+            data_encoding::BASE32_NOPAD
+                .encode(&random_bytes::<12>())
+                .to_lowercase(),
+        )
     }
 }
 

@@ -133,7 +133,7 @@ async function usable(root: SaveFolder, ask: boolean) {
 // The permission prompt a click started; a receive waits for its answer.
 let permissionPrompt: Promise<unknown> = Promise.resolve()
 // Whether a click has asked yet: its caller says if the folder is unusable.
-let asked = false
+let clickAsked = false
 
 /**
  * Call from the click that starts a receive: after a reload the browser wants the
@@ -141,7 +141,7 @@ let asked = false
  * Resolves to the folder's name if files will go to downloads instead.
  */
 export function allowSaveFolder(): Promise<string | undefined> {
-	asked = true
+	clickAsked = true
 	const answer = remembered().then(async (root) =>
 		root && !(await usable(root, true)) ? root.name : undefined
 	)
@@ -306,7 +306,7 @@ export async function createBrowserSink(
 	await permissionPrompt
 	const root = await remembered()
 	if (root && (await usable(root, false))) return folderSink(root)
-	if (root && !asked) onFallback?.(root.name)
+	if (root && !clickAsked) onFallback?.(root.name)
 	return downloadSink()
 }
 
