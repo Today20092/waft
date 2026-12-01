@@ -91,6 +91,10 @@ impl Contacts {
         self.update(id, |c| c.trusted = trusted)
     }
 
+    pub(crate) fn set_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
+        self.update(id, |c| c.kind = kind)
+    }
+
     pub(crate) fn set_blocked(&self, id: &ContactId, blocked: bool) -> Result<()> {
         // TODO(waft): drop live connections from a contact when it is blocked.
         self.update(id, |c| {
@@ -223,6 +227,14 @@ mod tests {
         c.set_blocked(&id, true).unwrap();
         let a = c.get(&id).unwrap();
         assert!(a.blocked && !a.trusted);
+    }
+
+    #[test]
+    fn set_kind_marks_my_device() {
+        let (c, _) = contacts();
+        let id = ContactId("a".into());
+        c.set_kind(&id, ContactKind::MyDevice).unwrap();
+        assert_eq!(c.get(&id).unwrap().kind, ContactKind::MyDevice);
     }
 
     #[test]

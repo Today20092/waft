@@ -9,8 +9,8 @@ use js_sys::{Function, Promise};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_core::{
-    ContactId, Core, CoreError, Discoverability, Notification, Offer, OutboxId, Platform,
-    ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId,
+    ContactId, ContactKind, Core, CoreError, Discoverability, Notification, Offer, OutboxId,
+    Platform, ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -176,6 +176,10 @@ impl WaftCore {
                         from_js::<bool>(arg(1))?,
                     ))
                 }
+                "setContactKind" => settle(core.set_contact_kind(
+                    &from_js::<ContactId>(arg(0))?,
+                    from_js::<ContactKind>(arg(1))?,
+                )),
                 "setContactBlocked" => {
                     settle(core.set_contact_blocked(
                         &from_js::<ContactId>(arg(0))?,

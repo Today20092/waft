@@ -10,9 +10,9 @@ use specta::Type;
 use tauri::{Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
-    Contact, ContactId, Core, CoreError, CoreEvent, Discoverability, FileStorage, HistoryEntry,
-    InviteLink, MyDevice, NearbyDevice, Offer, OutboxEntry, OutboxId, ReceiveSink, Recipient,
-    SendItem, Settings, SettingsPatch, TransferId,
+    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Discoverability, FileStorage,
+    HistoryEntry, InviteLink, MyDevice, NearbyDevice, Offer, OutboxEntry, OutboxId, ReceiveSink,
+    Recipient, SendItem, Settings, SettingsPatch, TransferId,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -74,6 +74,12 @@ fn rename_contact(core: CoreState<'_>, id: ContactId, name: String) -> Result<()
 #[specta::specta]
 fn set_contact_trusted(core: CoreState<'_>, id: ContactId, trusted: bool) -> Result<()> {
     core.set_contact_trusted(&id, trusted)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn set_contact_kind(core: CoreState<'_>, id: ContactId, kind: ContactKind) -> Result<()> {
+    core.set_contact_kind(&id, kind)
 }
 
 #[tauri::command]
@@ -172,6 +178,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             create_invite_link,
             rename_contact,
             set_contact_trusted,
+            set_contact_kind,
             set_contact_blocked,
             forget_contact,
             list_nearby,

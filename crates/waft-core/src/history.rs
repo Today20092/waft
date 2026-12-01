@@ -113,7 +113,9 @@ impl History {
                     finished_at_ms: now_ms(),
                 });
             }
-            TransferChange::Progress { .. } | TransferChange::Recipient { .. } => {}
+            TransferChange::Progress { .. }
+            | TransferChange::Recipient { .. }
+            | TransferChange::LinkReady { .. } => {}
         }
     }
 

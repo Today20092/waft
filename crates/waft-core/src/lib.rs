@@ -147,6 +147,11 @@ impl Core {
         self.contacts.set_trusted(id, trusted)
     }
 
+    /// Marks a contact as one of my devices or someone else's.
+    pub fn set_contact_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
+        self.contacts.set_kind(id, kind)
+    }
+
     pub fn set_contact_blocked(&self, id: &ContactId, blocked: bool) -> Result<()> {
         self.contacts.set_blocked(id, blocked)
     }

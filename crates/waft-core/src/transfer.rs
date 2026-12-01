@@ -148,6 +148,10 @@ pub enum TransferChange {
     Route {
         route: Route,
     },
+    /// A Link send is ready: anyone with `url` can receive.
+    LinkReady {
+        url: String,
+    },
     Finished {
         outcome: TransferOutcome,
     },
