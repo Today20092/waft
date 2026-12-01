@@ -243,7 +243,7 @@ def main() -> None:
         shutil.copy(DIST / name, ROOT / "src/assets/brand" / name)
     tray = ROOT / "src-tauri/tray"
     for src, size in (("tray-template.svg", 44), ("tray-white.svg", 64)):
-        subprocess.run(["magick", "-background", "none", "-density", "600", str(DIST / src), "-resize", f"{size}x{size}", "-depth", "8", str(tray / src.replace(".svg", ".png"))], check=True)
+        subprocess.run(["magick", "-background", "none", "-density", "600", str(DIST / src), "-resize", f"{size}x{size}", "-depth", "8", "PNG32:" + str(tray / src.replace(".svg", ".png"))], check=True)  # include_image! needs RGBA
     res = ROOT / "src-tauri/gen/android/app/src/main/res"
     # With an Android project present, `tauri icon` writes launcher icons straight into its res/
     # folder, so mirror them back to keep src-tauri/icons/android current.
