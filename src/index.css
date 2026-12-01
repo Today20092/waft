@@ -1,0 +1,235 @@
+/* Waft's one stylesheet. Colour values come from docs/brand/tokens.css; when the
+   brand changes, update the values here to match. Component tokens follow the
+   coss/shadcn names, so status `-foreground` tokens are text colours on the page
+   (not text on a filled status surface). */
+
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Plus Jakarta Sans, variable, bundled (SIL OFL 1.1, see assets/fonts/OFL.txt). */
+@font-face {
+	font-family: "Plus Jakarta Sans";
+	src: url("./assets/fonts/PlusJakartaSans-Variable.ttf") format("truetype");
+	font-weight: 200 800;
+	font-style: normal;
+	font-display: swap;
+}
+
+/* Dark when the user picks dark, or when the system is dark and they didn't pick light. */
+@custom-variant dark {
+	&:where([data-theme="dark"], [data-theme="dark"] *) {
+		@slot;
+	}
+	@media (prefers-color-scheme: dark) {
+		&:where(
+				:root:not([data-theme="light"]),
+				:root:not([data-theme="light"]) *
+			) {
+			@slot;
+		}
+	}
+}
+
+:root {
+	--font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+	--radius: 0.75rem;
+
+	/* Brand colours: the icon, hero and illustrations only. Never put text on them. */
+	--brand-periwinkle: #6f7cf7;
+	--brand-mint: #4fd1b8;
+	--brand-gradient: linear-gradient(155deg, #6f7cf7, #4fd1b8);
+
+	--background: #f7f8ff;
+	--foreground: #1b1f3b;
+	--card: #ffffff;
+	--card-foreground: #1b1f3b;
+	--popover: #ffffff;
+	--popover-foreground: #1b1f3b;
+	--muted: #eceefb;
+	--muted-foreground: #5a5f7d;
+	--secondary: #eceefb;
+	--secondary-foreground: #1b1f3b;
+	--accent: #eceefb;
+	--accent-foreground: #1b1f3b;
+	--border: #e0e3f5;
+	--input: #e0e3f5;
+	--ring: #6f7cf7;
+	/* Periwinkle darkened so white text passes AA. */
+	--primary: #5562e8;
+	--primary-foreground: #ffffff;
+	--destructive: #c93a54;
+	--destructive-foreground: #c93a54;
+	--success: #4fd1b8;
+	--success-foreground: #127a66;
+	--success-surface-foreground: #0b3d33;
+	--info: #5562e8;
+	--info-foreground: #4450d0;
+	--warning: #f5b83d;
+	--warning-foreground: #8a5a00;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]) {
+		--background: #12142a;
+		--foreground: #eef0ff;
+		--card: #1a1d38;
+		--card-foreground: #eef0ff;
+		--popover: #1a1d38;
+		--popover-foreground: #eef0ff;
+		--muted: #22264a;
+		--muted-foreground: #a3a8cc;
+		--secondary: #22264a;
+		--secondary-foreground: #eef0ff;
+		--accent: #22264a;
+		--accent-foreground: #eef0ff;
+		--border: #2c3060;
+		--input: #2c3060;
+		--ring: #8b95ff;
+		--primary: #8b95ff;
+		--primary-foreground: #12142a;
+		--destructive: #ff7a8f;
+		--destructive-foreground: #ff7a8f;
+		--success: #4fd1b8;
+		--success-foreground: #4fd1b8;
+		--info: #8b95ff;
+		--info-foreground: #8b95ff;
+		--warning: #f5b83d;
+		--warning-foreground: #f5c76a;
+	}
+}
+
+:root[data-theme="dark"] {
+	--background: #12142a;
+	--foreground: #eef0ff;
+	--card: #1a1d38;
+	--card-foreground: #eef0ff;
+	--popover: #1a1d38;
+	--popover-foreground: #eef0ff;
+	--muted: #22264a;
+	--muted-foreground: #a3a8cc;
+	--secondary: #22264a;
+	--secondary-foreground: #eef0ff;
+	--accent: #22264a;
+	--accent-foreground: #eef0ff;
+	--border: #2c3060;
+	--input: #2c3060;
+	--ring: #8b95ff;
+	--primary: #8b95ff;
+	--primary-foreground: #12142a;
+	--destructive: #ff7a8f;
+	--destructive-foreground: #ff7a8f;
+	--success: #4fd1b8;
+	--success-foreground: #4fd1b8;
+	--info: #8b95ff;
+	--info-foreground: #8b95ff;
+	--warning: #f5b83d;
+	--warning-foreground: #f5c76a;
+}
+
+@theme inline {
+	--font-sans: var(--font-sans);
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-popover: var(--popover);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-success: var(--success);
+	--color-success-foreground: var(--success-foreground);
+	--color-success-surface-foreground: var(--success-surface-foreground);
+	--color-info: var(--info);
+	--color-info-foreground: var(--info-foreground);
+	--color-warning: var(--warning);
+	--color-warning-foreground: var(--warning-foreground);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+	--color-brand-periwinkle: var(--brand-periwinkle);
+	--color-brand-mint: var(--brand-mint);
+	--radius-sm: calc(var(--radius) - 4px);
+	--radius-md: calc(var(--radius) - 2px);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) + 4px);
+	--radius-2xl: calc(var(--radius) + 8px);
+	--radius-3xl: calc(var(--radius) + 12px);
+	--animate-toast-success-odd: toast-success-odd 0.32s
+		cubic-bezier(0.5, 1, 0.89, 1);
+	--animate-toast-success-even: toast-success-even 0.32s
+		cubic-bezier(0.5, 1, 0.89, 1);
+	--animate-toast-error-odd: toast-error-odd 0.28s cubic-bezier(0.5, 1, 0.89, 1);
+	--animate-toast-error-even: toast-error-even 0.28s
+		cubic-bezier(0.5, 1, 0.89, 1);
+
+	@keyframes toast-success-odd {
+		30% {
+			scale: 1.025;
+		}
+		60% {
+			scale: 0.99;
+		}
+	}
+	@keyframes toast-success-even {
+		30% {
+			scale: 1.025;
+		}
+		60% {
+			scale: 0.99;
+		}
+	}
+	@keyframes toast-error-odd {
+		25% {
+			translate: -3px 0;
+		}
+		75% {
+			translate: 3px 0;
+		}
+	}
+	@keyframes toast-error-even {
+		25% {
+			translate: -3px 0;
+		}
+		75% {
+			translate: 3px 0;
+		}
+	}
+}
+
+@layer base {
+	* {
+		@apply border-border outline-ring/50;
+	}
+	html {
+		color-scheme: light dark;
+	}
+	:root[data-theme="light"] {
+		color-scheme: light;
+	}
+	:root[data-theme="dark"] {
+		color-scheme: dark;
+	}
+	body {
+		@apply bg-background font-sans text-foreground antialiased;
+	}
+}
+
+/* biome-ignore-start lint/complexity/noImportantStyles: reduced motion must beat component animations */
+@media (prefers-reduced-motion: reduce) {
+	*,
+	::before,
+	::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+	}
+}
+/* biome-ignore-end lint/complexity/noImportantStyles: reduced motion must beat component animations */

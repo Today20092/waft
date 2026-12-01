@@ -8,3 +8,4 @@ dist/
 src-tauri/gen/
 crates/waft-web/pkg/
 src/wasm/pkg/
+*.tsbuildinfo
