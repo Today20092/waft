@@ -1686,6 +1686,132 @@ async fn a_device_in_the_middle_of_a_code_pairing_fails() {
     b.core.shutdown().await;
 }
 
+/// A device in the middle that runs a whole exchange with each side, so both
+/// handshakes succeed. The two users' screens must still not match (ticket #5):
+/// that is what tells them someone sits between them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    let middle = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let (listener, a_addr) = (middle.clone(), a.core.inner.node.endpoint.addr());
+    let man = tokio::spawn(async move {
+        let pake = |joining, joiner: iroh::EndpointId, host: iroh::EndpointId| {
+            let (password, joiner, host) = (
+                Password::new("waft/nearby"),
+                Identity::new(joiner.as_bytes()),
+                Identity::new(host.as_bytes()),
+            );
+            if joining {
+                Spake2::<Ed25519Group>::start_a(&password, &joiner, &host)
+            } else {
+                Spake2::<Ed25519Group>::start_b(&password, &joiner, &host)
+            }
+        };
+        let key = |state: Spake2<Ed25519Group>, theirs: &[u8]| -> [u8; 32] {
+            state.finish(theirs).unwrap().try_into().unwrap()
+        };
+        // Both devices look it up as a Nearby device first; then the joiner asks.
+        let mut held = Vec::new();
+        let (near, mut to_b, mut from_b) = loop {
+            let near = listener.accept().await.unwrap().await.unwrap();
+            let (mut to, mut from) = near.accept_bi().await.unwrap();
+            match wire::read(&mut from).await.unwrap() {
+                wire::Request::Probe => {
+                    wire::write(&mut to, &wire::Reply::Hello(profile("Alpha")))
+                        .await
+                        .unwrap();
+                    let _ = to.finish();
+                    held.push(near);
+                }
+                wire::Request::Pair { .. } => break (near, to, from),
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let (host_state, host_msg) = pake(false, near.remote_id(), listener.id());
+        wire::write(&mut to_b, &wire::Reply::PairHello { pake: host_msg })
+            .await
+            .unwrap();
+        let wire::Reply::Reveal {
+            pake: from_joiner, ..
+        } = wire::read(&mut from_b).await.unwrap()
+        else {
+            panic!("no reveal");
+        };
+        let toward_b = key(host_state, &from_joiner);
+        // Toward the host, as its joiner.
+        let far = listener
+            .connect(a_addr.clone(), CONTROL_ALPN)
+            .await
+            .unwrap();
+        let (mut to_a, mut from_a) = far.open_bi().await.unwrap();
+        let (join_state, join_msg) = pake(true, listener.id(), a_addr.id);
+        let request = wire::Request::Pair {
+            invite: None,
+            commit: blake3::hash(&join_msg).into(),
+        };
+        wire::write(&mut to_a, &request).await.unwrap();
+        let wire::Reply::PairHello { pake: from_host } = wire::read(&mut from_a).await.unwrap()
+        else {
+            panic!("no hello");
+        };
+        let toward_a = key(join_state, &from_host);
+        let reveal = wire::Reply::Reveal {
+            pake: join_msg,
+            proof: blake3::keyed_hash(&toward_a, b"joiner").into(),
+        };
+        wire::write(&mut to_a, &reveal).await.unwrap();
+        let wire::Reply::Confirm { .. } = wire::read(&mut from_a).await.unwrap() else {
+            panic!("host refused");
+        };
+        // Each side gets a proof it accepts and a profile to show.
+        let confirm = wire::Reply::Confirm {
+            proof: blake3::keyed_hash(&toward_b, b"host").into(),
+            profile: profile("Alpha"),
+        };
+        wire::write(&mut to_b, &confirm).await.unwrap();
+        let wire::Reply::Hello(_) = wire::read(&mut from_b).await.unwrap() else {
+            panic!("no profile");
+        };
+        wire::write(&mut to_a, &wire::Reply::Hello(profile("Bravo")))
+            .await
+            .unwrap();
+        // Both users are being asked now; keep the connections up.
+        tokio::time::sleep(WAIT).await;
+        drop((near, far));
+    });
+
+    assert!(a.core.inner.clone().look_up(middle.addr()).await);
+    assert!(b.core.inner.clone().look_up(middle.addr()).await);
+    let (joiner, to) = (b.core.inner.clone(), middle.addr());
+    let joining = async move { joiner.pair_with(to, None, Flow::Nearby).await };
+    let asking = async {
+        let (asked, confirming) = tokio::join!(a.pair_request(), b.pair_request());
+        let (host_sees, joiner_sees) = (asked.code.unwrap(), confirming.code.unwrap());
+        assert_ne!(host_sees, joiner_sees, "two exchanges, one code each");
+        a.core.respond_to_pair_request(&asked.id, false).unwrap();
+        b.core
+            .respond_to_pair_request(&confirming.id, false)
+            .unwrap();
+    };
+    let (joined, ()) = tokio::join!(joining, asking);
+    assert!(joined.is_err(), "{joined:?}");
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    man.abort();
+    middle.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// A relay that advertises itself in Nearby under the host's name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_in_the_middle_of_a_nearby_pairing_fails() {

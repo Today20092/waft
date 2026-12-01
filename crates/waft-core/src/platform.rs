@@ -233,6 +233,13 @@ pub(crate) fn save_json<T: Serialize>(storage: &dyn Storage, key: &str, value: &
     storage.save(key, &raw)
 }
 
+/// `N` random bytes from the OS. Every id and secret in the core comes from here.
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    bytes
+}
+
 /// Locks a mutex, recovering the data if another thread panicked while holding it.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

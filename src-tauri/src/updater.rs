@@ -20,8 +20,10 @@ pub struct UpdateInfo {
     pub version: String,
 }
 
+/// Every updater failure (a bad feed, a failed download, a signature that
+/// doesn't verify) is reported to the UI as a network error.
 #[cfg(desktop)]
-fn network(error: impl std::fmt::Display) -> CoreError {
+fn update_failed(error: impl std::fmt::Display) -> CoreError {
     CoreError::Network {
         reason: error.to_string(),
     }
@@ -43,10 +45,10 @@ async fn find(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Upd
         return Ok(None);
     }
     app.updater()
-        .map_err(network)?
+        .map_err(update_failed)?
         .check()
         .await
-        .map_err(network)
+        .map_err(update_failed)
 }
 
 /// Whether the feed has a newer version. Failing to reach it is an error the
@@ -78,7 +80,7 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
             update
                 .download_and_install(|_, _| {}, || {})
                 .await
-                .map_err(network)?;
+                .map_err(update_failed)?;
             app.restart();
         }
         Ok(())

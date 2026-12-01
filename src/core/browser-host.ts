@@ -2,6 +2,7 @@
 // in crates/waft-web): decrypted secrets, a way to store them, notifications and
 // a wake lock while transfers run, and the browser's files to send and save.
 
+import { warnSavingToDownloads } from '@/components/sections/prepareSaveFolder'
 import { notificationText } from '@/i18n/notification'
 import { browserFile } from '@/lib/browser-files'
 import { type BrowserSink, createBrowserSink } from '@/lib/browser-save'
@@ -131,6 +132,6 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 		},
 		keepAlive: 'wakeLock' in navigator ? createWakeLock() : () => {},
 		openFile: browserFile,
-		createSink: createBrowserSink,
+		createSink: () => createBrowserSink(warnSavingToDownloads),
 	}
 }

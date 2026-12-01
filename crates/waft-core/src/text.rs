@@ -50,6 +50,51 @@ pub(crate) fn clean_name(name: &str) -> String {
         .to_owned()
 }
 
+/// A peer's file name for an error or a notification: cleaned and cut like any
+/// other name, in quotes.
+pub(crate) fn quoted(name: &str) -> String {
+    format!("“{}”", clean_name(name))
+}
+
+/// What to call a picked path: its last part. An Android content URI ends in an
+/// encoded document id (`primary%3ADownload%2Fa.jpg`), so that is decoded and
+/// its file part used.
+pub(crate) fn display_name(path: &str) -> String {
+    let Some(last) = path.rsplit(['/', '\\']).find(|part| !part.is_empty()) else {
+        return path.to_owned();
+    };
+    if !path.starts_with("content://") {
+        return last.to_owned();
+    }
+    let decoded = percent_decode(last);
+    let file = decoded.rsplit(['/', '\\', ':']).find(|p| !p.is_empty());
+    file.unwrap_or(last).to_owned()
+}
+
+/// `%XX` escapes decoded; an escape that isn't valid is left as it is.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| {
+            let h = std::str::from_utf8(h).ok()?;
+            u8::from_str_radix(h, 16).ok()
+        });
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// A PNG, JPEG or WebP base64 data URL of at most [`MAX_PHOTO_BYTES`].
 pub(crate) fn valid_photo(photo: &str) -> bool {
     if photo.len() > MAX_PHOTO_BYTES {
@@ -72,7 +117,10 @@ pub(crate) fn safe_relative_path(name: &str) -> Result<std::path::PathBuf> {
     let mut path = std::path::PathBuf::new();
     for part in name.split('/') {
         if !safe_component(part) {
-            return Err(CoreError::invalid(format!("unsafe file name {name:?}")));
+            return Err(CoreError::invalid(format!(
+                "unsafe file name {}",
+                quoted(name)
+            )));
         }
         path.push(part);
     }
@@ -106,6 +154,32 @@ mod tests {
         assert_eq!(clean_name("  Ann\u{202E}gpj.exe\n "), "Anngpj.exe");
         assert_eq!(clean_name("\u{200B}\u{2066}"), "");
         assert_eq!(clean_name(&"x".repeat(100)).chars().count(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn a_peers_file_name_in_an_error_is_cleaned_like_any_other_name() {
+        let hostile = format!("bad\u{202E}txt.exe\n{}/..", "x".repeat(200));
+        let error = safe_relative_path(&hostile).unwrap_err().to_string();
+        assert!(!error.contains(['\u{202E}', '\n']) && !error.contains("\\u{"));
+        assert!(error.chars().count() < MAX_NAME_CHARS + 40, "{error}");
+        assert!(error.contains("unsafe file name “bad"), "{error}");
+    }
+
+    #[test]
+    fn names_that_come_from_content_uris_show_their_last_part() {
+        for (path, shown) in [
+            ("C:\\Users\\Sam\\a.txt", "a.txt"),
+            ("/home/sam/Trip/", "Trip"),
+            ("D:\\", "D:"),
+            (
+                "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fphoto%20one.jpg",
+                "photo one.jpg",
+            ),
+            ("content://media/external/images/media/1234", "1234"),
+            ("content://x/document/100%zz", "100%zz"),
+        ] {
+            assert_eq!(display_name(path), shown, "{path}");
+        }
     }
 
     #[test]
