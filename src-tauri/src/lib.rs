@@ -119,6 +119,12 @@ async fn request_nearby_pair(core: CoreState<'_>, device_id: String) -> Result<(
 
 #[tauri::command]
 #[specta::specta]
+async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<SendItem>> {
+    core.describe_paths(paths).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn send(core: CoreState<'_>, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
     core.send(items, to).await
 }
@@ -227,7 +233,7 @@ fn shell_error(err: impl ToString) -> CoreError {
 /// chosen files as items to send. Empty when the user cancels.
 #[tauri::command]
 #[specta::specta]
-async fn pick_files(app: AppHandle, media: bool) -> Result<Vec<SendItem>> {
+async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<Vec<SendItem>> {
     #[cfg(desktop)]
     {
         use tauri_plugin_dialog::DialogExt;
@@ -246,24 +252,22 @@ async fn pick_files(app: AppHandle, media: bool) -> Result<Vec<SendItem>> {
             let _ = tx.send(paths);
         });
         let paths = rx.await.map_err(shell_error)?.unwrap_or_default();
-        paths
+        let paths = paths
             .into_iter()
-            .map(|p| {
-                let path = p.into_path().map_err(shell_error)?;
-                external::item_for_path(&path).map_err(shell_error)
-            })
-            .collect()
+            .map(|p| Ok(p.into_path().map_err(shell_error)?.display().to_string()))
+            .collect::<Result<_>>()?;
+        core.describe_paths(paths).await
     }
     #[cfg(target_os = "android")]
     {
-        let _ = app;
+        let _ = (app, core);
         tauri::async_runtime::spawn_blocking(move || android::pick_files(media))
             .await
             .map_err(shell_error)?
     }
     #[cfg(target_os = "ios")]
     {
-        let _ = (app, media);
+        let _ = (app, core, media);
         Err(CoreError::Unimplemented {
             feature: "iOS file picker".into(),
         })
@@ -351,6 +355,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_nearby,
             set_discoverability,
             request_nearby_pair,
+            describe_paths,
             send,
             receive,
             cancel_transfer,
@@ -463,17 +468,19 @@ pub fn run() {
                 tray::init(app)?;
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
+                    let core = core.clone();
                     window.on_window_event(move |event| {
                         if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
                             paths,
                             ..
                         }) = event
                         {
-                            let items = paths
-                                .iter()
-                                .filter_map(|p| external::item_for_path(p).ok())
-                                .collect();
-                            external::offer(Some(&handle), items);
+                            let paths = paths.clone();
+                            tauri::async_runtime::spawn(external::offer_paths(
+                                handle.clone(),
+                                core.clone(),
+                                paths,
+                            ));
                         }
                     });
                 }
