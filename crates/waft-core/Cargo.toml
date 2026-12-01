@@ -17,6 +17,8 @@ serde_json.workspace = true
 # getrandom feature that iroh's ring already turns on.
 spake2 = "0.4"
 specta.workspace = true
+# BaoContentItem, the verified pieces of a streamed blob (iroh-blobs doesn't re-export it).
+bao-tree = { version = "0.17", default-features = false }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }
 web-time = "1.1"
