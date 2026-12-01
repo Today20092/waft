@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use std::time::Duration;
 
+use crate::DeviceKind;
 use crate::error::{CoreError, Result};
 use crate::text;
 use crate::transfer::{ItemSummary, TransferId};
@@ -37,12 +38,15 @@ const READ_STEP: usize = 16 * 1024;
 #[serde(from = "UncheckedProfile")]
 pub(crate) struct Profile {
     pub name: String,
+    pub kind: DeviceKind,
     pub photo: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct UncheckedProfile {
     name: String,
+    #[serde(default)]
+    kind: DeviceKind,
     photo: Option<String>,
 }
 
@@ -55,6 +59,7 @@ impl From<UncheckedProfile> for Profile {
             } else {
                 name
             },
+            kind: raw.kind,
             photo: raw.photo.filter(|p| text::valid_photo(p)),
         }
     }
@@ -230,5 +235,27 @@ mod tests {
         assert_eq!(p.photo, None);
         let p: Profile = serde_json::from_str(r#"{"name":"\u200b","photo":null}"#).unwrap();
         assert_eq!(p.name, "Device");
+    }
+
+    #[test]
+    fn a_profile_kind_round_trips_and_an_unknown_one_is_a_computer() {
+        use crate::DeviceKind::*;
+        for kind in [Phone, Tablet, Computer, Browser] {
+            let sent = serde_json::to_string(&Profile {
+                name: "x".into(),
+                kind,
+                photo: None,
+            })
+            .unwrap();
+            assert_eq!(serde_json::from_str::<Profile>(&sent).unwrap().kind, kind);
+        }
+        let kind = |json| serde_json::from_str::<Profile>(json).unwrap().kind;
+        assert_eq!(kind(r#"{"name":"x","kind":"phone"}"#), Phone);
+        assert_eq!(
+            kind(r#"{"name":"x"}"#),
+            Computer,
+            "an older peer sends none"
+        );
+        assert_eq!(kind(r#"{"name":"x","kind":"toaster"}"#), Computer);
     }
 }
