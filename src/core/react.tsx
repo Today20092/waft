@@ -121,6 +121,10 @@ export const useContacts = () => useLive('contacts', loadContacts)
 export const useNearby = () => useLive('nearby', loadNearby)
 export const useOutbox = () => useLive('outbox', loadOutbox)
 export const useHistory = () => useLive('history', loadHistory)
+const loadNearbyUnavailable = (c: WaftClient) => c.nearbyUnavailable()
+/** Why Nearby can't run here, or null while it runs. */
+export const useNearbyUnavailable = () =>
+	useLive('nearbyUnavailable', loadNearbyUnavailable).data ?? null
 
 /** This device's id and name; the name follows Settings. */
 export function useMyDevice() {

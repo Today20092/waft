@@ -17,9 +17,10 @@ export function formatFileSize(bytes: number): string {
 
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
-	// TODO(waft): photos and device type once Contacts carries them.
+	// TODO(waft): device type once Contacts carries it.
 	return {
 		name: contact.name,
+		photo: contact.photo ?? undefined,
 		presence:
 			contact.kind === 'myDevice'
 				? 'mine'
@@ -27,6 +28,23 @@ export function toFace(contact: Contact): Face {
 					? 'online'
 					: 'offline',
 	}
+}
+
+const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+	['day', 86_400_000],
+	['hour', 3_600_000],
+	['minute', 60_000],
+]
+
+/** "2 hours ago", "yesterday", "now". */
+export function timeAgo(ms: number, now = Date.now()): string {
+	const elapsed = now - ms
+	for (const [unit, size] of UNITS) {
+		if (elapsed >= size)
+			return relative.format(-Math.floor(elapsed / size), unit)
+	}
+	return relative.format(0, 'second')
 }
 
 /** Last path segment, for either slash. */

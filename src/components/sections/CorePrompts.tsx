@@ -42,7 +42,7 @@ export function CorePrompts() {
 		return (
 			<PairRequestSheet
 				request={{
-					who: { name: pair.name },
+					who: { name: pair.name, photo: pair.photo ?? undefined },
 					code: pair.code ?? undefined,
 					viaLink: pair.viaLink,
 				}}

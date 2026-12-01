@@ -23,15 +23,16 @@ import {
 	useMyDevice,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { toFace } from '@/lib/format'
+import { timeAgo, toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
 
 type T = ReturnType<typeof useTranslation>['t']
 
-/** "Online" or "Offline". */
-// TODO(waft): "Seen 2 hours ago" once Contacts records last-seen times.
+/** "Online", "Seen 2 hours ago", or "Offline" when never seen. */
 export function presenceLabel(d: Contact, t: T): string {
-	return t(d.online ? 'contacts.online' : 'contacts.offline')
+	if (d.online) return t('contacts.online')
+	if (d.lastSeenMs == null) return t('contacts.offline')
+	return t('contacts.lastSeen', { when: timeAgo(d.lastSeenMs) })
 }
 
 /** My devices first, then online, then by name. */

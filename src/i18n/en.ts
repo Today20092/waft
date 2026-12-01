@@ -98,6 +98,8 @@ export const en = {
 	'history.status.completed': 'Done',
 	'history.status.failed': 'Failed',
 	'history.status.cancelled': 'Cancelled',
+	'history.sendAgain': 'Send again',
+	'history.showInFolder': 'Show in folder',
 
 	// Outbox
 	'outboxScreen.title': 'Outbox',
@@ -106,6 +108,8 @@ export const en = {
 		'Sends to contacts who are offline wait here and go out when they come online.',
 	'outboxScreen.waitingOnline': 'Waiting for them to come online',
 	'outboxScreen.sendingSoon': 'Sending now',
+	'outboxScreen.stale': 'Waited a week. Still send?',
+	'outboxScreen.keepTrying': 'Keep trying',
 	'sender.unfinished.discard': 'Discard',
 	'sender.unfinished.noDevice': 'Removed contact',
 
@@ -118,6 +122,7 @@ export const en = {
 	'contacts.thisDevice': 'This device',
 	'contacts.online': 'Online',
 	'contacts.offline': 'Offline',
+	'contacts.lastSeen': 'Seen {when}',
 	'contacts.acceptsAutomatically': 'Accepts automatically',
 	'contacts.acceptWithoutAsking': 'Accept files without asking',
 	'contacts.isMyDevice': 'This is my device',

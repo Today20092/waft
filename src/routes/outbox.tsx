@@ -26,7 +26,6 @@ import { toFace } from '@/lib/format'
  * Sends waiting for a contact to come online. The core delivers them by itself
  * once the contact is reachable; here they can only be watched or discarded.
  */
-// TODO(waft): stopped sends (paused, failed) to resume, and "still send?" after a week.
 export function OutboxPage() {
 	const { t } = useTranslation()
 	const client = useClient()
@@ -43,20 +42,25 @@ export function OutboxPage() {
 	const statusOf = (send: OutboxEntry): [string, ContactRow['tone']] => {
 		if (send.state.kind === 'delivering')
 			return [t('outboxScreen.sendingSoon'), 'muted']
+		if (send.state.kind === 'stale') return [t('outboxScreen.stale'), 'warning']
 		return [t('outboxScreen.waitingOnline'), 'muted']
 	}
 
 	const open = sends.find((s) => s.id === openId)
 	const close = () => setOpenId(null)
+	const fail = (error: unknown) =>
+		toastManager.add({
+			title: t('contacts.failed'),
+			description: errorMessage(error),
+			type: 'error',
+		})
 	const discard = (send: OutboxEntry) => {
 		close()
-		client.cancelOutbox(send.id).catch((error) =>
-			toastManager.add({
-				title: t('contacts.failed'),
-				description: errorMessage(error),
-				type: 'error',
-			})
-		)
+		client.cancelOutbox(send.id).catch(fail)
+	}
+	const keep = (send: OutboxEntry) => {
+		close()
+		client.keepOutbox(send.id).catch(fail)
 	}
 
 	return (
@@ -98,6 +102,11 @@ export function OutboxPage() {
 								</DrawerDescription>
 							</DrawerHeader>
 							<DrawerFooter className="*:rounded-full">
+								{open.state.kind === 'stale' && (
+									<Button size="lg" onClick={() => keep(open)}>
+										{t('outboxScreen.keepTrying')}
+									</Button>
+								)}
 								<Button
 									size="lg"
 									variant="secondary"

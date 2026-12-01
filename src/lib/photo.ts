@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useSettings } from '@/core'
 
 export const PHOTO_SIZE = 256
 
@@ -31,34 +31,7 @@ export async function squarePhoto(
 	return canvas.toDataURL('image/jpeg', 0.85)
 }
 
-// shortcut: the photo lives in this device's localStorage. Move it into the
-// core (Settings or a Profile module) so it syncs to my devices and contacts
-// see it, once the core carries profile photos.
-const KEY = 'waft:profile-photo'
-const listeners = new Set<() => void>()
-
-function read(): string | undefined {
-	try {
-		return localStorage.getItem(KEY) ?? undefined
-	} catch {
-		return undefined
-	}
-}
-
-/** Sets or (with undefined) removes my photo. */
-export function setMyPhoto(photo: string | undefined) {
-	try {
-		if (photo) localStorage.setItem(KEY, photo)
-		else localStorage.removeItem(KEY)
-	} finally {
-		for (const listener of listeners) listener()
-	}
-}
-
-/** My profile photo as a data URL, kept in step across screens. */
+/** My profile photo as a data URL, from Settings (the core shares it on connect). */
 export function useMyPhoto(): string | undefined {
-	return useSyncExternalStore((listener) => {
-		listeners.add(listener)
-		return () => listeners.delete(listener)
-	}, read)
+	return useSettings().data?.photo ?? undefined
 }

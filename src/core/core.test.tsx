@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
-import { answer, usePrompts } from './prompts'
+import { usePrompts } from './prompts'
 import { CoreProvider, useSettings } from './react'
 import { applyTransferEvent } from './transfers'
 import type { CoreEvent, Settings } from './types'
@@ -14,6 +14,7 @@ const settings: Settings = {
 	theme: 'system',
 	notifications: true,
 	autoAcceptFromMyDevices: true,
+	photo: null,
 }
 
 describe('unwrap', () => {
@@ -40,13 +41,22 @@ describe('applyTransferEvent', () => {
 					kind: 'started',
 					direction: 'send',
 					items: [{ name: 'a', size: 10 }],
-					recipients: [{ kind: 'contact', id: 'c1' }],
+					recipients: [
+						{ kind: 'contact', id: 'c1' },
+						{ kind: 'contact', id: 'c2' },
+					],
 				},
 			}
 		)
+		const c1 = { kind: 'contact', id: 'c1' } as const
+		const c2 = { kind: 'contact', id: 'c2' } as const
 		state = applyTransferEvent(state, {
 			id: 't1',
-			change: { kind: 'progress', done: 4, total: 10 },
+			change: { kind: 'progress', recipient: c1, done: 4, total: 10 },
+		})
+		state = applyTransferEvent(state, {
+			id: 't1',
+			change: { kind: 'progress', recipient: c2, done: 6, total: 10 },
 		})
 		state = applyTransferEvent(state, {
 			id: 't1',
@@ -58,16 +68,17 @@ describe('applyTransferEvent', () => {
 		})
 		state = applyTransferEvent(state, {
 			id: 't1',
-			change: { kind: 'route', route: 'direct' },
+			change: { kind: 'route', recipient: c2, route: 'direct' },
 		})
 		state = applyTransferEvent(state, {
 			id: 't1',
 			change: { kind: 'finished', outcome: { kind: 'completed' } },
 		})
 		expect(state.t1).toMatchObject({
-			done: 4,
-			total: 10,
+			done: 10,
+			total: 20,
 			route: 'direct',
+			routes: { 'contact:c2': 'direct' },
 			states: { 'contact:c1': { kind: 'transferring' } },
 			outcome: { kind: 'completed' },
 		})
@@ -78,7 +89,12 @@ describe('applyTransferEvent', () => {
 		expect(
 			applyTransferEvent(state, {
 				id: 'x',
-				change: { kind: 'progress', done: 1, total: 2 },
+				change: {
+					kind: 'progress',
+					recipient: { kind: 'link' },
+					done: 1,
+					total: 2,
+				},
 			})
 		).toBe(state)
 	})
@@ -137,10 +153,27 @@ describe('usePrompts', () => {
 		expect(result.current.pair?.id).toBe('b')
 	})
 
-	it('reports an answer the core has no command for yet', async () => {
-		const { client } = fakeClient()
-		await expect(answer(client, 'resolveConflict', 't', true)).rejects.toThrow(
-			"ResolveConflict isn't available yet."
+	it('closes a pair request the core withdrew', () => {
+		const { client, emit } = fakeClient()
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
 		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		act(() =>
+			emit({
+				kind: 'pairRequest',
+				data: {
+					id: 'a',
+					deviceId: 'd',
+					name: 'A',
+					photo: null,
+					code: '1234567',
+					viaLink: false,
+				},
+			})
+		)
+		expect(result.current.pair?.id).toBe('a')
+		act(() => emit({ kind: 'pairRequestClosed', data: 'a' }))
+		expect(result.current.pair).toBeUndefined()
 	})
 })

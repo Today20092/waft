@@ -21,6 +21,10 @@ export type TransferView = {
 	total: number
 	/** Per recipient, keyed by {@link recipientKey}. */
 	states: Record<string, RecipientState>
+	/** Bytes moved per recipient; `done`/`total` above are their sums. */
+	progress: Record<string, { done: number; total: number }>
+	/** How bytes travel per recipient; `route` is the latest of them. */
+	routes: Record<string, Route>
 	route?: Route
 	/** When the transfer started, from the UI's clock. */
 	startedAtMs: number
@@ -60,6 +64,8 @@ export function applyTransferEvent(
 				done: 0,
 				total: change.items.reduce((sum, item) => sum + item.size, 0),
 				states: {},
+				progress: {},
+				routes: {},
 				startedAtMs: now,
 				bytesPerSecond: 0,
 			},
@@ -70,12 +76,23 @@ export function applyTransferEvent(
 	let next: TransferView
 	switch (change.kind) {
 		case 'progress': {
+			const progress = {
+				...current.progress,
+				[recipientKey(change.recipient)]: {
+					done: change.done,
+					total: change.total,
+				},
+			}
+			const all = Object.values(progress)
+			const done = all.reduce((sum, p) => sum + p.done, 0)
+			const total = all.reduce((sum, p) => sum + p.total, 0)
 			const since = (now - (current.progressAtMs ?? current.startedAtMs)) / 1000
-			const rate = since > 0 ? (change.done - current.done) / since : 0
+			const rate = since > 0 ? (done - current.done) / since : 0
 			next = {
 				...current,
-				done: change.done,
-				total: change.total,
+				progress,
+				done,
+				total,
 				progressAtMs: now,
 				// Smooths bursty progress events into a readable speed.
 				bytesPerSecond: current.bytesPerSecond
@@ -94,7 +111,14 @@ export function applyTransferEvent(
 			}
 			break
 		case 'route':
-			next = { ...current, route: change.route }
+			next = {
+				...current,
+				route: change.route,
+				routes: {
+					...current.routes,
+					[recipientKey(change.recipient)]: change.route,
+				},
+			}
 			break
 		case 'linkReady':
 			next = { ...current, link: change.url }
