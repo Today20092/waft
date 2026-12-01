@@ -14,6 +14,8 @@ import { type Contact, ContactFace } from './ContactFace'
 /** Someone paired wants to send files; shown until accepted or declined. */
 export interface IncomingRequest {
 	sender: Contact
+	/** The sender isn't a contact, so its name is only what it claims. */
+	unverified?: boolean
 	fileCount: number
 	totalSize: number
 	/** Where accepted files will be saved, as shown to the user. */
@@ -68,6 +70,11 @@ export function IncomingRequestSheet({
 										`${formatFileSize(invite.totalSize)} · `}
 									{t('incomingRequest.savesTo', { path: invite.savesTo })}
 								</div>
+								{invite.unverified && (
+									<div className="mt-1 text-warning-foreground">
+										{t('incomingRequest.unverified')}
+									</div>
+								)}
 							</div>
 						</div>
 					)}

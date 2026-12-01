@@ -163,7 +163,7 @@ export type CoreEvent = CoreEvent_Serialize | CoreEvent_Deserialize;
  */
 export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Deserialize[] } | 
 /**  A device wants to send; the transfer waits for `respond_to_offer`. */
-{ kind: "incomingOffer"; data: IncomingOffer } | 
+{ kind: "incomingOffer"; data: IncomingOffer_Deserialize } | 
 /**  A pairing waits for `respond_to_pair_request`. */
 { kind: "pairRequest"; data: PairRequest_Deserialize } | 
 /**
@@ -187,7 +187,7 @@ export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | 
  */
 export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Serialize[] } | 
 /**  A device wants to send; the transfer waits for `respond_to_offer`. */
-{ kind: "incomingOffer"; data: IncomingOffer } | 
+{ kind: "incomingOffer"; data: IncomingOffer_Serialize } | 
 /**  A pairing waits for `respond_to_pair_request`. */
 { kind: "pairRequest"; data: PairRequest_Serialize } | 
 /**
@@ -295,11 +295,32 @@ export type HistoryEntry_Serialize = {
  *  A device wants to send; answer with `respond_to_offer`. The transfer has
  *  already emitted `Started`.
  */
-export type IncomingOffer = {
+export type IncomingOffer = IncomingOffer_Serialize | IncomingOffer_Deserialize;
+
+/**
+ *  A device wants to send; answer with `respond_to_offer`. The transfer has
+ *  already emitted `Started`.
+ */
+export type IncomingOffer_Deserialize = {
 	id: TransferId,
 	/**  The sender: a contact, or for a Nearby device its device id. */
 	from: ContactId,
 	items: ItemSummary[],
+	/**  Who is asking; `None` for a stranger that didn't say. */
+	sender?: OfferSender_Deserialize | null,
+};
+
+/**
+ *  A device wants to send; answer with `respond_to_offer`. The transfer has
+ *  already emitted `Started`.
+ */
+export type IncomingOffer_Serialize = {
+	id: TransferId,
+	/**  The sender: a contact, or for a Nearby device its device id. */
+	from: ContactId,
+	items: ItemSummary[],
+	/**  Who is asking; `None` for a stranger that didn't say. */
+	sender: OfferSender_Serialize | null,
 };
 
 /**
@@ -382,6 +403,35 @@ export type Notification_Serialize =
 /**  A link or QR ticket to receive from. */
 export type Offer = {
 	ticket: string,
+};
+
+/**
+ *  The sender as shown to the person asked. A contact is shown by the name and
+ *  photo saved here, whatever the offer says; a stranger by what it claims,
+ *  cleaned, with `known` false so the screen can say it is unverified.
+ */
+export type OfferSender = OfferSender_Serialize | OfferSender_Deserialize;
+
+/**
+ *  The sender as shown to the person asked. A contact is shown by the name and
+ *  photo saved here, whatever the offer says; a stranger by what it claims,
+ *  cleaned, with `known` false so the screen can say it is unverified.
+ */
+export type OfferSender_Deserialize = {
+	name: string,
+	photo?: string | null,
+	known: boolean,
+};
+
+/**
+ *  The sender as shown to the person asked. A contact is shown by the name and
+ *  photo saved here, whatever the offer says; a stranger by what it claims,
+ *  cleaned, with `known` false so the screen can say it is unverified.
+ */
+export type OfferSender_Serialize = {
+	name: string,
+	photo: string | null,
+	known: boolean,
 };
 
 export type OutboxEntry = OutboxEntry_Serialize | OutboxEntry_Deserialize;
