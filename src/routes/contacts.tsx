@@ -5,6 +5,14 @@ import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
+import {
+	Drawer,
+	DrawerDescription,
+	DrawerFooter,
+	DrawerHeader,
+	DrawerPopup,
+	DrawerTitle,
+} from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -16,6 +24,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
+import { useMyPhoto } from '@/lib/photo'
 
 type T = ReturnType<typeof useTranslation>['t']
 
@@ -53,10 +62,10 @@ export function ContactsPage({
 	const sorted = sortContacts(contacts ?? [])
 	const mine = sorted.filter((d) => d.kind === 'myDevice')
 	const people = sorted.filter((d) => d.kind !== 'myDevice')
+	const blocked = (contacts ?? []).filter((d) => d.blocked)
 	const open = contacts?.find((d) => d.id === openId)
 	const myName = me?.name ?? ''
-	// TODO(waft): profile photos.
-	const myPhoto = undefined
+	const myPhoto = useMyPhoto()
 
 	const row = (d: Contact, isMine: boolean): ContactRow => ({
 		contact: toFace(d),
@@ -167,6 +176,17 @@ export function ContactsPage({
 				}
 				rows={people.map((d) => row(d, false))}
 			/>
+			{blocked.length > 0 && (
+				<ContactList
+					label={t('contacts.blocked')}
+					rows={blocked.map((d) => ({
+						contact: toFace(d),
+						status: t('contacts.blockedStatus'),
+						tone: 'muted' as const,
+						onClick: () => setOpenId(d.id),
+					}))}
+				/>
+			)}
 			{sheet}
 		</ScreenShell>
 	)
@@ -198,6 +218,25 @@ export function ContactDetailPage({
 	const [editing, setEditing] = useState(false)
 	const [name, setName] = useState(device.name)
 	const [removing, setRemoving] = useState(false)
+	const [confirmBlock, setConfirmBlock] = useState(false)
+
+	const setBlocked = async (blocked: boolean) => {
+		setConfirmBlock(false)
+		try {
+			await client.setContactBlocked(device.id, blocked)
+			toastManager.add({
+				title: t(
+					blocked ? 'contacts.blockedToast' : 'contacts.unblockedToast',
+					{
+						name: device.name,
+					}
+				),
+				type: 'success',
+			})
+		} catch (error) {
+			fail(error)
+		}
+	}
 
 	const saveName = async () => {
 		setEditing(false)
@@ -223,7 +262,8 @@ export function ContactDetailPage({
 			back={onBack}
 			nav="contacts"
 			action={
-				onSend && (
+				onSend &&
+				!device.blocked && (
 					<Button size="lg" onClick={() => onSend(device.id)}>
 						{t('contacts.sendTo', { name: name_ })}
 					</Button>
@@ -234,7 +274,9 @@ export function ContactDetailPage({
 				<ContactFace contact={toFace(device)} size={88} showLabel={false} />
 				<div className="font-semibold text-lg">{name_}</div>
 				<div className="text-muted-foreground text-xs">
-					{presenceLabel(device, t)}
+					{device.blocked
+						? t('contacts.blockedStatus')
+						: presenceLabel(device, t)}
 				</div>
 			</div>
 			{editing ? (
@@ -283,14 +325,59 @@ export function ContactDetailPage({
 					},
 				]}
 			/>
-			<Button
-				variant="ghost"
-				className="self-center rounded-full text-destructive-foreground"
-				disabled={removing}
-				onClick={() => void remove()}
-			>
-				{t('contacts.remove')}
-			</Button>
+			<div className="flex flex-wrap justify-center gap-2">
+				{device.blocked ? (
+					<Button
+						variant="secondary"
+						className="rounded-full"
+						onClick={() => void setBlocked(false)}
+					>
+						{t('contacts.unblock')}
+					</Button>
+				) : (
+					<Button
+						variant="ghost"
+						className="rounded-full text-destructive-foreground"
+						onClick={() => setConfirmBlock(true)}
+					>
+						{t('contacts.block')}
+					</Button>
+				)}
+				<Button
+					variant="ghost"
+					className="rounded-full text-destructive-foreground"
+					disabled={removing}
+					onClick={() => void remove()}
+				>
+					{t('contacts.remove')}
+				</Button>
+			</div>
+			<Drawer open={confirmBlock} onOpenChange={setConfirmBlock}>
+				<DrawerPopup showBar>
+					<DrawerHeader>
+						<DrawerTitle>
+							{t('contacts.blockTitle', { name: device.name })}
+						</DrawerTitle>
+						<DrawerDescription>{t('contacts.blockBody')}</DrawerDescription>
+					</DrawerHeader>
+					<DrawerFooter className="*:rounded-full">
+						<Button
+							size="lg"
+							variant="destructive"
+							onClick={() => void setBlocked(true)}
+						>
+							{t('contacts.block')}
+						</Button>
+						<Button
+							size="lg"
+							variant="secondary"
+							onClick={() => setConfirmBlock(false)}
+						>
+							{t('cancel')}
+						</Button>
+					</DrawerFooter>
+				</DrawerPopup>
+			</Drawer>
 		</ScreenShell>
 	)
 }
