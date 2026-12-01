@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use n0_future::time::Instant;
+use n0_future::time::{Instant, sleep_until};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -204,23 +204,51 @@ impl Outbox {
 }
 
 /// When an entry may be tried again: the first try is immediate, then the wait
-/// doubles from 1 minute to 1 hour after each failure.
+/// doubles from 1 minute to 1 hour after each failure. The contact coming back
+/// cuts a wait short once; again only after a wait has run out.
 #[derive(Default)]
 struct Backoff {
-    next: HashMap<OutboxId, (Instant, Duration)>,
+    next: HashMap<OutboxId, Wait>,
+}
+
+struct Wait {
+    ends: Instant,
+    length: Duration,
+    cut_short: bool,
 }
 
 impl Backoff {
-    fn ready(&self, id: &OutboxId, now: Instant) -> bool {
-        self.next.get(id).is_none_or(|(at, _)| *at <= now)
+    /// Whether to try `id` now. The caller must then try it: saying yes to a
+    /// contact that `came_back` uses up its early retry.
+    fn take(&mut self, id: &OutboxId, now: Instant, came_back: bool) -> bool {
+        let Some(wait) = self.next.get_mut(id) else {
+            return true;
+        };
+        if wait.ends <= now {
+            wait.cut_short = false;
+        } else if came_back && !wait.cut_short {
+            wait.cut_short = true;
+        } else {
+            return false;
+        }
+        true
     }
 
     fn failed(&mut self, id: &OutboxId, now: Instant) {
-        let wait = self
-            .next
-            .get(id)
-            .map_or(RETRY_FIRST, |(_, wait)| (*wait * 2).min(RETRY_MAX));
-        self.next.insert(id.clone(), (now + wait, wait));
+        let last = self.next.get(id);
+        let length = last.map_or(RETRY_FIRST, |w| (w.length * 2).min(RETRY_MAX));
+        let wait = Wait {
+            ends: now + length,
+            length,
+            cut_short: last.is_some_and(|w| w.cut_short),
+        };
+        self.next.insert(id.clone(), wait);
+    }
+
+    /// The first wait that ends after `time`.
+    fn next_after(&self, time: Instant) -> Option<Instant> {
+        let ends = self.next.values().map(|w| w.ends);
+        ends.filter(|ends| *ends > time).min()
     }
 
     fn forget(&mut self, id: &OutboxId) {
@@ -245,7 +273,12 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
     // Imported once per entry and kept between tries.
     let mut imported: HashMap<OutboxId, Arc<Content>> = HashMap::new();
     let mut backoff = Backoff::default();
+    // When queued entries were last looked at: a wait ending later needs a look.
+    let mut looked = Instant::now();
+    // Who was online then, to tell who has come back since.
+    let mut online: Vec<ContactId> = Vec::new();
     loop {
+        let retry = backoff.next_after(looked);
         let (event, lagged) = tokio::select! {
             event = rx.recv() => match event {
                 Ok(event) => (Some(event), false),
@@ -253,6 +286,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 Err(RecvError::Closed) => return,
             },
             _ = tick.tick() => (None, false),
+            () = sleep_until(retry.unwrap_or(looked)), if retry.is_some() => (None, false),
         };
         let Some(this) = inner.upgrade() else { return };
         if this.node.endpoint.is_closed() {
@@ -309,18 +343,16 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 }
             }
         }
+        looked = now;
         let entries = this.outbox.list();
         imported.retain(|id, _| entries.iter().any(|e| &e.id == id));
         backoff.retain(|id| entries.iter().any(|e| &e.id == id));
-        let online: Vec<ContactId> = this
-            .contacts
-            .list()
-            .into_iter()
-            .filter(|c| c.online && !c.blocked)
-            .map(|c| c.id)
-            .collect();
+        let contacts = this.contacts.list().into_iter();
+        let online_now = contacts.filter(|c| c.online && !c.blocked).map(|c| c.id);
+        let online_before = std::mem::replace(&mut online, online_now.collect());
         for entry in this.outbox.due(&online) {
-            if !backoff.ready(&entry.id, now) {
+            let came_back = !online_before.contains(&entry.contact);
+            if !backoff.take(&entry.id, now, came_back) {
                 continue;
             }
             let to = vec![Recipient::Contact {
@@ -356,9 +388,144 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::sync::broadcast;
+
     use super::*;
-    use crate::platform::MemoryStorage;
-    use crate::transfer::ItemSource;
+    use crate::platform::{BoxFuture, ItemData, MemoryStorage};
+    use crate::transfer::{ItemSource, TransferEvent};
+    use crate::{Contact, ContactKind, Core, Discoverability, Notification, Platform};
+
+    /// Counts how often the core reads an item, which it does once per import.
+    #[derive(Default)]
+    struct CountingPlatform {
+        reads: AtomicUsize,
+    }
+
+    impl Platform for CountingPlatform {
+        fn default_device_name(&self) -> String {
+            "Test device".into()
+        }
+
+        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+
+        fn notify(&self, _: Notification) {}
+
+        fn keep_alive(&self, _: bool) {}
+
+        fn read_item(&self, _: ItemSource) -> BoxFuture<Result<ItemData>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(ItemData::Bytes(b"x".to_vec())) })
+        }
+    }
+
+    /// A Core with an entry queued for a contact that looks online but can't be
+    /// reached, so every delivery fails.
+    struct Unreachable {
+        core: Core,
+        platform: Arc<CountingPlatform>,
+        events: broadcast::Receiver<CoreEvent>,
+        contact: Contact,
+    }
+
+    impl Unreachable {
+        async fn start() -> Self {
+            let platform = Arc::new(CountingPlatform::default());
+            let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+                .await
+                .unwrap();
+            let events = core.subscribe();
+            let contact = Contact {
+                id: ContactId(iroh::SecretKey::generate().public().to_string()),
+                name: "Away".into(),
+                kind: ContactKind::Person,
+                trusted: false,
+                blocked: false,
+                paired_at_ms: 0,
+                online: true,
+                last_seen_ms: None,
+                photo: None,
+                renamed: false,
+            };
+            // Keep the test device off the LAN.
+            core.set_discoverability(Discoverability::ContactsOnly)
+                .unwrap();
+            core.inner.contacts.upsert(contact.clone()).unwrap();
+            core.enqueue(contact.id.clone(), vec![item()]).unwrap();
+            Self {
+                core,
+                platform,
+                events,
+                contact,
+            }
+        }
+
+        /// Waits for the next delivery to start and returns when it did.
+        async fn started(&mut self) -> Instant {
+            self.transfer(|c| matches!(c, TransferChange::Started { .. }))
+                .await
+        }
+
+        /// Waits for the running delivery to end and returns when it did.
+        async fn failed(&mut self) -> Instant {
+            self.transfer(|c| matches!(c, TransferChange::Finished { .. }))
+                .await
+        }
+
+        async fn transfer(&mut self, wanted: impl Fn(&TransferChange) -> bool) -> Instant {
+            tokio::time::timeout(3 * RETRY_MAX, async {
+                loop {
+                    if let CoreEvent::Transfer(TransferEvent { change, .. }) =
+                        self.events.recv().await.unwrap()
+                        && wanted(&change)
+                    {
+                        return Instant::now();
+                    }
+                }
+            })
+            .await
+            .expect("a delivery in time")
+        }
+
+        /// The contact goes offline and comes back, as presence would report it.
+        async fn reconnect(&self) {
+            for online in [false, true] {
+                let contact = Contact {
+                    online,
+                    ..self.contact.clone()
+                };
+                self.core.inner.contacts.upsert(contact).unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_retries_early_once_without_importing_again() {
+        let mut t = Unreachable::start().await;
+        t.started().await;
+        let failed = t.failed().await;
+
+        t.reconnect().await;
+        assert!(
+            t.started().await - failed < RETRY_FIRST,
+            "the return cuts the wait short"
+        );
+        t.failed().await;
+
+        t.reconnect().await;
+        let again = tokio::time::timeout(Duration::from_secs(5), t.started()).await;
+        assert!(again.is_err(), "a second return waits its turn");
+        assert_eq!(t.platform.reads.load(Ordering::SeqCst), 1);
+        t.core.shutdown().await;
+    }
 
     fn item() -> SendItem {
         SendItem {
@@ -385,24 +552,43 @@ mod tests {
         assert!(outbox.cancel(&entry.id).is_err());
     }
 
-    #[test]
-    fn retries_back_off_from_a_minute_to_an_hour() {
+    #[tokio::test(start_paused = true)]
+    async fn retries_double_from_a_minute_to_an_hour() {
         let mut backoff = Backoff::default();
         let id = OutboxId("e".into());
-        let now = Instant::now();
-        assert!(backoff.ready(&id, now), "the first try is immediate");
-        backoff.failed(&id, now);
-        assert!(!backoff.ready(&id, now + RETRY_FIRST / 2));
-        assert!(backoff.ready(&id, now + RETRY_FIRST));
-        for _ in 0..10 {
-            backoff.failed(&id, now);
+        assert!(
+            backoff.take(&id, Instant::now(), false),
+            "the first try is immediate"
+        );
+        for minutes in [1, 2, 4, 8, 16, 32, 60, 60] {
+            let failed = Instant::now();
+            backoff.failed(&id, failed);
+            let ends = backoff.next_after(failed).unwrap();
+            assert_eq!(ends - failed, Duration::from_secs(minutes * 60));
+            sleep_until(ends - Duration::from_secs(1)).await;
+            assert!(!backoff.take(&id, Instant::now(), false));
+            sleep_until(ends).await;
+            assert!(backoff.take(&id, Instant::now(), false));
         }
-        assert_eq!(backoff.next[&id].1, RETRY_MAX);
         backoff.forget(&id);
-        assert!(backoff.ready(&id, now));
-        backoff.failed(&id, now);
+        assert!(backoff.take(&id, Instant::now(), false));
+        backoff.failed(&id, Instant::now());
         backoff.retain(|_| false);
         assert!(backoff.next.is_empty(), "entries that left are pruned");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_cuts_one_wait_short_until_a_wait_runs_out() {
+        let mut backoff = Backoff::default();
+        let id = OutboxId("e".into());
+        backoff.failed(&id, Instant::now());
+        assert!(backoff.take(&id, Instant::now(), true));
+        backoff.failed(&id, Instant::now());
+        assert!(!backoff.take(&id, Instant::now(), true), "not every time");
+        sleep_until(backoff.next_after(Instant::now()).unwrap()).await;
+        assert!(backoff.take(&id, Instant::now(), false));
+        backoff.failed(&id, Instant::now());
+        assert!(backoff.take(&id, Instant::now(), true));
     }
 
     #[test]

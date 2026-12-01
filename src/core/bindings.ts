@@ -148,7 +148,10 @@ export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | 
  *  side gave up): close its sheet.
  */
 { kind: "pairRequestClosed"; data: PairRequestId } | 
-/**  This device asked a Nearby device to pair: show this code until it answers. */
+/**
+ *  The user confirmed a pairing they asked of a Nearby device: show this
+ *  code until it answers too.
+ */
 { kind: "pairWaiting"; data: PairWaiting } | 
 /**  A receive waits for `resolve_conflict`. */
 { kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
@@ -169,7 +172,10 @@ export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { 
  *  side gave up): close its sheet.
  */
 { kind: "pairRequestClosed"; data: PairRequestId } | 
-/**  This device asked a Nearby device to pair: show this code until it answers. */
+/**
+ *  The user confirmed a pairing they asked of a Nearby device: show this
+ *  code until it answers too.
+ */
 { kind: "pairWaiting"; data: PairWaiting } | 
 /**  A receive waits for `resolve_conflict`. */
 { kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
@@ -308,6 +314,28 @@ export type NearbyUnavailable = {
 	reason: string,
 };
 
+/**
+ *  A notification the core asks the platform to show: a message key and its
+ *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ */
+export type Notification = Notification_Serialize | Notification_Deserialize;
+
+/**
+ *  A notification the core asks the platform to show: a message key and its
+ *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ */
+export type Notification_Deserialize = 
+/**  `name` is `None` when the sender isn't a contact. */
+{ key: "incomingOffer"; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+
+/**
+ *  A notification the core asks the platform to show: a message key and its
+ *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ */
+export type Notification_Serialize = 
+/**  `name` is `None` when the sender isn't a contact. */
+{ key: "incomingOffer"; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+
 /**  A link or QR ticket to receive from. */
 export type Offer = {
 	ticket: string,
@@ -347,8 +375,8 @@ export type OutboxState =
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
- *  redeemed an invite or asked from Nearby, or (when joining by short code)
- *  this device confirms the codes match.
+ *  redeemed an invite or asked from Nearby, or (when this device joined by
+ *  short code or asked from Nearby) its user confirms the codes match.
  */
 export type PairRequest = PairRequest_Serialize | PairRequest_Deserialize;
 
@@ -356,8 +384,8 @@ export type PairRequestId = string;
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
- *  redeemed an invite or asked from Nearby, or (when joining by short code)
- *  this device confirms the codes match.
+ *  redeemed an invite or asked from Nearby, or (when this device joined by
+ *  short code or asked from Nearby) its user confirms the codes match.
  */
 export type PairRequest_Deserialize = {
 	id: PairRequestId,
@@ -367,12 +395,17 @@ export type PairRequest_Deserialize = {
 	/**  The code both screens show; `None` when they redeemed an invite link. */
 	code?: string | null,
 	viaLink: boolean,
+	/**
+	 *  The other device asked; `false` when this one confirms a pairing it
+	 *  started.
+	 */
+	incoming: boolean,
 };
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
- *  redeemed an invite or asked from Nearby, or (when joining by short code)
- *  this device confirms the codes match.
+ *  redeemed an invite or asked from Nearby, or (when this device joined by
+ *  short code or asked from Nearby) its user confirms the codes match.
  */
 export type PairRequest_Serialize = {
 	id: PairRequestId,
@@ -382,6 +415,11 @@ export type PairRequest_Serialize = {
 	/**  The code both screens show; `None` when they redeemed an invite link. */
 	code: string | null,
 	viaLink: boolean,
+	/**
+	 *  The other device asked; `false` when this one confirms a pairing it
+	 *  started.
+	 */
+	incoming: boolean,
 };
 
 /**  The code to show while a device this one asked from Nearby decides. */
