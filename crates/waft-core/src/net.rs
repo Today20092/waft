@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, presets};
+use iroh::endpoint::{Connection, QuicTransportConfig, presets};
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey, TransportAddr};
 use iroh_blobs::Hash;
@@ -49,15 +49,10 @@ impl Node {
         let secret = device_key(platform)?;
         // presets::N0 already holds the one pkarr publisher; don't add another.
         // Presence holds one control connection per contact; keep it from idling out.
-        let quic = iroh::endpoint::QuicTransportConfig::builder()
-            .keep_alive_interval(Duration::from_secs(10))
-            // Requests are short and offers few; a peer can't open streams without end.
-            .max_concurrent_bidi_streams(32u32.into())
-            .build();
         let endpoint = Endpoint::builder(presets::N0)
             .relay_mode(relay_mode())
             .secret_key(secret)
-            .transport_config(quic)
+            .transport_config(transport())
             .bind()
             .await
             .map_err(CoreError::network)?;
@@ -142,9 +137,50 @@ async fn open_store(
 pub(crate) async fn ephemeral_endpoint() -> Result<Endpoint> {
     Endpoint::builder(presets::Minimal)
         .relay_mode(relay_mode())
+        .transport_config(transport())
         .bind()
         .await
         .map_err(CoreError::network)
+}
+
+/// QUIC settings for every Waft endpoint. Flow-control windows stay at the
+/// defaults: on loopback (512 MiB, one stream, release) default 121-134 MB/s,
+/// 4/16, 8/32 and 16/64 MiB stream/connection windows 123-143 MB/s, all noise,
+/// since loopback is CPU-bound. Re-measure on a real high-RTT link before tuning.
+pub(crate) fn transport() -> QuicTransportConfig {
+    let builder = QuicTransportConfig::builder()
+        // Requests are short and offers few; a peer can't open streams without end.
+        .max_concurrent_bidi_streams(32u32.into());
+    match mobile_keep_alive() {
+        // Presence holds one control connection per contact; keep it from idling out.
+        None => builder.keep_alive_interval(Duration::from_secs(10)),
+        Some((ping, idle)) => builder
+            .keep_alive_interval(ping)
+            .default_path_keep_alive_interval(ping)
+            .max_idle_timeout(Some(idle.try_into().expect("idle timeout fits")))
+            .default_path_max_idle_timeout(idle),
+    }
+    .build()
+}
+
+/// Android's (keep-alive, idle timeout). iroh pings every path each 5 s, which
+/// keeps the radio awake on mobile data; Android pings each 20 s (under common
+/// 30 s NAT mapping timeouts) and so shows a vanished contact offline after
+/// 45 s instead of 30 s. Desktop keeps iroh's defaults (fast path failover).
+// shortcut: keyed on the OS, not the route; a connection's keep-alive is fixed once it opens.
+fn mobile_keep_alive() -> Option<(Duration, Duration)> {
+    cfg!(target_os = "android").then_some((Duration::from_secs(20), Duration::from_secs(45)))
+}
+
+#[cfg(test)]
+#[test]
+fn android_ping_fires_well_inside_the_idle_timeout() {
+    let (ping, idle) = (Duration::from_secs(20), Duration::from_secs(45));
+    assert_eq!(
+        cfg!(target_os = "android").then_some((ping, idle)),
+        mobile_keep_alive()
+    );
+    assert!(ping * 2 <= idle, "one lost ping must not drop the link");
 }
 
 /// n0's relays. Tests point at a relay that never answers, so they stay off
@@ -586,5 +622,64 @@ mod tests {
             "a shared public IPv4 isn't a LAN"
         );
         assert_eq!(route_of(&ip("203.0.113.8"), &ours), Route::Direct);
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod bench {
+    use super::*;
+
+    const ALPN: &[u8] = b"waft/bench";
+    const TOTAL: usize = 512 * 1024 * 1024;
+
+    /// MB/s for `TOTAL` bytes over one stream between two endpoints on loopback.
+    async fn throughput(config: QuicTransportConfig) -> f64 {
+        let bind = |c: QuicTransportConfig| async move {
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .alpns(vec![ALPN.to_vec()])
+                .transport_config(c)
+                .bind()
+                .await
+                .unwrap()
+        };
+        let (a, b) = (bind(config.clone()).await, bind(config).await);
+        let addr = b.addr();
+        let server = tokio::spawn(async move {
+            let conn = b.accept().await.unwrap().await.unwrap();
+            let mut recv = conn.accept_uni().await.unwrap();
+            let mut n = 0;
+            let mut buf = vec![0u8; 1 << 20];
+            while let Some(read) = recv.read(&mut buf).await.unwrap() {
+                n += read;
+            }
+            conn.close(0u32.into(), b"done");
+            (n, b)
+        });
+        let conn = a.connect(addr, ALPN).await.unwrap();
+        let start = Instant::now();
+        let mut send = conn.open_uni().await.unwrap();
+        let chunk = vec![7u8; 1 << 20];
+        for _ in 0..TOTAL / chunk.len() {
+            send.write_all(&chunk).await.unwrap();
+        }
+        send.finish().unwrap();
+        let (n, _b) = server.await.unwrap();
+        let secs = start.elapsed().as_secs_f64();
+        assert_eq!(n, TOTAL);
+        TOTAL as f64 / 1e6 / secs
+    }
+
+    /// `cargo test -p waft-core --release bench_ -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "benchmark"]
+    async fn bench_local_throughput() {
+        for _ in 0..3 {
+            println!(
+                "default: {:.0} MB/s",
+                throughput(QuicTransportConfig::default()).await
+            );
+            println!("waft:    {:.0} MB/s", throughput(transport()).await);
+        }
     }
 }
