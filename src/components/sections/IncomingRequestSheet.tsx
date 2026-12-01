@@ -24,7 +24,6 @@ export interface IncomingRequest {
  * Accept prompt for a paired, not-auto-accepted sender, drawn as a sheet.
  * Dismissing it declines.
  */
-// TODO(waft): mount from an incoming-offer event once Transfer emits one.
 export function IncomingRequestSheet({
 	request,
 	onRespond,

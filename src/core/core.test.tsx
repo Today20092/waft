@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
+import { answer, usePrompts } from './prompts'
 import { CoreProvider, useSettings } from './react'
 import { applyTransferEvent } from './transfers'
 import type { CoreEvent, Settings } from './types'
@@ -109,5 +110,37 @@ describe('useSettings', () => {
 		act(() => emit({ kind: 'settings', data: { ...settings, theme: 'dark' } }))
 		expect(result.current.data?.theme).toBe('dark')
 		expect(client.getSettings).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('usePrompts', () => {
+	it('queues pair requests and answers the oldest', async () => {
+		const { client, emit } = fakeClient()
+		const respond = vi.fn(async () => null)
+		Object.assign(client, { respondToPairRequest: respond })
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		const request = (id: string) =>
+			({
+				kind: 'pairRequest',
+				data: { id, name: id, code: '123 456', viaLink: false },
+			}) as unknown as CoreEvent
+		act(() => {
+			emit(request('a'))
+			emit(request('b'))
+		})
+		expect(result.current.pair?.id).toBe('a')
+		await act(() => result.current.respondToPair(true))
+		expect(respond).toHaveBeenCalledWith('a', true)
+		expect(result.current.pair?.id).toBe('b')
+	})
+
+	it('reports an answer the core has no command for yet', async () => {
+		const { client } = fakeClient()
+		await expect(answer(client, 'resolveConflict', 't', true)).rejects.toThrow(
+			"ResolveConflict isn't available yet."
+		)
 	})
 })
