@@ -85,6 +85,8 @@ pub enum Recipient {
 pub struct SendItem {
     pub name: String,
     pub size: u64,
+    /// How many files a folder holds, when its path was described. `None` for a file.
+    pub files: Option<u32>,
     pub source: ItemSource,
 }
 
@@ -510,6 +512,36 @@ impl Inner {
         Ok(peers)
     }
 
+    /// Names and measures each path as [`Self::import`] will read it.
+    pub(crate) async fn describe(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
+        let mut items = Vec::with_capacity(paths.len());
+        for path in paths {
+            // The last segment, which a drive root and a content URI have too.
+            let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
+            let name = name.unwrap_or(&path).to_owned();
+            let source = ItemSource::Path { path };
+            let (size, files) = match self.platform.read_item(source.clone()).await? {
+                ItemData::Bytes(bytes) => (bytes.len() as u64, None),
+                #[cfg(not(target_family = "wasm"))]
+                ItemData::File(file) => (file.metadata().map_err(CoreError::platform)?.len(), None),
+                // shortcut: walks on the async thread, as `import` does; use
+                // spawn_blocking if describing a huge folder stalls transfers.
+                ItemData::Path(path) => {
+                    let found = files_in(&name, &path)?;
+                    let size = found.iter().map(|(_, _, len)| len).sum();
+                    (size, path.is_dir().then_some(found.len() as u32))
+                }
+            };
+            items.push(SendItem {
+                name,
+                size,
+                files,
+                source,
+            });
+        }
+        Ok(items)
+    }
+
     /// Reads every item through the Platform seam into the blob store.
     pub(crate) async fn import(&self, items: &[SendItem]) -> Result<Content> {
         let store = &self.node.store;
@@ -621,7 +653,7 @@ impl Inner {
         self.transfers
             .state(id, recipient, RecipientState::Connecting);
         let conn = self.control_conn(peer).await?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
         let offer = Request::Offer(OfferMsg {
             transfer: id.clone(),
             items: content.items.clone(),
@@ -630,16 +662,16 @@ impl Inner {
         });
         wire::write(&mut send, &offer).await?;
         self.transfers.state(id, recipient, RecipientState::Waiting);
-        match wire::read(&mut recv).await? {
+        match wire::read(&mut recv).await.map_err(receiver_stopped)? {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(RecipientState::Declined),
-            other => return Err(unexpected(&other)),
+            other => return Err(receiver_stopped(other)),
         }
         self.transfers
             .state(id, recipient, RecipientState::Transferring);
         let _route = self.follow_route(id, recipient, conn);
         loop {
-            match wire::read(&mut recv).await? {
+            match wire::read(&mut recv).await.map_err(receiver_stopped)? {
                 Reply::Progress { done } => self.transfers.change(
                     id,
                     TransferChange::Progress {
@@ -649,11 +681,7 @@ impl Inner {
                     },
                 ),
                 Reply::Done => return Ok(RecipientState::Done),
-                // The receiver's own words stay out of the UI and notifications.
-                Reply::Failed { .. } => {
-                    return Err(CoreError::network("the receiving device stopped"));
-                }
-                other => return Err(unexpected(&other)),
+                other => return Err(receiver_stopped(other)),
             }
         }
     }
@@ -669,7 +697,7 @@ impl Inner {
         )
         .await
         .map_err(|_| CoreError::network("the device didn't answer"))?
-        .map_err(CoreError::network)
+        .map_err(|_| CoreError::network("couldn't connect to the device"))
     }
 
     /// Emits `Route` events for `conn` until the returned handle drops.
@@ -1087,8 +1115,9 @@ impl Inner {
                         }
                     }
                     iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
-                    iroh_blobs::api::remote::GetProgressItem::Error(e) => {
-                        return Err(CoreError::network(e));
+                    // The error can quote the sender's reason for closing.
+                    iroh_blobs::api::remote::GetProgressItem::Error(_) => {
+                        return Err(CoreError::network("the download stopped"));
                     }
                 }
             }
@@ -1107,12 +1136,15 @@ impl Inner {
         };
         let result = tokio::select! {
             r = work => r,
-            () = cancelled(cancel) => {
-                // Cancelled on purpose: nothing to resume, let the data go.
-                let _ = store.tags().delete(&tag).await;
-                return TransferOutcome::Cancelled;
-            }
+            () = cancelled(cancel) => Err(CoreError::invalid("cancelled")),
         };
+        // `work` can fail from the same cancel first (the conflict question
+        // watches it too), so ask the flag, not which branch won.
+        if result.is_err() && *cancel.borrow() {
+            // Cancelled on purpose: nothing to resume, let the data go.
+            let _ = store.tags().delete(&tag).await;
+            return TransferOutcome::Cancelled;
+        }
         match result {
             Ok(()) => {
                 self.transfers
@@ -1171,7 +1203,7 @@ impl Inner {
             _ => timeout(CONNECT_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
                 .await
                 .map_err(|_| CoreError::network("the sender didn't answer"))?
-                .map_err(CoreError::network),
+                .map_err(|_| CoreError::network("couldn't connect to the sender")),
         }
     }
 
@@ -1417,8 +1449,11 @@ impl<F: FnOnce()> Drop for Defer<F> {
     }
 }
 
-fn unexpected(reply: &Reply) -> CoreError {
-    CoreError::network(format!("unexpected reply {reply:?}"))
+/// Why a send ended when the receiver's side went wrong. A peer controls its
+/// replies, the parse errors they cause and its reason for closing, so none of
+/// that reaches the UI or a notification.
+fn receiver_stopped<T>(_: T) -> CoreError {
+    CoreError::network("the receiving device stopped")
 }
 
 /// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.

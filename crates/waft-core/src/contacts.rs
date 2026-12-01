@@ -3,7 +3,7 @@
 //! forget.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use n0_future::time::{sleep, timeout};
 use serde::{Deserialize, Serialize};
+use spake2::{Ed25519Group, Identity, Password, Spake2};
 use specta::Type;
 use tokio::sync::{Notify, oneshot};
 
@@ -23,7 +24,7 @@ use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::Discoverability;
 use crate::text;
-use crate::wire::{self, Profile, Reply, Request};
+use crate::wire::{self, InviteHint, Profile, Reply, Request};
 
 const KEY: &str = "contacts";
 const INVITE_TTL_MS: u64 = 10 * 60 * 1000;
@@ -39,6 +40,12 @@ const MAX_PAIR_REQUESTS: usize = 4;
 /// Wrong invite tokens tolerated before every open invite is withdrawn.
 const MAX_WRONG_TOKENS: u32 = 20;
 const PAIR_LINK_PREFIX: &str = "waft://pair#";
+/// A Nearby request has no secret to use as a password: the codes the two users
+/// compare are what authenticate it (ADR 0005).
+const NEARBY_PASSWORD: &str = "waft/nearby";
+/// What each device's proof of the session key is computed over.
+const JOINER_PROOF: &str = "joiner";
+const HOST_PROOF: &str = "host";
 
 /// A contact's device key (its iroh endpoint id).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -92,8 +99,8 @@ pub struct InviteLink {
 pub struct PairRequestId(pub String);
 
 /// A pairing this device must answer with `respond_to_pair_request`: someone
-/// redeemed an invite or asked from Nearby, or (when joining by short code)
-/// this device confirms the codes match.
+/// redeemed an invite or asked from Nearby, or (when this device joined by
+/// short code or asked from Nearby) its user confirms the codes match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PairRequest {
@@ -104,6 +111,9 @@ pub struct PairRequest {
     /// The code both screens show; `None` when they redeemed an invite link.
     pub code: Option<String>,
     pub via_link: bool,
+    /// The other device asked; `false` when this one confirms a pairing it
+    /// started.
+    pub incoming: bool,
 }
 
 /// The code to show while a device this one asked from Nearby decides.
@@ -116,12 +126,13 @@ pub struct PairWaiting {
 
 /// How a pairing started, which decides who confirms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Flow {
+pub(crate) enum Flow {
     /// An invite link: the link is the consent; nobody confirms.
     Link,
     /// A short code typed in person: both sides confirm the verification code.
     Code,
-    /// A request from Nearby: the asked device confirms.
+    /// A request from Nearby: no secret, so both sides confirm the
+    /// verification code.
     Nearby,
 }
 
@@ -132,6 +143,10 @@ struct Invite {
     /// Answers `Locate` for the short code until the invite is used or expires.
     rendezvous: Option<Router>,
 }
+
+/// A pair request waiting for the user: who asked (`None` for a pairing this
+/// device started) and where the answer goes.
+type Unanswered = (Option<String>, oneshot::Sender<bool>);
 
 /// Link payload: where the inviting device is and the one-time token.
 #[derive(Serialize, Deserialize)]
@@ -148,9 +163,7 @@ pub(crate) struct Contacts {
     /// Each with whether it is the one both sides keep (see `connected`).
     links: Mutex<HashMap<EndpointId, (Connection, bool)>>,
     invites: Mutex<Vec<Invite>>,
-    /// Pair requests waiting for the user, by id.
-    /// Pair requests waiting for the user: the asking device and the answer.
-    requests: Mutex<HashMap<PairRequestId, (String, oneshot::Sender<bool>)>>,
+    requests: Mutex<HashMap<PairRequestId, Unanswered>>,
     wrong_tokens: AtomicU32,
     /// Wakes presence to dial contacts now (start-up, network change).
     pub(crate) wake: Arc<Notify>,
@@ -323,20 +336,21 @@ impl Contacts {
     }
 
     /// Asks the user about `request`; resolves `false` on decline or timeout,
-    /// or at once if this device already asks about too many (one per device).
+    /// or at once if too many requests wait or this device already asked.
     async fn ask(&self, request: PairRequest) -> bool {
         let (tx, rx) = oneshot::channel();
         let id = request.id.clone();
+        let from = request.incoming.then(|| request.device_id.clone());
         {
             let mut requests = lock(&self.requests);
-            let busy = requests.len() >= MAX_PAIR_REQUESTS
-                || requests
-                    .values()
-                    .any(|(device, _)| *device == request.device_id);
+            // The limits are for other devices; the user started their own.
+            let busy = from.is_some()
+                && (requests.len() >= MAX_PAIR_REQUESTS
+                    || requests.values().any(|(other, _)| *other == from));
             if busy {
                 return false;
             }
-            requests.insert(id.clone(), (request.device_id.clone(), tx));
+            requests.insert(id.clone(), (from, tx));
         }
         self.events.emit(CoreEvent::PairRequest(request));
         let accepted = matches!(timeout(ANSWER_TIMEOUT, rx).await, Ok(Ok(true)));
@@ -351,40 +365,40 @@ impl Contacts {
         self.events.emit(CoreEvent::PairRequestClosed(id.clone()));
     }
 
-    /// Uses up the invite `token` names: one try per invite. After too many
-    /// wrong tokens every open invite is withdrawn, so codes can't be guessed.
-    fn take_invite(&self, token: &str) -> Option<Flow> {
+    /// Uses up the invite `hint` names: one try per invite, whether or not the
+    /// pairing then proves it knows the rest. Returns how it was redeemed and
+    /// the invite's whole secret.
+    fn take_invite(&self, hint: &InviteHint) -> Option<(Flow, String)> {
         let mut invites = lock(&self.invites);
         let now = now_ms();
         invites.retain(|i| i.expires_at_ms > now);
-        let Some(index) = invites
-            .iter()
-            .position(|i| i.token == token || i.code == token)
-        else {
-            let misses = self.wrong_tokens.fetch_add(1, Ordering::Relaxed) + 1;
-            if misses >= MAX_WRONG_TOKENS {
-                for invite in invites.drain(..) {
-                    if let Some(router) = invite.rendezvous {
-                        n0_future::task::spawn(async move {
-                            let _ = router.shutdown().await;
-                        });
-                    }
-                }
-                self.wrong_tokens.store(0, Ordering::Relaxed);
-            }
+        let found = invites.iter().position(|i| match hint {
+            InviteHint::Code(name) => invite_name(&i.code) == name,
+            InviteHint::Link(name) => invite_name(&i.token) == name,
+        });
+        let Some(index) = found else {
+            drop(invites);
+            self.count_miss();
             return None;
         };
         let invite = invites.remove(index);
-        if let Some(router) = invite.rendezvous {
-            n0_future::task::spawn(async move {
-                let _ = router.shutdown().await;
-            });
-        }
-        Some(if invite.token == token {
-            Flow::Link
-        } else {
-            Flow::Code
+        shut_down(invite.rendezvous);
+        Some(match hint {
+            InviteHint::Code(_) => (Flow::Code, invite.code),
+            InviteHint::Link(_) => (Flow::Link, invite.token),
         })
+    }
+
+    /// A pairing named no open invite or didn't prove its secret. After too many
+    /// every open invite is withdrawn, so codes can't be guessed.
+    fn count_miss(&self) {
+        let misses = self.wrong_tokens.fetch_add(1, Ordering::Relaxed) + 1;
+        if misses >= MAX_WRONG_TOKENS {
+            for invite in lock(&self.invites).drain(..) {
+                shut_down(invite.rendezvous);
+            }
+            self.wrong_tokens.store(0, Ordering::Relaxed);
+        }
     }
 
     fn update(&self, id: &ContactId, edit: impl FnOnce(&mut Contact)) -> Result<()> {
@@ -470,49 +484,71 @@ fn normalize_code(code: &str) -> Result<String> {
     Ok(code)
 }
 
-/// The rendezvous key a short code stands for: anyone with the code can find
-/// the inviting device; the verification code then guards against a squatter.
+/// An invite's public name: the first characters of its code or link token.
+fn invite_name(secret: &str) -> &str {
+    secret.get(..CODE_LEN / 2).unwrap_or(secret)
+}
+
+/// The rendezvous key a short code stands for. It is published to DNS and mDNS,
+/// where anyone can search for it, so only the code's public half goes in.
 fn rendezvous_key(code: &str) -> SecretKey {
-    let hash = iroh_blobs::Hash::new(format!("waft/pair-code/1:{code}"));
+    let hash = iroh_blobs::Hash::new(format!("waft/pair-code/2:{}", invite_name(code)));
     SecretKey::from_bytes(hash.as_bytes())
 }
 
-/// Six digits both devices derive from their two ids and this session's two
-/// nonces. The joiner commits to its nonce before it sees the host's, and the
-/// host picks its nonce before it sees the joiner's, so a device in the middle
-/// can't search for keys or nonces that make both screens match.
-fn verification_code(a: EndpointId, b: EndpointId, nonces: &Nonces) -> String {
-    let (lo, hi) = if a.as_bytes() <= b.as_bytes() {
-        (a, b)
+fn shut_down(rendezvous: Option<Router>) {
+    if let Some(router) = rendezvous {
+        n0_future::task::spawn(async move {
+            let _ = router.shutdown().await;
+        });
+    }
+}
+
+/// One device's half of the pairing PAKE (SPAKE2, ADR 0005), bound to both
+/// device ids: the state to finish with and the message to send.
+fn start_pake(
+    password: &str,
+    joiner: EndpointId,
+    host: EndpointId,
+    joining: bool,
+) -> (Spake2<Ed25519Group>, Vec<u8>) {
+    let password = Password::new(password);
+    let joiner = Identity::new(joiner.as_bytes());
+    let host = Identity::new(host.as_bytes());
+    if joining {
+        Spake2::start_a(&password, &joiner, &host)
     } else {
-        (b, a)
-    };
-    let mut input = b"waft/verify/2:".to_vec();
-    input.extend_from_slice(lo.as_bytes());
-    input.extend_from_slice(hi.as_bytes());
-    input.extend_from_slice(&nonces.joiner);
-    input.extend_from_slice(&nonces.host);
-    let hash = iroh_blobs::Hash::new(input);
-    let n = u32::from_be_bytes(hash.as_bytes()[..4].try_into().expect("4 bytes")) % 1_000_000;
-    format!("{:03} {:03}", n / 1000, n % 1000)
+        Spake2::start_b(&password, &joiner, &host)
+    }
 }
 
-/// The two random values a pairing session mixes into its verification code.
-struct Nonces {
-    joiner: [u8; 32],
-    host: [u8; 32],
-}
-
-fn commitment(nonce: &[u8; 32]) -> String {
-    iroh_blobs::Hash::new(nonce).to_hex().to_string()
-}
-
-fn parse_nonce(hex: &str) -> Result<[u8; 32]> {
-    data_encoding::HEXLOWER
-        .decode(hex.as_bytes())
+/// The session key: the same on both sides only if they used the same password
+/// and saw the same two ids and messages.
+fn finish_pake(state: Spake2<Ed25519Group>, theirs: &[u8]) -> Result<[u8; 32]> {
+    state
+        .finish(theirs)
         .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| CoreError::network("bad pairing nonce"))
+        .and_then(|key| key.try_into().ok())
+        .ok_or_else(unverified)
+}
+
+/// What a side sends to prove it holds `key`. Compares in constant time.
+fn proof(key: &[u8; 32], side: &str) -> blake3::Hash {
+    blake3::keyed_hash(key, side.as_bytes())
+}
+
+fn unverified() -> CoreError {
+    CoreError::invalid("the devices couldn't verify each other; start pairing again")
+}
+
+/// Six digits from the session key, for both users to compare. The joiner
+/// commits to its PAKE message before it sees the host's, so a device in the
+/// middle can't search for messages that make both screens match.
+fn verification_code(key: &[u8; 32]) -> String {
+    let hash = proof(key, "code");
+    let first = hash.as_bytes()[..8].try_into().expect("8 bytes");
+    let n = u64::from_be_bytes(first) % 1_000_000;
+    format!("{:03} {:03}", n / 1000, n % 1000)
 }
 
 /// Answers `Locate` on a short code's rendezvous endpoint.
@@ -641,11 +677,12 @@ impl Inner {
         self.pair_with(peer.into(), None, Flow::Nearby).await
     }
 
-    /// The joining side of pairing.
-    async fn pair_with(
+    /// The joining side of pairing. `secret` is the invite's short code or link
+    /// token; a Nearby request has none.
+    pub(crate) async fn pair_with(
         self: &Arc<Self>,
         addr: EndpointAddr,
-        token: Option<String>,
+        secret: Option<String>,
         flow: Flow,
     ) -> Result<Contact> {
         let peer = addr.id;
@@ -657,31 +694,37 @@ impl Inner {
             .map_err(|_| CoreError::network("the device didn't answer"))?
             .map_err(CoreError::network)?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(CoreError::network)?;
-        let joiner = random_bytes::<32>();
+        let invite = secret.as_deref().map(|secret| {
+            let name = invite_name(secret).to_owned();
+            match flow {
+                Flow::Code => InviteHint::Code(name),
+                _ => InviteHint::Link(name),
+            }
+        });
+        let password = secret.as_deref().unwrap_or(NEARBY_PASSWORD);
+        let (pake, mine) = start_pake(password, self.node.endpoint.id(), peer, true);
         let request = Request::Pair {
-            token,
+            invite,
             profile: self.profile(),
-            commit: commitment(&joiner),
+            commit: blake3::hash(&mine).into(),
         };
         wire::write(&mut send, &request).await?;
-        let (profile, host) = match wire::read(&mut recv).await? {
-            Reply::PairHello { profile, nonce } => (profile, parse_nonce(&nonce)?),
+        let (profile, theirs) = match wire::read(&mut recv).await? {
+            Reply::PairHello { profile, pake } => (profile, pake),
             _ => return Err(CoreError::invalid("the device refused to pair")),
         };
+        let key = finish_pake(pake, &theirs)?;
         let reveal = Reply::Reveal {
-            nonce: data_encoding::HEXLOWER.encode(&joiner),
+            pake: mine,
+            proof: proof(&key, JOINER_PROOF).into(),
         };
         wire::write(&mut send, &reveal).await?;
-        let nonces = Nonces { joiner, host };
+        match wire::read(&mut recv).await? {
+            Reply::Confirm { proof: theirs } if proof(&key, HOST_PROOF) == theirs => {}
+            _ => return Err(unverified()),
+        }
         let paired = self
-            .agree(
-                &conn,
-                &profile,
-                flow,
-                false,
-                &nonces,
-                (&mut send, &mut recv),
-            )
+            .agree(&conn, &profile, flow, false, &key, (&mut send, &mut recv))
             .await?;
         if !paired {
             return Err(CoreError::invalid("pairing was declined"));
@@ -693,43 +736,61 @@ impl Inner {
     pub(crate) async fn on_pair(
         self: &Arc<Self>,
         conn: Connection,
-        token: Option<String>,
+        invite: Option<InviteHint>,
         profile: Profile,
-        commit: String,
+        commit: [u8; 32],
         mut send: SendStream,
         mut recv: RecvStream,
     ) {
         let peer = conn.remote_id();
         // A request without an invite comes only from a device this one lists
         // in Nearby, and only while this device is visible to everyone.
-        let flow = match &token {
-            Some(token) => self.contacts.take_invite(token),
+        let found = match &invite {
+            Some(hint) => self.contacts.take_invite(hint),
             None => (self.settings.get().discoverability == Discoverability::Everyone
                 && self.nearby.lists(peer))
-            .then_some(Flow::Nearby),
+            .then(|| (Flow::Nearby, NEARBY_PASSWORD.to_owned())),
         };
-        let Some(flow) = flow else {
+        let Some((flow, password)) = found else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
-        let host = random_bytes::<32>();
+        let (pake, mine) = start_pake(&password, peer, self.node.endpoint.id(), false);
         let hello = Reply::PairHello {
             profile: self.profile(),
-            nonce: data_encoding::HEXLOWER.encode(&host),
+            pake: mine,
         };
         if wire::write(&mut send, &hello).await.is_err() {
             return;
         }
-        let joiner = match wire::read(&mut recv).await {
-            Ok(Reply::Reveal { nonce }) => match parse_nonce(&nonce) {
-                Ok(nonce) if commitment(&nonce) == commit => nonce,
-                _ => return,
-            },
-            _ => return,
+        let Ok(Reply::Reveal {
+            pake: theirs,
+            proof: claimed,
+        }) = wire::read(&mut recv).await
+        else {
+            return;
         };
-        let nonces = Nonces { joiner, host };
+        // The joiner proves the key first; until it has, nobody is asked and
+        // nothing is saved.
+        let key = (blake3::hash(&theirs) == commit)
+            .then(|| finish_pake(pake, &theirs).ok())
+            .flatten()
+            .filter(|key| proof(key, JOINER_PROOF) == claimed);
+        let Some(key) = key else {
+            if invite.is_some() {
+                self.contacts.count_miss();
+            }
+            let _ = wire::write(&mut send, &Reply::Refused).await;
+            return;
+        };
+        let confirm = Reply::Confirm {
+            proof: proof(&key, HOST_PROOF).into(),
+        };
+        if wire::write(&mut send, &confirm).await.is_err() {
+            return;
+        }
         if let Ok(true) = self
-            .agree(&conn, &profile, flow, true, &nonces, (&mut send, &mut recv))
+            .agree(&conn, &profile, flow, true, &key, (&mut send, &mut recv))
             .await
         {
             let _ = self.finish_pairing(peer, conn, profile, false);
@@ -743,21 +804,25 @@ impl Inner {
         peer_profile: &Profile,
         flow: Flow,
         incoming: bool,
-        nonces: &Nonces,
+        key: &[u8; 32],
         (send, recv): (&mut SendStream, &mut RecvStream),
     ) -> Result<bool> {
         let peer = conn.remote_id();
-        // The asked device always answers; the joiner confirms only a short code
-        // (a link or a Nearby request it started is its consent already).
-        let must_answer = incoming || flow == Flow::Code;
-        let code =
-            (flow != Flow::Link).then(|| verification_code(self.node.endpoint.id(), peer, nonces));
-        if let (false, Flow::Nearby, Some(code)) = (incoming, flow, &code) {
-            self.events.emit(CoreEvent::PairWaiting(PairWaiting {
+        // The asked device always answers. The joiner compares the code too, or
+        // a device in the middle could accept on its own; a link is the
+        // joiner's consent already.
+        let must_answer = incoming || flow != Flow::Link;
+        let code = (flow != Flow::Link).then(|| verification_code(key));
+        // After the user confirms a Nearby request of theirs, the code stays up
+        // while the other device still decides.
+        let waiting = code
+            .clone()
+            .filter(|_| !incoming && flow == Flow::Nearby)
+            .map(|code| PairWaiting {
                 device_id: peer.to_string(),
-                code: code.clone(),
-            }));
-        }
+                code,
+            });
+        let heard = AtomicBool::new(false);
         let request = PairRequest {
             id: PairRequestId(data_encoding::BASE32_NOPAD.encode(&random_bytes::<10>())),
             device_id: peer.to_string(),
@@ -765,10 +830,17 @@ impl Inner {
             photo: peer_profile.photo.clone(),
             code,
             via_link: flow == Flow::Link,
+            incoming,
         };
         let id = request.id.clone();
         let mine = async {
             let accepted = !must_answer || self.contacts.ask(request).await;
+            if let Some(waiting) = waiting
+                && accepted
+                && !heard.load(Ordering::Relaxed)
+            {
+                self.events.emit(CoreEvent::PairWaiting(waiting));
+            }
             wire::write(send, &Reply::Paired { accepted }).await?;
             Ok::<_, CoreError>(accepted)
         };
@@ -787,6 +859,7 @@ impl Inner {
                     self.contacts.close_request(&id);
                     return Ok(false);
                 }
+                heard.store(true, Ordering::Relaxed);
                 mine.await
             }
         }
@@ -1042,67 +1115,108 @@ mod tests {
         );
     }
 
-    #[test]
-    fn invites_are_one_time() {
-        let (c, _) = contacts();
+    fn invite(c: &Contacts) {
         lock(&c.invites).push(Invite {
-            token: "t".into(),
-            code: "C".into(),
-            expires_at_ms: now_ms() + 1000,
+            token: "token-secret".into(),
+            code: "ABCDEFGH".into(),
+            expires_at_ms: now_ms() + 60_000,
             rendezvous: None,
         });
-        assert_eq!(c.take_invite("t"), Some(Flow::Link));
-        assert_eq!(c.take_invite("t"), None);
     }
 
     #[test]
-    fn verification_codes_match_on_both_sides_and_change_per_session() {
-        let a = SecretKey::generate().public();
-        let b = SecretKey::generate().public();
-        let nonces = Nonces {
-            joiner: random_bytes(),
-            host: random_bytes(),
-        };
-        let code = verification_code(a, b, &nonces);
-        assert_eq!(code, verification_code(b, a, &nonces));
-        assert_eq!(code.len(), 7);
-        let other = Nonces {
-            joiner: nonces.joiner,
-            host: random_bytes(),
-        };
-        let codes: std::collections::HashSet<_> = (0..4)
-            .map(|_| {
-                verification_code(
-                    a,
-                    b,
-                    &Nonces {
-                        joiner: random_bytes(),
-                        host: other.host,
-                    },
-                )
-            })
-            .collect();
-        assert!(codes.len() > 1, "the joiner nonce changes the code");
+    fn invites_are_one_time() {
+        let (c, _) = contacts();
+        let by_link = InviteHint::Link("toke".into());
+        invite(&c);
         assert_eq!(
-            parse_nonce(&data_encoding::HEXLOWER.encode(&nonces.host)).unwrap(),
-            nonces.host
+            c.take_invite(&by_link),
+            Some((Flow::Link, "token-secret".into()))
         );
-        assert!(parse_nonce("zz").is_err());
+        assert_eq!(c.take_invite(&by_link), None);
+        invite(&c);
+        assert_eq!(
+            c.take_invite(&InviteHint::Code("ABCD".into())),
+            Some((Flow::Code, "ABCDEFGH".into()))
+        );
+        assert_eq!(c.take_invite(&by_link), None, "one invite, one try");
+    }
+
+    #[test]
+    fn the_rendezvous_key_carries_only_the_codes_public_half() {
+        let key = |code| rendezvous_key(code).public();
+        assert_eq!(key("ABCDEFGH"), key("ABCDZZZZ"));
+        assert_ne!(key("ABCDEFGH"), key("ABCEEFGH"));
+    }
+
+    /// Both sides of one exchange; each is told which two ids it sees.
+    fn exchange(
+        passwords: (&str, &str),
+        joiner_sees: (EndpointId, EndpointId),
+        host_sees: (EndpointId, EndpointId),
+    ) -> ([u8; 32], [u8; 32]) {
+        let (joiner, to_host) = start_pake(passwords.0, joiner_sees.0, joiner_sees.1, true);
+        let (host, to_joiner) = start_pake(passwords.1, host_sees.0, host_sees.1, false);
+        (
+            finish_pake(joiner, &to_joiner).unwrap(),
+            finish_pake(host, &to_host).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_session_key_needs_the_same_password_and_the_same_two_devices() {
+        let [a, b, middle] = [(); 3].map(|()| SecretKey::generate().public());
+        let (joiner, host) = exchange(("pw", "pw"), (a, b), (a, b));
+        assert_eq!(joiner, host);
+        assert_eq!(verification_code(&joiner).len(), 7);
+        let again = exchange(("pw", "pw"), (a, b), (a, b)).0;
+        assert_ne!(joiner, again, "each session has its own key and code");
+
+        let (joiner, host) = exchange(("pw", "px"), (a, b), (a, b));
+        assert_ne!(joiner, host, "wrong password");
+        let (joiner, host) = exchange(("pw", "pw"), (a, middle), (middle, b));
+        assert_ne!(joiner, host, "relayed by a device in the middle");
+    }
+
+    #[tokio::test]
+    async fn the_users_own_request_can_wait_beside_one_from_the_same_device() {
+        let (c, _) = contacts();
+        let request = |id: &str, incoming| PairRequest {
+            id: PairRequestId(id.into()),
+            device_id: "d".into(),
+            name: "D".into(),
+            photo: None,
+            code: None,
+            via_link: false,
+            incoming,
+        };
+        let answer = async {
+            for id in ["theirs", "mine"] {
+                c.respond(&PairRequestId(id.into()), true).unwrap();
+            }
+        };
+        let (theirs, again, mine, ()) = tokio::join!(
+            c.ask(request("theirs", true)),
+            c.ask(request("again", true)),
+            c.ask(request("mine", false)),
+            answer,
+        );
+        assert!(theirs && mine);
+        assert!(!again, "one request per device");
     }
 
     #[test]
     fn wrong_tokens_withdraw_open_invites() {
         let (c, _) = contacts();
-        lock(&c.invites).push(Invite {
-            token: "t".into(),
-            code: "C".into(),
-            expires_at_ms: now_ms() + 60_000,
-            rendezvous: None,
-        });
+        invite(&c);
         for _ in 0..MAX_WRONG_TOKENS {
-            assert_eq!(c.take_invite("guess"), None);
+            assert_eq!(c.take_invite(&InviteHint::Link("nope".into())), None);
         }
-        assert_eq!(c.take_invite("t"), None, "the invite was withdrawn");
+        assert_eq!(
+            c.take_invite(&InviteHint::Link("toke".into())),
+            None,
+            "the invite was withdrawn"
+        );
     }
 
     #[test]

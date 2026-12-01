@@ -1,6 +1,8 @@
 package app.usewaft.android
 
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -57,8 +59,8 @@ class SaveArgs {
 
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): network
- * changes, shares from other apps, system pickers, saving received files and
- * the background presence service.
+ * changes, shares from other apps, system pickers, saving and opening received
+ * files, and the background presence service.
  */
 @TauriPlugin
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
@@ -195,6 +197,42 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       val response = JSObject()
       response.put("fd", pfd.detachFd())
       invoke.resolve(response)
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "could not open ${args.uri}")
+    }
+  }
+
+  /** Opens what a receive saved; Android can't "reveal" it in a file manager. */
+  @Command
+  fun openReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenArgs::class.java)
+    val uri = Uri.parse(args.uri)
+    // The Downloads collection itself, and the file:// results of Android 9 and
+    // older, can't be viewed: the Downloads app shows them.
+    val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+    try {
+      // Spelled out like `DOWNLOADS` in android.rs: `MediaStore.Downloads` needs API 29.
+      val intent = if (uri.scheme != "content" || args.uri == "content://media/external/downloads") {
+        downloads
+      } else {
+        // A picked folder arrives as a bare tree URI: view its root document.
+        val target = if (uri.pathSegments.size == 2 && uri.pathSegments[0] == "tree") {
+          DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+        } else {
+          uri
+        }
+        Intent(Intent.ACTION_VIEW)
+          .setDataAndType(target, activity.contentResolver.getType(target))
+          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      try {
+        activity.startActivity(intent)
+      } catch (e: ActivityNotFoundException) {
+        // No app views this type. The Downloads app only helps for a download.
+        if (uri.authority != MediaStore.AUTHORITY) throw e
+        activity.startActivity(downloads)
+      }
+      invoke.resolve()
     } catch (e: Exception) {
       invoke.reject(e.message ?: "could not open ${args.uri}")
     }

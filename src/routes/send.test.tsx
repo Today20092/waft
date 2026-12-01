@@ -1,0 +1,190 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SenderProvider } from '@/components/sender/SenderProvider'
+import type { WaftClient } from '@/core/client'
+import { CoreProvider } from '@/core/react'
+import { TransfersProvider } from '@/core/transfers'
+import type { CoreEvent, Route, TransferChange } from '@/core/types'
+import { SendPage } from './send'
+
+// The installed app; a browser always goes through the relay.
+vi.mock('@/lib/platform', async (original) => ({
+	...(await original<typeof import('@/lib/platform')>()),
+	IS_TAURI: true,
+}))
+
+// Window drag-and-drop needs a real webview.
+vi.mock('@/hooks/useFileDrop', () => ({ useFileDrop: () => false }))
+
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+const button = (name: string) => screen.queryByRole('button', { name })
+const text = (words: RegExp) => screen.queryByText(words)
+
+const sam = { kind: 'contact', id: 'sam' } as const
+
+/** Sends one file to Sam on the Send screen; returns the client and the route switch. */
+async function sending(shell: Partial<WaftClient> = {}) {
+	const listeners = new Set<(event: CoreEvent) => void>()
+	const client = {
+		onEvent: (listener: (event: CoreEvent) => void) => {
+			listeners.add(listener)
+			return () => listeners.delete(listener)
+		},
+		onExternalItems: () => () => {},
+		takeExternalItems: async () => [
+			{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+		],
+		listContacts: async () => [
+			{
+				id: 'sam',
+				name: 'Sam',
+				kind: 'person',
+				trusted: false,
+				blocked: false,
+				pairedAtMs: 0,
+				online: true,
+			},
+		],
+		send: async () => 't1',
+		firewallBlocksWaft: async () => false,
+		...shell,
+	} as unknown as WaftClient
+	render(
+		<MemoryRouter>
+			<CoreProvider client={client}>
+				<TransfersProvider>
+					<SenderProvider>
+						<SendPage />
+					</SenderProvider>
+				</TransfersProvider>
+			</CoreProvider>
+		</MemoryRouter>
+	)
+	await wait(0)
+	fireEvent.click(screen.getByRole('button', { name: /Sam/ }))
+	fireEvent.click(screen.getByRole('button', { name: 'Send to Sam' }))
+	await wait(0)
+	const emit = (change: TransferChange) =>
+		act(() => {
+			for (const listener of listeners)
+				listener({ kind: 'transfer', data: { id: 't1', change } })
+		})
+	emit({
+		kind: 'started',
+		direction: 'send',
+		items: [{ name: 'a.txt', size: 1 }],
+		recipients: [sam],
+	})
+	emit({ kind: 'recipient', recipient: sam, state: { kind: 'transferring' } })
+	return {
+		route: (route: Route) => emit({ kind: 'route', recipient: sam, route }),
+		finish: () => emit({ kind: 'finished', outcome: { kind: 'completed' } }),
+	}
+}
+
+describe('a send that stays on the relay', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
+	})
+
+	it('shows a hint after 5 seconds', async () => {
+		const send = await sending()
+		send.route('relay')
+		await wait(4_000)
+		expect(text(/through a relay, so it's slower/)).toBeNull()
+
+		await wait(1_000)
+		expect(text(/through a relay, so it's slower/)).not.toBeNull()
+		expect(button('Fix')).toBeNull()
+	})
+
+	it('says nothing when the route turns direct in time', async () => {
+		const send = await sending()
+		send.route('relay')
+		await wait(4_000)
+		send.route('local')
+		await wait(10_000)
+		expect(text(/relay, so it's slower/)).toBeNull()
+	})
+
+	it('drops the hint once the route leaves the relay or the send ends', async () => {
+		const send = await sending()
+		send.route('relay')
+		await wait(5_000)
+		send.route('direct')
+		expect(text(/relay, so it's slower/)).toBeNull()
+
+		send.route('relay')
+		await wait(5_000)
+		send.finish()
+		expect(text(/relay, so it's slower/)).toBeNull()
+	})
+
+	it('offers a fix when the firewall blocks Waft', async () => {
+		let blocked = true
+		const allowThroughFirewall = vi.fn(async () => {
+			blocked = false
+			return null
+		})
+		const openFirewallSettings = vi.fn(async () => null)
+		const send = await sending({
+			firewallBlocksWaft: async () => blocked,
+			allowThroughFirewall,
+			openFirewallSettings,
+		})
+		send.route('relay')
+		await wait(5_000)
+		expect(text(/Windows Firewall is blocking Waft/)).not.toBeNull()
+
+		fireEvent.click(screen.getByRole('button', { name: 'Firewall settings' }))
+		expect(openFirewallSettings).toHaveBeenCalledOnce()
+
+		fireEvent.click(screen.getByRole('button', { name: 'Fix' }))
+		await wait(0)
+		expect(allowThroughFirewall).toHaveBeenCalledOnce()
+		expect(text(/Waft is allowed through the firewall/)).not.toBeNull()
+		expect(button('Fix')).toBeNull()
+	})
+
+	it.each([
+		['Windows says no', async () => Promise.reject(new Error('cancelled'))],
+		['the rule changes nothing', async () => null],
+	])('keeps the fix on offer when %s', async (_, allowThroughFirewall) => {
+		const send = await sending({
+			firewallBlocksWaft: async () => true,
+			allowThroughFirewall,
+		})
+		send.route('relay')
+		await wait(5_000)
+		fireEvent.click(screen.getByRole('button', { name: 'Fix' }))
+		await wait(0)
+		expect(text(/still blocked/)).not.toBeNull()
+		expect(button('Fix')).not.toBeNull()
+		expect(button('Firewall settings')).not.toBeNull()
+	})
+
+	it('waits for Windows without asking twice or dropping focus', async () => {
+		const allowThroughFirewall = vi.fn(() => new Promise<null>(() => {}))
+		const send = await sending({
+			firewallBlocksWaft: async () => true,
+			allowThroughFirewall,
+		})
+		send.route('relay')
+		await wait(5_000)
+		const fix = screen.getByRole('button', { name: 'Fix' })
+		fireEvent.click(fix)
+		const waiting = screen.getByRole('button', {
+			name: 'Waiting for Windows…',
+		})
+		fireEvent.click(waiting)
+		expect(allowThroughFirewall).toHaveBeenCalledOnce()
+		// A disabled button loses keyboard focus; this one only says it's busy.
+		expect(waiting.hasAttribute('disabled')).toBe(false)
+		expect(waiting.getAttribute('aria-disabled')).toBe('true')
+	})
+})

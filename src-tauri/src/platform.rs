@@ -9,6 +9,8 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 use waft_core::{CoreError, Notification, Platform};
 
+use crate::notification_text;
+
 /// The keychain service every Waft secret is filed under.
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
 
@@ -175,12 +177,13 @@ impl Platform for AppPlatform {
         if focused {
             return;
         }
+        let (title, body) = notification_text::text(&notification);
         let result = self
             .app
             .notification()
             .builder()
-            .title(notification.title)
-            .body(notification.body)
+            .title(title)
+            .body(body)
             .show();
         if let Err(err) = result {
             eprintln!("waft: notification failed: {err}");
@@ -211,6 +214,17 @@ impl Platform for AppPlatform {
         use waft_core::{ItemData, ItemSource};
         Box::pin(async move {
             match source {
+                // TODO(waft): send a picked folder (a SAF tree URI, which has no
+                // descriptor to open).
+                ItemSource::Path { path }
+                    if path.starts_with("content://")
+                        && path.contains("/tree/")
+                        && !path.contains("/document/") =>
+                {
+                    Err(CoreError::Unimplemented {
+                        feature: "sending folders on Android".into(),
+                    })
+                }
                 ItemSource::Path { path } if path.starts_with("content://") => {
                     tauri::async_runtime::spawn_blocking(move || crate::android::open_file(&path))
                         .await
