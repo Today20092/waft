@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use keyring_core::{Entry, Error as KeyringError};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
-use waft_core::{CoreError, Notification, Platform};
+use waft_core::{CoreError, DeviceKind, Notification, Platform};
 
 use crate::notification_text;
 
@@ -123,19 +123,76 @@ fn entry(name: &str) -> waft_core::Result<Entry> {
     Entry::new(KEYCHAIN_SERVICE, name).map_err(platform_error)
 }
 
+/// Asked once: the plugin's answer doesn't change while the app runs. A failed
+/// ask (plugin not loaded yet) sticks for the run; the name then falls back.
+#[cfg(target_os = "android")]
+fn android_device() -> Option<&'static crate::android::DeviceInfo> {
+    static INFO: std::sync::OnceLock<Option<crate::android::DeviceInfo>> =
+        std::sync::OnceLock::new();
+    INFO.get_or_init(|| crate::android::device_info().ok())
+        .as_ref()
+}
+
+/// The computer's own name, as its owner set it (Windows: the PC name Settings
+/// shows, not the upper-cased NetBIOS `COMPUTERNAME`).
+#[cfg(windows)]
+fn host_name() -> Option<String> {
+    use windows::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+    use windows::core::PWSTR;
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` holds `len` UTF-16 units, which the call updates to the
+    // length it wrote.
+    unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .ok()?;
+    Some(String::from_utf16_lossy(&buf[..len as usize])).filter(|n| !n.trim().is_empty())
+}
+
+/// macOS and Linux: the hostname is fine for now (`HOSTNAME` is rarely set for
+/// a GUI app, so ask `hostname`).
+#[cfg(not(windows))]
+fn host_name() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| {
+            let out = std::process::Command::new("hostname").output().ok()?;
+            String::from_utf8(out.stdout).ok()
+        })
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty())
+}
+
 impl Platform for AppPlatform {
     fn default_device_name(&self) -> String {
-        // TODO(waft): the user-facing device name (Windows: GetComputerNameEx,
-        // Android: Settings.Global DEVICE_NAME through the plugin).
-        std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| {
-                if cfg!(target_os = "android") {
-                    "Android phone".into()
-                } else {
-                    "My computer".into()
-                }
-            })
+        #[cfg(target_os = "android")]
+        if let Some(info) = android_device() {
+            return info.name.clone();
+        }
+        host_name().unwrap_or_else(|| {
+            if cfg!(target_os = "android") {
+                "Android phone".into()
+            } else {
+                "My computer".into()
+            }
+        })
+    }
+
+    fn device_kind(&self) -> DeviceKind {
+        #[cfg(target_os = "android")]
+        return match android_device() {
+            Some(info) if info.tablet => DeviceKind::Tablet,
+            _ => DeviceKind::Phone,
+        };
+        #[cfg(not(target_os = "android"))]
+        DeviceKind::Computer
     }
 
     fn load_secret(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {

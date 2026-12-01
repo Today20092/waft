@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { applyTransferEvent, type Route } from '@/core'
-import { routeStatus, timeAgo } from './format'
+import { applyTransferEvent, type Contact, type Route } from '@/core'
+import { routeStatus, timeAgo, toFace } from './format'
 
 function running(route: Route) {
 	let state = applyTransferEvent(
@@ -57,5 +57,31 @@ describe('timeAgo', () => {
 		expect(timeAgo(0, 30_000)).toBe('now')
 		expect(timeAgo(0, 2 * 3_600_000 + 5)).toBe('2 hours ago')
 		expect(timeAgo(0, 86_400_000)).toBe('yesterday')
+	})
+})
+
+describe('toFace', () => {
+	const contact: Contact = {
+		id: 'a',
+		name: 'Ayoub',
+		kind: 'person',
+		trusted: false,
+		blocked: false,
+		pairedAtMs: 0,
+		online: true,
+		lastSeenMs: null,
+		photo: null,
+		renamed: false,
+		deviceKind: 'phone',
+	}
+	const kind = (deviceKind: string | undefined) =>
+		toFace({ ...contact, deviceKind: deviceKind as Contact['deviceKind'] })
+			.device
+
+	it('labels the device kind, and a computer when it is unknown or missing', () => {
+		expect(kind('phone')).toBe('Phone')
+		expect(kind('tablet')).toBe('Tablet')
+		expect(kind('toaster')).toBe('Computer')
+		expect(kind(undefined)).toBe('Computer')
 	})
 })

@@ -11,9 +11,9 @@ use js_sys::{Function, Promise};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_core::{
-    BoxFuture, ContactId, ContactKind, Core, CoreError, Discoverability, FileSink, ItemData,
-    ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform, ReceiveSink, Recipient,
-    SendItem, SettingsPatch, Storage, TransferId,
+    BoxFuture, ContactId, ContactKind, Core, CoreError, DeviceKind, Discoverability, FileSink,
+    ItemData, ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform, ReceiveSink,
+    Recipient, SendItem, SettingsPatch, Storage, TransferId,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -82,6 +82,10 @@ fn call_host(method: &str, args: &[JsValue]) {
 impl Platform for BrowserPlatform {
     fn default_device_name(&self) -> String {
         "Web browser".into()
+    }
+
+    fn device_kind(&self) -> DeviceKind {
+        DeviceKind::Browser
     }
 
     fn load_secret(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
