@@ -2,14 +2,16 @@
 // in crates/waft-web): decrypted secrets, a way to store them, notifications and
 // a wake lock while transfers run, and the browser's files to send and save.
 
+import { notificationText } from '@/i18n/notification'
 import { browserFile } from '@/lib/browser-files'
 import { type BrowserSink, createBrowserSink } from '@/lib/browser-save'
+import type { Notification as CoreNotification } from './bindings'
 
 /** The object `WaftCore.start` receives. */
 export type BrowserHost = {
 	secrets: Record<string, Uint8Array>
 	storeSecret(name: string, secret: Uint8Array): void
-	notify(notification: { title: string; body: string }): void
+	notify(notification: CoreNotification): void
 	keepAlive(active: boolean): void
 	/** A picked or dropped `File`, by the handle in `ItemSource::Browser`. */
 	openFile(handle: number): File | undefined
@@ -127,8 +129,9 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 				console.error(`Couldn't save the ${name} secret`, error)
 			})
 		},
-		notify({ title, body }) {
+		notify(note) {
 			if ('Notification' in window && Notification.permission === 'granted') {
+				const { title, body } = notificationText(note)
 				new Notification(title, { body, icon: '/icon-192.png' })
 			}
 		},
