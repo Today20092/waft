@@ -1461,6 +1461,12 @@ fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<(String, std::path
         .map_err(CoreError::platform)?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
+        // Links inside a sent folder are skipped, not followed: a link back up
+        // the tree would loop, and one elsewhere would send files nobody picked.
+        // The item the user picked is followed even if it is a link.
+        if entry.file_type().map_err(CoreError::platform)?.is_symlink() {
+            continue;
+        }
         let child = format!("{name}/{}", entry.file_name().to_string_lossy());
         out.extend(files_in(&child, &entry.path())?);
     }
@@ -1583,6 +1589,20 @@ mod tests {
             downloads.path(),
             std::path::Path::new("other/a.txt")
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sent_folders_skip_links_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pics");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"a").unwrap();
+        std::os::unix::fs::symlink(&folder, folder.join("loop")).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", folder.join("elsewhere")).unwrap();
+        let files = files_in("pics", &folder).unwrap();
+        let names: Vec<_> = files.iter().map(|(n, _, _)| n.as_str()).collect();
+        assert_eq!(names, ["pics/a.jpg"]);
     }
 
     #[test]
