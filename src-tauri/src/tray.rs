@@ -11,7 +11,7 @@ pub fn init(app: &App) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&show, &quit])?;
 
     // macOS recolours a black template icon for the menu bar; Windows and Linux
-    // get the white plane (docs/brand/assets/tray-*.svg, rendered to PNG).
+    // get the white seed (docs/brand/assets/tray-*.svg, rendered to PNG by build.py).
     #[cfg(target_os = "macos")]
     let icon = tauri::include_image!("tray/tray-template.png");
     #[cfg(not(target_os = "macos"))]
