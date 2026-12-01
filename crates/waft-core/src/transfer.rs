@@ -230,6 +230,27 @@ pub(crate) struct Transfers {
     history: Arc<History>,
     platform: Arc<dyn Platform>,
     running: Mutex<HashMap<TransferId, Running>>,
+    /// Offers being checked (fetching their listing) before they can wait for
+    /// an answer, per device; they count against the offer caps.
+    checking: Mutex<HashMap<EndpointId, usize>>,
+}
+
+/// A place among the offers allowed to wait; freed when dropped.
+pub(crate) struct OfferSlot<'a> {
+    transfers: &'a Transfers,
+    peer: EndpointId,
+}
+
+impl Drop for OfferSlot<'_> {
+    fn drop(&mut self) {
+        let mut checking = lock(&self.transfers.checking);
+        if let Some(count) = checking.get_mut(&self.peer) {
+            *count -= 1;
+            if *count == 0 {
+                checking.remove(&self.peer);
+            }
+        }
+    }
 }
 
 impl Transfers {
@@ -243,6 +264,7 @@ impl Transfers {
             history,
             platform,
             running: Mutex::new(HashMap::new()),
+            checking: Mutex::new(HashMap::new()),
         }
     }
 
@@ -315,12 +337,24 @@ impl Transfers {
         lock(&self.running).contains_key(id)
     }
 
-    /// Offers waiting for an answer: in all, and from `peer`.
-    fn offers_waiting(&self, peer: EndpointId) -> (usize, usize) {
+    /// Reserves a place for an offer from `peer` before it is checked, so
+    /// offers arriving together can't all pass the caps while each fetches its
+    /// listing. Counts offers being checked and offers waiting for an answer.
+    pub(crate) fn reserve_offer(&self, peer: EndpointId) -> Option<OfferSlot<'_>> {
         let running = lock(&self.running);
+        let mut checking = lock(&self.checking);
         let waiting = running.values().filter(|r| r.answer.is_some());
-        let from_peer = waiting.clone().filter(|r| r.peers.contains(&peer)).count();
-        (waiting.count(), from_peer)
+        let waiting_from_peer = waiting.clone().filter(|r| r.peers.contains(&peer)).count();
+        let total = waiting.count() + checking.values().sum::<usize>();
+        let from_peer = waiting_from_peer + checking.get(&peer).copied().unwrap_or(0);
+        if total >= MAX_OFFERS_WAITING || from_peer >= MAX_OFFERS_PER_DEVICE {
+            return None;
+        }
+        *checking.entry(peer).or_insert(0) += 1;
+        Some(OfferSlot {
+            transfers: self,
+            peer,
+        })
     }
 
     fn wait_answer(&self, id: &TransferId) -> oneshot::Receiver<Option<ReceiveSink>> {
@@ -862,8 +896,8 @@ impl Inner {
             },
             _ => return None,
         };
-        let (total_waiting, from_peer) = self.transfers.offers_waiting(peer);
-        if total_waiting >= MAX_OFFERS_WAITING || from_peer >= MAX_OFFERS_PER_DEVICE {
+        // The fallback address must be the device we're talking to.
+        if offer.addr.id != peer {
             return None;
         }
         let root = offer.root.parse::<Hash>().ok()?;
@@ -901,6 +935,10 @@ impl Inner {
         mut recv: iroh::endpoint::RecvStream,
     ) {
         let peer = conn.remote_id();
+        let Some(slot) = self.transfers.reserve_offer(peer) else {
+            let _ = wire::write(&mut send, &Reply::Refused).await;
+            return;
+        };
         let Some(CheckedOffer {
             from,
             contact,
@@ -933,9 +971,12 @@ impl Inner {
             c.trusted || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
         });
         let sink = if auto {
+            drop(slot);
             Some(default_sink())
         } else {
             let answer = self.transfers.wait_answer(&id);
+            // Now counted as waiting for an answer.
+            drop(slot);
             self.events.emit(CoreEvent::IncomingOffer(IncomingOffer {
                 id: id.clone(),
                 from: ContactId(peer.to_string()),
@@ -975,8 +1016,9 @@ impl Inner {
         };
         let reply = match &outcome {
             TransferOutcome::Completed => Reply::Done,
-            TransferOutcome::Failed { error } => Reply::Failed {
-                reason: error.to_string(),
+            // Fixed words: the error may name local paths or the user.
+            TransferOutcome::Failed { .. } => Reply::Failed {
+                reason: "failed".into(),
             },
             TransferOutcome::Cancelled => Reply::Failed {
                 reason: "cancelled".into(),
@@ -1484,6 +1526,45 @@ async fn add_file(_: &iroh_blobs::api::Store, _: std::path::PathBuf) -> Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoPlatform;
+
+    impl Platform for NoPlatform {
+        fn default_device_name(&self) -> String {
+            String::new()
+        }
+        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn notify(&self, _: crate::platform::Notification) {}
+        fn keep_alive(&self, _: bool) {}
+    }
+
+    #[test]
+    fn offers_being_checked_count_against_the_caps() {
+        let events = EventBus::new();
+        let history = Arc::new(History::load(
+            Arc::new(crate::platform::MemoryStorage::default()),
+            events.clone(),
+        ));
+        let transfers = Transfers::new(events, history, Arc::new(NoPlatform));
+        let peer = || iroh::SecretKey::generate().public();
+        let one = peer();
+        let first = transfers.reserve_offer(one).unwrap();
+        let _second = transfers.reserve_offer(one).unwrap();
+        assert!(transfers.reserve_offer(one).is_none(), "per device");
+        drop(first);
+        let _again = transfers.reserve_offer(one).unwrap();
+        let others: Vec<_> = (0..MAX_OFFERS_WAITING - MAX_OFFERS_PER_DEVICE)
+            .map(|_| transfers.reserve_offer(peer()).unwrap())
+            .collect();
+        assert!(transfers.reserve_offer(peer()).is_none(), "in all");
+        drop(others);
+        assert!(transfers.reserve_offer(peer()).is_some());
+    }
 
     #[test]
     fn ids_are_unique() {
