@@ -14,6 +14,12 @@ use crate::transfer::{ItemSummary, TransferId};
 
 /// Room for a profile photo (256 KB as a data URL) and its JSON framing.
 const MAX_MESSAGE: usize = 384 * 1024;
+/// How long a peer may take to start a message nobody has to think about.
+pub(crate) const START_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(30)
+};
 /// How long the rest of a message may take once its length has arrived.
 const BODY_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(2)
@@ -115,19 +121,29 @@ pub(crate) enum Reply {
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
     let body = serde_json::to_vec(msg).map_err(CoreError::network)?;
     let len = u32::try_from(body.len()).map_err(CoreError::network)?;
-    send.write_all(&len.to_be_bytes())
-        .await
-        .map_err(CoreError::network)?;
-    send.write_all(&body).await.map_err(CoreError::network)
+    send.write_all(&len.to_be_bytes()).await.map_err(closed)?;
+    send.write_all(&body).await.map_err(closed)
 }
 
-/// Reads one message. Waiting for it to start has no limit (an answer can take
-/// a person's time); once started it must be small and arrive promptly.
+/// Reads one message that is due soon: the peer has [`START_WAIT`] to begin it.
 pub(crate) async fn read<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
+    read_within(recv, START_WAIT).await
+}
+
+/// Reads one message, waiting up to `wait` for it to start (long when a person
+/// has to answer first); once started it must be small and arrive promptly.
+/// A peer controls what its errors say (a parse error quotes the message, a
+/// close carries its reason), so none of their words appear in ours.
+pub(crate) async fn read_within<T: DeserializeOwned>(
+    recv: &mut RecvStream,
+    wait: Duration,
+) -> Result<T> {
+    let slow = |_| CoreError::network("control message too slow");
     let mut len = [0u8; 4];
-    recv.read_exact(&mut len)
+    n0_future::time::timeout(wait, recv.read_exact(&mut len))
         .await
-        .map_err(CoreError::network)?;
+        .map_err(slow)?
+        .map_err(closed)?;
     let len = u32::from_be_bytes(len) as usize;
     if len > MAX_MESSAGE {
         return Err(CoreError::network("control message too large"));
@@ -137,15 +153,18 @@ pub(crate) async fn read<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T
         while body.len() < len {
             let start = body.len();
             body.resize((start + READ_STEP).min(len), 0);
-            recv.read_exact(&mut body[start..])
-                .await
-                .map_err(CoreError::network)?;
+            recv.read_exact(&mut body[start..]).await.map_err(closed)?;
         }
         Ok::<_, CoreError>(body)
     })
     .await
-    .map_err(|_| CoreError::network("control message too slow"))??;
-    serde_json::from_slice(&body).map_err(CoreError::network)
+    .map_err(slow)??;
+    serde_json::from_slice(&body).map_err(|_| CoreError::network("control message not understood"))
+}
+
+/// Why a stream or connection to a peer failed, in our own words.
+pub(crate) fn closed<T>(_: T) -> CoreError {
+    CoreError::network("the device closed the connection")
 }
 
 #[cfg(test)]
@@ -184,6 +203,10 @@ mod tests {
         let huge = (10u32 << 20).to_be_bytes().to_vec();
         let err = read_raw(huge).await.unwrap_err();
         assert!(err.to_string().contains("too large"), "{err}");
+
+        // A stream that opens and never finishes a length prefix.
+        let err = read_raw(vec![0]).await.unwrap_err();
+        assert!(err.to_string().contains("too slow"), "{err}");
 
         let mut stalled = 100u32.to_be_bytes().to_vec();
         stalled.extend_from_slice(br#"{"Hello""#);
