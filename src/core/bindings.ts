@@ -125,7 +125,11 @@ export type CoreError =
 /**  The network endpoint failed. */
 { kind: "network"; reason: string } | 
 /**  A platform adapter (secrets, files, notifications) failed. */
-{ kind: "platform"; reason: string };
+{ kind: "platform"; reason: string } | 
+/**  Pairing is only for Waft devices; this Nearby device runs LocalSend. */
+{ kind: "notPairable" } | 
+/**  The receiving device wants a PIN before it takes files. */
+{ kind: "pinRequired" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -278,6 +282,9 @@ export type MyDevice = {
 	name: string,
 };
 
+/**  What a Nearby device runs. Only Waft devices can be paired. */
+export type NearbyApp = "waft" | "localSend";
+
 /**  An unpaired device seen on the local network. */
 export type NearbyDevice = NearbyDevice_Serialize | NearbyDevice_Deserialize;
 
@@ -286,6 +293,7 @@ export type NearbyDevice_Deserialize = {
 	id: string,
 	name: string,
 	photo?: string | null,
+	app: NearbyApp,
 };
 
 /**  An unpaired device seen on the local network. */
@@ -293,6 +301,7 @@ export type NearbyDevice_Serialize = {
 	id: string,
 	name: string,
 	photo: string | null,
+	app: NearbyApp,
 };
 
 /**  Why Nearby can't run here (multicast blocked, no network). */

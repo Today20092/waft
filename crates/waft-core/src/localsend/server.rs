@@ -1,0 +1,410 @@
+//! The LocalSend HTTPS server: `/register` and `/info` for discovery, and the
+//! upload API (`/prepare-upload`, `/upload`, `/cancel`) for receiving. What to
+//! do with an offer is Transfer's job; this only speaks HTTP.
+
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use iroh_blobs::api::TempTag;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, mpsc, oneshot};
+
+use super::{API, Info, PORT, query, tls};
+use crate::Inner;
+use crate::platform::lock;
+use crate::settings::Discoverability;
+use crate::text::safe_relative_path;
+use crate::transfer::Pushed;
+
+/// Caps on what a sender may ask: JSON bodies (previews make them big), files
+/// per offer (as for Waft shares), and connections at once.
+const MAX_JSON: usize = 4 << 20;
+const MAX_FILES: usize = 32 * 1024;
+const MAX_CONNECTIONS: usize = 32;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+type Reply = Response<Full<Bytes>>;
+
+/// The upload session in progress: who may upload which files.
+pub(crate) struct Session {
+    id: String,
+    ip: IpAddr,
+    accepted: bool,
+    files: HashMap<String, Expected>,
+    to_transfer: mpsc::Sender<Pushed>,
+}
+
+impl Session {
+    /// Transfer drops its end when the receive ends.
+    fn live(&self) -> bool {
+        !self.to_transfer.is_closed()
+    }
+}
+
+#[derive(Clone)]
+struct Expected {
+    token: String,
+    name: String,
+    size: u64,
+    sha256: Option<String>,
+    started: bool,
+}
+
+#[derive(Deserialize)]
+struct Prepare {
+    info: Info,
+    files: HashMap<String, FileMeta>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileMeta {
+    id: String,
+    file_name: String,
+    size: u64,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+/// Listens on the LocalSend port, or on any port when it's taken (a LocalSend
+/// app on this computer): announcements carry the port.
+pub(super) async fn bind() -> std::io::Result<TcpListener> {
+    match TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).await {
+        Ok(listener) => Ok(listener),
+        Err(_) => TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await,
+    }
+}
+
+pub(super) async fn serve(
+    listener: TcpListener,
+    tls: Arc<rustls::ServerConfig>,
+    inner: Weak<Inner>,
+) {
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let Ok((tcp, remote)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        // Full: drop the connection rather than queue it.
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        let (acceptor, inner) = (acceptor.clone(), inner.clone());
+        n0_future::task::spawn(async move {
+            let _permit = permit;
+            let Ok(Ok(stream)) =
+                tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await
+            else {
+                return;
+            };
+            let client = stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|certs| certs.first())
+                .map(|cert| tls::fingerprint_of(cert));
+            let ip = remote.ip().to_canonical();
+            let service = hyper::service::service_fn(move |req| {
+                let (inner, client) = (inner.clone(), client.clone());
+                async move { Ok::<_, std::convert::Infallible>(handle(inner, ip, client, req).await) }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
+}
+
+async fn handle(
+    inner: Weak<Inner>,
+    ip: IpAddr,
+    client: Option<String>,
+    req: Request<Incoming>,
+) -> Reply {
+    let Some(inner) = inner.upgrade() else {
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    // The listener only runs while visible to everyone; this closes the gap
+    // while it stops.
+    if inner.settings.get().discoverability != Discoverability::Everyone {
+        return status(StatusCode::FORBIDDEN);
+    }
+    let path = req
+        .uri()
+        .path()
+        .strip_prefix(API)
+        .unwrap_or_default()
+        .to_owned();
+    let params = query(req.uri().query());
+    let param = |name: &str| {
+        params
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    match (req.method().clone(), path.as_str()) {
+        (Method::GET, "/info") => json(&inner.localsend_info(None)),
+        (Method::POST, "/register") => {
+            let Some(mut info) = read_json::<Info>(req.into_body()).await else {
+                return status(StatusCode::BAD_REQUEST);
+            };
+            // The certificate proves who it is; the body only claims it.
+            if let Some(fingerprint) = client {
+                info.fingerprint = fingerprint;
+            }
+            if !info.fingerprint.is_empty() {
+                inner.nearby.saw_localsend(&info, ip);
+            }
+            json(&inner.localsend_info(None))
+        }
+        (Method::POST, "/prepare-upload") => prepare(&inner, ip, client, req.into_body()).await,
+        (Method::POST, "/upload") => {
+            let (Some(session), Some(file), Some(token)) =
+                (param("sessionId"), param("fileId"), param("token"))
+            else {
+                return status(StatusCode::BAD_REQUEST);
+            };
+            upload(&inner, ip, (&session, &file, &token), req.into_body()).await
+        }
+        (Method::POST, "/cancel") => {
+            let tx = {
+                let mut session = lock(&inner.localsend.session);
+                let ours = session
+                    .as_ref()
+                    .is_some_and(|s| s.ip == ip && Some(&s.id) == param("sessionId").as_ref());
+                if ours {
+                    session.take().map(|s| s.to_transfer)
+                } else {
+                    None
+                }
+            };
+            if let Some(tx) = tx {
+                let _ = tx.send(Pushed::Stopped).await;
+            }
+            status(StatusCode::OK)
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+/// Asks the user (through Transfer) and answers once they have: the session
+/// and file tokens, or `403` when declined.
+async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: Incoming) -> Reply {
+    let Some(Prepare { mut info, files }) = read_json::<Prepare>(body).await else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    if let Some(fingerprint) = client {
+        info.fingerprint = fingerprint;
+    }
+    // Every name must be safe to save and unique; a folder arrives as
+    // "folder/sub/file" names.
+    let mut names = HashSet::new();
+    let valid = !info.fingerprint.is_empty()
+        && !files.is_empty()
+        && files.len() <= MAX_FILES
+        && files.iter().all(|(key, f)| {
+            *key == f.id && safe_relative_path(&f.file_name).is_ok() && names.insert(&f.file_name)
+        });
+    if !valid {
+        return status(StatusCode::BAD_REQUEST);
+    }
+    let id = token();
+    let (to_transfer, pushed) = mpsc::channel(64);
+    let expected: HashMap<String, Expected> = files
+        .into_values()
+        .map(|f| {
+            let expected = Expected {
+                token: token(),
+                name: f.file_name,
+                size: f.size,
+                sha256: f.sha256.filter(|s| !s.is_empty()),
+                started: false,
+            };
+            (f.id, expected)
+        })
+        .collect();
+    let listing = expected
+        .values()
+        .map(|f| (f.name.clone(), f.size))
+        .collect();
+    {
+        let mut session = lock(&inner.localsend.session);
+        if session.as_ref().is_some_and(Session::live) {
+            return status(StatusCode::CONFLICT);
+        }
+        *session = Some(Session {
+            id: id.clone(),
+            ip,
+            accepted: false,
+            files: expected,
+            to_transfer,
+        });
+    }
+    // Listed first, so the question can name the sender.
+    let device = inner.nearby.saw_localsend(&info, ip);
+    let (answer, accepted) = oneshot::channel();
+    inner.receive_pushed(device, listing, answer, pushed);
+    let accepted = accepted.await.unwrap_or(false);
+    let mut session = lock(&inner.localsend.session);
+    match session.as_mut() {
+        Some(s) if s.id == id && accepted && s.live() => {
+            s.accepted = true;
+            let tokens: HashMap<_, _> = s
+                .files
+                .iter()
+                .map(|(file, f)| (file.clone(), f.token.clone()))
+                .collect();
+            json(&serde_json::json!({ "sessionId": id, "files": tokens }))
+        }
+        Some(s) => {
+            if s.id == id {
+                session.take();
+            }
+            status(StatusCode::FORBIDDEN)
+        }
+        None => status(StatusCode::FORBIDDEN),
+    }
+}
+
+/// Receives one file of the accepted session into the blob store.
+async fn upload(
+    inner: &Arc<Inner>,
+    ip: IpAddr,
+    (session, file, token): (&str, &str, &str),
+    body: Incoming,
+) -> Reply {
+    let (to_transfer, expected) = {
+        let mut current = lock(&inner.localsend.session);
+        let Some(s) = current.as_mut().filter(|s| s.live() && s.accepted) else {
+            return status(StatusCode::CONFLICT);
+        };
+        if s.id != session || s.ip != ip {
+            return status(StatusCode::FORBIDDEN);
+        }
+        let Some(f) = s
+            .files
+            .get_mut(file)
+            .filter(|f| f.token == token && !f.started)
+        else {
+            return status(StatusCode::FORBIDDEN);
+        };
+        f.started = true;
+        (s.to_transfer.clone(), f.clone())
+    };
+    match receive_file(inner, body, &expected, &to_transfer).await {
+        Ok(tag) => {
+            let file = Pushed::File {
+                name: expected.name,
+                tag,
+            };
+            if to_transfer.send(file).await.is_ok() {
+                status(StatusCode::OK)
+            } else {
+                status(StatusCode::CONFLICT)
+            }
+        }
+        Err(code) => status(code),
+    }
+}
+
+/// Streams a body into the store, counting bytes for progress and checking
+/// the size and, when the sender gave one, the SHA-256.
+async fn receive_file(
+    inner: &Inner,
+    mut body: Incoming,
+    file: &Expected,
+    to_transfer: &mpsc::Sender<Pushed>,
+) -> Result<TempTag, StatusCode> {
+    let (chunks, rx) = mpsc::channel::<std::io::Result<Bytes>>(8);
+    let stream =
+        n0_future::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
+    let adding = async { inner.node.store.add_stream(stream).await.temp_tag().await };
+    let reading = async move {
+        let mut hasher = file.sha256.as_ref().map(|_| Sha256::new());
+        let mut got = 0u64;
+        while let Some(frame) = body.frame().await {
+            // A broken connection: the sender cancels or retries; not our failure.
+            let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            got += data.len() as u64;
+            if got > file.size {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if let Some(hasher) = hasher.as_mut() {
+                hasher.update(&data);
+            }
+            // The receive ended (cancelled here): stop taking bytes.
+            if to_transfer
+                .send(Pushed::Bytes(data.len() as u64))
+                .await
+                .is_err()
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+            chunks
+                .send(Ok(data))
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
+        if got != file.size {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(hasher.map(|h| data_encoding::HEXLOWER.encode(&h.finalize())))
+    };
+    let (added, read) = tokio::join!(adding, reading);
+    let digest = read?;
+    let tag = added.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let (Some(want), Some(got)) = (&file.sha256, digest)
+        && !want.eq_ignore_ascii_case(&got)
+    {
+        let error = crate::CoreError::invalid("a file arrived damaged (its checksum didn't match)");
+        let _ = to_transfer.send(Pushed::Failed(error)).await;
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok(tag)
+}
+
+/// A random session id or file token.
+fn token() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    data_encoding::HEXLOWER.encode(&bytes)
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(body: Incoming) -> Option<T> {
+    let bytes = Limited::new(body, MAX_JSON)
+        .collect()
+        .await
+        .ok()?
+        .to_bytes();
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn json(value: &impl serde::Serialize) -> Reply {
+    let body = serde_json::to_vec(value).unwrap_or_default();
+    let mut reply = Response::new(Full::new(Bytes::from(body)));
+    reply.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("application/json"),
+    );
+    reply
+}
+
+fn status(code: StatusCode) -> Reply {
+    let mut reply = Response::new(Full::new(Bytes::new()));
+    *reply.status_mut() = code;
+    reply
+}

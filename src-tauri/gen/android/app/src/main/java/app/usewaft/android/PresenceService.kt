@@ -44,7 +44,8 @@ class PresenceService : Service() {
     val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
     ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
 
-    // Android drops multicast packets without this lock, which silences mDNS.
+    // Android drops multicast packets without this lock, which silences mDNS
+    // and LocalSend discovery (both run only while this service does).
     if (multicastLock == null) {
       multicastLock = getSystemService(WifiManager::class.java)
         ?.createMulticastLock("waft-nearby")
