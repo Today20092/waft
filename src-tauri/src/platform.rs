@@ -213,7 +213,17 @@ impl Platform for AppPlatform {
                 }
                 Ok(Some(secret))
             }
-            Err(err) => Err(platform_error(err)),
+            // A Secret Service that is locked: use the key the file holds, and
+            // never make a second identity when there is none.
+            Err(err) => match self.read_legacy(name)? {
+                Some(secret) if cfg!(target_os = "linux") => {
+                    eprintln!(
+                        "waft: the OS keychain is unavailable ({err}); using the app data folder"
+                    );
+                    Ok(Some(secret))
+                }
+                _ => Err(platform_error(err)),
+            },
         }
     }
 
@@ -221,7 +231,18 @@ impl Platform for AppPlatform {
         if !self.keychain {
             return self.write_legacy(name, secret);
         }
-        entry(name)?.set_secret(secret).map_err(platform_error)
+        match entry(name)?.set_secret(secret) {
+            Ok(()) => Ok(()),
+            // A Secret Service can run and still refuse writes (no default
+            // keyring). Only a key just made or migrated is stored, so the file loses nothing.
+            Err(err) if cfg!(target_os = "linux") => {
+                eprintln!(
+                    "waft: the OS keychain refused the key ({err}); keeping it in the app data folder"
+                );
+                self.write_legacy(name, secret)
+            }
+            Err(err) => Err(platform_error(err)),
+        }
     }
 
     fn notify(&self, notification: Notification) {

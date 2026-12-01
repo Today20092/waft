@@ -73,6 +73,12 @@ describe('release notes', () => {
 		expect(stdout).toContain('Windows installers are **unsigned**')
 	})
 
+	it('warns that the macOS and Linux packages carry no trusted signature', () => {
+		const { stdout } = run(['notes', 'true'])
+		expect(stdout).toContain('macOS app is ad-hoc signed and **not notarized**')
+		expect(stdout).toContain('Linux packages are **unsigned**')
+	})
+
 	it('refuses to guess', () => {
 		expect(run(['notes', '']).status).toBe(1)
 	})
