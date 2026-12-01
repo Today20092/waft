@@ -1295,6 +1295,8 @@ impl Inner {
                 .map_err(stopped)?;
         let mut next = connected.next().await.map_err(stopped)?;
         let (mut done, mut last) = (0u64, Instant::now());
+        // The hashes already pin each size; this stops a lie about the offer too.
+        let mut budget = Budget::new(fetch.total);
         let closing = loop {
             let child = match next {
                 ConnectedNext::StartChild(child) => child,
@@ -1315,7 +1317,9 @@ impl Inner {
                     BlobContentNext::More((more, item)) => {
                         content = more;
                         if let BaoContentItem::Leaf(leaf) = item.map_err(stopped)? {
-                            done += leaf.data.len() as u64;
+                            let len = leaf.data.len() as u64;
+                            budget.take(len)?;
+                            done += len;
                             chunk.extend_from_slice(&leaf.data);
                             if chunk.len() >= SINK_CHUNK {
                                 out.write_chunk(std::mem::take(&mut chunk)).await?;
@@ -1570,13 +1574,31 @@ fn default_sink() -> ReceiveSink {
     }
 }
 
-/// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
 /// Any failure while streaming a download. The error can quote the sender's
 /// reason for closing, so none of it is passed on.
 fn stopped<E>(_: E) -> CoreError {
     CoreError::network("the download stopped")
 }
 
+/// What a streamed receive may still take: the total the sender offered.
+struct Budget(u64);
+
+impl Budget {
+    fn new(offered: u64) -> Self {
+        Self(offered)
+    }
+
+    /// Spends `n` bytes, or refuses when the sender goes past its offer.
+    fn take(&mut self, n: u64) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(n)
+            .ok_or_else(|| CoreError::network("the sender sent more than it offered"))?;
+        Ok(())
+    }
+}
+
+/// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
 fn numbered(name: &str, n: u32) -> String {
     let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
     let (stem, ext) = match file.rsplit_once('.') {
@@ -1758,6 +1780,16 @@ mod tests {
         }
         fn notify(&self, _: crate::platform::Notification) {}
         fn keep_alive(&self, _: bool) {}
+    }
+
+    #[test]
+    fn a_sender_that_overruns_its_offer_is_refused() {
+        let mut budget = Budget::new(10);
+        budget.take(6).unwrap();
+        budget.take(4).unwrap();
+        assert!(budget.take(1).is_err(), "one byte over the offered total");
+        let mut budget = Budget::new(10);
+        assert!(budget.take(u64::MAX).is_err(), "no overflow");
     }
 
     #[test]
