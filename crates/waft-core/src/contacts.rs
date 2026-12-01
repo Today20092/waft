@@ -145,7 +145,8 @@ pub(crate) struct Contacts {
     events: EventBus,
     list: Mutex<Vec<Contact>>,
     /// The live control connection to each online contact.
-    links: Mutex<HashMap<EndpointId, Connection>>,
+    /// Each with whether it is the one both sides keep (see `connected`).
+    links: Mutex<HashMap<EndpointId, (Connection, bool)>>,
     invites: Mutex<Vec<Invite>>,
     /// Pair requests waiting for the user, by id.
     /// Pair requests waiting for the user: the asking device and the answer.
@@ -244,16 +245,36 @@ impl Contacts {
     pub(crate) fn link(&self, peer: EndpointId) -> Option<Connection> {
         lock(&self.links)
             .get(&peer)
+            .map(|(c, _)| c)
             .filter(|c| c.close_reason().is_none())
             .cloned()
     }
 
-    /// Marks a contact online on `conn` and takes in its profile.
-    fn connected(&self, peer: EndpointId, conn: Connection, profile: Profile) {
+    /// Marks a contact online on `conn` and takes in its profile. When both
+    /// devices dial at once there are two links; both sides keep the one the
+    /// lower device id dialed (`preferred`) and close the other.
+    fn connected(&self, peer: EndpointId, conn: Connection, profile: Profile, preferred: bool) {
         if self.by_peer(peer).is_none_or(|c| c.blocked) {
             return;
         }
-        lock(&self.links).insert(peer, conn);
+        {
+            let mut links = lock(&self.links);
+            match links.get(&peer) {
+                Some((old, old_preferred))
+                    if old.close_reason().is_none() && old.stable_id() != conn.stable_id() =>
+                {
+                    if preferred && !old_preferred {
+                        old.close(0u32.into(), b"duplicate");
+                        links.insert(peer, (conn, preferred));
+                    } else {
+                        conn.close(0u32.into(), b"duplicate");
+                    }
+                }
+                _ => {
+                    links.insert(peer, (conn, preferred));
+                }
+            }
+        }
         let _ = self.update(&ContactId(peer.to_string()), |c| {
             c.online = true;
             c.last_seen_ms = Some(now_ms());
@@ -271,7 +292,7 @@ impl Contacts {
         {
             let mut links = lock(&self.links);
             match links.get(&peer) {
-                Some(current) if current.stable_id() == conn.stable_id() => {
+                Some((current, _)) if current.stable_id() == conn.stable_id() => {
                     links.remove(&peer);
                 }
                 _ => return,
@@ -285,7 +306,7 @@ impl Contacts {
 
     /// Closes the live connection to `peer` (block, forget).
     pub(crate) fn drop_link(&self, peer: EndpointId) {
-        if let Some(conn) = lock(&self.links).remove(&peer) {
+        if let Some((conn, _)) = lock(&self.links).remove(&peer) {
             conn.close(0u32.into(), b"blocked");
         }
     }
@@ -803,7 +824,9 @@ impl Inner {
         profile: Profile,
         dialed: bool,
     ) {
-        self.contacts.connected(peer, conn.clone(), profile);
+        let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
+        self.contacts
+            .connected(peer, conn.clone(), profile, lower_dialed);
         let inner = Arc::downgrade(self);
         if dialed {
             n0_future::task::spawn(crate::control::serve(inner.clone(), conn.clone()));

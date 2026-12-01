@@ -247,14 +247,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     .await;
 
     let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
-    // shortcut: two endpoints on one host sometimes meet on a global IPv6
-    // address, which `route_of` calls direct; assert `Local` once same-prefix
-    // IPv6 counts as local.
-    assert!(
-        matches!(row.route, Some(Route::Local | Route::Direct)),
-        "a same-host send never goes through the relay: {:?}",
-        row.route
-    );
+    assert_eq!(row.route, Some(Route::Local), "two devices on one LAN");
     assert_eq!(row.sources, vec![item]);
 
     let received = a.core.history().into_iter().find(|h| h.id == got).unwrap();
@@ -707,4 +700,44 @@ async fn old_partial_downloads_are_swept() {
         .collect();
     assert_eq!(left, vec![fresh]);
     device.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nearby_follows_a_rename_and_a_device_hiding() {
+    let a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    let addr = b.core.inner.node.endpoint.addr();
+    let names = |core: &Core| {
+        core.nearby()
+            .into_iter()
+            .map(|d| d.name)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(a.core.inner.clone().look_up(addr.clone()).await);
+    assert_eq!(names(&a.core), vec!["Bravo"]);
+
+    b.core
+        .patch_settings(SettingsPatch {
+            device_name: Some("Bravo's tablet".into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert!(a.core.inner.clone().look_up(addr.clone()).await);
+    assert_eq!(names(&a.core), vec!["Bravo's tablet"], "renamed in place");
+
+    b.core
+        .set_discoverability(Discoverability::ContactsOnly)
+        .unwrap();
+    assert!(a.core.inner.clone().look_up(addr).await);
+    assert!(names(&a.core).is_empty(), "a device that hides is dropped");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }

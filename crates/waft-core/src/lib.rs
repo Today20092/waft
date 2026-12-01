@@ -300,10 +300,13 @@ impl Core {
     }
 
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
-        let before = self.inner.settings.get().discoverability;
+        let before = self.inner.settings.get();
         let settings = self.inner.settings.patch(patch)?;
-        if settings.discoverability != before {
+        if settings.discoverability != before.discoverability {
             self.inner.apply_discoverability(settings.discoverability)?;
+        } else if settings.device_name != before.device_name || settings.photo != before.photo {
+            #[cfg(not(target_family = "wasm"))]
+            self.inner.announce_profile();
         }
         Ok(settings)
     }

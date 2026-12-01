@@ -648,7 +648,8 @@ impl Inner {
         let (inner, id, recipient) = (self.clone(), id.clone(), recipient.clone());
         let mut last = None;
         AbortOnDropHandle::new(n0_future::task::spawn(async move {
-            net::watch_route(&conn, |route| {
+            let ours = net::own_ips(&inner.node.endpoint);
+            net::watch_route(&conn, &ours, |route| {
                 if last != Some(route) {
                     last = Some(route);
                     inner.transfers.change(
@@ -1233,7 +1234,15 @@ impl Inner {
             return self.export_via_platform(&folder, files).await;
         }
         let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
-        let at = |name: &str| safe_relative_path(name).map(|p| dir.join(p));
+        let at = |name: &str| {
+            let rel = safe_relative_path(name)?;
+            if through_link(&dir, &rel) {
+                return Err(CoreError::invalid(format!(
+                    "{name:?} would be saved through a link in the download folder"
+                )));
+            }
+            Ok(dir.join(rel))
+        };
         let mut taken = Vec::new();
         for (name, _) in &files {
             if at(name)?.exists() {
@@ -1384,6 +1393,17 @@ fn parse_link(link: &str) -> Result<BlobTicket> {
     Ok(ticket)
 }
 
+/// Whether `rel` under `dir` passes through a symbolic link or junction, which
+/// could send a received file somewhere outside the download folder.
+#[cfg(not(target_family = "wasm"))]
+fn through_link(dir: &std::path::Path, rel: &std::path::Path) -> bool {
+    let mut path = dir.to_path_buf();
+    rel.components().any(|part| {
+        path.push(part);
+        std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
 /// Every file under `path` as (collection name, path, size). A file gives one
 /// entry named `name`; a folder gives `name/sub/file` entries.
 #[cfg(not(target_family = "wasm"))]
@@ -1468,6 +1488,20 @@ mod tests {
     #[test]
     fn ids_are_unique() {
         assert_ne!(TransferId::random(), TransferId::random());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exports_do_not_follow_links() {
+        let outside = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), downloads.path().join("docs")).unwrap();
+        let rel = std::path::Path::new("docs/a.txt");
+        assert!(through_link(downloads.path(), rel));
+        assert!(!through_link(
+            downloads.path(),
+            std::path::Path::new("other/a.txt")
+        ));
     }
 
     #[test]
