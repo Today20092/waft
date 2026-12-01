@@ -1,5 +1,5 @@
-import { open } from '@tauri-apps/plugin-dialog'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
 	type Recipient,
@@ -8,7 +8,7 @@ import {
 	type TransferId,
 	useClient,
 } from '@/core'
-import { registerBrowserFiles } from '@/lib/browser-files'
+import { pickBrowserFiles } from '@/lib/browser-files'
 import { baseName } from '@/lib/format'
 import { IS_TAURI } from '@/lib/platform'
 
@@ -29,21 +29,6 @@ export function pathItems(paths: string[]): SendItem[] {
 	}))
 }
 
-/** Asks the browser for files through a hidden input. */
-function pickBrowserFiles(directory: boolean): Promise<SendItem[]> {
-	return new Promise((resolve) => {
-		const input = document.createElement('input')
-		input.type = 'file'
-		input.multiple = true
-		input.webkitdirectory = directory
-		input.addEventListener('change', () =>
-			resolve(registerBrowserFiles(input.files ?? []))
-		)
-		input.addEventListener('cancel', () => resolve([]))
-		input.click()
-	})
-}
-
 /** The selection, the sends started from it, and the link share. */
 export function useSender() {
 	const client = useClient()
@@ -51,20 +36,38 @@ export function useSender() {
 	const [attempts, setAttempts] = useState<SendAttempt[] | null>(null)
 	const [link, setLink] = useState<SendAttempt | null>(null)
 
-	const pick = useCallback(async (directory: boolean, add: boolean) => {
-		let picked: SendItem[]
-		if (IS_TAURI) {
-			const result = await open({ multiple: !directory, directory })
-			picked = pathItems(
-				result == null ? [] : Array.isArray(result) ? result : [result]
-			)
-		} else {
-			picked = await pickBrowserFiles(directory)
-		}
-		if (picked.length)
-			setItems((current) => (add ? [...current, ...picked] : picked))
-		return picked
-	}, [])
+	const pick = useCallback(
+		async (kind: 'files' | 'media' | 'folder', add: boolean) => {
+			let picked: SendItem[] = []
+			try {
+				if (kind !== 'folder') picked = await client.pickFiles(kind === 'media')
+				else if (!IS_TAURI) picked = await pickBrowserFiles(true)
+				else {
+					const folder = await client.pickFolder()
+					picked = folder ? pathItems([folder]) : []
+				}
+			} catch (error) {
+				toastManager.add({
+					title: errorMessage(error),
+					type: 'error',
+				})
+			}
+			if (picked.length)
+				setItems((current) => (add ? [...current, ...picked] : picked))
+			return picked
+		},
+		[client]
+	)
+
+	// Items dropped on the window (in the app) or shared from another app,
+	// including a share that launched the app before this listened.
+	useEffect(() => {
+		const add = (more: SendItem[]) =>
+			more.length && setItems((current) => [...current, ...more])
+		const stop = client.onExternalItems(add)
+		void client.takeExternalItems().then(add, () => {})
+		return stop
+	}, [client])
 
 	const start = useCallback(
 		async (recipient: Recipient): Promise<SendAttempt> => {
@@ -113,8 +116,9 @@ export function useSender() {
 		items,
 		attempts,
 		link,
-		pickFiles: (add = false) => pick(false, add),
-		pickFolder: (add = false) => pick(true, add),
+		pickFiles: (add = false) => pick('files', add),
+		pickMedia: (add = false) => pick('media', add),
+		pickFolder: (add = false) => pick('folder', add),
 		/** Adds dropped items to the selection. */
 		addItems: (more: SendItem[]) =>
 			setItems((current) => [...current, ...more]),

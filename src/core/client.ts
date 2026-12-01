@@ -1,5 +1,5 @@
 import type { commands } from './bindings'
-import type { CoreError, CoreEvent } from './types'
+import type { CoreError, CoreEvent, SendItem } from './types'
 
 type Commands = typeof commands
 
@@ -21,6 +21,11 @@ export type WaftClient = {
 } & {
 	/** Calls `listener` with every core event. Returns the unsubscribe function. */
 	onEvent(listener: (event: CoreEvent) => void): () => void
+	/**
+	 * Calls `listener` with items dropped on the window or shared from another
+	 * app (the shell's `ExternalItems`). Returns the unsubscribe function.
+	 */
+	onExternalItems(listener: (items: SendItem[]) => void): () => void
 }
 
 /** A failed core call. `error.kind` says what went wrong. */

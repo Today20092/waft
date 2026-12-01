@@ -1,4 +1,3 @@
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
@@ -67,11 +66,13 @@ export function ReceivePage() {
 				setWebFolder(t('receiveScreen.pickedFolder'))
 			return
 		}
-		const path = await openDialog({ directory: true })
-		if (typeof path !== 'string') return
-		await client
-			.patchSettings({ downloadDir: { kind: 'path', path } })
-			.catch((e) => setError(errorMessage(e)))
+		try {
+			const path = await client.pickFolder()
+			if (path)
+				await client.patchSettings({ downloadDir: { kind: 'path', path } })
+		} catch (e) {
+			setError(errorMessage(e))
+		}
 	}
 	const folder = IS_WEB
 		? (webFolder ?? t('receiveScreen.downloads'))
