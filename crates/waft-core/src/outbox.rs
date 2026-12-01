@@ -395,7 +395,7 @@ mod tests {
     use super::*;
     use crate::platform::{BoxFuture, ItemData, MemoryStorage};
     use crate::transfer::{ItemSource, TransferEvent};
-    use crate::{Contact, ContactKind, Core, Discoverability, Notification, Platform};
+    use crate::{Contact, ContactKind, Core, DeviceKind, Discoverability, Notification, Platform};
 
     /// Counts how often the core reads an item, which it does once per import.
     #[derive(Default)]
@@ -452,6 +452,7 @@ mod tests {
                 online: true,
                 last_seen_ms: None,
                 photo: None,
+                device_kind: DeviceKind::default(),
                 renamed: false,
             };
             // Keep the test device off the LAN.

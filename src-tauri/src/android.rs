@@ -79,6 +79,17 @@ pub fn pick_files(media: bool) -> waft_core::Result<Vec<SendItem>> {
 }
 
 #[derive(Deserialize)]
+pub struct DeviceInfo {
+    pub name: String,
+    pub tablet: bool,
+}
+
+/// The user-facing device name and whether the screen is tablet-sized.
+pub fn device_info() -> waft_core::Result<DeviceInfo> {
+    call("deviceInfo", ())
+}
+
+#[derive(Deserialize)]
 struct PickedDirectory {
     uri: Option<String>,
 }

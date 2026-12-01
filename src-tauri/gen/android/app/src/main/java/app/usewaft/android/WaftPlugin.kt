@@ -329,6 +329,20 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     return file
   }
 
+  /** The name Settings shows (`device_name`, else the model) and whether this is a tablet. */
+  @Command
+  fun deviceInfo(invoke: Invoke) {
+    val named = try {
+      android.provider.Settings.Global.getString(activity.contentResolver, "device_name")
+    } catch (e: Exception) {
+      null
+    }
+    val response = JSObject()
+    response.put("name", if (named.isNullOrBlank()) Build.MODEL else named)
+    response.put("tablet", activity.resources.configuration.smallestScreenWidthDp >= 600)
+    invoke.resolve(response)
+  }
+
   @Command
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
