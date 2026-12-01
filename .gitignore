@@ -5,7 +5,7 @@ dist/
 *.log
 .env
 .env.*
-src-tauri/gen/
+src-tauri/gen/schemas/
 crates/waft-web/pkg/
 src/wasm/pkg/
 *.tsbuildinfo
