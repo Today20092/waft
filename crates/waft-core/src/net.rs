@@ -181,14 +181,38 @@ pub(crate) fn parse_id(id: &str) -> Result<EndpointId> {
         .map_err(|_| CoreError::invalid("that isn't a device id"))
 }
 
-/// Which route a path takes. `Local` is a direct path to a private, link-local
-/// or unique-local address.
-pub(crate) fn route_of(addr: &TransportAddr) -> Route {
-    match addr {
-        TransportAddr::Ip(addr) if is_local(addr.ip()) => Route::Local,
-        TransportAddr::Ip(_) => Route::Direct,
-        _ => Route::Relay,
+/// Which route a path takes, given this device's own addresses. `Local` is a
+/// direct path to a private, link-local or unique-local address, to a global
+/// IPv6 address in one of our own /64 prefixes (the same LAN), or to our own
+/// public IPv4 address (behind the same router).
+pub(crate) fn route_of(addr: &TransportAddr, ours: &[IpAddr]) -> Route {
+    let TransportAddr::Ip(addr) = addr else {
+        return Route::Relay;
+    };
+    let ip = addr.ip();
+    let same_lan = ours.iter().any(|mine| match (ip, mine) {
+        (IpAddr::V6(theirs), IpAddr::V6(mine)) => theirs.segments()[..4] == mine.segments()[..4],
+        (IpAddr::V4(theirs), IpAddr::V4(mine)) => theirs == *mine,
+        _ => false,
+    });
+    if is_local(ip) || same_lan {
+        Route::Local
+    } else {
+        Route::Direct
     }
+}
+
+/// This endpoint's own IP addresses (interfaces, and public ones it learned).
+pub(crate) fn own_ips(endpoint: &Endpoint) -> Vec<IpAddr> {
+    endpoint
+        .addr()
+        .addrs
+        .iter()
+        .filter_map(|a| match a {
+            TransportAddr::Ip(addr) => Some(addr.ip()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_local(ip: IpAddr) -> bool {
@@ -206,14 +230,18 @@ fn is_local(ip: IpAddr) -> bool {
 
 /// Calls `on_route` with the connection's selected route now and whenever it
 /// changes. Returns when the connection closes.
-pub(crate) async fn watch_route(conn: &Connection, mut on_route: impl FnMut(Route)) {
+pub(crate) async fn watch_route(
+    conn: &Connection,
+    ours: &[IpAddr],
+    mut on_route: impl FnMut(Route),
+) {
     let mut events = conn.path_events();
     if let Some(path) = conn.paths().iter().find(|p| p.is_selected()) {
-        on_route(route_of(path.remote_addr()));
+        on_route(route_of(path.remote_addr(), ours));
     }
     while let Some(event) = events.next().await {
         if let iroh::endpoint::PathEvent::Selected { remote_addr, .. } = event {
-            on_route(route_of(&remote_addr));
+            on_route(route_of(&remote_addr, ours));
         }
     }
 }
@@ -373,7 +401,7 @@ pub(crate) mod mdns {
     use std::sync::{Arc, RwLock};
 
     use iroh::Endpoint;
-    use iroh::address_lookup::{AddressLookup, EndpointData, Error, Item};
+    use iroh::address_lookup::{AddressLookup, EndpointData, Error, Item, UserData};
     use iroh_mdns_address_lookup::MdnsAddressLookup;
     use n0_future::boxed::BoxStream;
     use tokio::sync::Notify;
@@ -386,6 +414,9 @@ pub(crate) mod mdns {
     #[derive(Debug, Default)]
     pub(crate) struct Mdns {
         current: RwLock<Option<Arc<MdnsAddressLookup>>>,
+        /// A token that changes with this device's name and photo, carried in
+        /// mDNS only (never published to DNS), so Nearby peers look it up again.
+        version: RwLock<Option<UserData>>,
         /// Fires when `current` is replaced, so subscribers resubscribe.
         pub(crate) swapped: Notify,
     }
@@ -407,14 +438,25 @@ pub(crate) mod mdns {
                 .advertise(advertise)
                 .build(endpoint.id())
                 .map_err(CoreError::network)?;
-            if advertise {
-                next.publish(&EndpointData::new(
-                    endpoint.addr().addrs.into_iter().collect(),
-                ));
-            }
             *self.current.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(next));
+            if advertise {
+                self.republish(endpoint);
+            }
             self.swapped.notify_waiters();
             Ok(())
+        }
+
+        /// Sets the profile token peers see (`None` hides it) and announces it.
+        pub(crate) fn set_version(&self, endpoint: &Endpoint, version: Option<String>) {
+            let version = version.and_then(|v| UserData::try_from(v).ok());
+            *self.version.write().unwrap_or_else(|e| e.into_inner()) = version;
+            self.republish(endpoint);
+        }
+
+        fn republish(&self, endpoint: &Endpoint) {
+            self.publish(&EndpointData::new(
+                endpoint.addr().addrs.into_iter().collect(),
+            ));
         }
 
         pub(crate) fn current(&self) -> Option<Arc<MdnsAddressLookup>> {
@@ -428,7 +470,14 @@ pub(crate) mod mdns {
     impl AddressLookup for Mdns {
         fn publish(&self, data: &EndpointData) {
             if let Some(m) = self.current() {
-                m.publish(data);
+                let mut data = data.clone();
+                let version = self
+                    .version
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                data.set_user_data(version);
+                m.publish(&data);
             }
         }
 
@@ -473,13 +522,42 @@ mod tests {
     }
 
     #[test]
-    fn local_routes_are_private_link_local_or_ula() {
+    fn local_routes_are_private_link_local_ula_or_on_our_lan() {
         let ip = |s: &str| TransportAddr::Ip(format!("{s}:1").parse().unwrap());
-        assert_eq!(route_of(&ip("192.168.1.4")), Route::Local);
-        assert_eq!(route_of(&ip("169.254.0.9")), Route::Local);
-        assert_eq!(route_of(&ip("[fd12::1]")), Route::Local);
-        assert_eq!(route_of(&ip("[fe80::1]")), Route::Local);
-        assert_eq!(route_of(&ip("8.8.8.8")), Route::Direct);
-        assert_eq!(route_of(&ip("[2001:db8::1]")), Route::Direct);
+        let none: &[IpAddr] = &[];
+        assert_eq!(route_of(&ip("192.168.1.4"), none), Route::Local);
+        assert_eq!(route_of(&ip("169.254.0.9"), none), Route::Local);
+        assert_eq!(route_of(&ip("[fd12::1]"), none), Route::Local);
+        assert_eq!(route_of(&ip("[fe80::1]"), none), Route::Local);
+        assert_eq!(route_of(&ip("8.8.8.8"), none), Route::Direct);
+        assert_eq!(route_of(&ip("[2001:db8::1]"), none), Route::Direct);
+        assert_eq!(
+            route_of(
+                &TransportAddr::Relay("https://r.example".parse().unwrap()),
+                none
+            ),
+            Route::Relay
+        );
+
+        let ours: Vec<IpAddr> = vec![
+            "2001:db8:1:2::10".parse().unwrap(),
+            "203.0.113.7".parse().unwrap(),
+        ];
+        assert_eq!(
+            route_of(&ip("[2001:db8:1:2::99]"), &ours),
+            Route::Local,
+            "same /64"
+        );
+        assert_eq!(
+            route_of(&ip("[2001:db8:1:3::99]"), &ours),
+            Route::Direct,
+            "another /64"
+        );
+        assert_eq!(
+            route_of(&ip("203.0.113.7"), &ours),
+            Route::Local,
+            "our own router"
+        );
+        assert_eq!(route_of(&ip("203.0.113.8"), &ours), Route::Direct);
     }
 }

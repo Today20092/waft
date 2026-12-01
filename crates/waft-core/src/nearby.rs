@@ -3,6 +3,7 @@
 //! A device found by mDNS is listed once it answers `Hello` with its profile;
 //! devices set to `contactsOnly` or `off` refuse strangers, so they stay hidden.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,11 @@ pub(crate) struct Nearby {
     events: EventBus,
     devices: Mutex<Vec<NearbyDevice>>,
     unavailable: Mutex<Option<NearbyUnavailable>>,
+    /// Devices already asked, listed or refused, with the profile token they
+    /// advertised then: asked again only when the token changes.
+    asked: Mutex<HashMap<String, Option<String>>>,
+    /// Lookups running now, so a burst of announcements dials once.
+    asking: Mutex<HashSet<String>>,
 }
 
 impl Nearby {
@@ -43,11 +49,36 @@ impl Nearby {
             events,
             devices: Mutex::new(Vec::new()),
             unavailable: Mutex::new(None),
+            asked: Mutex::new(HashMap::new()),
+            asking: Mutex::new(HashSet::new()),
         }
     }
 
     pub(crate) fn list(&self) -> Vec<NearbyDevice> {
         lock(&self.devices).clone()
+    }
+
+    /// Whether to look `id` up for an announcement carrying `version`; if so it
+    /// counts as in flight until [`Nearby::asked`].
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "no mDNS in browsers")
+    )]
+    fn should_ask(&self, id: &str, version: &Option<String>) -> bool {
+        let unchanged = lock(&self.asked).get(id) == Some(version);
+        !unchanged && lock(&self.asking).insert(id.to_owned())
+    }
+
+    /// A lookup ended; `answered` is false when it never reached the device.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "no mDNS in browsers")
+    )]
+    fn asked(&self, id: &str, version: Option<String>, answered: bool) {
+        lock(&self.asking).remove(id);
+        if answered {
+            lock(&self.asked).insert(id.to_owned(), version);
+        }
     }
 
     /// Whether `peer` is listed in Nearby now.
@@ -96,16 +127,16 @@ impl Inner {
         #[cfg(not(target_family = "wasm"))]
         {
             let advertise = value != Discoverability::Off;
-            if value != Discoverability::Everyone {
-                // Strangers aren't looked up any more; don't keep showing them.
-                self.nearby.edit(Vec::clear);
-            }
+            // Strangers aren't looked up while hidden; start afresh either way.
+            self.nearby.edit(Vec::clear);
+            lock(&self.nearby.asked).clear();
             match self.node.mdns.set(&self.node.endpoint, advertise) {
                 Ok(()) => self.nearby.set_unavailable(None),
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
                     reason: error.to_string(),
                 })),
             }
+            self.announce_profile();
         }
         let _ = value;
         Ok(())
@@ -143,16 +174,21 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>) {
                 Some(DiscoveryEvent::Discovered { endpoint_info, .. }) => {
                     let peer = endpoint_info.endpoint_id;
                     let id = peer.to_string();
-                    let known = this.nearby.list().iter().any(|d| d.id == id)
-                        || this.contacts.get(&crate::ContactId(id)).is_some()
-                        || peer == this.node.endpoint.id();
-                    if !known {
+                    let version = endpoint_info.user_data().map(ToString::to_string);
+                    let skip = this.contacts.get(&crate::ContactId(id.clone())).is_some()
+                        || peer == this.node.endpoint.id()
+                        || !this.nearby.should_ask(&id, &version);
+                    if !skip {
                         let addr = endpoint_info.into_endpoint_addr();
-                        n0_future::task::spawn(async move { this.look_up(addr).await });
+                        n0_future::task::spawn(async move {
+                            let answered = this.clone().look_up(addr).await;
+                            this.nearby.asked(&id, version, answered);
+                        });
                     }
                 }
                 Some(DiscoveryEvent::Expired { endpoint_id }) => {
                     let id = endpoint_id.to_string();
+                    lock(&this.nearby.asked).remove(&id);
                     this.nearby.edit(|d| d.retain(|d| d.id != id));
                 }
                 Some(_) => {}
@@ -167,29 +203,53 @@ impl Inner {
     /// Asks a discovered device for its profile and lists it if it answers.
     /// Only a device visible to everyone looks others up: saying hello sends
     /// this device's id, name and photo.
-    pub(crate) async fn look_up(self: std::sync::Arc<Self>, addr: iroh::EndpointAddr) {
+    /// Returns whether the device answered (with a profile or a refusal).
+    pub(crate) async fn look_up(self: std::sync::Arc<Self>, addr: iroh::EndpointAddr) -> bool {
         if self.settings.get().discoverability != Discoverability::Everyone {
-            return;
+            return false;
         }
-        let peer = addr.id;
+        let id = addr.id.to_string();
         let connect = self.node.endpoint.connect(addr, crate::CONTROL_ALPN);
         let Ok(Ok(conn)) =
             n0_future::time::timeout(std::time::Duration::from_secs(5), connect).await
         else {
-            return;
+            return false;
         };
-        if let Ok(Some(profile)) = self.hello(&conn).await {
-            let device = NearbyDevice {
-                id: peer.to_string(),
-                name: profile.name,
-                photo: profile.photo,
-            };
-            self.nearby.edit(|d| {
-                d.retain(|d| d.id != device.id);
-                d.push(device);
-            });
-        }
+        let answer = self.hello(&conn).await;
         conn.close(0u32.into(), b"looked up");
+        match answer {
+            Ok(Some(profile)) => {
+                let device = NearbyDevice {
+                    id,
+                    name: profile.name,
+                    photo: profile.photo,
+                };
+                self.nearby
+                    .edit(|d| match d.iter_mut().find(|d| d.id == device.id) {
+                        Some(listed) => *listed = device,
+                        None => d.push(device),
+                    });
+                true
+            }
+            // It hides from strangers now: stop showing it.
+            Ok(None) => {
+                self.nearby.edit(|d| d.retain(|d| d.id != id));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Gives this device's profile a new token in its mDNS announcement (only
+    /// while visible to everyone), so Nearby peers notice a new name or photo.
+    pub(crate) fn announce_profile(&self) {
+        let visible = self.settings.get().discoverability == Discoverability::Everyone;
+        let token = visible.then(|| {
+            let mut bytes = [0u8; 6];
+            getrandom::fill(&mut bytes).expect("the OS random source is available");
+            data_encoding::HEXLOWER.encode(&bytes)
+        });
+        self.node.mdns.set_version(&self.node.endpoint, token);
     }
 }
 
@@ -199,5 +259,29 @@ impl Nearby {
         #[cfg(not(target_family = "wasm"))]
         self.edit(|d| d.retain(|d| d.id != id));
         let _ = id;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_is_asked_once_per_profile_token() {
+        let nearby = Nearby::new(EventBus::new());
+        let v1 = Some("v1".to_owned());
+        assert!(nearby.should_ask("d", &v1));
+        assert!(!nearby.should_ask("d", &v1), "already being asked");
+        nearby.asked("d", v1.clone(), true);
+        assert!(!nearby.should_ask("d", &v1), "asked with this token");
+        assert!(
+            nearby.should_ask("d", &Some("v2".into())),
+            "the profile changed"
+        );
+        nearby.asked("d", None, false);
+        assert!(
+            nearby.should_ask("d", &Some("v2".into())),
+            "unreachable isn't remembered"
+        );
     }
 }
