@@ -128,6 +128,12 @@ impl Core {
 
     // Transfer
 
+    /// Names and measures paths (content URIs on Android) for the list of items
+    /// to send. A folder carries the total size and count of the files in it.
+    pub async fn describe_paths(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
+        self.inner.describe(paths).await
+    }
+
     pub async fn send(&self, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
         self.inner.send(items, vec![to]).await
     }
