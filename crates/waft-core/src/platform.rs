@@ -95,11 +95,28 @@ pub trait FileSink: Send + Sync {
     fn finish(&self) -> BoxFuture<Result<()>>;
 }
 
-/// A notification the core asks the platform to show.
+/// A notification the core asks the platform to show: a message key and its
+/// parameters. Each shell words it with the UI's strings (`notify.*`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Notification {
-    pub title: String,
-    pub body: String,
+#[serde(tag = "key", rename_all = "camelCase")]
+pub enum Notification {
+    /// `name` is `None` when the sender isn't a contact.
+    IncomingOffer {
+        name: Option<String>,
+        count: u32,
+    },
+    PairRequest {
+        name: String,
+    },
+    Received {
+        count: u32,
+    },
+    Sent {
+        count: u32,
+    },
+    TransferFailed {
+        error: CoreError,
+    },
 }
 
 /// Small key-value persistence for the core's own state (settings, contacts,
