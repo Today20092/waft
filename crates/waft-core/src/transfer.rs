@@ -36,7 +36,7 @@ use crate::history::{History, now_ms};
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{FileSink, ItemData, Platform, lock};
 use crate::settings::{Discoverability, DownloadDir};
-use crate::text::safe_relative_path;
+use crate::text::{display_name, quoted, safe_relative_path};
 use crate::wire::{self, OfferMsg, Reply, Request};
 
 /// Link and QR shares: `waft://receive#<ticket>`. A web host can use the same fragment.
@@ -540,9 +540,7 @@ impl Inner {
     pub(crate) async fn describe(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
         let mut items = Vec::with_capacity(paths.len());
         for path in paths {
-            // The last segment, which a drive root and a content URI have too.
-            let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
-            let name = name.unwrap_or(&path).to_owned();
+            let name = display_name(&path);
             let source = ItemSource::Path { path };
             let (size, files) = match self.platform.read_item(source.clone()).await? {
                 ItemData::Bytes(bytes) => (bytes.len() as u64, None),
@@ -1481,7 +1479,8 @@ impl Inner {
             let rel = safe_relative_path(name)?;
             if through_link(&dir, &rel) {
                 return Err(CoreError::invalid(format!(
-                    "{name:?} would be saved through a link in the download folder"
+                    "{} would be saved through a link in the download folder",
+                    quoted(name)
                 )));
             }
             Ok(dir.join(rel))
