@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
@@ -143,6 +144,7 @@ export function ReceivePage() {
 					</Button>
 				}
 			>
+				<BrowserRelayNote />
 				{IS_IOS && (
 					<StatusNotice tone="info" title={t('receiveScreen.iosTitle')}>
 						{t('receiveScreen.iosBody')}

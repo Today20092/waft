@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
+import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
@@ -294,7 +295,9 @@ export function SendPage() {
 
 	// ---------- someone is downloading from the link ----------
 	if (linkTransfer && linkTransfer.done > 0) {
-		const done = linkTransfer.outcome?.kind === 'completed'
+		const done =
+			linkTransfer.outcome?.kind === 'completed' ||
+			linkTransfer.outcome?.kind === 'expired'
 		const pct =
 			linkTransfer.total > 0
 				? Math.round((linkTransfer.done / linkTransfer.total) * 100)
@@ -369,6 +372,7 @@ export function SendPage() {
 					) : undefined
 				}
 			>
+				<BrowserRelayNote />
 				{hasFiles && (
 					<SelectionCard
 						title={t('sendScreen.items', {
@@ -476,11 +480,18 @@ export function SendPage() {
 					<DrawerPanel className="flex flex-col gap-4">
 						<DrawerTitle>{t('sendScreen.shareLink')}</DrawerTitle>
 						{linkError}
-						{linkTransfer?.link && (
-							<ShareLink
-								url={linkTransfer.link}
-								note={t('sendScreen.linkNote')}
-							/>
+						{linkTransfer?.outcome?.kind === 'expired' ? (
+							<StatusNotice tone="info" title={t('sendScreen.linkExpired')}>
+								{t('sendScreen.linkExpiredBody')}
+							</StatusNotice>
+						) : (
+							linkTransfer?.link && (
+								<ShareLink
+									url={linkTransfer.link}
+									expiresAtMs={linkTransfer.linkExpiresAtMs}
+									note={t('sendScreen.linkNote')}
+								/>
+							)
 						)}
 						<div className="flex gap-2 *:flex-1 *:rounded-full">
 							<Button
