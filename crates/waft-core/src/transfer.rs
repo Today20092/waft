@@ -47,6 +47,13 @@ const PARTIAL_TAG: &str = "waft-recv-";
 const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Offers waiting for the user, in all and from one device.
 const MAX_OFFERS_WAITING: usize = 8;
+/// How long a send waits on a person at the other end (to answer an offer, or
+/// a question about a file that is already there) before giving up.
+const ANSWER_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(10 * 60)
+};
 const MAX_OFFERS_PER_DEVICE: usize = 2;
 /// Caps on a share's metadata: 32 768 files, 4 MiB of names.
 const MAX_LISTING: u64 = 32 * 32 * 1024;
@@ -662,7 +669,10 @@ impl Inner {
         });
         wire::write(&mut send, &offer).await?;
         self.transfers.state(id, recipient, RecipientState::Waiting);
-        match wire::read(&mut recv).await.map_err(receiver_stopped)? {
+        match wire::read_within(&mut recv, ANSWER_WAIT)
+            .await
+            .map_err(receiver_stopped)?
+        {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(RecipientState::Declined),
             other => return Err(receiver_stopped(other)),
@@ -671,7 +681,10 @@ impl Inner {
             .state(id, recipient, RecipientState::Transferring);
         let _route = self.follow_route(id, recipient, conn);
         loop {
-            match wire::read(&mut recv).await.map_err(receiver_stopped)? {
+            match wire::read_within(&mut recv, ANSWER_WAIT)
+                .await
+                .map_err(receiver_stopped)?
+            {
                 Reply::Progress { done } => self.transfers.change(
                     id,
                     TransferChange::Progress {
@@ -1013,7 +1026,7 @@ impl Inner {
             tokio::select! {
                 a = answer => a.ok().flatten(),
                 // The sender gave up (cancelled or went away).
-                _ = wire::read::<Reply>(&mut recv) => None,
+                _ = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT) => None,
                 () = cancelled(&mut cancel) => None,
             }
         };
