@@ -422,7 +422,7 @@ mod tests {
 
         fn read_item(&self, _: ItemSource) -> BoxFuture<Result<ItemData>> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(ItemData::Bytes(b"x".to_vec().into())) })
+            Box::pin(async { Ok(ItemData::Bytes(b"x".to_vec())) })
         }
     }
 
