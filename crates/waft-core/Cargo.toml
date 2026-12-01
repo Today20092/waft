@@ -7,11 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+blake3 = "1"
 bytes = "1"
 data-encoding = "2.8"
 n0-future = "0.3"
 serde.workspace = true
 serde_json.workspace = true
+# Pairing's PAKE (ADR 0005). Its OsRng reaches the browser through the `js`
+# getrandom feature that iroh's ring already turns on.
+spake2 = "0.4"
 specta.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }

@@ -175,7 +175,7 @@ export const en = {
 	'contacts.add.linkSent': 'Request sent',
 	'contacts.add.linkFailed': "Couldn't use that link",
 	'contacts.add.onThisNetwork': 'On this network',
-	'contacts.add.nearbyNote': "They'll see a request and a code to compare.",
+	'contacts.add.nearbyNote': "You'll both get a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
 	'contacts.add.nearbyNotSupported': "Nearby doesn't work in a browser",
 	'contacts.add.nearbyBlocked': "Nearby can't run on this network",
@@ -196,6 +196,8 @@ export const en = {
 	'contacts.request.viaLink': '{name} used your invite link.',
 	'contacts.request.codeHint': 'Check {name} sees the same code.',
 	'contacts.verify.title': 'Compare codes',
+	'contacts.verify.add': 'Add {name}?',
+	'contacts.verify.match': 'Codes match',
 	'contacts.verify.codeHint': 'Check {name} sees the same code.',
 	'pairing.verification.description': 'Waiting for {name} to accept.',
 	'pairing.verification.unavailable':

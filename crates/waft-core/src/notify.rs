@@ -31,7 +31,7 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                 format!("{} wants to send you files", this.name_of(&offer.from)),
                 items(offer.items.len()),
             )),
-            CoreEvent::PairRequest(request) => Some((
+            CoreEvent::PairRequest(request) if request.incoming => Some((
                 "Pair request".to_owned(),
                 format!("{} wants to pair with this device", request.name),
             )),
