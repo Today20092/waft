@@ -301,6 +301,28 @@ export type NearbyUnavailable = {
 	reason: string,
 };
 
+/**
+ *  A notification the core asks the platform to show: a message key and its
+ *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ */
+export type Notification = Notification_Serialize | Notification_Deserialize;
+
+/**
+ *  A notification the core asks the platform to show: a message key and its
+ *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ */
+export type Notification_Deserialize = 
+/**  `name` is `None` when the sender isn't a contact. */
+{ key: "incomingOffer"; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+
+/**
+ *  A notification the core asks the platform to show: a message key and its
+ *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ */
+export type Notification_Serialize = 
+/**  `name` is `None` when the sender isn't a contact. */
+{ key: "incomingOffer"; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+
 /**  A link or QR ticket to receive from. */
 export type Offer = {
 	ticket: string,
