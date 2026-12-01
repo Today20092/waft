@@ -96,6 +96,7 @@ export function HistoryPage2() {
 				when: at.toLocaleTimeString(undefined, { timeStyle: 'short' }),
 				status: t(statusKeys[rec.outcome.kind]),
 				tone: tones[rec.outcome.kind],
+				onClick: () => setOpenId(rec.id),
 			}
 			byDay.set(day, [...(byDay.get(day) ?? []), entry])
 		}
