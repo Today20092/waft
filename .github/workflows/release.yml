@@ -2,8 +2,6 @@
 name: Cut release
 
 on:
-  push:
-    branches: [ticket/31-cut-release]
   workflow_dispatch:
     inputs:
       version:
@@ -23,7 +21,7 @@ concurrency:
 
 env:
   # Reaches scripts only as "$VERSION", never pasted into them; `prepare` validates it.
-  VERSION: ${{ inputs.version || '0.8.0-rc.1' }}
+  VERSION: ${{ inputs.version }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
@@ -73,10 +71,6 @@ jobs:
             *) bundles=nsis,msi ;;
           esac
           pnpm tauri build --bundles "$bundles"
-      - name: Dry run only, also build the stable MSI
-        run: |
-          node scripts/release.mjs set 0.8.0
-          pnpm tauri build --bundles msi
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -111,7 +105,6 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: node scripts/release.mjs set "$VERSION"
       - run: pnpm install --frozen-lockfile
-      - run: chmod +x src-tauri/gen/android/gradlew # until #14 lands
       - name: Build APK and AAB
         env:
           KEYSTORE_BASE64: ${{ secrets.WAFT_KEYSTORE_BASE64 }}
@@ -156,6 +149,8 @@ jobs:
   draft:
     needs: [windows, android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -170,7 +165,7 @@ jobs:
           cat "$RUNNER_TEMP/notes.md" | tee -a "$GITHUB_STEP_SUMMARY"
           find "$RUNNER_TEMP/artifacts" -type f -printf '%f %s bytes\n' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Tag and draft the release
-        if: false
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
