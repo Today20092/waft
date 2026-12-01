@@ -110,6 +110,8 @@ export const en = {
 	'incomingRequest.title': '{name} wants to send you files',
 	'incomingRequest.files': { one: '{count} file', other: '{count} files' },
 	'incomingRequest.savesTo': 'Saves to {path}',
+	'incomingRequest.unverified':
+		'Not in your contacts. Anyone nearby can use any name.',
 
 	// History
 	'history.title': 'History',
