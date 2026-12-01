@@ -9,6 +9,8 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 use waft_core::{CoreError, Notification, Platform};
 
+use crate::notification_text;
+
 /// The keychain service every Waft secret is filed under.
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
 
@@ -175,12 +177,13 @@ impl Platform for AppPlatform {
         if focused {
             return;
         }
+        let (title, body) = notification_text::text(&notification);
         let result = self
             .app
             .notification()
             .builder()
-            .title(notification.title)
-            .body(notification.body)
+            .title(title)
+            .body(body)
             .show();
         if let Err(err) = result {
             eprintln!("waft: notification failed: {err}");

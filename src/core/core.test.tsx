@@ -141,7 +141,7 @@ describe('usePrompts', () => {
 		const request = (id: string) =>
 			({
 				kind: 'pairRequest',
-				data: { id, name: id, code: '123 456', viaLink: false },
+				data: { id, name: id, code: '123 456', viaLink: false, incoming: true },
 			}) as unknown as CoreEvent
 		act(() => {
 			emit(request('a'))
@@ -169,6 +169,7 @@ describe('usePrompts', () => {
 					photo: null,
 					code: '1234567',
 					viaLink: false,
+					incoming: true,
 				},
 			})
 		)

@@ -23,7 +23,8 @@ pub enum CoreEvent {
     /// A pair request is no longer waiting (answered, timed out, or the other
     /// side gave up): close its sheet.
     PairRequestClosed(PairRequestId),
-    /// This device asked a Nearby device to pair: show this code until it answers.
+    /// The user confirmed a pairing they asked of a Nearby device: show this
+    /// code until it answers too.
     PairWaiting(PairWaiting),
     /// A receive waits for `resolve_conflict`.
     ReceiveConflict(ReceiveConflict),
