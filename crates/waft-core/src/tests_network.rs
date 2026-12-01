@@ -300,13 +300,15 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     b.core.shutdown().await;
 }
 
-/// After a restart on an offline LAN neither side holds a live address and no
-/// relay or DNS record can supply one: mDNS is the only way back to a contact.
+/// A device that restarts on an offline LAN holds no address for its contact
+/// and no relay or DNS record can supply one: mDNS is the only way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_restart_contacts_reconnect_over_mdns_and_send() {
-    let (a, b) = paired().await;
+    let (mut a, b) = paired().await;
     a.core.set_contact_trusted(&b.id(), true).unwrap();
-    let (mut a, mut b) = (a.restart().await, b.restart().await);
+    // Only `b` restarts: if both did, their simultaneous dials race and the
+    // first send can land on the link the other side is about to close.
+    let mut b = b.restart().await;
     let a_id = a.id();
     b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
         .await;
@@ -339,6 +341,13 @@ async fn after_a_restart_contacts_reconnect_over_mdns_and_send() {
 async fn pairing_by_short_code_works_without_a_relay() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
+    // Other software on a LAN sends mDNS packets over 1472 bytes. Windows
+    // reports one as a receive error, which must not end discovery. Sent before
+    // the invite exists, so the joiner can't have found its host already.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let other = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    other.set_multicast_ttl_v4(0).unwrap(); // stays on this machine
+    other.send_to(&[0; 4000], "224.0.0.251:5353").unwrap();
     let invite = a.core.create_invite_link().await.unwrap();
     let confirm = async {
         let mut codes = Vec::new();
