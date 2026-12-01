@@ -1511,12 +1511,7 @@ impl Inner {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
             }
-            self.node
-                .store
-                .export(*hash, &target)
-                .finish()
-                .await
-                .map_err(CoreError::storage)?;
+            move_out(&self.node.store, *hash, &target).await?;
             saved.push(target);
         }
         // One file: reveal the file itself; several: the folder they went to.
@@ -1733,6 +1728,35 @@ async fn add_file(store: &iroh_blobs::api::Store, path: std::path::PathBuf) -> R
         .temp_tag()
         .await
         .map_err(CoreError::storage)
+}
+
+/// Saves a finished blob to `target`, moving the store's data file there
+/// where it can (no second copy on disk), else copying it. Either way the
+/// store keeps no copy of its own afterwards.
+#[cfg(not(target_family = "wasm"))]
+async fn move_out(
+    store: &iroh_blobs::api::Store,
+    hash: Hash,
+    target: &std::path::Path,
+) -> Result<()> {
+    use iroh_blobs::api::blobs::{ExportMode, ExportOptions};
+    let export = |mode| {
+        store
+            .export_with_opts(ExportOptions {
+                hash,
+                mode,
+                target: target.to_owned(),
+            })
+            .finish()
+    };
+    // iroh-blobs falls back to a copy only on Unix's cross-device error (18);
+    // Windows says 17, so any failed move is retried as a copy.
+    if export(ExportMode::TryReference).await.is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(target);
+    export(ExportMode::Copy).await.map_err(CoreError::storage)?;
+    Ok(())
 }
 
 /// Copies an open file into the store, reading it off the async threads.
