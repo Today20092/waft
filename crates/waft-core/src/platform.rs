@@ -15,10 +15,29 @@ pub use n0_future::boxed::BoxFuture;
 use crate::error::{CoreError, Result};
 use crate::transfer::ItemSource;
 
+/// What sort of device this is, so others can show a phone apart from a laptop.
+/// Sent in the profile; a kind this version doesn't know reads as `Computer`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceKind {
+    Phone,
+    Tablet,
+    Browser,
+    // `other` must be the last variant.
+    #[default]
+    #[serde(other)]
+    Computer,
+}
+
 /// What the core needs from the operating system, apart from persistence.
 pub trait Platform: Send + Sync {
     /// The name this device shows before the user picks one ("Ayoub's laptop").
     fn default_device_name(&self) -> String;
+
+    /// What this device announces itself as.
+    fn device_kind(&self) -> DeviceKind {
+        DeviceKind::Computer
+    }
 
     /// Reads a secret (the device key) from the OS secret store.
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>>;
