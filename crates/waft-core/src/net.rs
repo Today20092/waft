@@ -1,7 +1,7 @@
 //! The device's one long-lived iroh endpoint, its blob store, the guest list
 //! that guards the store, and the protocol names it speaks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -218,8 +218,8 @@ pub(crate) async fn watch_route(conn: &Connection, mut on_route: impl FnMut(Rout
     }
 }
 
-/// Who may fetch what from the device's blob store: one guest list per
-/// transfer root. Checked when a connection opens, on every request, and on
+/// Who may fetch what from the device's blob store: an invite per (transfer
+/// root, guest). Checked when a connection opens, on every request, and on
 /// every chunk, so a revoked guest is cut off mid-transfer.
 #[derive(Default)]
 pub(crate) struct Guests {
@@ -228,39 +228,49 @@ pub(crate) struct Guests {
 
 #[derive(Default)]
 struct GuestState {
-    lists: HashMap<Hash, (HashSet<EndpointId>, Instant)>,
+    /// How many running sends invite each guest to each root, and until when
+    /// a new request may start.
+    invites: HashMap<(Hash, EndpointId), (usize, Instant)>,
     conns: HashMap<u64, EndpointId>,
     requests: HashMap<(u64, u64), Hash>,
 }
 
 impl Guests {
+    /// Invites `guest` to fetch `root`, once per call; each call needs its `revoke`.
     pub(crate) fn invite(&self, root: Hash, guest: EndpointId) {
         let mut state = lock(&self.inner);
-        let (list, expires) = state
-            .lists
-            .entry(root)
-            .or_insert_with(|| (HashSet::new(), Instant::now()));
-        list.insert(guest);
+        let (count, expires) = state
+            .invites
+            .entry((root, guest))
+            .or_insert((0, Instant::now()));
+        *count += 1;
         *expires = Instant::now() + GUEST_TTL;
     }
 
+    /// Restarts the clock on an invite (the guest accepted and starts now).
+    pub(crate) fn refresh(&self, root: Hash, guest: EndpointId) {
+        if let Some((_, expires)) = lock(&self.inner).invites.get_mut(&(root, guest)) {
+            *expires = Instant::now() + GUEST_TTL;
+        }
+    }
+
+    /// Ends one `invite`; the guest keeps access while other sends of the same
+    /// content still invite it.
     pub(crate) fn revoke(&self, root: Hash, guest: EndpointId) {
         let mut state = lock(&self.inner);
-        if let Some((list, _)) = state.lists.get_mut(&root) {
-            list.remove(&guest);
-            if list.is_empty() {
-                state.lists.remove(&root);
+        if let Some((count, _)) = state.invites.get_mut(&(root, guest)) {
+            *count -= 1;
+            if *count == 0 {
+                state.invites.remove(&(root, guest));
             }
         }
     }
 
-    /// Drops `guest` from every list (block, forget).
+    /// Drops `guest` from every invite (block, forget).
     pub(crate) fn revoke_everywhere(&self, guest: EndpointId) {
-        let mut state = lock(&self.inner);
-        for (list, _) in state.lists.values_mut() {
-            list.remove(&guest);
-        }
-        state.lists.retain(|_, (list, _)| !list.is_empty());
+        lock(&self.inner)
+            .invites
+            .retain(|(_, invited), _| *invited != guest);
     }
 
     fn check(&self, msg: &ProviderMessage) -> Option<std::result::Result<(), AbortReason>> {
@@ -271,7 +281,7 @@ impl Guests {
                     return Some(Err(AbortReason::Permission));
                 };
                 state.conns.insert(msg.connection_id, id);
-                state.lists.values().any(|(list, _)| list.contains(&id))
+                state.invites.keys().any(|(_, invited)| *invited == id)
             }
             ProviderMessage::ConnectionClosed(msg) => {
                 let conn = msg.connection_id;
@@ -283,10 +293,12 @@ impl Guests {
                 // Invites expire for new requests; a fetch already running carries on.
                 let key = (msg.connection_id, msg.request_id);
                 let hash = msg.request.hash;
-                let fresh = state
-                    .lists
-                    .get(&hash)
-                    .is_some_and(|(_, expires)| *expires > Instant::now());
+                let fresh = state.conns.get(&msg.connection_id).is_some_and(|id| {
+                    state
+                        .invites
+                        .get(&(hash, *id))
+                        .is_some_and(|(_, expires)| *expires > Instant::now())
+                });
                 let ok = fresh && state.admits(msg.connection_id, hash);
                 if ok {
                     state.requests.insert(key, hash);
@@ -349,9 +361,7 @@ impl GuestState {
         let Some(id) = self.conns.get(&conn) else {
             return false;
         };
-        self.lists
-            .get(&hash)
-            .is_some_and(|(list, _)| list.contains(id))
+        self.invites.contains_key(&(hash, *id))
     }
 }
 
@@ -434,6 +444,33 @@ pub(crate) mod mdns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invites_count_per_root_and_guest() {
+        let guests = Guests::default();
+        let (root, guest) = (Hash::new(b"root"), SecretKey::generate().public());
+        let other = SecretKey::generate().public();
+        guests.invite(root, guest);
+        guests.invite(root, guest);
+        guests.invite(root, other);
+        let mut state = lock(&guests.inner);
+        state.conns.insert(1, guest);
+        state.conns.insert(2, other);
+        drop(state);
+        guests.revoke(root, guest);
+        assert!(
+            lock(&guests.inner).admits(1, root),
+            "the second send still invites"
+        );
+        guests.revoke(root, guest);
+        assert!(!lock(&guests.inner).admits(1, root));
+        assert!(
+            lock(&guests.inner).admits(2, root),
+            "another guest is unaffected"
+        );
+        guests.revoke_everywhere(other);
+        assert!(!lock(&guests.inner).admits(2, root));
+    }
 
     #[test]
     fn local_routes_are_private_link_local_or_ula() {
