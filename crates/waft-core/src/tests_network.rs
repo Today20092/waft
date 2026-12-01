@@ -242,6 +242,11 @@ async fn next_event<T>(
 async fn paired() -> (Device, Device) {
     let mut a = Device::start("Alpha").await;
     let b = Device::start("Bravo").await;
+    pair(&mut a, &b).await;
+    (a, b)
+}
+
+async fn pair(a: &mut Device, b: &Device) {
     let invite = a.core.create_invite_link().await.unwrap();
     assert_eq!(invite.code.len(), 9, "XXXX-XXXX");
     let host = async {
@@ -251,7 +256,7 @@ async fn paired() -> (Device, Device) {
                 _ => None,
             })
             .await;
-        assert_eq!(request.name, "Bravo");
+        assert_eq!(request.name, b.platform.name);
         assert!(request.via_link && request.code.is_none());
         a.core.respond_to_pair_request(&request.id, true).unwrap();
         let closed = a
@@ -269,7 +274,6 @@ async fn paired() -> (Device, Device) {
     let b_id = b.id();
     a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
         .await;
-    (a, b)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1770,6 +1774,281 @@ async fn a_nearby_pairing_shows_both_users_the_same_code() {
     let b_id = b.id();
     a.until(|core| core.contacts().iter().any(|c| c.id == b_id))
         .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+// Transfer matrix: what the manual matrix in docs/testing/transfer-matrix.md
+// can't repeat on every run (several recipients, Nearby, cancel, a changing
+// network, resuming, size).
+
+const MIB: usize = 1 << 20;
+
+impl Device {
+    /// A file of `mib` MiB written in chunks, so a test never holds it in
+    /// memory. Chunk `i` is filled with `i % 251`.
+    fn big_file(&self, name: &str, mib: usize) -> SendItem {
+        use std::io::Write;
+        let path = self.platform.data.path().join(name);
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        for i in 0..mib {
+            out.write_all(&vec![(i % 251) as u8; MIB]).unwrap();
+        }
+        out.flush().unwrap();
+        SendItem {
+            name: name.into(),
+            size: (mib * MIB) as u64,
+            files: None,
+            source: ItemSource::Path {
+                path: path.to_string_lossy().into_owned(),
+            },
+        }
+    }
+
+    /// Bytes moved so far, once the first progress event for `id` arrives.
+    async fn progress(&mut self, id: &TransferId) -> u64 {
+        self.wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id: got,
+                change: TransferChange::Progress { done, .. },
+            }) if got == id => Some(*done),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Whether `name` in the Download folder is the same file as `sent`, read
+    /// in chunks so a gigabyte never sits in memory.
+    fn downloaded_matches(&self, name: &str, sent: &SendItem) -> bool {
+        use std::io::Read;
+        let ItemSource::Path { path } = &sent.source else {
+            unreachable!()
+        };
+        let mut left = std::fs::File::open(path).unwrap();
+        let mut right = std::fs::File::open(self.platform.downloads.path().join(name)).unwrap();
+        assert_eq!(
+            left.metadata().unwrap().len(),
+            right.metadata().unwrap().len()
+        );
+        let (mut x, mut y) = (vec![0u8; MIB], vec![0u8; MIB]);
+        loop {
+            let n = left.read(&mut x).unwrap();
+            if n == 0 {
+                return true;
+            }
+            right.read_exact(&mut y[..n]).unwrap();
+            if x[..n] != y[..n] {
+                return false;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_send_reaches_two_contacts() {
+    let (mut a, mut b) = paired().await;
+    let mut c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    for device in [&b, &c] {
+        device.core.set_contact_trusted(&a.id(), true).unwrap();
+    }
+
+    let to = vec![
+        Recipient::Contact { id: b.id() },
+        Recipient::Contact { id: c.id() },
+    ];
+    let sent = a
+        .core
+        .send_many(vec![a.file("both.txt", b"for two")], to)
+        .await
+        .unwrap();
+    for device in [&mut b, &mut c] {
+        let got = device.incoming().await;
+        assert_eq!(device.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(device.downloaded("both.txt"), b"for two");
+    }
+    assert_eq!(a.finished(&sent).await, TransferOutcome::Completed);
+    let row = a.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert_eq!(row.recipients.len(), 2);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
+/// Nearby is for devices that aren't contacts: the receiver is asked, and
+/// nothing is saved until its user accepts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_in_nearby_sends_after_its_receiver_accepts() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    let addr = b.core.inner.node.endpoint.addr();
+    assert!(a.core.inner.clone().look_up(addr).await);
+    let b_id = b.id();
+    assert!(a.core.nearby().iter().any(|d| d.id == b_id.0));
+
+    let sent = b
+        .core
+        .send(
+            vec![b.file("hi.txt", b"hello stranger")],
+            Recipient::Nearby {
+                device_id: a.id().0,
+            },
+        )
+        .await
+        .unwrap();
+    let offer = a
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(offer.from, b_id);
+    assert!(!a.platform.downloads.path().join("hi.txt").exists());
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("hi.txt"), b"hello stranger");
+    assert!(a.core.contacts().is_empty(), "sending doesn't pair");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn either_side_can_cancel_mid_way() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+
+    // The receiver cancels: nothing is saved and no partial data is kept.
+    let item = b.big_file("one.bin", 128);
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send(vec![item], to.clone()).await.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    a.core.cancel_transfer(&got).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert!(!a.platform.downloads.path().join("one.bin").exists());
+    let tags = a.core.inner.node.store.tags();
+    let partials = tags.list_prefix("waft-recv-").await.unwrap();
+    assert_eq!(n0_future::StreamExt::count(partials).await, 0);
+
+    // The sender cancels: the receiver's download ends without a file.
+    let item = b.big_file("two.bin", 128);
+    let sent = b.core.send(vec![item], to).await.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    b.core.cancel_transfer(&sent).unwrap();
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert!(!a.platform.downloads.path().join("two.bin").exists());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Android calls `network_changed` when Wi-Fi or mobile data switches; a
+/// transfer under way must carry on over whatever path iroh finds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_carries_on_through_a_network_change() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("moving.bin", 128);
+    let sent = b
+        .core
+        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    tokio::join!(a.core.network_changed(), b.core.network_changed());
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("moving.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A cut-off download keeps what arrived, and sending the same files again
+/// carries on from there instead of starting over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_download_resumes_when_sent_again() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("resume.bin", 128);
+    let sent = b
+        .core
+        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    b.core.set_contact_blocked(&a.id(), true).unwrap();
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+
+    let store = &a.core.inner.node.store;
+    let kept = n0_future::StreamExt::collect::<Vec<_>>(
+        store.tags().list_prefix("waft-recv-").await.unwrap(),
+    )
+    .await;
+    assert_eq!(kept.len(), 1, "the partial download is kept");
+    let kept = kept.into_iter().next().unwrap().unwrap();
+    let have = store
+        .remote()
+        .local(kept.hash_and_format())
+        .await
+        .unwrap()
+        .local_bytes();
+    assert!(have > 0, "some bytes arrived before the cut");
+
+    b.core.set_contact_blocked(&a.id(), false).unwrap();
+    let (a_id, b_id) = (a.id(), b.id());
+    a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
+        .await;
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+    let again = b.core.resend(&sent).await.unwrap();
+    let got = a.incoming().await;
+    let first = a.progress(&got).await;
+    assert!(
+        first >= have.min(item.size),
+        "{first} < {have}: started over"
+    );
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("resume.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// 1 GiB over loopback. Slow and disk-heavy (about 3 GiB of temp files), so it
+/// only runs on request: `cargo test -p waft-core a_gigabyte -- --ignored`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "writes about 3 GiB of temp files"]
+async fn a_gigabyte_arrives_intact() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("gigabyte.bin", 1024);
+    let sent = b
+        .core
+        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("gigabyte.bin", &item));
 
     a.core.shutdown().await;
     b.core.shutdown().await;
