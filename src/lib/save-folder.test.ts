@@ -183,3 +183,28 @@ test('asking whether a file exists creates no folders', async () => {
 	await sink.open('Trip/a.jpg')
 	expect(folder.created).toEqual(['Trip'])
 })
+
+test('an offer accepted without a click says when the folder needs permission again', async () => {
+	await (await load()).chooseSaveFolder()
+	folder.permission = 'prompt'
+
+	// After a reload nothing has asked yet, and an auto-accepted offer can't.
+	const page = await load()
+	const unavailable = vi.fn()
+	const sink = await page.createBrowserSink(unavailable)
+	expect(unavailable).toHaveBeenCalledExactlyOnceWith('Photos')
+	await sink.open('a.jpg')
+	expect(folder.written).toEqual([])
+})
+
+test('a folder the user was just asked about is not warned about twice', async () => {
+	await (await load()).chooseSaveFolder()
+	folder.permission = 'prompt'
+	folder.answer = 'denied'
+
+	const page = await load()
+	expect(await page.allowSaveFolder()).toBe('Photos')
+	const unavailable = vi.fn()
+	await page.createBrowserSink(unavailable)
+	expect(unavailable).not.toHaveBeenCalled()
+})

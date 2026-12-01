@@ -132,6 +132,8 @@ async function usable(root: SaveFolder, ask: boolean) {
 
 // The permission prompt a click started; a receive waits for its answer.
 let permissionPrompt: Promise<unknown> = Promise.resolve()
+// Whether a click has asked yet: its caller says if the folder is unusable.
+let asked = false
 
 /**
  * Call from the click that starts a receive: after a reload the browser wants the
@@ -139,6 +141,7 @@ let permissionPrompt: Promise<unknown> = Promise.resolve()
  * Resolves to the folder's name if files will go to downloads instead.
  */
 export function allowSaveFolder(): Promise<string | undefined> {
+	asked = true
 	const answer = remembered().then(async (root) =>
 		root && !(await usable(root, true)) ? root.name : undefined
 	)
@@ -291,12 +294,20 @@ function downloadSink(): BrowserSink {
 	}
 }
 
-/** The sink for a receive that's starting now. */
-export async function createBrowserSink(): Promise<BrowserSink> {
+/**
+ * The sink for a receive that's starting now. A receive accepted without a click
+ * (a trusted contact) can't ask for the folder again, so when the remembered
+ * folder isn't usable and no click said so, `onFallback` gets its name.
+ */
+export async function createBrowserSink(
+	onFallback?: (folder: string) => void
+): Promise<BrowserSink> {
 	// A small receive can finish while the permission prompt is still open.
 	await permissionPrompt
 	const root = await remembered()
-	return root && (await usable(root, false)) ? folderSink(root) : downloadSink()
+	if (root && (await usable(root, false))) return folderSink(root)
+	if (root && !asked) onFallback?.(root.name)
+	return downloadSink()
 }
 
 // ---------- a store-only zip, enough to bundle a receive into one download ----------
