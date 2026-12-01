@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, ticket/32-updater]
+    branches: [main]
   pull_request:
 
 env:
