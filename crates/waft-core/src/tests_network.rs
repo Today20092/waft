@@ -247,7 +247,14 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     .await;
 
     let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
-    assert_eq!(row.route, Some(Route::Local), "two devices on one LAN");
+    // Both test devices run on one host, so a path can go through the host's
+    // own VPN address (Tailscale's 100.64/10), which is rightly `direct`.
+    // What must hold: the bytes never went through the relay.
+    assert!(
+        matches!(row.route, Some(Route::Local | Route::Direct)),
+        "{:?}",
+        row.route
+    );
     assert_eq!(row.sources, vec![item]);
 
     let received = a.core.history().into_iter().find(|h| h.id == got).unwrap();
@@ -380,13 +387,14 @@ async fn a_stranger_is_refused() {
     stranger.core.shutdown().await;
 }
 
-/// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list, and
-/// returns its first reply.
+/// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list
+/// (and `addr` as the fallback address), and returns the first reply.
 async fn raw_offer(
     b: &Device,
     to: &ContactId,
     items: &[SendItem],
     claimed: Vec<ItemSummary>,
+    addr: Option<iroh::EndpointAddr>,
 ) -> String {
     let peer = net::parse_id(&to.0).unwrap();
     let content = b.core.inner.import(items).await.unwrap();
@@ -397,7 +405,7 @@ async fn raw_offer(
         transfer: TransferId::random(),
         items: claimed,
         root: content.root.to_string(),
-        addr: b.core.inner.node.endpoint.addr(),
+        addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
     });
     wire::write(&mut send, &offer).await.unwrap();
     let reply: wire::Reply = wire::read(&mut recv).await.unwrap();
@@ -416,16 +424,22 @@ async fn a_forged_offer_is_refused() {
         }]
     };
     assert_eq!(
-        raw_offer(&b, &a_id, &items, lie("real.txt", 1)).await,
+        raw_offer(&b, &a_id, &items, lie("real.txt", 1), None).await,
         "Refused"
     );
     assert_eq!(
-        raw_offer(&b, &a_id, &items, lie("cute.jpg", 12)).await,
+        raw_offer(&b, &a_id, &items, lie("cute.jpg", 12), None).await,
         "Refused"
     );
     assert_eq!(
-        raw_offer(&b, &a_id, &items, lie("CON.txt", 12)).await,
+        raw_offer(&b, &a_id, &items, lie("CON.txt", 12), None).await,
         "Refused"
+    );
+    let elsewhere: iroh::EndpointAddr = iroh::SecretKey::generate().public().into();
+    assert_eq!(
+        raw_offer(&b, &a_id, &items, lie("real.txt", 12), Some(elsewhere)).await,
+        "Refused",
+        "the fallback address must be the sender's"
     );
     assert!(a.core.history().is_empty());
 
@@ -440,7 +454,10 @@ async fn a_forged_offer_is_refused() {
         a.core.respond_to_offer(&offer.id, false).unwrap();
         offer
     };
-    let (offer, reply) = tokio::join!(asked, raw_offer(&b, &a_id, &items, lie("real.txt", 12)));
+    let (offer, reply) = tokio::join!(
+        asked,
+        raw_offer(&b, &a_id, &items, lie("real.txt", 12), None)
+    );
     assert_eq!(reply, "Refused", "declined by the user");
     assert_eq!(offer.items, lie("real.txt", 12));
     assert_eq!(offer.from, b.id());

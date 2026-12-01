@@ -263,7 +263,10 @@ impl Contacts {
                 Some((old, old_preferred))
                     if old.close_reason().is_none() && old.stable_id() != conn.stable_id() =>
                 {
-                    if preferred && !old_preferred {
+                    // A newer link of the same kind (a reconnect from the same
+                    // side) replaces the old one; only the other side's
+                    // simultaneous dial loses.
+                    if keep_new(preferred, *old_preferred) {
                         old.close(0u32.into(), b"duplicate");
                         links.insert(peer, (conn, preferred));
                     } else {
@@ -409,6 +412,12 @@ impl Contacts {
         self.events.emit(CoreEvent::Contacts(next));
         Ok(())
     }
+}
+
+/// Between two live links to one contact: keep the new one unless the old one
+/// is the preferred kind and the new one isn't.
+fn keep_new(new_preferred: bool, old_preferred: bool) -> bool {
+    new_preferred >= old_preferred
 }
 
 /// A name with something visible in it, after [`text::clean_name`].
@@ -1020,6 +1029,17 @@ mod tests {
             "0 isn't in the alphabet"
         );
         assert!(normalize_code("ABC").is_err());
+    }
+
+    #[test]
+    fn a_reconnect_replaces_the_old_link_but_a_crossed_dial_loses() {
+        assert!(keep_new(true, true), "same side reconnected");
+        assert!(keep_new(false, false), "same side reconnected");
+        assert!(keep_new(true, false), "the preferred link wins");
+        assert!(
+            !keep_new(false, true),
+            "the other side's crossed dial loses"
+        );
     }
 
     #[test]

@@ -226,6 +226,11 @@ impl Backoff {
     fn forget(&mut self, id: &OutboxId) {
         self.next.remove(id);
     }
+
+    /// Drops entries that left the Outbox.
+    fn retain(&mut self, keep: impl Fn(&OutboxId) -> bool) {
+        self.next.retain(|id, _| keep(id));
+    }
 }
 
 /// Delivers queued entries: on presence changes and on a timer, with backoff
@@ -279,19 +284,34 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
             continue;
         }
         // A delivery whose end this loop can't have seen (events skipped while
-        // lagging, or not started by it) and that no longer runs goes back to the queue.
+        // lagging, or not started by it) and that no longer runs: History has
+        // its outcome if it finished; otherwise it goes back to the queue.
         for entry in this.outbox.list() {
             if let OutboxState::Delivering { transfer } = &entry.state
                 && (lagged || !deliveries.contains_key(transfer))
                 && !this.transfers.is_running(transfer)
             {
                 deliveries.remove(transfer);
-                this.outbox.set_state(&entry.id, OutboxState::Queued);
-                backoff.failed(&entry.id, now);
+                let outcome = this.history.get(transfer).map(|h| h.outcome);
+                match outcome {
+                    Some(outcome) => {
+                        this.outbox.finished(transfer, &outcome);
+                        if outcome == TransferOutcome::Completed {
+                            backoff.forget(&entry.id);
+                        } else {
+                            backoff.failed(&entry.id, now);
+                        }
+                    }
+                    None => {
+                        this.outbox.set_state(&entry.id, OutboxState::Queued);
+                        backoff.failed(&entry.id, now);
+                    }
+                }
             }
         }
         let entries = this.outbox.list();
         imported.retain(|id, _| entries.iter().any(|e| &e.id == id));
+        backoff.retain(|id| entries.iter().any(|e| &e.id == id));
         let online: Vec<ContactId> = this
             .contacts
             .list()
@@ -379,6 +399,9 @@ mod tests {
         assert_eq!(backoff.next[&id].1, RETRY_MAX);
         backoff.forget(&id);
         assert!(backoff.ready(&id, now));
+        backoff.failed(&id, now);
+        backoff.retain(|_| false);
+        assert!(backoff.next.is_empty(), "entries that left are pruned");
     }
 
     #[test]
