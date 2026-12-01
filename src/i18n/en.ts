@@ -192,7 +192,11 @@ export const en = {
 	'contacts.add.deviceNote':
 		'Scan this with your other device, or open the link there.',
 	'contacts.add.noCode': "Couldn't make a code right now.",
-	'contacts.add.pastePlaceholder': 'Enter their code',
+	'contacts.add.pastePlaceholder': 'Enter their code or link',
+	'contacts.add.codeTitle': 'Or give them this code',
+	'contacts.add.codeNote':
+		'They enter it on their device. It works once and expires in 10 minutes.',
+	'contacts.add.copyCode': 'Copy code',
 	'contacts.add.join': 'Add',
 	'contacts.add.copied': 'Copied',
 	'contacts.add.added': '{name} added',
