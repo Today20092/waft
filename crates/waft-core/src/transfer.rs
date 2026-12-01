@@ -1104,12 +1104,15 @@ impl Inner {
         };
         let result = tokio::select! {
             r = work => r,
-            () = cancelled(cancel) => {
-                // Cancelled on purpose: nothing to resume, let the data go.
-                let _ = store.tags().delete(&tag).await;
-                return TransferOutcome::Cancelled;
-            }
+            () = cancelled(cancel) => Err(CoreError::invalid("cancelled")),
         };
+        // `work` can fail from the same cancel first (the conflict question
+        // watches it too), so ask the flag, not which branch won.
+        if result.is_err() && *cancel.borrow() {
+            // Cancelled on purpose: nothing to resume, let the data go.
+            let _ = store.tags().delete(&tag).await;
+            return TransferOutcome::Cancelled;
+        }
         match result {
             Ok(()) => {
                 self.transfers
