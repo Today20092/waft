@@ -504,7 +504,7 @@ impl Inner {
                         RecipientState::Failed { error } => Some(error),
                         _ => None,
                     })
-                    .unwrap_or_else(|| CoreError::invalid("the recipient declined"));
+                    .unwrap_or_else(declined);
                 TransferOutcome::Failed { error }
             };
             inner
@@ -1579,6 +1579,12 @@ fn default_sink() -> ReceiveSink {
 /// reason for closing, so none of it is passed on.
 fn stopped<E>(_: E) -> CoreError {
     CoreError::network("the download stopped")
+}
+
+/// How a send ends when the only recipient said no. The Outbox tells a "no"
+/// (dropped) from a failure (retried) by this.
+pub(crate) fn declined() -> CoreError {
+    CoreError::invalid("the recipient declined")
 }
 
 /// What a streamed receive may still take: the total the sender offered.
