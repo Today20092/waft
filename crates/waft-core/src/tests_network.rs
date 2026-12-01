@@ -125,11 +125,21 @@ impl Platform for TestPlatform {
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
         Box::pin(async move {
             match source {
-                // `mem:<text>` stands in for a browser `File`: its bytes, in memory.
+                // `mem:<text>` stands in for a browser `File`.
                 ItemSource::Path { path } => Ok(match path.strip_prefix("fd:") {
                     Some(path) => ItemData::File(std::fs::File::open(path).unwrap()),
                     None => match path.strip_prefix("mem:") {
-                        Some(text) => ItemData::Bytes(text.as_bytes().to_vec()),
+                        // Read in two chunks, as a browser `File` streams.
+                        Some(text) => {
+                            let (tx, chunks) = tokio::sync::mpsc::channel(2);
+                            let (one, two) = text.as_bytes().split_at(text.len() / 2);
+                            tx.try_send(Ok(one.to_vec())).unwrap();
+                            tx.try_send(Ok(two.to_vec())).unwrap();
+                            ItemData::Chunks {
+                                size: text.len() as u64,
+                                chunks,
+                            }
+                        }
                         None => ItemData::Path(path.into()),
                     },
                 }),

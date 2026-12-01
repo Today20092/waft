@@ -572,6 +572,7 @@ impl Inner {
             let source = ItemSource::Path { path };
             let (size, files) = match self.platform.read_item(source.clone()).await? {
                 ItemData::Bytes(bytes) => (bytes.len() as u64, None),
+                ItemData::Chunks { size, .. } => (size, None),
                 #[cfg(not(target_family = "wasm"))]
                 ItemData::File(file) => (file.metadata().map_err(CoreError::platform)?.len(), None),
                 // shortcut: walks on the async thread, as `import` does; use
@@ -609,7 +610,7 @@ impl Inner {
             // A browser file inside a picked folder is named by its path
             // ("Trip/a.jpg") and shows as one item, the folder.
             let top = match &data {
-                ItemData::Bytes(_) if name.contains('/') => {
+                ItemData::Bytes(_) | ItemData::Chunks { .. } if name.contains('/') => {
                     safe_relative_path(name)?;
                     name.split('/').next().unwrap_or(name)
                 }
@@ -627,6 +628,12 @@ impl Inner {
                         .temp_tag()
                         .await
                         .map_err(CoreError::storage)?;
+                    collection.push(name.to_owned(), tag.hash());
+                    tags.push(tag);
+                }
+                ItemData::Chunks { size: len, chunks } => {
+                    size = len;
+                    let tag = add_chunks(store, chunks).await?;
                     collection.push(name.to_owned(), tag.hash());
                     tags.push(tag);
                 }
@@ -1806,13 +1813,13 @@ async fn move_out(
 #[cfg(not(target_family = "wasm"))]
 async fn add_open_file(store: &iroh_blobs::api::Store, mut file: std::fs::File) -> Result<TempTag> {
     use std::io::Read;
-    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<bytes::Bytes>>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
     tokio::task::spawn_blocking(move || {
         let mut buf = vec![0; 256 * 1024];
         loop {
             let chunk = match file.read(&mut buf) {
                 Ok(0) => return,
-                Ok(n) => Ok(bytes::Bytes::copy_from_slice(&buf[..n])),
+                Ok(n) => Ok(buf[..n].to_vec()),
                 Err(e) => Err(e),
             };
             let failed = chunk.is_err();
@@ -1821,8 +1828,18 @@ async fn add_open_file(store: &iroh_blobs::api::Store, mut file: std::fs::File) 
             }
         }
     });
+    add_chunks(store, rx).await
+}
+
+/// Adds a stream of chunks to the store as one blob.
+async fn add_chunks(
+    store: &iroh_blobs::api::Store,
+    rx: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+) -> Result<TempTag> {
     let chunks = n0_future::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|chunk| (chunk, rx))
+        rx.recv()
+            .await
+            .map(|chunk| (chunk.map(bytes::Bytes::from), rx))
     });
     store
         .add_stream(chunks)
