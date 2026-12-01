@@ -1218,6 +1218,7 @@ impl Inner {
                 .await
                 .map_err(CoreError::storage)?
                 .local_bytes();
+            self.check_room(&sink, fetch.total.saturating_sub(local))?;
             let mut progress = store.remote().fetch(conn, content).stream();
             let mut last = Instant::now();
             while let Some(item) = progress.next().await {
@@ -1479,6 +1480,26 @@ impl Inner {
         self.export(id, &dir, files, cancel).await
     }
 
+    /// Fails early when the store's disk, or the folder's, can't hold the rest.
+    fn check_room(&self, sink: &ReceiveSink, needed: u64) -> Result<()> {
+        let folder = match sink {
+            ReceiveSink::Directory { path } => Some(std::path::PathBuf::from(path)),
+            ReceiveSink::DownloadDir => match self.settings.get().download_dir {
+                DownloadDir::Path { path } => Some(path.into()),
+                DownloadDir::Default => self.platform.download_dir(),
+            },
+            ReceiveSink::Browser => None,
+        };
+        // A content:// folder has no path to ask about.
+        let folder = folder.filter(|f| !f.to_string_lossy().starts_with("content://"));
+        let free: Vec<_> = [self.platform.data_dir(), folder]
+            .iter()
+            .flatten()
+            .map(|p| free_space(p))
+            .collect();
+        check_room(needed, &free)
+    }
+
     /// Asks keep-both-or-replace when `taken` isn't empty; `true` means replace.
     async fn ask_conflict(
         &self,
@@ -1649,6 +1670,60 @@ impl Budget {
             .ok_or_else(|| CoreError::network("the sender sent more than it offered"))?;
         Ok(())
     }
+}
+
+/// Refuses a receive of `needed` bytes when any disk it lands on (each `free`,
+/// `None` when unknown) lacks room for the data plus its hash tree.
+fn check_room(needed: u64, free: &[Option<u64>]) -> Result<()> {
+    // The store keeps a hash tree of about 1/256 of the data beside it.
+    let with_tree = needed.saturating_add(needed / 256);
+    match free.iter().flatten().find(|&&f| f < with_tree) {
+        Some(&f) => Err(CoreError::storage(format!(
+            "not enough free space: this needs {}, and the disk has {} free",
+            gigabytes(with_tree),
+            gigabytes(f)
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn gigabytes(n: u64) -> String {
+    format!("{:.1} GB", n as f64 / 1e9)
+}
+
+/// Bytes free on the disk holding `path` (or its nearest existing parent).
+#[cfg(unix)]
+fn free_space(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = path.ancestors().find(|p| p.exists())?;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid C string and `stat` a writable statvfs.
+    (unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0)
+        .then(|| u64::from(stat.f_bavail) * u64::from(stat.f_frsize))
+}
+
+#[cfg(windows)]
+fn free_space(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let path = path.ancestors().find(|p| p.exists())?;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: `wide` is NUL-terminated and `free` a writable u64.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn free_space(_: &std::path::Path) -> Option<u64> {
+    None
 }
 
 /// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
@@ -1899,6 +1974,23 @@ mod tests {
                 *lock(&self.recorded) = Some(self.history.get(&self.id).is_some());
             }
         }
+    }
+
+    #[test]
+    fn a_receive_needs_room_on_every_disk_it_touches() {
+        // Room for the data plus its ~0.4% hash tree.
+        assert!(check_room(1_000_000_000, &[Some(1_010_000_000)]).is_ok());
+        let err = check_room(1_000_000_000, &[Some(2_000_000_000), Some(900_000_000)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("1.0 GB") && err.contains("0.9 GB free"),
+            "{err}"
+        );
+        // Exactly the data with no room for the tree is too little.
+        assert!(check_room(1_000_000_000, &[Some(1_000_000_000)]).is_err());
+        // An unknown disk doesn't block.
+        assert!(check_room(u64::MAX / 2, &[None]).is_ok());
     }
 
     #[test]

@@ -7080,6 +7080,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "iroh-mdns-address-lookup",
+ "libc",
  "n0-future",
  "serde",
  "serde_json",
@@ -7089,6 +7090,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "web-time",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
