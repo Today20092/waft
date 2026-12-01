@@ -5,6 +5,7 @@
 mod android;
 mod external;
 mod firewall;
+mod notification_text;
 mod platform;
 #[cfg(desktop)]
 mod tray;
@@ -376,6 +377,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::open_firewall_settings,
         ])
         .events(collect_events![CoreUpdate, external::ExternalItems])
+        // The browser build words notifications in the page.
+        .typ::<waft_core::Notification>()
         .error_handling(ErrorHandlingMode::Result)
         // Byte counts stay far below 2^53.
         .dangerously_cast_bigints_to_number()

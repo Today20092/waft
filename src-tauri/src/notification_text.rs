@@ -1,0 +1,118 @@
+//! Words a core [`Notification`] for the desktop and Android shells, with the
+//! same strings the UI uses (`src/i18n`).
+
+use serde_json::Value;
+use waft_core::{CoreError, Notification};
+
+/// English: the fallback, and so far the only language.
+const EN: &str = include_str!("../../src/i18n/notify.en.json");
+
+/// The title and body to show. Each message has at most one placeholder, so a
+/// peer's name is never read as another one.
+pub fn text(note: &Notification) -> (String, String) {
+    let en: Value = serde_json::from_str(EN).unwrap_or_default();
+    let t = |key: &str| en[key].as_str().unwrap_or(key).to_owned();
+    let items = |count: u32| {
+        let form = if count == 1 { "one" } else { "other" };
+        let message = en["notify.items"][form].as_str().unwrap_or_default();
+        message.replace("{count}", &count.to_string())
+    };
+    match note {
+        Notification::IncomingOffer { name, count } => {
+            let name = name.clone().unwrap_or_else(|| t("notify.nearbyDevice"));
+            let title = t("notify.incomingOffer.title").replace("{name}", &name);
+            (title, items(*count))
+        }
+        Notification::PairRequest { name } => (
+            t("notify.pairRequest.title"),
+            t("notify.pairRequest.body").replace("{name}", name),
+        ),
+        Notification::Received { count } => (t("notify.received.title"), items(*count)),
+        Notification::Sent { count } => (t("notify.sent.title"), items(*count)),
+        Notification::TransferFailed { error } => {
+            let (key, var, value) = match error {
+                CoreError::NotFound { what } => ("notFound", "{what}", what),
+                CoreError::InvalidInput { reason } => ("invalidInput", "{reason}", reason),
+                CoreError::Unimplemented { feature } => ("unimplemented", "{feature}", feature),
+                CoreError::Storage { reason } => ("storage", "{reason}", reason),
+                CoreError::Network { reason } => ("network", "{reason}", reason),
+                CoreError::Platform { reason } => ("platform", "{reason}", reason),
+            };
+            let body = t(&format!("notify.error.{key}")).replace(var, value);
+            (t("notify.transferFailed.title"), body)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use waft_core::{CoreError, Notification};
+
+    use super::text;
+
+    #[test]
+    fn every_key_is_worded_from_the_ui_strings() {
+        let failed = |error| Notification::TransferFailed { error };
+        let reason = || "why".to_owned();
+        for (note, title, body) in [
+            (
+                Notification::IncomingOffer {
+                    name: Some("Sam".into()),
+                    count: 1,
+                },
+                "Sam wants to send you files",
+                "1 item",
+            ),
+            (
+                Notification::IncomingOffer {
+                    name: None,
+                    count: 3,
+                },
+                "A nearby device wants to send you files",
+                "3 items",
+            ),
+            (
+                // A peer's name is text, never a template.
+                Notification::PairRequest {
+                    name: "{name} {count}".into(),
+                },
+                "Pair request",
+                "{name} {count} wants to pair with this device",
+            ),
+            (Notification::Received { count: 0 }, "Received", "0 items"),
+            (Notification::Sent { count: 1 }, "Sent", "1 item"),
+            (
+                failed(CoreError::NotFound { what: reason() }),
+                "Transfer failed",
+                "why not found",
+            ),
+            (
+                failed(CoreError::InvalidInput { reason: reason() }),
+                "Transfer failed",
+                "invalid input: why",
+            ),
+            (
+                failed(CoreError::Unimplemented { feature: reason() }),
+                "Transfer failed",
+                "why is not implemented yet",
+            ),
+            (
+                failed(CoreError::Storage { reason: reason() }),
+                "Transfer failed",
+                "storage failed: why",
+            ),
+            (
+                failed(CoreError::Network { reason: reason() }),
+                "Transfer failed",
+                "network failed: why",
+            ),
+            (
+                failed(CoreError::Platform { reason: reason() }),
+                "Transfer failed",
+                "platform failed: why",
+            ),
+        ] {
+            assert_eq!(text(&note), (title.to_owned(), body.to_owned()), "{note:?}");
+        }
+    }
+}

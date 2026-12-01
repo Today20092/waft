@@ -30,5 +30,5 @@ iroh-blobs = { version = "0.104.1", default-features = false }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 tempfile = "3"
