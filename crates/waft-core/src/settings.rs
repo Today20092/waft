@@ -8,11 +8,9 @@ use specta::Type;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::platform::{Storage, load_json, lock, save_json};
+use crate::text;
 
 const KEY: &str = "settings";
-const MAX_NAME_CHARS: usize = 64;
-/// Room for a ~256px JPEG or WebP as a data URL.
-const MAX_PHOTO_BYTES: usize = 256 * 1024;
 
 /// Who can see this device in Nearby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -117,13 +115,13 @@ impl SettingsStore {
         let mut current = lock(&self.current);
         let mut next = current.clone();
         if let Some(name) = patch.device_name {
-            let name = name.trim();
-            if name.chars().count() > MAX_NAME_CHARS {
+            if name.trim().chars().count() > text::MAX_NAME_CHARS {
                 return Err(CoreError::invalid(format!(
-                    "device name is longer than {MAX_NAME_CHARS} characters"
+                    "device name is longer than {} characters",
+                    text::MAX_NAME_CHARS
                 )));
             }
-            next.device_name = name.to_owned();
+            next.device_name = text::clean_name(&name);
         }
         if let Some(DownloadDir::Path { path }) = &patch.download_dir
             && path.trim().is_empty()
@@ -133,9 +131,9 @@ impl SettingsStore {
         if let Some(photo) = patch.photo {
             if photo.is_empty() {
                 next.photo = None;
-            } else if !photo.starts_with("data:image/") || photo.len() > MAX_PHOTO_BYTES {
+            } else if !text::valid_photo(&photo) {
                 return Err(CoreError::invalid(
-                    "a photo must be an image of at most 256 KB",
+                    "a photo must be a PNG, JPEG or WebP of at most 256 KB",
                 ));
             } else {
                 next.photo = Some(photo);

@@ -6,17 +6,52 @@ use iroh::endpoint::{RecvStream, SendStream};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use std::time::Duration;
+
 use crate::error::{CoreError, Result};
+use crate::text;
 use crate::transfer::{ItemSummary, TransferId};
 
-/// Big enough for a ~256px profile photo as a data URL.
-const MAX_MESSAGE: usize = 1 << 20;
+/// Room for a profile photo (256 KB as a data URL) and its JSON framing.
+const MAX_MESSAGE: usize = 384 * 1024;
+/// How long the rest of a message may take once its length has arrived.
+const BODY_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(30)
+};
+/// A message body is read in steps of this, so a claimed length costs nothing
+/// until the bytes really arrive.
+const READ_STEP: usize = 16 * 1024;
 
-/// What a device tells others about itself.
+/// What a device tells others about itself. Cleaned when received: the name
+/// loses hidden characters and length, a photo that isn't a small PNG, JPEG or
+/// WebP data URL is dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "UncheckedProfile")]
 pub(crate) struct Profile {
     pub name: String,
     pub photo: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UncheckedProfile {
+    name: String,
+    photo: Option<String>,
+}
+
+impl From<UncheckedProfile> for Profile {
+    fn from(raw: UncheckedProfile) -> Self {
+        let name = text::clean_name(&raw.name);
+        Self {
+            name: if name.is_empty() {
+                "Device".into()
+            } else {
+                name
+            },
+            photo: raw.photo.filter(|p| text::valid_photo(p)),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -66,6 +101,8 @@ pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Resul
     send.write_all(&body).await.map_err(CoreError::network)
 }
 
+/// Reads one message. Waiting for it to start has no limit (an answer can take
+/// a person's time); once started it must be small and arrive promptly.
 pub(crate) async fn read<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
     let mut len = [0u8; 4];
     recv.read_exact(&mut len)
@@ -75,9 +112,80 @@ pub(crate) async fn read<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T
     if len > MAX_MESSAGE {
         return Err(CoreError::network("control message too large"));
     }
-    let mut body = vec![0; len];
-    recv.read_exact(&mut body)
-        .await
-        .map_err(CoreError::network)?;
+    let body = n0_future::time::timeout(BODY_TIMEOUT, async {
+        let mut body = Vec::new();
+        while body.len() < len {
+            let start = body.len();
+            body.resize((start + READ_STEP).min(len), 0);
+            recv.read_exact(&mut body[start..])
+                .await
+                .map_err(CoreError::network)?;
+        }
+        Ok::<_, CoreError>(body)
+    })
+    .await
+    .map_err(|_| CoreError::network("control message too slow"))??;
     serde_json::from_slice(&body).map_err(CoreError::network)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{CONTROL_ALPN, relay_mode};
+
+    /// What `read` makes of `bytes` arriving on a fresh stream.
+    async fn read_raw(bytes: Vec<u8>) -> Result<Request> {
+        let endpoint = || {
+            iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(relay_mode())
+                .alpns(vec![CONTROL_ALPN.to_vec()])
+                .bind()
+        };
+        let (a, b) = (endpoint().await.unwrap(), endpoint().await.unwrap());
+        let b_addr = b.addr();
+        let server = tokio::spawn(async move {
+            let conn = b.accept().await.unwrap().await.unwrap();
+            let (_send, mut recv) = conn.accept_bi().await.unwrap();
+            let result = read::<Request>(&mut recv).await;
+            (result, b)
+        });
+        let conn = a.connect(b_addr, CONTROL_ALPN).await.unwrap();
+        let (mut send, _recv) = conn.open_bi().await.unwrap();
+        send.write_all(&bytes).await.unwrap();
+        let (result, _b) = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("dropped in time")
+            .unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn oversized_and_stalled_messages_are_dropped() {
+        let huge = (10u32 << 20).to_be_bytes().to_vec();
+        let err = read_raw(huge).await.unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+
+        let mut stalled = 100u32.to_be_bytes().to_vec();
+        stalled.extend_from_slice(br#"{"Hello""#);
+        let err = read_raw(stalled).await.unwrap_err();
+        assert!(err.to_string().contains("too slow"), "{err}");
+
+        let mut ok = Vec::new();
+        let body = br#"{"Hello":{"name":"A","photo":null}}"#;
+        ok.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        ok.extend_from_slice(body);
+        assert!(matches!(read_raw(ok).await.unwrap(), Request::Hello(_)));
+    }
+
+    #[test]
+    fn hostile_profiles_are_cleaned() {
+        // JSON escapes: a right-to-left override, a NUL and a zero-width space.
+        let p: Profile =
+            serde_json::from_str(r#"{"name":"\u202Egnp.exe\u0000","photo":"javascript:alert(1)"}"#)
+                .unwrap();
+        assert_eq!(p.name, "gnp.exe");
+        assert_eq!(p.photo, None);
+        let p: Profile = serde_json::from_str(r#"{"name":"\u200b","photo":null}"#).unwrap();
+        assert_eq!(p.name, "Device");
+    }
 }

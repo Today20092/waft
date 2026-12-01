@@ -17,6 +17,7 @@ mod platform;
 mod settings;
 #[cfg(test)]
 mod tests_network;
+mod text;
 mod transfer;
 mod wire;
 

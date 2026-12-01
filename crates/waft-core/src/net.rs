@@ -51,6 +51,8 @@ impl Node {
         // Presence holds one control connection per contact; keep it from idling out.
         let quic = iroh::endpoint::QuicTransportConfig::builder()
             .keep_alive_interval(Duration::from_secs(10))
+            // Requests are short and offers few; a peer can't open streams without end.
+            .max_concurrent_bidi_streams(32u32.into())
             .build();
         let endpoint = Endpoint::builder(presets::N0)
             .relay_mode(relay_mode())
