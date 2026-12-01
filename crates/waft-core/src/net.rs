@@ -182,9 +182,10 @@ pub(crate) fn parse_id(id: &str) -> Result<EndpointId> {
 }
 
 /// Which route a path takes, given this device's own addresses. `Local` is a
-/// direct path to a private, link-local or unique-local address, to a global
-/// IPv6 address in one of our own /64 prefixes (the same LAN), or to our own
-/// public IPv4 address (behind the same router).
+/// direct path to a private, link-local or unique-local address, or to a global
+/// IPv6 address in one of our own /64 prefixes (the same LAN). A public IPv4
+/// address equal to ours proves nothing: carrier and campus NATs share one
+/// among strangers.
 pub(crate) fn route_of(addr: &TransportAddr, ours: &[IpAddr]) -> Route {
     let TransportAddr::Ip(addr) = addr else {
         return Route::Relay;
@@ -192,7 +193,6 @@ pub(crate) fn route_of(addr: &TransportAddr, ours: &[IpAddr]) -> Route {
     let ip = addr.ip();
     let same_lan = ours.iter().any(|mine| match (ip, mine) {
         (IpAddr::V6(theirs), IpAddr::V6(mine)) => theirs.segments()[..4] == mine.segments()[..4],
-        (IpAddr::V4(theirs), IpAddr::V4(mine)) => theirs == *mine,
         _ => false,
     });
     if is_local(ip) || same_lan {
@@ -582,8 +582,8 @@ mod tests {
         );
         assert_eq!(
             route_of(&ip("203.0.113.7"), &ours),
-            Route::Local,
-            "our own router"
+            Route::Direct,
+            "a shared public IPv4 isn't a LAN"
         );
         assert_eq!(route_of(&ip("203.0.113.8"), &ours), Route::Direct);
     }
