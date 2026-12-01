@@ -59,7 +59,7 @@ function peerOf(
 		if (contact) return toFace(contact)
 	}
 	if (peer?.kind === 'link') return { name: t('sendScreen.someoneWithLink') }
-	return { name: t('history.row.unknownDevice') }
+	return { name: record.peerName ?? t('history.row.unknownDevice') }
 }
 
 export function HistoryPage2() {

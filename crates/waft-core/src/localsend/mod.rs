@@ -58,11 +58,11 @@ pub(crate) struct Info {
     pub announce: Option<bool>,
 }
 
-/// Where a LocalSend device listens, and who it must prove to be.
+/// Where a LocalSend device listens, and who it must prove to be. Always
+/// HTTPS: Nearby doesn't list HTTP-only devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Peer {
     pub addr: SocketAddr,
-    pub https: bool,
     /// Checked against its certificate during the TLS handshake.
     pub fingerprint: String,
 }
@@ -71,7 +71,6 @@ impl Peer {
     pub(crate) fn of(info: &Info, ip: IpAddr) -> Self {
         Self {
             addr: SocketAddr::new(ip, info.port.unwrap_or(PORT)),
-            https: info.protocol.as_deref() != Some("http"),
             fingerprint: info.fingerprint.clone(),
         }
     }
@@ -180,6 +179,15 @@ pub(crate) async fn run(inner: Weak<Inner>) {
     }
 }
 
+/// Whether `ip` is on this device's networks (private, link-local or
+/// loopback): LocalSend is for the local network only.
+fn is_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
 /// Percent-encodes a query value (RFC 3986 unreserved characters pass).
 fn encode(value: &str) -> String {
     let mut out = String::new();
@@ -235,6 +243,23 @@ mod tests {
     }
 
     #[test]
+    fn only_local_addresses_count() {
+        for ip in [
+            "192.168.1.5",
+            "10.0.0.1",
+            "169.254.1.1",
+            "127.0.0.1",
+            "fe80::1",
+            "fd00::1",
+        ] {
+            assert!(is_local(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "100.71.29.14", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!is_local(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
     fn announcements_parse_with_missing_optional_fields() {
         let raw = br#"{"alias":"Nice Orange","version":"2.0","deviceModel":null,
             "deviceType":"mobile","fingerprint":"AB","port":53317,"protocol":"https",
@@ -243,7 +268,6 @@ mod tests {
         assert_eq!(info.announce, Some(true));
         let peer = Peer::of(&info, "192.168.1.5".parse().unwrap());
         assert_eq!(peer.addr, "192.168.1.5:53317".parse().unwrap());
-        assert!(peer.https);
         // The legacy `/register` answer has no port or protocol.
         let answer: Info = serde_json::from_slice(br#"{"alias":"B","fingerprint":"x"}"#).unwrap();
         assert_eq!(Peer::of(&answer, peer.addr.ip()).addr.port(), PORT);

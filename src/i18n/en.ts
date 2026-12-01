@@ -176,7 +176,6 @@ export const en = {
 	'contacts.add.linkFailed': "Couldn't use that link",
 	'contacts.add.onThisNetwork': 'On this network',
 	'contacts.add.localSendNote': 'Send to it from the Send screen',
-	'nearby.localSend': 'LocalSend',
 	'contacts.add.nearbyNote': "They'll see a request and a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
 	'contacts.add.nearbyNotSupported': "Nearby doesn't work in a browser",
@@ -200,6 +199,7 @@ export const en = {
 	'contacts.request.codeHint': 'Check {name} sees the same code.',
 	'contacts.verify.title': 'Compare codes',
 	'contacts.verify.codeHint': 'Check {name} sees the same code.',
+	'nearby.localSend': 'LocalSend',
 	'pairing.verification.description': 'Waiting for {name} to accept.',
 	'pairing.verification.unavailable':
 		"Couldn't show a code. Ask {name} to accept if they trust it.",
