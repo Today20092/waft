@@ -6,7 +6,7 @@ on:
     inputs:
       version:
         description: Version to stamp before building; empty keeps the checked-in one
-        default: ''
+        default: ""
         type: string
 
 env:

@@ -83,6 +83,15 @@ echo "== the keyring is locked and stays locked: never a new identity"
 launch "$home" "$locked"
 [ ! -e "$(key "$home")" ] || fail "a second device key was made while the real one was locked"
 
+echo "== locked, but a key file exists: use it"
+mkdir -p "$(dirname "$(key "$home")")"
+head -c 32 /dev/urandom >"$(key "$home")"
+cp "$(key "$home")" "$work/file.key"
+launch "$home" "$locked"
+running
+grep -q 'waft: the OS keychain is unavailable' "$work/log" || fail "no fallback log line"
+cmp "$(key "$home")" "$work/file.key" || fail "the key file changed"
+
 echo "== a Secret Service that refuses writes: fall back and keep that key"
 home=$work/refusing
 launch "$home" "$locked"
