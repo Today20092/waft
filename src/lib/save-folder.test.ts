@@ -64,7 +64,9 @@ type Page = Awaited<ReturnType<typeof load>>
 
 async function receive(page: Page, name: string) {
 	const sink = await page.createBrowserSink()
-	await (await sink.file(name)).close()
+	await sink.open(name)
+	await sink.write(new Uint8Array(3))
+	await sink.close()
 }
 
 let folder: ReturnType<typeof fakeFolder>
