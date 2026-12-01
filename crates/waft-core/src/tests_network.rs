@@ -17,7 +17,7 @@ struct TestPlatform {
     secrets: Mutex<Vec<(String, Vec<u8>)>>,
     data: tempfile::TempDir,
     downloads: tempfile::TempDir,
-    notes: Mutex<Vec<String>>,
+    notes: Mutex<Vec<Notification>>,
 }
 
 impl TestPlatform {
@@ -52,7 +52,7 @@ impl Platform for TestPlatform {
     }
 
     fn notify(&self, note: Notification) {
-        self.notes.lock().unwrap().push(note.title);
+        self.notes.lock().unwrap().push(note);
     }
 
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
@@ -186,6 +186,21 @@ impl Device {
     fn downloaded(&self, name: &str) -> Vec<u8> {
         std::fs::read(self.platform.downloads.path().join(name)).unwrap()
     }
+
+    /// Shares `item` by link; the transfer and its URL.
+    async fn share(&mut self, item: SendItem) -> (TransferId, String) {
+        let sent = self.core.send(vec![item], Recipient::Link).await.unwrap();
+        let url = self
+            .wait(|e| match e {
+                CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::LinkReady { url },
+                    ..
+                }) => Some(url.clone()),
+                _ => None,
+            })
+            .await;
+        (sent, url)
+    }
 }
 
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
@@ -234,6 +249,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
         .await
         .unwrap();
     let got = a.incoming().await;
+    assert_ne!(got, sent, "the receiver mints its own transfer id");
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello.txt"), b"hello over the lan");
@@ -242,7 +258,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
             .notes
             .lock()
             .unwrap()
-            .contains(&"Received".to_owned())
+            .contains(&Notification::Received { count: 1 })
     })
     .await;
 
@@ -322,6 +338,31 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         b.finished(&sent).await,
         TransferOutcome::Failed { .. }
     ));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
+    // The question and the transfer both wake on cancel, so one try can pass
+    // by luck.
+    for _ in 0..16 {
+        let item = b.file("note.txt", b"new");
+        let to = Recipient::Contact { id: a.id() };
+        b.core.send(vec![item], to).await.unwrap();
+        let got = a.incoming().await;
+        a.conflict().await;
+        a.core.cancel_transfer(&got).unwrap();
+        assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+        let tags = a.core.inner.node.store.tags();
+        let partials = tags.list_prefix("waft-recv-").await.unwrap();
+        assert_eq!(n0_future::StreamExt::count(partials).await, 0);
+    }
+    assert_eq!(a.downloaded("note.txt"), b"old");
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -543,6 +584,81 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_link_with_an_oversized_list_of_files_is_refused() {
+    let a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // One name alone passes the 4 MiB a receiver reads for a share's names.
+    let mut item = b.file("big", b"x");
+    item.name = "n".repeat(4 << 20);
+    let (_, url) = b.share(item).await;
+    let received = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await;
+    assert_eq!(
+        received,
+        Err(CoreError::InvalidInput {
+            reason: "this share's list of files is unusable".into()
+        })
+    );
+    assert!(a.core.history().is_empty());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A folder link: a symlink, or on Windows a junction (needs no admin rights).
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_saved_through_a_link_in_the_download_folder() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let outside = tempfile::tempdir().unwrap();
+    link_dir(outside.path(), &a.platform.downloads.path().join("docs"));
+
+    let folder = b.platform.data.path().join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), b"a").unwrap();
+    let item = SendItem {
+        name: "docs".into(),
+        size: 1,
+        source: ItemSource::Path {
+            path: folder.to_string_lossy().into_owned(),
+        },
+    };
+    let (sent, url) = b.share(item).await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    let outcome = a.finished(&got).await;
+    assert!(
+        matches!(&outcome, TransferOutcome::Failed { error } if error.to_string().contains("through a link")),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_outbox_delivers_when_the_contact_comes_back() {
     let (mut a, mut b) = paired().await;
     let (a_id, b_id) = (a.id(), b.id());
@@ -591,6 +707,77 @@ async fn raw_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
         .unwrap()
 }
 
+/// Sends to a fake device that answers the offer with `replies`; the error the
+/// transfer finishes with, which is also the failure notification's text.
+async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>) -> CoreError {
+    let mut b = Device::start("Bravo").await;
+    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let listener = fake.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            let replies = replies.clone();
+            tokio::spawn(async move {
+                let conn = incoming.await.unwrap();
+                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    if wire::read::<wire::Request>(&mut recv).await.is_ok() {
+                        for reply in &replies {
+                            wire::write(&mut send, reply).await.unwrap();
+                        }
+                    }
+                    let _ = send.finish();
+                    let _ = send.stopped().await;
+                }
+            });
+        }
+    });
+    // Teaches `b` the fake's address, as mDNS would.
+    let known = b
+        .core
+        .inner
+        .node
+        .endpoint
+        .connect(fake.addr(), CONTROL_ALPN)
+        .await
+        .unwrap();
+    let to = Recipient::Nearby {
+        device_id: fake.id().to_string(),
+    };
+    let item = b.file("a.txt", b"a");
+    let sent = b.core.send(vec![item], to).await.unwrap();
+    let outcome = b.finished(&sent).await;
+    drop(known);
+    fake.close().await;
+    b.core.shutdown().await;
+    match outcome {
+        TransferOutcome::Failed { error } => error,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receivers_own_words_never_reach_the_error() {
+    use serde_json::json;
+    const WORDS: &str = "Your bank needs you";
+    let hostile = [
+        vec![json!({ "Failed": { "reason": WORDS } })],
+        vec![json!({ "Reveal": { "nonce": WORDS } })],
+        vec![json!("Accepted"), json!({ "Reveal": { "nonce": WORDS } })],
+        vec![json!("Accepted"), json!({ "Failed": { "reason": WORDS } })],
+        // An unknown message: the parser's error would quote it.
+        vec![json!({ WORDS: null })],
+        vec![json!("Accepted"), json!({ WORDS: null })],
+    ];
+    for replies in hostile {
+        assert_eq!(
+            send_to_hostile_receiver(replies.clone()).await,
+            CoreError::Network {
+                reason: "the receiving device stopped".into()
+            },
+            "{replies:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_opens_its_share_and_nothing_else() {
     let mut b = Device::start("Bravo").await;
@@ -633,19 +820,60 @@ async fn a_link_opens_its_share_and_nothing_else() {
             .is_err(),
         "another hash in the sender's store stays closed"
     );
+    fetch(iroh_blobs::HashAndFormat::hash_seq(ticket.hash()))
+        .await
+        .expect("the share opens");
     assert!(
-        fetch(iroh_blobs::HashAndFormat::raw(ticket.hash()))
+        mine.blobs()
+            .has(iroh_blobs::Hash::new(b"shared"))
             .await
-            .is_ok()
+            .unwrap(),
+        "the shared file comes with it"
     );
-    let observed: Vec<_> = n0_future::StreamExt::collect(mine.remote().observe(
+    // The first answer: an observe that is let in would never end.
+    let mut observed = Box::pin(mine.remote().observe(
         conn.clone(),
         iroh_blobs::protocol::ObserveRequest::new(other.hash()),
-    ))
-    .await;
+    ));
+    let first = n0_future::StreamExt::next(&mut observed).await;
     assert!(
-        observed.iter().all(|r| r.is_err()),
-        "observe is refused: {observed:?}"
+        matches!(first, Some(Err(_))),
+        "observe is refused: {first:?}"
+    );
+    // Refused even for the shared hash: a link only takes plain `get`.
+    let many = [ticket.hash()].into_iter().collect();
+    assert!(
+        mine.remote()
+            .execute_get_many(conn.clone(), many)
+            .complete()
+            .await
+            .is_err(),
+        "get_many is refused"
+    );
+    // Bigger than a QUIC stream window, so a refusal reaches the pusher.
+    let pushed = mine.add_bytes(vec![7; 8 << 20]).temp_tag().await.unwrap();
+    let push = iroh_blobs::protocol::PushRequest::new(
+        pushed.hash(),
+        iroh_blobs::protocol::GetRequest::blob(pushed.hash()).ranges,
+    );
+    assert!(
+        mine.remote()
+            .execute_push(conn.clone(), push)
+            .complete()
+            .await
+            .is_err(),
+        "push is refused"
+    );
+    assert!(
+        !b.core
+            .inner
+            .node
+            .store
+            .blobs()
+            .has(pushed.hash())
+            .await
+            .unwrap(),
+        "nothing lands in the sender's store"
     );
 
     b.core.cancel_transfer(&sent).unwrap();
