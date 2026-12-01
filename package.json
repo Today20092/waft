@@ -16,7 +16,7 @@
 		"lint:fix": "biome check --write",
 		"typecheck": "tsc --noEmit -p .",
 		"test": "vitest run",
-		"bindings": "cargo run -p waft --bin export-bindings"
+		"bindings": "cargo run -p waft --features bindings --bin export-bindings"
 	},
 	"engines": {
 		"node": ">=22.12.0"
