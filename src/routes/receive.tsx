@@ -15,10 +15,12 @@ import {
 	DrawerTitle,
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
+import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
 	type TransferId,
 	useClient,
+	useHistory,
 	useSettings,
 	useTransfer,
 } from '@/core'
@@ -30,7 +32,7 @@ import {
 	saveFolderName,
 } from '@/lib/browser-save'
 import { formatFileSize, itemsTitle, routeStatus } from '@/lib/format'
-import { IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
+import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
 export function ReceivePage() {
 	const { t } = useTranslation()
@@ -45,6 +47,8 @@ export function ReceivePage() {
 		if (IS_WEB) void saveFolderName().then(setWebFolder)
 	}, [])
 	const transfer = useTransfer(id)
+	const { data: history } = useHistory()
+	const savedTo = history?.find((record) => record.id === id)?.savedTo
 	// TODO(waft): name and face of the sender once offers carry who sent them.
 	const sender: Contact = { name: t('receiveScreen.sender') }
 
@@ -83,6 +87,14 @@ export function ReceivePage() {
 			setError(errorMessage(e))
 		}
 	}
+	const open = (path: string) =>
+		client.revealInFolder(path).catch((e) =>
+			toastManager.add({
+				title: t('receiveScreen.openFailed'),
+				description: errorMessage(e),
+				type: 'error',
+			})
+		)
 	const folder = IS_WEB
 		? (webFolder ?? t('receiveScreen.downloads'))
 		: settings?.downloadDir.kind === 'path'
@@ -187,10 +199,14 @@ export function ReceivePage() {
 						<Button size="lg" variant="secondary" onClick={reset}>
 							{t('receiveScreen.done')}
 						</Button>
-						{!IS_WEB && !stopped && (
-							// TODO(waft): reveal the received files (tauri-plugin-opener revealItemInDir).
-							<Button size="lg" disabled>
-								{t('receiveScreen.showInFolder')}
+						{!IS_WEB && !IS_IOS && savedTo && (
+							<Button size="lg" onClick={() => void open(savedTo)}>
+								{/* Android has no "reveal": it opens the file or its folder. */}
+								{t(
+									IS_ANDROID
+										? 'receiveScreen.open'
+										: 'receiveScreen.showInFolder'
+								)}
 							</Button>
 						)}
 					</>
