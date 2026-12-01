@@ -21,10 +21,10 @@ use crate::history::now_ms;
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::Discoverability;
+use crate::text;
 use crate::wire::{self, Profile, Reply, Request};
 
 const KEY: &str = "contacts";
-const MAX_NAME_CHARS: usize = 64;
 const INVITE_TTL_MS: u64 = 10 * 60 * 1000;
 /// How long a pairing waits for someone to confirm.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -356,14 +356,16 @@ impl Contacts {
     }
 }
 
+/// A name with something visible in it, after [`text::clean_name`].
 fn valid_name(name: &str) -> Result<String> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+    let name = text::clean_name(name);
+    if name.is_empty() {
         return Err(CoreError::invalid(format!(
-            "a name needs 1 to {MAX_NAME_CHARS} characters"
+            "a name needs 1 to {} visible characters",
+            text::MAX_NAME_CHARS
         )));
     }
-    Ok(name.to_owned())
+    Ok(name)
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {

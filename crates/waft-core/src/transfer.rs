@@ -34,6 +34,7 @@ use crate::history::History;
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{ItemData, Platform, lock};
 use crate::settings::{Discoverability, DownloadDir};
+use crate::text::safe_relative_path;
 use crate::wire::{self, OfferMsg, Reply, Request};
 
 /// Link and QR shares: `waft://receive#<ticket>`. A web host can use the same fragment.
@@ -1261,24 +1262,6 @@ fn parse_link(link: &str) -> Result<BlobTicket> {
     Ok(ticket)
 }
 
-/// Turns a received name ("folder/a.txt") into a relative path that can't
-/// escape the download folder.
-fn safe_relative_path(name: &str) -> Result<std::path::PathBuf> {
-    let bad = || CoreError::invalid(format!("unsafe file name {name:?}"));
-    let mut path = std::path::PathBuf::new();
-    for part in name.split('/') {
-        let reserved = part.contains(['\\', ':', '\0']);
-        if part.is_empty() || part == "." || part == ".." || reserved {
-            return Err(bad());
-        }
-        path.push(part);
-    }
-    if path.as_os_str().is_empty() {
-        return Err(bad());
-    }
-    Ok(path)
-}
-
 /// Every file under `path` as (collection name, path, size). A file gives one
 /// entry named `name`; a folder gives `name/sub/file` entries.
 #[cfg(not(target_family = "wasm"))]
@@ -1363,22 +1346,6 @@ mod tests {
     #[test]
     fn ids_are_unique() {
         assert_ne!(TransferId::random(), TransferId::random());
-    }
-
-    #[test]
-    fn received_names_cannot_escape() {
-        assert!(safe_relative_path("a/b.txt").is_ok());
-        for bad in [
-            "../x",
-            "a/../../x",
-            "/etc/passwd",
-            "C:\\x",
-            "a//b",
-            "",
-            "a\\..\\b",
-        ] {
-            assert!(safe_relative_path(bad).is_err(), "{bad:?}");
-        }
     }
 
     #[test]
