@@ -130,7 +130,8 @@ async function usable(root: SaveFolder, ask: boolean) {
 	}
 }
 
-let asked: Promise<unknown> = Promise.resolve()
+// The permission prompt a click started; a receive waits for its answer.
+let permissionPrompt: Promise<unknown> = Promise.resolve()
 
 /**
  * Call from the click that starts a receive: after a reload the browser wants the
@@ -141,16 +142,35 @@ export function allowSaveFolder(): Promise<string | undefined> {
 	const answer = remembered().then(async (root) =>
 		root && !(await usable(root, true)) ? root.name : undefined
 	)
-	asked = answer
+	permissionPrompt = answer
 	return answer
 }
 
-async function parentOf(root: FileSystemDirectoryHandle, path: string) {
+/**
+ * The folder a path's file lives in. Without `create`, a missing folder gives
+ * undefined, so asking about a file never leaves empty folders behind.
+ */
+async function parentOf(
+	root: FileSystemDirectoryHandle,
+	path: string,
+	create: boolean
+) {
 	const parts = path.split('/').filter((p) => p && p !== '.' && p !== '..')
 	const name = parts.pop() ?? 'file'
 	let dir = root
-	for (const part of parts)
-		dir = await dir.getDirectoryHandle(part, { create: true })
+	for (const part of parts) {
+		try {
+			dir = await dir.getDirectoryHandle(part, { create })
+		} catch (error) {
+			if (
+				!create &&
+				error instanceof DOMException &&
+				error.name === 'NotFoundError'
+			)
+				return undefined
+			throw error
+		}
+	}
 	return { dir, name }
 }
 
@@ -174,11 +194,11 @@ function folderSink(root: FileSystemDirectoryHandle): BrowserSink {
 		)
 	return {
 		async exists(path) {
-			const { dir, name } = await parentOf(root, path)
-			return there(dir, name)
+			const parent = await parentOf(root, path, false)
+			return parent ? there(parent.dir, parent.name) : false
 		},
 		async open(path) {
-			const { dir, name } = await parentOf(root, path)
+			const { dir, name } = (await parentOf(root, path, true))!
 			let existed = true
 			const handle = await dir.getFileHandle(name).catch(() => {
 				existed = false
@@ -274,7 +294,7 @@ function downloadSink(): BrowserSink {
 /** The sink for a receive that's starting now. */
 export async function createBrowserSink(): Promise<BrowserSink> {
 	// A small receive can finish while the permission prompt is still open.
-	await asked
+	await permissionPrompt
 	const root = await remembered()
 	return root && (await usable(root, false)) ? folderSink(root) : downloadSink()
 }
