@@ -127,8 +127,45 @@ impl Platform for BrowserPlatform {
                     what: "that file (pick it again)".into(),
                 });
             }
-            let buffer = call_js(&file, "arrayBuffer", &[]).await?;
-            Ok(ItemData::Bytes(js_sys::Uint8Array::new(&buffer).to_vec()))
+            let size = js_sys::Reflect::get(&file, &"size".into())
+                .ok()
+                .and_then(|s| s.as_f64())
+                .unwrap_or(0.0) as u64;
+            // The browser's store holds the whole file in wasm memory (4 GiB at
+            // most, shared with everything else), so big files go through the app.
+            if size > BROWSER_SEND_MAX {
+                return Err(CoreError::InvalidInput {
+                    reason: "files over 1.5 GB can't be sent from a browser; use the Waft app"
+                        .into(),
+                });
+            }
+            let reader = call_js(&file, "stream", &[]).await?;
+            let reader = call_js(&reader, "getReader", &[]).await?;
+            let (tx, chunks) = tokio::sync::mpsc::channel(4);
+            // Pulls one chunk per free slot, so the file is never read ahead.
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    let chunk = match call_js(&reader, "read", &[]).await {
+                        Ok(step) => {
+                            let get = |k: &str| js_sys::Reflect::get(&step, &k.into());
+                            if get("done").is_ok_and(|d| d.is_truthy()) {
+                                return;
+                            }
+                            match get("value") {
+                                Ok(v) => Ok(js_sys::Uint8Array::new(&v).to_vec()),
+                                Err(_) => Err(std::io::Error::other("unreadable chunk")),
+                            }
+                        }
+                        Err(e) => Err(std::io::Error::other(e.to_string())),
+                    };
+                    let failed = chunk.is_err();
+                    if tx.send(chunk).await.is_err() || failed {
+                        let _ = call_js(&reader, "cancel", &[]).await;
+                        return;
+                    }
+                }
+            });
+            Ok(ItemData::Chunks { size, chunks })
         })
     }
 
@@ -206,6 +243,9 @@ impl FileSink for BrowserSink {
         Box::pin(async move { call_js(&sink, "finish", &[]).await.map(|_| ()) })
     }
 }
+
+/// The largest file a browser sends: about 1.5 GB.
+const BROWSER_SEND_MAX: u64 = 1_500_000_000;
 
 fn host() -> JsValue {
     HOST.with(|host| host.borrow().clone())

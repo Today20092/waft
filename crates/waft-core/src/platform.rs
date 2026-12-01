@@ -97,8 +97,14 @@ pub enum ItemData {
     /// An open file the core copies in (an Android content URI's descriptor).
     #[cfg(not(target_family = "wasm"))]
     File(std::fs::File),
-    /// The whole item in memory (browser files).
+    /// The whole item in memory.
     Bytes(Vec<u8>),
+    /// The item read a chunk at a time (a browser `File`'s stream), so it is
+    /// never held twice. The reader stops when the receiver is dropped.
+    Chunks {
+        size: u64,
+        chunks: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    },
 }
 
 /// Received files on their way into the browser, one file at a time and in
