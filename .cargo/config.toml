@@ -2,3 +2,10 @@
 # with the wasm32 target: set CC_wasm32_unknown_unknown to it (see AGENTS.md).
 [target.wasm32-unknown-unknown]
 linker = "rust-lld"
+
+# The network tests each start two or three devices with their own sockets. On
+# Windows, a machine with many cores runs enough of them at once to exhaust
+# socket buffer space (os error 10055, "Failed to bind sockets"). Four at a time
+# is what a CI runner gets anyway; `-- --test-threads=N` still overrides it.
+[env]
+RUST_TEST_THREADS = { value = "4", force = false }
