@@ -9,6 +9,7 @@ import { toastManager } from '@/components/ui/toast'
 import { errorMessage, useClient, useContacts, useMyDevice } from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
+import { setMyPhoto, squarePhoto, useMyPhoto } from '@/lib/photo'
 import { presenceLabel } from './contacts'
 
 /** My profile: name, photo, my devices, Add device. */
@@ -23,8 +24,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	const photoInput = useRef<HTMLInputElement>(null)
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
-	// TODO(waft): profile photos (Settings or a Profile module, synced to my devices).
-	const myPhoto: string | undefined = undefined
+	const myPhoto = useMyPhoto()
 	const mine = contacts.filter((d) => d.kind === 'myDevice')
 
 	const saveName = async (deviceName: string) => {
@@ -46,8 +46,12 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	}
 
 	const pickPhoto = async (file: File | undefined) => {
-		if (!file) return
-		toastManager.add({ title: t('contacts.photoSoon'), type: 'info' })
+		if (!file) return setMyPhoto(undefined)
+		try {
+			setMyPhoto(await squarePhoto(file))
+		} catch {
+			toastManager.add({ title: t('contacts.photoFailed'), type: 'error' })
+		}
 	}
 
 	return (
