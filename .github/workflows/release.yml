@@ -77,15 +77,17 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # Update bundles are signed only when the owner has set the key.
+          # The CLI takes config overrides only as --config (no env variable).
+          updater=()
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            export TAURI_CONFIG='{"bundle":{"createUpdaterArtifacts":true}}'
+            updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           # MSI only takes numeric versions, so a pre-release ships NSIS alone.
           case "$VERSION" in
             *-*) bundles=nsis ;;
             *) bundles=nsis,msi ;;
           esac
-          pnpm tauri build --bundles "$bundles"
+          pnpm tauri build --bundles "$bundles" "${updater[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: windows

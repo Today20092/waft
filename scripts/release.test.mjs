@@ -126,15 +126,17 @@ describe('release set', () => {
 
 describe('release feed', () => {
 	const BASE = 'https://example.test/releases/download/v0.9.0'
+	// In the folders upload-artifact keeps.
 	const FILES = {
-		'Waft_0.9.0_x64-setup.exe': 'sig-windows',
-		'Waft_0.9.0_amd64.AppImage': 'sig-linux',
-		'Waft.app.tar.gz': 'sig-macos',
+		'nsis/Waft_0.9.0_x64-setup.exe': 'sig-windows',
+		'appimage/Waft_0.9.0_amd64.AppImage': 'sig-linux',
+		'macos/Waft.app.tar.gz': 'sig-macos',
 	}
 	let dir
 	const feed = (version = '0.9.0') => run(['feed', dir, version, BASE])
 	const put = (files) => {
 		for (const [name, signature] of Object.entries(files)) {
+			mkdirSync(join(repo, 'artifacts', name, '..'), { recursive: true })
 			write(join('artifacts', name), 'bundle')
 			if (signature) write(join('artifacts', `${name}.sig`), `${signature}\n`)
 		}
@@ -173,7 +175,7 @@ describe('release feed', () => {
 	})
 
 	it('refuses a feed that leaves a platform out', () => {
-		put({ ...FILES, 'Waft_0.9.0_amd64.AppImage': '' })
+		put({ ...FILES, 'appimage/Waft_0.9.0_amd64.AppImage': '' })
 		const result = feed()
 		expect(result.status).toBe(1)
 		expect(result.stderr).toContain('AppImage')
