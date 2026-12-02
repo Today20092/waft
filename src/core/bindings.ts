@@ -149,7 +149,13 @@ export type CoreError =
 /**  The network endpoint failed. */
 { kind: "network"; reason: string } | 
 /**  A platform adapter (secrets, files, notifications) failed. */
-{ kind: "platform"; reason: string };
+{ kind: "platform"; reason: string } | 
+/**  Pairing is only for Waft devices; this Nearby device runs LocalSend. */
+{ kind: "notPairable" } | 
+/**  The receiving device wants a PIN before it takes files. */
+{ kind: "pinRequired" } | 
+/**  The receiving device is busy with another transfer; try again later. */
+{ kind: "busy" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -276,6 +282,11 @@ export type HistoryEntry_Deserialize = {
 	sources?: SendItem_Deserialize[],
 	/**  Where received items were saved (a file, or the folder for several). */
 	savedTo?: string | null,
+	/**
+	 *  The device's name when the transfer started, for a transfer with one
+	 *  device: names a Nearby device that has since gone, or a removed contact.
+	 */
+	peerName?: string | null,
 };
 
 export type HistoryEntry_Serialize = {
@@ -295,6 +306,11 @@ export type HistoryEntry_Serialize = {
 	sources: SendItem_Serialize[],
 	/**  Where received items were saved (a file, or the folder for several). */
 	savedTo: string | null,
+	/**
+	 *  The device's name when the transfer started, for a transfer with one
+	 *  device: names a Nearby device that has since gone, or a removed contact.
+	 */
+	peerName: string | null,
 };
 
 /**
@@ -359,6 +375,9 @@ export type MyDevice = {
 	name: string,
 };
 
+/**  What a Nearby device runs. Only Waft devices can be paired. */
+export type NearbyApp = "waft" | "localSend";
+
 /**  An unpaired device seen on the local network. */
 export type NearbyDevice = NearbyDevice_Serialize | NearbyDevice_Deserialize;
 
@@ -368,6 +387,7 @@ export type NearbyDevice_Deserialize = {
 	name: string,
 	photo?: string | null,
 	deviceKind?: DeviceKind_Deserialize,
+	app: NearbyApp,
 };
 
 /**  An unpaired device seen on the local network. */
@@ -376,6 +396,7 @@ export type NearbyDevice_Serialize = {
 	name: string,
 	photo: string | null,
 	deviceKind: DeviceKind_Serialize,
+	app: NearbyApp,
 };
 
 /**  Why Nearby can't run here (multicast blocked, no network). */

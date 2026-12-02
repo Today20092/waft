@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
-import { errorMessage, useContacts, usePrompts, useSettings } from '@/core'
+import {
+	errorMessage,
+	useContacts,
+	useNearby,
+	usePrompts,
+	useSettings,
+} from '@/core'
 import { useTranslation } from '@/i18n'
 import { saveFolderName } from '@/lib/browser-save'
 import { toFace } from '@/lib/format'
@@ -15,6 +21,7 @@ export function CorePrompts() {
 	const { t } = useTranslation()
 	const prompts = usePrompts()
 	const contacts = useContacts().data ?? []
+	const nearby = useNearby().data ?? []
 	const settings = useSettings().data
 
 	const fail = (answer: Promise<null> | null) =>
@@ -28,6 +35,8 @@ export function CorePrompts() {
 
 	const { offer, pair, conflict } = prompts
 	const from = offer && contacts.find((c) => c.id === offer.from)
+	// A Nearby sender (LocalSend devices always ask) is named from the Nearby list.
+	const near = offer && !from && nearby.find((d) => d.id === offer.from)
 	const [webFolder, setWebFolder] = useState<string>()
 	const offerId = offer?.id
 	// Read per offer: the folder can change on the Receive screen meanwhile.
@@ -69,8 +78,14 @@ export function CorePrompts() {
 							sender: from
 								? toFace(from)
 								: {
-										name: offer.sender?.name ?? t('history.row.unknownDevice'),
+										name:
+											offer.sender?.name ??
+											(near ? near.name : t('history.row.unknownDevice')),
 										photo: offer.sender?.photo ?? undefined,
+										device:
+											near && near.app === 'localSend'
+												? t('nearby.localSend')
+												: undefined,
 									},
 							unverified: !from,
 							fileCount: offer.items.length,

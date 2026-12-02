@@ -53,6 +53,12 @@ export function describeError(error: CoreError): string {
 			return `Network problem: ${error.reason}`
 		case 'platform':
 			return `Device problem: ${error.reason}`
+		case 'notPairable':
+			return 'Only Waft devices can be added as contacts.'
+		case 'pinRequired':
+			return "That device asks for a PIN, which Waft can't send yet."
+		case 'busy':
+			return 'That device is busy with another transfer. Try again soon.'
 	}
 }
 

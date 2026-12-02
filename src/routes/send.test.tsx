@@ -46,6 +46,7 @@ async function sending(shell: Partial<WaftClient> = {}) {
 				online: true,
 			},
 		],
+		listNearby: async () => [],
 		send: async () => 't1',
 		firewallBlocksWaft: async () => false,
 		...shell,
