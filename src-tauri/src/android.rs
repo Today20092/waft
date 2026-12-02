@@ -56,11 +56,15 @@ struct Active {
 }
 
 /// Starts, updates or stops the foreground service: `active` keeps the
-/// endpoint reachable, `transfer` holds the wake and Wi-Fi locks.
-pub fn set_background_service(active: bool, transfer: bool) {
-    if let Err(err) = call::<serde_json::Value>("setBackgroundService", Active { active, transfer })
-    {
-        eprintln!("waft: background service: {err}");
+/// endpoint reachable, `transfer` holds the wake and Wi-Fi locks. False when
+/// Android refused it.
+pub fn set_background_service(active: bool, transfer: bool) -> bool {
+    match call::<serde_json::Value>("setBackgroundService", Active { active, transfer }) {
+        Ok(_) => true,
+        Err(err) => {
+            eprintln!("waft: background service: {err}");
+            false
+        }
     }
 }
 

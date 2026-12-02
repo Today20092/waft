@@ -402,12 +402,28 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     val intent = Intent(activity, PresenceService::class.java)
       .putExtra(PresenceService.EXTRA_PRESENCE, args.active)
       .putExtra(PresenceService.EXTRA_TRANSFER, args.transfer)
+    pendingService = null
     try {
       if (args.active || args.transfer) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
       invoke.resolve()
     } catch (e: Exception) {
-      // Android 12+ refuses to start one from the background; the next change retries.
+      // Android 12+ refuses to start one from the background: retried on resume.
+      pendingService = intent
       invoke.reject(e.message ?: "background service refused")
+    }
+  }
+
+  /// A service start Android refused while the app was in the background.
+  private var pendingService: Intent? = null
+
+  override fun onResume(activity: AppCompatActivity) {
+    super.onResume(activity)
+    val intent = pendingService ?: return
+    pendingService = null
+    try {
+      ContextCompat.startForegroundService(activity, intent)
+    } catch (e: Exception) {
+      pendingService = intent
     }
   }
 }
