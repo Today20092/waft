@@ -59,6 +59,10 @@ pub struct MyDevice {
 /// The facade. Create one per process with [`Core::start`].
 pub struct Core {
     inner: Arc<Inner>,
+    /// The runtime `start` ran on. Sync methods enter it, because a shell may call
+    /// them from a thread without one (Android's IPC thread), and they spawn tasks.
+    #[cfg(not(target_family = "wasm"))]
+    rt: tokio::runtime::Handle,
 }
 
 /// Every module, shared with the background tasks and the protocol handler.
@@ -102,7 +106,22 @@ impl Core {
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(nearby::run_discovery(weak));
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            #[cfg(not(target_family = "wasm"))]
+            rt: tokio::runtime::Handle::current(),
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn rt(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.rt.enter()
+    }
+
+    /// The browser has no Tokio runtime to enter.
+    #[cfg(target_family = "wasm")]
+    fn rt(&self) -> std::marker::PhantomData<()> {
+        std::marker::PhantomData
     }
 
     /// Every [`CoreEvent`] from now on. A subscriber that falls behind skips ahead.
@@ -153,17 +172,20 @@ impl Core {
 
     /// Cancels a running transfer, or declines an incoming offer.
     pub fn cancel_transfer(&self, id: &TransferId) -> Result<()> {
+        let _rt = self.rt();
         self.inner.transfers.cancel(id)
     }
 
     /// Accepts an `incomingOffer` into the Download folder (the browser's
     /// download in the browser), or declines it.
     pub fn respond_to_offer(&self, id: &TransferId, accept: bool) -> Result<()> {
+        let _rt = self.rt();
         self.inner.transfers.respond(id, accept)
     }
 
     /// Answers a `receiveConflict`: replace the old files, or keep both.
     pub fn resolve_conflict(&self, transfer: &TransferId, replace: bool) -> Result<()> {
+        let _rt = self.rt();
         self.inner.transfers.resolve_conflict(transfer, replace)
     }
 
@@ -191,24 +213,29 @@ impl Core {
 
     /// Answers a `pairRequest`: accept (the codes match) or decline.
     pub fn respond_to_pair_request(&self, id: &PairRequestId, accept: bool) -> Result<()> {
+        let _rt = self.rt();
         self.inner.contacts.respond(id, accept)
     }
 
     pub fn rename_contact(&self, id: &ContactId, name: &str) -> Result<()> {
+        let _rt = self.rt();
         self.inner.contacts.rename(id, name)
     }
 
     pub fn set_contact_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
+        let _rt = self.rt();
         self.inner.contacts.set_trusted(id, trusted)
     }
 
     /// Marks a contact as one of my devices or someone else's.
     pub fn set_contact_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
+        let _rt = self.rt();
         self.inner.contacts.set_kind(id, kind)
     }
 
     /// Blocking drops the contact's live connections and transfers at once.
     pub fn set_contact_blocked(&self, id: &ContactId, blocked: bool) -> Result<()> {
+        let _rt = self.rt();
         self.inner.contacts.set_blocked(id, blocked)?;
         if blocked {
             self.inner.drop_peer(id);
@@ -219,6 +246,7 @@ impl Core {
     }
 
     pub fn forget_contact(&self, id: &ContactId) -> Result<()> {
+        let _rt = self.rt();
         self.inner.contacts.forget(id)?;
         self.inner.drop_peer(id);
         Ok(())
@@ -256,6 +284,7 @@ impl Core {
     }
 
     pub fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
+        let _rt = self.rt();
         self.inner.usable_contact(&contact)?;
         let entry = self.inner.outbox.enqueue(contact, items)?;
         // Delivery runs on presence changes; re-announce so an online contact gets it now.
@@ -267,6 +296,7 @@ impl Core {
 
     /// Removes an entry, cancelling its delivery if one is running.
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
+        let _rt = self.rt();
         if let Some(transfer) = self.inner.outbox.cancel(id)? {
             let _ = self.inner.transfers.cancel(&transfer);
         }
@@ -275,6 +305,7 @@ impl Core {
 
     /// Keeps a stale entry waiting another 7 days.
     pub fn keep_outbox(&self, id: &OutboxId) -> Result<()> {
+        let _rt = self.rt();
         self.inner.outbox.keep(id)
     }
 
@@ -285,6 +316,7 @@ impl Core {
     }
 
     pub fn clear_history(&self) -> Result<()> {
+        let _rt = self.rt();
         self.inner.history.clear()
     }
 
@@ -308,6 +340,7 @@ impl Core {
     }
 
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
+        let _rt = self.rt();
         let before = self.inner.settings.get();
         let settings = self.inner.settings.patch(patch)?;
         if settings.discoverability != before.discoverability {
