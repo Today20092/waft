@@ -5,6 +5,7 @@ import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
+import { IS_ANDROID } from '@/lib/platform'
 
 /** Applies the Theme setting: `data-theme` overrides the system choice. */
 function ThemeSync() {
@@ -17,6 +18,25 @@ function ThemeSync() {
 	return null
 }
 
+/** Android shrinks the page for the keyboard just after a field takes focus,
+ * so the field can end up under it: scroll it back into view. */
+function KeepFocusInView() {
+	useEffect(() => {
+		if (!IS_ANDROID) return
+		const onResize = () => {
+			const field = document.activeElement
+			if (
+				field instanceof HTMLInputElement ||
+				field instanceof HTMLTextAreaElement
+			)
+				field.scrollIntoView({ block: 'nearest' })
+		}
+		window.addEventListener('resize', onResize)
+		return () => window.removeEventListener('resize', onResize)
+	}, [])
+	return null
+}
+
 /** Every screen: the core client, live transfers, the app-wide sender, toasts. */
 export function RootLayout() {
 	return (
@@ -25,6 +45,7 @@ export function RootLayout() {
 				<SenderProvider>
 					<ToastProvider>
 						<ThemeSync />
+						<KeepFocusInView />
 						<CorePrompts />
 						<ExternalLinks />
 						<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
