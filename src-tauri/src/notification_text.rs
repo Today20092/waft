@@ -33,15 +33,27 @@ pub fn text(note: &Notification) -> (String, String) {
         Notification::Received { count } => (t("notify.received.title"), items(*count)),
         Notification::Sent { count } => (t("notify.sent.title"), items(*count)),
         Notification::TransferFailed { error } => {
-            let (key, var, value) = match error {
-                CoreError::NotFound { what } => ("notFound", "{what}", what),
-                CoreError::InvalidInput { reason } => ("invalidInput", "{reason}", reason),
-                CoreError::Unimplemented { feature } => ("unimplemented", "{feature}", feature),
-                CoreError::Storage { reason } => ("storage", "{reason}", reason),
-                CoreError::Network { reason } => ("network", "{reason}", reason),
-                CoreError::Platform { reason } => ("platform", "{reason}", reason),
+            let none = (None, "");
+            let (key, (var, value)) = match error {
+                CoreError::NotFound { what } => ("notFound", (Some("{what}"), what.as_str())),
+                CoreError::InvalidInput { reason } => {
+                    ("invalidInput", (Some("{reason}"), reason.as_str()))
+                }
+                CoreError::Unimplemented { feature } => {
+                    ("unimplemented", (Some("{feature}"), feature.as_str()))
+                }
+                CoreError::Storage { reason } => ("storage", (Some("{reason}"), reason.as_str())),
+                CoreError::Network { reason } => ("network", (Some("{reason}"), reason.as_str())),
+                CoreError::Platform { reason } => ("platform", (Some("{reason}"), reason.as_str())),
+                CoreError::NotPairable => ("notPairable", none),
+                CoreError::PinRequired => ("pinRequired", none),
+                CoreError::Busy => ("busy", none),
             };
-            let body = t(&format!("notify.error.{key}")).replace(var, value);
+            let body = t(&format!("notify.error.{key}"));
+            let body = match var {
+                Some(var) => body.replace(var, value),
+                None => body,
+            };
             (t("notify.transferFailed.title"), body)
         }
     }

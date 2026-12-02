@@ -25,6 +25,15 @@ pub enum CoreError {
     /// A platform adapter (secrets, files, notifications) failed.
     #[error("platform failed: {reason}")]
     Platform { reason: String },
+    /// Pairing is only for Waft devices; this Nearby device runs LocalSend.
+    #[error("this device can't be paired")]
+    NotPairable,
+    /// The receiving device wants a PIN before it takes files.
+    #[error("the device asks for a PIN")]
+    PinRequired,
+    /// The receiving device is busy with another transfer; try again later.
+    #[error("the device is busy with another transfer")]
+    Busy,
 }
 
 impl CoreError {

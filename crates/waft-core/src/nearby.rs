@@ -1,7 +1,11 @@
-//! Nearby: Waft devices on the local network (mDNS), and who may see this one.
+//! Nearby: Waft and LocalSend devices on the local network, and who may see
+//! this one.
 //!
-//! A device found by mDNS is listed once it answers `Probe` with its profile;
-//! devices set to `contactsOnly` or `off` refuse strangers, so they stay hidden.
+//! Two ways in, one list: a Waft device found by mDNS is listed once it answers
+//! `Probe` with its profile (devices set to `contactsOnly` or `off` refuse
+//! strangers, so they stay hidden); a LocalSend device is listed when its
+//! multicast announcement or `/register` arrives (see `localsend`). Nearby
+//! remembers which protocol reaches each id; the UI treats ids as opaque.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -25,6 +29,24 @@ pub struct NearbyDevice {
     pub photo: Option<String>,
     #[serde(default)]
     pub device_kind: DeviceKind,
+    pub app: NearbyApp,
+}
+
+/// What a Nearby device runs. Only Waft devices can be paired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum NearbyApp {
+    Waft,
+    LocalSend,
+}
+
+/// LocalSend devices' ids: their certificate fingerprint behind this prefix,
+/// so they can't collide with Waft device ids.
+const LOCALSEND_PREFIX: &str = "localsend:";
+
+/// Whether a Nearby id names a LocalSend device.
+pub(crate) fn is_localsend(id: &str) -> bool {
+    id.starts_with(LOCALSEND_PREFIX)
 }
 
 /// Why Nearby can't run here (multicast blocked, no network).
@@ -52,6 +74,9 @@ pub(crate) struct Nearby {
     asked: Mutex<HashMap<String, Option<String>>>,
     /// Lookups running now, so a burst of announcements dials once.
     asking: Mutex<HashSet<String>>,
+    /// How to reach each listed LocalSend device, and when it was last heard.
+    #[cfg(not(target_family = "wasm"))]
+    localsend: Mutex<HashMap<String, (crate::localsend::Peer, std::time::Instant)>>,
 }
 
 impl Nearby {
@@ -62,6 +87,8 @@ impl Nearby {
             unavailable: Mutex::new(None),
             asked: Mutex::new(HashMap::new()),
             asking: Mutex::new(HashSet::new()),
+            #[cfg(not(target_family = "wasm"))]
+            localsend: Mutex::new(HashMap::new()),
         }
     }
 
@@ -77,9 +104,27 @@ impl Nearby {
     )]
     fn should_ask(&self, id: &str, version: &Option<String>) -> bool {
         let unchanged = lock(&self.asked).get(id) == Some(version);
-        let mut asking = lock(&self.asking);
         // A device skipped while busy is asked at its next announcement.
-        !unchanged && asking.len() < MAX_LOOKUPS && asking.insert(id.to_owned())
+        !unchanged && self.start_lookup(id)
+    }
+
+    /// Takes one of the lookup slots for `key`; false when they're all taken
+    /// or `key` is already being looked up. [`Nearby::end_lookup`] frees it.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "no discovery in browsers")
+    )]
+    pub(crate) fn start_lookup(&self, key: &str) -> bool {
+        let mut asking = lock(&self.asking);
+        asking.len() < MAX_LOOKUPS && asking.insert(key.to_owned())
+    }
+
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "no discovery in browsers")
+    )]
+    pub(crate) fn end_lookup(&self, key: &str) {
+        lock(&self.asking).remove(key);
     }
 
     /// A lookup ended; `answered` is false when it never reached the device.
@@ -88,7 +133,7 @@ impl Nearby {
         expect(dead_code, reason = "no mDNS in browsers")
     )]
     fn asked(&self, id: &str, version: Option<String>, answered: bool) {
-        lock(&self.asking).remove(id);
+        self.end_lookup(id);
         if answered {
             let mut asked = lock(&self.asked);
             if asked.len() >= MAX_ASKED && !asked.contains_key(id) {
@@ -149,6 +194,10 @@ impl Inner {
             // Strangers aren't looked up while hidden; start afresh either way.
             self.nearby.edit(Vec::clear);
             lock(&self.nearby.asked).clear();
+            lock(&self.nearby.localsend).clear();
+            // LocalSend opens a LAN port and accepts strangers' offers: only for everyone.
+            self.localsend
+                .set_enabled(value == Discoverability::Everyone);
             match self.node.mdns.set(&self.node.endpoint, advertise) {
                 Ok(()) => self.nearby.set_unavailable(None),
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
@@ -242,6 +291,7 @@ impl Inner {
                     id,
                     name: profile.name,
                     photo: profile.photo,
+                    app: NearbyApp::Waft,
                     device_kind: profile.kind,
                 };
                 self.nearby.edit(|d| {
@@ -270,6 +320,95 @@ impl Inner {
         let token =
             visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Nearby {
+    /// Lists, or refreshes, a LocalSend device heard at `ip`. Returns its id,
+    /// also when it isn't listed: the list is full, it's a Waft device (listed
+    /// through mDNS instead), or it speaks only HTTP (Waft sends over HTTPS).
+    ///
+    /// `proven`: the device showed the certificate its fingerprint names (a
+    /// pinned TLS exchange). An unproven message only claims the fingerprint,
+    /// so it can add a new device but never move or rename a listed one.
+    pub(crate) fn saw_localsend(
+        &self,
+        info: &crate::localsend::Info,
+        ip: std::net::IpAddr,
+        proven: bool,
+    ) -> String {
+        let id = format!(
+            "{LOCALSEND_PREFIX}{}",
+            info.fingerprint.to_ascii_uppercase()
+        );
+        if info.device_model.as_deref() == Some(crate::localsend::WAFT_MODEL)
+            || info.protocol.as_deref() == Some("http")
+        {
+            return id;
+        }
+        let peer = crate::localsend::Peer::of(info, ip);
+        if !proven && let Some((known, seen)) = lock(&self.localsend).get_mut(&id) {
+            if *known == peer {
+                *seen = std::time::Instant::now();
+            }
+            return id;
+        }
+        let name = crate::text::clean_name(&info.alias);
+        let device = NearbyDevice {
+            id: id.clone(),
+            name,
+            photo: None,
+            device_kind: match info.device_type.as_deref() {
+                Some("mobile") => DeviceKind::Phone,
+                Some("web") => DeviceKind::Browser,
+                _ => DeviceKind::Computer,
+            },
+            app: NearbyApp::LocalSend,
+        };
+        let mut listed = false;
+        self.edit(|d| {
+            let full = d.len() >= MAX_DEVICES;
+            match d.iter_mut().find(|d| d.id == device.id) {
+                Some(old) => {
+                    *old = device;
+                    listed = true;
+                }
+                None if !full => {
+                    d.push(device);
+                    listed = true;
+                }
+                None => {}
+            }
+        });
+        if listed {
+            lock(&self.localsend).insert(id.clone(), (peer, std::time::Instant::now()));
+        }
+        id
+    }
+
+    /// How to reach a listed LocalSend device.
+    pub(crate) fn localsend_peer(&self, id: &str) -> Option<crate::localsend::Peer> {
+        lock(&self.localsend).get(id).map(|(peer, _)| peer.clone())
+    }
+
+    /// Drops LocalSend devices not heard from for `after`.
+    pub(crate) fn forget_quiet_localsend(&self, after: std::time::Duration) {
+        let gone: Vec<String> = {
+            let mut peers = lock(&self.localsend);
+            let gone: Vec<_> = peers
+                .iter()
+                .filter(|(_, (_, seen))| seen.elapsed() > after)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &gone {
+                peers.remove(id);
+            }
+            gone
+        };
+        if !gone.is_empty() {
+            self.edit(|d| d.retain(|d| !gone.contains(&d.id)));
+        }
     }
 }
 
@@ -321,5 +460,43 @@ mod tests {
             nearby.asked(&id, None, true);
         }
         assert!(lock(&nearby.asked).len() <= MAX_ASKED);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn only_a_proven_localsend_device_moves_its_entry() {
+        let nearby = Nearby::new(EventBus::new());
+        let info = |alias: &str, port: u16, protocol: &str| crate::localsend::Info {
+            alias: alias.into(),
+            version: "2.1".into(),
+            device_model: None,
+            device_type: None,
+            fingerprint: "ab".into(),
+            port: Some(port),
+            protocol: Some(protocol.into()),
+            download: false,
+            announce: None,
+        };
+        let (alice, mallory) = (
+            "192.168.1.5".parse().unwrap(),
+            "192.168.1.66".parse().unwrap(),
+        );
+        let addr = |nearby: &Nearby| nearby.localsend_peer("localsend:AB").map(|p| p.addr);
+
+        // HTTP-only devices aren't listed: files would go in cleartext.
+        let id = nearby.saw_localsend(&info("Alice", 1, "http"), alice, false);
+        assert_eq!((id.as_str(), nearby.list().len()), ("localsend:AB", 0));
+
+        nearby.saw_localsend(&info("Alice", 1, "https"), alice, false);
+        assert_eq!(addr(&nearby), Some("192.168.1.5:1".parse().unwrap()));
+        // Someone else claiming the fingerprint can't move or rename the entry.
+        nearby.saw_localsend(&info("Mallory", 2, "https"), mallory, false);
+        nearby.saw_localsend(&info("Mallory", 1, "http"), alice, false);
+        assert_eq!(addr(&nearby), Some("192.168.1.5:1".parse().unwrap()));
+        assert_eq!(nearby.list()[0].name, "Alice");
+        // The device itself, over pinned TLS, can.
+        nearby.saw_localsend(&info("Alice's phone", 3, "https"), mallory, true);
+        assert_eq!(addr(&nearby), Some("192.168.1.66:3".parse().unwrap()));
+        assert_eq!(nearby.list()[0].name, "Alice's phone");
     }
 }

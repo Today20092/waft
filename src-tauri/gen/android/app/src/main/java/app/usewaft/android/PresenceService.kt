@@ -55,7 +55,8 @@ class PresenceService : Service() {
     if (!startAs(presence, transfer)) return START_NOT_STICKY
     if (transfer) holdTransferLocks() else releaseTransferLocks()
 
-    // Android drops multicast packets without this lock, which silences mDNS.
+    // Android drops multicast packets without this lock, which silences mDNS
+    // and LocalSend discovery (both run only while this service does).
     if (multicastLock == null) {
       multicastLock = getSystemService(WifiManager::class.java)
         ?.createMulticastLock("waft-nearby")

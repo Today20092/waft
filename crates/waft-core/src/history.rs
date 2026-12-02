@@ -37,6 +37,10 @@ pub struct HistoryEntry {
     /// Where received items were saved (a file, or the folder for several).
     #[serde(default)]
     pub saved_to: Option<String>,
+    /// The device's name when the transfer started, for a transfer with one
+    /// device: names a Nearby device that has since gone, or a removed contact.
+    #[serde(default)]
+    pub peer_name: Option<String>,
 }
 
 /// What Transfer tells History beyond its events.
@@ -44,6 +48,7 @@ pub struct HistoryEntry {
 struct Details {
     sources: Vec<SendItem>,
     saved_to: Option<String>,
+    peer_name: Option<String>,
 }
 
 /// A transfer that has started but not finished.
@@ -105,6 +110,10 @@ impl History {
 
     pub(crate) fn remember_saved(&self, id: &TransferId, saved_to: Option<String>) {
         lock(&self.details).entry(id.clone()).or_default().saved_to = saved_to;
+    }
+
+    pub(crate) fn remember_peer_name(&self, id: &TransferId, name: String) {
+        lock(&self.details).entry(id.clone()).or_default().peer_name = Some(name);
     }
 
     pub(crate) fn clear(&self) -> Result<()> {
@@ -179,6 +188,7 @@ impl History {
                     finished_at_ms: now_ms(),
                     sources: details.sources,
                     saved_to: details.saved_to,
+                    peer_name: details.peer_name,
                 });
             }
             TransferChange::Recipient { .. } | TransferChange::LinkReady { .. } => {}

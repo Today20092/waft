@@ -482,6 +482,13 @@ function NearbyTab({
 			<ContactList
 				rows={devices.map((d) => {
 					const name = d.name || `${d.id.slice(0, 8)}…`
+					// LocalSend devices take sends but can't be paired: no Add.
+					if (d.app === 'localSend')
+						return {
+							contact: { name },
+							status: t('contacts.add.localSendNote'),
+							badge: t('nearby.localSend'),
+						}
 					return {
 						contact: {
 							name,

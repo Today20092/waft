@@ -92,6 +92,7 @@ async function receiveFile(
 				finishedAtMs: 1,
 				sources: [],
 				savedTo,
+				peerName: null,
 			},
 		],
 	})

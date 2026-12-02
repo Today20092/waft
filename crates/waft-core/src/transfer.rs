@@ -1,9 +1,17 @@
 //! Transfer: send items to recipients, receive an offer into a sink, cancel,
 //! and a typed event stream with progress, per-recipient state and route.
 //!
-//! Contacts and Nearby devices get an offer over `waft/control/1` and fetch the
-//! items from this device's blob store, behind a per-transfer guest list. Link
-//! shares serve from a throwaway endpoint so the device key stays out of tickets.
+//! How bytes move is private to this module, one adapter per protocol (see
+//! [`Carrier`]); per-recipient states, progress, conflicts, cancel and History
+//! are the same for all of them:
+//!
+//! - Contacts and Waft devices in Nearby get an offer over `waft/control/1` and
+//!   fetch the items from this device's blob store (iroh-blobs), behind a
+//!   per-transfer guest list.
+//! - LocalSend devices in Nearby get the items over LocalSend's upload API, and
+//!   push theirs to its server (`Pushed`).
+//!
+//! Link shares serve from a throwaway endpoint so the device key stays out of tickets.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -26,6 +34,8 @@ use n0_future::task::AbortOnDropHandle;
 use n0_future::time::{Instant, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+#[cfg(not(target_family = "wasm"))]
+use tokio::sync::mpsc;
 use tokio::sync::{oneshot, watch};
 
 use crate::Inner;
@@ -33,6 +43,7 @@ use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::{History, now_ms};
+use crate::nearby::is_localsend;
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{FileSink, ItemData, Platform, lock, random_bytes};
 use crate::settings::{Discoverability, DownloadDir};
@@ -63,6 +74,9 @@ const ANSWER_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(10 * 60)
 };
 const MAX_OFFERS_PER_DEVICE: usize = 2;
+/// A LocalSend sender that stops sending this long fails the receive.
+#[cfg(not(target_family = "wasm"))]
+const PUSH_IDLE: Duration = Duration::from_secs(60);
 /// Caps on a share's metadata: 32 768 files, 4 MiB of names.
 const MAX_LISTING: u64 = 32 * 32 * 1024;
 const MAX_META: u64 = 4 << 20;
@@ -258,7 +272,8 @@ pub enum TransferChange {
 /// A transfer in flight: how to cancel it and what it may be waiting on.
 struct Running {
     cancel: watch::Sender<bool>,
-    peers: Vec<EndpointId>,
+    /// Device ids, as recipients name them.
+    peers: Vec<String>,
     answer: Option<oneshot::Sender<Option<ReceiveSink>>>,
     conflict: Option<oneshot::Sender<bool>>,
 }
@@ -270,7 +285,7 @@ pub(crate) struct Transfers {
     running: Mutex<HashMap<TransferId, Running>>,
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
-    checking: Mutex<HashMap<EndpointId, usize>>,
+    checking: Mutex<HashMap<String, usize>>,
     /// Descriptors the store reads through `/proc/self/fd/N`, per hash.
     #[cfg(not(target_family = "wasm"))]
     descriptors: Descriptors,
@@ -282,7 +297,7 @@ pub(crate) struct Transfers {
 /// A place among the offers allowed to wait; freed when dropped.
 pub(crate) struct OfferSlot<'a> {
     transfers: &'a Transfers,
-    peer: EndpointId,
+    peer: String,
 }
 
 impl Drop for OfferSlot<'_> {
@@ -324,7 +339,7 @@ impl Transfers {
     }
 
     /// Registers a transfer before its `Started` event; the receiver fires on cancel.
-    fn begin(&self, id: &TransferId, peers: Vec<EndpointId>) -> Result<watch::Receiver<bool>> {
+    fn begin(&self, id: &TransferId, peers: Vec<String>) -> Result<watch::Receiver<bool>> {
         let (cancel, rx) = watch::channel(false);
         let mut running = lock(&self.running);
         if running.contains_key(id) {
@@ -359,6 +374,7 @@ impl Transfers {
 
     /// Cancels every transfer with `peer` (block, forget).
     pub(crate) fn cancel_with(&self, peer: EndpointId) {
+        let peer = peer.to_string();
         let ids: Vec<_> = lock(&self.running)
             .iter()
             .filter(|(_, r)| r.peers.contains(&peer))
@@ -395,20 +411,23 @@ impl Transfers {
     /// Reserves a place for an offer from `peer` before it is checked, so
     /// offers arriving together can't all pass the caps while each fetches its
     /// listing. Counts offers being checked and offers waiting for an answer.
-    pub(crate) fn reserve_offer(&self, peer: EndpointId) -> Option<OfferSlot<'_>> {
+    pub(crate) fn reserve_offer(&self, peer: &str) -> Option<OfferSlot<'_>> {
         let running = lock(&self.running);
         let mut checking = lock(&self.checking);
         let waiting = running.values().filter(|r| r.answer.is_some());
-        let waiting_from_peer = waiting.clone().filter(|r| r.peers.contains(&peer)).count();
+        let waiting_from_peer = waiting
+            .clone()
+            .filter(|r| r.peers.iter().any(|p| p == peer))
+            .count();
         let total = waiting.count() + checking.values().sum::<usize>();
-        let from_peer = waiting_from_peer + checking.get(&peer).copied().unwrap_or(0);
+        let from_peer = waiting_from_peer + checking.get(peer).copied().unwrap_or(0);
         if total >= MAX_OFFERS_WAITING || from_peer >= MAX_OFFERS_PER_DEVICE {
             return None;
         }
-        *checking.entry(peer).or_insert(0) += 1;
+        *checking.entry(peer.to_owned()).or_insert(0) += 1;
         Some(OfferSlot {
             transfers: self,
-            peer,
+            peer: peer.to_owned(),
         })
     }
 
@@ -584,6 +603,7 @@ impl Inner {
         let id = TransferId::random();
         let cancel = self.transfers.begin(&id, peers)?;
         self.history.remember_sources(&id, items);
+        self.remember_peer_name(&id, &to);
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -631,8 +651,9 @@ impl Inner {
         Ok(id)
     }
 
-    /// The devices `to` names, after checking the list makes sense.
-    fn peers_of(&self, to: &[Recipient]) -> Result<Vec<EndpointId>> {
+    /// The devices `to` names, after checking the list makes sense and that
+    /// each one can be reached.
+    fn peers_of(&self, to: &[Recipient]) -> Result<Vec<String>> {
         if to.is_empty() {
             return Err(CoreError::invalid("nobody to send to"));
         }
@@ -641,16 +662,43 @@ impl Inner {
         }
         let mut peers = Vec::new();
         for recipient in to {
-            match recipient {
-                Recipient::Contact { id } => {
-                    self.usable_contact(id)?;
-                    peers.push(net::parse_id(&id.0)?);
-                }
-                Recipient::Nearby { device_id } => peers.push(net::parse_id(device_id)?),
-                Recipient::Link => {}
+            if let Some((peer, _)) = self.carrier(recipient)? {
+                peers.push(peer);
             }
         }
         Ok(peers)
+    }
+
+    /// Which protocol reaches `recipient`, with its device id; `None` for a link.
+    fn carrier(&self, recipient: &Recipient) -> Result<Option<(String, Carrier)>> {
+        Ok(Some(match recipient {
+            Recipient::Link => return Ok(None),
+            Recipient::Contact { id } => {
+                self.usable_contact(id)?;
+                (id.0.clone(), Carrier::Iroh(net::parse_id(&id.0)?))
+            }
+            Recipient::Nearby { device_id } if is_localsend(device_id) => {
+                (device_id.clone(), self.localsend_carrier(device_id)?)
+            }
+            Recipient::Nearby { device_id } => {
+                (device_id.clone(), Carrier::Iroh(net::parse_id(device_id)?))
+            }
+        }))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn localsend_carrier(&self, device_id: &str) -> Result<Carrier> {
+        self.nearby
+            .localsend_peer(device_id)
+            .map(Carrier::LocalSend)
+            .ok_or_else(|| CoreError::not_found("nearby device"))
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn localsend_carrier(&self, _: &str) -> Result<Carrier> {
+        // TODO(waft): LocalSend needs a listening port and multicast, which
+        // browsers don't have (ADR 0005).
+        Err(CoreError::unimplemented("LocalSend in the browser"))
     }
 
     /// Names and measures each path as [`Self::import`] will read it.
@@ -816,15 +864,12 @@ impl Inner {
             return state;
         }
         let work = async {
-            match &recipient {
-                Recipient::Link => unreachable!("handled above"),
-                Recipient::Contact { id: contact } => {
-                    self.offer(id, content, &recipient, net::parse_id(&contact.0)?)
-                        .await
-                }
-                Recipient::Nearby { device_id } => {
-                    self.offer(id, content, &recipient, net::parse_id(device_id)?)
-                        .await
+            match self.carrier(&recipient)? {
+                None => unreachable!("links are handled above"),
+                Some((_, Carrier::Iroh(peer))) => self.offer(id, content, &recipient, peer).await,
+                #[cfg(not(target_family = "wasm"))]
+                Some((_, Carrier::LocalSend(peer))) => {
+                    self.offer_localsend(id, content, &recipient, peer).await
                 }
             }
         };
@@ -900,6 +945,65 @@ impl Inner {
                 other => return Err(receiver_stopped(other)),
             }
         }
+    }
+
+    /// Sends `content` to a LocalSend device with its upload API.
+    #[cfg(not(target_family = "wasm"))]
+    async fn offer_localsend(
+        self: &Arc<Self>,
+        id: &TransferId,
+        content: &Content,
+        recipient: &Recipient,
+        peer: crate::localsend::Peer,
+    ) -> Result<RecipientState> {
+        use crate::localsend::{OutFile, Step};
+        use iroh_blobs::api::proto::BlobStatus;
+        self.transfers
+            .state(id, recipient, RecipientState::Connecting);
+        let store = &self.node.store;
+        let collection = Collection::load(content.root, store)
+            .await
+            .map_err(CoreError::storage)?;
+        let mut files = Vec::new();
+        for (name, hash) in collection.iter() {
+            let BlobStatus::Complete { size } =
+                store.status(*hash).await.map_err(CoreError::storage)?
+            else {
+                return Err(CoreError::storage("an item is missing from the store"));
+            };
+            files.push(OutFile {
+                name: name.clone(),
+                hash: *hash,
+                size,
+            });
+        }
+        let me = self.localsend_info(None);
+        let delivered = self
+            .localsend
+            .upload(&me, &peer, store, files, |step| match step {
+                Step::Waiting => self.transfers.state(id, recipient, RecipientState::Waiting),
+                Step::Sending => {
+                    self.transfers
+                        .state(id, recipient, RecipientState::Transferring);
+                    let (recipient, route) = (recipient.clone(), Route::Local);
+                    self.transfers
+                        .change(id, TransferChange::Route { recipient, route });
+                }
+                Step::Progress { done, total } => self.transfers.change(
+                    id,
+                    TransferChange::Progress {
+                        recipient: recipient.clone(),
+                        done,
+                        total,
+                    },
+                ),
+            })
+            .await?;
+        Ok(if delivered {
+            RecipientState::Done
+        } else {
+            RecipientState::Declined
+        })
     }
 
     /// The live presence connection to `peer`, or a new one.
@@ -1133,20 +1237,12 @@ impl Inner {
         let collection = Collection::load(root, store)
             .await
             .map_err(CoreError::network)?;
-        let mut items: Vec<ItemSummary> = Vec::new();
+        let mut files = Vec::new();
         for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
             safe_relative_path(name)?;
-            let top = name.split('/').next().unwrap_or(name);
-            match items.iter_mut().find(|i| i.name == top) {
-                Some(item) => item.size += size,
-                None => items.push(ItemSummary {
-                    name: top.to_owned(),
-                    size: *size,
-                }),
-            }
+            files.push((name.as_str(), *size));
         }
-        let total = items.iter().map(|i| i.size).sum();
-        Ok((items, total))
+        top_level(files).ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
     }
 
     /// Decides whether to consider an offer at all, and what it really holds.
@@ -1220,7 +1316,7 @@ impl Inner {
         mut recv: iroh::endpoint::RecvStream,
     ) {
         let peer = conn.remote_id();
-        let Some(slot) = self.transfers.reserve_offer(peer) else {
+        let Some(slot) = self.transfers.reserve_offer(&peer.to_string()) else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1239,11 +1335,12 @@ impl Inner {
         };
         // A local id: the sender's id names its own transfer, not this one.
         let id = TransferId::random();
-        let Ok(mut cancel) = self.transfers.begin(&id, vec![peer]) else {
+        let Ok(mut cancel) = self.transfers.begin(&id, vec![peer.to_string()]) else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
         let offered = items.clone();
+        self.remember_peer_name(&id, std::slice::from_ref(&from));
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -1260,21 +1357,15 @@ impl Inner {
             drop(slot);
             Some(default_sink())
         } else {
-            let answer = self.transfers.wait_answer(&id);
-            // Now counted as waiting for an answer.
-            drop(slot);
-            self.events.emit(CoreEvent::IncomingOffer(IncomingOffer {
+            // The sender gives up by cancelling or going away.
+            let gone = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT);
+            let offer = IncomingOffer {
                 id: id.clone(),
                 from: ContactId(peer.to_string()),
                 items: offered,
                 sender,
-            }));
-            tokio::select! {
-                a = answer => a.ok().flatten(),
-                // The sender gave up (cancelled or went away).
-                _ = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT) => None,
-                () = cancelled(&mut cancel) => None,
-            }
+            };
+            self.ask(offer, slot, gone, &mut cancel).await
         };
         let Some(sink) = sink else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
@@ -1315,6 +1406,210 @@ impl Inner {
         let _ = send.finish();
         self.transfers
             .change(&id, TransferChange::Finished { outcome });
+    }
+
+    /// Tells History who a one-device transfer is with, by name, while the
+    /// name is at hand: a Nearby device may be gone by the time it ends.
+    fn remember_peer_name(&self, id: &TransferId, with: &[Recipient]) {
+        let name = match with {
+            [Recipient::Contact { id }] => self.contacts.get(id).map(|c| c.name),
+            [Recipient::Nearby { device_id }] => self
+                .nearby
+                .list()
+                .into_iter()
+                .find(|d| &d.id == device_id)
+                .map(|d| d.name),
+            _ => None,
+        };
+        if let Some(name) = name {
+            self.history.remember_peer_name(id, name);
+        }
+    }
+
+    /// Asks the user about `offer`.
+    /// `None`: declined, cancelled, or the sender gave up first (`gone`).
+    async fn ask(
+        &self,
+        offer: IncomingOffer,
+        slot: OfferSlot<'_>,
+        gone: impl Future,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Option<ReceiveSink> {
+        let answer = self.transfers.wait_answer(&offer.id);
+        // Now counted as waiting for an answer.
+        drop(slot);
+        self.events.emit(CoreEvent::IncomingOffer(offer));
+        tokio::select! {
+            a = answer => a.ok().flatten(),
+            _ = gone => None,
+            () = cancelled(cancel) => None,
+        }
+    }
+
+    /// An offer a LocalSend device pushes. Asks the user (always: a LocalSend
+    /// device can't be a contact), answers on `answer`, then saves the files
+    /// the adapter receives like any other receive. Dropping `answer`'s
+    /// receiver means the sender gave up.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn receive_pushed(
+        self: &Arc<Self>,
+        from: String,
+        files: Vec<(String, u64)>,
+        answer: oneshot::Sender<bool>,
+        pushed: mpsc::Receiver<Pushed>,
+    ) {
+        let inner = self.clone();
+        n0_future::task::spawn(async move { inner.run_pushed(from, files, answer, pushed).await });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn run_pushed(
+        self: Arc<Self>,
+        from: String,
+        files: Vec<(String, u64)>,
+        mut answer: oneshot::Sender<bool>,
+        mut pushed: mpsc::Receiver<Pushed>,
+    ) {
+        // The server refuses sizes that overflow; this only double-checks.
+        let Some((items, total)) =
+            top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
+        else {
+            let _ = answer.send(false);
+            return;
+        };
+        let Some(slot) = self.transfers.reserve_offer(&from) else {
+            let _ = answer.send(false);
+            return;
+        };
+        let id = TransferId::random();
+        let Ok(mut cancel) = self.transfers.begin(&id, vec![from.clone()]) else {
+            let _ = answer.send(false);
+            return;
+        };
+        let recipient = Recipient::Nearby {
+            device_id: from.clone(),
+        };
+        self.remember_peer_name(&id, std::slice::from_ref(&recipient));
+        self.transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Receive,
+                items: items.clone(),
+                recipients: vec![recipient.clone()],
+            },
+        );
+        let offer = IncomingOffer {
+            id: id.clone(),
+            from: ContactId(from.clone()),
+            items,
+            sender: self
+                .nearby
+                .list()
+                .into_iter()
+                .find(|d| d.id == from)
+                .map(|d| OfferSender {
+                    name: d.name,
+                    photo: d.photo,
+                    known: false,
+                }),
+        };
+        let sink = self.ask(offer, slot, answer.closed(), &mut cancel).await;
+        let outcome = match sink {
+            Some(sink) => match answer.send(true) {
+                Ok(()) => {
+                    let expected = (total, files.len());
+                    self.save_pushed(&id, &recipient, expected, &mut pushed, sink, &mut cancel)
+                        .await
+                }
+                Err(_) => TransferOutcome::Cancelled,
+            },
+            None => {
+                let _ = answer.send(false);
+                TransferOutcome::Cancelled
+            }
+        };
+        self.transfers
+            .change(&id, TransferChange::Finished { outcome });
+    }
+
+    /// Collects `count` pushed files into the store, then saves them.
+    #[cfg(not(target_family = "wasm"))]
+    async fn save_pushed(
+        self: &Arc<Self>,
+        id: &TransferId,
+        from: &Recipient,
+        (total, count): (u64, usize),
+        pushed: &mut mpsc::Receiver<Pushed>,
+        sink: ReceiveSink,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> TransferOutcome {
+        self.transfers.state(id, from, RecipientState::Transferring);
+        let (recipient, route) = (from.clone(), Route::Local);
+        self.transfers
+            .change(id, TransferChange::Route { recipient, route });
+        let save_cancel = cancel.clone();
+        let progress = |done| {
+            let recipient = from.clone();
+            self.transfers.change(
+                id,
+                TransferChange::Progress {
+                    recipient,
+                    done,
+                    total,
+                },
+            );
+        };
+        let work = async {
+            let mut collection = Collection::default();
+            let mut tags = Vec::new();
+            let (mut done, mut last) = (0, Instant::now());
+            while tags.len() < count {
+                let next = timeout(PUSH_IDLE, pushed.recv())
+                    .await
+                    .map_err(|_| CoreError::network("the sending device stopped"))?;
+                match next {
+                    Some(Pushed::Bytes(n)) => {
+                        done += n;
+                        if last.elapsed() >= PROGRESS_EVERY {
+                            last = Instant::now();
+                            progress(done);
+                        }
+                    }
+                    Some(Pushed::File { name, tag }) => {
+                        collection.push(name, tag.hash());
+                        tags.push(tag);
+                    }
+                    Some(Pushed::Failed(error)) => return Err(error),
+                    // The sender cancelled.
+                    Some(Pushed::Stopped) | None => return Ok(false),
+                }
+            }
+            progress(total);
+            let store = &self.node.store;
+            let root = collection.store(store).await.map_err(CoreError::storage)?;
+            let saved = self.save(id, root.hash(), sink, save_cancel).await?;
+            drop((root, tags));
+            self.history.remember_saved(id, saved);
+            Ok(true)
+        };
+        let result = tokio::select! {
+            r = work => r,
+            () = cancelled(cancel) => return TransferOutcome::Cancelled,
+        };
+        match result {
+            Ok(true) => {
+                self.transfers.state(id, from, RecipientState::Done);
+                TransferOutcome::Completed
+            }
+            Ok(false) => TransferOutcome::Cancelled,
+            Err(error) => {
+                let state = RecipientState::Failed {
+                    error: error.clone(),
+                };
+                self.transfers.state(id, from, state);
+                TransferOutcome::Failed { error }
+            }
+        }
     }
 
     /// Fetches a collection (resuming whatever is already local), then saves it.
@@ -1879,6 +2174,52 @@ fn numbered(name: &str, n: u32) -> String {
     }
 }
 
+/// How one recipient's bytes travel: Transfer's private seam, one adapter per
+/// protocol. The rest of a transfer doesn't depend on which.
+enum Carrier {
+    /// Waft devices: an offer over `waft/control/1`, then iroh-blobs.
+    Iroh(EndpointId),
+    /// LocalSend devices: their HTTPS upload API.
+    #[cfg(not(target_family = "wasm"))]
+    LocalSend(crate::localsend::Peer),
+}
+
+/// What LocalSend's server hands a receive once the user accepted.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) enum Pushed {
+    /// Bytes arrived, for progress.
+    Bytes(u64),
+    /// One whole file is in the store.
+    File { name: String, tag: TempTag },
+    /// A file arrived damaged: the receive fails.
+    Failed(CoreError),
+    /// The sender cancelled.
+    Stopped,
+}
+
+/// The top-level items of a file list, with summed sizes, and the total: a
+/// folder's files ("folder/a.txt") make one item. `None` when the sizes (the
+/// sender's word) overflow.
+fn top_level<'a>(
+    files: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Option<(Vec<ItemSummary>, u64)> {
+    let mut items: Vec<ItemSummary> = Vec::new();
+    let mut total = 0u64;
+    for (name, size) in files {
+        total = total.checked_add(size)?;
+        let top = name.split('/').next().unwrap_or(name);
+        match items.iter_mut().find(|i| i.name == top) {
+            // Can't overflow: no item is bigger than the total.
+            Some(item) => item.size += size,
+            None => items.push(ItemSummary {
+                name: top.to_owned(),
+                size,
+            }),
+        }
+    }
+    Some((items, total))
+}
+
 /// An offer worth asking about, with what its collection really holds.
 struct CheckedOffer {
     from: Recipient,
@@ -2344,19 +2685,19 @@ mod tests {
             events.clone(),
         ));
         let transfers = Transfers::new(events, history, Arc::new(NoPlatform));
-        let peer = || iroh::SecretKey::generate().public();
+        let peer = || iroh::SecretKey::generate().public().to_string();
         let one = peer();
-        let first = transfers.reserve_offer(one).unwrap();
-        let _second = transfers.reserve_offer(one).unwrap();
-        assert!(transfers.reserve_offer(one).is_none(), "per device");
+        let first = transfers.reserve_offer(&one).unwrap();
+        let _second = transfers.reserve_offer(&one).unwrap();
+        assert!(transfers.reserve_offer(&one).is_none(), "per device");
         drop(first);
-        let _again = transfers.reserve_offer(one).unwrap();
+        let _again = transfers.reserve_offer(&one).unwrap();
         let others: Vec<_> = (0..MAX_OFFERS_WAITING - MAX_OFFERS_PER_DEVICE)
-            .map(|_| transfers.reserve_offer(peer()).unwrap())
+            .map(|_| transfers.reserve_offer(&peer()).unwrap())
             .collect();
-        assert!(transfers.reserve_offer(peer()).is_none(), "in all");
+        assert!(transfers.reserve_offer(&peer()).is_none(), "in all");
         drop(others);
-        assert!(transfers.reserve_offer(peer()).is_some());
+        assert!(transfers.reserve_offer(&peer()).is_some());
     }
 
     #[test]

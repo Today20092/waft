@@ -674,6 +674,9 @@ impl Inner {
     }
 
     pub(crate) async fn request_nearby_pair(self: &Arc<Self>, device_id: &str) -> Result<Contact> {
+        if crate::nearby::is_localsend(device_id) {
+            return Err(CoreError::NotPairable);
+        }
         if !self.nearby.list().iter().any(|d| d.id == device_id) {
             return Err(CoreError::not_found("nearby device"));
         }

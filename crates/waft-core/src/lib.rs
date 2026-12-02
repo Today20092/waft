@@ -9,6 +9,8 @@ mod control;
 mod error;
 mod event;
 mod history;
+#[cfg(not(target_family = "wasm"))]
+mod localsend;
 mod nearby;
 mod net;
 mod notify;
@@ -33,7 +35,7 @@ pub use contacts::{
 pub use error::{CoreError, Result};
 pub use event::CoreEvent;
 pub use history::HistoryEntry;
-pub use nearby::{NearbyDevice, NearbyUnavailable};
+pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
 pub use outbox::{OutboxEntry, OutboxId, OutboxState};
 #[cfg(not(target_family = "wasm"))]
@@ -75,6 +77,8 @@ pub(crate) struct Inner {
     transfers: transfer::Transfers,
     contacts: contacts::Contacts,
     nearby: nearby::Nearby,
+    #[cfg(not(target_family = "wasm"))]
+    localsend: localsend::LocalSend,
     outbox: outbox::Outbox,
 }
 
@@ -90,6 +94,8 @@ impl Core {
             transfers: transfer::Transfers::new(events.clone(), history.clone(), platform.clone()),
             contacts: contacts::Contacts::load(storage.clone(), events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
+            #[cfg(not(target_family = "wasm"))]
+            localsend: localsend::LocalSend::load(storage.as_ref())?,
             outbox: outbox::Outbox::load(storage, events.clone()),
             history,
             node,
@@ -104,6 +110,8 @@ impl Core {
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
+        #[cfg(not(target_family = "wasm"))]
+        n0_future::task::spawn(localsend::run(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(nearby::run_discovery(weak));
         Ok(Self {
@@ -144,6 +152,8 @@ impl Core {
     }
 
     pub async fn shutdown(&self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.inner.localsend.set_enabled(false);
         self.inner.node.shutdown().await;
     }
 
@@ -271,6 +281,7 @@ impl Core {
     }
 
     /// Asks a Nearby device to pair. Resolves once both sides have answered.
+    /// Only Waft devices can be paired: a LocalSend device gives `notPairable`.
     pub async fn request_nearby_pair(&self, device_id: &str) -> Result<()> {
         let contact = self.inner.request_nearby_pair(device_id).await?;
         self.inner.nearby.forget(&contact.id.0);
