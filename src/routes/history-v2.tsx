@@ -77,6 +77,7 @@ function peerOf(
 		if (contact) return toFace(contact)
 	}
 	if (peer?.kind === 'link') return { name: t('sendScreen.someoneWithLink') }
+	if (peer?.kind === 'wormhole') return { name: t('sendScreen.someoneWithCode') }
 	return { name: record.peerName ?? t('history.row.unknownDevice') }
 }
 

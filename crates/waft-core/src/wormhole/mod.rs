@@ -1,0 +1,774 @@
+//! Magic Wormhole: sending to and receiving from any Wormhole app with a short
+//! code like `7-guitarist-revenge` (ADR 0005). Transfer uses it as one of its
+//! ways to move bytes; nothing here crosses the bridge.
+//!
+//! Our own code, written from the MIT-licensed protocol docs
+//! (<https://github.com/magic-wormhole/magic-wormhole-protocols>) and checked
+//! against the MIT Python reference
+//! (<https://github.com/magic-wormhole/magic-wormhole>). Nothing comes from the
+//! EUPL Rust crate. Crypto is RustCrypto's: `spake2`, `crypto_secretbox`,
+//! `hkdf`, `sha2`. Classic transit only (no Dilation). Desktop and Android
+//! only: a browser can't open TCP connections for transit.
+
+#[cfg(test)]
+mod loopback;
+mod mailbox;
+mod transit;
+mod words;
+mod zip;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crypto_secretbox::aead::{Aead, KeyInit};
+use crypto_secretbox::{Key, Nonce, XSalsa20Poly1305};
+use data_encoding::HEXLOWER;
+use hkdf::Hkdf;
+use iroh_blobs::Hash;
+use iroh_blobs::api::{Store, TempTag};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use crate::error::{CoreError, Result};
+use crate::platform::{lock, random_bytes};
+use crate::text::safe_relative_path;
+use crate::transfer::{Pushed, Route};
+use transit::{Hints, Role};
+
+/// The file-transfer app every Wormhole client uses.
+const APPID: &str = "lothar.com/wormhole/text-or-file-xfer";
+/// The public servers the Python reference uses (`cli/public_relay.py`).
+const MAILBOX: &str = "wss://relay.magic-wormhole.io/v1";
+const RELAY: &str = "transit.magic-wormhole.io:4001";
+/// How long a receive waits for the sender's side of the key exchange and its
+/// offer: a mistyped nameplate would otherwise wait for nobody.
+const OFFER_WAIT: Duration = Duration::from_secs(60);
+/// How much of a file goes in one transit record.
+const RECORD: usize = 256 * 1024;
+
+/// The mailbox and transit relay to use.
+#[derive(Debug, Clone)]
+pub(crate) struct Servers {
+    /// A `ws://` or `wss://` URL.
+    pub mailbox: String,
+    /// `host:port`.
+    pub relay: String,
+}
+
+pub(crate) struct Wormhole {
+    servers: Mutex<Servers>,
+}
+
+impl Wormhole {
+    pub(crate) fn new() -> Self {
+        Self {
+            servers: Mutex::new(Servers {
+                mailbox: MAILBOX.into(),
+                relay: RELAY.into(),
+            }),
+        }
+    }
+
+    /// Tests point Wormhole at local servers here.
+    #[cfg(test)]
+    pub(crate) fn use_servers(&self, servers: Servers) {
+        *lock(&self.servers) = servers;
+    }
+
+    fn servers(&self) -> Servers {
+        lock(&self.servers).clone()
+    }
+}
+
+/// The code (and any mailbox server) in what someone typed or scanned: a
+/// code like `7-guitarist-revenge`, or a `wormhole-transfer:` URI
+/// (`uri-scheme.md`). `None` when it is neither.
+pub(crate) fn parse_code(text: &str) -> Option<Result<Code>> {
+    let text = text.trim();
+    let Some(uri) = text.strip_prefix("wormhole-transfer:") else {
+        return is_code(text).then(|| {
+            Ok(Code {
+                code: text.to_owned(),
+                mailbox: None,
+            })
+        });
+    };
+    let (code, query) = uri.split_once('?').unwrap_or((uri, ""));
+    let code = crate::localsend::percent_decode(code).filter(|c| is_code(c))?;
+    let mut mailbox = None;
+    for (name, value) in crate::localsend::query(Some(query)) {
+        match (name.as_str(), value.as_str()) {
+            ("version", "0") | ("role", "follower") => {}
+            ("rendezvous", url) => mailbox = Some(format!("{}/v1", url.trim_end_matches('/'))),
+            ("role", "leader") => {
+                return Some(Err(CoreError::unimplemented(
+                    "receiving a Wormhole code by sending",
+                )));
+            }
+            _ => return Some(Err(CoreError::invalid("this Wormhole link is malformed"))),
+        }
+    }
+    Some(Ok(Code { code, mailbox }))
+}
+
+/// `<number>-<word>[-<word>…]`.
+fn is_code(text: &str) -> bool {
+    let mut parts = text.split('-');
+    let nameplate = parts.next().unwrap_or_default();
+    let words: Vec<_> = parts.collect();
+    !nameplate.is_empty()
+        && nameplate.bytes().all(|b| b.is_ascii_digit())
+        && !words.is_empty()
+        && words
+            .iter()
+            .all(|w| !w.is_empty() && !w.chars().any(char::is_whitespace))
+}
+
+/// A code to receive with, from [`parse_code`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Code {
+    pub code: String,
+    /// A mailbox server the URI named instead of the default.
+    pub mailbox: Option<String>,
+}
+
+/// A file to send, as Transfer's store holds it.
+pub(crate) struct OutFile {
+    pub name: String,
+    pub hash: Hash,
+    pub size: u64,
+}
+
+/// How a send is going, for Transfer's events.
+pub(crate) enum Step {
+    /// Show this code; nobody has typed it yet.
+    Code(String),
+    /// Someone typed it and the keys matched.
+    Connecting,
+    /// They accepted; bytes travel this way.
+    Sending(Route),
+    Progress {
+        done: u64,
+        total: u64,
+    },
+}
+
+/// What a send offers: one file, or a zip of several (directory mode).
+enum Outgoing {
+    File(OutFile),
+    Folder {
+        name: String,
+        files: Vec<OutFile>,
+        plan: zip::Plan,
+    },
+}
+
+impl Outgoing {
+    fn of(mut files: Vec<OutFile>) -> Result<Self> {
+        if files.len() == 1 && !files[0].name.contains('/') {
+            return Ok(Self::File(files.remove(0)));
+        }
+        // One folder goes by its name; several items go in a folder of their own.
+        let top = files[0]
+            .name
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let one_folder = files.iter().all(|f| {
+            f.name
+                .strip_prefix(&top)
+                .is_some_and(|rest| rest.starts_with('/'))
+        });
+        let (name, strip) = if one_folder {
+            (top.clone(), top.len() + 1)
+        } else {
+            ("Waft files".to_owned(), 0)
+        };
+        let plan = zip::Plan::new(
+            files
+                .iter()
+                .map(|f| (f.name[strip..].to_owned(), f.size))
+                .collect(),
+        )?;
+        Ok(Self::Folder { name, files, plan })
+    }
+
+    fn offer(&self) -> Value {
+        match self {
+            Self::File(f) => json!({ "file": { "filename": f.name, "filesize": f.size } }),
+            Self::Folder { name, files, plan } => json!({ "directory": {
+                "mode": "zipfile/deflated",
+                "dirname": name,
+                "zipsize": plan.size(),
+                "numbytes": files.iter().map(|f| f.size).sum::<u64>(),
+                "numfiles": files.len(),
+            }}),
+        }
+    }
+
+    /// The bytes that cross the wire.
+    fn size(&self) -> u64 {
+        match self {
+            Self::File(f) => f.size,
+            Self::Folder { plan, .. } => plan.size(),
+        }
+    }
+}
+
+impl Wormhole {
+    /// Sends `files` to whoever types the code reported in [`Step::Code`].
+    /// `Ok(false)` when they turn it down.
+    pub(crate) async fn send(
+        &self,
+        store: &Store,
+        files: Vec<OutFile>,
+        on: &mut (dyn FnMut(Step) + Send),
+    ) -> Result<bool> {
+        let outgoing = Outgoing::of(files)?;
+        let servers = self.servers();
+        let pending = mailbox::allocate(&servers.mailbox, &words::pick()).await?;
+        on(Step::Code(pending.code().to_owned()));
+        let mut mailbox = pending.exchange().await?;
+        on(Step::Connecting);
+        let result = send_on(&mut mailbox, store, outgoing, &servers.relay, on).await;
+        if let Err(error) = &result {
+            tracing::warn!(%error, "wormhole: send failed");
+        }
+        mailbox
+            .close(if result.is_ok() { "happy" } else { "errory" })
+            .await;
+        result
+    }
+
+    /// Joins the sender with `code` and reads its offer. Fails with
+    /// [`CoreError::WrongCode`] when the code is wrong.
+    pub(crate) async fn receive(&self, code: Code) -> Result<Incoming> {
+        let servers = self.servers();
+        let url = code.mailbox.unwrap_or(servers.mailbox);
+        let work = async {
+            let mut mailbox = mailbox::join(&url, &code.code).await?;
+            let mut theirs = Hints::default();
+            loop {
+                let message = mailbox.read().await?;
+                if message.get("error").is_some() {
+                    // Their words stay out of our error, like any other peer's.
+                    tracing::warn!(?message, "wormhole: the sender gave up");
+                    return Err(CoreError::network("the sender cancelled"));
+                }
+                if let Some(transit) = message.get("transit") {
+                    theirs = Hints::from_json(transit);
+                }
+                if let Some(offer) = message.get("offer") {
+                    tracing::debug!(%offer, "wormhole: got an offer");
+                    return match Offered::parse(offer) {
+                        Ok(offered) => Ok(Incoming {
+                            mailbox,
+                            offered,
+                            theirs,
+                            relay: servers.relay.clone(),
+                        }),
+                        Err(error) => {
+                            let _ = mailbox.send(&json!({ "error": error.to_string() })).await;
+                            mailbox.close("errory").await;
+                            Err(error)
+                        }
+                    };
+                }
+            }
+        };
+        timeout(OFFER_WAIT, work)
+            .await
+            .map_err(|_| CoreError::network("nobody is sending with this code"))?
+    }
+}
+
+async fn send_on(
+    mailbox: &mut mailbox::Mailbox,
+    store: &Store,
+    mut outgoing: Outgoing,
+    relay: &str,
+    on: &mut (dyn FnMut(Step) + Send),
+) -> Result<bool> {
+    let listener = transit::listen(relay).await;
+    mailbox
+        .send(&json!({ "transit": listener.hints.to_json() }))
+        .await?;
+    mailbox.send(&json!({ "offer": outgoing.offer() })).await?;
+    let mut theirs = Hints::default();
+    loop {
+        let message = mailbox.read().await?;
+        if message.get("error").is_some() {
+            tracing::debug!(?message, "wormhole: the receiver turned it down");
+            return Ok(false);
+        }
+        if let Some(transit) = message.get("transit") {
+            theirs = Hints::from_json(transit);
+        }
+        if let Some(answer) = message.get("answer") {
+            if answer["file_ack"] == "ok" {
+                break;
+            }
+            tracing::debug!(%answer, "wormhole: the receiver didn't take the file");
+            return Ok(false);
+        }
+    }
+    tracing::debug!(?theirs, "wormhole: offer accepted, connecting transit");
+    let key = transit_key(&mailbox.key);
+    let (pipe, route) = transit::connect(key, Role::Sender, listener, &theirs).await?;
+    on(Step::Sending(route));
+    let total = outgoing.size();
+    let mut out = Out {
+        pipe,
+        buf: Vec::with_capacity(RECORD),
+        hash: Sha256::new(),
+        done: 0,
+        total,
+        on,
+    };
+    match &mut outgoing {
+        Outgoing::File(f) => {
+            out.copy(store, f.hash).await?;
+        }
+        Outgoing::Folder { files, plan, .. } => {
+            for (i, f) in files.iter().enumerate() {
+                out.write(&plan.local_header(i)).await?;
+                let crc = out.copy(store, f.hash).await?;
+                out.write(&plan.descriptor(i, crc)).await?;
+            }
+            out.write(&plan.directory()).await?;
+        }
+    }
+    out.flush().await?;
+    let sent = HEXLOWER.encode(&out.hash.finalize());
+    let ack: Value = serde_json::from_slice(&out.pipe.read().await?)
+        .map_err(|_| CoreError::network("the receiver's acknowledgement is malformed"))?;
+    out.pipe.shutdown().await;
+    if ack["ack"] != "ok" || ack.get("sha256").is_some_and(|h| *h != sent.as_str()) {
+        tracing::warn!(%ack, "wormhole: the receiver's checksum didn't match");
+        return Err(CoreError::network(
+            "the file arrived damaged at the other end",
+        ));
+    }
+    tracing::debug!("wormhole: send acknowledged");
+    Ok(true)
+}
+
+/// Bytes on their way into transit records, hashed for the receiver's ack.
+struct Out<'a> {
+    pipe: transit::Pipe,
+    buf: Vec<u8>,
+    hash: Sha256,
+    done: u64,
+    total: u64,
+    on: &'a mut (dyn FnMut(Step) + Send),
+}
+
+impl Out<'_> {
+    async fn write(&mut self, mut data: &[u8]) -> Result<()> {
+        while !data.is_empty() {
+            let n = (RECORD - self.buf.len()).min(data.len());
+            self.buf.extend_from_slice(&data[..n]);
+            data = &data[n..];
+            if self.buf.len() == RECORD {
+                self.flush().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn flush(&mut self) -> Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        self.hash.update(&self.buf);
+        self.pipe.send(&self.buf).await?;
+        self.done += self.buf.len() as u64;
+        self.buf.clear();
+        (self.on)(Step::Progress {
+            done: self.done,
+            total: self.total,
+        });
+        Ok(())
+    }
+
+    /// Writes one blob from the store; returns its CRC-32 for the zip.
+    async fn copy(&mut self, store: &Store, hash: Hash) -> Result<u32> {
+        let mut reader = store.reader(hash);
+        let mut chunk = vec![0; RECORD];
+        let mut crc = crc32fast::Hasher::new();
+        loop {
+            let n = reader.read(&mut chunk).await.map_err(CoreError::storage)?;
+            if n == 0 {
+                return Ok(crc.finalize());
+            }
+            crc.update(&chunk[..n]);
+            self.write(&chunk[..n]).await?;
+        }
+    }
+}
+
+/// What a sender offers.
+enum Offered {
+    File {
+        name: String,
+        size: u64,
+    },
+    Folder {
+        name: String,
+        zip: u64,
+        bytes: u64,
+        files: u64,
+    },
+}
+
+impl Offered {
+    fn parse(offer: &Value) -> Result<Self> {
+        let malformed = || CoreError::network("the sender's offer is malformed");
+        let name = |v: &Value| -> Result<String> {
+            let name = v.as_str().ok_or_else(malformed)?;
+            // One name, no path: anything else could land outside the folder.
+            if name.contains(['/', '\\']) {
+                return Err(CoreError::invalid("the sender's file name isn't safe"));
+            }
+            safe_relative_path(name)?;
+            Ok(name.to_owned())
+        };
+        if let Some(f) = offer.get("file") {
+            return Ok(Self::File {
+                name: name(&f["filename"])?,
+                size: f["filesize"].as_u64().ok_or_else(malformed)?,
+            });
+        }
+        if let Some(d) = offer.get("directory") {
+            if !d["mode"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("zipfile")
+            {
+                return Err(CoreError::invalid("the sender's folder format is unknown"));
+            }
+            return Ok(Self::Folder {
+                name: name(&d["dirname"])?,
+                zip: d["zipsize"].as_u64().ok_or_else(malformed)?,
+                bytes: d["numbytes"].as_u64().ok_or_else(malformed)?,
+                files: d["numfiles"].as_u64().ok_or_else(malformed)?,
+            });
+        }
+        if offer.get("message").is_some() {
+            return Err(CoreError::invalid(
+                "this code sends a text message; Waft receives only files",
+            ));
+        }
+        Err(malformed())
+    }
+}
+
+/// An offer read from a sender, waiting to be taken.
+pub(crate) struct Incoming {
+    mailbox: mailbox::Mailbox,
+    offered: Offered,
+    theirs: Hints,
+    relay: String,
+}
+
+impl Incoming {
+    /// The offered files with their sizes, as the sender states them: a folder
+    /// is one entry.
+    pub(crate) fn listing(&self) -> Vec<(String, u64)> {
+        match &self.offered {
+            Offered::File { name, size } => vec![(name.clone(), *size)],
+            Offered::Folder { name, bytes, .. } => vec![(name.clone(), *bytes)],
+        }
+    }
+
+    /// How many files [`Self::accept`] pushes.
+    pub(crate) fn count(&self) -> usize {
+        match &self.offered {
+            Offered::File { .. } => 1,
+            Offered::Folder { files, .. } => usize::try_from(*files).unwrap_or(usize::MAX),
+        }
+    }
+
+    /// Accepts the offer and receives it into `store`, pushing progress and
+    /// each file to `to`. `on_route` hears how the bytes travel.
+    pub(crate) async fn accept(
+        mut self,
+        store: &Store,
+        to: &mpsc::Sender<Pushed>,
+        on_route: impl FnOnce(Route),
+    ) -> Result<()> {
+        let result = self.take(store, to, on_route).await;
+        if let Err(error) = &result {
+            tracing::warn!(%error, "wormhole: receive failed");
+        }
+        let mood = if result.is_ok() { "happy" } else { "errory" };
+        self.mailbox.close(mood).await;
+        result
+    }
+
+    async fn take(
+        &mut self,
+        store: &Store,
+        to: &mpsc::Sender<Pushed>,
+        on_route: impl FnOnce(Route),
+    ) -> Result<()> {
+        let listener = transit::listen(&self.relay).await;
+        let transit = json!({ "transit": listener.hints.to_json() });
+        self.mailbox.send(&transit).await?;
+        self.mailbox
+            .send(&json!({ "answer": { "file_ack": "ok" } }))
+            .await?;
+        let key = transit_key(&self.mailbox.key);
+        tracing::debug!(theirs = ?self.theirs, "wormhole: answered, connecting transit");
+        let (mut pipe, route) =
+            transit::connect(key, Role::Receiver, listener, &self.theirs).await?;
+        on_route(route);
+        match &self.offered {
+            Offered::File { name, size } => {
+                let tag = into_store(store, &mut pipe, *size, (1, 1), to).await?;
+                push(
+                    to,
+                    Pushed::File {
+                        name: name.clone(),
+                        tag,
+                    },
+                )
+                .await
+            }
+            Offered::Folder {
+                name,
+                zip,
+                bytes,
+                files,
+            } => {
+                let zip_tag = into_store(store, &mut pipe, *zip, (*bytes, *zip), to).await?;
+                unzip(store, &zip_tag, *zip, name, (*bytes, *files), to).await
+            }
+        }
+    }
+}
+
+/// Reads `size` bytes of records into one blob, then acknowledges them with
+/// their SHA-256. Progress is pushed scaled by `num / den` (a zip's bytes
+/// count as the files' bytes).
+async fn into_store(
+    store: &Store,
+    pipe: &mut transit::Pipe,
+    size: u64,
+    (num, den): (u64, u64),
+    to: &mpsc::Sender<Pushed>,
+) -> Result<TempTag> {
+    let (chunks, rx) = mpsc::channel::<std::io::Result<bytes::Bytes>>(8);
+    let stream =
+        n0_future::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
+    let adding = async {
+        store
+            .add_stream(stream)
+            .await
+            .temp_tag()
+            .await
+            .map_err(CoreError::storage)
+    };
+    let reading = async move {
+        let mut hash = Sha256::new();
+        let mut got = 0u64;
+        while got < size {
+            let record = pipe.read().await?;
+            got += record.len() as u64;
+            if got > size {
+                return Err(CoreError::network("the sender sent more than it offered"));
+            }
+            hash.update(&record);
+            let scaled = (record.len() as u128 * u128::from(num) / u128::from(den.max(1))) as u64;
+            push(to, Pushed::Bytes(scaled)).await?;
+            chunks
+                .send(Ok(record.into()))
+                .await
+                .map_err(|_| CoreError::storage("the store stopped taking bytes"))?;
+        }
+        drop(chunks);
+        let ack = json!({ "ack": "ok", "sha256": HEXLOWER.encode(&hash.finalize()) });
+        pipe.send(ack.to_string().as_bytes()).await?;
+        pipe.shutdown().await;
+        tracing::debug!(bytes = size, "wormhole: received and acknowledged");
+        Ok(())
+    };
+    let (tag, read) = tokio::join!(adding, reading);
+    read?;
+    tag
+}
+
+/// Unpacks a received folder's zip: each file goes into the store under
+/// `folder/<its path>`, refusing paths that leave the folder.
+async fn unzip(
+    store: &Store,
+    zip_tag: &TempTag,
+    len: u64,
+    folder: &str,
+    (bytes, files): (u64, u64),
+    to: &mpsc::Sender<Pushed>,
+) -> Result<()> {
+    let mut reader = store.reader(zip_tag.hash());
+    let found = zip::list(&mut reader, len).await?;
+    if found.len() as u64 != files || found.iter().map(|f| f.size).sum::<u64>() != bytes {
+        return Err(CoreError::invalid(
+            "the folder holds something other than the sender offered",
+        ));
+    }
+    for file in &found {
+        let name = format!("{folder}/{}", file.name);
+        if let Err(error) = safe_relative_path(&name) {
+            tracing::warn!(name = %file.name, "wormhole: refused a path leaving the folder");
+            return Err(error);
+        }
+        let (chunks, rx) = mpsc::channel(8);
+        let stream =
+            n0_future::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
+        let adding = async {
+            store
+                .add_stream(stream)
+                .await
+                .temp_tag()
+                .await
+                .map_err(CoreError::storage)
+        };
+        let reading = async {
+            let result = zip::extract(&mut reader, file, &chunks).await;
+            drop(chunks);
+            result
+        };
+        let (tag, read) = tokio::join!(adding, reading);
+        read?;
+        push(to, Pushed::File { name, tag: tag? }).await?;
+    }
+    Ok(())
+}
+
+async fn push(to: &mpsc::Sender<Pushed>, pushed: Pushed) -> Result<()> {
+    to.send(pushed)
+        .await
+        .map_err(|_| CoreError::invalid("cancelled"))
+}
+
+/// HKDF-SHA256 of `key` for `purpose`, no salt: Wormhole's `derive_key`.
+fn derive_key(key: &[u8], purpose: &[u8]) -> [u8; 32] {
+    let mut out = [0; 32];
+    Hkdf::<Sha256>::new(None, key)
+        .expand(purpose, &mut out)
+        .expect("32 bytes is a valid HKDF length");
+    out
+}
+
+/// The key one side's messages in one phase are sealed with.
+fn phase_key(key: &[u8], side: &str, phase: &str) -> [u8; 32] {
+    let mut purpose = b"wormhole:phase:".to_vec();
+    purpose.extend_from_slice(&Sha256::digest(side.as_bytes()));
+    purpose.extend_from_slice(&Sha256::digest(phase.as_bytes()));
+    derive_key(key, &purpose)
+}
+
+/// Transit's key. The app id is fixed here even when a client changes its own
+/// (the Python reference's "BUG339").
+fn transit_key(key: &[u8]) -> [u8; 32] {
+    derive_key(key, format!("{APPID}/transit-key").as_bytes())
+}
+
+/// NaCl secretbox with a random nonce, prepended.
+fn seal(key: &[u8; 32], plain: &[u8]) -> Vec<u8> {
+    seal_with(key, &random_bytes::<24>(), plain)
+}
+
+fn seal_with(key: &[u8; 32], nonce: &[u8; 24], plain: &[u8]) -> Vec<u8> {
+    let sealed = XSalsa20Poly1305::new(Key::from_slice(key))
+        .encrypt(Nonce::from_slice(nonce), plain)
+        .expect("secretbox encrypts any length");
+    [nonce.as_slice(), &sealed].concat()
+}
+
+/// Opens what [`seal`] made; `None` if the key is wrong or it was altered.
+fn open(key: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
+    let (nonce, sealed) = sealed.split_at_checked(24)?;
+    XSalsa20Poly1305::new(Key::from_slice(key))
+        .decrypt(Nonce::from_slice(nonce), sealed)
+        .ok()
+}
+
+/// TLS for a `wss://` mailbox: the web's roots, ring as the crypto.
+fn tls_connector() -> tokio_websockets::Connector {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("ring supports TLS 1.2 and 1.3")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tokio_websockets::Connector::Rustls(tokio_rustls::TlsConnector::from(Arc::new(config)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_and_uris_parse() {
+        let code = |s: &str| parse_code(s).map(|r| r.unwrap().code);
+        assert_eq!(
+            code(" 7-guitarist-revenge\n").as_deref(),
+            Some("7-guitarist-revenge")
+        );
+        assert_eq!(code("15-a").as_deref(), Some("15-a"));
+        assert_eq!(
+            code("wormhole-transfer:4-hurricane-equipment").as_deref(),
+            Some("4-hurricane-equipment")
+        );
+        let uri = "wormhole-transfer:4-hurricane-equipment?version=0\
+                   &rendezvous=ws%3A%2F%2Fexample.org%3A4000&role=follower";
+        let parsed = parse_code(uri).unwrap().unwrap();
+        assert_eq!(parsed.mailbox.as_deref(), Some("ws://example.org:4000/v1"));
+        for not_a_code in [
+            "",
+            "7",
+            "guitarist-revenge",
+            "7-",
+            "7--x",
+            "waft://receive#abc",
+            "7-a b",
+        ] {
+            assert!(parse_code(not_a_code).is_none(), "{not_a_code:?}");
+        }
+        assert!(
+            parse_code("wormhole-transfer:4-a?role=leader")
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            parse_code("wormhole-transfer:4-a?color=blue")
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn sealed_boxes_open_only_with_their_key() {
+        let key = [1; 32];
+        let sealed = seal(&key, b"hello");
+        assert_eq!(open(&key, &sealed).unwrap(), b"hello");
+        assert!(open(&[2; 32], &sealed).is_none());
+        assert!(open(&key, &sealed[..10]).is_none());
+    }
+
+    #[test]
+    fn hints_round_trip() {
+        let hints = Hints {
+            direct: vec![("192.168.1.5".into(), 4000)],
+            relays: vec![("transit.example".into(), 4001)],
+        };
+        assert_eq!(Hints::from_json(&hints.to_json()), hints);
+    }
+}

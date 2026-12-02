@@ -35,6 +35,8 @@ export type TransferView = {
 	link?: string
 	/** When the link stops working (ms since the epoch). */
 	linkExpiresAtMs?: number
+	/** The Wormhole code a code share waits on. */
+	wormholeCode?: string
 	outcome?: TransferOutcome
 }
 
@@ -46,7 +48,7 @@ export function recipientKey(recipient: Recipient): string {
 		? `contact:${recipient.id}`
 		: recipient.kind === 'nearby'
 			? `nearby:${recipient.deviceId}`
-			: 'link'
+			: recipient.kind
 }
 
 /** Applies one transfer event, received at `now`. Events for a transfer that never started are dropped. */
@@ -128,6 +130,9 @@ export function applyTransferEvent(
 				link: change.url,
 				linkExpiresAtMs: change.expiresAtMs,
 			}
+			break
+		case 'wormholeCodeReady':
+			next = { ...current, wormholeCode: change.code }
 			break
 		case 'finished':
 			next = { ...current, outcome: change.outcome }

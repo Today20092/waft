@@ -59,6 +59,8 @@ export function describeError(error: CoreError): string {
 			return "That device asks for a PIN, which Waft can't send yet."
 		case 'busy':
 			return 'That device is busy with another transfer. Try again soon.'
+		case 'wrongCode':
+			return 'That Wormhole code is wrong. Codes work once, so ask for a new one.'
 	}
 }
 

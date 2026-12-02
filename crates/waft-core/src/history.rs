@@ -191,7 +191,9 @@ impl History {
                     peer_name: details.peer_name,
                 });
             }
-            TransferChange::Recipient { .. } | TransferChange::LinkReady { .. } => {}
+            TransferChange::Recipient { .. }
+            | TransferChange::LinkReady { .. }
+            | TransferChange::WormholeCodeReady { .. } => {}
         }
     }
 

@@ -109,6 +109,9 @@ pub enum Recipient {
     },
     /// Anyone with the link or QR code.
     Link,
+    /// Whoever types the Wormhole code, in any Magic Wormhole app. The code
+    /// arrives in a `wormholeCodeReady` change.
+    Wormhole,
 }
 
 /// One file or folder to send.
@@ -263,6 +266,10 @@ pub enum TransferChange {
         /// When the link stops working (milliseconds since the Unix epoch).
         #[serde(rename = "expiresAtMs")]
         expires_at_ms: u64,
+    },
+    /// A Wormhole send is ready: whoever types `code` receives. It works once.
+    WormholeCodeReady {
+        code: String,
     },
     Finished {
         outcome: TransferOutcome,
@@ -660,6 +667,9 @@ impl Inner {
         if to.len() > 1 && to.contains(&Recipient::Link) {
             return Err(CoreError::invalid("a link share goes on its own"));
         }
+        if to.len() > 1 && to.contains(&Recipient::Wormhole) {
+            return Err(CoreError::invalid("a Wormhole code goes on its own"));
+        }
         let mut peers = Vec::new();
         for recipient in to {
             if let Some((peer, _)) = self.carrier(recipient)? {
@@ -683,6 +693,8 @@ impl Inner {
             Recipient::Nearby { device_id } => {
                 (device_id.clone(), Carrier::Iroh(net::parse_id(device_id)?))
             }
+            // No device: a code reaches whoever types it.
+            Recipient::Wormhole => ("wormhole".into(), wormhole_carrier()?),
         }))
     }
 
@@ -871,6 +883,8 @@ impl Inner {
                 Some((_, Carrier::LocalSend(peer))) => {
                     self.offer_localsend(id, content, &recipient, peer).await
                 }
+                #[cfg(not(target_family = "wasm"))]
+                Some((_, Carrier::Wormhole)) => self.offer_wormhole(id, content, &recipient).await,
             }
         };
         let state = tokio::select! {
@@ -947,19 +961,10 @@ impl Inner {
         }
     }
 
-    /// Sends `content` to a LocalSend device with its upload API.
+    /// The files of imported `content`: name, hash and size each.
     #[cfg(not(target_family = "wasm"))]
-    async fn offer_localsend(
-        self: &Arc<Self>,
-        id: &TransferId,
-        content: &Content,
-        recipient: &Recipient,
-        peer: crate::localsend::Peer,
-    ) -> Result<RecipientState> {
-        use crate::localsend::{OutFile, Step};
+    async fn stored_files(&self, content: &Content) -> Result<Vec<(String, Hash, u64)>> {
         use iroh_blobs::api::proto::BlobStatus;
-        self.transfers
-            .state(id, recipient, RecipientState::Connecting);
         let store = &self.node.store;
         let collection = Collection::load(content.root, store)
             .await
@@ -971,12 +976,30 @@ impl Inner {
             else {
                 return Err(CoreError::storage("an item is missing from the store"));
             };
-            files.push(OutFile {
-                name: name.clone(),
-                hash: *hash,
-                size,
-            });
+            files.push((name.clone(), *hash, size));
         }
+        Ok(files)
+    }
+
+    /// Sends `content` to a LocalSend device with its upload API.
+    #[cfg(not(target_family = "wasm"))]
+    async fn offer_localsend(
+        self: &Arc<Self>,
+        id: &TransferId,
+        content: &Content,
+        recipient: &Recipient,
+        peer: crate::localsend::Peer,
+    ) -> Result<RecipientState> {
+        use crate::localsend::{OutFile, Step};
+        self.transfers
+            .state(id, recipient, RecipientState::Connecting);
+        let store = &self.node.store;
+        let files = self
+            .stored_files(content)
+            .await?
+            .into_iter()
+            .map(|(name, hash, size)| OutFile { name, hash, size })
+            .collect();
         let me = self.localsend_info(None);
         let delivered = self
             .localsend
@@ -999,6 +1022,55 @@ impl Inner {
                 ),
             })
             .await?;
+        Ok(if delivered {
+            RecipientState::Done
+        } else {
+            RecipientState::Declined
+        })
+    }
+
+    /// Sends `content` to whoever types a new Wormhole code, which goes out in
+    /// a `wormholeCodeReady` change.
+    #[cfg(not(target_family = "wasm"))]
+    async fn offer_wormhole(
+        self: &Arc<Self>,
+        id: &TransferId,
+        content: &Content,
+        recipient: &Recipient,
+    ) -> Result<RecipientState> {
+        use crate::wormhole::{OutFile, Step};
+        let files = self
+            .stored_files(content)
+            .await?
+            .into_iter()
+            .map(|(name, hash, size)| OutFile { name, hash, size })
+            .collect();
+        let mut on = |step| match step {
+            Step::Code(code) => {
+                self.transfers
+                    .change(id, TransferChange::WormholeCodeReady { code });
+                self.transfers.state(id, recipient, RecipientState::Waiting);
+            }
+            Step::Connecting => self
+                .transfers
+                .state(id, recipient, RecipientState::Connecting),
+            Step::Sending(route) => {
+                self.transfers
+                    .state(id, recipient, RecipientState::Transferring);
+                let recipient = recipient.clone();
+                self.transfers
+                    .change(id, TransferChange::Route { recipient, route });
+            }
+            Step::Progress { done, total } => self.transfers.change(
+                id,
+                TransferChange::Progress {
+                    recipient: recipient.clone(),
+                    done,
+                    total,
+                },
+            ),
+        };
+        let delivered = self.wormhole.send(&self.node.store, files, &mut on).await?;
         Ok(if delivered {
             RecipientState::Done
         } else {
@@ -1167,6 +1239,20 @@ impl Inner {
         if ticket.is_empty() {
             return Err(CoreError::invalid("the link or code is empty"));
         }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(code) = crate::wormhole::parse_code(ticket) {
+            return self.receive_wormhole(code?, sink).await;
+        }
+        // TODO(waft): Wormhole in the browser needs the mailbox and the transit
+        // relay over WebSocket (ADR 0005).
+        #[cfg(target_family = "wasm")]
+        if ticket.starts_with("wormhole-transfer:")
+            || ticket
+                .split_once('-')
+                .is_some_and(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(CoreError::unimplemented("Wormhole codes in the browser"));
+        }
         let ticket = parse_link(ticket)?;
         let endpoint = net::ephemeral_endpoint().await?;
         let conn = timeout(
@@ -1199,6 +1285,61 @@ impl Inner {
             };
             let outcome = inner.fetch_and_save(fetch, sink, &mut cancel, None).await;
             endpoint.close().await;
+            inner
+                .transfers
+                .change(&task_id, TransferChange::Finished { outcome });
+        });
+        Ok(id)
+    }
+
+    /// Receives from a Wormhole sender. The code is the consent, as a link is:
+    /// nothing asks. A wrong code fails here with [`CoreError::WrongCode`].
+    #[cfg(not(target_family = "wasm"))]
+    async fn receive_wormhole(
+        self: &Arc<Self>,
+        code: crate::wormhole::Code,
+        sink: ReceiveSink,
+    ) -> Result<TransferId> {
+        let incoming = self.wormhole.receive(code).await?;
+        let listing = incoming.listing();
+        let (items, total) =
+            top_level(listing.iter().map(|(name, size)| (name.as_str(), *size)))
+                .ok_or_else(|| CoreError::invalid("the sender's sizes don't add up"))?;
+        self.check_room(&sink, total)?;
+        let id = TransferId::random();
+        let mut cancel = self.transfers.begin(&id, Vec::new())?;
+        let from = Recipient::Wormhole;
+        self.transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Receive,
+                items,
+                recipients: vec![from.clone()],
+            },
+        );
+        let (inner, task_id) = (self.clone(), id.clone());
+        n0_future::task::spawn(async move {
+            let (to, mut pushed) = mpsc::channel(16);
+            let expected = (total, incoming.count());
+            let receiving = async {
+                let route = |route| {
+                    let recipient = Recipient::Wormhole;
+                    inner
+                        .transfers
+                        .change(&task_id, TransferChange::Route { recipient, route });
+                };
+                if let Err(error) = incoming.accept(&inner.node.store, &to, route).await {
+                    let _ = to.send(Pushed::Failed(error)).await;
+                }
+                // Saving ends the receive, once it has every file.
+                std::future::pending::<()>().await;
+            };
+            let saving =
+                inner.save_pushed(&task_id, &from, expected, &mut pushed, sink, &mut cancel);
+            let outcome = tokio::select! {
+                outcome = saving => outcome,
+                () = receiving => unreachable!("receiving never ends by itself"),
+            };
             inner
                 .transfers
                 .change(&task_id, TransferChange::Finished { outcome });
@@ -1517,6 +1658,11 @@ impl Inner {
         let outcome = match sink {
             Some(sink) => match answer.send(true) {
                 Ok(()) => {
+                    let route = TransferChange::Route {
+                        recipient: recipient.clone(),
+                        route: Route::Local,
+                    };
+                    self.transfers.change(&id, route);
                     let expected = (total, files.len());
                     self.save_pushed(&id, &recipient, expected, &mut pushed, sink, &mut cancel)
                         .await
@@ -1544,9 +1690,6 @@ impl Inner {
         cancel: &mut watch::Receiver<bool>,
     ) -> TransferOutcome {
         self.transfers.state(id, from, RecipientState::Transferring);
-        let (recipient, route) = (from.clone(), Route::Local);
-        self.transfers
-            .change(id, TransferChange::Route { recipient, route });
         let save_cancel = cancel.clone();
         let progress = |done| {
             let recipient = from.clone();
@@ -2182,6 +2325,21 @@ enum Carrier {
     /// LocalSend devices: their HTTPS upload API.
     #[cfg(not(target_family = "wasm"))]
     LocalSend(crate::localsend::Peer),
+    /// Any Magic Wormhole app: a code, then classic transit.
+    #[cfg(not(target_family = "wasm"))]
+    Wormhole,
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn wormhole_carrier() -> Result<Carrier> {
+    Ok(Carrier::Wormhole)
+}
+
+#[cfg(target_family = "wasm")]
+fn wormhole_carrier() -> Result<Carrier> {
+    // TODO(waft): Wormhole in the browser needs the mailbox and the transit
+    // relay over WebSocket (ADR 0005).
+    Err(CoreError::unimplemented("Wormhole codes in the browser"))
 }
 
 /// What LocalSend's server hands a receive once the user accepted.
@@ -2267,15 +2425,17 @@ fn link_expired() -> CoreError {
     CoreError::invalid("the link expired")
 }
 
+fn not_a_link() -> CoreError {
+    CoreError::invalid("this isn't a Waft link, a ticket or a Wormhole code")
+}
+
 fn parse_link(link: &str) -> Result<BlobTicket> {
     let raw = link
         .rsplit_once("receive#")
         .map_or(link, |(_, ticket)| ticket);
-    let ticket: BlobTicket = raw
-        .parse()
-        .map_err(|_| CoreError::invalid("this isn't a Waft link"))?;
+    let ticket: BlobTicket = raw.parse().map_err(|_| not_a_link())?;
     if ticket.format() != BlobFormat::HashSeq {
-        return Err(CoreError::invalid("this isn't a Waft link"));
+        return Err(not_a_link());
     }
     Ok(ticket)
 }

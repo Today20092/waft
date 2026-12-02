@@ -48,6 +48,7 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::NotPairable => ("notPairable", none),
                 CoreError::PinRequired => ("pinRequired", none),
                 CoreError::Busy => ("busy", none),
+                CoreError::WrongCode => ("wrongCode", none),
             };
             let body = t(&format!("notify.error.{key}"));
             let body = match var {
