@@ -50,9 +50,10 @@ use crate::settings::{Discoverability, DownloadDir};
 use crate::text::{display_name, safe_relative_path};
 use crate::wire::{self, OfferMsg, Reply, Request};
 
-/// Link and QR shares: `waft://receive#<ticket>`. A web host can use the same fragment.
-// TODO(waft): an https fallback host for browsers once the domain exists.
-const LINK_PREFIX: &str = "waft://receive#";
+/// Link and QR shares. The site serves the web app at this path, so a browser
+/// without Waft can open it; the fragment never reaches the server. Android
+/// opens it in the app (App Links); `waft://receive#` links still parse.
+const LINK_PREFIX: &str = "https://usewaft.app/receive#";
 /// How long a link share serves before it stops by itself.
 pub(crate) const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// The most a browser sends at once: about 1.5 GB.
@@ -2941,6 +2942,7 @@ mod tests {
     fn links_parse_with_or_without_prefix() {
         assert!(parse_link("https://example.com").is_err());
         assert!(parse_link("waft://receive#nope").is_err());
+        assert!(parse_link(&format!("{LINK_PREFIX}nope")).is_err());
     }
 
     #[test]

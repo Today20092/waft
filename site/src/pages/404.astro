@@ -1,0 +1,17 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro'
+---
+
+<BaseLayout title="Page not found">
+	<section class="wrap missing">
+		<h1>This page isn't here.</h1>
+		<p class="muted">If someone sent you a Waft link, check that you copied all of it.</p>
+		<p><a href="/">Go to the home page</a></p>
+	</section>
+</BaseLayout>
+
+<style>
+	.missing {
+		padding-block: 3rem;
+	}
+</style>

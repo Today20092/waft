@@ -1,0 +1,98 @@
+---
+import { site } from '@/data/site'
+import BaseLayout from '@/layouts/BaseLayout.astro'
+
+const updated = '2 December 2026'
+---
+
+<BaseLayout title="Privacy policy" description="What Waft collects and where your files go.">
+	<article class="wrap prose">
+		<h1>Privacy policy</h1>
+		<p class="muted">Last updated {updated}.</p>
+
+		<p>
+			Waft sends files from one device to another. It has no accounts, no analytics and no advertising, and
+			its developer never receives your files or your contacts. This page covers the Waft apps for Windows,
+			macOS, Linux and Android, the web version and this website.
+		</p>
+
+		<h2>Your files</h2>
+		<p>
+			Files travel directly between the sending and receiving device, encrypted end to end. When the two
+			devices can't reach each other directly, the encrypted traffic passes through a public relay server run
+			by n0, the makers of the iroh networking library Waft uses. A relay forwards data it can't read and
+			doesn't store it.
+		</p>
+		<p>
+			If you send or receive with a Magic Wormhole code, the two sides meet through the public Magic Wormhole
+			servers (relay.magic-wormhole.io and transit.magic-wormhole.io), which also see only encrypted data.
+			Sending to a LocalSend device stays on your local network.
+		</p>
+
+		<h2>What stays on your device</h2>
+		<p>
+			Your device name, profile photo, contacts, transfer history and settings are stored only on your
+			device. Waft creates a device key so your contacts can recognise you; it's kept in your system's secure
+			storage where one exists.
+		</p>
+
+		<h2>What other people see</h2>
+		<ul>
+			<li>
+				People you've paired with see your name, your photo and when your device is online, so they can send to
+				you.
+			</li>
+			<li>
+				If you're visible in Nearby, devices on the same local network can see your device name. You can limit
+				this to contacts or turn it off in Settings.
+			</li>
+			<li>Anyone with a share link you made can download what it shares until it expires.</li>
+		</ul>
+
+		<h2>Permissions on Android</h2>
+		<p>
+			Waft asks for access to the local network (to find nearby devices), notifications (to tell you about
+			incoming files) and, when you choose to, files and photos you pick to send. It runs a background service
+			only while it's set to stay reachable.
+		</p>
+
+		<h2>Updates</h2>
+		<p>
+			The desktop app checks GitHub for a newer version when you open Settings. GitHub sees that request as it
+			would any download.
+		</p>
+
+		<h2>This website</h2>
+		<p>
+			usewaft.app is hosted on Cloudflare and sets no cookies. The download buttons ask GitHub for the latest
+			release. Cloudflare and GitHub may keep standard server logs, such as IP addresses, under their own
+			privacy policies.
+		</p>
+
+		<h2>Children</h2>
+		<p>Waft collects no personal data from anyone, including children.</p>
+
+		<h2>Changes and contact</h2>
+		<p>
+			If this policy changes, the new version appears on this page with a new date. Questions: open an issue
+			at <a href={site.contact}>github.com/Today20092/waft/issues</a>.
+		</p>
+	</article>
+</BaseLayout>
+
+<style>
+	.prose {
+		padding-block: 2rem;
+	}
+	.prose h1 {
+		font-size: 2.25rem;
+		margin: 0 0 0.25rem;
+	}
+	.prose h2 {
+		font-size: 1.25rem;
+		margin: 2rem 0 0.5rem;
+	}
+	.prose li + li {
+		margin-top: 0.5rem;
+	}
+</style>

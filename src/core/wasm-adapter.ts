@@ -37,8 +37,15 @@ export const browserShell = {
 	pickFolder: async () => null,
 	revealInFolder: () => unavailable('showing files in a folder'),
 	takeExternalItems: async () => [],
-	// The page itself is the link; nothing opens one into it.
-	takeExternalLink: async () => null,
+	// A share link opens the page itself (usewaft.app/receive#<ticket>). Taken
+	// once: the fragment is cleared so a reload doesn't fill Receive again.
+	takeExternalLink: async () => {
+		if (location.pathname !== '/receive' || location.hash.length < 2)
+			return null
+		const link = location.href
+		history.replaceState(history.state, '', location.pathname)
+		return link
+	},
 	// A browser has no firewall rules of its own.
 	firewallBlocksWaft: async () => false,
 	allowThroughFirewall: () => unavailable('changing the firewall'),

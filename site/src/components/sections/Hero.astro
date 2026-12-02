@@ -1,0 +1,46 @@
+---
+import { site } from '@/data/site'
+---
+
+<section class="wrap hero">
+	<h1>Send files to your devices and the people near you.</h1>
+	<p class="lede muted">
+		Directly, privately, no account. Waft finds your phone, your laptop and the people in the room, and
+		sends straight from one device to the other.
+	</p>
+	<p class="actions">
+		<a class="button" href="#download">Download {site.name}</a>
+		<a href="/receive">Or use it in your browser</a>
+	</p>
+</section>
+
+<style>
+	.hero {
+		padding-block: 3rem 2rem;
+	}
+	h1 {
+		font-size: clamp(2.25rem, 6vw, 3.5rem);
+		font-weight: 800;
+		margin: 0 0 1rem;
+	}
+	.lede {
+		font-size: 1.1875rem;
+		max-width: 36rem;
+		margin: 0 0 2rem;
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 1rem 1.5rem;
+	}
+	.button {
+		display: inline-block;
+		padding: 0.75rem 1.5rem;
+		border-radius: 999px;
+		background: var(--primary);
+		color: var(--primary-foreground);
+		font-weight: 700;
+		text-decoration: none;
+	}
+</style>
