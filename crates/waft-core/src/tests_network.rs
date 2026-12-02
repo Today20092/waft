@@ -1003,6 +1003,39 @@ async fn a_received_file_is_moved_out_of_the_store_not_copied() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_same_file_received_again_after_moving_the_first_copy_arrives_whole() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let (_, url) = b.share(b.file("big.bin", &body)).await;
+    let got = a
+        .core
+        .receive(
+            Offer {
+                ticket: url.clone(),
+            },
+            ReceiveSink::DownloadDir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    // The user moves the saved file away (or edits it) before the same file comes again.
+    let saved = a.platform.downloads.path().join("big.bin");
+    std::fs::rename(&saved, a.platform.data.path().join("moved.bin")).unwrap();
+
+    let again = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("big.bin"), body);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_browser_receive_streams_each_file_into_the_sink() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
