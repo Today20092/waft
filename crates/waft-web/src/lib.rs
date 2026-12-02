@@ -131,14 +131,6 @@ impl Platform for BrowserPlatform {
                 .ok()
                 .and_then(|s| s.as_f64())
                 .unwrap_or(0.0) as u64;
-            // The browser's store holds the whole file in wasm memory (4 GiB at
-            // most, shared with everything else), so big files go through the app.
-            if size > BROWSER_SEND_MAX {
-                return Err(CoreError::InvalidInput {
-                    reason: "files over 1.5 GB can't be sent from a browser; use the Waft app"
-                        .into(),
-                });
-            }
             let reader = call_js(&file, "stream", &[]).await?;
             let reader = call_js(&reader, "getReader", &[]).await?;
             let (tx, chunks) = tokio::sync::mpsc::channel(4);
@@ -243,9 +235,6 @@ impl FileSink for BrowserSink {
         Box::pin(async move { call_js(&sink, "finish", &[]).await.map(|_| ()) })
     }
 }
-
-/// The largest file a browser sends: about 1.5 GB.
-const BROWSER_SEND_MAX: u64 = 1_500_000_000;
 
 fn host() -> JsValue {
     HOST.with(|host| host.borrow().clone())
