@@ -22,6 +22,8 @@ pub(crate) struct TestPlatform {
     notes: Mutex<Vec<Notification>>,
     /// What a `ReceiveSink::Browser` receive wrote.
     sunk: Arc<Mutex<Sunk>>,
+    /// Whether a VPN takes the local network, as Android reports.
+    vpn: std::sync::atomic::AtomicBool,
 }
 
 /// A `FileSink` that keeps what it is given, and the largest piece it got.
@@ -90,11 +92,16 @@ impl TestPlatform {
             downloads: tempfile::tempdir().unwrap(),
             notes: Mutex::default(),
             sunk: Arc::default(),
+            vpn: Default::default(),
         })
     }
 }
 
 impl Platform for TestPlatform {
+    fn vpn_takes_lan(&self) -> bool {
+        self.vpn.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn default_device_name(&self) -> String {
         self.name.clone()
     }
@@ -2689,6 +2696,28 @@ async fn one_send_reaches_two_contacts() {
 
 /// Nearby is for devices that aren't contacts: the receiver is asked, and
 /// nothing is saved until its user accepts.
+#[tokio::test(flavor = "multi_thread")]
+async fn nearby_says_when_a_vpn_takes_the_local_network() {
+    let a = Device::start("Alpha").await;
+    a.core
+        .set_discoverability(Discoverability::Everyone)
+        .unwrap();
+    assert_eq!(a.core.nearby_unavailable(), None);
+    a.platform
+        .vpn
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    a.core.network_changed().await;
+    let reason = a.core.nearby_unavailable().expect("Nearby blocked").reason;
+    assert!(reason.contains("VPN"), "{reason}");
+    a.platform
+        .vpn
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    a.core.network_changed().await;
+    assert_eq!(a.core.nearby_unavailable(), None);
+
+    a.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_looks_you_up_is_listed_in_turn() {
     let a = Device::start("Alpha").await;

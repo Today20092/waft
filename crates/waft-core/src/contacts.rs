@@ -977,6 +977,7 @@ impl Inner {
             _ => Reply::Refused,
         };
         let ok = matches!(reply, Reply::Hello(_));
+        #[cfg(not(target_family = "wasm"))]
         let probe = profile.is_none();
         if wire::write(&mut send, &reply).await.is_err() {
             return;
