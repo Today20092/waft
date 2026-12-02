@@ -254,6 +254,9 @@ impl Platform for AppPlatform {
 
     fn notify(&self, notification: Notification) {
         // The user is looking at the app; the UI already shows it.
+        #[cfg(target_os = "android")]
+        let focused = crate::android::is_foreground();
+        #[cfg(not(target_os = "android"))]
         let focused = self
             .app
             .get_webview_window("main")

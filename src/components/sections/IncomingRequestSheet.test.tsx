@@ -4,7 +4,7 @@ import { IncomingRequestSheet } from './IncomingRequestSheet'
 
 const request = {
 	sender: { name: 'Sam' },
-	fileCount: 2,
+	title: 'Trip',
 	totalSize: 0,
 	savesTo: 'Downloads',
 }
@@ -25,6 +25,7 @@ describe('an incoming offer', () => {
 	it('does not for a contact', () => {
 		render(<IncomingRequestSheet request={request} onRespond={() => {}} />)
 		expect(screen.queryByText('Sam wants to send you files')).not.toBeNull()
+		expect(screen.queryByText('Trip')).not.toBeNull()
 		expect(screen.queryByText(/Not in your contacts/)).toBeNull()
 	})
 })

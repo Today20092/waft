@@ -16,7 +16,8 @@ export interface IncomingRequest {
 	sender: Contact
 	/** The sender isn't a contact, so its name is only what it claims. */
 	unverified?: boolean
-	fileCount: number
+	/** What's coming, by name: "Trip" for a folder, "a.jpg + 2" for several. */
+	title: string
 	totalSize: number
 	/** Where accepted files will be saved, as shown to the user. */
 	savesTo: string
@@ -60,11 +61,7 @@ export function IncomingRequestSheet({
 								showLabel={false}
 							/>
 							<div className="text-sm">
-								<div className="font-medium">
-									{t('incomingRequest.files', {
-										count: invite.fileCount,
-									})}
-								</div>
+								<div className="break-all font-medium">{invite.title}</div>
 								<div className="text-muted-foreground">
 									{invite.totalSize > 0 &&
 										`${formatFileSize(invite.totalSize)} · `}
