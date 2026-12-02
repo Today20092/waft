@@ -5,7 +5,7 @@
 //   node scripts/release.mjs notes <true|false: is the Android build signed>
 //   node scripts/release.mjs feed <folder of signed bundles> <version> <download base URL>
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 
 const read = (path) => readFileSync(path, 'utf8')
 
@@ -84,7 +84,10 @@ const BUNDLES = [
 function feed(folder, version, base) {
 	if (!SEMVER.test(version ?? '') || !folder || !base)
 		throw new Error('usage: feed <folder> <version> <download base URL>')
-	const files = readdirSync(folder)
+	// Downloaded artifacts keep their folders (nsis/, macos/, appimage/).
+	const files = readdirSync(folder, { recursive: true }).map((file) =>
+		String(file).split(sep).join('/')
+	)
 	const platforms = {}
 	for (const [pattern, keys] of BUNDLES) {
 		const name = files.find((file) => pattern.test(file))
@@ -92,7 +95,7 @@ function feed(folder, version, base) {
 			throw new Error(`no signed bundle matching ${pattern} in ${folder}`)
 		const entry = {
 			signature: read(join(folder, `${name}.sig`)).trim(),
-			url: `${base}/${encodeURIComponent(name)}`,
+			url: `${base}/${encodeURIComponent(basename(name))}`,
 		}
 		for (const key of keys) platforms[key] = entry
 	}
