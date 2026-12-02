@@ -43,11 +43,7 @@ use crate::wire::{self, OfferMsg, Reply, Request};
 // TODO(waft): an https fallback host for browsers once the domain exists.
 const LINK_PREFIX: &str = "waft://receive#";
 /// How long a link share serves before it stops by itself.
-pub(crate) const LINK_LIFETIME: Duration = if cfg!(test) {
-    Duration::from_secs(5)
-} else {
-    Duration::from_secs(24 * 60 * 60)
-};
+pub(crate) const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How much of a browser receive is handed to the page at a time.
@@ -273,6 +269,9 @@ pub(crate) struct Transfers {
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<EndpointId, usize>>,
+    /// Tests shorten a link's lifetime here instead of waiting a day.
+    #[cfg(test)]
+    pub(crate) link_lifetime: Mutex<Duration>,
 }
 
 /// A place among the offers allowed to wait; freed when dropped.
@@ -305,7 +304,16 @@ impl Transfers {
             platform,
             running: Mutex::new(HashMap::new()),
             checking: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            link_lifetime: Mutex::new(LINK_LIFETIME),
         }
+    }
+
+    fn link_lifetime(&self) -> Duration {
+        #[cfg(test)]
+        return *lock(&self.link_lifetime);
+        #[cfg(not(test))]
+        LINK_LIFETIME
     }
 
     /// Registers a transfer before its `Started` event; the receiver fires on cancel.
@@ -887,12 +895,13 @@ impl Inner {
         // Never fail because no relay came online: the ticket then carries direct addresses.
         net::wait_for_relay(&endpoint).await;
         let ticket = BlobTicket::new(endpoint.addr(), content.root, BlobFormat::HashSeq);
-        let deadline = n0_future::time::Instant::now() + LINK_LIFETIME;
+        let lifetime = self.transfers.link_lifetime();
+        let deadline = n0_future::time::Instant::now() + lifetime;
         self.transfers.change(
             id,
             TransferChange::LinkReady {
                 url: format!("{LINK_PREFIX}{ticket}"),
-                expires_at_ms: now_ms() + LINK_LIFETIME.as_millis() as u64,
+                expires_at_ms: now_ms() + lifetime.as_millis() as u64,
             },
         );
         self.transfers.state(id, recipient, RecipientState::Waiting);
@@ -940,12 +949,13 @@ impl Inner {
         }
         let _ = router.shutdown().await;
         endpoint.close().await;
-        Ok(if expired {
+        // A link downloaded before its deadline succeeded; only an unserved one expires.
+        Ok(if served {
+            RecipientState::Done
+        } else if expired {
             RecipientState::Failed {
                 error: link_expired(),
             }
-        } else if served {
-            RecipientState::Done
         } else {
             RecipientState::Failed {
                 error: CoreError::invalid("cancelled"),

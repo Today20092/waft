@@ -901,6 +901,8 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_share_stops_serving_when_it_expires() {
     let mut b = Device::start("Bravo").await;
+    *crate::platform::lock(&b.core.inner.transfers.link_lifetime) =
+        std::time::Duration::from_secs(1);
     let before = crate::history::now_ms();
     let sent = b
         .core
@@ -916,9 +918,40 @@ async fn a_link_share_stops_serving_when_it_expires() {
             _ => None,
         })
         .await;
-    assert!(expires_at_ms >= before + crate::transfer::LINK_LIFETIME.as_millis() as u64);
+    assert!(expires_at_ms >= before + 1000);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Expired);
     assert_eq!(b.core.history()[0].outcome, TransferOutcome::Expired);
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_downloaded_link_share_completes_when_it_expires() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    *crate::platform::lock(&b.core.inner.transfers.link_lifetime) =
+        std::time::Duration::from_secs(5);
+    let sent = b
+        .core
+        .send(vec![b.file("a.txt", b"hi")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    a.core.shutdown().await;
     b.core.shutdown().await;
 }
 
