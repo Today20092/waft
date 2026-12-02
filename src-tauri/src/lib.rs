@@ -597,14 +597,8 @@ pub fn run() {
                 // The plugin calls `core.network_changed()` and delivers shares.
                 android::attach(app.handle().clone(), core.clone());
                 android::set_theme(core.settings().theme);
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    use tauri_plugin_notification::{NotificationExt, PermissionState};
-                    let notifications = handle.notification();
-                    if notifications.permission_state().ok() != Some(PermissionState::Granted) {
-                        let _ = notifications.request_permission();
-                    }
-                });
+                // WaftPlugin asks for notifications and the local network in one
+                // dialog when it loads (Android shows one permission dialog at a time).
             }
             app.manage(core);
             Ok(())

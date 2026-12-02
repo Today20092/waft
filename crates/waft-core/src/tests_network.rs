@@ -2690,6 +2690,38 @@ async fn one_send_reaches_two_contacts() {
 /// Nearby is for devices that aren't contacts: the receiver is asked, and
 /// nothing is saved until its user accepts.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_looks_you_up_is_listed_in_turn() {
+    let a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    // Alpha stops advertising, as when its multicast never reaches Bravo:
+    // Bravo can only learn of it from its lookup.
+    a.core
+        .inner
+        .node
+        .mdns
+        .set(&a.core.inner.node.endpoint, false)
+        .unwrap();
+    let addr = b.core.inner.node.endpoint.addr();
+    assert!(a.core.inner.clone().look_up(addr).await);
+    let a_id = a.id();
+    b.until(|core| {
+        core.nearby()
+            .iter()
+            .any(|d| d.id == a_id.0 && d.name == "Alpha")
+    })
+    .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_device_in_nearby_sends_after_its_receiver_accepts() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
