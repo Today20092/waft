@@ -1743,7 +1743,7 @@ impl Inner {
     /// straight into a file the platform opens, so it is never staged in app
     /// storage. The platform names duplicates, so there is no conflict question.
     #[cfg(not(target_family = "wasm"))]
-    async fn export_via_platform(
+    pub(crate) async fn export_via_platform(
         &self,
         folder: &str,
         files: Vec<(String, Hash)>,
@@ -2017,11 +2017,27 @@ async fn move_out(
             })
             .finish()
     };
+    let looked = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()))
+    };
+    let before = looked(target);
     // iroh-blobs falls back to a copy only on Unix's cross-device error (18);
     // Windows says 17, so any failed move is retried as a copy.
     if export(ExportMode::TryReference).await.is_err() {
-        let _ = std::fs::remove_file(target);
-        export(ExportMode::Copy).await.map_err(CoreError::storage)?;
+        // A move can rename the data file and then fail to record it: `target`
+        // then holds the only copy, so delete only a missing or partial one.
+        let size = match store.blobs().status(hash).await {
+            Ok(iroh_blobs::api::proto::BlobStatus::Complete { size }) => Some(size),
+            _ => None,
+        };
+        let after = looked(target);
+        let moved = after != before && after.zip(size).is_some_and(|((len, _), size)| len == size);
+        if !moved {
+            let _ = std::fs::remove_file(target);
+            export(ExportMode::Copy).await.map_err(CoreError::storage)?;
+        }
     }
     // Drop the entry now: it would point at the user's file, which they may move or edit
     // before the same content arrives again (the store never deletes External files).
