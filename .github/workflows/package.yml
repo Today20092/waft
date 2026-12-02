@@ -44,10 +44,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # Update bundles are signed only when the owner has set the key.
+          # The CLI takes config overrides only as --config (no env variable).
+          updater=()
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            export TAURI_CONFIG='{"bundle":{"createUpdaterArtifacts":true}}'
+            updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
-          pnpm tauri build --target universal-apple-darwin --bundles app,dmg
+          pnpm tauri build --target universal-apple-darwin --bundles app,dmg "${updater[@]}"
       - name: Check and launch the app
         run: bash scripts/smoke-macos.sh target/universal-apple-darwin/release/bundle/dmg/*.dmg
       - uses: actions/upload-artifact@v4
@@ -84,10 +86,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # Update bundles are signed only when the owner has set the key.
+          # The CLI takes config overrides only as --config (no env variable).
+          updater=()
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            export TAURI_CONFIG='{"bundle":{"createUpdaterArtifacts":true}}'
+            updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
-          pnpm tauri build --bundles appimage,deb
+          pnpm tauri build --bundles appimage,deb "${updater[@]}"
       - name: Install the .deb
         run: |
           sudo apt-get install -y ./target/release/bundle/deb/*.deb xvfb dbus gnome-keyring libsecret-tools
