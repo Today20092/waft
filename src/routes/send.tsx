@@ -252,7 +252,9 @@ export function SendPage() {
 	const codeOutcome = codeTransfer?.outcome
 	const codeError =
 		code?.error ??
-		(codeOutcome?.kind === 'failed' ? describeError(codeOutcome.error) : undefined)
+		(codeOutcome?.kind === 'failed'
+			? describeError(codeOutcome.error)
+			: undefined)
 	// Someone typed the code and bytes move: follow it like a link download.
 	const shared =
 		codeTransfer && (codeTransfer.done > 0 || codeOutcome?.kind === 'completed')
