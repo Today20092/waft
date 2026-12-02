@@ -235,12 +235,14 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         DocumentsContract.Document.COLUMN_MIME_TYPE,
         DocumentsContract.Document.COLUMN_SIZE,
+        DocumentsContract.Document.COLUMN_FLAGS,
       )
       val items = JSONArray()
       val pending = ArrayDeque(listOf(rootId to top))
       while (pending.isNotEmpty()) {
         val (id, path) = pending.removeFirst()
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+        val files = mutableListOf<Pair<String, JSONObject>>()
         activity.contentResolver.query(children, columns, null, null, null)?.use { c ->
           while (c.moveToNext()) {
             val childId = c.getString(0) ?: continue
@@ -249,16 +251,20 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
               pending.add(childId to "$path/$name")
               continue
             }
+            // A Google Doc and the like has no bytes to open: sending it would fail the lot.
+            if (c.getInt(4) and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT != 0) continue
             val uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
             val source = JSONObject().put("kind", "path").put("path", uri.toString())
-            items.put(
-              JSONObject()
+            files.add(
+              name to JSONObject()
                 .put("name", "$path/$name")
                 .put("size", if (c.isNull(3)) 0L else c.getLong(3))
                 .put("source", source),
             )
           }
         }
+        // By name, as desktop lists a folder.
+        files.sortedBy { it.first.lowercase() }.forEach { items.put(it.second) }
       }
       val response = JSObject()
       response.put("items", items)

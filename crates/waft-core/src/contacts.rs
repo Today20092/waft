@@ -269,15 +269,23 @@ impl Contacts {
     /// Marks a contact online on `conn` and takes in its profile. When both
     /// devices dial at once there are two links; both sides keep the one the
     /// lower device id dialed (`preferred`) and close the other.
-    fn connected(&self, peer: EndpointId, conn: Connection, profile: Profile, preferred: bool) {
+    /// Records `conn` as `peer`'s link and its profile; true when `conn` is a
+    /// link to watch (not the one already kept, nor a losing duplicate).
+    fn connected(
+        &self,
+        peer: EndpointId,
+        conn: Connection,
+        profile: Profile,
+        preferred: bool,
+    ) -> bool {
         if self.by_peer(peer).is_none_or(|c| c.blocked) {
-            return;
+            return false;
         }
-        {
+        let kept = {
             let mut links = lock(&self.links);
             match links.get(&peer) {
                 // A new Hello on the live link (a changed name or photo): keep it as is.
-                Some((old, _)) if old.stable_id() == conn.stable_id() => {}
+                Some((old, _)) if old.stable_id() == conn.stable_id() => false,
                 Some((old, old_preferred))
                     if old.close_reason().is_none() && old.stable_id() != conn.stable_id() =>
                 {
@@ -287,15 +295,18 @@ impl Contacts {
                     if keep_new(preferred, *old_preferred) {
                         old.close(0u32.into(), b"duplicate");
                         links.insert(peer, (conn, preferred));
+                        true
                     } else {
                         conn.close(0u32.into(), b"duplicate");
+                        false
                     }
                 }
                 _ => {
                     links.insert(peer, (conn, preferred));
+                    true
                 }
             }
-        }
+        };
         let _ = self.update(&ContactId(peer.to_string()), |c| {
             c.online = true;
             c.last_seen_ms = Some(now_ms());
@@ -307,6 +318,7 @@ impl Contacts {
                 c.name = name;
             }
         });
+        kept
     }
 
     /// Marks a contact offline when its current link closes.
@@ -930,8 +942,12 @@ impl Inner {
         dialed: bool,
     ) {
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
-        self.contacts
-            .connected(peer, conn.clone(), profile, lower_dialed);
+        if !self
+            .contacts
+            .connected(peer, conn.clone(), profile, lower_dialed)
+        {
+            return;
+        }
         let inner = Arc::downgrade(self);
         if dialed {
             n0_future::task::spawn(crate::control::serve(inner.clone(), conn.clone()));

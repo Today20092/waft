@@ -220,6 +220,10 @@ export const en = {
 	'contacts.add.join': 'Add',
 	'contacts.add.copied': 'Copied',
 	'contacts.add.added': '{name} added',
+	'externalLink.pairTitle': 'Pair with this invite?',
+	'externalLink.pairBody':
+		"Only pair with someone you know. They'll see when this device is online and can send you files.",
+	'externalLink.pair': 'Pair',
 	'contacts.add.deviceAdded': '{name} added to your devices',
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',

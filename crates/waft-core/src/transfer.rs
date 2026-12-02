@@ -753,11 +753,21 @@ impl Inner {
         let mut chunked = 0;
         #[cfg(not(target_family = "wasm"))]
         let mut by_descriptor = Vec::new();
+        // Two items with one name (two picked "a.jpg"s, a provider folder with
+        // twins) would overwrite each other on arrival: later ones are numbered.
+        let mut seen = std::collections::HashSet::new();
         for item in items {
             let name = item.name.trim();
             if name.is_empty() || name.contains('\\') {
                 return Err(CoreError::invalid("an item needs a plain name"));
             }
+            let mut unique = name.to_owned();
+            let mut n = 2;
+            while !seen.insert(unique.clone()) {
+                unique = numbered(name, n);
+                n += 1;
+            }
+            let name = unique.as_str();
             let data = self.platform.read_item(item.source.clone()).await?;
             // A file inside a picked folder (a browser `File`, an Android
             // document) is named by its path ("Trip/a.jpg") and shows as one
@@ -801,9 +811,11 @@ impl Inner {
                 #[cfg(not(target_family = "wasm"))]
                 ItemData::File(file) => {
                     size = file.metadata().map_err(CoreError::platform)?.len();
+                    // A picked folder's files are copied in and closed: held open
+                    // for the whole send, thousands of them run out of descriptors.
                     let in_place = match descriptor_path(&file) {
-                        Some(path) => add_file(store, path).await.ok(),
-                        None => None,
+                        Some(path) if !name.contains('/') => add_file(store, path).await.ok(),
+                        _ => None,
                     };
                     let tag = match in_place {
                         Some(tag) => {

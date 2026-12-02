@@ -214,6 +214,10 @@ impl Inner {
     /// (common on phones) refuses every multicast send. Says so, or clears it.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn check_multicast(&self) {
+        // mDNS that failed to start keeps its own reason.
+        if self.node.mdns.current().is_none() {
+            return;
+        }
         let refused = multicast_refused().map(|error| NearbyUnavailable {
             reason: format!("this network or a VPN blocks local discovery ({error})"),
         });
