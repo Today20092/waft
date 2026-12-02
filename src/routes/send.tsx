@@ -77,6 +77,41 @@ function toItem(
 	}
 }
 
+/** One row per item; the files of a picked folder ("Trip/a.jpg", as the
+ * browser and Android send them) fold into one row for the folder. */
+function toRows(
+	items: SendItem[],
+	t: ReturnType<typeof useTranslation>['t']
+): Item[] {
+	const rows: Item[] = []
+	const folders = new Map<string, { size: number; files: number }>()
+	for (const item of items) {
+		const slash = item.name.indexOf('/')
+		if (slash < 0) {
+			rows.push(toItem(item, t))
+			continue
+		}
+		const top = item.name.slice(0, slash)
+		const folder = folders.get(top)
+		if (folder) {
+			folder.size += item.size
+			folder.files += 1
+			continue
+		}
+		folders.set(top, { size: item.size, files: 1 })
+		rows.push({ name: top, size: '', kind: 'folder' })
+	}
+	return rows.map((row) => {
+		const folder = row.kind === 'folder' ? folders.get(row.name) : undefined
+		if (!folder || row.size) return row
+		return {
+			...row,
+			size: formatFileSize(folder.size),
+			detail: t('incomingRequest.files', { count: folder.files }),
+		}
+	})
+}
+
 /** A row's state is final: delivered, declined, failed or never started. */
 function isSettled(attempt: SendAttempt, transfer: TransferView | undefined) {
 	return !!attempt.error || !!transfer?.outcome
@@ -418,6 +453,7 @@ export function SendPage() {
 	const hasFiles = items.length > 0
 	const first = picked.map(byId).find(Boolean)
 	const total = items.reduce((sum, item) => sum + item.size, 0)
+	const rows = toRows(items, t)
 	const sendLabel = !first
 		? t('sendScreen.pickWho')
 		: picked.length > 1
@@ -459,10 +495,10 @@ export function SendPage() {
 				{hasFiles && (
 					<SelectionCard
 						title={t('sendScreen.items', {
-							count: items.length,
+							count: rows.length,
 						})}
 						total={formatFileSize(total)}
-						items={items.map((item) => toItem(item, t))}
+						items={rows}
 					/>
 				)}
 				{targets.length ? (

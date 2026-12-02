@@ -759,17 +759,17 @@ impl Inner {
                 return Err(CoreError::invalid("an item needs a plain name"));
             }
             let data = self.platform.read_item(item.source.clone()).await?;
-            // A browser file inside a picked folder is named by its path
-            // ("Trip/a.jpg") and shows as one item, the folder.
-            let top = match &data {
-                ItemData::Bytes(_) | ItemData::Chunks { .. } if name.contains('/') => {
-                    safe_relative_path(name)?;
-                    name.split('/').next().unwrap_or(name)
-                }
-                _ if name.contains('/') => {
+            // A file inside a picked folder (a browser `File`, an Android
+            // document) is named by its path ("Trip/a.jpg") and shows as one
+            // item, the folder. A path walks its own folder instead.
+            let top = if name.contains('/') {
+                if matches!(data, ItemData::Path(_)) {
                     return Err(CoreError::invalid("an item needs a plain name"));
                 }
-                _ => name,
+                safe_relative_path(name)?;
+                name.split('/').next().unwrap_or(name)
+            } else {
+                name
             };
             let mut size = 0;
             match data {
@@ -2154,7 +2154,10 @@ impl Inner {
             }
         }
         let replace = self.ask_conflict(id, &taken, cancel).await?;
-        let mut saved = Vec::new();
+        let mut saved: Vec<std::path::PathBuf> = Vec::new();
+        // Files with the same content share one blob, which the first save
+        // moves out of the store: later ones copy that saved file.
+        let mut first: HashMap<Hash, usize> = HashMap::new();
         for (name, hash) in &files {
             let mut target = at(name)?;
             if target.exists() {
@@ -2171,7 +2174,15 @@ impl Inner {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
             }
-            move_out(&self.node.store, *hash, &target).await?;
+            match first.get(hash) {
+                Some(&i) => {
+                    std::fs::copy(&saved[i], &target).map_err(CoreError::storage)?;
+                }
+                None => {
+                    move_out(&self.node.store, *hash, &target).await?;
+                    first.insert(*hash, saved.len());
+                }
+            }
             saved.push(target);
         }
         // One file: reveal the file itself; several: the folder they went to.

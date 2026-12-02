@@ -37,6 +37,8 @@ export const browserShell = {
 	pickFolder: async () => null,
 	revealInFolder: () => unavailable('showing files in a folder'),
 	takeExternalItems: async () => [],
+	// The page itself is the link; nothing opens one into it.
+	takeExternalLink: async () => null,
 	// A browser has no firewall rules of its own.
 	firewallBlocksWaft: async () => false,
 	allowThroughFirewall: () => unavailable('changing the firewall'),
@@ -79,7 +81,10 @@ export async function createWasmClient(): Promise<WaftClient> {
 			])
 	)
 	return {
-		...(methods as Omit<WaftClient, 'onEvent' | 'onExternalItems'>),
+		...(methods as Omit<
+			WaftClient,
+			'onEvent' | 'onExternalItems' | 'onExternalLink'
+		>),
 		...browserShell,
 		onEvent(listener) {
 			listeners.add(listener)
@@ -87,5 +92,6 @@ export async function createWasmClient(): Promise<WaftClient> {
 		},
 		// Drops reach the page directly (useFileDrop); nothing is shared in.
 		onExternalItems: () => () => {},
+		onExternalLink: () => () => {},
 	}
 }

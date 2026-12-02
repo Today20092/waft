@@ -520,11 +520,16 @@ async fn pairing_by_short_code_works_without_a_relay() {
             .await;
             core.respond_to_pair_request(&request.id, true).unwrap();
             codes.push(request.code.expect("a verification code"));
+            // The joiner's person reads the code a moment after the host's.
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
         assert_eq!(codes[0], codes[1], "both sides show the same code");
     };
     let (contact, ()) = tokio::join!(b.core.pair_by_code(&invite.code), confirm);
     assert_eq!(contact.unwrap().id, a.id());
+    let b_id = b.id();
+    a.until(|core| core.contacts().iter().any(|c| c.id == b_id))
+        .await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -1110,6 +1115,52 @@ async fn a_browser_receive_streams_each_file_into_the_sink() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn files_with_the_same_content_all_arrive() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let folder = tempfile::tempdir().unwrap();
+    let trip = folder.path().join("Trip");
+    std::fs::create_dir_all(trip.join("sub")).unwrap();
+    for (name, text) in [
+        ("a.jpg", "same"),
+        ("sub/b.jpg", "same"),
+        ("one.txt", ""),
+        ("sub/two.txt", ""),
+    ] {
+        std::fs::write(trip.join(name), text).unwrap();
+    }
+    let items = b
+        .core
+        .describe_paths(vec![trip.display().to_string()])
+        .await
+        .unwrap();
+    let sent = b.core.send(items, Recipient::Link).await.unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("Trip/a.jpg"), b"same");
+    assert_eq!(a.downloaded("Trip/sub/b.jpg"), b"same");
+    assert_eq!(a.downloaded("Trip/one.txt"), b"");
+    assert_eq!(a.downloaded("Trip/sub/two.txt"), b"");
+
+    b.core.cancel_transfer(&sent).unwrap();
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
@@ -1121,11 +1172,24 @@ async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
             path: format!("mem:{text}"),
         },
     };
+    // An Android document inside a picked folder arrives as an open file.
+    let doc = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(doc.path(), b"cccc").unwrap();
+    let opened = SendItem {
+        source: ItemSource::Path {
+            path: format!("fd:{}", doc.path().display()),
+        },
+        ..part("Trip/sub/c.txt", "cccc")
+    };
     let (sent, url) = {
         let sent = b
             .core
             .send(
-                vec![part("Trip/a.jpg", "aaa"), part("Trip/sub/b.jpg", "bb")],
+                vec![
+                    part("Trip/a.jpg", "aaa"),
+                    part("Trip/sub/b.jpg", "bb"),
+                    opened,
+                ],
                 Recipient::Link,
             )
             .await
@@ -1149,10 +1213,11 @@ async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("Trip/a.jpg"), b"aaa");
     assert_eq!(a.downloaded("Trip/sub/b.jpg"), b"bb");
+    assert_eq!(a.downloaded("Trip/sub/c.txt"), b"cccc");
     let items = &a.core.history()[0].items;
     assert_eq!(
         (items.len(), items[0].name.as_str(), items[0].size),
-        (1, "Trip", 5)
+        (1, "Trip", 9)
     );
 
     // A plain item can't name a path.

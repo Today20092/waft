@@ -154,6 +154,23 @@ pub fn open_file(uri: &str) -> waft_core::Result<std::fs::File> {
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Whether `uri` names a picked folder (a SAF tree) rather than one document.
+pub fn is_tree(uri: &str) -> bool {
+    uri.starts_with("content://") && uri.contains("/tree/") && !uri.contains("/document/")
+}
+
+/// The files inside a picked folder, named by their path under it
+/// ("Trip/sub/a.jpg") and read through their own document URIs.
+pub fn list_tree(uri: &str) -> waft_core::Result<Vec<SendItem>> {
+    let items = call::<Picked>("listTree", OpenArgs { uri })?.items;
+    if items.is_empty() {
+        return Err(CoreError::InvalidInput {
+            reason: "that folder has no files in it".into(),
+        });
+    }
+    Ok(items)
+}
+
 /// Shows what a receive saved: a file or picked folder in whatever app views
 /// it, and [`DOWNLOADS`] in the Downloads app.
 pub fn open_received(uri: &str) -> waft_core::Result<()> {
@@ -205,5 +222,17 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     match serde_json::from_str::<Vec<SendItem>>(&String::from(json)) {
         Ok(items) => crate::external::offer(APP.get(), items),
         Err(err) => eprintln!("waft: bad shared items: {err}"),
+    }
+}
+
+/// Called by `WaftPlugin` with a `waft://` link another app opened.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeLinkOpened(
+    mut env: JNIEnv,
+    _this: JObject,
+    url: JString,
+) {
+    if let Ok(url) = env.get_string(&url) {
+        crate::external::offer_link(APP.get(), String::from(url));
     }
 }

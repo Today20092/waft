@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
@@ -39,7 +40,12 @@ export function ReceivePage() {
 	const { t } = useTranslation()
 	const client = useClient()
 	const { data: settings } = useSettings()
-	const [ticket, setTicket] = useState('')
+	// A `waft://` share link opened from outside arrives here filled in.
+	const link = (useLocation().state as { link?: string } | null)?.link
+	const [ticket, setTicket] = useState(link ?? '')
+	useEffect(() => {
+		if (link) setTicket(link)
+	}, [link])
 	const [id, setId] = useState<TransferId>()
 	const [error, setError] = useState<string | null>(null)
 	const [webFolder, setWebFolder] = useState<string>()
