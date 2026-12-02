@@ -18,12 +18,13 @@ export type SendAttempt = {
 	error?: string
 }
 
-/** The selection, the sends started from it, and the link share. */
+/** The selection, the sends started from it, and the link and code shares. */
 export function useSender() {
 	const client = useClient()
 	const [items, setItems] = useState<SendItem[]>([])
 	const [attempts, setAttempts] = useState<SendAttempt[] | null>(null)
 	const [link, setLink] = useState<SendAttempt | null>(null)
+	const [code, setCode] = useState<SendAttempt | null>(null)
 
 	const pick = useCallback(
 		async (kind: 'files' | 'media' | 'folder', add: boolean) => {
@@ -83,6 +84,12 @@ export function useSender() {
 		setLink(await start({ kind: 'link' }))
 	}, [start])
 
+	/** Sends by Wormhole code. A code works once, so each call makes a new one. */
+	const shareCode = useCallback(async () => {
+		setCode({ recipient: { kind: 'wormhole' } })
+		setCode(await start({ kind: 'wormhole' }))
+	}, [start])
+
 	const cancel = useCallback(
 		async (which: SendAttempt[]) => {
 			await Promise.allSettled(
@@ -99,12 +106,14 @@ export function useSender() {
 		setItems([])
 		setAttempts(null)
 		setLink(null)
+		setCode(null)
 	}, [])
 
 	return {
 		items,
 		attempts,
 		link,
+		code,
 		pickFiles: (add = false) => pick('files', add),
 		pickMedia: (add = false) => pick('media', add),
 		pickFolder: (add = false) => pick('folder', add),
@@ -113,9 +122,12 @@ export function useSender() {
 			setItems((current) => [...current, ...more]),
 		send,
 		shareLink,
+		shareCode,
+		/** Stops the link and code shares. */
 		stopLink: async () => {
-			if (link) await cancel([link])
+			await cancel([link, code].filter((a) => a !== null))
 			setLink(null)
+			setCode(null)
 		},
 		cancel: async () => {
 			if (attempts) await cancel(attempts)

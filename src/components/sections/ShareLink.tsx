@@ -5,6 +5,31 @@ import { toastManager } from '@/components/ui/toast'
 import { useTranslation } from '@/i18n'
 import { copyText } from '@/lib/format'
 
+function copyWithToast(text: string) {
+	void copyText(text).then(
+		() => toastManager.add({ title: 'Copied', type: 'success' }),
+		() => toastManager.add({ title: "Couldn't copy", type: 'error' })
+	)
+}
+
+/** A Wormhole code, large enough to read out or type from across a desk. */
+export function ShareCode({ code, note }: { code: string; note?: string }) {
+	return (
+		<section className="flex flex-col items-center gap-4 rounded-3xl bg-muted/60 p-5">
+			<p className="select-all break-all text-center font-medium font-mono text-2xl">
+				{code}
+			</p>
+			<Button size="sm" variant="outline" onClick={() => copyWithToast(code)}>
+				<CopyIcon />
+				Copy
+			</Button>
+			{note && (
+				<p className="text-center text-muted-foreground text-xs">{note}</p>
+			)}
+		</section>
+	)
+}
+
 /** A link + QR for someone who isn't paired. Copy copies `url` unless `onCopy` is given. */
 export function ShareLink({
 	url,
@@ -19,13 +44,7 @@ export function ShareLink({
 	onCopy?: () => void
 }) {
 	const { t } = useTranslation()
-	const copy =
-		onCopy ??
-		(() =>
-			void copyText(url).then(
-				() => toastManager.add({ title: 'Copied', type: 'success' }),
-				() => toastManager.add({ title: "Couldn't copy", type: 'error' })
-			))
+	const copy = onCopy ?? (() => copyWithToast(url))
 	return (
 		<section className="flex flex-col items-center gap-4 rounded-3xl bg-muted/60 p-5">
 			<div className="rounded-lg bg-white p-3">

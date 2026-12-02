@@ -16,7 +16,7 @@
 
 **Transfer**: one send or receive of a set of items, identified by a `TransferId` from start to finish. Reports progress, per-Recipient state and Route through events, and ends with an outcome: completed, cancelled or failed.
 
-**Recipient**: who a send goes to: a Contact, a Nearby device, or a Link.
+**Recipient**: who a send goes to: a Contact, a Nearby device, a Link, or a Wormhole code.
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
@@ -25,3 +25,5 @@
 **History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.
 
 **Link/QR share**: a send to `Recipient::Link`: anyone with the URL (or its QR code) can receive, including in a browser. The URL arrives in a `linkReady` event.
+
+**Wormhole code**: a short, single-use code like `7-guitarist-revenge` that lets any Magic Wormhole app receive a send (or send to Waft). A send to `Recipient::Wormhole` gets its code in a `wormholeCodeReady` event; the Receive box takes a code like a link. A wrong code fails with `wrongCode`. In code: `wormhole`.
