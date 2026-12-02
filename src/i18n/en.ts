@@ -36,6 +36,16 @@ export const en = {
 		other: 'Send to {name} and {count} others',
 	},
 	'sendScreen.shareLink': 'Share a link',
+	'sendScreen.share': 'Share',
+	'sendScreen.tabLink': 'Link',
+	'sendScreen.tabCode': 'Wormhole code',
+	'sendScreen.codeNote':
+		'Type this code in any Magic Wormhole app, like `wormhole receive`. It works once, while this screen is open.',
+	'sendScreen.codeTitle': 'Sending by code',
+	'sendScreen.someoneWithCode': 'Someone with the code',
+	'sendScreen.newCode': 'New code',
+	'sendScreen.codeWrong':
+		'Someone typed a wrong code. Codes work once, so make a new code.',
 	'shareLink.expires': 'Expires {time}',
 	'browserRelay.title': 'Browser transfers use a relay',
 	'browserRelay.body':
@@ -85,7 +95,7 @@ export const en = {
 	// Receive
 	'receiveScreen.title': 'Receive',
 	'receiveScreen.linkLabel': 'Link or code',
-	'receiveScreen.placeholder': 'Paste a link or code',
+	'receiveScreen.placeholder': 'Paste a link or Wormhole code',
 	'receiveScreen.receive': 'Receive',
 	'receiveScreen.receiving': 'Receiving',
 	'receiveScreen.received': 'Received',

@@ -306,6 +306,14 @@ impl Device {
         }
     }
 
+    pub(crate) fn data_dir(&self) -> &std::path::Path {
+        self.platform.data.path()
+    }
+
+    pub(crate) fn downloads_dir(&self) -> &std::path::Path {
+        self.platform.downloads.path()
+    }
+
     pub(crate) fn downloaded(&self, name: &str) -> Vec<u8> {
         std::fs::read(self.platform.downloads.path().join(name)).unwrap()
     }

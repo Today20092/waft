@@ -21,6 +21,7 @@ specta.workspace = true
 bao-tree = { version = "0.17", default-features = false }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }
+tracing = "0.1"
 web-time = "1.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -38,6 +39,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 sha2 = "0.10"
 socket2 = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Magic Wormhole (ADR 0005): the mailbox over WebSocket, transit records
+# (XSalsa20-Poly1305 with HKDF keys) and folder zips.
+crc32fast = "1"
+crypto_secretbox = "0.1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hkdf = "0.12"
+tokio-websockets = { version = "0.13", default-features = false, features = ["client", "getrandom", "ring", "rustls-bring-your-own-connector"] }
+webpki-roots = "1"
 
 # Free disk space before a receive (both already in the tree through iroh).
 [target.'cfg(unix)'.dependencies]
@@ -54,3 +63,7 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 tempfile = "3"
+# The loopback tests' fake Wormhole mailbox.
+tokio-websockets = { version = "0.13", default-features = false, features = ["server", "sha1_smol"] }
+# Logs for the by-hand Wormhole interop tests (`--ignored`).
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }

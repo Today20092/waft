@@ -15,5 +15,6 @@
 	"notify.error.platform": "platform failed: {reason}",
 	"notify.error.notPairable": "only Waft devices can be paired",
 	"notify.error.pinRequired": "the device asks for a PIN",
-	"notify.error.busy": "the device is busy with another transfer"
+	"notify.error.busy": "the device is busy with another transfer",
+	"notify.error.wrongCode": "the Wormhole code was wrong"
 }
