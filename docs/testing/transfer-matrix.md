@@ -85,17 +85,17 @@ debug desktop build with its own `WAFT_DATA_DIR`. The phone runs a full-tunnel T
 its LAN traffic goes into the tunnel: "direct" below is iroh's direct path over the tailnet, and
 multicast (mDNS, LocalSend discovery) is refused by the system.
 
-| Mode     | Network                 | Direction         | Result  | Ran on                                                                                                |
-| -------- | ----------------------- | ----------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| Paired   | direct (Wi-Fi + VPN)    | Windows → Android | pass    | 50 MB, sha256 matched; 400 MB in about 25 s; 1.5 GB cancelled mid-way from the phone, no partial file |
-| Paired   | direct (Wi-Fi + VPN)    | Android → Windows | pass    | 47 MB in 4 s with the app in the background; a folder (fixed in #43)                                  |
-| Paired   | mobile data, then Wi-Fi | Android → Windows | pass    | Wi-Fi off: send completed in 150 ms; Wi-Fi back on: completed                                         |
-| Paired   | offline, then back      | Android → Windows | pass    | queued in the Outbox, phone app force-stopped, delivered 4 s after the PC came back                   |
-| Nearby   | LAN                     | either            | blocked | the VPN refuses multicast; Nearby now says so instead of searching (#43)                              |
-| Link     | direct                  | Windows → Android | pass    | `waft://receive` opened as a link (the QR path, #43); folder saved to Downloads                       |
-| Link     | direct                  | Android → Windows | pass    | file matched                                                                                          |
-| Wormhole | relay                   | both              | pass    | file Android → Windows, folder Windows → Android                                                      |
-| any      | relay only              | either            | not run | relay can't be forced without turning off the phone's VPN, which carries the remote session           |
+| Mode     | Network                 | Direction         | Result  | Ran on                                                                                                                                                    |
+| -------- | ----------------------- | ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Paired   | direct (Wi-Fi + VPN)    | Windows → Android | pass    | 50 MB, sha256 matched; 400 MB in about 25 s; 1.5 GB cancelled mid-way from the phone, no partial file                                                     |
+| Paired   | direct (Wi-Fi + VPN)    | Android → Windows | pass    | 47 MB in 4 s with the app in the background; a folder (fixed in #43)                                                                                      |
+| Paired   | mobile data, then Wi-Fi | Android → Windows | pass    | Wi-Fi off: send completed in 150 ms; Wi-Fi back on: completed                                                                                             |
+| Paired   | offline, then back      | Android → Windows | pass    | queued in the Outbox, phone app force-stopped, delivered 4 s after the PC came back                                                                       |
+| Nearby   | LAN (VPN off)           | either            | pass    | needed Android's local network permission (#48); this PC's multicast never reaches the phone, so the phone lists it by looking it up back; paired by code |
+| Link     | direct                  | Windows → Android | pass    | `waft://receive` opened as a link (the QR path, #43); folder saved to Downloads                                                                           |
+| Link     | direct                  | Android → Windows | pass    | file matched                                                                                                                                              |
+| Wormhole | relay                   | both              | pass    | file Android → Windows, folder Windows → Android                                                                                                          |
+| any      | relay only              | either            | not run | relay can't be forced without turning off the phone's VPN, which carries the remote session                                                               |
 
 Follow-ups: #44 (phone-to-contact control messages lag behind a full-tunnel VPN) and #45 (the app
 closes once when Samsung relaunches it after an in-place update).
