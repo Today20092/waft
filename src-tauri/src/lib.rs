@@ -417,7 +417,8 @@ pub fn run() {
 
     let builder = specta_builder();
 
-    #[cfg(debug_assertions)]
+    // Desktop only: on Android the relative path is read-only and the export panics.
+    #[cfg(all(debug_assertions, desktop))]
     export_bindings("../src/core/bindings.ts");
 
     // Dev only: a second instance with its own state and device key, for
