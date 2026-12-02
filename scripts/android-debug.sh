@@ -31,14 +31,14 @@ run() {
 	echo "launched; pid $(adb shell pidof "$PKG" || echo '?')"
 }
 
-# Streams this app's logcat (Rust, plugin-log, webview, crashes) to the terminal and a file.
+# Streams everything this app logs (Rust by module, webview, crashes) to the
+# terminal and a file. Follows the app's uid, so it survives restarts.
 logs() {
-	local file
+	local file uid
 	file="$LOGS/logcat-$(date +%Y%m%d-%H%M%S).txt"
-	echo "logging to $file (Ctrl+C to stop)"
-	adb logcat -v threadtime \
-		RustStdoutStderr:V Tauri:V Tauri/Console:V Tauri/Plugin:V chromium:W \
-		AndroidRuntime:E DEBUG:V libc:F WifiService:I '*:S' | tee "$file"
+	uid=$(adb shell pm list packages -U "$PKG" 2>/dev/null | tr -d '' | sed -n 's/.*uid://p' | head -1)
+	echo "logging uid $uid to $file (Ctrl+C to stop)"
+	adb logcat -b main,system,crash -v threadtime --uid="$uid" | tee "$file"
 }
 
 # Copies the app's own log file and recent crash dumps off the phone.
@@ -46,7 +46,7 @@ pull() {
 	local dir
 	dir="$LOGS/pulled-$(date +%Y%m%d-%H%M%S)"
 	mkdir -p "$dir"
-	adb exec-out run-as "$PKG" sh -c 'cat files/../cache/../app_logs/*.log 2>/dev/null; find . -name "*.log" -path "*logs*" -exec cat {} +' > "$dir/app.log" || true
+	adb exec-out run-as "$PKG" cat logs/Waft.log > "$dir/Waft.log" || true
 	adb logcat -d -b crash > "$dir/crash.txt"
 	adb exec-out screencap -p > "$dir/screen.png"
 	echo "saved to $dir"
