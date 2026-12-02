@@ -22,8 +22,11 @@ import { useTranslation } from '@/i18n'
 import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { version } from '../../package.json'
 
-// TODO(waft): the website and download links once they exist.
-const REPO_URL = 'https://github.com/Today20092/waft'
+const LINKS = [
+	['webPromo.download', 'https://usewaft.app/#download'],
+	['webPromo.privacy', 'https://usewaft.app/privacy'],
+	['webPromo.source', 'https://github.com/Today20092/waft'],
+] as const
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
 	return (
@@ -128,14 +131,17 @@ function About() {
 					aria-label={t('webPromo.linksLabel')}
 					className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
 				>
-					<a
-						href={REPO_URL}
-						target="_blank"
-						rel="noopener noreferrer"
-						className="text-muted-foreground underline decoration-muted-foreground/40 underline-offset-4 transition-colors hover:text-foreground"
-					>
-						{t('webPromo.source')}
-					</a>
+					{LINKS.map(([label, href]) => (
+						<a
+							key={href}
+							href={href}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="text-muted-foreground underline decoration-muted-foreground/40 underline-offset-4 transition-colors hover:text-foreground"
+						>
+							{t(label)}
+						</a>
+					))}
 				</nav>
 			</FramePanel>
 		</Frame>

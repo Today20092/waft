@@ -1,0 +1,12 @@
+[
+	{
+		"relation": ["delegate_permission/common.handle_all_urls"],
+		"target": {
+			"namespace": "android_app",
+			"package_name": "app.usewaft.android",
+			"sha256_cert_fingerprints": [
+				"01:0E:57:C5:3A:5A:0E:33:53:F0:6D:88:9D:FE:C1:62:DE:C5:CF:0A:3E:08:EA:B9:49:66:BF:EC:E3:E7:BD:91"
+			]
+		}
+	}
+]

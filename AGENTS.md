@@ -17,6 +17,7 @@ The brand thread owns `docs/brand/`, `README.md` and `src-tauri/icons/`. Read th
 - `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters.
 - `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`.
 - `src/routes`, `src/components/sections`: screens and their sections (the owner's UI).
+- `site`: usewaft.app, its own Astro package (pages → `layouts/BaseLayout.astro` → `components/sections`; data in `data/site.ts`). `pnpm deploy` there adds the web app (`pnpm build:web` output) at `/receive`, where share links open, and deploys to Cloudflare. `public/.well-known/assetlinks.json` holds the Android release key's fingerprint for App Links; add Play's app-signing key there if Play re-signs.
 - `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor.
 
 ## Deep modules

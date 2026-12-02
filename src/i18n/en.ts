@@ -297,4 +297,6 @@ export const en = {
 		'This is the web version. The app can find devices nearby and send faster.',
 	'webPromo.linksLabel': 'Project links',
 	'webPromo.source': 'Source code',
+	'webPromo.download': 'Download Waft',
+	'webPromo.privacy': 'Privacy',
 } as const satisfies Record<string, string | { one: string; other: string }>

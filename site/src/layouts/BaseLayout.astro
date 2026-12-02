@@ -1,0 +1,79 @@
+---
+import '@/styles/global.css'
+import { site } from '@/data/site'
+
+interface Props {
+	title?: string
+	description?: string
+}
+
+const { title, description = site.tagline } = Astro.props
+const fullTitle = title ? `${title} · ${site.name}` : `${site.name}: send files directly`
+const canonical = new URL(Astro.url.pathname, site.url)
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{fullTitle}</title>
+		<meta name="description" content={description} />
+		<link rel="canonical" href={canonical} />
+		<link rel="icon" href="/favicon.ico" sizes="32x32" />
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+		<link rel="preload" href="/fonts/PlusJakartaSans.ttf" as="font" type="font/ttf" crossorigin />
+		<meta name="theme-color" content="#5562e8" />
+		<meta property="og:type" content="website" />
+		<meta property="og:title" content={fullTitle} />
+		<meta property="og:description" content={description} />
+		<meta property="og:url" content={canonical} />
+		<meta property="og:image" content={new URL('/social.png', site.url)} />
+		<meta name="twitter:card" content="summary_large_image" />
+	</head>
+	<body>
+		<header class="wrap top">
+			<a href="/" class="brand" aria-label={`${site.name} home`}>
+				<img src="/mark-color.svg" alt="" width="32" height="32" />
+				<span>waft</span>
+			</a>
+		</header>
+		<main>
+			<slot />
+		</main>
+		<footer class="wrap foot muted">
+			<a href="/privacy">Privacy</a>
+			<a href={site.repo}>Source code</a>
+			<a href="/receive">Open the web version</a>
+		</footer>
+	</body>
+</html>
+
+<style>
+	.top {
+		padding-block: 1.25rem;
+	}
+	.brand {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		color: var(--foreground);
+		text-decoration: none;
+		font-weight: 800;
+		font-size: 1.5rem;
+		letter-spacing: -0.02em;
+	}
+	.foot {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem 1.5rem;
+		padding-block: 3rem 2rem;
+		margin-top: 3rem;
+		border-top: 1px solid var(--border);
+		font-size: 0.9375rem;
+	}
+	.foot a {
+		color: inherit;
+	}
+</style>
