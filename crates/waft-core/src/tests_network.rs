@@ -2709,3 +2709,22 @@ async fn a_gigabyte_arrives_intact() {
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_platform_write_leaves_no_file_behind() {
+    let a = Device::start("a").await;
+    // Not in the store, so reading it fails once the file is created.
+    let missing = iroh_blobs::Hash::new(b"never stored");
+    let saved = a
+        .core
+        .inner
+        .export_via_platform("Waft", vec![("photo.jpg".into(), missing)])
+        .await;
+    assert!(saved.is_err(), "a failed write reported success");
+    let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    a.core.shutdown().await;
+}
