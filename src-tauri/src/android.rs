@@ -2,6 +2,7 @@
 //! `gen/android/app/src/main/java/app/usewaft/android/`) and receives its
 //! callbacks over JNI.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use jni::JNIEnv;
@@ -253,4 +254,22 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeLinkOpened(
     if let Ok(url) = env.get_string(&url) {
         crate::external::offer_link(APP.get(), String::from(url));
     }
+}
+
+/// Whether the app is on screen, from `WaftPlugin`'s resume and pause
+/// (tao reports neither visibility nor focus on Android).
+static FOREGROUND: AtomicBool = AtomicBool::new(false);
+
+pub fn is_foreground() -> bool {
+    FOREGROUND.load(Ordering::Relaxed)
+}
+
+/// Called by `WaftPlugin` when the app comes on screen or leaves it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
+    _env: JNIEnv,
+    _this: JObject,
+    foreground: jni::sys::jboolean,
+) {
+    FOREGROUND.store(foreground != 0, Ordering::Relaxed);
 }

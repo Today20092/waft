@@ -10,6 +10,8 @@ rust-version.workspace = true
 blake3 = "1"
 bytes = "1"
 data-encoding = "2.8"
+# Why the core refused something, for logcat and the log file (the shell's logger).
+log = "0.4"
 n0-future = "0.3"
 serde.workspace = true
 serde_json.workspace = true

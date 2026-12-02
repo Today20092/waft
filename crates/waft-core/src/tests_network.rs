@@ -1115,6 +1115,36 @@ async fn a_browser_receive_streams_each_file_into_the_sink() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_contact_can_offer_the_same_files_twice() {
+    let (a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let trip = folder.path().join("Trip");
+    std::fs::create_dir_all(&trip).unwrap();
+    std::fs::write(trip.join("a.jpg"), "aaa").unwrap();
+    let to = Recipient::Contact { id: a.id() };
+    for round in 0..2 {
+        let items = b
+            .core
+            .describe_paths(vec![trip.display().to_string()])
+            .await
+            .unwrap();
+        let sent = b.core.send(items, to.clone()).await.unwrap();
+        assert_eq!(
+            b.finished(&sent).await,
+            TransferOutcome::Completed,
+            "round {round}"
+        );
+        assert_eq!(a.downloaded("Trip/a.jpg"), b"aaa");
+        // Moved away, so the second round has nothing to ask about.
+        std::fs::remove_dir_all(a.platform.downloads.path().join("Trip")).unwrap();
+    }
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn files_with_the_same_content_all_arrive() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;

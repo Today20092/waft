@@ -87,6 +87,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; a `waft://` link another app opened. */
   private external fun nativeLinkOpened(url: String)
 
+  /** Implemented in Rust; whether the app is on screen (it skips notifications then). */
+  private external fun nativeForeground(foreground: Boolean)
+
   private val handler = Handler(Looper.getMainLooper())
   private val notifyNetwork = Runnable { nativeNetworkChanged() }
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -101,6 +104,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     activity.getSystemService(ConnectivityManager::class.java)
       .registerDefaultNetworkCallback(callback)
     networkCallback = callback
+    // Loaded once the activity is already on screen, after its first onResume.
+    nativeForeground(true)
     handleShare(activity.intent)
   }
 
@@ -514,8 +519,17 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /// A service start Android refused while the app was in the background.
   private var pendingService: Intent? = null
 
+  override fun onPause(activity: AppCompatActivity) {
+    super.onPause(activity)
+    nativeForeground(false)
+  }
+
+  /** The system's dark mode flipped while the app was open. */
+  override fun onConfigurationChanged(newConfig: Configuration) = applyTheme()
+
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
+    nativeForeground(true)
     // The system theme may have flipped while away ("system" follows it).
     applyTheme()
     val intent = pendingService ?: return

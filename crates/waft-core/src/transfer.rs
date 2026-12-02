@@ -1412,7 +1412,10 @@ impl Inner {
             None if visible && self.nearby.lists(peer) => Recipient::Nearby {
                 device_id: peer.to_string(),
             },
-            _ => return None,
+            _ => {
+                log::warn!("offer refused: not from a contact or a listed Nearby device");
+                return None;
+            }
         };
         // The fallback address must be the device we're talking to.
         if offer.addr.id != peer {
@@ -1426,12 +1429,16 @@ impl Inner {
         if offer.items.is_empty() || !named_safely {
             return None;
         }
-        let conn = self
-            .blob_conn(Some((peer, offer.addr.clone())))
+        let listed = async {
+            let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
+            self.fetch_listing(&conn, root).await
+        };
+        let (items, total) = listed
             .await
+            .inspect_err(|e| log::warn!("offer refused: couldn't read its list of files: {e}"))
             .ok()?;
-        let (items, total) = self.fetch_listing(&conn, root).await.ok()?;
         if items != offer.items {
+            log::warn!("offer refused: its list of files doesn't match what it holds");
             return None;
         }
         let sender = match &contact {
@@ -1467,6 +1474,7 @@ impl Inner {
     ) {
         let peer = conn.remote_id();
         let Some(slot) = self.transfers.reserve_offer(&peer.to_string()) else {
+            log::warn!("offer refused: too many offers waiting");
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1486,6 +1494,7 @@ impl Inner {
         // A local id: the sender's id names its own transfer, not this one.
         let id = TransferId::random();
         let Ok(mut cancel) = self.transfers.begin(&id, vec![peer.to_string()]) else {
+            log::warn!("offer refused: couldn't start the receive");
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
