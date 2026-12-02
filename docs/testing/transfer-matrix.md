@@ -78,12 +78,40 @@ That is why the LAN and Nearby cells are n/a.
 
 Both Windows instances would share one PC, which can't tell LAN from loopback anyway.
 
-### Windows ↔ Android, Android ↔ browser
+### Windows ↔ Android
 
-| Pair              | Mode × network                             | Result  | Reason                                                              |
-| ----------------- | ------------------------------------------ | ------- | ------------------------------------------------------------------- |
-| Windows ↔ Android | paired, Nearby, link × LAN, relay (6 rows) | not run | the emulator tools don't work on this machine (`device_open` fails) |
-| Android ↔ browser | paired, Nearby, link × LAN, relay (6 rows) | not run | same; Nearby and LAN are n/a for the browser side anyway            |
+Run on 2026-12-02 for #15 (PR #43): a Galaxy S25 Ultra (Android 17) over USB adb, against a
+debug desktop build with its own `WAFT_DATA_DIR`. The phone runs a full-tunnel Tailscale VPN, so
+its LAN traffic goes into the tunnel: "direct" below is iroh's direct path over the tailnet, and
+multicast (mDNS, LocalSend discovery) is refused by the system.
+
+| Mode     | Network                 | Direction         | Result  | Ran on                                                                                                |
+| -------- | ----------------------- | ----------------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| Paired   | direct (Wi-Fi + VPN)    | Windows → Android | pass    | 50 MB, sha256 matched; 400 MB in about 25 s; 1.5 GB cancelled mid-way from the phone, no partial file |
+| Paired   | direct (Wi-Fi + VPN)    | Android → Windows | pass    | 47 MB in 4 s with the app in the background; a folder (fixed in #43)                                  |
+| Paired   | mobile data, then Wi-Fi | Android → Windows | pass    | Wi-Fi off: send completed in 150 ms; Wi-Fi back on: completed                                         |
+| Paired   | offline, then back      | Android → Windows | pass    | queued in the Outbox, phone app force-stopped, delivered 4 s after the PC came back                   |
+| Nearby   | LAN                     | either            | blocked | the VPN refuses multicast; Nearby now says so instead of searching (#43)                              |
+| Link     | direct                  | Windows → Android | pass    | `waft://receive` opened as a link (the QR path, #43); folder saved to Downloads                       |
+| Link     | direct                  | Android → Windows | pass    | file matched                                                                                          |
+| Wormhole | relay                   | both              | pass    | file Android → Windows, folder Windows → Android                                                      |
+| any      | relay only              | either            | not run | relay can't be forced without turning off the phone's VPN, which carries the remote session           |
+
+Follow-ups: #44 (phone-to-contact control messages lag behind a full-tunnel VPN) and #45 (the app
+closes once when Samsung relaunches it after an in-place update).
+
+### Android ↔ browser
+
+Same phone; the browser was this branch's web build (`pnpm build:web`, `vite preview`) in
+headless Edge on the PC, driven over the DevTools protocol. Browser transfers are relay-only.
+
+| Mode   | Network | Direction         | Result | Ran on                                                                       |
+| ------ | ------- | ----------------- | ------ | ---------------------------------------------------------------------------- |
+| Paired | relay   | Android → browser | pass   | browser joined the phone's invite link, phone accepted; 3 MB, sha256 matched |
+| Paired | relay   | browser → Android | pass   | browser accepted by the phone; saved to Downloads                            |
+| Link   | relay   | Android → browser | pass   | 3 MB, sha256 matched                                                         |
+| Link   | relay   | browser → Android | pass   | phone opened the link as `waft://`, filled in Receive; 2 MB, sha256 matched  |
+| Nearby | any     | either            | n/a    | browsers have no mDNS                                                        |
 
 Not changed on this machine: network, firewall, router. A LAN-versus-relay choice was only
 possible where the transport decides it (the browser).
