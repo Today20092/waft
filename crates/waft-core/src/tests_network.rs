@@ -2728,3 +2728,24 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     assert!(left.is_empty(), "left behind: {left:?}");
     a.core.shutdown().await;
 }
+
+/// Android calls sync commands from its IPC thread, which has no Tokio runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_methods_work_from_a_thread_without_a_runtime() {
+    let a = Device::start("phone").await;
+    let core = &a.core;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for value in [
+                Discoverability::Everyone,
+                Discoverability::Off,
+                Discoverability::ContactsOnly,
+            ] {
+                core.set_discoverability(value).unwrap();
+            }
+        })
+        .join()
+        .expect("no panic outside the runtime");
+    });
+    a.core.shutdown().await;
+}
