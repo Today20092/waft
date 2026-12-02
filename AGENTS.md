@@ -54,7 +54,7 @@ The desktop app checks `https://github.com/Today20092/waft/releases/latest/downl
 2. Stores the private key file's contents and the password as repo secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and backs the key up: an app can only update to bundles signed with the key it shipped with, so losing it strands every install.
 3. Pastes the public key (the `.key.pub` file's contents) over the placeholder in `tauri.conf.json` and commits it. **Cut-release fails** if the secret is set and the placeholder is still there.
 
-With the secret set, the release builds updater bundles (`bundle.createUpdaterArtifacts`, switched on through `TAURI_CONFIG` only then, so CI and local builds need no key), signs them, and the draft job writes `latest.json` from the `.sig` files (`node scripts/release.mjs feed`). Without it, no `latest.json` is published and a warning says so.
+With the secret set, the release builds updater bundles (`bundle.createUpdaterArtifacts`, switched on with `tauri build --config` only then, so CI and local builds need no key), signs them, and the draft job writes `latest.json` from the `.sig` files (`node scripts/release.mjs feed`). Without it, no `latest.json` is published and a warning says so.
 
 GitHub's `/releases/latest/` skips drafts and pre-releases: an rc is never offered to installed apps, and nothing is offered until the draft release is published. Never commit a private key.
 
