@@ -24,6 +24,9 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Site (usewaft.app)
+        working-directory: site
+        run: pnpm install --frozen-lockfile && pnpm check && pnpm build
 
   rust:
     strategy:

@@ -155,7 +155,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   override fun onNewIntent(intent: Intent) = handleShare(intent)
 
   private fun handleShare(intent: Intent?) {
-    if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "waft") {
+    val data = intent?.data
+    val isLink = data?.scheme == "waft" || (data?.scheme == "https" && data.host == "usewaft.app")
+    if (intent?.action == Intent.ACTION_VIEW && isLink) {
       val url = intent.data.toString()
       intent.action = null
       nativeLinkOpened(url)

@@ -1,0 +1,96 @@
+---
+import { site } from '@/data/site'
+
+// Each link starts at the releases page; the script below points it at the
+// newest release's file once GitHub answers. The ids match the script.
+const platforms = [
+	{ id: 'windows', name: 'Windows', note: 'Installer (.exe)' },
+	{ id: 'android', name: 'Android', note: 'APK' },
+	{ id: 'macos', name: 'macOS', note: 'Universal (.dmg)' },
+	{ id: 'linux', name: 'Linux', note: 'AppImage or .deb' },
+]
+---
+
+<section class="wrap" id="download" aria-labelledby="download-title">
+	<h2 id="download-title">Download</h2>
+	<p class="muted" data-release>Free and open source. Pick your device.</p>
+	<ul class="grid">
+		{
+			platforms.map((p) => (
+				<li>
+					<a class="card" href={site.releases} data-platform={p.id}>
+						<strong>{p.name}</strong>
+						<span class="muted">{p.note}</span>
+					</a>
+				</li>
+			))
+		}
+	</ul>
+	<p class="muted small">
+		The installers aren't signed with a paid certificate yet, so Windows and macOS may warn you the first
+		time. All files: <a href={site.releases}>GitHub releases</a>.
+	</p>
+</section>
+
+<script>
+	import { site } from '@/data/site'
+
+	type Asset = { name: string; browser_download_url: string }
+	type Release = { tag_name: string; draft: boolean; assets: Asset[] }
+
+	const pick: Record<string, (name: string) => boolean> = {
+		windows: (n) => n.endsWith('-setup.exe'),
+		android: (n) => n.endsWith('.apk'),
+		macos: (n) => n.endsWith('.dmg'),
+		linux: (n) => n.endsWith('.AppImage'),
+	}
+
+	// The list, not /latest: /latest skips pre-releases, and the first builds are release candidates.
+	const api = site.releases.replace('github.com/', 'api.github.com/repos/')
+	fetch(`${api}?per_page=10`)
+		.then((r) => (r.ok ? (r.json() as Promise<Release[]>) : []))
+		.then((releases) => {
+			const release = releases.find((r) => !r.draft && r.assets.length > 0)
+			if (!release) return
+			for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-platform]')) {
+				const match = pick[link.dataset.platform ?? '']
+				const asset = release.assets.find((a) => match?.(a.name))
+				if (asset) link.href = asset.browser_download_url
+			}
+			const label = document.querySelector('[data-release]')
+			if (label) label.textContent = `Free and open source. Latest version: ${release.tag_name}.`
+		})
+		.catch(() => {})
+</script>
+
+<style>
+	.grid {
+		list-style: none;
+		padding: 0;
+		margin: 1.5rem 0;
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+		gap: 0.75rem;
+	}
+	.card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		height: 100%;
+		padding: 1rem 1.25rem;
+		border: 1px solid var(--border);
+		border-radius: 1rem;
+		background: var(--card);
+		color: var(--foreground);
+		text-decoration: none;
+	}
+	.card:hover {
+		border-color: var(--primary);
+	}
+	.card span {
+		font-size: 0.9375rem;
+	}
+	.small {
+		font-size: 0.9375rem;
+	}
+</style>
