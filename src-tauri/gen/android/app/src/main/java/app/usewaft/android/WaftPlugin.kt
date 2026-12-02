@@ -5,6 +5,7 @@ import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -23,6 +24,7 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
@@ -106,6 +108,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     networkCallback = callback
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
+    localNetwork = granted(LOCAL_NETWORK)
+    askForPermissions()
     handleShare(activity.intent)
   }
 
@@ -479,6 +483,25 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(response)
   }
 
+  /** Whether the local network permission was granted when last checked. */
+  private var localNetwork = false
+
+  private fun granted(permission: String) =
+    ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
+
+  /**
+   * Notifications (Android 13+), and the local network (Android 16+), which
+   * Waft needs to reach devices on the same Wi-Fi: Nearby, LocalSend and
+   * direct LAN transfers. Without it sends still work, through the relay.
+   */
+  private fun askForPermissions() {
+    val wanted = buildList {
+      if (Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
+      if (Build.VERSION.SDK_INT >= 36) add(LOCAL_NETWORK)
+    }.filterNot(::granted)
+    if (wanted.isNotEmpty()) ActivityCompat.requestPermissions(activity, wanted.toTypedArray(), 1)
+  }
+
   /** The app's theme setting: "light", "dark" or "system". */
   private var theme = "system"
 
@@ -536,6 +559,11 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
     nativeForeground(true)
+    // Just allowed (the dialog pauses the app): reach the LAN and Nearby now.
+    if (!localNetwork && granted(LOCAL_NETWORK)) {
+      localNetwork = true
+      networkChanged()
+    }
     // The system theme may have flipped while away ("system" follows it).
     applyTheme()
     val intent = pendingService ?: return
@@ -545,5 +573,10 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       pendingService = intent
     }
+  }
+
+  companion object {
+    /** Android 16+'s runtime permission for the local network. */
+    const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
   }
 }
