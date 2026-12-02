@@ -68,6 +68,13 @@ pub trait Platform: Send + Sync {
         Box::pin(async { Err(CoreError::unimplemented("saving in the browser")) })
     }
 
+    /// Whether a VPN sends this device's local network traffic through its
+    /// tunnel (it routes everything, or the Wi-Fi's own subnet), so nothing on
+    /// the LAN hears this device's multicast. Android can tell; others say no.
+    fn vpn_takes_lan(&self) -> bool {
+        false
+    }
+
     /// A private directory for the blob store, so partial downloads survive a
     /// restart. `None` keeps blobs in memory.
     fn data_dir(&self) -> Option<PathBuf> {

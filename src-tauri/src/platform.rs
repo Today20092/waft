@@ -287,6 +287,11 @@ impl Platform for AppPlatform {
         Some(self.data_dir.clone())
     }
 
+    #[cfg(target_os = "android")]
+    fn vpn_takes_lan(&self) -> bool {
+        crate::android::vpn_takes_lan()
+    }
+
     fn download_dir(&self) -> Option<PathBuf> {
         #[cfg(target_os = "android")]
         return Some(crate::android::DOWNLOADS.into());
