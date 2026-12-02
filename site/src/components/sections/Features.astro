@@ -1,0 +1,46 @@
+---
+const features = [
+	{
+		title: 'Your devices and the people near you',
+		body: 'Pair your own devices once and send between them from anywhere. People in the same room show up in Nearby.',
+	},
+	{
+		title: 'Direct, with no account',
+		body: 'Files go from one device to the other, encrypted end to end. There is no account, and Waft keeps no copy.',
+	},
+	{
+		title: 'A link for anyone else',
+		body: 'Share a link or QR code. Someone without Waft opens it in their browser and the files come straight from you.',
+	},
+]
+---
+
+<section class="wrap" aria-label="What Waft does">
+	<ul class="list">
+		{
+			features.map((f) => (
+				<li>
+					<h2>{f.title}</h2>
+					<p class="muted">{f.body}</p>
+				</li>
+			))
+		}
+	</ul>
+</section>
+
+<style>
+	.list {
+		list-style: none;
+		padding: 0;
+		margin: 1rem 0 2.5rem;
+		display: grid;
+		gap: 1.5rem;
+	}
+	h2 {
+		font-size: 1.25rem;
+		margin: 0 0 0.25rem;
+	}
+	p {
+		margin: 0;
+	}
+</style>

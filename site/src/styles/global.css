@@ -1,0 +1,77 @@
+/* Tokens copied from docs/brand/tokens.css (the brand thread owns that file). */
+@font-face {
+	font-family: "Plus Jakarta Sans";
+	src: url("/fonts/PlusJakartaSans.ttf") format("truetype");
+	font-weight: 200 800;
+	font-display: swap;
+}
+
+:root {
+	color-scheme: light dark;
+	--font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+	--brand-gradient: linear-gradient(155deg, #6f7cf7, #4fd1b8);
+	--background: #f7f8ff;
+	--foreground: #1b1f3b;
+	--card: #ffffff;
+	--muted-foreground: #5a5f7d;
+	--border: #e0e3f5;
+	--ring: #6f7cf7;
+	--primary: #5562e8;
+	--primary-foreground: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--background: #12142a;
+		--foreground: #eef0ff;
+		--card: #1a1d38;
+		--muted-foreground: #a3a8cc;
+		--border: #2c3060;
+		--ring: #8b95ff;
+		--primary: #8b95ff;
+		--primary-foreground: #12142a;
+	}
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	background: var(--background);
+	color: var(--foreground);
+	font-family: var(--font-sans);
+	font-size: 1.0625rem;
+	line-height: 1.6;
+	-webkit-font-smoothing: antialiased;
+}
+
+a {
+	color: var(--primary);
+	text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 3px;
+	border-radius: 4px;
+}
+
+.wrap {
+	width: min(100% - 2rem, 44rem);
+	margin-inline: auto;
+}
+
+h1,
+h2 {
+	line-height: 1.2;
+	letter-spacing: -0.02em;
+	text-wrap: balance;
+}
+
+.muted {
+	color: var(--muted-foreground);
+}
