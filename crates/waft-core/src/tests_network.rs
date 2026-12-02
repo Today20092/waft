@@ -2636,6 +2636,27 @@ async fn either_side_can_cancel_mid_way() {
     a.progress(&got).await;
     a.core.cancel_transfer(&got).unwrap();
     assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    let ended = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::Recipient { state, .. },
+            }) if *id == sent
+                && matches!(
+                    state,
+                    RecipientState::Declined | RecipientState::Failed { .. }
+                ) =>
+            {
+                Some(state.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        ended,
+        RecipientState::Declined,
+        "a cancel is a no, not a failure"
+    );
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
     assert!(!a.platform.downloads.path().join("one.bin").exists());
     let tags = a.core.inner.node.store.tags();

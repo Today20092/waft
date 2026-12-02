@@ -133,6 +133,7 @@ export const en = {
 
 	// History
 	'history.title': 'History',
+	'history.inProgress': 'In progress',
 	'history.loadFailed': "Couldn't load history",
 	'history.empty.title': 'Nothing sent or received yet',
 	'history.empty.description': 'Files you send and receive show up here.',

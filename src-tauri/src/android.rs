@@ -69,6 +69,24 @@ pub fn set_background_service(active: bool, transfer: bool) -> bool {
 }
 
 #[derive(Serialize)]
+struct ThemeArgs {
+    theme: &'static str,
+}
+
+/// Dark or light status and navigation bar icons, to match the app's theme
+/// (Android follows only the system's on its own).
+pub fn set_theme(theme: waft_core::Theme) {
+    let theme = match theme {
+        waft_core::Theme::Light => "light",
+        waft_core::Theme::Dark => "dark",
+        waft_core::Theme::System => "system",
+    };
+    if let Err(err) = call::<serde_json::Value>("setTheme", ThemeArgs { theme }) {
+        eprintln!("waft: system bar theme: {err}");
+    }
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PickArgs {
     media: bool,

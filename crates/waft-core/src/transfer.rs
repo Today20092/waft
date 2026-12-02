@@ -956,6 +956,10 @@ impl Inner {
                     },
                 ),
                 Reply::Done => return Ok(RecipientState::Done),
+                // They stopped it on purpose: a "no", which the Outbox doesn't retry.
+                Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
+                    return Ok(RecipientState::Declined);
+                }
                 other => return Err(receiver_stopped(other)),
             }
         }
@@ -1545,7 +1549,7 @@ impl Inner {
                 reason: "failed".into(),
             },
             TransferOutcome::Cancelled | TransferOutcome::Expired => Reply::Failed {
-                reason: "cancelled".into(),
+                reason: RECEIVER_CANCELLED.into(),
             },
         };
         let _ = wire::write(&mut send, &reply).await;
@@ -2431,6 +2435,9 @@ impl<F: FnOnce()> Drop for Defer<F> {
 /// Why a send ended when the receiver's side went wrong. A peer controls its
 /// replies, the parse errors they cause and its reason for closing, so none of
 /// that reaches the UI or a notification.
+/// What a receiver reports when its person cancelled the receive.
+const RECEIVER_CANCELLED: &str = "cancelled";
+
 fn receiver_stopped<T>(_: T) -> CoreError {
     CoreError::network("the receiving device stopped")
 }

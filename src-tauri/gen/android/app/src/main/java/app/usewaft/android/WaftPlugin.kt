@@ -5,6 +5,7 @@ import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -24,6 +25,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.core.view.WindowCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -44,6 +46,11 @@ class PickArgs {
 class ActiveArgs {
   var active: Boolean = false
   var transfer: Boolean = false
+}
+
+@InvokeArg
+class ThemeArgs {
+  var theme: String = "system"
 }
 
 @InvokeArg
@@ -461,6 +468,32 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(response)
   }
 
+  /** The app's theme setting: "light", "dark" or "system". */
+  private var theme = "system"
+
+  /** Dark icons on a light app, light ones on a dark app, in the system bars. */
+  @Command
+  fun setTheme(invoke: Invoke) {
+    theme = invoke.parseArgs(ThemeArgs::class.java).theme
+    applyTheme()
+    invoke.resolve()
+  }
+
+  private fun applyTheme() {
+    val dark = when (theme) {
+      "dark" -> true
+      "light" -> false
+      else -> (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
+    }
+    activity.runOnUiThread {
+      WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
+      }
+    }
+  }
+
   @Command
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
@@ -483,6 +516,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
+    // The system theme may have flipped while away ("system" follows it).
+    applyTheme()
     val intent = pendingService ?: return
     pendingService = null
     try {
