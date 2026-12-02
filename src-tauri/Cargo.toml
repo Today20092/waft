@@ -11,6 +11,15 @@ default-run = "waft"
 name = "waft_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# A dev tool. The bundler packages every binary it is not told to skip.
+[[bin]]
+name = "export-bindings"
+path = "src/bin/export-bindings.rs"
+required-features = ["bindings"]
+
+[features]
+bindings = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -18,6 +27,7 @@ tauri-build = { version = "2", features = [] }
 waft-core = { path = "../crates/waft-core" }
 keyring-core = "1"
 serde.workspace = true
+serde_json.workspace = true
 specta.workspace = true
 specta-typescript.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
@@ -29,9 +39,21 @@ tokio = { workspace = true, features = ["sync"] }
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
@@ -42,4 +64,3 @@ zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 jni = "0.21"
-serde_json.workspace = true

@@ -9,7 +9,6 @@ import {
 	useClient,
 } from '@/core'
 import { pickBrowserFiles } from '@/lib/browser-files'
-import { baseName } from '@/lib/format'
 import { IS_TAURI } from '@/lib/platform'
 
 /** One recipient of the current send: its transfer once started, or why it didn't. */
@@ -17,16 +16,6 @@ export type SendAttempt = {
 	recipient: Recipient
 	transfer?: TransferId
 	error?: string
-}
-
-/** Paths from the native picker, as items for the core. */
-export function pathItems(paths: string[]): SendItem[] {
-	// TODO(waft): sizes come from the Platform file source once Transfer imports files.
-	return paths.map((path) => ({
-		name: baseName(path),
-		size: 0,
-		source: { kind: 'path', path },
-	}))
 }
 
 /** The selection, the sends started from it, and the link share. */
@@ -44,7 +33,7 @@ export function useSender() {
 				else if (!IS_TAURI) picked = await pickBrowserFiles(true)
 				else {
 					const folder = await client.pickFolder()
-					picked = folder ? pathItems([folder]) : []
+					picked = folder ? await client.describePaths([folder]) : []
 				}
 			} catch (error) {
 				toastManager.add({

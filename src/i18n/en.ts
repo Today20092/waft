@@ -1,5 +1,9 @@
 // English UI strings. Keys group by screen; `{name}` placeholders are filled by t().
+// `notify.*` lives in JSON so the desktop and Android shell can read it too.
+import notify from './notify.en.json'
+
 export const en = {
+	...notify,
 	cancel: 'Cancel',
 	ok: 'OK',
 
@@ -32,9 +36,17 @@ export const en = {
 		other: 'Send to {name} and {count} others',
 	},
 	'sendScreen.shareLink': 'Share a link',
+	'shareLink.expires': 'Expires {time}',
+	'browserRelay.title': 'Browser transfers use a relay',
+	'browserRelay.body':
+		'In a browser, transfers always go through a relay, which only sees encrypted data. They may be slower than in the Waft app.',
+	'browserRelay.dismiss': 'Got it',
 	'sendScreen.linkNote':
 		'Anyone with this link can download the files while this screen is open.',
 	'sendScreen.linkTitle': 'Sending by link',
+	'sendScreen.linkExpired': 'This link has expired',
+	'sendScreen.linkExpiredBody':
+		'Links stop working after 24 hours. Share a new link to send these files again.',
 	'sendScreen.someoneWithLink': 'Someone with the link',
 	'sendScreen.stop': 'Stop sharing',
 	'sendScreen.stopSharing': 'Stop sharing',
@@ -54,6 +66,22 @@ export const en = {
 	'sendScreen.routeDirect': 'Direct',
 	'sendScreen.routeRelay': 'Via relay',
 
+	// A send that stays on the relay
+	'relayHint.title': "Going through a relay, so it's slower",
+	'relayHint.body':
+		"On the same network? Check that a firewall, VPN or guest Wi-Fi isn't blocking Waft.",
+	'relayHint.blockedTitle': 'Windows Firewall may be blocking Waft',
+	'relayHint.blockedBody':
+		"If the other device is on your network, this can force sends through a slower relay. Fix adds a Windows rule that lets devices on your own network (private or work, not public Wi-Fi) send to Waft, and switches off Windows' rules that block Waft there. Windows will ask you to confirm.",
+	'relayHint.fix': 'Fix',
+	'relayHint.fixing': 'Waiting for Windows…',
+	'relayHint.settings': 'Firewall settings',
+	'relayHint.stillBlocked':
+		'Waft is still blocked. Fix never opens public networks: on one, change the network to private in Windows, or use the firewall settings.',
+	'relayHint.allowedTitle': 'Waft is allowed on your private network',
+	'relayHint.allowedBody':
+		'If this send stays on the relay, the next one should go straight across.',
+
 	// Receive
 	'receiveScreen.title': 'Receive',
 	'receiveScreen.linkLabel': 'Link or code',
@@ -64,10 +92,14 @@ export const en = {
 	'receiveScreen.stopped': 'Stopped',
 	'receiveScreen.done': 'Done',
 	'receiveScreen.showInFolder': 'Show in folder',
+	'receiveScreen.open': 'Open',
+	'receiveScreen.openFailed': "Couldn't open that",
 	'receiveScreen.sender': 'Sender',
 	'receiveScreen.saveTo': 'Save to',
 	'receiveScreen.downloads': 'Downloads',
-	'receiveScreen.pickedFolder': 'The folder you picked',
+	'receiveScreen.useDownloads': 'Use Downloads instead',
+	'receiveScreen.savingToDownloads': 'Saving to Downloads',
+	'receiveScreen.folderUnavailable': "Waft can't save to “{name}” right now.",
 	'receiveScreen.iosTitle': 'Keep Waft open',
 	'receiveScreen.iosBody':
 		'iPhone pauses apps in the background, so stay on this screen until it finishes.',
@@ -86,6 +118,8 @@ export const en = {
 	'incomingRequest.title': '{name} wants to send you files',
 	'incomingRequest.files': { one: '{count} file', other: '{count} files' },
 	'incomingRequest.savesTo': 'Saves to {path}',
+	'incomingRequest.unverified':
+		'Not in your contacts. Anyone nearby can use any name.',
 
 	// History
 	'history.title': 'History',
@@ -98,6 +132,7 @@ export const en = {
 	'history.status.completed': 'Done',
 	'history.status.failed': 'Failed',
 	'history.status.cancelled': 'Cancelled',
+	'history.status.expired': 'Link expired',
 	'history.sendAgain': 'Send again',
 	'history.showInFolder': 'Show in folder',
 
@@ -114,6 +149,10 @@ export const en = {
 	'sender.unfinished.noDevice': 'Removed contact',
 
 	// Contacts and pairing
+	'device.kind.phone': 'Phone',
+	'device.kind.tablet': 'Tablet',
+	'device.kind.computer': 'Computer',
+	'device.kind.browser': 'Web browser',
 	'contacts.title': 'Contacts',
 	'contacts.me': 'Me',
 	'contacts.myProfile': { one: '{count} device', other: '{count} devices' },
@@ -162,7 +201,11 @@ export const en = {
 	'contacts.add.deviceNote':
 		'Scan this with your other device, or open the link there.',
 	'contacts.add.noCode': "Couldn't make a code right now.",
-	'contacts.add.pastePlaceholder': 'Enter their code',
+	'contacts.add.pastePlaceholder': 'Enter their code or link',
+	'contacts.add.codeTitle': 'Or give them this code',
+	'contacts.add.codeNote':
+		'They enter it on their device. It works once and expires in 10 minutes.',
+	'contacts.add.copyCode': 'Copy code',
 	'contacts.add.join': 'Add',
 	'contacts.add.copied': 'Copied',
 	'contacts.add.added': '{name} added',
@@ -175,7 +218,7 @@ export const en = {
 	'contacts.add.linkSent': 'Request sent',
 	'contacts.add.linkFailed': "Couldn't use that link",
 	'contacts.add.onThisNetwork': 'On this network',
-	'contacts.add.nearbyNote': "They'll see a request and a code to compare.",
+	'contacts.add.nearbyNote': "You'll both get a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
 	'contacts.add.nearbyNotSupported': "Nearby doesn't work in a browser",
 	'contacts.add.nearbyBlocked': "Nearby can't run on this network",
@@ -189,14 +232,15 @@ export const en = {
 	'contacts.add.nearbyReasonOpen': 'Is Waft open on their device?',
 	'contacts.add.nearbyReasonVisible': 'Is their Nearby set to Everyone?',
 	'contacts.add.nearbyReasonNetwork': 'Some guest and work networks block it.',
-	'contacts.add.showQr': 'Show my code',
-	'contacts.add.shareLink': 'Share a link',
-	'contacts.add.typeCode': 'Type a code',
+	'contacts.add.pairWithCode': 'Pair with a code',
+	'contacts.add.shareInvite': 'Share an invite link',
 	'contacts.request.title': 'Pair request',
 	'contacts.request.wantsToAdd': '{name} wants to add you',
 	'contacts.request.viaLink': '{name} used your invite link.',
 	'contacts.request.codeHint': 'Check {name} sees the same code.',
 	'contacts.verify.title': 'Compare codes',
+	'contacts.verify.add': 'Add {name}?',
+	'contacts.verify.match': 'Codes match',
 	'contacts.verify.codeHint': 'Check {name} sees the same code.',
 	'pairing.verification.description': 'Waiting for {name} to accept.',
 	'pairing.verification.unavailable':
@@ -227,6 +271,10 @@ export const en = {
 	'settingsScreen.historyCleared': 'History cleared',
 	'settingsScreen.about': 'About',
 	'settingsScreen.version': 'Version',
+	'settingsScreen.updateAvailable': 'Update available: {version}',
+	'settingsScreen.updateRestart': 'Restart to update',
+	'settingsScreen.updating': 'Updating…',
+	'settingsScreen.updateFailed': "Couldn't update",
 	'webPromo.notice':
 		'This is the web version. The app can find devices nearby and send faster.',
 	'webPromo.linksLabel': 'Project links',

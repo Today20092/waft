@@ -8,12 +8,19 @@ use serde::{Deserialize, Serialize};
 
 use std::time::Duration;
 
+use crate::DeviceKind;
 use crate::error::{CoreError, Result};
 use crate::text;
 use crate::transfer::{ItemSummary, TransferId};
 
 /// Room for a profile photo (256 KB as a data URL) and its JSON framing.
 const MAX_MESSAGE: usize = 384 * 1024;
+/// How long a peer may take to start a message nobody has to think about.
+pub(crate) const START_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(30)
+};
 /// How long the rest of a message may take once its length has arrived.
 const BODY_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(2)
@@ -31,12 +38,15 @@ const READ_STEP: usize = 16 * 1024;
 #[serde(from = "UncheckedProfile")]
 pub(crate) struct Profile {
     pub name: String,
+    pub kind: DeviceKind,
     pub photo: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct UncheckedProfile {
     name: String,
+    #[serde(default)]
+    kind: DeviceKind,
     photo: Option<String>,
 }
 
@@ -49,6 +59,7 @@ impl From<UncheckedProfile> for Profile {
             } else {
                 name
             },
+            kind: raw.kind,
             photo: raw.photo.filter(|p| text::valid_photo(p)),
         }
     }
@@ -56,21 +67,35 @@ impl From<UncheckedProfile> for Profile {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Request {
-    /// Presence and profile exchange. Answered with [`Reply::Hello`] or [`Reply::Refused`].
+    /// Presence and profile exchange, sent to Contacts only. Answered with
+    /// [`Reply::Hello`] or [`Reply::Refused`].
     Hello(Profile),
-    /// Start pairing, committing to the joiner's nonce (its hash, hex). Answered
-    /// with `PairHello` (the host's nonce), then the joiner sends `Reveal`, then
-    /// both sides send `Paired` with their answer.
+    /// A Nearby look-up: asks for a profile without sending one. Answered like
+    /// `Hello`.
+    Probe,
+    /// Start pairing (ADR 0005), naming the invite (`None` from Nearby) and
+    /// committing to the joiner's PAKE message by its hash. Answered with
+    /// `PairHello` (the host's message); the joiner sends `Reveal` (its message
+    /// and proof of the shared key), the host `Confirm` (its proof and
+    /// profile), the joiner `Hello` (its profile), then both send `Paired` with
+    /// their answer. A profile goes only to a side that has proven the key.
     Pair {
-        token: Option<String>,
-        profile: Profile,
-        commit: String,
+        invite: Option<InviteHint>,
+        commit: [u8; 32],
     },
     /// Asked of a short-code rendezvous endpoint: where is the device behind this code?
     Locate,
     /// Files waiting to be fetched over iroh-blobs. Answered with `Accepted` or
     /// `Refused`, then `Progress`… and `Done` or `Failed`.
     Offer(OfferMsg),
+}
+
+/// The public first characters of an invite's short code or link token: enough
+/// to find the invite, while the whole of it stays the PAKE's password.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum InviteHint {
+    Code(String),
+    Link(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -81,14 +106,20 @@ pub(crate) struct OfferMsg {
     pub root: String,
     /// The sender's addresses, for when the warm route fails.
     pub addr: EndpointAddr,
+    /// Who is sending, for a receiver that doesn't know them: sent only to a
+    /// Nearby stranger (a contact has it already). Cleaned on arrival, and
+    /// never taken as proof of who the sender is.
+    #[serde(default)]
+    pub profile: Option<Profile>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Reply {
     Hello(Profile),
     Refused,
-    PairHello { profile: Profile, nonce: String },
-    Reveal { nonce: String },
+    PairHello { pake: Vec<u8> },
+    Reveal { pake: Vec<u8>, proof: [u8; 32] },
+    Confirm { proof: [u8; 32], profile: Profile },
     Paired { accepted: bool },
     Located(EndpointAddr),
     Accepted,
@@ -100,19 +131,29 @@ pub(crate) enum Reply {
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
     let body = serde_json::to_vec(msg).map_err(CoreError::network)?;
     let len = u32::try_from(body.len()).map_err(CoreError::network)?;
-    send.write_all(&len.to_be_bytes())
-        .await
-        .map_err(CoreError::network)?;
-    send.write_all(&body).await.map_err(CoreError::network)
+    send.write_all(&len.to_be_bytes()).await.map_err(closed)?;
+    send.write_all(&body).await.map_err(closed)
 }
 
-/// Reads one message. Waiting for it to start has no limit (an answer can take
-/// a person's time); once started it must be small and arrive promptly.
+/// Reads one message that is due soon: the peer has [`START_WAIT`] to begin it.
 pub(crate) async fn read<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
+    read_within(recv, START_WAIT).await
+}
+
+/// Reads one message, waiting up to `wait` for it to start (long when a person
+/// has to answer first); once started it must be small and arrive promptly.
+/// A peer controls what its errors say (a parse error quotes the message, a
+/// close carries its reason), so none of their words appear in ours.
+pub(crate) async fn read_within<T: DeserializeOwned>(
+    recv: &mut RecvStream,
+    wait: Duration,
+) -> Result<T> {
+    let slow = |_| CoreError::network("control message too slow");
     let mut len = [0u8; 4];
-    recv.read_exact(&mut len)
+    n0_future::time::timeout(wait, recv.read_exact(&mut len))
         .await
-        .map_err(CoreError::network)?;
+        .map_err(slow)?
+        .map_err(closed)?;
     let len = u32::from_be_bytes(len) as usize;
     if len > MAX_MESSAGE {
         return Err(CoreError::network("control message too large"));
@@ -122,15 +163,18 @@ pub(crate) async fn read<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T
         while body.len() < len {
             let start = body.len();
             body.resize((start + READ_STEP).min(len), 0);
-            recv.read_exact(&mut body[start..])
-                .await
-                .map_err(CoreError::network)?;
+            recv.read_exact(&mut body[start..]).await.map_err(closed)?;
         }
         Ok::<_, CoreError>(body)
     })
     .await
-    .map_err(|_| CoreError::network("control message too slow"))??;
-    serde_json::from_slice(&body).map_err(CoreError::network)
+    .map_err(slow)??;
+    serde_json::from_slice(&body).map_err(|_| CoreError::network("control message not understood"))
+}
+
+/// Why a stream or connection to a peer failed, in our own words.
+pub(crate) fn closed<T>(_: T) -> CoreError {
+    CoreError::network("the device closed the connection")
 }
 
 #[cfg(test)]
@@ -170,6 +214,10 @@ mod tests {
         let err = read_raw(huge).await.unwrap_err();
         assert!(err.to_string().contains("too large"), "{err}");
 
+        // A stream that opens and never finishes a length prefix.
+        let err = read_raw(vec![0]).await.unwrap_err();
+        assert!(err.to_string().contains("too slow"), "{err}");
+
         let mut stalled = 100u32.to_be_bytes().to_vec();
         stalled.extend_from_slice(br#"{"Hello""#);
         let err = read_raw(stalled).await.unwrap_err();
@@ -192,5 +240,27 @@ mod tests {
         assert_eq!(p.photo, None);
         let p: Profile = serde_json::from_str(r#"{"name":"\u200b","photo":null}"#).unwrap();
         assert_eq!(p.name, "Device");
+    }
+
+    #[test]
+    fn a_profile_kind_round_trips_and_an_unknown_one_is_a_computer() {
+        use crate::DeviceKind::*;
+        for kind in [Phone, Tablet, Computer, Browser] {
+            let sent = serde_json::to_string(&Profile {
+                name: "x".into(),
+                kind,
+                photo: None,
+            })
+            .unwrap();
+            assert_eq!(serde_json::from_str::<Profile>(&sent).unwrap().kind, kind);
+        }
+        let kind = |json| serde_json::from_str::<Profile>(json).unwrap().kind;
+        assert_eq!(kind(r#"{"name":"x","kind":"phone"}"#), Phone);
+        assert_eq!(
+            kind(r#"{"name":"x"}"#),
+            Computer,
+            "an older peer sends none"
+        );
+        assert_eq!(kind(r#"{"name":"x","kind":"toaster"}"#), Computer);
     }
 }

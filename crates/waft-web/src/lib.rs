@@ -11,9 +11,9 @@ use js_sys::{Function, Promise};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_core::{
-    BoxFuture, ContactId, ContactKind, Core, CoreError, Discoverability, FileSink, ItemData,
-    ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform, ReceiveSink, Recipient,
-    SendItem, SettingsPatch, Storage, TransferId,
+    BoxFuture, ContactId, ContactKind, Core, CoreError, DeviceKind, Discoverability, FileSink,
+    ItemData, ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform, ReceiveSink,
+    Recipient, SendItem, SettingsPatch, Storage, TransferId,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -84,6 +84,10 @@ impl Platform for BrowserPlatform {
         "Web browser".into()
     }
 
+    fn device_kind(&self) -> DeviceKind {
+        DeviceKind::Browser
+    }
+
     fn load_secret(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
         Ok(lock(&self.secrets).get(name).cloned())
     }
@@ -123,8 +127,37 @@ impl Platform for BrowserPlatform {
                     what: "that file (pick it again)".into(),
                 });
             }
-            let buffer = call_js(&file, "arrayBuffer", &[]).await?;
-            Ok(ItemData::Bytes(js_sys::Uint8Array::new(&buffer).to_vec()))
+            let size = js_sys::Reflect::get(&file, &"size".into())
+                .ok()
+                .and_then(|s| s.as_f64())
+                .unwrap_or(0.0) as u64;
+            let reader = call_js(&file, "stream", &[]).await?;
+            let reader = call_js(&reader, "getReader", &[]).await?;
+            let (tx, chunks) = tokio::sync::mpsc::channel(4);
+            // Pulls one chunk per free slot, so the file is never read ahead.
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    let chunk = match call_js(&reader, "read", &[]).await {
+                        Ok(step) => {
+                            let get = |k: &str| js_sys::Reflect::get(&step, &k.into());
+                            if get("done").is_ok_and(|d| d.is_truthy()) {
+                                return;
+                            }
+                            match get("value") {
+                                Ok(v) => Ok(js_sys::Uint8Array::new(&v).to_vec()),
+                                Err(_) => Err(std::io::Error::other("unreadable chunk")),
+                            }
+                        }
+                        Err(e) => Err(std::io::Error::other(e.to_string())),
+                    };
+                    let failed = chunk.is_err();
+                    if tx.send(chunk).await.is_err() || failed {
+                        let _ = call_js(&reader, "cancel", &[]).await;
+                        return;
+                    }
+                }
+            });
+            Ok(ItemData::Chunks { size, chunks })
         })
     }
 
@@ -174,15 +207,27 @@ impl FileSink for BrowserSink {
         Box::pin(async move { Ok(call_js(&sink, "exists", &[path.into()]).await?.is_truthy()) })
     }
 
-    fn write(&self, path: String, data: Vec<u8>) -> BoxFuture<waft_core::Result<()>> {
+    fn open(&self, path: String) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move { call_js(&sink, "open", &[path.into()]).await.map(|_| ()) })
+    }
+
+    fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<waft_core::Result<()>> {
         let sink = self.js();
         Box::pin(async move {
-            let file = call_js(&sink, "file", &[path.into()]).await?;
             let bytes = js_sys::Uint8Array::from(data.as_slice());
-            call_js(&file, "write", &[bytes.into()]).await?;
-            call_js(&file, "close", &[]).await?;
-            Ok(())
+            call_js(&sink, "write", &[bytes.into()]).await.map(|_| ())
         })
+    }
+
+    fn close(&self) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move { call_js(&sink, "close", &[]).await.map(|_| ()) })
+    }
+
+    fn abort(&self) -> BoxFuture<waft_core::Result<()>> {
+        let sink = self.js();
+        Box::pin(async move { call_js(&sink, "abort", &[]).await.map(|_| ()) })
     }
 
     fn finish(&self) -> BoxFuture<waft_core::Result<()>> {
@@ -354,6 +399,10 @@ impl WaftCore {
                 }
                 "requestNearbyPair" => {
                     settle(core.request_nearby_pair(&from_js::<String>(arg(0))?).await)
+                }
+                // The page describes its own `File`s; paths error here.
+                "describePaths" => {
+                    settle(core.describe_paths(from_js::<Vec<String>>(arg(0))?).await)
                 }
                 "send" => settle(
                     core.send(

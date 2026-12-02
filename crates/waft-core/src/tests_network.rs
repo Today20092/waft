@@ -8,26 +8,88 @@ use std::time::Duration;
 
 use tokio::sync::broadcast;
 
+use crate::contacts::Flow;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(60);
 
 struct TestPlatform {
     name: String,
+    kind: DeviceKind,
     secrets: Mutex<Vec<(String, Vec<u8>)>>,
     data: tempfile::TempDir,
     downloads: tempfile::TempDir,
-    notes: Mutex<Vec<String>>,
+    notes: Mutex<Vec<Notification>>,
+    /// What a `ReceiveSink::Browser` receive wrote.
+    sunk: Arc<Mutex<Sunk>>,
+}
+
+/// A `FileSink` that keeps what it is given, and the largest piece it got.
+#[derive(Default)]
+struct Sunk {
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+    open: Option<String>,
+    biggest_chunk: usize,
+    aborted: bool,
+    finished: bool,
+    taken: Vec<String>,
+}
+
+struct TestSink(Arc<Mutex<Sunk>>);
+
+impl FileSink for TestSink {
+    fn exists(&self, path: String) -> BoxFuture<Result<bool>> {
+        let sunk = self.0.lock().unwrap();
+        let there = sunk.taken.contains(&path) || sunk.files.contains_key(&path);
+        Box::pin(async move { Ok(there) })
+    }
+
+    fn open(&self, path: String) -> BoxFuture<Result<()>> {
+        let mut sunk = self.0.lock().unwrap();
+        assert!(sunk.open.is_none(), "one file at a time");
+        sunk.files.insert(path.clone(), Vec::new());
+        sunk.open = Some(path);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>> {
+        let mut sunk = self.0.lock().unwrap();
+        sunk.biggest_chunk = sunk.biggest_chunk.max(data.len());
+        let path = sunk.open.clone().expect("a file is open");
+        sunk.files.get_mut(&path).unwrap().extend(data);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn close(&self) -> BoxFuture<Result<()>> {
+        self.0.lock().unwrap().open = None;
+        Box::pin(async { Ok(()) })
+    }
+
+    fn abort(&self) -> BoxFuture<Result<()>> {
+        let mut sunk = self.0.lock().unwrap();
+        sunk.aborted = true;
+        if let Some(path) = sunk.open.take() {
+            sunk.files.remove(&path);
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn finish(&self) -> BoxFuture<Result<()>> {
+        self.0.lock().unwrap().finished = true;
+        Box::pin(async { Ok(()) })
+    }
 }
 
 impl TestPlatform {
-    fn new(name: &str) -> Arc<Self> {
+    fn new(name: &str, kind: DeviceKind) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
+            kind,
             secrets: Mutex::default(),
             data: tempfile::tempdir().unwrap(),
             downloads: tempfile::tempdir().unwrap(),
             notes: Mutex::default(),
+            sunk: Arc::default(),
         })
     }
 }
@@ -35,6 +97,10 @@ impl TestPlatform {
 impl Platform for TestPlatform {
     fn default_device_name(&self) -> String {
         self.name.clone()
+    }
+
+    fn device_kind(&self) -> DeviceKind {
+        self.kind
     }
 
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
@@ -52,16 +118,30 @@ impl Platform for TestPlatform {
     }
 
     fn notify(&self, note: Notification) {
-        self.notes.lock().unwrap().push(note.title);
+        self.notes.lock().unwrap().push(note);
     }
 
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
         Box::pin(async move {
             match source {
+                // `mem:<text>` stands in for a browser `File`.
                 ItemSource::Path { path } => Ok(match path.strip_prefix("fd:") {
                     Some(path) => ItemData::File(std::fs::File::open(path).unwrap()),
-                    None => ItemData::Path(path.into()),
+                    None => match path.strip_prefix("mem:") {
+                        // Read in two chunks, as a browser `File` streams.
+                        Some(text) => {
+                            let (tx, chunks) = tokio::sync::mpsc::channel(2);
+                            let (one, two) = text.as_bytes().split_at(text.len() / 2);
+                            tx.try_send(Ok(one.to_vec())).unwrap();
+                            tx.try_send(Ok(two.to_vec())).unwrap();
+                            ItemData::Chunks {
+                                size: text.len() as u64,
+                                chunks,
+                            }
+                        }
+                        None => ItemData::Path(path.into()),
+                    },
                 }),
                 ItemSource::Browser { .. } => Err(CoreError::unimplemented("browser")),
             }
@@ -69,6 +149,32 @@ impl Platform for TestPlatform {
     }
 
     fn keep_alive(&self, _: bool) {}
+
+    /// Stands in for Android's folder picker: writes `<name>.part` in
+    /// `downloads`, renamed (or deleted) when finished.
+    fn create_received(&self, name: &str, _folder: &str) -> Result<(std::fs::File, String)> {
+        let part = self
+            .downloads
+            .path()
+            .join(format!("{}.part", name.replace('/', "_")));
+        let file = std::fs::File::create(&part).map_err(CoreError::storage)?;
+        Ok((file, part.to_string_lossy().into_owned()))
+    }
+
+    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> Result<String> {
+        if !keep {
+            std::fs::remove_file(handle).map_err(CoreError::storage)?;
+            return Err(CoreError::storage("not kept"));
+        }
+        let target = self.downloads.path().join(name.replace('/', "_"));
+        std::fs::rename(handle, target).map_err(CoreError::storage)?;
+        Ok(format!("content://saved/{name}"))
+    }
+
+    fn create_sink(&self) -> BoxFuture<Result<Box<dyn FileSink>>> {
+        let sink = TestSink(self.sunk.clone());
+        Box::pin(async move { Ok(Box::new(sink) as Box<dyn FileSink>) })
+    }
 
     fn data_dir(&self) -> Option<PathBuf> {
         Some(self.data.path().to_owned())
@@ -82,13 +188,34 @@ impl Platform for TestPlatform {
 struct Device {
     core: Core,
     platform: Arc<TestPlatform>,
+    storage: Arc<MemoryStorage>,
     events: broadcast::Receiver<CoreEvent>,
 }
 
 impl Device {
     async fn start(name: &str) -> Self {
-        let platform = TestPlatform::new(name);
-        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+        Self::start_as(name, DeviceKind::Computer).await
+    }
+
+    async fn start_as(name: &str, kind: DeviceKind) -> Self {
+        Self::open(TestPlatform::new(name, kind), Arc::default()).await
+    }
+
+    /// Quits and starts again on the same saved state, on a new port.
+    async fn restart(self) -> Self {
+        let Self {
+            core,
+            platform,
+            storage,
+            ..
+        } = self;
+        core.shutdown().await;
+        drop(core);
+        Self::open(platform, storage).await
+    }
+
+    async fn open(platform: Arc<TestPlatform>, storage: Arc<MemoryStorage>) -> Self {
+        let core = Core::start(platform.clone(), storage.clone())
             .await
             .unwrap();
         // Nobody on the test LAN should see these devices.
@@ -98,6 +225,7 @@ impl Device {
         Self {
             core,
             platform,
+            storage,
             events,
         }
     }
@@ -107,22 +235,8 @@ impl Device {
     }
 
     /// Waits for the first event `pick` returns something for.
-    async fn wait<T>(&mut self, mut pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                match self.events.recv().await {
-                    Ok(event) => {
-                        if let Some(found) = pick(&event) {
-                            return found;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(e) => panic!("events closed: {e}"),
-                }
-            }
-        })
-        .await
-        .expect("event in time")
+    async fn wait<T>(&mut self, pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
+        next_event(&mut self.events, pick).await
     }
 
     async fn finished(&mut self, id: &TransferId) -> TransferOutcome {
@@ -156,6 +270,14 @@ impl Device {
         .await
     }
 
+    async fn pair_request(&mut self) -> PairRequest {
+        self.wait(|e| match e {
+            CoreEvent::PairRequest(r) => Some(r.clone()),
+            _ => None,
+        })
+        .await
+    }
+
     async fn incoming(&mut self) -> TransferId {
         self.wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
@@ -177,6 +299,7 @@ impl Device {
         SendItem {
             name: name.into(),
             size: contents.len() as u64,
+            files: None,
             source: ItemSource::Path {
                 path: path.to_string_lossy().into_owned(),
             },
@@ -186,12 +309,58 @@ impl Device {
     fn downloaded(&self, name: &str) -> Vec<u8> {
         std::fs::read(self.platform.downloads.path().join(name)).unwrap()
     }
+
+    /// Shares `item` by link; the transfer and its URL.
+    async fn share(&mut self, item: SendItem) -> (TransferId, String) {
+        let sent = self.core.send(vec![item], Recipient::Link).await.unwrap();
+        let url = self
+            .wait(|e| match e {
+                CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::LinkReady { url, .. },
+                    ..
+                }) => Some(url.clone()),
+                _ => None,
+            })
+            .await;
+        (sent, url)
+    }
+}
+
+async fn next_event<T>(
+    events: &mut broadcast::Receiver<CoreEvent>,
+    mut pick: impl FnMut(&CoreEvent) -> Option<T>,
+) -> T {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if let Some(found) = pick(&event) {
+                        return found;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(e) => panic!("events closed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("event in time")
 }
 
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
 async fn paired() -> (Device, Device) {
+    paired_as(DeviceKind::Computer).await
+}
+
+/// Like [`paired`], with the joining device `b` announcing itself as `kind`.
+async fn paired_as(kind: DeviceKind) -> (Device, Device) {
     let mut a = Device::start("Alpha").await;
-    let b = Device::start("Bravo").await;
+    let b = Device::start_as("Bravo", kind).await;
+    pair(&mut a, &b).await;
+    (a, b)
+}
+
+async fn pair(a: &mut Device, b: &Device) {
     let invite = a.core.create_invite_link().await.unwrap();
     assert_eq!(invite.code.len(), 9, "XXXX-XXXX");
     let host = async {
@@ -201,7 +370,7 @@ async fn paired() -> (Device, Device) {
                 _ => None,
             })
             .await;
-        assert_eq!(request.name, "Bravo");
+        assert_eq!(request.name, b.platform.name);
         assert!(request.via_link && request.code.is_none());
         a.core.respond_to_pair_request(&request.id, true).unwrap();
         let closed = a
@@ -219,7 +388,15 @@ async fn paired() -> (Device, Device) {
     let b_id = b.id();
     a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
         .await;
-    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_keeps_the_device_kind_its_profile_announced() {
+    let (a, b) = paired_as(DeviceKind::Phone).await;
+    let seen_by_a = a.core.contacts().into_iter().find(|c| c.id == b.id());
+    assert_eq!(seen_by_a.unwrap().device_kind, DeviceKind::Phone);
+    let seen_by_b = b.core.contacts().into_iter().find(|c| c.id == a.id());
+    assert_eq!(seen_by_b.unwrap().device_kind, DeviceKind::Computer);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -234,6 +411,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
         .await
         .unwrap();
     let got = a.incoming().await;
+    assert_ne!(got, sent, "the receiver mints its own transfer id");
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello.txt"), b"hello over the lan");
@@ -242,7 +420,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
             .notes
             .lock()
             .unwrap()
-            .contains(&"Received".to_owned())
+            .contains(&Notification::Received { count: 1 })
     })
     .await;
 
@@ -270,6 +448,75 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello (1).txt"), b"hello over the lan");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A device that restarts on an offline LAN holds no address for its contact
+/// and no relay or DNS record can supply one: mDNS is the only way back.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_contacts_reconnect_over_mdns_and_send() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    // Only `b` restarts: if both did, their simultaneous dials race and the
+    // first send can land on the link the other side is about to close.
+    let mut b = b.restart().await;
+    let a_id = a.id();
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+
+    let sent = b
+        .core
+        .send(
+            vec![b.file("again.txt", b"still on the lan")],
+            Recipient::Contact { id: a_id },
+        )
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("again.txt"), b"still on the lan");
+    let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert!(
+        matches!(row.route, Some(Route::Local | Route::Direct)),
+        "{:?}",
+        row.route
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A short code carries no address: the joiner has to find the host over mDNS.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_by_short_code_works_without_a_relay() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // Other software on a LAN sends mDNS packets over 1472 bytes. Windows
+    // reports one as a receive error, which must not end discovery. Sent before
+    // the invite exists, so the joiner can't have found its host already.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let other = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    other.set_multicast_ttl_v4(0).unwrap(); // stays on this machine
+    other.send_to(&[0; 4000], "224.0.0.251:5353").unwrap();
+    let invite = a.core.create_invite_link().await.unwrap();
+    let confirm = async {
+        let mut codes = Vec::new();
+        for (core, events) in [(&a.core, &mut a.events), (&b.core, &mut b.events)] {
+            let request = next_event(events, |e| match e {
+                CoreEvent::PairRequest(r) => Some(r.clone()),
+                _ => None,
+            })
+            .await;
+            core.respond_to_pair_request(&request.id, true).unwrap();
+            codes.push(request.code.expect("a verification code"));
+        }
+        assert_eq!(codes[0], codes[1], "both sides show the same code");
+    };
+    let (contact, ()) = tokio::join!(b.core.pair_by_code(&invite.code), confirm);
+    assert_eq!(contact.unwrap().id, a.id());
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -322,6 +569,31 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         b.finished(&sent).await,
         TransferOutcome::Failed { .. }
     ));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
+    // The question and the transfer both wake on cancel, so one try can pass
+    // by luck.
+    for _ in 0..16 {
+        let item = b.file("note.txt", b"new");
+        let to = Recipient::Contact { id: a.id() };
+        b.core.send(vec![item], to).await.unwrap();
+        let got = a.incoming().await;
+        a.conflict().await;
+        a.core.cancel_transfer(&got).unwrap();
+        assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+        let tags = a.core.inner.node.store.tags();
+        let partials = tags.list_prefix("waft-recv-").await.unwrap();
+        assert_eq!(n0_future::StreamExt::count(partials).await, 0);
+    }
+    assert_eq!(a.downloaded("note.txt"), b"old");
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -388,7 +660,32 @@ async fn a_stranger_is_refused() {
 }
 
 /// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list
-/// (and `addr` as the fallback address), and returns the first reply.
+/// (and `addr` as the fallback address); the open stream to read replies from.
+async fn raw_offer_stream(
+    b: &Device,
+    to: &ContactId,
+    items: &[SendItem],
+    claimed: Vec<ItemSummary>,
+    addr: Option<iroh::EndpointAddr>,
+    profile: Option<wire::Profile>,
+) -> (iroh::endpoint::SendStream, iroh::endpoint::RecvStream) {
+    let peer = net::parse_id(&to.0).unwrap();
+    let content = b.core.inner.import(items).await.unwrap();
+    b.core.inner.node.guests.invite(content.root, peer);
+    let conn = b.core.inner.control_conn(peer).await.unwrap();
+    let (mut send, recv) = conn.open_bi().await.unwrap();
+    let offer = wire::Request::Offer(wire::OfferMsg {
+        transfer: TransferId::random(),
+        items: claimed,
+        root: content.root.to_string(),
+        addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
+        profile,
+    });
+    wire::write(&mut send, &offer).await.unwrap();
+    (send, recv)
+}
+
+/// The first reply to a hand-made offer (a person may take their time).
 async fn raw_offer(
     b: &Device,
     to: &ContactId,
@@ -396,19 +693,8 @@ async fn raw_offer(
     claimed: Vec<ItemSummary>,
     addr: Option<iroh::EndpointAddr>,
 ) -> String {
-    let peer = net::parse_id(&to.0).unwrap();
-    let content = b.core.inner.import(items).await.unwrap();
-    b.core.inner.node.guests.invite(content.root, peer);
-    let conn = b.core.inner.control_conn(peer).await.unwrap();
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    let offer = wire::Request::Offer(wire::OfferMsg {
-        transfer: TransferId::random(),
-        items: claimed,
-        root: content.root.to_string(),
-        addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
-    });
-    wire::write(&mut send, &offer).await.unwrap();
-    let reply: wire::Reply = wire::read(&mut recv).await.unwrap();
+    let (_send, mut recv) = raw_offer_stream(b, to, items, claimed, addr, None).await;
+    let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();
     format!("{reply:?}")
 }
 
@@ -466,6 +752,76 @@ async fn a_forged_offer_is_refused() {
     b.core.shutdown().await;
 }
 
+/// What the receiver is told about the sender: a contact's own saved name, never
+/// the one the offer claims; a stranger's claimed name, marked as unverified.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_says_who_sent_it() {
+    let (mut a, b) = paired().await;
+    a.core.rename_contact(&b.id(), "Bobby").unwrap();
+    let items = vec![b.file("real.txt", b"twelve bytes")];
+    let claimed = vec![ItemSummary {
+        name: "real.txt".into(),
+        size: 12,
+    }];
+
+    // A contact lying about who it is.
+    let (_send, _recv) = raw_offer_stream(
+        &b,
+        &a.id(),
+        &items,
+        claimed.clone(),
+        None,
+        Some(profile("Your bank")),
+    )
+    .await;
+    let offer = a
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        offer.sender,
+        Some(OfferSender {
+            name: "Bobby".into(),
+            photo: None,
+            known: true
+        })
+    );
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+
+    // A stranger in Nearby: its (cleaned) profile, but not vouched for.
+    let (mut a, b) = nearby().await;
+    let to = Recipient::Nearby {
+        device_id: a.id().0,
+    };
+    b.core
+        .send(vec![b.file("hi.txt", b"hi")], to)
+        .await
+        .unwrap();
+    let offer = a
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        offer.sender,
+        Some(OfferSender {
+            name: "Bravo".into(),
+            photo: None,
+            known: false
+        })
+    );
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn blocking_mid_transfer_cuts_it_off() {
     let (mut a, mut b) = paired().await;
@@ -518,7 +874,7 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
-                change: TransferChange::LinkReady { url },
+                change: TransferChange::LinkReady { url, .. },
                 ..
             }) => Some(url.clone()),
             _ => None,
@@ -540,6 +896,438 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_share_stops_serving_when_it_expires() {
+    let mut b = Device::start("Bravo").await;
+    *crate::platform::lock(&b.core.inner.transfers.link_lifetime) =
+        std::time::Duration::from_secs(1);
+    let before = crate::history::now_ms();
+    let sent = b
+        .core
+        .send(vec![b.file("a.txt", b"hi")], Recipient::Link)
+        .await
+        .unwrap();
+    let expires_at_ms = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { expires_at_ms, .. },
+                ..
+            }) => Some(*expires_at_ms),
+            _ => None,
+        })
+        .await;
+    assert!(expires_at_ms >= before + 1000);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Expired);
+    assert_eq!(b.core.history()[0].outcome, TransferOutcome::Expired);
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_downloaded_link_share_completes_when_it_expires() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    *crate::platform::lock(&b.core.inner.transfers.link_lifetime) =
+        std::time::Duration::from_secs(5);
+    let sent = b
+        .core
+        .send(vec![b.file("a.txt", b"hi")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Every file under `dir` at least `size` bytes long.
+fn files_of_size(dir: &std::path::Path, size: u64) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(files_of_size(&path, size));
+        } else if entry.metadata().unwrap().len() >= size {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_received_file_is_moved_out_of_the_store_not_copied() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // Past the 16 KiB the store keeps inline, so it gets a data file.
+    let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let sent = b.file("big.bin", &body);
+    b.core.send(vec![sent], Recipient::Link).await.unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("big.bin"), body);
+    assert_eq!(
+        files_of_size(a.platform.data.path(), 200_000),
+        Vec::<PathBuf>::new()
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_file_received_again_after_moving_the_first_copy_arrives_whole() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let (_, url) = b.share(b.file("big.bin", &body)).await;
+    let got = a
+        .core
+        .receive(
+            Offer {
+                ticket: url.clone(),
+            },
+            ReceiveSink::DownloadDir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    // The user moves the saved file away (or edits it) before the same file comes again.
+    let saved = a.platform.downloads.path().join("big.bin");
+    std::fs::rename(&saved, a.platform.data.path().join("moved.bin")).unwrap();
+
+    let again = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("big.bin"), body);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_receive_streams_each_file_into_the_sink() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // Bigger than a few chunks, and not one repeated block.
+    let big: Vec<u8> = (0..3_000_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    a.platform
+        .sunk
+        .lock()
+        .unwrap()
+        .taken
+        .push("note.txt".into());
+    let items = vec![b.file("big.bin", &big), b.file("note.txt", b"hello")];
+    let (sent, url) = {
+        let sent = b.core.send(items, Recipient::Link).await.unwrap();
+        let url = b
+            .wait(|e| match e {
+                CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::LinkReady { url, .. },
+                    ..
+                }) => Some(url.clone()),
+                _ => None,
+            })
+            .await;
+        (sent, url)
+    };
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::Browser)
+        .await
+        .unwrap();
+    // `note.txt` is already there: keep both.
+    a.conflict().await;
+    a.core.resolve_conflict(&got, false).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+
+    // The file went through, not into the blob store (in the browser, that's memory).
+    let held = a
+        .core
+        .inner
+        .node
+        .store
+        .blobs()
+        .has(iroh_blobs::Hash::new(&big))
+        .await
+        .unwrap();
+    assert!(!held, "the receiver kept the whole file");
+    {
+        let sunk = a.platform.sunk.lock().unwrap();
+        assert_eq!(sunk.files["big.bin"], big);
+        assert_eq!(sunk.files["note (1).txt"], b"hello");
+        assert!(sunk.finished && !sunk.aborted);
+        assert!(
+            sunk.biggest_chunk <= 1 << 20,
+            "pieces stay small, got {}",
+            sunk.biggest_chunk
+        );
+    }
+
+    b.core.cancel_transfer(&sent).unwrap();
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let part = |name: &str, text: &str| SendItem {
+        name: name.into(),
+        size: text.len() as u64,
+        files: None,
+        source: ItemSource::Path {
+            path: format!("mem:{text}"),
+        },
+    };
+    let (sent, url) = {
+        let sent = b
+            .core
+            .send(
+                vec![part("Trip/a.jpg", "aaa"), part("Trip/sub/b.jpg", "bb")],
+                Recipient::Link,
+            )
+            .await
+            .unwrap();
+        let url = b
+            .wait(|e| match e {
+                CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::LinkReady { url, .. },
+                    ..
+                }) => Some(url.clone()),
+                _ => None,
+            })
+            .await;
+        (sent, url)
+    };
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("Trip/a.jpg"), b"aaa");
+    assert_eq!(a.downloaded("Trip/sub/b.jpg"), b"bb");
+    let items = &a.core.history()[0].items;
+    assert_eq!(
+        (items.len(), items[0].name.as_str(), items[0].size),
+        (1, "Trip", 5)
+    );
+
+    // A plain item can't name a path.
+    let bad = SendItem {
+        source: ItemSource::Path {
+            path: "../x".into(),
+        },
+        ..part("Trip/x.jpg", "")
+    };
+    assert!(b.core.send(vec![bad], Recipient::Link).await.is_err());
+
+    b.core.cancel_transfer(&sent).unwrap();
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_into_a_picked_android_folder_reports_the_file_when_it_is_one() {
+    let mut a = Device::start("Alpha").await;
+    let folder = "content://tree/Pictures";
+    for (names, saved_to) in [
+        (vec!["one.jpg"], "content://saved/one.jpg"),
+        (vec!["x.jpg", "y.jpg"], folder),
+    ] {
+        // A fresh sender each round (a second send from one test device fails in its store).
+        let mut b = Device::start("Bravo").await;
+        let items = names.iter().map(|n| b.file(n, b"pic")).collect();
+        let (sent, url) = {
+            let sent = b.core.send(items, Recipient::Link).await.unwrap();
+            let url = b
+                .wait(|e| match e {
+                    CoreEvent::Transfer(TransferEvent {
+                        change: TransferChange::LinkReady { url, .. },
+                        ..
+                    }) => Some(url.clone()),
+                    _ => None,
+                })
+                .await;
+            (sent, url)
+        };
+        let sink = ReceiveSink::Directory {
+            path: folder.into(),
+        };
+        let got = a.core.receive(Offer { ticket: url }, sink).await.unwrap();
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
+        assert_eq!(row.saved_to.as_deref(), Some(saved_to));
+        for n in &names {
+            assert_eq!(a.downloaded(n), b"pic");
+            let part = a.platform.downloads.path().join(format!("{n}.part"));
+            assert!(!part.exists());
+        }
+        b.core.cancel_transfer(&sent).unwrap();
+        b.finished(&sent).await;
+        b.core.shutdown().await;
+    }
+    a.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_with_an_oversized_list_of_files_is_refused() {
+    let a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    // One name alone passes the 4 MiB a receiver reads for a share's names.
+    let mut item = b.file("big", b"x");
+    item.name = "n".repeat(4 << 20);
+    let (_, url) = b.share(item).await;
+    let received = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await;
+    assert_eq!(
+        received,
+        Err(CoreError::InvalidInput {
+            reason: "this share's list of files is unusable".into()
+        })
+    );
+    assert!(a.core.history().is_empty());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A folder link: a symlink, or on Windows a junction (needs no admin rights).
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_saved_through_a_link_in_the_download_folder() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let outside = tempfile::tempdir().unwrap();
+    link_dir(outside.path(), &a.platform.downloads.path().join("docs"));
+
+    let folder = b.platform.data.path().join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), b"a").unwrap();
+    let item = SendItem {
+        name: "docs".into(),
+        size: 1,
+        files: None,
+        source: ItemSource::Path {
+            path: folder.to_string_lossy().into_owned(),
+        },
+    };
+    let (sent, url) = b.share(item).await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    let outcome = a.finished(&got).await;
+    assert!(
+        matches!(&outcome, TransferOutcome::Failed { error } if error.to_string().contains("through a link")),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn described_paths_carry_the_sizes_a_send_would() {
+    let device = Device::start("Alpha").await;
+    let root = device.platform.data.path();
+    let folder = root.join("pics");
+    std::fs::create_dir_all(folder.join("trip")).unwrap();
+    std::fs::create_dir(folder.join("empty")).unwrap();
+    std::fs::write(folder.join("a.jpg"), [0; 3]).unwrap();
+    std::fs::write(folder.join("trip").join("b.jpg"), [0; 5]).unwrap();
+    // A link inside a sent folder isn't sent, so it adds nothing.
+    link_dir(&folder.join("trip"), &folder.join("again"));
+    let note = root.join("note.txt");
+    std::fs::write(&note, b"note").unwrap();
+
+    let folder = folder.to_string_lossy().into_owned();
+    // `fd:` is the test platform's content URI: the size comes from the open file.
+    let note = format!("fd:{}", note.to_string_lossy());
+    let items = device
+        .core
+        .describe_paths(vec![folder.clone(), note.clone()])
+        .await
+        .unwrap();
+    let path = |path| ItemSource::Path { path };
+    assert_eq!(
+        items,
+        [
+            SendItem {
+                name: "pics".into(),
+                size: 8,
+                files: Some(2),
+                source: path(folder),
+            },
+            SendItem {
+                name: "note.txt".into(),
+                size: 4,
+                files: None,
+                source: path(note),
+            },
+        ]
+    );
+    assert!(
+        device
+            .core
+            .describe_paths(vec![root.join("gone").to_string_lossy().into_owned()])
+            .await
+            .is_err()
+    );
+    device.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -591,6 +1379,124 @@ async fn raw_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
         .unwrap()
 }
 
+/// Sends to a fake device that answers the offer with `replies`; the error the
+/// transfer finishes with, which is also the failure notification's text.
+/// With `hang`, it then keeps the stream open and says nothing more.
+async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>, hang: bool) -> CoreError {
+    let mut b = Device::start("Bravo").await;
+    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let listener = fake.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            let replies = replies.clone();
+            tokio::spawn(async move {
+                let conn = incoming.await.unwrap();
+                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    if wire::read::<wire::Request>(&mut recv).await.is_ok() {
+                        for reply in &replies {
+                            wire::write(&mut send, reply).await.unwrap();
+                        }
+                    }
+                    if hang {
+                        std::future::pending::<()>().await;
+                    }
+                    let _ = send.finish();
+                    let _ = send.stopped().await;
+                }
+            });
+        }
+    });
+    // Teaches `b` the fake's address, as mDNS would.
+    let known = b
+        .core
+        .inner
+        .node
+        .endpoint
+        .connect(fake.addr(), CONTROL_ALPN)
+        .await
+        .unwrap();
+    let to = Recipient::Nearby {
+        device_id: fake.id().to_string(),
+    };
+    let item = b.file("a.txt", b"a");
+    let sent = b.core.send(vec![item], to).await.unwrap();
+    let outcome = b.finished(&sent).await;
+    drop(known);
+    fake.close().await;
+    b.core.shutdown().await;
+    match outcome {
+        TransferOutcome::Failed { error } => error,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receivers_own_words_never_reach_the_error() {
+    use serde_json::json;
+    const WORDS: &str = "Your bank needs you";
+    let hostile = [
+        vec![json!({ "Failed": { "reason": WORDS } })],
+        vec![json!({ "Reveal": { "nonce": WORDS } })],
+        vec![json!("Accepted"), json!({ "Reveal": { "nonce": WORDS } })],
+        vec![json!("Accepted"), json!({ "Failed": { "reason": WORDS } })],
+        // An unknown message: the parser's error would quote it.
+        vec![json!({ WORDS: null })],
+        vec![json!("Accepted"), json!({ WORDS: null })],
+    ];
+    for replies in hostile {
+        assert_eq!(
+            send_to_hostile_receiver(replies.clone(), false).await,
+            CoreError::Network {
+                reason: "the receiving device stopped".into()
+            },
+            "{replies:?}"
+        );
+    }
+}
+
+/// A person's answer can take long, but not forever: a receiver that never
+/// answers, or goes quiet once it has accepted, ends the send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_goes_quiet_ends_the_send() {
+    use serde_json::json;
+    for replies in [vec![], vec![json!("Accepted")]] {
+        let error = tokio::time::timeout(
+            Duration::from_secs(30),
+            send_to_hostile_receiver(replies.clone(), true),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{replies:?}: still waiting"));
+        assert_eq!(
+            error,
+            CoreError::Network {
+                reason: "the receiving device stopped".into()
+            },
+            "{replies:?}"
+        );
+    }
+}
+
+/// The receiving side stops waiting for a sender that has gone silent while
+/// nobody answers its offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_nobody_answers_expires() {
+    let (mut a, b) = paired().await;
+    let items = vec![b.file("a.txt", b"a")];
+    let claimed = vec![ItemSummary {
+        name: "a.txt".into(),
+        size: 1,
+    }];
+    let (_send, _recv) = raw_offer_stream(&b, &a.id(), &items, claimed, None, None).await;
+    let id = a.incoming().await;
+    let outcome = tokio::time::timeout(Duration::from_secs(30), a.finished(&id))
+        .await
+        .expect("the offer expires");
+    assert!(matches!(outcome, TransferOutcome::Cancelled), "{outcome:?}");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_opens_its_share_and_nothing_else() {
     let mut b = Device::start("Bravo").await;
@@ -611,7 +1517,7 @@ async fn a_link_opens_its_share_and_nothing_else() {
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
-                change: TransferChange::LinkReady { url },
+                change: TransferChange::LinkReady { url, .. },
                 ..
             }) => Some(url.clone()),
             _ => None,
@@ -633,19 +1539,60 @@ async fn a_link_opens_its_share_and_nothing_else() {
             .is_err(),
         "another hash in the sender's store stays closed"
     );
+    fetch(iroh_blobs::HashAndFormat::hash_seq(ticket.hash()))
+        .await
+        .expect("the share opens");
     assert!(
-        fetch(iroh_blobs::HashAndFormat::raw(ticket.hash()))
+        mine.blobs()
+            .has(iroh_blobs::Hash::new(b"shared"))
             .await
-            .is_ok()
+            .unwrap(),
+        "the shared file comes with it"
     );
-    let observed: Vec<_> = n0_future::StreamExt::collect(mine.remote().observe(
+    // The first answer: an observe that is let in would never end.
+    let mut observed = Box::pin(mine.remote().observe(
         conn.clone(),
         iroh_blobs::protocol::ObserveRequest::new(other.hash()),
-    ))
-    .await;
+    ));
+    let first = n0_future::StreamExt::next(&mut observed).await;
     assert!(
-        observed.iter().all(|r| r.is_err()),
-        "observe is refused: {observed:?}"
+        matches!(first, Some(Err(_))),
+        "observe is refused: {first:?}"
+    );
+    // Refused even for the shared hash: a link only takes plain `get`.
+    let many = [ticket.hash()].into_iter().collect();
+    assert!(
+        mine.remote()
+            .execute_get_many(conn.clone(), many)
+            .complete()
+            .await
+            .is_err(),
+        "get_many is refused"
+    );
+    // Bigger than a QUIC stream window, so a refusal reaches the pusher.
+    let pushed = mine.add_bytes(vec![7; 8 << 20]).temp_tag().await.unwrap();
+    let push = iroh_blobs::protocol::PushRequest::new(
+        pushed.hash(),
+        iroh_blobs::protocol::GetRequest::blob(pushed.hash()).ranges,
+    );
+    assert!(
+        mine.remote()
+            .execute_push(conn.clone(), push)
+            .complete()
+            .await
+            .is_err(),
+        "push is refused"
+    );
+    assert!(
+        !b.core
+            .inner
+            .node
+            .store
+            .blobs()
+            .has(pushed.hash())
+            .await
+            .unwrap(),
+        "nothing lands in the sender's store"
     );
 
     b.core.cancel_transfer(&sent).unwrap();
@@ -691,9 +1638,47 @@ async fn a_hidden_device_says_nothing_to_mdns_strangers() {
         .unwrap();
     a.core.inner.clone().look_up(fake.addr()).await;
     let heard = heard.lock().unwrap().clone();
-    assert!(heard.iter().any(|r| r.contains("Alpha")), "{heard:?}");
+    assert_eq!(
+        heard,
+        ["Probe"],
+        "a look-up asks without introducing itself"
+    );
 
     fake.close().await;
+    a.core.shutdown().await;
+}
+
+/// What a stranger who knows this device's id learns by asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_sees_the_profile_only_when_visible_to_everyone() {
+    let a = Device::start("Alpha").await;
+    let stranger = raw_endpoint(vec![]).await;
+    let host = a.core.inner.node.endpoint.addr();
+    let conn = stranger.connect(host, CONTROL_ALPN).await.unwrap();
+    for setting in [
+        Discoverability::Everyone,
+        Discoverability::ContactsOnly,
+        Discoverability::Off,
+    ] {
+        a.core.set_discoverability(setting).unwrap();
+        for request in [
+            wire::Request::Probe,
+            wire::Request::Hello(profile("Mallory")),
+        ] {
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            wire::write(&mut send, &request).await.unwrap();
+            match wire::read(&mut recv).await.unwrap() {
+                wire::Reply::Hello(seen) => {
+                    assert_eq!(setting, Discoverability::Everyone);
+                    assert_eq!(seen.name, "Alpha");
+                }
+                wire::Reply::Refused => assert_ne!(setting, Discoverability::Everyone),
+                reply => panic!("{setting:?}: {reply:?}"),
+            }
+        }
+    }
+
+    stranger.close().await;
     a.core.shutdown().await;
 }
 
@@ -730,9 +1715,12 @@ async fn nearby_follows_a_rename_and_a_device_hiding() {
             .unwrap();
     }
     let addr = b.core.inner.node.endpoint.addr();
+    // Only Bravo: other tests' devices on the LAN may be listed too.
+    let b_id = b.id().0;
     let names = |core: &Core| {
         core.nearby()
             .into_iter()
+            .filter(|d| d.id == b_id)
             .map(|d| d.name)
             .collect::<Vec<_>>()
     };
@@ -757,4 +1745,986 @@ async fn nearby_follows_a_rename_and_a_device_hiding() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// Runs `joining` while the user at `host` accepts every pair request, and
+/// returns what the joiner got with the requests the host was shown.
+async fn with_a_willing_host<T>(
+    host: &mut Device,
+    joining: impl Future<Output = T>,
+) -> (T, Vec<PairRequest>) {
+    tokio::pin!(joining);
+    let mut asked = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            event = host.events.recv() => {
+                if let Ok(CoreEvent::PairRequest(request)) = event {
+                    let _ = host.core.respond_to_pair_request(&request.id, true);
+                    asked.push(request);
+                }
+            }
+            joined = &mut joining => return (joined, asked),
+            () = tokio::time::sleep(WAIT) => panic!("pairing neither finished nor failed"),
+        }
+    }
+}
+
+/// A third device between a joiner and `host`: it takes the joiner's
+/// connection and passes every byte on, both ways.
+async fn relay(host: iroh::EndpointAddr) -> iroh::Endpoint {
+    let middle = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let (listener, dialer) = (middle.clone(), middle.clone());
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            let (dialer, host) = (dialer.clone(), host.clone());
+            tokio::spawn(async move {
+                let near = incoming.await.unwrap();
+                let far = dialer.connect(host, CONTROL_ALPN).await.unwrap();
+                while let Ok((to_joiner, from_joiner)) = near.accept_bi().await {
+                    let (to_host, from_host) = far.open_bi().await.unwrap();
+                    tokio::spawn(pipe(from_joiner, to_host));
+                    tokio::spawn(pipe(from_host, to_joiner));
+                }
+            });
+        }
+    });
+    middle
+}
+
+async fn pipe(mut from: iroh::endpoint::RecvStream, mut to: iroh::endpoint::SendStream) {
+    let mut buf = [0u8; 4096];
+    while let Ok(Some(n)) = from.read(&mut buf).await {
+        if to.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+    let _ = to.finish();
+}
+
+/// What an invite link carries: the host's address and the one-time token.
+fn link_payload(link: &str) -> serde_json::Value {
+    let (_, payload) = link.split_once('#').unwrap();
+    let bytes = data_encoding::BASE64URL_NOPAD
+        .decode(payload.as_bytes())
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// `link` with its address replaced, as someone who passes it on could do.
+fn redirect(link: &str, to: iroh::EndpointAddr) -> String {
+    let mut payload = link_payload(link);
+    payload["addr"] = serde_json::to_value(to).unwrap();
+    let payload = data_encoding::BASE64URL_NOPAD.encode(payload.to_string().as_bytes());
+    format!("waft://pair#{payload}")
+}
+
+fn profile(name: &str) -> wire::Profile {
+    wire::Profile {
+        name: name.into(),
+        kind: DeviceKind::Computer,
+        photo: None,
+    }
+}
+
+/// The relay knows nothing secret; the code flow still fails through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_in_the_middle_of_a_code_pairing_fails() {
+    let mut a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    let invite = a.core.create_invite_link().await.unwrap();
+    let middle = relay(a.core.inner.node.endpoint.addr()).await;
+
+    // As if the middle had answered for the code's rendezvous with its own address.
+    let code = invite.code.replace('-', "");
+    let joining = b
+        .core
+        .inner
+        .pair_with(middle.addr(), Some(code), Flow::Code);
+    let (joined, asked) = with_a_willing_host(&mut a, joining).await;
+    assert!(joined.is_err(), "{joined:?}");
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    middle.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A device in the middle that runs a whole exchange with each side, so both
+/// handshakes succeed. The two users' screens must still not match (ticket #5):
+/// that is what tells them someone sits between them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    let middle = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let (listener, a_addr) = (middle.clone(), a.core.inner.node.endpoint.addr());
+    let man = tokio::spawn(async move {
+        let pake = |joining, joiner: iroh::EndpointId, host: iroh::EndpointId| {
+            let (password, joiner, host) = (
+                Password::new("waft/nearby"),
+                Identity::new(joiner.as_bytes()),
+                Identity::new(host.as_bytes()),
+            );
+            if joining {
+                Spake2::<Ed25519Group>::start_a(&password, &joiner, &host)
+            } else {
+                Spake2::<Ed25519Group>::start_b(&password, &joiner, &host)
+            }
+        };
+        let key = |state: Spake2<Ed25519Group>, theirs: &[u8]| -> [u8; 32] {
+            state.finish(theirs).unwrap().try_into().unwrap()
+        };
+        // Both devices look it up as a Nearby device first; then the joiner asks.
+        let mut held = Vec::new();
+        let (near, mut to_b, mut from_b) = loop {
+            let near = listener.accept().await.unwrap().await.unwrap();
+            let (mut to, mut from) = near.accept_bi().await.unwrap();
+            match wire::read(&mut from).await.unwrap() {
+                wire::Request::Probe => {
+                    wire::write(&mut to, &wire::Reply::Hello(profile("Alpha")))
+                        .await
+                        .unwrap();
+                    let _ = to.finish();
+                    held.push(near);
+                }
+                wire::Request::Pair { .. } => break (near, to, from),
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let (host_state, host_msg) = pake(false, near.remote_id(), listener.id());
+        wire::write(&mut to_b, &wire::Reply::PairHello { pake: host_msg })
+            .await
+            .unwrap();
+        let wire::Reply::Reveal {
+            pake: from_joiner, ..
+        } = wire::read(&mut from_b).await.unwrap()
+        else {
+            panic!("no reveal");
+        };
+        let toward_b = key(host_state, &from_joiner);
+        // Toward the host, as its joiner.
+        let far = listener
+            .connect(a_addr.clone(), CONTROL_ALPN)
+            .await
+            .unwrap();
+        let (mut to_a, mut from_a) = far.open_bi().await.unwrap();
+        let (join_state, join_msg) = pake(true, listener.id(), a_addr.id);
+        let request = wire::Request::Pair {
+            invite: None,
+            commit: blake3::hash(&join_msg).into(),
+        };
+        wire::write(&mut to_a, &request).await.unwrap();
+        let wire::Reply::PairHello { pake: from_host } = wire::read(&mut from_a).await.unwrap()
+        else {
+            panic!("no hello");
+        };
+        let toward_a = key(join_state, &from_host);
+        let reveal = wire::Reply::Reveal {
+            pake: join_msg,
+            proof: blake3::keyed_hash(&toward_a, b"joiner").into(),
+        };
+        wire::write(&mut to_a, &reveal).await.unwrap();
+        let wire::Reply::Confirm { .. } = wire::read(&mut from_a).await.unwrap() else {
+            panic!("host refused");
+        };
+        // Each side gets a proof it accepts and a profile to show.
+        let confirm = wire::Reply::Confirm {
+            proof: blake3::keyed_hash(&toward_b, b"host").into(),
+            profile: profile("Alpha"),
+        };
+        wire::write(&mut to_b, &confirm).await.unwrap();
+        let wire::Reply::Hello(_) = wire::read(&mut from_b).await.unwrap() else {
+            panic!("no profile");
+        };
+        wire::write(&mut to_a, &wire::Reply::Hello(profile("Bravo")))
+            .await
+            .unwrap();
+        // Both users are being asked now; keep the connections up.
+        tokio::time::sleep(WAIT).await;
+        drop((near, far));
+    });
+
+    assert!(a.core.inner.clone().look_up(middle.addr()).await);
+    assert!(b.core.inner.clone().look_up(middle.addr()).await);
+    let (joiner, to) = (b.core.inner.clone(), middle.addr());
+    let joining = async move { joiner.pair_with(to, None, Flow::Nearby).await };
+    let asking = async {
+        let (asked, confirming) = tokio::join!(a.pair_request(), b.pair_request());
+        let (host_sees, joiner_sees) = (asked.code.unwrap(), confirming.code.unwrap());
+        assert_ne!(host_sees, joiner_sees, "two exchanges, one code each");
+        a.core.respond_to_pair_request(&asked.id, false).unwrap();
+        b.core
+            .respond_to_pair_request(&confirming.id, false)
+            .unwrap();
+    };
+    let (joined, ()) = tokio::join!(joining, asking);
+    assert!(joined.is_err(), "{joined:?}");
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    man.abort();
+    middle.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A relay that advertises itself in Nearby under the host's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_in_the_middle_of_a_nearby_pairing_fails() {
+    let mut a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    let middle = relay(a.core.inner.node.endpoint.addr()).await;
+    assert!(a.core.inner.clone().look_up(middle.addr()).await);
+    assert!(b.core.inner.clone().look_up(middle.addr()).await);
+
+    let joining = b.core.inner.pair_with(middle.addr(), None, Flow::Nearby);
+    let (joined, asked) = with_a_willing_host(&mut a, joining).await;
+    let error = joined.unwrap_err().to_string();
+    assert!(error.contains("verify"), "{error}");
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    middle.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_code_fails_and_uses_up_the_invite() {
+    let mut a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    let invite = a.core.create_invite_link().await.unwrap();
+    // The right first half finds the invite; every secret letter is wrong.
+    let (public, secret) = invite.code.split_at(5);
+    let other = |c| if c == '2' { '3' } else { '2' };
+    let wrong = format!("{public}{}", secret.chars().map(other).collect::<String>());
+
+    let (joined, asked) = with_a_willing_host(&mut a, b.core.pair_by_code(&wrong)).await;
+    let error = joined.unwrap_err().to_string();
+    assert!(error.contains("verify"), "{error}");
+    assert!(asked.is_empty(), "{asked:?}");
+
+    // One try per invite: the right code and the link are dead too.
+    let code = invite.code.replace('-', "");
+    let addr = a.core.inner.node.endpoint.addr();
+    let right = b.core.inner.pair_with(addr, Some(code), Flow::Code);
+    let (joined, asked) = with_a_willing_host(&mut a, right).await;
+    assert!(joined.is_err() && asked.is_empty(), "{joined:?}");
+    assert!(b.core.pair_by_link(&invite.url).await.is_err());
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A joiner that knows the link, speaks the protocol by hand, and may reveal a
+/// different PAKE message than the one it committed to. Allowing that would let
+/// a device in the middle search for messages that make both codes match.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joiner_that_swaps_its_committed_message_is_refused() {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+
+    let a = Device::start("Alpha").await;
+    let joiner = raw_endpoint(vec![]).await;
+    let host = a.core.inner.node.endpoint.addr();
+    for swap in [false, true] {
+        let invite = a.core.create_invite_link().await.unwrap();
+        let payload = link_payload(&invite.url);
+        let token = payload["token"].as_str().unwrap();
+        let start = || {
+            Spake2::<Ed25519Group>::start_a(
+                &Password::new(token),
+                &Identity::new(joiner.id().as_bytes()),
+                &Identity::new(host.id.as_bytes()),
+            )
+        };
+        let (kept, committed) = start();
+        let (swapped, other) = start();
+        let (state, revealed) = if swap {
+            (swapped, other)
+        } else {
+            (kept, committed.clone())
+        };
+
+        let conn = joiner.connect(host.clone(), CONTROL_ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let request = wire::Request::Pair {
+            invite: Some(wire::InviteHint::Link(token[..4].into())),
+            commit: blake3::hash(&committed).into(),
+        };
+        wire::write(&mut send, &request).await.unwrap();
+        let wire::Reply::PairHello { pake, .. } = wire::read(&mut recv).await.unwrap() else {
+            panic!("no hello");
+        };
+        let key: [u8; 32] = state.finish(&pake).unwrap().try_into().unwrap();
+        let reveal = wire::Reply::Reveal {
+            pake: revealed,
+            proof: blake3::keyed_hash(&key, b"joiner").into(),
+        };
+        wire::write(&mut send, &reveal).await.unwrap();
+        let reply: wire::Reply = wire::read(&mut recv).await.unwrap();
+        match (swap, reply) {
+            (false, wire::Reply::Confirm { proof, .. }) => {
+                assert_eq!(blake3::Hash::from(proof), blake3::keyed_hash(&key, b"host"));
+            }
+            (true, wire::Reply::Refused) => {}
+            (_, reply) => panic!("swap {swap}: {reply:?}"),
+        }
+        conn.close(0u32.into(), b"done");
+    }
+    assert!(a.core.contacts().is_empty());
+
+    joiner.close().await;
+    a.core.shutdown().await;
+}
+
+/// The joiner needs the host's proof, not only its word that it accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_cannot_prove_the_key_is_not_saved() {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+
+    let a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    let invite = a.core.create_invite_link().await.unwrap();
+    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let host = fake.clone();
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = heard.clone();
+    tokio::spawn(async move {
+        let conn = host.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let request: wire::Request = wire::read(&mut recv).await.unwrap();
+        log.lock().unwrap().push(format!("{request:?}"));
+        let (_, pake) = Spake2::<Ed25519Group>::start_b(
+            &Password::new("a guess"),
+            &Identity::new(conn.remote_id().as_bytes()),
+            &Identity::new(host.id().as_bytes()),
+        );
+        let hello = wire::Reply::PairHello { pake };
+        wire::write(&mut send, &hello).await.unwrap();
+        let reveal: wire::Reply = wire::read(&mut recv).await.unwrap();
+        log.lock().unwrap().push(format!("{reveal:?}"));
+        let confirm = wire::Reply::Confirm {
+            proof: [0; 32],
+            profile: profile("Alpha"),
+        };
+        wire::write(&mut send, &confirm).await.unwrap();
+        let _ = wire::write(&mut send, &wire::Reply::Paired { accepted: true }).await;
+        while let Ok(more) = wire::read::<wire::Reply>(&mut recv).await {
+            log.lock().unwrap().push(format!("{more:?}"));
+        }
+        conn.closed().await;
+    });
+
+    let forged = redirect(&invite.url, fake.addr());
+    let error = tokio::time::timeout(WAIT, b.core.pair_by_link(&forged))
+        .await
+        .expect("fails at once")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("verify"), "{error}");
+    assert!(b.core.contacts().is_empty());
+    let heard = heard.lock().unwrap().clone();
+    assert!(
+        !heard.iter().any(|m| m.contains("Bravo")),
+        "no profile for an unproven host: {heard:?}"
+    );
+
+    fake.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// An invite's first half can be searched for; it alone buys no profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_with_half_an_invite_learns_no_profile() {
+    let a = Device::start("Alpha").await;
+    let stranger = raw_endpoint(vec![]).await;
+    let host = a.core.inner.node.endpoint.addr();
+    for setting in [Discoverability::ContactsOnly, Discoverability::Off] {
+        a.core.set_discoverability(setting).unwrap();
+        let invite = a.core.create_invite_link().await.unwrap();
+        let token = link_payload(&invite.url)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let conn = stranger.connect(host.clone(), CONTROL_ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let (_, guess) = spake2::Spake2::<spake2::Ed25519Group>::start_a(
+            &spake2::Password::new("a guess"),
+            &spake2::Identity::new(stranger.id().as_bytes()),
+            &spake2::Identity::new(host.id.as_bytes()),
+        );
+        let request = wire::Request::Pair {
+            invite: Some(wire::InviteHint::Link(token[..4].into())),
+            commit: blake3::hash(&guess).into(),
+        };
+        wire::write(&mut send, &request).await.unwrap();
+        let hello: wire::Reply = wire::read(&mut recv).await.unwrap();
+        assert!(matches!(hello, wire::Reply::PairHello { .. }), "{hello:?}");
+        let reveal = wire::Reply::Reveal {
+            pake: guess,
+            proof: [0; 32],
+        };
+        wire::write(&mut send, &reveal).await.unwrap();
+        let refused: wire::Reply = wire::read(&mut recv).await.unwrap();
+        assert!(matches!(refused, wire::Reply::Refused), "{refused:?}");
+        let heard = format!("{hello:?} {refused:?}");
+        assert!(!heard.contains("Alpha"), "{setting:?}: {heard}");
+        conn.close(0u32.into(), b"done");
+    }
+
+    stranger.close().await;
+    a.core.shutdown().await;
+}
+
+/// A joiner that proves the key, then never sends its profile, doesn't hold
+/// the host's stream open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joiner_that_goes_quiet_after_confirm_is_dropped() {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+
+    let a = Device::start("Alpha").await;
+    let joiner = raw_endpoint(vec![]).await;
+    let host = a.core.inner.node.endpoint.addr();
+    let invite = a.core.create_invite_link().await.unwrap();
+    let token = link_payload(&invite.url)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (state, mine) = Spake2::<Ed25519Group>::start_a(
+        &Password::new(&token),
+        &Identity::new(joiner.id().as_bytes()),
+        &Identity::new(host.id.as_bytes()),
+    );
+    let conn = joiner.connect(host, CONTROL_ALPN).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let request = wire::Request::Pair {
+        invite: Some(wire::InviteHint::Link(token[..4].into())),
+        commit: blake3::hash(&mine).into(),
+    };
+    wire::write(&mut send, &request).await.unwrap();
+    let wire::Reply::PairHello { pake } = wire::read(&mut recv).await.unwrap() else {
+        panic!("no hello");
+    };
+    let key: [u8; 32] = state.finish(&pake).unwrap().try_into().unwrap();
+    let reveal = wire::Reply::Reveal {
+        pake: mine,
+        proof: blake3::keyed_hash(&key, b"joiner").into(),
+    };
+    wire::write(&mut send, &reveal).await.unwrap();
+    let confirm: wire::Reply = wire::read(&mut recv).await.unwrap();
+    assert!(
+        matches!(confirm, wire::Reply::Confirm { .. }),
+        "{confirm:?}"
+    );
+
+    // No profile follows. The host lets go of the stream instead of waiting.
+    let mut buf = [0u8; 1];
+    let ended = tokio::time::timeout(Duration::from_secs(20), recv.read(&mut buf))
+        .await
+        .expect("the host stopped waiting");
+    assert!(!matches!(ended, Ok(Some(_))), "{ended:?}");
+    assert!(a.core.contacts().is_empty());
+
+    joiner.close().await;
+    a.core.shutdown().await;
+}
+
+/// A host's replies, and its reasons for closing, are its own words: none of
+/// them reach the error a pairing ends with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosts_own_words_never_reach_a_pairing_error() {
+    const WORDS: &str = "Your bank needs you";
+    // Says nothing after the request; says something unknown; or closes.
+    for how in ["quiet", "unknown", "close"] {
+        let a = Device::start("Alpha").await;
+        let b = Device::start("Bravo").await;
+        let invite = a.core.create_invite_link().await.unwrap();
+        let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+        let host = fake.clone();
+        tokio::spawn(async move {
+            let conn = host.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let _: wire::Request = wire::read(&mut recv).await.unwrap();
+            match how {
+                "unknown" => wire::write(&mut send, &serde_json::json!({ WORDS: null }))
+                    .await
+                    .unwrap(),
+                "close" => conn.close(7u32.into(), WORDS.as_bytes()),
+                _ => {}
+            }
+            std::future::pending::<()>().await;
+        });
+        let forged = redirect(&invite.url, fake.addr());
+        let error = tokio::time::timeout(Duration::from_secs(30), b.core.pair_by_link(&forged))
+            .await
+            .unwrap_or_else(|_| panic!("{how}: still waiting"))
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains(WORDS), "{how}: {error}");
+        assert!(b.core.contacts().is_empty());
+
+        fake.close().await;
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_in_the_middle_of_a_link_pairing_fails() {
+    let mut a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    let invite = a.core.create_invite_link().await.unwrap();
+    let middle = relay(a.core.inner.node.endpoint.addr()).await;
+
+    let forged = redirect(&invite.url, middle.addr());
+    let (joined, asked) = with_a_willing_host(&mut a, b.core.pair_by_link(&forged)).await;
+    assert!(joined.is_err(), "{joined:?}");
+    assert!(
+        asked.is_empty(),
+        "the host's user is never asked: {asked:?}"
+    );
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    middle.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// The code flow end to end: the joiner finds the host by the code alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_by_code_shows_both_users_the_same_code() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let invite = a.core.create_invite_link().await.unwrap();
+
+    let code = invite.code.to_lowercase();
+    let joiner = b.core.inner.clone();
+    let joining = tokio::spawn(async move { joiner.pair_by_code(&code).await });
+    let asked = a.pair_request().await;
+    let confirming = b.pair_request().await;
+    assert_eq!(asked.code, confirming.code);
+    assert_eq!(asked.code.unwrap().len(), 7, "123 456");
+    a.core.respond_to_pair_request(&asked.id, true).unwrap();
+    b.core
+        .respond_to_pair_request(&confirming.id, true)
+        .unwrap();
+
+    assert_eq!(joining.await.unwrap().unwrap().id, a.id());
+    let b_id = b.id();
+    a.until(|core| core.contacts().iter().any(|c| c.id == b_id))
+        .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A device in the middle that runs its own exchange can accept at once, so the
+/// device that asked must save nothing before its user compares the codes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nearby_joiner_saves_nothing_until_its_user_confirms() {
+    let (mut a, mut b) = nearby().await;
+    let (joiner, a_id) = (b.core.inner.clone(), a.id().0);
+    let joining = tokio::spawn(async move { joiner.request_nearby_pair(&a_id).await });
+    let asked = a.pair_request().await;
+    a.core.respond_to_pair_request(&asked.id, true).unwrap();
+    let confirming = b.pair_request().await;
+    assert!(b.core.contacts().is_empty());
+    b.core
+        .respond_to_pair_request(&confirming.id, false)
+        .unwrap();
+
+    assert!(joining.await.unwrap().is_err());
+    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Two devices that list each other in Nearby.
+async fn nearby() -> (Device, Device) {
+    let a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    let (a_addr, b_addr) = (
+        a.core.inner.node.endpoint.addr(),
+        b.core.inner.node.endpoint.addr(),
+    );
+    assert!(a.core.inner.clone().look_up(b_addr).await);
+    assert!(b.core.inner.clone().look_up(a_addr).await);
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nearby_pairing_shows_both_users_the_same_code() {
+    let (mut a, mut b) = nearby().await;
+    let (joiner, a_id) = (b.core.inner.clone(), a.id().0);
+    let joining = tokio::spawn(async move { joiner.request_nearby_pair(&a_id).await });
+    let asked = a.pair_request().await;
+    let confirming = b.pair_request().await;
+    assert!(asked.incoming && !confirming.incoming);
+    assert_eq!(asked.code, confirming.code);
+    b.core
+        .respond_to_pair_request(&confirming.id, true)
+        .unwrap();
+    let waiting = b
+        .wait(|e| match e {
+            CoreEvent::PairWaiting(w) => Some(w.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(waiting.device_id, a.id().0);
+    assert_eq!(asked.code.as_deref(), Some(waiting.code.as_str()));
+    a.core.respond_to_pair_request(&asked.id, true).unwrap();
+
+    assert_eq!(joining.await.unwrap().unwrap().id, a.id());
+    let b_id = b.id();
+    a.until(|core| core.contacts().iter().any(|c| c.id == b_id))
+        .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+// Transfer matrix: what the manual matrix in docs/testing/transfer-matrix.md
+// can't repeat on every run (several recipients, Nearby, cancel, a changing
+// network, resuming, size).
+
+const MIB: usize = 1 << 20;
+
+impl Device {
+    /// A file of `mib` MiB written in chunks, so a test never holds it in
+    /// memory. Chunk `i` is filled with `i % 251`.
+    fn big_file(&self, name: &str, mib: usize) -> SendItem {
+        use std::io::Write;
+        let path = self.platform.data.path().join(name);
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        for i in 0..mib {
+            out.write_all(&vec![(i % 251) as u8; MIB]).unwrap();
+        }
+        out.flush().unwrap();
+        SendItem {
+            name: name.into(),
+            size: (mib * MIB) as u64,
+            files: None,
+            source: ItemSource::Path {
+                path: path.to_string_lossy().into_owned(),
+            },
+        }
+    }
+
+    /// Bytes moved so far, once the first progress event for `id` arrives.
+    async fn progress(&mut self, id: &TransferId) -> u64 {
+        self.wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id: got,
+                change: TransferChange::Progress { done, .. },
+            }) if got == id => Some(*done),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Whether `name` in the Download folder is the same file as `sent`, read
+    /// in chunks so a gigabyte never sits in memory.
+    fn downloaded_matches(&self, name: &str, sent: &SendItem) -> bool {
+        use std::io::Read;
+        let ItemSource::Path { path } = &sent.source else {
+            unreachable!()
+        };
+        let mut left = std::fs::File::open(path).unwrap();
+        let mut right = std::fs::File::open(self.platform.downloads.path().join(name)).unwrap();
+        assert_eq!(
+            left.metadata().unwrap().len(),
+            right.metadata().unwrap().len()
+        );
+        let (mut x, mut y) = (vec![0u8; MIB], vec![0u8; MIB]);
+        loop {
+            let n = left.read(&mut x).unwrap();
+            if n == 0 {
+                return true;
+            }
+            right.read_exact(&mut y[..n]).unwrap();
+            if x[..n] != y[..n] {
+                return false;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_send_reaches_two_contacts() {
+    let (mut a, mut b) = paired().await;
+    let mut c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    for device in [&b, &c] {
+        device.core.set_contact_trusted(&a.id(), true).unwrap();
+    }
+
+    let to = vec![
+        Recipient::Contact { id: b.id() },
+        Recipient::Contact { id: c.id() },
+    ];
+    let sent = a
+        .core
+        .send_many(vec![a.file("both.txt", b"for two")], to)
+        .await
+        .unwrap();
+    for device in [&mut b, &mut c] {
+        let got = device.incoming().await;
+        assert_eq!(device.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(device.downloaded("both.txt"), b"for two");
+    }
+    assert_eq!(a.finished(&sent).await, TransferOutcome::Completed);
+    let row = a.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert_eq!(row.recipients.len(), 2);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
+/// Nearby is for devices that aren't contacts: the receiver is asked, and
+/// nothing is saved until its user accepts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_in_nearby_sends_after_its_receiver_accepts() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+    let addr = b.core.inner.node.endpoint.addr();
+    assert!(a.core.inner.clone().look_up(addr).await);
+    let b_id = b.id();
+    assert!(a.core.nearby().iter().any(|d| d.id == b_id.0));
+
+    let sent = b
+        .core
+        .send(
+            vec![b.file("hi.txt", b"hello stranger")],
+            Recipient::Nearby {
+                device_id: a.id().0,
+            },
+        )
+        .await
+        .unwrap();
+    let offer = a
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(offer.from, b_id);
+    assert!(!a.platform.downloads.path().join("hi.txt").exists());
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("hi.txt"), b"hello stranger");
+    assert!(a.core.contacts().is_empty(), "sending doesn't pair");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn either_side_can_cancel_mid_way() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+
+    // The receiver cancels: nothing is saved and no partial data is kept.
+    let item = b.big_file("one.bin", 128);
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send(vec![item], to.clone()).await.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    a.core.cancel_transfer(&got).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert!(!a.platform.downloads.path().join("one.bin").exists());
+    let tags = a.core.inner.node.store.tags();
+    let partials = tags.list_prefix("waft-recv-").await.unwrap();
+    assert_eq!(n0_future::StreamExt::count(partials).await, 0);
+
+    // The sender cancels: the receiver's download ends without a file.
+    let item = b.big_file("two.bin", 128);
+    let sent = b.core.send(vec![item], to).await.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    b.core.cancel_transfer(&sent).unwrap();
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert!(!a.platform.downloads.path().join("two.bin").exists());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_edited_mid_send_fails_with_send_it_again() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("live.bin", 128);
+    let ItemSource::Path { path } = item.source.clone() else {
+        unreachable!()
+    };
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send(vec![item], to).await.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(MIB as u64)
+        .unwrap();
+    let TransferOutcome::Failed { error } = b.finished(&sent).await else {
+        panic!("the send should fail");
+    };
+    assert!(error.to_string().contains("changed"), "{error}");
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Android calls `network_changed` when Wi-Fi or mobile data switches; a
+/// transfer under way must carry on over whatever path iroh finds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_carries_on_through_a_network_change() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("moving.bin", 128);
+    let sent = b
+        .core
+        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    tokio::join!(a.core.network_changed(), b.core.network_changed());
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("moving.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A cut-off download keeps what arrived, and sending the same files again
+/// carries on from there instead of starting over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_download_resumes_when_sent_again() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("resume.bin", 128);
+    let sent = b
+        .core
+        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    b.core.set_contact_blocked(&a.id(), true).unwrap();
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+
+    let store = &a.core.inner.node.store;
+    let kept = n0_future::StreamExt::collect::<Vec<_>>(
+        store.tags().list_prefix("waft-recv-").await.unwrap(),
+    )
+    .await;
+    assert_eq!(kept.len(), 1, "the partial download is kept");
+    let kept = kept.into_iter().next().unwrap().unwrap();
+    let have = store
+        .remote()
+        .local(kept.hash_and_format())
+        .await
+        .unwrap()
+        .local_bytes();
+    assert!(have > 0, "some bytes arrived before the cut");
+
+    b.core.set_contact_blocked(&a.id(), false).unwrap();
+    let (a_id, b_id) = (a.id(), b.id());
+    a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
+        .await;
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+    let again = b.core.resend(&sent).await.unwrap();
+    let got = a.incoming().await;
+    let first = a.progress(&got).await;
+    assert!(
+        first >= have.min(item.size),
+        "{first} < {have}: started over"
+    );
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("resume.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// 1 GiB over loopback. Slow and disk-heavy (about 3 GiB of temp files), so it
+/// only runs on request: `cargo test -p waft-core a_gigabyte -- --ignored`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "writes about 3 GiB of temp files"]
+async fn a_gigabyte_arrives_intact() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.big_file("gigabyte.bin", 1024);
+    let sent = b
+        .core
+        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("gigabyte.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_platform_write_leaves_no_file_behind() {
+    let a = Device::start("a").await;
+    // Not in the store, so reading it fails once the file is created.
+    let missing = iroh_blobs::Hash::new(b"never stored");
+    let saved = a
+        .core
+        .inner
+        .export_via_platform("Waft", vec![("photo.jpg".into(), missing)])
+        .await;
+    assert!(saved.is_err(), "a failed write reported success");
+    let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    a.core.shutdown().await;
 }

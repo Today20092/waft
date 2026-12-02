@@ -1,0 +1,210 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+
+/** Just enough IndexedDB for one store. Rows outlive a "reload", like the disk. */
+function fakeIndexedDb() {
+	const rows = new Map<string, unknown>()
+	const reply = (result: unknown) => {
+		const req: { result: unknown; onsuccess?: () => void } = { result }
+		queueMicrotask(() => req.onsuccess?.())
+		return req
+	}
+	const store = {
+		get: (key: string) => reply(rows.get(key)),
+		put: (value: unknown, key: string) => reply(rows.set(key, value) && key),
+		delete: (key: string) => reply(rows.delete(key) && undefined),
+	}
+	const db = {
+		createObjectStore() {},
+		transaction: () => ({ objectStore: () => store }),
+		close() {},
+	}
+	return { open: () => reply(db) }
+}
+
+function fakeFolder() {
+	const folder = {
+		name: 'Photos',
+		written: [] as string[],
+		// What the browser holds now, and what the user answers when asked.
+		permission: 'granted' as PermissionState,
+		answer: 'granted' as PermissionState,
+		requestPermission: async () => {
+			folder.permission = folder.answer
+			return folder.permission
+		},
+		gone: false,
+		keys: () => ({
+			next: async () => {
+				if (folder.gone) throw new DOMException('', 'NotFoundError')
+				return { done: true }
+			},
+		}),
+		/** Sub-folders that exist, and those a probe or a receive created. */
+		dirs: new Set<string>(),
+		created: [] as string[],
+		getDirectoryHandle: async (
+			name: string,
+			options?: { create?: boolean }
+		) => {
+			if (!folder.dirs.has(name)) {
+				if (!options?.create) throw new DOMException('', 'NotFoundError')
+				folder.dirs.add(name)
+				folder.created.push(name)
+			}
+			return {
+				getFileHandle: async (_: string, create?: { create?: boolean }) => {
+					if (!create?.create) throw new DOMException('', 'NotFoundError')
+					return { createWritable: async () => ({}) }
+				},
+			}
+		},
+		getFileHandle: async (name: string) => {
+			folder.written.push(name)
+			return {
+				createWritable: async () => ({
+					write: async () => {},
+					close: async () => {},
+				}),
+			}
+		},
+		queryPermission: async () => folder.permission,
+	}
+	return folder
+}
+
+/** A fresh page: module state is gone, IndexedDB is not. */
+async function load() {
+	vi.resetModules()
+	return await import('./browser-save')
+}
+
+type Page = Awaited<ReturnType<typeof load>>
+
+async function receive(page: Page, name: string) {
+	const sink = await page.createBrowserSink()
+	await sink.open(name)
+	await sink.write(new Uint8Array(3))
+	await sink.close()
+}
+
+let folder: ReturnType<typeof fakeFolder>
+
+beforeEach(() => {
+	folder = fakeFolder()
+	vi.stubGlobal('indexedDB', fakeIndexedDb())
+	vi.stubGlobal('showDirectoryPicker', async () => folder)
+})
+afterEach(() => vi.unstubAllGlobals())
+
+test('a picked folder is still the destination after a reload', async () => {
+	await (await load()).chooseSaveFolder()
+
+	const page = await load()
+	expect(await page.saveFolderName()).toBe('Photos')
+	await receive(page, 'a.jpg')
+	expect(folder.written).toEqual(['a.jpg'])
+})
+
+test('a click asks again, and the receive it starts waits for the answer', async () => {
+	await (await load()).chooseSaveFolder()
+	folder.permission = 'prompt'
+
+	const page = await load()
+	// Not awaited: the click handler starts the receive right away.
+	const asked = page.allowSaveFolder()
+	await receive(page, 'a.jpg')
+	expect(await asked).toBeUndefined()
+	expect(folder.written).toEqual(['a.jpg'])
+})
+
+test('a refused folder, or one that is gone, falls back to downloads', async () => {
+	await (await load()).chooseSaveFolder()
+
+	folder.permission = 'prompt'
+	folder.answer = 'denied'
+	const refused = await load()
+	expect(await refused.allowSaveFolder()).toBe('Photos')
+	await receive(refused, 'a.jpg')
+
+	// Deleted or moved since it was picked.
+	folder.permission = 'granted'
+	folder.gone = true
+	const deleted = await load()
+	expect(await deleted.allowSaveFolder()).toBe('Photos')
+	await receive(deleted, 'b.jpg')
+
+	expect(folder.written).toEqual([])
+})
+
+test('without the picker API, or with storage blocked, saving goes to downloads', async () => {
+	await (await load()).chooseSaveFolder()
+
+	vi.stubGlobal('showDirectoryPicker', undefined)
+	const noApi = await load()
+	expect(await noApi.saveFolderName()).toBeUndefined()
+	await receive(noApi, 'a.jpg')
+
+	vi.stubGlobal('showDirectoryPicker', async () => folder)
+	vi.stubGlobal('indexedDB', {
+		open: () => {
+			throw new DOMException('', 'SecurityError')
+		},
+	})
+	const blocked = await load()
+	expect(await blocked.saveFolderName()).toBeUndefined()
+	await receive(blocked, 'b.jpg')
+	expect(folder.written).toEqual([])
+	// A pick still works for this visit, even though it can't be remembered.
+	expect(await blocked.chooseSaveFolder()).toBe('Photos')
+	await receive(blocked, 'c.jpg')
+	expect(folder.written).toEqual(['c.jpg'])
+})
+
+test('the user can go back to downloads, and it stays that way', async () => {
+	const first = await load()
+	await first.chooseSaveFolder()
+	await first.forgetSaveFolder()
+	await receive(first, 'a.jpg')
+
+	const page = await load()
+	expect(await page.saveFolderName()).toBeUndefined()
+	await receive(page, 'b.jpg')
+	expect(folder.written).toEqual([])
+})
+
+test('asking whether a file exists creates no folders', async () => {
+	await (await load()).chooseSaveFolder()
+	const sink = await (await load()).createBrowserSink()
+
+	expect(await sink.exists('Trip/a.jpg')).toBe(false)
+	expect(folder.created).toEqual([])
+	// Saving into it does create the folder.
+	await sink.open('Trip/a.jpg')
+	expect(folder.created).toEqual(['Trip'])
+})
+
+test('an offer accepted without a click says when the folder needs permission again', async () => {
+	await (await load()).chooseSaveFolder()
+	folder.permission = 'prompt'
+
+	// After a reload nothing has asked yet, and an auto-accepted offer can't.
+	const page = await load()
+	const unavailable = vi.fn()
+	const sink = await page.createBrowserSink(unavailable)
+	expect(unavailable).toHaveBeenCalledExactlyOnceWith('Photos')
+	await sink.open('a.jpg')
+	expect(folder.written).toEqual([])
+})
+
+test('a folder the user was just asked about is not warned about twice', async () => {
+	await (await load()).chooseSaveFolder()
+	folder.permission = 'prompt'
+	folder.answer = 'denied'
+
+	const page = await load()
+	expect(await page.allowSaveFolder()).toBe('Photos')
+	const unavailable = vi.fn()
+	await page.createBrowserSink(unavailable)
+	expect(unavailable).not.toHaveBeenCalled()
+})
