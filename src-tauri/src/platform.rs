@@ -63,10 +63,14 @@ impl AppPlatform {
         if *running == want {
             return;
         }
-        *running = want;
+        // Recorded only once Android accepts, so a refused start is retried
+        // on the next change (and by the plugin when the app comes back).
         #[cfg(target_os = "android")]
-        crate::android::set_background_service(want.0, want.1);
+        if !crate::android::set_background_service(want.0, want.1) {
+            return;
+        }
         // Desktop keeps running in the tray, so it needs nothing here.
+        *running = want;
     }
 
     fn legacy_path(&self, name: &str) -> PathBuf {
