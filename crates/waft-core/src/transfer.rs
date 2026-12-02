@@ -959,40 +959,53 @@ impl Inner {
         // Never fail because no relay came online: the ticket then carries direct addresses.
         net::wait_for_relay(&endpoint).await;
         let ticket = BlobTicket::new(endpoint.addr(), content.root, BlobFormat::HashSeq);
-        let lifetime = self.transfers.link_lifetime();
-        let deadline = n0_future::time::Instant::now() + lifetime;
+        let expires_at_ms = now_ms() + self.transfers.link_lifetime().as_millis() as u64;
         self.transfers.change(
             id,
             TransferChange::LinkReady {
                 url: format!("{LINK_PREFIX}{ticket}"),
-                expires_at_ms: now_ms() + lifetime.as_millis() as u64,
+                expires_at_ms,
             },
         );
         self.transfers.state(id, recipient, RecipientState::Waiting);
-        let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<()>(4);
+        // true: a request completed; false: a request ended (completed or not).
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<bool>(4);
         let mut served = false;
         let mut expired = false;
+        let mut in_flight = 0usize;
         loop {
+            // Past the deadline, downloads already running may finish.
+            if expired && in_flight == 0 {
+                break;
+            }
+            // Checked against the wall clock the UI shows, a minute at a time:
+            // the monotonic clock stops while the device sleeps.
+            let left = Duration::from_millis(expires_at_ms.saturating_sub(now_ms()))
+                .min(Duration::from_secs(60));
             tokio::select! {
                 () = cancelled(&mut cancel) => break,
-                () = n0_future::time::sleep_until(deadline) => {
-                    expired = true;
-                    break;
+                () = n0_future::time::sleep(left), if !expired => {
+                    expired = now_ms() >= expires_at_ms;
                 }
-                Some(()) = done_rx.recv() => {
-                    served = true;
-                    self.transfers.state(id, recipient, RecipientState::Done);
+                Some(completed) = done_rx.recv() => {
+                    if !completed {
+                        in_flight -= 1;
+                    } else {
+                        served = true;
+                        self.transfers.state(id, recipient, RecipientState::Done);
+                    }
                 }
                 msg = rx.recv() => match msg {
                     Some(ProviderMessage::ObserveRequestReceived(msg)) => {
                         msg.tx.send(Err(AbortReason::Permission)).await.ok();
                     }
                     Some(ProviderMessage::GetRequestReceived(msg)) => {
-                        if msg.request.hash != content.root {
+                        if expired || msg.request.hash != content.root {
                             msg.tx.send(Err(AbortReason::Permission)).await.ok();
                             continue;
                         }
                         msg.tx.send(Ok(())).await.ok();
+                        in_flight += 1;
                         self.transfers.state(id, recipient, RecipientState::Transferring);
                         // shortcut: any completed request counts as a download, including a
                         // receiver's metadata request; count bytes if this misleads.
@@ -1001,9 +1014,10 @@ impl Inner {
                         n0_future::task::spawn(async move {
                             while let Ok(Some(update)) = updates.recv().await {
                                 if matches!(update, iroh_blobs::provider::events::RequestUpdate::Completed(_)) {
-                                    let _ = done.send(()).await;
+                                    let _ = done.send(true).await;
                                 }
                             }
+                            let _ = done.send(false).await;
                         });
                     }
                     Some(_) => {}
@@ -1013,7 +1027,8 @@ impl Inner {
         }
         let _ = router.shutdown().await;
         endpoint.close().await;
-        // A link downloaded before its deadline succeeded; only an unserved one expires.
+        // A link downloaded before its deadline (or finishing past it) succeeded;
+        // only an unserved one expires.
         Ok(if served {
             RecipientState::Done
         } else if expired {
