@@ -410,14 +410,58 @@ pub fn export_bindings(path: &str) {
         .expect("bindings export");
 }
 
+/// Logs to the console (logcat on Android) and to a file in the app's log
+/// folder. The core logs through `tracing`, forwarded here by its `log` feature.
+fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
+    let ours = if cfg!(debug_assertions) {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
+    };
+    tauri_plugin_log::Builder::new()
+        .level(log::LevelFilter::Info)
+        .level_for("waft_core", ours)
+        .level_for("waft_lib", ours)
+        // iroh enters a span on every packet; those lines say nothing.
+        .level_for("tracing::span", log::LevelFilter::Off)
+        .format(|out, message, record| {
+            out.finish(format_args!(
+                "{} {:<5} {}: {message}",
+                tauri_plugin_log::TimezoneStrategy::UseLocal.get_now(),
+                record.level(),
+                record.target(),
+            ))
+        })
+        .targets([
+            Target::new(TargetKind::Stdout),
+            Target::new(TargetKind::LogDir { file_name: None }),
+        ])
+        .max_file_size(4_000_000)
+        .rotation_strategy(RotationStrategy::KeepOne)
+        .build()
+}
+
+/// Writes every panic, with a backtrace, to the log file as well as stderr.
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        log::error!("panic: {info}\n{backtrace}");
+        previous(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
     firewall::exit_if_helper();
 
+    log_panics();
     let builder = specta_builder();
 
-    #[cfg(debug_assertions)]
+    // Desktop only: on Android the relative path is read-only and the export panics.
+    #[cfg(all(debug_assertions, desktop))]
     export_bindings("../src/core/bindings.ts");
 
     // Dev only: a second instance with its own state and device key, for
@@ -440,6 +484,7 @@ pub fn run() {
         })),
     };
     let app = app
+        .plugin(logging())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
@@ -478,6 +523,7 @@ pub fn run() {
                             if matches!(event, CoreEvent::Contacts(_) | CoreEvent::Settings(_)) {
                                 platform.set_presence(wants_presence(&watched));
                             }
+                            log::debug!(target: "waft_lib::events", "{event:?}");
                             let _ = CoreUpdate(event).emit(&handle);
                         }
                         Err(RecvError::Lagged(_)) => continue,

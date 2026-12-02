@@ -12,3 +12,6 @@ src/wasm/pkg/
 public/wasm/
 *.jks
 *.keystore
+
+# Logs saved by scripts/android-debug.sh
+.waft-logs/
