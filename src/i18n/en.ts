@@ -243,7 +243,8 @@ export const en = {
 	'contacts.add.nearbyReasonWifi': 'Are you both on the same Wi-Fi?',
 	'contacts.add.nearbyReasonOpen': 'Is Waft open on their device?',
 	'contacts.add.nearbyReasonVisible': 'Is their Nearby set to Everyone?',
-	'contacts.add.nearbyReasonNetwork': 'Some guest and work networks block it.',
+	'contacts.add.nearbyReasonNetwork':
+		'A VPN, or some guest and work networks, can block it.',
 	'contacts.add.pairWithCode': 'Pair with a code',
 	'contacts.add.shareInvite': 'Share an invite link',
 	'contacts.request.title': 'Pair request',
