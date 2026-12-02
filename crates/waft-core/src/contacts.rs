@@ -269,13 +269,23 @@ impl Contacts {
     /// Marks a contact online on `conn` and takes in its profile. When both
     /// devices dial at once there are two links; both sides keep the one the
     /// lower device id dialed (`preferred`) and close the other.
-    fn connected(&self, peer: EndpointId, conn: Connection, profile: Profile, preferred: bool) {
+    /// Records `conn` as `peer`'s link and its profile; true when `conn` is a
+    /// link to watch (not the one already kept, nor a losing duplicate).
+    fn connected(
+        &self,
+        peer: EndpointId,
+        conn: Connection,
+        profile: Profile,
+        preferred: bool,
+    ) -> bool {
         if self.by_peer(peer).is_none_or(|c| c.blocked) {
-            return;
+            return false;
         }
-        {
+        let kept = {
             let mut links = lock(&self.links);
             match links.get(&peer) {
+                // A new Hello on the live link (a changed name or photo): keep it as is.
+                Some((old, _)) if old.stable_id() == conn.stable_id() => false,
                 Some((old, old_preferred))
                     if old.close_reason().is_none() && old.stable_id() != conn.stable_id() =>
                 {
@@ -285,15 +295,18 @@ impl Contacts {
                     if keep_new(preferred, *old_preferred) {
                         old.close(0u32.into(), b"duplicate");
                         links.insert(peer, (conn, preferred));
+                        true
                     } else {
                         conn.close(0u32.into(), b"duplicate");
+                        false
                     }
                 }
                 _ => {
                     links.insert(peer, (conn, preferred));
+                    true
                 }
             }
-        }
+        };
         let _ = self.update(&ContactId(peer.to_string()), |c| {
             c.online = true;
             c.last_seen_ms = Some(now_ms());
@@ -305,6 +318,7 @@ impl Contacts {
                 c.name = name;
             }
         });
+        kept
     }
 
     /// Marks a contact offline when its current link closes.
@@ -322,6 +336,15 @@ impl Contacts {
             c.online = false;
             c.last_seen_ms = Some(now_ms());
         });
+    }
+
+    /// Every live control connection, one per online contact.
+    pub(crate) fn live_links(&self) -> Vec<Connection> {
+        lock(&self.links)
+            .values()
+            .map(|(c, _)| c.clone())
+            .filter(|c| c.close_reason().is_none())
+            .collect()
     }
 
     /// Closes the live connection to `peer` (block, forget).
@@ -919,8 +942,12 @@ impl Inner {
         dialed: bool,
     ) {
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
-        self.contacts
-            .connected(peer, conn.clone(), profile, lower_dialed);
+        if !self
+            .contacts
+            .connected(peer, conn.clone(), profile, lower_dialed)
+        {
+            return;
+        }
         let inner = Arc::downgrade(self);
         if dialed {
             n0_future::task::spawn(crate::control::serve(inner.clone(), conn.clone()));
@@ -975,6 +1002,22 @@ impl Inner {
             Reply::Hello(profile) => Some(profile),
             _ => None,
         })
+    }
+
+    /// Tells every contact online now this device's new name or photo; the
+    /// others get it when they next connect.
+    pub(crate) fn announce_to_contacts(self: &Arc<Self>) {
+        let links = self.contacts.live_links();
+        log::debug!("telling {} online contacts the new profile", links.len());
+        for conn in links {
+            let inner = self.clone();
+            n0_future::task::spawn(async move {
+                let hello = Request::Hello(inner.profile());
+                if let Err(e) = inner.ask_profile(&conn, &hello).await {
+                    log::debug!("a contact missed the new profile: {e}");
+                }
+            });
+        }
     }
 
     async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<()> {

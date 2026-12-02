@@ -254,6 +254,9 @@ impl Platform for AppPlatform {
 
     fn notify(&self, notification: Notification) {
         // The user is looking at the app; the UI already shows it.
+        #[cfg(target_os = "android")]
+        let focused = crate::android::is_foreground();
+        #[cfg(not(target_os = "android"))]
         let focused = self
             .app
             .get_webview_window("main")
@@ -299,15 +302,11 @@ impl Platform for AppPlatform {
         use waft_core::{ItemData, ItemSource};
         Box::pin(async move {
             match source {
-                // TODO(waft): send a picked folder (a SAF tree URI, which has no
-                // descriptor to open).
-                ItemSource::Path { path }
-                    if path.starts_with("content://")
-                        && path.contains("/tree/")
-                        && !path.contains("/document/") =>
-                {
-                    Err(CoreError::Unimplemented {
-                        feature: "sending folders on Android".into(),
+                // `describe_paths` sends a picked folder as its files; a tree
+                // itself has no descriptor to open.
+                ItemSource::Path { path } if crate::android::is_tree(&path) => {
+                    Err(CoreError::InvalidInput {
+                        reason: "a folder is sent as the files in it".into(),
                     })
                 }
                 ItemSource::Path { path } if path.starts_with("content://") => {

@@ -4,6 +4,7 @@ import {
 	type HistoryEntry,
 	HistoryList,
 } from '@/components/sections/HistoryList'
+import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,18 +20,20 @@ import {
 	type Contact,
 	errorMessage,
 	type HistoryEntry as HistoryRecord,
+	type Recipient,
 	type Route,
 	type TransferOutcome,
 	useClient,
 	useContacts,
 	useHistory,
+	useTransfers,
 } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
 import { itemsTitle, toFace } from '@/lib/format'
-import { IS_MOBILE, IS_WEB } from '@/lib/platform'
+import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 
-// Only desktop shells can show a file in its folder.
-const CAN_REVEAL = !IS_WEB && !IS_MOBILE
+// Desktop shows a file in its folder; Android opens it (it has no "reveal").
+const CAN_REVEAL = !IS_WEB && !IS_IOS
 
 const tones = {
 	completed: 'success',
@@ -61,9 +64,9 @@ function statusOf(
 	return rec.route ? `${status} · ${t(routeKeys[rec.route])}` : status
 }
 
-/** Who a finished transfer was with, as a face. */
+/** Who a transfer was with, as a face. */
 function peerOf(
-	record: HistoryRecord,
+	record: { recipients: Recipient[]; peerName?: string | null },
 	contacts: Contact[],
 	t: ReturnType<typeof useTranslation>['t']
 ) {
@@ -87,6 +90,11 @@ export function HistoryPage2() {
 	const { data: records, error } = useHistory()
 	const devices = useContacts().data ?? []
 	const client = useClient()
+	// Receives (and sends started elsewhere) show here until they finish.
+	const transfers = useTransfers()
+	const running = Object.values(transfers)
+		.filter((v) => !v.outcome)
+		.sort((a, b) => b.startedAtMs - a.startedAtMs)
 	const [openId, setOpenId] = useState<string | null>(null)
 	const open = records?.find((r) => r.id === openId)
 	const canResend = !!open?.sources.length
@@ -130,7 +138,39 @@ export function HistoryPage2() {
 					{error}
 				</StatusNotice>
 			)}
-			{records && groups.length === 0 ? (
+			{running.length > 0 && (
+				<section className="flex flex-col gap-3">
+					<h2 className="px-1 font-medium text-muted-foreground text-xs">
+						{t('history.inProgress')}
+					</h2>
+					{running.map((v) => (
+						<div
+							key={v.id}
+							className="flex items-center gap-2 rounded-3xl bg-muted/60 p-3"
+						>
+							<div className="min-w-0 flex-1">
+								<RecipientProgress
+									recipients={[
+										{
+											contact: peerOf(v, devices, t),
+											value: v.total ? Math.floor((v.done / v.total) * 100) : 0,
+											status: itemsTitle(v.items),
+										},
+									]}
+								/>
+							</div>
+							<Button
+								size="sm"
+								variant="ghost"
+								onClick={() => act(() => client.cancelTransfer(v.id))}
+							>
+								{t('sendScreen.cancel')}
+							</Button>
+						</div>
+					))}
+				</section>
+			)}
+			{records && groups.length === 0 && running.length === 0 ? (
 				<StatusNotice tone="info" title={t('history.empty.title')}>
 					{t('history.empty.description')}
 				</StatusNotice>
@@ -167,7 +207,9 @@ export function HistoryPage2() {
 										variant="secondary"
 										onClick={() => act(() => client.revealInFolder(revealPath))}
 									>
-										{t('history.showInFolder')}
+										{t(
+											IS_ANDROID ? 'receiveScreen.open' : 'history.showInFolder'
+										)}
 									</Button>
 								)}
 								<Button

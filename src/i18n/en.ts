@@ -40,7 +40,7 @@ export const en = {
 	'sendScreen.tabLink': 'Link',
 	'sendScreen.tabCode': 'Wormhole code',
 	'sendScreen.codeNote':
-		'Type this code in any Magic Wormhole app, like `wormhole receive`. It works once, while this screen is open.',
+		'Type this code in any Magic Wormhole app, such as wormhole receive. It works once, while this screen is open.',
 	'sendScreen.codeTitle': 'Sending by code',
 	'sendScreen.someoneWithCode': 'Someone with the code',
 	'sendScreen.newCode': 'New code',
@@ -133,6 +133,7 @@ export const en = {
 
 	// History
 	'history.title': 'History',
+	'history.inProgress': 'In progress',
 	'history.loadFailed': "Couldn't load history",
 	'history.empty.title': 'Nothing sent or received yet',
 	'history.empty.description': 'Files you send and receive show up here.',
@@ -219,6 +220,10 @@ export const en = {
 	'contacts.add.join': 'Add',
 	'contacts.add.copied': 'Copied',
 	'contacts.add.added': '{name} added',
+	'externalLink.pairTitle': 'Pair with this invite?',
+	'externalLink.pairBody':
+		"Only pair with someone you know. They'll see when this device is online and can send you files.",
+	'externalLink.pair': 'Pair',
 	'contacts.add.deviceAdded': '{name} added to your devices',
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',
@@ -242,7 +247,8 @@ export const en = {
 	'contacts.add.nearbyReasonWifi': 'Are you both on the same Wi-Fi?',
 	'contacts.add.nearbyReasonOpen': 'Is Waft open on their device?',
 	'contacts.add.nearbyReasonVisible': 'Is their Nearby set to Everyone?',
-	'contacts.add.nearbyReasonNetwork': 'Some guest and work networks block it.',
+	'contacts.add.nearbyReasonNetwork':
+		'A VPN, or some guest and work networks, can block it.',
 	'contacts.add.pairWithCode': 'Pair with a code',
 	'contacts.add.shareInvite': 'Share an invite link',
 	'contacts.request.title': 'Pair request',

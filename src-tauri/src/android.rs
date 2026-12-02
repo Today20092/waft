@@ -2,6 +2,7 @@
 //! `gen/android/app/src/main/java/app/usewaft/android/`) and receives its
 //! callbacks over JNI.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use jni::JNIEnv;
@@ -65,6 +66,24 @@ pub fn set_background_service(active: bool, transfer: bool) -> bool {
             eprintln!("waft: background service: {err}");
             false
         }
+    }
+}
+
+#[derive(Serialize)]
+struct ThemeArgs {
+    theme: &'static str,
+}
+
+/// Dark or light status and navigation bar icons, to match the app's theme
+/// (Android follows only the system's on its own).
+pub fn set_theme(theme: waft_core::Theme) {
+    let theme = match theme {
+        waft_core::Theme::Light => "light",
+        waft_core::Theme::Dark => "dark",
+        waft_core::Theme::System => "system",
+    };
+    if let Err(err) = call::<serde_json::Value>("setTheme", ThemeArgs { theme }) {
+        eprintln!("waft: system bar theme: {err}");
     }
 }
 
@@ -154,6 +173,23 @@ pub fn open_file(uri: &str) -> waft_core::Result<std::fs::File> {
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Whether `uri` names a picked folder (a SAF tree) rather than one document.
+pub fn is_tree(uri: &str) -> bool {
+    uri.starts_with("content://") && uri.contains("/tree/") && !uri.contains("/document/")
+}
+
+/// The files inside a picked folder, named by their path under it
+/// ("Trip/sub/a.jpg") and read through their own document URIs.
+pub fn list_tree(uri: &str) -> waft_core::Result<Vec<SendItem>> {
+    let items = call::<Picked>("listTree", OpenArgs { uri })?.items;
+    if items.is_empty() {
+        return Err(CoreError::InvalidInput {
+            reason: "that folder has no files in it".into(),
+        });
+    }
+    Ok(items)
+}
+
 /// Shows what a receive saved: a file or picked folder in whatever app views
 /// it, and [`DOWNLOADS`] in the Downloads app.
 pub fn open_received(uri: &str) -> waft_core::Result<()> {
@@ -206,4 +242,34 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
         Ok(items) => crate::external::offer(APP.get(), items),
         Err(err) => eprintln!("waft: bad shared items: {err}"),
     }
+}
+
+/// Called by `WaftPlugin` with a `waft://` link another app opened.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeLinkOpened(
+    mut env: JNIEnv,
+    _this: JObject,
+    url: JString,
+) {
+    if let Ok(url) = env.get_string(&url) {
+        crate::external::offer_link(APP.get(), String::from(url));
+    }
+}
+
+/// Whether the app is on screen, from `WaftPlugin`'s resume and pause
+/// (tao reports neither visibility nor focus on Android).
+static FOREGROUND: AtomicBool = AtomicBool::new(false);
+
+pub fn is_foreground() -> bool {
+    FOREGROUND.load(Ordering::Relaxed)
+}
+
+/// Called by `WaftPlugin` when the app comes on screen or leaves it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
+    _env: JNIEnv,
+    _this: JObject,
+    foreground: jni::sys::jboolean,
+) {
+    FOREGROUND.store(foreground != 0, Ordering::Relaxed);
 }

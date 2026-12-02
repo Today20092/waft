@@ -753,23 +753,33 @@ impl Inner {
         let mut chunked = 0;
         #[cfg(not(target_family = "wasm"))]
         let mut by_descriptor = Vec::new();
+        // Two items with one name (two picked "a.jpg"s, a provider folder with
+        // twins) would overwrite each other on arrival: later ones are numbered.
+        let mut seen = std::collections::HashSet::new();
         for item in items {
             let name = item.name.trim();
             if name.is_empty() || name.contains('\\') {
                 return Err(CoreError::invalid("an item needs a plain name"));
             }
+            let mut unique = name.to_owned();
+            let mut n = 2;
+            while !seen.insert(unique.clone()) {
+                unique = numbered(name, n);
+                n += 1;
+            }
+            let name = unique.as_str();
             let data = self.platform.read_item(item.source.clone()).await?;
-            // A browser file inside a picked folder is named by its path
-            // ("Trip/a.jpg") and shows as one item, the folder.
-            let top = match &data {
-                ItemData::Bytes(_) | ItemData::Chunks { .. } if name.contains('/') => {
-                    safe_relative_path(name)?;
-                    name.split('/').next().unwrap_or(name)
-                }
-                _ if name.contains('/') => {
+            // A file inside a picked folder (a browser `File`, an Android
+            // document) is named by its path ("Trip/a.jpg") and shows as one
+            // item, the folder. A path walks its own folder instead.
+            let top = if name.contains('/') {
+                if matches!(data, ItemData::Path(_)) {
                     return Err(CoreError::invalid("an item needs a plain name"));
                 }
-                _ => name,
+                safe_relative_path(name)?;
+                name.split('/').next().unwrap_or(name)
+            } else {
+                name
             };
             let mut size = 0;
             match data {
@@ -801,9 +811,11 @@ impl Inner {
                 #[cfg(not(target_family = "wasm"))]
                 ItemData::File(file) => {
                     size = file.metadata().map_err(CoreError::platform)?.len();
+                    // A picked folder's files are copied in and closed: held open
+                    // for the whole send, thousands of them run out of descriptors.
                     let in_place = match descriptor_path(&file) {
-                        Some(path) => add_file(store, path).await.ok(),
-                        None => None,
+                        Some(path) if !name.contains('/') => add_file(store, path).await.ok(),
+                        _ => None,
                     };
                     let tag = match in_place {
                         Some(tag) => {
@@ -956,6 +968,10 @@ impl Inner {
                     },
                 ),
                 Reply::Done => return Ok(RecipientState::Done),
+                // They stopped it on purpose: a "no", which the Outbox doesn't retry.
+                Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
+                    return Ok(RecipientState::Declined);
+                }
                 other => return Err(receiver_stopped(other)),
             }
         }
@@ -1408,7 +1424,10 @@ impl Inner {
             None if visible && self.nearby.lists(peer) => Recipient::Nearby {
                 device_id: peer.to_string(),
             },
-            _ => return None,
+            _ => {
+                log::warn!("offer refused: not from a contact or a listed Nearby device");
+                return None;
+            }
         };
         // The fallback address must be the device we're talking to.
         if offer.addr.id != peer {
@@ -1422,12 +1441,16 @@ impl Inner {
         if offer.items.is_empty() || !named_safely {
             return None;
         }
-        let conn = self
-            .blob_conn(Some((peer, offer.addr.clone())))
+        let listed = async {
+            let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
+            self.fetch_listing(&conn, root).await
+        };
+        let (items, total) = listed
             .await
+            .inspect_err(|e| log::warn!("offer refused: couldn't read its list of files: {e}"))
             .ok()?;
-        let (items, total) = self.fetch_listing(&conn, root).await.ok()?;
         if items != offer.items {
+            log::warn!("offer refused: its list of files doesn't match what it holds");
             return None;
         }
         let sender = match &contact {
@@ -1463,6 +1486,7 @@ impl Inner {
     ) {
         let peer = conn.remote_id();
         let Some(slot) = self.transfers.reserve_offer(&peer.to_string()) else {
+            log::warn!("offer refused: too many offers waiting");
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1482,6 +1506,7 @@ impl Inner {
         // A local id: the sender's id names its own transfer, not this one.
         let id = TransferId::random();
         let Ok(mut cancel) = self.transfers.begin(&id, vec![peer.to_string()]) else {
+            log::warn!("offer refused: couldn't start the receive");
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1545,7 +1570,7 @@ impl Inner {
                 reason: "failed".into(),
             },
             TransferOutcome::Cancelled | TransferOutcome::Expired => Reply::Failed {
-                reason: "cancelled".into(),
+                reason: RECEIVER_CANCELLED.into(),
             },
         };
         let _ = wire::write(&mut send, &reply).await;
@@ -2154,7 +2179,10 @@ impl Inner {
             }
         }
         let replace = self.ask_conflict(id, &taken, cancel).await?;
-        let mut saved = Vec::new();
+        let mut saved: Vec<std::path::PathBuf> = Vec::new();
+        // Files with the same content share one blob, which the first save
+        // moves out of the store: later ones copy that saved file.
+        let mut first: HashMap<Hash, usize> = HashMap::new();
         for (name, hash) in &files {
             let mut target = at(name)?;
             if target.exists() {
@@ -2171,7 +2199,15 @@ impl Inner {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
             }
-            move_out(&self.node.store, *hash, &target).await?;
+            match first.get(hash) {
+                Some(&i) => {
+                    std::fs::copy(&saved[i], &target).map_err(CoreError::storage)?;
+                }
+                None => {
+                    move_out(&self.node.store, *hash, &target).await?;
+                    first.insert(*hash, saved.len());
+                }
+            }
             saved.push(target);
         }
         // One file: reveal the file itself; several: the folder they went to.
@@ -2420,6 +2456,9 @@ impl<F: FnOnce()> Drop for Defer<F> {
 /// Why a send ended when the receiver's side went wrong. A peer controls its
 /// replies, the parse errors they cause and its reason for closing, so none of
 /// that reaches the UI or a notification.
+/// What a receiver reports when its person cancelled the receive.
+const RECEIVER_CANCELLED: &str = "cancelled";
+
 fn receiver_stopped<T>(_: T) -> CoreError {
     CoreError::network("the receiving device stopped")
 }

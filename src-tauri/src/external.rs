@@ -46,6 +46,36 @@ pub fn take() -> Vec<SendItem> {
         .unwrap_or_default()
 }
 
+/// A `waft://` link opened from outside (a scanned QR code, a tapped link).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ExternalLink(pub String);
+
+/// The link that launched the app, until the UI first asks; `None` after.
+static PENDING_LINK: Mutex<Option<Option<String>>> = Mutex::new(Some(None));
+
+// shortcut: only Android opens waft:// links; desktop needs the deep-link plugin.
+#[cfg(target_os = "android")]
+pub fn offer_link(app: Option<&AppHandle>, url: String) {
+    let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
+    match (pending.as_mut(), app) {
+        (None, Some(app)) => {
+            let _ = ExternalLink(url).emit(app);
+        }
+        // Only the latest matters: it is what the person just opened.
+        (Some(slot), _) => *slot = Some(url),
+        (None, None) => {}
+    }
+}
+
+/// The link that launched the app, if any. After this, links arrive as events.
+pub fn take_link() -> Option<String> {
+    PENDING_LINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .flatten()
+}
+
 /// Offers dropped files and folders, one at a time so that one the core can't
 /// read doesn't take the others with it.
 #[cfg(desktop)]

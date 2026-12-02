@@ -26,6 +26,11 @@ export type WaftClient = {
 	 * app (the shell's `ExternalItems`). Returns the unsubscribe function.
 	 */
 	onExternalItems(listener: (items: SendItem[]) => void): () => void
+	/**
+	 * Calls `listener` with each `waft://` link opened from outside (a scanned
+	 * QR code). Returns the unsubscribe function.
+	 */
+	onExternalLink(listener: (url: string) => void): () => void
 }
 
 /** A failed core call. `error.kind` says what went wrong. */

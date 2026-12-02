@@ -154,19 +154,19 @@ pub(crate) fn transport() -> QuicTransportConfig {
     match mobile_keep_alive() {
         // Presence holds one control connection per contact; keep it from idling out.
         None => builder.keep_alive_interval(Duration::from_secs(10)),
+        // iroh caps each path at a 5 s ping and 15 s idle (it ignores larger
+        // per-path values with a warning); these are the connection's.
         Some((ping, idle)) => builder
             .keep_alive_interval(ping)
-            .default_path_keep_alive_interval(ping)
-            .max_idle_timeout(Some(idle.try_into().expect("idle timeout fits")))
-            .default_path_max_idle_timeout(idle),
+            .max_idle_timeout(Some(idle.try_into().expect("idle timeout fits"))),
     }
     .build()
 }
 
-/// Android's (keep-alive, idle timeout). iroh pings every path each 5 s, which
-/// keeps the radio awake on mobile data; Android pings each 20 s (under common
-/// 30 s NAT mapping timeouts) and so shows a vanished contact offline after
-/// 45 s instead of 30 s. Desktop keeps iroh's defaults (fast path failover).
+/// Android's connection (keep-alive, idle timeout): a 20 s ping (under common
+/// 30 s NAT mapping timeouts), so a vanished contact shows offline after 45 s
+/// instead of 30 s. iroh still pings each path every 5 s, which it doesn't let
+/// us raise. Desktop keeps iroh's defaults (fast path failover).
 // shortcut: keyed on the OS, not the route; a connection's keep-alive is fixed once it opens.
 fn mobile_keep_alive() -> Option<(Duration, Duration)> {
     cfg!(target_os = "android").then_some((Duration::from_secs(20), Duration::from_secs(45)))

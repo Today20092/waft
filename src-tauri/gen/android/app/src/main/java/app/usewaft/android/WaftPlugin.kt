@@ -5,6 +5,7 @@ import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -24,6 +25,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.core.view.WindowCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -44,6 +46,11 @@ class PickArgs {
 class ActiveArgs {
   var active: Boolean = false
   var transfer: Boolean = false
+}
+
+@InvokeArg
+class ThemeArgs {
+  var theme: String = "system"
 }
 
 @InvokeArg
@@ -77,6 +84,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; a JSON array of SendItems another app shared. */
   private external fun nativeItemsShared(json: String)
 
+  /** Implemented in Rust; a `waft://` link another app opened. */
+  private external fun nativeLinkOpened(url: String)
+
+  /** Implemented in Rust; whether the app is on screen (it skips notifications then). */
+  private external fun nativeForeground(foreground: Boolean)
+
   private val handler = Handler(Looper.getMainLooper())
   private val notifyNetwork = Runnable { nativeNetworkChanged() }
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -91,6 +104,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     activity.getSystemService(ConnectivityManager::class.java)
       .registerDefaultNetworkCallback(callback)
     networkCallback = callback
+    // Loaded once the activity is already on screen, after its first onResume.
+    nativeForeground(true)
     handleShare(activity.intent)
   }
 
@@ -110,6 +125,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   override fun onNewIntent(intent: Intent) = handleShare(intent)
 
   private fun handleShare(intent: Intent?) {
+    if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "waft") {
+      val url = intent.data.toString()
+      intent.action = null
+      nativeLinkOpened(url)
+      return
+    }
     val uris = when (intent?.action) {
       Intent.ACTION_SEND ->
         listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
@@ -193,6 +214,68 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     response.put("uri", uri?.toString())
     invoke.resolve(response)
   }
+
+  /**
+   * The files inside a picked folder (a tree URI) as SendItems named by their
+   * path ("Trip/sub/a.jpg"), each read through its own document URI. The
+   * tree's persisted grant covers them, so an Outbox send can read them later.
+   */
+  @Command
+  fun listTree(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenArgs::class.java)
+    try {
+      val tree = Uri.parse(args.uri)
+      val rootId = DocumentsContract.getTreeDocumentId(tree)
+      val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+      var top = "Folder"
+      activity.contentResolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0)?.let { name -> top = plain(name) } }
+      val columns = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+        DocumentsContract.Document.COLUMN_SIZE,
+        DocumentsContract.Document.COLUMN_FLAGS,
+      )
+      val items = JSONArray()
+      val pending = ArrayDeque(listOf(rootId to top))
+      while (pending.isNotEmpty()) {
+        val (id, path) = pending.removeFirst()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+        val files = mutableListOf<Pair<String, JSONObject>>()
+        activity.contentResolver.query(children, columns, null, null, null)?.use { c ->
+          while (c.moveToNext()) {
+            val childId = c.getString(0) ?: continue
+            val name = c.getString(1)?.let(::plain)?.takeIf { it != "." && it != ".." } ?: continue
+            if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+              pending.add(childId to "$path/$name")
+              continue
+            }
+            // A Google Doc and the like has no bytes to open: sending it would fail the lot.
+            if (c.getInt(4) and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT != 0) continue
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
+            val source = JSONObject().put("kind", "path").put("path", uri.toString())
+            files.add(
+              name to JSONObject()
+                .put("name", "$path/$name")
+                .put("size", if (c.isNull(3)) 0L else c.getLong(3))
+                .put("source", source),
+            )
+          }
+        }
+        // By name, as desktop lists a folder.
+        files.sortedBy { it.first.lowercase() }.forEach { items.put(it.second) }
+      }
+      val response = JSObject()
+      response.put("items", items)
+      invoke.resolve(response)
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "could not read ${args.uri}")
+    }
+  }
+
+  /** A name the core accepts as one path part. */
+  private fun plain(name: String) = name.replace('/', '_').replace('\\', '_')
 
   /** Opens a content URI to send; Rust takes ownership of the descriptor. */
   @Command
@@ -396,6 +479,32 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(response)
   }
 
+  /** The app's theme setting: "light", "dark" or "system". */
+  private var theme = "system"
+
+  /** Dark icons on a light app, light ones on a dark app, in the system bars. */
+  @Command
+  fun setTheme(invoke: Invoke) {
+    theme = invoke.parseArgs(ThemeArgs::class.java).theme
+    applyTheme()
+    invoke.resolve()
+  }
+
+  private fun applyTheme() {
+    val dark = when (theme) {
+      "dark" -> true
+      "light" -> false
+      else -> (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
+    }
+    activity.runOnUiThread {
+      WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
+      }
+    }
+  }
+
   @Command
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
@@ -416,8 +525,19 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /// A service start Android refused while the app was in the background.
   private var pendingService: Intent? = null
 
+  override fun onPause(activity: AppCompatActivity) {
+    super.onPause(activity)
+    nativeForeground(false)
+  }
+
+  /** The system's dark mode flipped while the app was open. */
+  override fun onConfigurationChanged(newConfig: Configuration) = applyTheme()
+
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
+    nativeForeground(true)
+    // The system theme may have flipped while away ("system" follows it).
+    applyTheme()
     val intent = pendingService ?: return
     pendingService = null
     try {
