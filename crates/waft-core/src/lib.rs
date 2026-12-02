@@ -360,9 +360,14 @@ impl Core {
         let _rt = self.rt();
         let before = self.inner.settings.get();
         let settings = self.inner.settings.patch(patch)?;
+        let profile_changed =
+            settings.device_name != before.device_name || settings.photo != before.photo;
+        if profile_changed {
+            self.inner.announce_to_contacts();
+        }
         if settings.discoverability != before.discoverability {
             self.inner.apply_discoverability(settings.discoverability)?;
-        } else if settings.device_name != before.device_name || settings.photo != before.photo {
+        } else if profile_changed {
             #[cfg(not(target_family = "wasm"))]
             self.inner.announce_profile();
         }

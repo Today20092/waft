@@ -1115,6 +1115,41 @@ async fn a_browser_receive_streams_each_file_into_the_sink() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_online_contact_sees_a_new_name_at_once() {
+    let (a, b) = paired().await;
+    let patch = SettingsPatch {
+        device_name: Some("Renamed".into()),
+        ..Default::default()
+    };
+    b.core.patch_settings(patch).unwrap();
+    let b_id = b.id();
+    a.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.id == b_id && c.name == "Renamed" && c.online)
+    })
+    .await;
+
+    // Also once both have dialed each other again after a restart.
+    let b = b.restart().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let patch = SettingsPatch {
+        device_name: Some("Again".into()),
+        ..Default::default()
+    };
+    b.core.patch_settings(patch).unwrap();
+    a.until(|core| {
+        core.contacts()
+            .iter()
+            .any(|c| c.id == b_id && c.name == "Again" && c.online)
+    })
+    .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_contact_can_offer_the_same_files_twice() {
     let (a, mut b) = paired().await;
     a.core.set_contact_trusted(&b.id(), true).unwrap();
