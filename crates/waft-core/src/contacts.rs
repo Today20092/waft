@@ -276,6 +276,8 @@ impl Contacts {
         {
             let mut links = lock(&self.links);
             match links.get(&peer) {
+                // A new Hello on the live link (a changed name or photo): keep it as is.
+                Some((old, _)) if old.stable_id() == conn.stable_id() => {}
                 Some((old, old_preferred))
                     if old.close_reason().is_none() && old.stable_id() != conn.stable_id() =>
                 {
@@ -322,6 +324,15 @@ impl Contacts {
             c.online = false;
             c.last_seen_ms = Some(now_ms());
         });
+    }
+
+    /// Every live control connection, one per online contact.
+    pub(crate) fn live_links(&self) -> Vec<Connection> {
+        lock(&self.links)
+            .values()
+            .map(|(c, _)| c.clone())
+            .filter(|c| c.close_reason().is_none())
+            .collect()
     }
 
     /// Closes the live connection to `peer` (block, forget).
@@ -975,6 +986,22 @@ impl Inner {
             Reply::Hello(profile) => Some(profile),
             _ => None,
         })
+    }
+
+    /// Tells every contact online now this device's new name or photo; the
+    /// others get it when they next connect.
+    pub(crate) fn announce_to_contacts(self: &Arc<Self>) {
+        let links = self.contacts.live_links();
+        log::debug!("telling {} online contacts the new profile", links.len());
+        for conn in links {
+            let inner = self.clone();
+            n0_future::task::spawn(async move {
+                let hello = Request::Hello(inner.profile());
+                if let Err(e) = inner.ask_profile(&conn, &hello).await {
+                    log::debug!("a contact missed the new profile: {e}");
+                }
+            });
+        }
     }
 
     async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
