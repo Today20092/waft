@@ -269,6 +269,9 @@ pub(crate) struct Transfers {
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<EndpointId, usize>>,
+    /// Descriptors the store reads through `/proc/self/fd/N`, per hash.
+    #[cfg(not(target_family = "wasm"))]
+    descriptors: Descriptors,
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
@@ -304,6 +307,8 @@ impl Transfers {
             platform,
             running: Mutex::new(HashMap::new()),
             checking: Mutex::new(HashMap::new()),
+            #[cfg(not(target_family = "wasm"))]
+            descriptors: Descriptors::default(),
             #[cfg(test)]
             link_lifetime: Mutex::new(LINK_LIFETIME),
         }
@@ -461,13 +466,12 @@ pub(crate) struct Content {
     _tags: Vec<TempTag>,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
-    /// Descriptors the store reads through `/proc/self/fd/N`: open while sent.
-    #[cfg(not(target_family = "wasm"))]
-    _open: Vec<std::fs::File>,
-    /// Entries read through those descriptors: dropped with them, since the
-    /// numbers get reused and would then point at some other file.
+    /// Entries read through descriptors held in `descriptors`: dropped with
+    /// them, since the numbers get reused and would then point at some other file.
     #[cfg(not(target_family = "wasm"))]
     by_descriptor: Vec<Hash>,
+    #[cfg(not(target_family = "wasm"))]
+    descriptors: Descriptors,
     #[cfg(not(target_family = "wasm"))]
     store: iroh_blobs::api::Store,
 }
@@ -481,10 +485,43 @@ impl Drop for Content {
         }
         // Release ours first, so `forget` sees only other holders' tags.
         self._tags.clear();
+        let hashes: Vec<Hash> = hashes
+            .into_iter()
+            .filter(|hash| self.descriptors.release(hash))
+            .collect();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let store = self.store.clone();
             rt.spawn(async move { forget(&store, hashes).await });
         }
+    }
+}
+
+/// Open descriptors per hash. Sends of one file share one store entry, which
+/// reads the first send's `/proc/self/fd/N`, so every descriptor stays open
+/// until the last send of that hash ends.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Default)]
+pub(crate) struct Descriptors(Arc<Mutex<HashMap<Hash, Vec<std::fs::File>>>>);
+
+#[cfg(not(target_family = "wasm"))]
+impl Descriptors {
+    fn hold(&self, hash: Hash, file: std::fs::File) {
+        lock(&self.0).entry(hash).or_default().push(file);
+    }
+
+    /// Lets go of one send's hold; true when it was the last.
+    fn release(&self, hash: &Hash) -> bool {
+        let mut map = lock(&self.0);
+        let Some(files) = map.get_mut(hash) else {
+            return true;
+        };
+        // Pop from the end: the first descriptor is the one the entry reads.
+        files.pop();
+        if files.is_empty() {
+            map.remove(hash);
+            return true;
+        }
+        false
     }
 }
 
@@ -652,8 +689,6 @@ impl Inner {
         let mut total = 0;
         let mut referenced = Vec::new();
         #[cfg(not(target_family = "wasm"))]
-        let mut open = Vec::new();
-        #[cfg(not(target_family = "wasm"))]
         let mut by_descriptor = Vec::new();
         for item in items {
             let name = item.name.trim();
@@ -700,7 +735,7 @@ impl Inner {
                     };
                     let tag = match in_place {
                         Some(tag) => {
-                            open.push(file);
+                            self.transfers.descriptors.hold(tag.hash(), file);
                             by_descriptor.push(tag.hash());
                             tag
                         }
@@ -744,9 +779,9 @@ impl Inner {
             _tags: tags,
             referenced,
             #[cfg(not(target_family = "wasm"))]
-            _open: open,
-            #[cfg(not(target_family = "wasm"))]
             by_descriptor,
+            #[cfg(not(target_family = "wasm"))]
+            descriptors: self.transfers.descriptors.clone(),
             #[cfg(not(target_family = "wasm"))]
             store: store.clone(),
         })
@@ -2093,8 +2128,8 @@ mod tests {
             total: 0,
             _tags: vec![tag],
             referenced: Vec::new(),
-            _open: Vec::new(),
             by_descriptor: vec![hash],
+            descriptors: Descriptors::default(),
             store: (*store).clone(),
         };
         drop(content);
@@ -2111,18 +2146,29 @@ mod tests {
     async fn overlapping_sends_of_one_file_keep_its_entry_until_both_end() {
         let store = iroh_blobs::store::mem::MemStore::new();
         let body = vec![7u8; 100_000];
-        let send = |tag: TempTag| Content {
-            root: tag.hash(),
-            items: Vec::new(),
-            total: 0,
-            by_descriptor: vec![tag.hash()],
-            _tags: vec![tag],
-            referenced: Vec::new(),
-            _open: Vec::new(),
-            store: (*store).clone(),
+        let descriptors = Descriptors::default();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let send = |tag: TempTag, file: &str| {
+            descriptors.hold(tag.hash(), std::fs::File::open(dir.join(file)).unwrap());
+            Content {
+                root: tag.hash(),
+                items: Vec::new(),
+                total: 0,
+                by_descriptor: vec![tag.hash()],
+                _tags: vec![tag],
+                referenced: Vec::new(),
+                descriptors: descriptors.clone(),
+                store: (*store).clone(),
+            }
         };
-        let first = send(store.add_bytes(body.clone()).temp_tag().await.unwrap());
-        let second = send(store.add_bytes(body).temp_tag().await.unwrap());
+        let first = send(
+            store.add_bytes(body.clone()).temp_tag().await.unwrap(),
+            "Cargo.toml",
+        );
+        let second = send(
+            store.add_bytes(body).temp_tag().await.unwrap(),
+            "src/lib.rs",
+        );
         let hash = first.root;
         drop(first);
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2130,6 +2176,10 @@ mod tests {
             store.blobs().has(hash).await.unwrap(),
             "the second send lost its entry"
         );
+        // The entry reads the first send's descriptor: it must still be open.
+        let held = lock(&descriptors.0)[&hash][0].metadata().unwrap().len();
+        let first_len = std::fs::metadata(dir.join("Cargo.toml")).unwrap().len();
+        assert_eq!(held, first_len, "the first send's descriptor was closed");
         drop(second);
         for _ in 0..100 {
             if !store.blobs().has(hash).await.unwrap() {
