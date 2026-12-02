@@ -40,7 +40,7 @@ export const en = {
 	'sendScreen.tabLink': 'Link',
 	'sendScreen.tabCode': 'Wormhole code',
 	'sendScreen.codeNote':
-		'Type this code in any Magic Wormhole app, like `wormhole receive`. It works once, while this screen is open.',
+		'Type this code in any Magic Wormhole app, such as wormhole receive. It works once, while this screen is open.',
 	'sendScreen.codeTitle': 'Sending by code',
 	'sendScreen.someoneWithCode': 'Someone with the code',
 	'sendScreen.newCode': 'New code',

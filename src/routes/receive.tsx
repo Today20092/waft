@@ -162,6 +162,10 @@ export function ReceivePage() {
 					onValueChange={(value) => setTicket(value)}
 					placeholder={t('receiveScreen.placeholder')}
 					aria-label={t('receiveScreen.linkLabel')}
+					enterKeyHint="go"
+					onKeyDown={(e) => {
+						if (e.key === 'Enter' && ticket.trim()) void receive()
+					}}
 				/>
 				{(IS_TAURI || CAN_PICK_FOLDER) && (
 					<div ref={saveTo} className="flex flex-col gap-2">
