@@ -253,7 +253,9 @@ export function SendPage() {
 	const codeError =
 		code?.error ??
 		(codeOutcome?.kind === 'failed'
-			? describeError(codeOutcome.error)
+			? codeOutcome.error.kind === 'wrongCode'
+				? t('sendScreen.codeWrong')
+				: describeError(codeOutcome.error)
 			: undefined)
 	// Someone typed the code and bytes move: follow it like a link download.
 	const shared =

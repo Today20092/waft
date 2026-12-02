@@ -1,10 +1,11 @@
 //! Words for new codes, from the PGP word list (public domain), which Magic
-//! Wormhole uses too: two-syllable words first, three-syllable words second.
+//! Wormhole uses too: a three-syllable ("odd") word first, then a two-syllable
+//! ("even") one, in the order of the Python reference's `_wordlist.py`.
 //! Receivers never check them; the whole code is the PAKE password.
 
 use crate::platform::random_bytes;
 
-const EVEN: &[&str] = &[
+const EVEN: [&str; 256] = [
     "aardvark",
     "absurd",
     "accrue",
@@ -263,7 +264,7 @@ const EVEN: &[&str] = &[
     "zulu",
 ];
 
-const ODD: &[&str] = &[
+const ODD: [&str; 256] = [
     "adroitness",
     "adviser",
     "aftermath",
@@ -522,14 +523,22 @@ const ODD: &[&str] = &[
     "yucatan",
 ];
 
-/// Two random words, `even-odd`, for after the nameplate.
+/// Two random words, `odd-even`, for after the nameplate. Each list has 256
+/// words, one per byte value.
 pub(super) fn pick() -> String {
     let [a, b] = random_bytes::<2>();
-    // A byte modulo a list of about 250 is close enough to uniform here: the
-    // PAKE allows one guess per code.
-    format!(
-        "{}-{}",
-        EVEN[a as usize % EVEN.len()],
-        ODD[b as usize % ODD.len()]
-    )
+    format!("{}-{}", ODD[usize::from(a)], EVEN[usize::from(b)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_is_an_odd_word_then_an_even_one() {
+        let words = pick();
+        let (first, second) = words.split_once('-').unwrap();
+        assert!(ODD.contains(&first), "{words}");
+        assert!(EVEN.contains(&second), "{words}");
+    }
 }

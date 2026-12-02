@@ -44,6 +44,8 @@ export const en = {
 	'sendScreen.codeTitle': 'Sending by code',
 	'sendScreen.someoneWithCode': 'Someone with the code',
 	'sendScreen.newCode': 'New code',
+	'sendScreen.codeWrong':
+		'Someone typed a wrong code. Codes work once, so make a new code.',
 	'shareLink.expires': 'Expires {time}',
 	'browserRelay.title': 'Browser transfers use a relay',
 	'browserRelay.body':

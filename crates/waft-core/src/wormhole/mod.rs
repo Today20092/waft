@@ -17,6 +17,7 @@ mod transit;
 mod words;
 mod zip;
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,6 +47,9 @@ const RELAY: &str = "transit.magic-wormhole.io:4001";
 /// How long a receive waits for the sender's side of the key exchange and its
 /// offer: a mistyped nameplate would otherwise wait for nobody.
 const OFFER_WAIT: Duration = Duration::from_secs(60);
+/// How often a receive tells Transfer it is still working while nothing
+/// arrives (connecting transit, unpacking a folder).
+const ALIVE_EVERY: Duration = Duration::from_secs(15);
 /// How much of a file goes in one transit record.
 const RECORD: usize = 256 * 1024;
 
@@ -168,6 +172,9 @@ enum Outgoing {
 
 impl Outgoing {
     fn of(mut files: Vec<OutFile>) -> Result<Self> {
+        if files.is_empty() {
+            return Err(CoreError::invalid("there is nothing to send"));
+        }
         if files.len() == 1 && !files[0].name.contains('/') {
             return Ok(Self::File(files.remove(0)));
         }
@@ -270,6 +277,7 @@ impl Wormhole {
                             offered,
                             theirs,
                             relay: servers.relay.clone(),
+                            answered: false,
                         }),
                         Err(error) => {
                             let _ = mailbox.send(&json!({ "error": error.to_string() })).await;
@@ -347,7 +355,7 @@ async fn send_on(
     let ack: Value = serde_json::from_slice(&out.pipe.read().await?)
         .map_err(|_| CoreError::network("the receiver's acknowledgement is malformed"))?;
     out.pipe.shutdown().await;
-    if ack["ack"] != "ok" || ack.get("sha256").is_some_and(|h| *h != sent.as_str()) {
+    if ack["ack"] != "ok" || ack["sha256"] != sent.as_str() {
         tracing::warn!(%ack, "wormhole: the receiver's checksum didn't match");
         return Err(CoreError::network(
             "the file arrived damaged at the other end",
@@ -467,12 +475,25 @@ impl Offered {
     }
 }
 
-/// An offer read from a sender, waiting to be taken.
+/// An offer read from a sender, waiting to be taken. Dropping it unanswered
+/// (a full disk, a cancel) turns the offer down, so the sender doesn't wait
+/// for an answer that never comes.
 pub(crate) struct Incoming {
     mailbox: mailbox::Mailbox,
     offered: Offered,
     theirs: Hints,
     relay: String,
+    answered: bool,
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        if !self.answered {
+            // What the Python CLI sends when its user says no.
+            self.mailbox
+                .send_on_drop(&json!({ "error": "transfer rejected" }));
+        }
+    }
 }
 
 impl Incoming {
@@ -482,6 +503,15 @@ impl Incoming {
         match &self.offered {
             Offered::File { name, size } => vec![(name.clone(), *size)],
             Offered::Folder { name, bytes, .. } => vec![(name.clone(), *bytes)],
+        }
+    }
+
+    /// The bytes the store must hold: a folder's zip and its unpacked files
+    /// are both there until the files are saved.
+    pub(crate) fn room(&self) -> u64 {
+        match &self.offered {
+            Offered::File { size, .. } => *size,
+            Offered::Folder { zip, bytes, .. } => zip.saturating_add(*bytes),
         }
     }
 
@@ -522,10 +552,12 @@ impl Incoming {
         self.mailbox
             .send(&json!({ "answer": { "file_ack": "ok" } }))
             .await?;
+        self.answered = true;
         let key = transit_key(&self.mailbox.key);
         tracing::debug!(theirs = ?self.theirs, "wormhole: answered, connecting transit");
-        let (mut pipe, route) =
-            transit::connect(key, Role::Receiver, listener, &self.theirs).await?;
+        // Transit has its own time limit; Transfer's idle one is for a stalled sender.
+        let connecting = transit::connect(key, Role::Receiver, listener, &self.theirs);
+        let (mut pipe, route) = alive_while(to, connecting).await?;
         on_route(route);
         match &self.offered {
             Offered::File { name, size } => {
@@ -546,7 +578,9 @@ impl Incoming {
                 files,
             } => {
                 let zip_tag = into_store(store, &mut pipe, *zip, (*bytes, *zip), to).await?;
-                unzip(store, &zip_tag, *zip, name, (*bytes, *files), to).await
+                // Unpacking a big file on slow storage pushes nothing for a while.
+                let unpacking = unzip(store, &zip_tag, *zip, name, (*bytes, *files), to);
+                alive_while(to, unpacking).await
             }
         }
     }
@@ -646,6 +680,22 @@ async fn unzip(
         push(to, Pushed::File { name, tag: tag? }).await?;
     }
     Ok(())
+}
+
+/// Runs `work`, pushing an empty progress step every [`ALIVE_EVERY`] so
+/// Transfer's idle timeout doesn't fire on this side's own slow steps.
+async fn alive_while<T>(to: &mpsc::Sender<Pushed>, work: impl Future<Output = T>) -> T {
+    let mut ticks = tokio::time::interval(ALIVE_EVERY);
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            _ = ticks.tick() => {
+                // A full channel already has news for Transfer.
+                let _ = to.try_send(Pushed::Bytes(0));
+            }
+        }
+    }
 }
 
 async fn push(to: &mpsc::Sender<Pushed>, pushed: Pushed) -> Result<()> {
@@ -752,6 +802,14 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn nothing_to_send_is_refused() {
+        assert!(matches!(
+            Outgoing::of(Vec::new()),
+            Err(CoreError::InvalidInput { .. })
+        ));
     }
 
     #[test]
