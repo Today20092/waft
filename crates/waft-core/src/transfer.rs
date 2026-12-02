@@ -479,6 +479,8 @@ impl Drop for Content {
         if hashes.is_empty() {
             return;
         }
+        // Release ours first, so `forget` sees only other holders' tags.
+        self._tags.clear();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let store = self.store.clone();
             rt.spawn(async move { forget(&store, hashes).await });
@@ -1965,10 +1967,16 @@ async fn move_out(
     Ok(())
 }
 
-/// Removes entries from the store at once, even ones GC still protects.
+/// Removes entries from the store at once, unless another send still holds
+/// one through a temp tag (two sends of the same file share its entry).
 #[cfg(not(target_family = "wasm"))]
 async fn forget(store: &iroh_blobs::api::Store, hashes: impl IntoIterator<Item = Hash>) {
-    let hashes = hashes.into_iter().collect();
+    let held: std::collections::HashSet<Hash> = match store.tags().list_temp_tags().await {
+        Ok(tags) => tags.map(|t| t.hash).collect().await,
+        // Unsure who holds what: keep everything, GC removes it later.
+        Err(_) => return,
+    };
+    let hashes = hashes.into_iter().filter(|h| !held.contains(h)).collect();
     let options = iroh_blobs::api::proto::BlobDeleteRequest {
         hashes,
         force: true,
@@ -2097,6 +2105,39 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the descriptor's entry is still in the store");
+    }
+
+    #[tokio::test]
+    async fn overlapping_sends_of_one_file_keep_its_entry_until_both_end() {
+        let store = iroh_blobs::store::mem::MemStore::new();
+        let body = vec![7u8; 100_000];
+        let send = |tag: TempTag| Content {
+            root: tag.hash(),
+            items: Vec::new(),
+            total: 0,
+            by_descriptor: vec![tag.hash()],
+            _tags: vec![tag],
+            referenced: Vec::new(),
+            _open: Vec::new(),
+            store: (*store).clone(),
+        };
+        let first = send(store.add_bytes(body.clone()).temp_tag().await.unwrap());
+        let second = send(store.add_bytes(body).temp_tag().await.unwrap());
+        let hash = first.root;
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            store.blobs().has(hash).await.unwrap(),
+            "the second send lost its entry"
+        );
+        drop(second);
+        for _ in 0..100 {
+            if !store.blobs().has(hash).await.unwrap() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the entry outlived both sends");
     }
 
     struct NoPlatform;
