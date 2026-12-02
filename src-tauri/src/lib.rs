@@ -423,6 +423,16 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .level(log::LevelFilter::Info)
         .level_for("waft_core", ours)
         .level_for("waft_lib", ours)
+        // iroh enters a span on every packet; those lines say nothing.
+        .level_for("tracing::span", log::LevelFilter::Off)
+        .format(|out, message, record| {
+            out.finish(format_args!(
+                "{} {:<5} {}: {message}",
+                tauri_plugin_log::TimezoneStrategy::UseLocal.get_now(),
+                record.level(),
+                record.target(),
+            ))
+        })
         .targets([
             Target::new(TargetKind::Stdout),
             Target::new(TargetKind::LogDir { file_name: None }),
