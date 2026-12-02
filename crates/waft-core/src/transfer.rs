@@ -44,6 +44,8 @@ use crate::wire::{self, OfferMsg, Reply, Request};
 const LINK_PREFIX: &str = "waft://receive#";
 /// How long a link share serves before it stops by itself.
 pub(crate) const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// The most a browser sends at once: about 1.5 GB.
+const BROWSER_SEND_MAX: u64 = 1_500_000_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How much of a browser receive is handed to the page at a time.
@@ -688,6 +690,7 @@ impl Inner {
         let mut summaries: Vec<ItemSummary> = Vec::new();
         let mut total = 0;
         let mut referenced = Vec::new();
+        let mut chunked = 0;
         #[cfg(not(target_family = "wasm"))]
         let mut by_descriptor = Vec::new();
         for item in items {
@@ -721,6 +724,15 @@ impl Inner {
                     tags.push(tag);
                 }
                 ItemData::Chunks { size: len, chunks } => {
+                    // Only the browser streams chunks, into a store in wasm memory
+                    // (4 GiB at most, shared with everything else): cap the send.
+                    let streamed = chunked + len;
+                    if streamed > BROWSER_SEND_MAX {
+                        return Err(CoreError::invalid(
+                            "sends over 1.5 GB can't go from a browser; use the Waft app",
+                        ));
+                    }
+                    chunked = streamed;
                     size = len;
                     let tag = add_chunks(store, chunks).await?;
                     collection.push(name.to_owned(), tag.hash());
