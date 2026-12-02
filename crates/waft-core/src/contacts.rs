@@ -977,6 +977,7 @@ impl Inner {
             _ => Reply::Refused,
         };
         let ok = matches!(reply, Reply::Hello(_));
+        let probe = profile.is_none();
         if wire::write(&mut send, &reply).await.is_err() {
             return;
         }
@@ -986,6 +987,23 @@ impl Inner {
             && let Some(profile) = profile
         {
             self.keep_link(peer, conn, profile, false);
+        }
+        // A stranger's Probe means it heard this device on the network, so it
+        // is nearby too: look it up in turn. Some networks pass multicast one
+        // way only (a PC's never reached a phone), and pairing from Nearby
+        // needs each device to list the other.
+        // shortcut: a device listed this way leaves Nearby only when mDNS
+        // expires it or the app restarts; track last-seen if that shows.
+        #[cfg(not(target_family = "wasm"))]
+        if ok && probe && contact.is_none() && !self.nearby.lists(peer) {
+            let id = peer.to_string();
+            if self.nearby.start_lookup(&id) {
+                let inner = self.clone();
+                n0_future::task::spawn(async move {
+                    inner.clone().look_up(peer.into()).await;
+                    inner.nearby.end_lookup(&id);
+                });
+            }
         }
     }
 
