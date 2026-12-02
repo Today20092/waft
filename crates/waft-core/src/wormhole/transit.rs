@@ -27,6 +27,9 @@ const CONNECT_WAIT: Duration = Duration::from_secs(60);
 const RELAY_DELAY: Duration = Duration::from_secs(2);
 /// The biggest record this side reads; the spec's suggested default.
 const MAX_RECORD: usize = 64 << 20;
+/// How long one record (or the receiver's ack) may take to cross before the
+/// other side counts as gone.
+const IDLE: Duration = Duration::from_secs(120);
 
 /// Which end of the transfer this side is: the protocol isn't symmetric.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -315,15 +318,24 @@ impl Pipe {
         self.sent += 1;
         let record = super::seal_with(&self.send_key, &nonce, plain);
         let len = u32::try_from(record.len()).map_err(|_| CoreError::invalid("record too big"))?;
-        let gone = |_| CoreError::network("the other Wormhole app hung up");
-        self.stream
-            .write_all(&len.to_be_bytes())
-            .await
-            .map_err(gone)?;
-        self.stream.write_all(&record).await.map_err(gone)
+        let writing = async {
+            self.stream.write_all(&len.to_be_bytes()).await?;
+            self.stream.write_all(&record).await
+        };
+        match timeout(IDLE, writing).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(CoreError::network("the other Wormhole app hung up")),
+            Err(_) => Err(stalled()),
+        }
     }
 
     pub(super) async fn read(&mut self) -> Result<Vec<u8>> {
+        timeout(IDLE, self.read_now())
+            .await
+            .map_err(|_| stalled())?
+    }
+
+    async fn read_now(&mut self) -> Result<Vec<u8>> {
         let gone = |_| CoreError::network("the other Wormhole app hung up");
         let mut len = [0; 4];
         self.stream.read_exact(&mut len).await.map_err(gone)?;
@@ -346,4 +358,8 @@ impl Pipe {
     pub(super) async fn shutdown(&mut self) {
         let _ = self.stream.shutdown().await;
     }
+}
+
+fn stalled() -> CoreError {
+    CoreError::network("the other Wormhole app stopped responding")
 }

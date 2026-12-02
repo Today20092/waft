@@ -25,10 +25,18 @@ struct Rendezvous {
     /// Each mailbox's messages so far, and who has it open.
     mail: HashMap<String, Vec<String>>,
     open: HashMap<String, Vec<mpsc::UnboundedSender<String>>>,
+    /// Nameplates released and the moods mailboxes closed with, in order.
+    released: Vec<String>,
+    moods: Vec<String>,
 }
 
 /// Starts a fake mailbox server and transit relay on loopback.
 async fn servers() -> Servers {
+    watched_servers().await.0
+}
+
+/// [`servers`], and the mailbox's state to look at.
+async fn watched_servers() -> (Servers, Arc<Mutex<Rendezvous>>) {
     let mailbox = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let servers = Servers {
@@ -36,6 +44,7 @@ async fn servers() -> Servers {
         relay: relay.local_addr().unwrap().to_string(),
     };
     let state = Arc::new(Mutex::new(Rendezvous::default()));
+    let watched = state.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = mailbox.accept().await {
             tokio::spawn(serve_mailbox(stream, state.clone()));
@@ -47,7 +56,7 @@ async fn servers() -> Servers {
             tokio::spawn(serve_relay(stream, waiting.clone()));
         }
     });
-    servers
+    (servers, watched)
 }
 
 async fn serve_mailbox(stream: TcpStream, state: Arc<Mutex<Rendezvous>>) {
@@ -120,8 +129,14 @@ async fn serve_mailbox(stream: TcpStream, state: Arc<Mutex<Rendezvous>>) {
                     }
                     None
                 }
-                "release" => Some(json!({ "type": "released" })),
-                "close" => Some(json!({ "type": "closed" })),
+                "release" => {
+                    s.released.push(m["nameplate"].as_str().unwrap().to_owned());
+                    Some(json!({ "type": "released" }))
+                }
+                "close" => {
+                    s.moods.push(m["mood"].as_str().unwrap().to_owned());
+                    Some(json!({ "type": "closed" }))
+                }
                 _ => None,
             }
         };
@@ -259,6 +274,66 @@ async fn a_wrong_code_fails_on_both_sides() {
             error: CoreError::WrongCode
         }
     );
+}
+
+/// A receiver that drops the offer without taking it (no room, a cancel)
+/// turns it down, so the sender stops waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_offer_is_turned_down() {
+    let servers = servers().await;
+    let mut a = device("A", &servers).await;
+    let item = a.file("unwanted.txt", b"no thanks");
+    let (sent, code) = send_by_code(&mut a, vec![item]).await;
+    let receiver = super::Wormhole::new();
+    receiver.use_servers(servers);
+    let code = super::Code {
+        code,
+        mailbox: None,
+    };
+    let incoming = receiver.receive(code).await.unwrap();
+    drop(incoming);
+    a.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            id,
+            change: TransferChange::Recipient { state, .. },
+        }) if *id == sent && *state == RecipientState::Declined => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
+/// A send cancelled while it waits for someone to type the code frees its
+/// nameplate and closes its mailbox.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_send_frees_its_nameplate() {
+    let (servers, state) = watched_servers().await;
+    let mut a = device("A", &servers).await;
+    let item = a.file("later.txt", b"maybe later");
+    let (sent, code) = send_by_code(&mut a, vec![item]).await;
+    let nameplate = code.split('-').next().unwrap().to_owned();
+    // Until `check` holds of the fake mailbox, or ten seconds pass.
+    let until = |check: &dyn Fn(&Rendezvous) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if check(&state.lock().unwrap()) {
+                return;
+            }
+            let s = state.lock().unwrap();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "released {:?}, moods {:?}",
+                s.released,
+                s.moods
+            );
+            drop(s);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // The sender has claimed the nameplate and opened its mailbox.
+    until(&|s| !s.open.is_empty());
+    a.core.cancel_transfer(&sent).unwrap();
+    assert_eq!(a.finished(&sent).await, TransferOutcome::Cancelled);
+    until(&|s| s.released.contains(&nameplate) && s.moods.iter().any(|m| m == "errory"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

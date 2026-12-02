@@ -1300,12 +1300,17 @@ impl Inner {
         code: crate::wormhole::Code,
         sink: ReceiveSink,
     ) -> Result<TransferId> {
+        // TODO(waft): begin the transfer before joining, so a receive can be
+        // cancelled while it waits for the sender (up to a minute). Today the
+        // call returns the join's error, such as a wrong code, and items come
+        // from the offer, so this needs a Started without items.
         let incoming = self.wormhole.receive(code).await?;
+        // Every early return below drops `incoming`, which turns the offer down.
         let listing = incoming.listing();
         let (items, total) =
             top_level(listing.iter().map(|(name, size)| (name.as_str(), *size)))
                 .ok_or_else(|| CoreError::invalid("the sender's sizes don't add up"))?;
-        self.check_room(&sink, total)?;
+        self.check_room(&sink, incoming.room())?;
         let id = TransferId::random();
         let mut cancel = self.transfers.begin(&id, Vec::new())?;
         let from = Recipient::Wormhole;
