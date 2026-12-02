@@ -1,6 +1,7 @@
 {
 	// usewaft.app: the Astro site plus the web app at /receive (scripts/assemble.mjs).
 	"name": "waft-site",
+	"account_id": "de011be818652cd288a0b1d934502de3",
 	"compatibility_date": "2026-11-01",
 	"assets": {
 		"directory": "./dist",
