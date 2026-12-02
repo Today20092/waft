@@ -558,6 +558,10 @@ pub fn run() {
                             if matches!(event, CoreEvent::Contacts(_) | CoreEvent::Settings(_)) {
                                 platform.set_presence(wants_presence(&watched));
                             }
+                            #[cfg(target_os = "android")]
+                            if let CoreEvent::Settings(settings) = &event {
+                                android::set_theme(settings.theme);
+                            }
                             log::debug!(target: "waft_lib::events", "{event:?}");
                             let _ = CoreUpdate(event).emit(&handle);
                         }
@@ -592,6 +596,7 @@ pub fn run() {
             {
                 // The plugin calls `core.network_changed()` and delivers shares.
                 android::attach(app.handle().clone(), core.clone());
+                android::set_theme(core.settings().theme);
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     use tauri_plugin_notification::{NotificationExt, PermissionState};
