@@ -1180,6 +1180,50 @@ async fn a_contact_can_offer_the_same_files_twice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn items_with_one_name_are_numbered_not_overwritten() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let mem = |name: &str, text: &str| SendItem {
+        name: name.into(),
+        size: text.len() as u64,
+        files: None,
+        source: ItemSource::Path {
+            path: format!("mem:{text}"),
+        },
+    };
+    let items = vec![
+        mem("a.txt", "one"),
+        mem("a.txt", "two"),
+        mem("Trip/b.txt", "three"),
+        mem("Trip/b.txt", "four"),
+    ];
+    let sent = b.core.send(items, Recipient::Link).await.unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("a.txt"), b"one");
+    assert_eq!(a.downloaded("a (2).txt"), b"two");
+    assert_eq!(a.downloaded("Trip/b.txt"), b"three");
+    assert_eq!(a.downloaded("Trip/b (2).txt"), b"four");
+
+    b.core.cancel_transfer(&sent).unwrap();
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn files_with_the_same_content_all_arrive() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
@@ -41,11 +41,16 @@ export function ReceivePage() {
 	const client = useClient()
 	const { data: settings } = useSettings()
 	// A `waft://` share link opened from outside arrives here filled in.
-	const link = (useLocation().state as { link?: string } | null)?.link
+	const location = useLocation()
+	const navigate = useNavigate()
+	const link = (location.state as { link?: string } | null)?.link
 	const [ticket, setTicket] = useState(link ?? '')
+	// Used once: going back or reloading must not fill it in again.
 	useEffect(() => {
-		if (link) setTicket(link)
-	}, [link])
+		if (!link) return
+		setTicket(link)
+		navigate(location.pathname, { replace: true, state: null })
+	}, [link, navigate, location.pathname])
 	const [id, setId] = useState<TransferId>()
 	const [error, setError] = useState<string | null>(null)
 	const [webFolder, setWebFolder] = useState<string>()
