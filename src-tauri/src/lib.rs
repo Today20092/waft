@@ -4,9 +4,12 @@
 #[cfg(target_os = "android")]
 mod android;
 mod external;
+mod firewall;
+mod notification_text;
 mod platform;
 #[cfg(desktop)]
 mod tray;
+mod updater;
 
 use std::sync::Arc;
 
@@ -119,6 +122,12 @@ async fn request_nearby_pair(core: CoreState<'_>, device_id: String) -> Result<(
 
 #[tauri::command]
 #[specta::specta]
+async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<SendItem>> {
+    core.describe_paths(paths).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn send(core: CoreState<'_>, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
     core.send(items, to).await
 }
@@ -227,7 +236,7 @@ fn shell_error(err: impl ToString) -> CoreError {
 /// chosen files as items to send. Empty when the user cancels.
 #[tauri::command]
 #[specta::specta]
-async fn pick_files(app: AppHandle, media: bool) -> Result<Vec<SendItem>> {
+async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<Vec<SendItem>> {
     #[cfg(desktop)]
     {
         use tauri_plugin_dialog::DialogExt;
@@ -246,24 +255,22 @@ async fn pick_files(app: AppHandle, media: bool) -> Result<Vec<SendItem>> {
             let _ = tx.send(paths);
         });
         let paths = rx.await.map_err(shell_error)?.unwrap_or_default();
-        paths
+        let paths = paths
             .into_iter()
-            .map(|p| {
-                let path = p.into_path().map_err(shell_error)?;
-                external::item_for_path(&path).map_err(shell_error)
-            })
-            .collect()
+            .map(|p| Ok(p.into_path().map_err(shell_error)?.display().to_string()))
+            .collect::<Result<_>>()?;
+        core.describe_paths(paths).await
     }
     #[cfg(target_os = "android")]
     {
-        let _ = app;
+        let _ = (app, core);
         tauri::async_runtime::spawn_blocking(move || android::pick_files(media))
             .await
             .map_err(shell_error)?
     }
     #[cfg(target_os = "ios")]
     {
-        let _ = (app, media);
+        let _ = (app, core, media);
         Err(CoreError::Unimplemented {
             feature: "iOS file picker".into(),
         })
@@ -300,18 +307,25 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
 }
 
 /// Shows a received file or folder selected in the system file manager.
+/// Android has no "reveal": it opens the file or folder, or the Downloads app.
 #[tauri::command]
 #[specta::specta]
-fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
+async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
     #[cfg(desktop)]
     {
         use tauri_plugin_opener::OpenerExt;
         app.opener().reveal_item_in_dir(path).map_err(shell_error)
     }
-    #[cfg(mobile)]
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(move || android::open_received(&path))
+            .await
+            .map_err(shell_error)?
+    }
+    #[cfg(target_os = "ios")]
     {
         let _ = (app, path);
-        // TODO(waft): Android has no "reveal"; open the Downloads app instead.
         Err(CoreError::Unimplemented {
             feature: "reveal in folder".into(),
         })
@@ -351,6 +365,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_nearby,
             set_discoverability,
             request_nearby_pair,
+            describe_paths,
             send,
             receive,
             cancel_transfer,
@@ -370,8 +385,15 @@ fn specta_builder() -> Builder<tauri::Wry> {
             pick_folder,
             reveal_in_folder,
             take_external_items,
+            firewall::firewall_blocks_waft,
+            firewall::allow_through_firewall,
+            firewall::open_firewall_settings,
+            updater::check_for_update,
+            updater::install_update,
         ])
         .events(collect_events![CoreUpdate, external::ExternalItems])
+        // The browser build words notifications in the page.
+        .typ::<waft_core::Notification>()
         .error_handling(ErrorHandlingMode::Result)
         // Byte counts stay far below 2^53.
         .dangerously_cast_bigints_to_number()
@@ -390,6 +412,9 @@ pub fn export_bindings(path: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    firewall::exit_if_helper();
+
     let builder = specta_builder();
 
     #[cfg(debug_assertions)]
@@ -418,6 +443,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let app = app.plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(target_os = "android")]
     let app = app.plugin(android::init());
     app.invoke_handler(builder.invoke_handler())
@@ -463,17 +490,19 @@ pub fn run() {
                 tray::init(app)?;
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
+                    let core = core.clone();
                     window.on_window_event(move |event| {
                         if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
                             paths,
                             ..
                         }) = event
                         {
-                            let items = paths
-                                .iter()
-                                .filter_map(|p| external::item_for_path(p).ok())
-                                .collect();
-                            external::offer(Some(&handle), items);
+                            let paths = paths.clone();
+                            tauri::async_runtime::spawn(external::offer_paths(
+                                handle.clone(),
+                                core.clone(),
+                                paths,
+                            ));
                         }
                     });
                 }

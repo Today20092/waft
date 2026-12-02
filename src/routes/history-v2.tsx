@@ -19,12 +19,13 @@ import {
 	type Contact,
 	errorMessage,
 	type HistoryEntry as HistoryRecord,
+	type Route,
 	type TransferOutcome,
 	useClient,
 	useContacts,
 	useHistory,
 } from '@/core'
-import { useTranslation } from '@/i18n'
+import { type MessageKey, useTranslation } from '@/i18n'
 import { itemsTitle, toFace } from '@/lib/format'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
 
@@ -35,13 +36,30 @@ const tones = {
 	completed: 'success',
 	failed: 'error',
 	cancelled: 'muted',
+	expired: 'muted',
 } as const satisfies Record<TransferOutcome['kind'], HistoryEntry['tone']>
 
 const statusKeys = {
 	completed: 'history.status.completed',
 	failed: 'history.status.failed',
 	cancelled: 'history.status.cancelled',
+	expired: 'history.status.expired',
 } as const
+
+const routeKeys = {
+	local: 'sendScreen.routeLocal',
+	direct: 'sendScreen.routeDirect',
+	relay: 'sendScreen.routeRelay',
+} as const satisfies Record<Route, MessageKey>
+
+/** Outcome, plus the route that carried most of it when one is known. */
+function statusOf(
+	rec: HistoryRecord,
+	t: ReturnType<typeof useTranslation>['t']
+) {
+	const status = t(statusKeys[rec.outcome.kind])
+	return rec.route ? `${status} · ${t(routeKeys[rec.route])}` : status
+}
 
 /** Who a finished transfer was with, as a face. */
 function peerOf(
@@ -94,7 +112,7 @@ export function HistoryPage2() {
 				title: itemsTitle(rec.items),
 				who: peerOf(rec, devices, t),
 				when: at.toLocaleTimeString(undefined, { timeStyle: 'short' }),
-				status: t(statusKeys[rec.outcome.kind]),
+				status: statusOf(rec, t),
 				tone: tones[rec.outcome.kind],
 				onClick: () => setOpenId(rec.id),
 			}
@@ -125,7 +143,7 @@ export function HistoryPage2() {
 							<DrawerHeader>
 								<DrawerTitle>{itemsTitle(open.items)}</DrawerTitle>
 								<DrawerDescription>
-									{t(statusKeys[open.outcome.kind])} ·{' '}
+									{statusOf(open, t)} ·{' '}
 									{new Date(open.startedAtMs).toLocaleString(undefined, {
 										dateStyle: 'medium',
 										timeStyle: 'short',

@@ -1,0 +1,157 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { WaftClient } from '@/core/client'
+import { CoreProvider } from '@/core/react'
+import { AddContactSheet } from './AddContactSheet'
+
+// The installed app; a browser can't run Nearby at all.
+vi.mock('@/lib/platform', async (original) => ({
+	...(await original<typeof import('@/lib/platform')>()),
+	IS_NEARBY_CAPABLE: true,
+}))
+
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+const button = (name: string) => screen.queryByRole('button', { name })
+
+async function openNearby(
+	unavailable: string | null = null,
+	extra: Partial<WaftClient> = {}
+) {
+	const client = {
+		onEvent: () => () => {},
+		listContacts: async () => [],
+		listNearby: async () => [],
+		nearbyUnavailable: async () => unavailable && { reason: unavailable },
+		createInviteLink: async () => ({
+			url: 'waft://pair#abc',
+			code: 'ABCD-EFGH',
+		}),
+		...extra,
+	} as unknown as WaftClient
+	render(
+		<CoreProvider client={client}>
+			<AddContactSheet open onOpenChange={() => {}} />
+		</CoreProvider>
+	)
+	fireEvent.click(screen.getByRole('button', { name: 'Nearby' }))
+	await wait(0)
+}
+
+describe('Nearby with no one to show', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
+	})
+
+	it('offers a code or an invite link after 10 seconds of finding no one', async () => {
+		await openNearby()
+		await wait(9_000)
+		expect(button('Pair with a code')).toBeNull()
+		expect(button('Share an invite link')).toBeNull()
+
+		await wait(1_000)
+		expect(button('Pair with a code')).not.toBeNull()
+		expect(button('Share an invite link')).not.toBeNull()
+	})
+
+	it('offers both at once when Nearby cannot run', async () => {
+		await openNearby('mDNS is blocked')
+		expect(button('Pair with a code')).not.toBeNull()
+		expect(button('Share an invite link')).not.toBeNull()
+	})
+
+	it('opens the code pairing screen', async () => {
+		await openNearby('mDNS is blocked')
+		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
+		expect(
+			screen.queryByRole('textbox', { name: 'Enter their code or link' })
+		).not.toBeNull()
+	})
+
+	it('moves focus to the tab it opens', async () => {
+		await openNearby('mDNS is blocked')
+		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
+		expect(document.activeElement).toBe(button('My code'))
+
+		fireEvent.click(button('Nearby') as HTMLElement)
+		await wait(0)
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Share an invite link' })
+		)
+		expect(document.activeElement).toBe(button('Link'))
+	})
+
+	it('opens the invite link screen', async () => {
+		await openNearby('mDNS is blocked')
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Share an invite link' })
+		)
+		expect(button('Create an invite link')).not.toBeNull()
+	})
+})
+
+describe('Nearby with someone to show', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
+	})
+
+	it('says what kind of device each one is', async () => {
+		await openNearby(null, {
+			listNearby: async () => [
+				{ id: 'p', name: 'Sam', photo: null, deviceKind: 'phone' },
+				{ id: 'c', name: 'Kit', photo: null },
+			],
+		} as never)
+		expect(screen.queryByText(/Phone/)).not.toBeNull()
+		// Older devices send no kind, which reads as a computer.
+		expect(screen.queryByText(/Computer/)).not.toBeNull()
+	})
+})
+
+describe('pairing with a code', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
+	})
+
+	const type = (value: string) =>
+		fireEvent.change(
+			screen.getByRole('textbox', { name: 'Enter their code or link' }),
+			{ target: { value } }
+		)
+
+	it('shows the code a friend types on their device, with a copy action', async () => {
+		await openNearby('mDNS is blocked')
+		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
+		await wait(0)
+		expect(screen.queryByText('ABCD-EFGH')).not.toBeNull()
+		expect(button('Copy code')).not.toBeNull()
+	})
+
+	it('takes a code or the invite link the same sheet shows', async () => {
+		const pairByCode = vi.fn(async () => ({}))
+		const pairByLink = vi.fn(async () => ({}))
+		await openNearby('mDNS is blocked', { pairByCode, pairByLink } as never)
+		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
+
+		type('abcd-efgh')
+		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+		await wait(0)
+		expect(pairByCode).toHaveBeenCalledWith('abcd-efgh')
+
+		type(' waft://pair#xyz ')
+		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+		await wait(0)
+		expect(pairByLink).toHaveBeenCalledWith('waft://pair#xyz')
+	})
+})

@@ -1,6 +1,8 @@
 package app.usewaft.android
 
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -41,6 +43,7 @@ class PickArgs {
 @InvokeArg
 class ActiveArgs {
   var active: Boolean = false
+  var transfer: Boolean = false
 }
 
 @InvokeArg
@@ -49,16 +52,22 @@ class OpenArgs {
 }
 
 @InvokeArg
-class SaveArgs {
-  lateinit var path: String
+class CreateArgs {
   lateinit var name: String
   var treeUri: String? = null
 }
 
+@InvokeArg
+class FinishArgs {
+  lateinit var uri: String
+  lateinit var name: String
+  var keep: Boolean = false
+}
+
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): network
- * changes, shares from other apps, system pickers, saving received files and
- * the background presence service.
+ * changes, shares from other apps, system pickers, saving and opening received
+ * files, and the background presence service.
  */
 @TauriPlugin
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
@@ -200,14 +209,58 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** Moves a received file from app storage into Downloads or a picked folder. */
+  /** Opens what a receive saved; Android can't "reveal" it in a file manager. */
   @Command
-  fun saveReceived(invoke: Invoke) {
-    val args = invoke.parseArgs(SaveArgs::class.java)
+  fun openReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenArgs::class.java)
+    val uri = Uri.parse(args.uri)
+    // The Downloads collection itself, and the file:// results of Android 9 and
+    // older, can't be viewed: the Downloads app shows them.
+    val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+    try {
+      // Spelled out like `DOWNLOADS` in android.rs: `MediaStore.Downloads` needs API 29.
+      val intent = if (uri.scheme != "content" || args.uri == "content://media/external/downloads") {
+        downloads
+      } else {
+        // A picked folder arrives as a bare tree URI: view its root document.
+        val target = if (uri.pathSegments.size == 2 && uri.pathSegments[0] == "tree") {
+          DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+        } else {
+          uri
+        }
+        Intent(Intent.ACTION_VIEW)
+          .setDataAndType(target, activity.contentResolver.getType(target))
+          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      try {
+        activity.startActivity(intent)
+      } catch (e: ActivityNotFoundException) {
+        // No app views this type. The Downloads app only helps for a download.
+        if (uri.authority != MediaStore.AUTHORITY) throw e
+        activity.startActivity(downloads)
+      }
+      invoke.resolve()
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "could not open ${args.uri}")
+    }
+  }
+
+  /**
+   * Creates an unfinished received file and hands Rust a descriptor to write
+   * it through: pending in Downloads (hidden until finished), or `name.part`
+   * in a picked folder. Nothing is staged in app storage.
+   */
+  @Command
+  fun createReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(CreateArgs::class.java)
     Thread {
       try {
+        val target = create(args)
+        val pfd = activity.contentResolver.openFileDescriptor(target, "w")
+          ?: error("could not open ${args.name}")
         val response = JSObject()
-        response.put("uri", save(args).toString())
+        response.put("fd", pfd.detachFd())
+        response.put("uri", target.toString())
         invoke.resolve(response)
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not save ${args.name}")
@@ -215,7 +268,22 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }.start()
   }
 
-  private fun save(args: SaveArgs): Uri {
+  /** Publishes a written file under its real name, or deletes an unfinished one. */
+  @Command
+  fun finishReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(FinishArgs::class.java)
+    Thread {
+      try {
+        val response = JSObject()
+        response.put("uri", finish(args).toString())
+        invoke.resolve(response)
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "could not save ${args.name}")
+      }
+    }.start()
+  }
+
+  private fun create(args: CreateArgs): Uri {
     val resolver = activity.contentResolver
     // "Trip/a.jpg": a file inside a sent folder.
     val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
@@ -223,15 +291,14 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     val extension = name.substringAfterLast('.', "").lowercase()
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
       ?: "application/octet-stream"
-    val pending = args.treeUri == null && Build.VERSION.SDK_INT >= 29
-    val target: Uri = when {
+    return when {
       args.treeUri != null -> {
         val tree = Uri.parse(args.treeUri)
         var dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         for (folder in folders) dir = childFolder(tree, dir, folder)
-        DocumentsContract.createDocument(resolver, dir, mime, name)
+        DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
       }
-      pending -> {
+      Build.VERSION.SDK_INT >= 29 -> {
         val values = ContentValues().apply {
           put(MediaStore.Downloads.DISPLAY_NAME, name)
           put(MediaStore.Downloads.MIME_TYPE, mime)
@@ -247,18 +314,42 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         @Suppress("DEPRECATION")
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folders.joinToString("/"))
         dir.mkdirs()
-        Uri.fromFile(freeFile(dir, name))
+        Uri.fromFile(freeFile(dir, "$name.part"))
       }
     } ?: error("could not create ${args.name}")
+  }
 
-    val source = File(args.path)
-    resolver.openOutputStream(target)!!.use { out -> source.inputStream().use { it.copyTo(out) } }
-    if (pending) {
-      resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+  private fun finish(args: FinishArgs): Uri {
+    val resolver = activity.contentResolver
+    val uri = Uri.parse(args.uri)
+    val name = args.name.substringAfterLast('/')
+    when {
+      uri.scheme == "file" -> {
+        val part = File(uri.path!!)
+        if (!args.keep) {
+          part.delete()
+          return uri
+        }
+        val done = freeFile(part.parentFile!!, name)
+        if (!part.renameTo(done)) error("could not rename ${args.name}")
+        return Uri.fromFile(done)
+      }
+      uri.authority == MediaStore.AUTHORITY -> {
+        if (!args.keep) {
+          resolver.delete(uri, null, null)
+          return uri
+        }
+        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        return uri
+      }
+      else -> {
+        if (!args.keep) {
+          DocumentsContract.deleteDocument(resolver, uri)
+          return uri
+        }
+        return DocumentsContract.renameDocument(resolver, uri, name) ?: uri
+      }
     }
-    // Only after a full copy, so a failure never loses the file.
-    source.delete()
-    return target
   }
 
   /** The folder `name` inside `parent` (a document in `tree`), created if missing. */
@@ -291,16 +382,48 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     return file
   }
 
+  /** The name Settings shows (`device_name`, else the model) and whether this is a tablet. */
+  @Command
+  fun deviceInfo(invoke: Invoke) {
+    val named = try {
+      android.provider.Settings.Global.getString(activity.contentResolver, "device_name")
+    } catch (e: Exception) {
+      null
+    }
+    val response = JSObject()
+    response.put("name", if (named.isNullOrBlank()) Build.MODEL else named)
+    response.put("tablet", activity.resources.configuration.smallestScreenWidthDp >= 600)
+    invoke.resolve(response)
+  }
+
   @Command
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
     val intent = Intent(activity, PresenceService::class.java)
+      .putExtra(PresenceService.EXTRA_PRESENCE, args.active)
+      .putExtra(PresenceService.EXTRA_TRANSFER, args.transfer)
+    pendingService = null
     try {
-      if (args.active) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
+      if (args.active || args.transfer) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
       invoke.resolve()
     } catch (e: Exception) {
-      // Android 12+ refuses to start one from the background; the next change retries.
+      // Android 12+ refuses to start one from the background: retried on resume.
+      pendingService = intent
       invoke.reject(e.message ?: "background service refused")
+    }
+  }
+
+  /// A service start Android refused while the app was in the background.
+  private var pendingService: Intent? = null
+
+  override fun onResume(activity: AppCompatActivity) {
+    super.onResume(activity)
+    val intent = pendingService ?: return
+    pendingService = null
+    try {
+      ContextCompat.startForegroundService(activity, intent)
+    } catch (e: Exception) {
+      pendingService = intent
     }
   }
 }

@@ -33,6 +33,8 @@ export type TransferView = {
 	/** When the last progress event arrived. */
 	progressAtMs?: number
 	link?: string
+	/** When the link stops working (ms since the epoch). */
+	linkExpiresAtMs?: number
 	outcome?: TransferOutcome
 }
 
@@ -121,7 +123,11 @@ export function applyTransferEvent(
 			}
 			break
 		case 'linkReady':
-			next = { ...current, link: change.url }
+			next = {
+				...current,
+				link: change.url,
+				linkExpiresAtMs: change.expiresAtMs,
+			}
 			break
 		case 'finished':
 			next = { ...current, outcome: change.outcome }

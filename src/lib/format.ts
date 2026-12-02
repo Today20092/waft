@@ -15,11 +15,23 @@ export function formatFileSize(bytes: number): string {
 	return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
 }
 
+const KINDS = ['phone', 'tablet', 'browser'] as const
+
+/** A kind from a newer version, or none from an older one, reads as a computer. */
+function deviceKind(kind: string | undefined) {
+	return KINDS.find((k) => k === kind) ?? 'computer'
+}
+
+/** "Phone", "Computer"…: what kind of device this is, in words. */
+export function deviceLabel(kind: string | undefined) {
+	return t(`device.kind.${deviceKind(kind)}`)
+}
+
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
-	// TODO(waft): device type once Contacts carries it.
 	return {
 		name: contact.name,
+		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
 		presence:
 			contact.kind === 'myDevice'
@@ -45,11 +57,6 @@ export function timeAgo(ms: number, now = Date.now()): string {
 			return relative.format(-Math.floor(elapsed / size), unit)
 	}
 	return relative.format(0, 'second')
-}
-
-/** Last path segment, for either slash. */
-export function baseName(path: string): string {
-	return path.split(/[\\/]/).filter(Boolean).pop() ?? path
 }
 
 /** "photo.jpg" or "photo.jpg + 3". */

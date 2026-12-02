@@ -1,9 +1,10 @@
 [workspace]
 members = ["crates/waft-core", "crates/waft-web", "src-tauri"]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.91"
@@ -16,6 +17,13 @@ specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "0.0.15"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
+
+# One-line fix so mDNS survives large packets on Windows; see vendor/swarm-discovery.
+[patch.crates-io]
+swarm-discovery = { path = "vendor/swarm-discovery" }
+# Makes `Blobs::delete` public so moved-out or descriptor-backed entries leave the store at once;
+# see vendor/iroh-blobs/WAFT.md. Drop it when upstream iroh-blobs exposes delete.
+iroh-blobs = { path = "vendor/iroh-blobs" }
 
 [profile.dev]
 debug = "line-tables-only"

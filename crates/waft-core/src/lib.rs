@@ -40,12 +40,14 @@ pub use net::CONTROL_ALPN;
 pub use outbox::{OutboxEntry, OutboxId, OutboxState};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
-pub use platform::{BoxFuture, FileSink, ItemData, MemoryStorage, Notification, Platform, Storage};
+pub use platform::{
+    BoxFuture, DeviceKind, FileSink, ItemData, MemoryStorage, Notification, Platform, Storage,
+};
 pub use settings::{Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
-    Direction, IncomingOffer, ItemSource, ItemSummary, Offer, ReceiveConflict, ReceiveSink,
-    Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent, TransferId,
-    TransferOutcome,
+    Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
+    ReceiveSink, Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent,
+    TransferId, TransferOutcome,
 };
 
 /// This device as others see it.
@@ -137,6 +139,12 @@ impl Core {
     }
 
     // Transfer
+
+    /// Names and measures paths (content URIs on Android) for the list of items
+    /// to send. A folder carries the total size and count of the files in it.
+    pub async fn describe_paths(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
+        self.inner.describe(paths).await
+    }
 
     pub async fn send(&self, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
         self.inner.send(items, vec![to]).await
@@ -337,6 +345,7 @@ impl Inner {
     fn profile(&self) -> wire::Profile {
         wire::Profile {
             name: self.device_name(),
+            kind: self.platform.device_kind(),
             photo: self.settings.get().photo,
         }
     }

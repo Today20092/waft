@@ -1,4 +1,9 @@
-import { LinkIcon, QrCodeIcon, WifiHighIcon } from '@phosphor-icons/react'
+import {
+	CopyIcon,
+	LinkIcon,
+	QrCodeIcon,
+	WifiHighIcon,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,7 +25,7 @@ import {
 	usePairWaiting,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { copyText, toFace } from '@/lib/format'
+import { copyText, deviceLabel, toFace } from '@/lib/format'
 import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
 import { ContactFace } from './ContactFace'
 import { ContactList } from './ContactList'
@@ -50,7 +55,11 @@ export function AddContactSheet({
 	const known = useRef<Set<string> | null>(null)
 	const client = useClient()
 	const devices = useContacts().data ?? []
-	const [code, setCode] = useState<string | null>(null)
+	const [invite, setInvite] = useState<{ url: string; code: string } | null>(
+		null
+	)
+	// Set when a fallback button opened a tab, so its focus doesn't vanish.
+	const [focusTab, setFocusTab] = useState(false)
 	const [joining, setJoining] = useState(false)
 	const trustDevice = (id: string, on: boolean) =>
 		client.setContactTrusted(id, on)
@@ -64,11 +73,8 @@ export function AddContactSheet({
 			return
 		}
 		known.current = new Set(devices.map((d) => d.id))
-		// The invite link doubles as the QR code and the code to type.
-		client.createInviteLink().then(
-			(invite) => setCode(invite.url),
-			() => setCode(null)
-		)
+		// The invite link is the QR code; its short code is for typing in person.
+		client.createInviteLink().then(setInvite, () => setInvite(null))
 	}, [open])
 
 	// A device that appears while the sheet is open is the one just added.
@@ -86,8 +92,7 @@ export function AddContactSheet({
 
 	const addedDevice = devices.find((d) => d.id === added)
 
-	const copy = (text: string | null = code) => {
-		if (!text) return
+	const copy = (text: string) => {
 		void copyText(text).then(() =>
 			toastManager.add({
 				title: t('contacts.add.copied'),
@@ -99,7 +104,11 @@ export function AddContactSheet({
 	const join = async () => {
 		setJoining(true)
 		try {
-			await client.pairByCode(joinCode.trim())
+			const entered = joinCode.trim()
+			// The invite link above is as good as its code.
+			await (entered.includes('pair#')
+				? client.pairByLink(entered)
+				: client.pairByCode(entered))
 			setJoinCode('')
 		} catch (error) {
 			toastManager.add({
@@ -114,12 +123,40 @@ export function AddContactSheet({
 
 	const qr = (
 		<>
-			{code ? (
-				<ShareLink
-					url={code}
-					onCopy={() => copy(code)}
-					note={t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
-				/>
+			{invite ? (
+				<>
+					<ShareLink
+						url={invite.url}
+						onCopy={() => copy(invite.url)}
+						note={t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
+					/>
+					<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
+						<div className="flex items-center justify-between gap-3">
+							<div className="min-w-0">
+								<p className="text-muted-foreground text-xs">
+									{t('contacts.add.codeTitle')}
+								</p>
+								<p
+									className="font-mono text-2xl tracking-widest"
+									translate="no"
+								>
+									{invite.code}
+								</p>
+							</div>
+							<Button
+								size="sm"
+								variant="outline"
+								onClick={() => copy(invite.code)}
+							>
+								<CopyIcon />
+								{t('contacts.add.copyCode')}
+							</Button>
+						</div>
+						<p className="text-muted-foreground text-xs">
+							{t('contacts.add.codeNote')}
+						</p>
+					</section>
+				</>
 			) : (
 				<StatusNotice tone="warning" title={t('contacts.add.noCode')} />
 			)}
@@ -184,12 +221,22 @@ export function AddContactSheet({
 						qr
 					) : (
 						<>
-							<AddTabs tab={tab} onChange={setTab} />
+							<AddTabs
+								tab={tab}
+								focusSelected={focusTab}
+								onChange={(next) => {
+									setTab(next)
+									setFocusTab(false)
+								}}
+							/>
 							{tab === 'qr' && qr}
 							{tab === 'nearby' && (
 								<NearbyTab
 									onSent={() => onOpenChange(false)}
-									onFallback={setTab}
+									onFallback={(next) => {
+										setTab(next)
+										setFocusTab(true)
+									}}
 								/>
 							)}
 							{tab === 'link' && (
@@ -210,8 +257,21 @@ export function AddContactSheet({
 	)
 }
 
-function AddTabs({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
+function AddTabs({
+	tab,
+	focusSelected,
+	onChange,
+}: {
+	tab: Tab
+	/** The tab was chosen from a button that is gone now: put focus on it. */
+	focusSelected: boolean
+	onChange: (t: Tab) => void
+}) {
 	const { t } = useTranslation()
+	const buttons = useRef(new Map<Tab, HTMLButtonElement>())
+	useEffect(() => {
+		if (focusSelected) buttons.current.get(tab)?.focus()
+	}, [tab, focusSelected])
 	const tabs = [
 		['qr', t('contacts.add.tabQr'), QrCodeIcon],
 		['nearby', t('contacts.add.tabNearby'), WifiHighIcon],
@@ -222,6 +282,9 @@ function AddTabs({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
 			{tabs.map(([k, label, Icon]) => (
 				<button
 					key={k}
+					ref={(el) => {
+						if (el) buttons.current.set(k, el)
+					}}
 					type="button"
 					aria-pressed={k === tab}
 					onClick={() => onChange(k)}
@@ -330,7 +393,8 @@ function LinkTab({
 	)
 }
 
-const FIRST_SCAN_MS = 5000
+/** How long to look before offering another way to pair. */
+const FIRST_SCAN_MS = 10_000
 
 function NearbyTab({
 	onSent,
@@ -349,7 +413,7 @@ function NearbyTab({
 	const [hidden, setHidden] = useState(false)
 	const [waiting, clearWaiting] = usePairWaiting()
 	const [scanned, setScanned] = useState(false)
-	// The code to compare arrives once the other device has picked up.
+	// Set once you've confirmed the code; it stays up while they decide.
 	const code =
 		pending && waiting?.deviceId === pending.id ? waiting.code : undefined
 
@@ -367,13 +431,12 @@ function NearbyTab({
 				: undefined
 		if (!blocked && !scanned)
 			return <Waiting title={t('contacts.add.nearbyScanning')} />
-		// Phones show a QR to the person beside them; desktops share a link.
-		const qr = {
-			label: t('contacts.add.showQr'),
+		const withCode = {
+			label: t('contacts.add.pairWithCode'),
 			onClick: () => onFallback('qr'),
 		}
-		const link = {
-			label: t('contacts.add.shareLink'),
+		const withLink = {
+			label: t('contacts.add.shareInvite'),
 			onClick: () => onFallback('link'),
 		}
 		return (
@@ -385,12 +448,9 @@ function NearbyTab({
 						: t('contacts.add.nearbyBrowserDetails')
 				}
 				scanning={!blocked}
-				primary={IS_MOBILE ? qr : link}
-				secondary={
-					IS_MOBILE
-						? link
-						: { label: t('contacts.add.typeCode'), onClick: qr.onClick }
-				}
+				// Phones show a code to the person beside them; desktops share a link.
+				primary={IS_MOBILE ? withCode : withLink}
+				secondary={IS_MOBILE ? withLink : withCode}
 			/>
 		)
 	}
@@ -430,7 +490,11 @@ function NearbyTab({
 							badge: t('nearby.localSend'),
 						}
 					return {
-						contact: { name, photo: d.photo ?? undefined },
+						contact: {
+							name,
+							photo: d.photo ?? undefined,
+							device: deviceLabel(d.deviceKind),
+						},
 						status: t('contacts.add.onThisNetwork'),
 						trailing: (
 							<Button
