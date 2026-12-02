@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
@@ -19,12 +19,17 @@ export type SendAttempt = {
 }
 
 /** The selection, the sends started from it, and the link and code shares. */
-export function useSender() {
+export function useSender(onExternal?: () => void) {
 	const client = useClient()
 	const [items, setItems] = useState<SendItem[]>([])
 	const [attempts, setAttempts] = useState<SendAttempt[] | null>(null)
 	const [link, setLink] = useState<SendAttempt | null>(null)
 	const [code, setCode] = useState<SendAttempt | null>(null)
+	// Read by the external-items listener, which subscribes once.
+	const sent = useRef(false)
+	sent.current = attempts !== null || link !== null || code !== null
+	const external = useRef(onExternal)
+	external.current = onExternal
 
 	const pick = useCallback(
 		async (kind: 'files' | 'media' | 'folder', add: boolean) => {
@@ -51,9 +56,20 @@ export function useSender() {
 
 	// Items dropped on the window (in the app) or shared from another app,
 	// including a share that launched the app before this listened.
+	// After a send, they start a new selection instead of joining the sent one
+	// (which keeps going in the background).
 	useEffect(() => {
-		const add = (more: SendItem[]) =>
-			more.length && setItems((current) => [...current, ...more])
+		const add = (more: SendItem[]) => {
+			if (!more.length) return
+			const fresh = sent.current
+			if (fresh) {
+				setAttempts(null)
+				setLink(null)
+				setCode(null)
+			}
+			setItems((current) => (fresh ? more : [...current, ...more]))
+			external.current?.()
+		}
 		const stop = client.onExternalItems(add)
 		void client.takeExternalItems().then(add, () => {})
 		return stop

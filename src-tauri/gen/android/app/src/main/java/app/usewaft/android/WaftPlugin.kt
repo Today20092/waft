@@ -77,6 +77,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; a JSON array of SendItems another app shared. */
   private external fun nativeItemsShared(json: String)
 
+  /** Implemented in Rust; a `waft://` link another app opened. */
+  private external fun nativeLinkOpened(url: String)
+
   private val handler = Handler(Looper.getMainLooper())
   private val notifyNetwork = Runnable { nativeNetworkChanged() }
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -110,6 +113,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   override fun onNewIntent(intent: Intent) = handleShare(intent)
 
   private fun handleShare(intent: Intent?) {
+    if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "waft") {
+      val url = intent.data.toString()
+      intent.action = null
+      nativeLinkOpened(url)
+      return
+    }
     val uris = when (intent?.action) {
       Intent.ACTION_SEND ->
         listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
@@ -193,6 +202,62 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     response.put("uri", uri?.toString())
     invoke.resolve(response)
   }
+
+  /**
+   * The files inside a picked folder (a tree URI) as SendItems named by their
+   * path ("Trip/sub/a.jpg"), each read through its own document URI. The
+   * tree's persisted grant covers them, so an Outbox send can read them later.
+   */
+  @Command
+  fun listTree(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenArgs::class.java)
+    try {
+      val tree = Uri.parse(args.uri)
+      val rootId = DocumentsContract.getTreeDocumentId(tree)
+      val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+      var top = "Folder"
+      activity.contentResolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0)?.let { name -> top = plain(name) } }
+      val columns = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+        DocumentsContract.Document.COLUMN_SIZE,
+      )
+      val items = JSONArray()
+      val pending = ArrayDeque(listOf(rootId to top))
+      while (pending.isNotEmpty()) {
+        val (id, path) = pending.removeFirst()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+        activity.contentResolver.query(children, columns, null, null, null)?.use { c ->
+          while (c.moveToNext()) {
+            val childId = c.getString(0) ?: continue
+            val name = c.getString(1)?.let(::plain)?.takeIf { it != "." && it != ".." } ?: continue
+            if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+              pending.add(childId to "$path/$name")
+              continue
+            }
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
+            val source = JSONObject().put("kind", "path").put("path", uri.toString())
+            items.put(
+              JSONObject()
+                .put("name", "$path/$name")
+                .put("size", if (c.isNull(3)) 0L else c.getLong(3))
+                .put("source", source),
+            )
+          }
+        }
+      }
+      val response = JSObject()
+      response.put("items", items)
+      invoke.resolve(response)
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "could not read ${args.uri}")
+    }
+  }
+
+  /** A name the core accepts as one path part. */
+  private fun plain(name: String) = name.replace('/', '_').replace('\\', '_')
 
   /** Opens a content URI to send; Rust takes ownership of the descriptor. */
   @Command
