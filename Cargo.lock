@@ -7315,6 +7315,7 @@ dependencies = [
  "iroh-blobs",
  "iroh-mdns-address-lookup",
  "libc",
+ "log",
  "n0-future",
  "rcgen",
  "rustls",

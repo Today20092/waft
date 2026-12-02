@@ -1,7 +1,8 @@
 // Questions the core asks the user: an incoming send, a pair request, and
 // whether a receive may replace existing files. Each waits in the core until
-// the matching answer command; a pair request can also close on its own
-// (timed out, or the other side gave up).
+// the matching answer command, or closes on its own: a pair request times out
+// or the other side gives up; an offer or conflict ends with its transfer
+// (the sender cancelled, the offer expired).
 
 import { useState } from 'react'
 import { useClient, useCoreEvents } from './react'
@@ -36,6 +37,14 @@ export function usePrompts() {
 			setPairs((q) => q.filter((p) => p.id !== id))
 		} else if (event.kind === 'receiveConflict')
 			setConflicts((q) => [...q, event.data])
+		else if (
+			event.kind === 'transfer' &&
+			event.data.change.kind === 'finished'
+		) {
+			const id = event.data.id
+			setOffers((q) => q.filter((o) => o.id !== id))
+			setConflicts((q) => q.filter((c) => c.transfer !== id))
+		}
 	})
 
 	return {

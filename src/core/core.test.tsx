@@ -177,4 +177,37 @@ describe('usePrompts', () => {
 		act(() => emit({ kind: 'pairRequestClosed', data: 'a' }))
 		expect(result.current.pair).toBeUndefined()
 	})
+
+	it('closes an offer and a conflict when their transfer ends', () => {
+		const { client, emit } = fakeClient()
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		act(() => {
+			emit({
+				kind: 'incomingOffer',
+				data: { id: 't1', from: 'c1', items: [], sender: null },
+			} as unknown as CoreEvent)
+			emit({
+				kind: 'receiveConflict',
+				data: { transfer: 't2', names: ['a.txt'] },
+			})
+		})
+		expect(result.current.offer?.id).toBe('t1')
+		expect(result.current.conflict?.transfer).toBe('t2')
+		const finished = (id: string): CoreEvent => ({
+			kind: 'transfer',
+			data: {
+				id,
+				change: { kind: 'finished', outcome: { kind: 'cancelled' } },
+			},
+		})
+		act(() => {
+			emit(finished('t1'))
+			emit(finished('t2'))
+		})
+		expect(result.current.offer).toBeUndefined()
+		expect(result.current.conflict).toBeUndefined()
+	})
 })

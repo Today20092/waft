@@ -9,7 +9,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { saveFolderName } from '@/lib/browser-save'
-import { toFace } from '@/lib/format'
+import { itemsTitle, toFace } from '@/lib/format'
 import { IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
@@ -88,7 +88,7 @@ export function CorePrompts() {
 												: undefined,
 									},
 							unverified: !from,
-							fileCount: offer.items.length,
+							title: itemsTitle(offer.items),
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,
 						}

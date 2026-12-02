@@ -56,6 +56,8 @@ export const commands = {
 	 *  the app). Call once at startup; later ones arrive as `ExternalItems` events.
 	 */
 	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<SendItem_Serialize[]>("take_external_items", undefined, options),
+	/**  The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`. */
+	takeExternalLink: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_external_link", undefined, options),
 	/**  Whether this device's firewall keeps others from connecting to Waft. */
 	firewallBlocksWaft: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("firewall_blocks_waft", undefined, options)),
 	/**  Asks Windows (a UAC prompt) to let other devices connect to Waft. */
@@ -78,6 +80,7 @@ export const commands = {
 export const events = {
 	coreUpdate: makeEvent<CoreUpdate_Serialize, CoreUpdate_Deserialize>("core-update"),
 	externalItems: makeEvent<ExternalItems_Serialize, ExternalItems_Deserialize>("external-items"),
+	externalLink: makeEvent<ExternalLink, ExternalLink>("external-link"),
 };
 
 /* Types */
@@ -267,6 +270,9 @@ export type ExternalItems_Deserialize = SendItem_Deserialize[];
 
 /**  Items dropped on the window or shared from another app, ready to send. */
 export type ExternalItems_Serialize = SendItem_Serialize[];
+
+/**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
+export type ExternalLink = string;
 
 export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
 

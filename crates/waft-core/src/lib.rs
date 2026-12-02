@@ -155,6 +155,9 @@ impl Core {
     pub async fn network_changed(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake.notify_one();
+        // A VPN coming or going decides whether Nearby can be heard.
+        #[cfg(not(target_family = "wasm"))]
+        self.inner.check_multicast();
     }
 
     pub async fn shutdown(&self) {
@@ -360,9 +363,14 @@ impl Core {
         let _rt = self.rt();
         let before = self.inner.settings.get();
         let settings = self.inner.settings.patch(patch)?;
+        let profile_changed =
+            settings.device_name != before.device_name || settings.photo != before.photo;
+        if profile_changed {
+            self.inner.announce_to_contacts();
+        }
         if settings.discoverability != before.discoverability {
             self.inner.apply_discoverability(settings.discoverability)?;
-        } else if settings.device_name != before.device_name || settings.photo != before.photo {
+        } else if profile_changed {
             #[cfg(not(target_family = "wasm"))]
             self.inner.announce_profile();
         }

@@ -123,6 +123,23 @@ async fn request_nearby_pair(core: CoreState<'_>, device_id: String) -> Result<(
 #[tauri::command]
 #[specta::specta]
 async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<SendItem>> {
+    // A picked Android folder is a tree URI: it goes as the files inside it.
+    #[cfg(target_os = "android")]
+    {
+        let mut items = Vec::new();
+        for path in paths {
+            if android::is_tree(&path) {
+                let files = tauri::async_runtime::spawn_blocking(move || android::list_tree(&path))
+                    .await
+                    .map_err(shell_error)??;
+                items.extend(files);
+            } else {
+                items.extend(core.describe_paths(vec![path]).await?);
+            }
+        }
+        Ok(items)
+    }
+    #[cfg(not(target_os = "android"))]
     core.describe_paths(paths).await
 }
 
@@ -340,6 +357,13 @@ fn take_external_items() -> Vec<SendItem> {
     external::take()
 }
 
+/// The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`.
+#[tauri::command]
+#[specta::specta]
+fn take_external_link() -> Option<String> {
+    external::take_link()
+}
+
 /// Android keeps a foreground service while this device should stay reachable.
 fn wants_presence(core: &Core) -> bool {
     !core.contacts().is_empty() || core.settings().discoverability == Discoverability::Everyone
@@ -385,13 +409,18 @@ fn specta_builder() -> Builder<tauri::Wry> {
             pick_folder,
             reveal_in_folder,
             take_external_items,
+            take_external_link,
             firewall::firewall_blocks_waft,
             firewall::allow_through_firewall,
             firewall::open_firewall_settings,
             updater::check_for_update,
             updater::install_update,
         ])
-        .events(collect_events![CoreUpdate, external::ExternalItems])
+        .events(collect_events![
+            CoreUpdate,
+            external::ExternalItems,
+            external::ExternalLink
+        ])
         // The browser build words notifications in the page.
         .typ::<waft_core::Notification>()
         .error_handling(ErrorHandlingMode::Result)
@@ -425,6 +454,12 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .level_for("waft_lib", ours)
         // iroh enters a span on every packet; those lines say nothing.
         .level_for("tracing::span", log::LevelFilter::Off)
+        // iroh and iroh-blobs log a line per packet or store op at Info, and
+        // swarm-discovery warns on every mDNS send a VPN refuses: they flood
+        // logcat and the log file.
+        .level_for("iroh", log::LevelFilter::Warn)
+        .level_for("iroh_blobs", log::LevelFilter::Warn)
+        .level_for("swarm_discovery", log::LevelFilter::Error)
         .format(|out, message, record| {
             out.finish(format_args!(
                 "{} {:<5} {}: {message}",
@@ -523,6 +558,10 @@ pub fn run() {
                             if matches!(event, CoreEvent::Contacts(_) | CoreEvent::Settings(_)) {
                                 platform.set_presence(wants_presence(&watched));
                             }
+                            #[cfg(target_os = "android")]
+                            if let CoreEvent::Settings(settings) = &event {
+                                android::set_theme(settings.theme);
+                            }
                             log::debug!(target: "waft_lib::events", "{event:?}");
                             let _ = CoreUpdate(event).emit(&handle);
                         }
@@ -557,6 +596,7 @@ pub fn run() {
             {
                 // The plugin calls `core.network_changed()` and delivers shares.
                 android::attach(app.handle().clone(), core.clone());
+                android::set_theme(core.settings().theme);
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     use tauri_plugin_notification::{NotificationExt, PermissionState};
