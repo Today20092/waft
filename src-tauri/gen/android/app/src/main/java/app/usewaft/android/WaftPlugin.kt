@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -89,11 +90,17 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; a `waft://` link another app opened. */
   private external fun nativeLinkOpened(url: String)
 
+  /** Implemented in Rust; whether a VPN takes the local network (Nearby can't work then). */
+  private external fun nativeVpnTakesLan(takes: Boolean)
+
   /** Implemented in Rust; whether the app is on screen (it skips notifications then). */
   private external fun nativeForeground(foreground: Boolean)
 
   private val handler = Handler(Looper.getMainLooper())
-  private val notifyNetwork = Runnable { nativeNetworkChanged() }
+  private val notifyNetwork = Runnable {
+    nativeVpnTakesLan(vpnTakesLan())
+    nativeNetworkChanged()
+  }
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   override fun load(webView: WebView) {
@@ -118,6 +125,25 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       activity.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
     }
     networkCallback = null
+  }
+
+  /**
+   * Whether a VPN routes everything, or the Wi-Fi's own subnet, through its
+   * tunnel: multicast then never reaches the LAN, and Android lets an app out
+   * only when the VPN allows bypassing it.
+   */
+  private fun vpnTakesLan(): Boolean {
+    val cm = activity.getSystemService(ConnectivityManager::class.java)
+    val networks = cm.allNetworks.mapNotNull { n -> cm.getNetworkCapabilities(n)?.let { n to it } }
+    val vpn = networks.firstOrNull { it.second.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }
+      ?: return false
+    val wifi = networks.firstOrNull {
+      it.second.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+        !it.second.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    } ?: return false
+    val wifiAddrs = cm.getLinkProperties(wifi.first)?.linkAddresses.orEmpty().map { it.address }
+    val routes = cm.getLinkProperties(vpn.first)?.routes.orEmpty()
+    return routes.any { r -> r.isDefaultRoute || wifiAddrs.any { r.matches(it) } }
   }
 
   /** A Wi-Fi hand-over fires several callbacks; report once, 500 ms after the last. */

@@ -273,3 +273,21 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
 ) {
     FOREGROUND.store(foreground != 0, Ordering::Relaxed);
 }
+
+/// Whether a VPN routes the Wi-Fi's subnet (or everything) through itself,
+/// from `WaftPlugin` on each network change.
+static VPN_TAKES_LAN: AtomicBool = AtomicBool::new(false);
+
+pub fn vpn_takes_lan() -> bool {
+    VPN_TAKES_LAN.load(Ordering::Relaxed)
+}
+
+/// Called by `WaftPlugin` before it reports a network change.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeVpnTakesLan(
+    _env: JNIEnv,
+    _this: JObject,
+    takes: jni::sys::jboolean,
+) {
+    VPN_TAKES_LAN.store(takes != 0, Ordering::Relaxed);
+}

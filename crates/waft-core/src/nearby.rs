@@ -218,9 +218,16 @@ impl Inner {
         if self.node.mdns.current().is_none() {
             return;
         }
-        let refused = multicast_refused().map(|error| NearbyUnavailable {
-            reason: format!("this network or a VPN blocks local discovery ({error})"),
-        });
+        let refused = multicast_refused()
+            .map(|error| format!("this network or a VPN blocks local discovery ({error})"))
+            // Sends succeed then, but go into the tunnel: searching would never end.
+            .or_else(|| {
+                self.platform.vpn_takes_lan().then(|| {
+                    "a VPN on this device sends local network traffic through its tunnel;                      exclude Waft from it, or pair with a code"
+                        .to_owned()
+                })
+            })
+            .map(|reason| NearbyUnavailable { reason });
         self.nearby.set_unavailable(refused);
     }
 }
