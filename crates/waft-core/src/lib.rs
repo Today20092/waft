@@ -22,6 +22,8 @@ mod tests_network;
 mod text;
 mod transfer;
 mod wire;
+#[cfg(not(target_family = "wasm"))]
+mod wormhole;
 
 use std::sync::Arc;
 
@@ -79,6 +81,8 @@ pub(crate) struct Inner {
     nearby: nearby::Nearby,
     #[cfg(not(target_family = "wasm"))]
     localsend: localsend::LocalSend,
+    #[cfg(not(target_family = "wasm"))]
+    wormhole: wormhole::Wormhole,
     outbox: outbox::Outbox,
 }
 
@@ -96,6 +100,8 @@ impl Core {
             nearby: nearby::Nearby::new(events.clone()),
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref())?,
+            #[cfg(not(target_family = "wasm"))]
+            wormhole: wormhole::Wormhole::new(),
             outbox: outbox::Outbox::load(storage, events.clone()),
             history,
             node,
@@ -175,7 +181,7 @@ impl Core {
         self.inner.send(items, to).await
     }
 
-    /// Receives from a link or QR ticket.
+    /// Receives from a link or QR ticket, or a Magic Wormhole code.
     pub async fn receive(&self, offer: Offer, sink: ReceiveSink) -> Result<TransferId> {
         self.inner.receive(offer, sink).await
     }

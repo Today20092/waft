@@ -34,6 +34,10 @@ pub enum CoreError {
     /// The receiving device is busy with another transfer; try again later.
     #[error("the device is busy with another transfer")]
     Busy,
+    /// The Wormhole code is wrong: the key exchange failed (a typo, or someone
+    /// else's code). A code works once, so the sender needs a new one.
+    #[error("the Wormhole code is wrong")]
+    WrongCode,
 }
 
 impl CoreError {

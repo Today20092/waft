@@ -3,6 +3,8 @@ import {
 	FolderSimpleIcon,
 	type Icon,
 	ImageIcon,
+	KeyIcon,
+	LinkIcon,
 } from '@phosphor-icons/react'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -21,7 +23,7 @@ import {
 } from '@/components/sections/RecipientProgress'
 import { RelayHint } from '@/components/sections/RelayHint'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
-import { ShareLink } from '@/components/sections/ShareLink'
+import { ShareCode, ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { useSenderContext } from '@/components/sender/SenderProvider'
@@ -35,6 +37,7 @@ import {
 import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
+	describeError,
 	errorMessage,
 	type SendItem,
 	type TransferView,
@@ -93,7 +96,7 @@ export function SendPage() {
 	const client = useClient()
 	// The app-wide sender, so a send keeps going while you visit other screens.
 	const sender = useSenderContext()
-	const { items, attempts, link } = sender
+	const { items, attempts, link, code } = sender
 	const transfers = useTransfers()
 
 	// Own devices first, then online contacts.
@@ -141,6 +144,7 @@ export function SendPage() {
 		sendTo && items.length ? [sendTo] : []
 	)
 	const [linkOpen, setLinkOpen] = useState(false)
+	const [shareTab, setShareTab] = useState<'link' | 'code'>('link')
 	const [faceFirst, setFaceFirst] = useState<string | null>(() =>
 		sendTo && !items.length ? sendTo : null
 	)
@@ -220,9 +224,16 @@ export function SendPage() {
 		setPicked([])
 	}
 
+	/** Shows a share tab, starting its share the first time. */
+	const showShare = async (tab: 'link' | 'code') => {
+		setShareTab(tab)
+		if (tab === 'link' && !link) await sender.shareLink()
+		if (tab === 'code' && !code) await sender.shareCode()
+	}
+
 	const openLink = async () => {
 		setLinkOpen(true)
-		if (!link) await sender.shareLink()
+		await showShare(shareTab)
 	}
 
 	const faces = targets.map((d) => d.face)
@@ -237,6 +248,26 @@ export function SendPage() {
 			{link.error}
 		</StatusNotice>
 	)
+	const codeTransfer = code?.transfer ? transfers[code.transfer] : undefined
+	const codeOutcome = codeTransfer?.outcome
+	const codeError =
+		code?.error ??
+		(codeOutcome?.kind === 'failed' ? describeError(codeOutcome.error) : undefined)
+	// Someone typed the code and bytes move: follow it like a link download.
+	const shared =
+		codeTransfer && (codeTransfer.done > 0 || codeOutcome?.kind === 'completed')
+			? {
+					transfer: codeTransfer,
+					title: t('sendScreen.codeTitle'),
+					who: t('sendScreen.someoneWithCode'),
+				}
+			: linkTransfer && linkTransfer.done > 0
+				? {
+						transfer: linkTransfer,
+						title: t('sendScreen.linkTitle'),
+						who: t('sendScreen.someoneWithLink'),
+					}
+				: undefined
 
 	// ---------- sending to contacts ----------
 	if (attempts) {
@@ -340,18 +371,19 @@ export function SendPage() {
 		)
 	}
 
-	// ---------- someone is downloading from the link ----------
-	if (linkTransfer && linkTransfer.done > 0) {
+	// ---------- someone is downloading from the link or code ----------
+	if (shared) {
+		const { transfer } = shared
 		const done =
-			linkTransfer.outcome?.kind === 'completed' ||
-			linkTransfer.outcome?.kind === 'expired'
+			transfer.outcome?.kind === 'completed' ||
+			transfer.outcome?.kind === 'expired'
 		const pct =
-			linkTransfer.total > 0
-				? Math.round((linkTransfer.done / linkTransfer.total) * 100)
+			transfer.total > 0
+				? Math.round((transfer.done / transfer.total) * 100)
 				: 0
 		return (
 			<ScreenShell
-				title={t('sendScreen.linkTitle')}
+				title={shared.title}
 				action={
 					<Button
 						size="lg"
@@ -365,7 +397,7 @@ export function SendPage() {
 				<RecipientProgress
 					recipients={[
 						{
-							contact: { name: t('sendScreen.someoneWithLink') },
+							contact: { name: shared.who },
 							value: done ? 100 : pct,
 							status: done
 								? t('sendScreen.delivered')
@@ -525,9 +557,26 @@ export function SendPage() {
 			<Drawer open={linkOpen} onOpenChange={setLinkOpen}>
 				<DrawerPopup showBar>
 					<DrawerPanel className="flex flex-col gap-4">
-						<DrawerTitle>{t('sendScreen.shareLink')}</DrawerTitle>
-						{linkError}
-						{linkTransfer?.outcome?.kind === 'expired' ? (
+						<DrawerTitle>{t('sendScreen.share')}</DrawerTitle>
+						<ShareTabs tab={shareTab} onChange={(tab) => void showShare(tab)} />
+						{shareTab === 'code' ? (
+							codeError ? (
+								<StatusNotice tone="error" title={t('sendScreen.failed')}>
+									{codeError}
+								</StatusNotice>
+							) : (
+								codeTransfer?.wormholeCode && (
+									<ShareCode
+										code={codeTransfer.wormholeCode}
+										note={t('sendScreen.codeNote')}
+									/>
+								)
+							)
+						) : (
+							linkError
+						)}
+						{shareTab === 'code' ? null : linkTransfer?.outcome?.kind ===
+							'expired' ? (
 							<StatusNotice tone="info" title={t('sendScreen.linkExpired')}>
 								{t('sendScreen.linkExpiredBody')}
 							</StatusNotice>
@@ -551,10 +600,46 @@ export function SendPage() {
 							>
 								{t('sendScreen.stop')}
 							</Button>
+							{shareTab === 'code' && codeError && (
+								<Button size="lg" onClick={() => void sender.shareCode()}>
+									{t('sendScreen.newCode')}
+								</Button>
+							)}
 						</div>
 					</DrawerPanel>
 				</DrawerPopup>
 			</Drawer>
 		</>
+	)
+}
+
+/** Link/QR or Wormhole code, for someone who isn't paired. */
+function ShareTabs({
+	tab,
+	onChange,
+}: {
+	tab: 'link' | 'code'
+	onChange: (tab: 'link' | 'code') => void
+}) {
+	const { t } = useTranslation()
+	const tabs = [
+		['link', t('sendScreen.tabLink'), LinkIcon],
+		['code', t('sendScreen.tabCode'), KeyIcon],
+	] as const
+	return (
+		<div className="flex gap-1 rounded-full bg-muted p-1">
+			{tabs.map(([k, label, TabIcon]) => (
+				<button
+					key={k}
+					type="button"
+					aria-pressed={k === tab}
+					onClick={() => onChange(k)}
+					className="flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-muted-foreground text-sm aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm"
+				>
+					<TabIcon className="size-4" />
+					{label}
+				</button>
+			))}
+		</div>
 	)
 }

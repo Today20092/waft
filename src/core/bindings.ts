@@ -155,7 +155,12 @@ export type CoreError =
 /**  The receiving device wants a PIN before it takes files. */
 { kind: "pinRequired" } | 
 /**  The receiving device is busy with another transfer; try again later. */
-{ kind: "busy" };
+{ kind: "busy" } | 
+/**
+ *  The Wormhole code is wrong: the key exchange failed (a typo, or someone
+ *  else's code). A code works once, so the sender needs a new one.
+ */
+{ kind: "wrongCode" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -571,7 +576,12 @@ export type Recipient =
 /**  An unpaired device seen in Nearby. */
 { kind: "nearby"; deviceId: string } | 
 /**  Anyone with the link or QR code. */
-{ kind: "link" };
+{ kind: "link" } | 
+/**
+ *  Whoever types the Wormhole code, in any Magic Wormhole app. The code
+ *  arrives in a `wormholeCodeReady` change.
+ */
+{ kind: "wormhole" };
 
 export type RecipientState = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | { kind: "failed"; error: CoreError };
 
@@ -668,7 +678,9 @@ export type TransferChange = { kind: "started"; direction: Direction; items: Ite
 /**  A Link send is ready: anyone with `url` can receive. */
 { kind: "linkReady"; url: string; 
 /**  When the link stops working (milliseconds since the Unix epoch). */
-expiresAtMs: number } | { kind: "finished"; outcome: TransferOutcome };
+expiresAtMs: number } | 
+/**  A Wormhole send is ready: whoever types `code` receives. It works once. */
+{ kind: "wormholeCodeReady"; code: string } | { kind: "finished"; outcome: TransferOutcome };
 
 export type TransferEvent = {
 	id: TransferId,

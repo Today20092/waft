@@ -1,0 +1,349 @@
+//! Classic transit: each side listens and offers direct TCP hints, both try
+//! every hint and the relay, and the sender picks the first connection that
+//! completes the handshake. Bytes then travel as encrypted records. Written
+//! from `transit.md`, checked against the Python reference's `transit.py`
+//! (both MIT).
+
+use std::net::IpAddr;
+use std::time::Duration;
+
+use data_encoding::HEXLOWER;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use super::{derive_key, open};
+use crate::error::{CoreError, Result};
+use crate::localsend::is_local;
+use crate::platform::random_bytes;
+use crate::transfer::Route;
+
+/// How long both sides try to find a connection before giving up.
+const CONNECT_WAIT: Duration = Duration::from_secs(60);
+/// Direct hints get a head start before the relay is tried.
+const RELAY_DELAY: Duration = Duration::from_secs(2);
+/// The biggest record this side reads; the spec's suggested default.
+const MAX_RECORD: usize = 64 << 20;
+
+/// Which end of the transfer this side is: the protocol isn't symmetric.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    Sender,
+    Receiver,
+}
+
+/// Where to reach one side: its direct addresses and the relays it uses.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct Hints {
+    pub direct: Vec<(String, u16)>,
+    pub relays: Vec<(String, u16)>,
+}
+
+impl Hints {
+    /// The `transit` message body for these hints.
+    pub(super) fn to_json(&self) -> Value {
+        let tcp = |(host, port): &(String, u16)| json!({ "type": "direct-tcp-v1", "priority": 0.0, "hostname": host, "port": port });
+        let mut hints: Vec<Value> = self.direct.iter().map(tcp).collect();
+        if !self.relays.is_empty() {
+            let relays: Vec<Value> = self.relays.iter().map(tcp).collect();
+            hints.push(json!({ "type": "relay-v1", "hints": relays }));
+        }
+        json!({
+            "abilities-v1": [{ "type": "direct-tcp-v1" }, { "type": "relay-v1" }],
+            "hints-v1": hints,
+        })
+    }
+
+    /// Reads the other side's `transit` message; hint types we can't use are skipped.
+    pub(super) fn from_json(transit: &Value) -> Self {
+        let tcp = |hint: &Value| {
+            let host = hint["hostname"].as_str()?;
+            let port = u16::try_from(hint["port"].as_u64()?).ok()?;
+            (hint["type"] == "direct-tcp-v1").then(|| (host.to_owned(), port))
+        };
+        let mut hints = Self::default();
+        for hint in transit["hints-v1"].as_array().into_iter().flatten() {
+            if hint["type"] == "relay-v1" {
+                let relays = hint["hints"].as_array().into_iter().flatten();
+                hints.relays.extend(relays.filter_map(tcp));
+            } else if let Some(direct) = tcp(hint) {
+                hints.direct.push(direct);
+            }
+        }
+        hints
+    }
+}
+
+/// This side's listener, opened before its hints are sent.
+pub(super) struct Listener {
+    listener: Option<TcpListener>,
+    pub hints: Hints,
+}
+
+/// Listens for direct connections and lists the addresses to reach this side
+/// (its LAN address) and `relay`.
+pub(super) async fn listen(relay: &str) -> Listener {
+    let mut hints = Hints::default();
+    if let Some((host, port)) = relay.rsplit_once(':')
+        && let Ok(port) = port.parse()
+    {
+        hints.relays.push((host.to_owned(), port));
+    }
+    let listener = TcpListener::bind("0.0.0.0:0").await.ok();
+    if let (Some(listener), Some(ip)) = (&listener, lan_address())
+        && let Ok(addr) = listener.local_addr()
+    {
+        hints.direct.push((ip.to_string(), addr.port()));
+    }
+    Listener { listener, hints }
+}
+
+/// A listener that offers only `relay`, so transit must go through it.
+#[cfg(test)]
+pub(super) fn relay_only(relay: &str) -> Listener {
+    let (host, port) = relay.rsplit_once(':').unwrap();
+    Listener {
+        listener: None,
+        hints: Hints {
+            direct: Vec::new(),
+            relays: vec![(host.to_owned(), port.parse().unwrap())],
+        },
+    }
+}
+
+/// The address this device uses to reach the internet: connecting a UDP
+/// socket picks it without sending anything.
+fn lan_address() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified()).then_some(ip)
+}
+
+/// The keys one transit connection uses, derived from the transit key.
+#[derive(Clone)]
+struct Keys {
+    transit: [u8; 32],
+    role: Role,
+    /// The relay handshake's random per-session side.
+    side: String,
+}
+
+impl Keys {
+    fn handshake(&self, of: Role) -> Vec<u8> {
+        let (name, purpose): (&str, &[u8]) = match of {
+            Role::Sender => ("sender", b"transit_sender"),
+            Role::Receiver => ("receiver", b"transit_receiver"),
+        };
+        let id = HEXLOWER.encode(&derive_key(&self.transit, purpose));
+        format!("transit {name} {id} ready\n\n").into_bytes()
+    }
+
+    fn relay_handshake(&self) -> Vec<u8> {
+        let token = HEXLOWER.encode(&derive_key(&self.transit, b"transit_relay_token"));
+        format!("please relay {token} for side {}\n", self.side).into_bytes()
+    }
+}
+
+/// Connects to the other side over the first path that works: direct
+/// connections either way, then the relays. `listener` is this side's (its
+/// hints are already sent), `theirs` the other side's hints.
+pub(super) async fn connect(
+    transit_key: [u8; 32],
+    role: Role,
+    listener: Listener,
+    theirs: &Hints,
+) -> Result<(Pipe, Route)> {
+    let keys = Keys {
+        transit: transit_key,
+        role,
+        side: HEXLOWER.encode(&random_bytes::<8>()),
+    };
+    let (tx, mut rx) = mpsc::channel::<(TcpStream, Route)>(8);
+    let mut tries = JoinSet::new();
+    if let Some(listener) = listener.listener {
+        let (keys, tx) = (keys.clone(), tx.clone());
+        tries.spawn(async move {
+            let mut accepting = JoinSet::new();
+            while let Ok((stream, from)) = listener.accept().await {
+                let (keys, tx) = (keys.clone(), tx.clone());
+                accepting.spawn(async move {
+                    if let Ok(stream) = handshake(stream, &keys).await {
+                        let _ = tx.send((stream, direct_route(from.ip()))).await;
+                    }
+                });
+            }
+        });
+    }
+    for (host, port) in theirs.direct.clone() {
+        let (keys, tx) = (keys.clone(), tx.clone());
+        tries.spawn(async move {
+            let Ok(stream) = TcpStream::connect((host.as_str(), port)).await else {
+                return;
+            };
+            let route = stream
+                .peer_addr()
+                .map_or(Route::Direct, |a| direct_route(a.ip()));
+            if let Ok(stream) = handshake(stream, &keys).await {
+                let _ = tx.send((stream, route)).await;
+            }
+        });
+    }
+    let mut relays = theirs.relays.clone();
+    for relay in listener.hints.relays {
+        if !relays.contains(&relay) {
+            relays.push(relay);
+        }
+    }
+    let delay = if theirs.direct.is_empty() {
+        Duration::ZERO
+    } else {
+        RELAY_DELAY
+    };
+    for (host, port) in relays {
+        let (keys, tx) = (keys.clone(), tx.clone());
+        tries.spawn(async move {
+            tokio::time::sleep(delay).await;
+            let Ok(mut stream) = TcpStream::connect((host.as_str(), port)).await else {
+                tracing::debug!(%host, port, "wormhole: transit relay unreachable");
+                return;
+            };
+            if stream.write_all(&keys.relay_handshake()).await.is_err()
+                || !expect(&mut stream, b"ok\n").await
+            {
+                return;
+            }
+            if let Ok(stream) = handshake(stream, &keys).await {
+                let _ = tx.send((stream, Route::Relay)).await;
+            }
+        });
+    }
+    drop(tx);
+    let (mut stream, route) = timeout(CONNECT_WAIT, rx.recv())
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            tracing::warn!("wormhole: no transit connection worked");
+            CoreError::network("couldn't connect to the other Wormhole app")
+        })?;
+    // Dropping the other tries hangs up their connections.
+    drop(tries);
+    if role == Role::Sender {
+        stream
+            .write_all(b"go\n")
+            .await
+            .map_err(CoreError::network)?;
+    }
+    tracing::debug!(?route, "wormhole: transit connected");
+    let (send, read): (&[u8], &[u8]) = match role {
+        Role::Sender => (b"transit_record_sender_key", b"transit_record_receiver_key"),
+        Role::Receiver => (b"transit_record_receiver_key", b"transit_record_sender_key"),
+    };
+    let pipe = Pipe {
+        stream,
+        send_key: derive_key(&transit_key, send),
+        read_key: derive_key(&transit_key, read),
+        sent: 0,
+        read: 0,
+    };
+    Ok((pipe, route))
+}
+
+fn direct_route(ip: IpAddr) -> Route {
+    if is_local(ip) {
+        Route::Local
+    } else {
+        Route::Direct
+    }
+}
+
+/// Swaps handshakes on one connection. The receiver also waits for `go`: only
+/// the sender's chosen connection gets one.
+async fn handshake(mut stream: TcpStream, keys: &Keys) -> Result<TcpStream, ()> {
+    let theirs = match keys.role {
+        Role::Sender => Role::Receiver,
+        Role::Receiver => Role::Sender,
+    };
+    stream
+        .write_all(&keys.handshake(keys.role))
+        .await
+        .map_err(drop)?;
+    let mut expected = keys.handshake(theirs);
+    if keys.role == Role::Receiver {
+        expected.extend_from_slice(b"go\n");
+    }
+    if expect(&mut stream, &expected).await {
+        Ok(stream)
+    } else {
+        Err(())
+    }
+}
+
+/// Whether the next bytes on `stream` are exactly `expected`.
+async fn expect(stream: &mut TcpStream, expected: &[u8]) -> bool {
+    let mut got = vec![0; expected.len()];
+    matches!(
+        timeout(CONNECT_WAIT, stream.read_exact(&mut got)).await,
+        Ok(Ok(_))
+    ) && got == expected
+}
+
+/// The chosen connection, carrying encrypted records each way.
+pub(super) struct Pipe {
+    stream: TcpStream,
+    send_key: [u8; 32],
+    read_key: [u8; 32],
+    sent: u64,
+    read: u64,
+}
+
+/// Records count up from zero as a 24-byte big-endian nonce, as the Python
+/// reference does (`transit.md` says little endian, but nobody does that).
+fn nonce(n: u64) -> [u8; 24] {
+    let mut nonce = [0; 24];
+    nonce[16..].copy_from_slice(&n.to_be_bytes());
+    nonce
+}
+
+impl Pipe {
+    pub(super) async fn send(&mut self, plain: &[u8]) -> Result<()> {
+        let nonce = nonce(self.sent);
+        self.sent += 1;
+        let record = super::seal_with(&self.send_key, &nonce, plain);
+        let len = u32::try_from(record.len()).map_err(|_| CoreError::invalid("record too big"))?;
+        let gone = |_| CoreError::network("the other Wormhole app hung up");
+        self.stream
+            .write_all(&len.to_be_bytes())
+            .await
+            .map_err(gone)?;
+        self.stream.write_all(&record).await.map_err(gone)
+    }
+
+    pub(super) async fn read(&mut self) -> Result<Vec<u8>> {
+        let gone = |_| CoreError::network("the other Wormhole app hung up");
+        let mut len = [0; 4];
+        self.stream.read_exact(&mut len).await.map_err(gone)?;
+        let len = u32::from_be_bytes(len) as usize;
+        if !(24..=MAX_RECORD).contains(&len) {
+            return Err(CoreError::network(
+                "the other Wormhole app sent a bad record",
+            ));
+        }
+        let mut record = vec![0; len];
+        self.stream.read_exact(&mut record).await.map_err(gone)?;
+        if record[..24] != nonce(self.read) {
+            return Err(CoreError::network("a Wormhole record arrived out of order"));
+        }
+        self.read += 1;
+        open(&self.read_key, &record)
+            .ok_or_else(|| CoreError::network("a Wormhole record didn't decrypt"))
+    }
+
+    pub(super) async fn shutdown(&mut self) {
+        let _ = self.stream.shutdown().await;
+    }
+}
