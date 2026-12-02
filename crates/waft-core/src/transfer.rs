@@ -456,6 +456,26 @@ pub(crate) struct Content {
     /// Descriptors the store reads through `/proc/self/fd/N`: open while sent.
     #[cfg(not(target_family = "wasm"))]
     _open: Vec<std::fs::File>,
+    /// Entries read through those descriptors: dropped with them, since the
+    /// numbers get reused and would then point at some other file.
+    #[cfg(not(target_family = "wasm"))]
+    by_descriptor: Vec<Hash>,
+    #[cfg(not(target_family = "wasm"))]
+    store: iroh_blobs::api::Store,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for Content {
+    fn drop(&mut self) {
+        let hashes = std::mem::take(&mut self.by_descriptor);
+        if hashes.is_empty() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let store = self.store.clone();
+            rt.spawn(async move { forget(&store, hashes).await });
+        }
+    }
 }
 
 /// A file sent from where it lies, and how it looked when imported.
@@ -623,6 +643,8 @@ impl Inner {
         let mut referenced = Vec::new();
         #[cfg(not(target_family = "wasm"))]
         let mut open = Vec::new();
+        #[cfg(not(target_family = "wasm"))]
+        let mut by_descriptor = Vec::new();
         for item in items {
             let name = item.name.trim();
             if name.is_empty() || name.contains('\\') {
@@ -669,6 +691,7 @@ impl Inner {
                     let tag = match in_place {
                         Some(tag) => {
                             open.push(file);
+                            by_descriptor.push(tag.hash());
                             tag
                         }
                         None => add_open_file(store, file).await?,
@@ -712,6 +735,10 @@ impl Inner {
             referenced,
             #[cfg(not(target_family = "wasm"))]
             _open: open,
+            #[cfg(not(target_family = "wasm"))]
+            by_descriptor,
+            #[cfg(not(target_family = "wasm"))]
+            store: store.clone(),
         })
     }
 
@@ -1918,12 +1945,26 @@ async fn move_out(
     };
     // iroh-blobs falls back to a copy only on Unix's cross-device error (18);
     // Windows says 17, so any failed move is retried as a copy.
-    if export(ExportMode::TryReference).await.is_ok() {
-        return Ok(());
+    if export(ExportMode::TryReference).await.is_err() {
+        let _ = std::fs::remove_file(target);
+        export(ExportMode::Copy).await.map_err(CoreError::storage)?;
     }
-    let _ = std::fs::remove_file(target);
-    export(ExportMode::Copy).await.map_err(CoreError::storage)?;
+    // Drop the entry now: it would point at the user's file, which they may move or edit
+    // before the same content arrives again (the store never deletes External files).
+    forget(store, [hash]).await;
     Ok(())
+}
+
+/// Removes entries from the store at once, even ones GC still protects.
+#[cfg(not(target_family = "wasm"))]
+async fn forget(store: &iroh_blobs::api::Store, hashes: impl IntoIterator<Item = Hash>) {
+    let hashes = hashes.into_iter().collect();
+    let options = iroh_blobs::api::proto::BlobDeleteRequest {
+        hashes,
+        force: true,
+    };
+    // Best effort: GC still removes whatever this misses.
+    let _ = store.blobs().delete_with_opts(options).await;
 }
 
 /// Writes a finished blob into `file`, a megabyte at a time.
@@ -2021,6 +2062,32 @@ async fn add_file(_: &iroh_blobs::api::Store, _: std::path::PathBuf) -> Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sent_content_drops_the_entries_it_read_through_descriptors() {
+        let store = iroh_blobs::store::mem::MemStore::new();
+        let body = vec![7u8; 100_000];
+        let tag = store.add_bytes(body).temp_tag().await.unwrap();
+        let hash = tag.hash();
+        let content = Content {
+            root: hash,
+            items: Vec::new(),
+            total: 0,
+            _tags: vec![tag],
+            referenced: Vec::new(),
+            _open: Vec::new(),
+            by_descriptor: vec![hash],
+            store: (*store).clone(),
+        };
+        drop(content);
+        for _ in 0..100 {
+            if !store.blobs().has(hash).await.unwrap() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the descriptor's entry is still in the store");
+    }
 
     struct NoPlatform;
 
