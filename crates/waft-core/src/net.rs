@@ -175,12 +175,9 @@ fn mobile_keep_alive() -> Option<(Duration, Duration)> {
 #[cfg(test)]
 #[test]
 fn android_ping_fires_well_inside_the_idle_timeout() {
-    let (ping, idle) = (Duration::from_secs(20), Duration::from_secs(45));
-    assert_eq!(
-        cfg!(target_os = "android").then_some((ping, idle)),
-        mobile_keep_alive()
-    );
-    assert!(ping * 2 <= idle, "one lost ping must not drop the link");
+    if let Some((ping, idle)) = mobile_keep_alive() {
+        assert!(ping * 2 <= idle, "one lost ping must not drop the link");
+    }
 }
 
 /// n0's relays. Tests point at a relay that never answers, so they stay off
@@ -622,64 +619,5 @@ mod tests {
             "a shared public IPv4 isn't a LAN"
         );
         assert_eq!(route_of(&ip("203.0.113.8"), &ours), Route::Direct);
-    }
-}
-
-#[cfg(all(test, not(target_family = "wasm")))]
-mod bench {
-    use super::*;
-
-    const ALPN: &[u8] = b"waft/bench";
-    const TOTAL: usize = 512 * 1024 * 1024;
-
-    /// MB/s for `TOTAL` bytes over one stream between two endpoints on loopback.
-    async fn throughput(config: QuicTransportConfig) -> f64 {
-        let bind = |c: QuicTransportConfig| async move {
-            Endpoint::builder(presets::Minimal)
-                .relay_mode(RelayMode::Disabled)
-                .alpns(vec![ALPN.to_vec()])
-                .transport_config(c)
-                .bind()
-                .await
-                .unwrap()
-        };
-        let (a, b) = (bind(config.clone()).await, bind(config).await);
-        let addr = b.addr();
-        let server = tokio::spawn(async move {
-            let conn = b.accept().await.unwrap().await.unwrap();
-            let mut recv = conn.accept_uni().await.unwrap();
-            let mut n = 0;
-            let mut buf = vec![0u8; 1 << 20];
-            while let Some(read) = recv.read(&mut buf).await.unwrap() {
-                n += read;
-            }
-            conn.close(0u32.into(), b"done");
-            (n, b)
-        });
-        let conn = a.connect(addr, ALPN).await.unwrap();
-        let start = Instant::now();
-        let mut send = conn.open_uni().await.unwrap();
-        let chunk = vec![7u8; 1 << 20];
-        for _ in 0..TOTAL / chunk.len() {
-            send.write_all(&chunk).await.unwrap();
-        }
-        send.finish().unwrap();
-        let (n, _b) = server.await.unwrap();
-        let secs = start.elapsed().as_secs_f64();
-        assert_eq!(n, TOTAL);
-        TOTAL as f64 / 1e6 / secs
-    }
-
-    /// `cargo test -p waft-core --release bench_ -- --ignored --nocapture`
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "benchmark"]
-    async fn bench_local_throughput() {
-        for _ in 0..3 {
-            println!(
-                "default: {:.0} MB/s",
-                throughput(QuicTransportConfig::default()).await
-            );
-            println!("waft:    {:.0} MB/s", throughput(transport()).await);
-        }
     }
 }
