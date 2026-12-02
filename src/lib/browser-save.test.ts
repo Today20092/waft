@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { crc32, zip } from './browser-save'
 
 const bytes = (text: string) => new TextEncoder().encode(text)
@@ -69,4 +69,23 @@ test('a file past 4 GB gets ZIP64 fields, and so does what follows it', async ()
 	const extra2 = second + 46 + out.getUint16(second + 28, true)
 	expect(out.getUint16(extra2, true)).toBe(1)
 	expect(Number(out.getBigUint64(extra2 + 4, true))).toBeGreaterThan(big)
+})
+
+test('cancelling the save dialog aborts instead of downloading anyway', async () => {
+	vi.resetModules()
+	vi.stubGlobal('showSaveFilePicker', () =>
+		Promise.reject(new DOMException('cancelled', 'AbortError'))
+	)
+	Object.defineProperty(navigator, 'userActivation', {
+		value: { isActive: true },
+		configurable: true,
+	})
+	try {
+		const { createBrowserSink } = await import('./browser-save')
+		const sink = await createBrowserSink()
+		await expect(sink.open('a.txt')).rejects.toThrow('cancelled')
+	} finally {
+		vi.unstubAllGlobals()
+		Reflect.deleteProperty(navigator, 'userActivation')
+	}
 })

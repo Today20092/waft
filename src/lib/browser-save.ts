@@ -56,8 +56,9 @@ const savePicker = (globalThis as { showSaveFilePicker?: SaveFilePicker })
 
 /**
  * A file the user picks in the save dialog, open for writing, or undefined
- * when the browser has no dialog, the click no longer counts, or the user
- * cancels: the caller falls back to a Blob download.
+ * when the browser has no dialog or the click no longer counts: the caller
+ * falls back to a Blob download. Throws when the user cancels, which aborts
+ * the receive.
  */
 async function pickSaveFile(name: string) {
 	const activation = (navigator as { userActivation?: { isActive: boolean } })
@@ -69,7 +70,9 @@ async function pickSaveFile(name: string) {
 			startIn: 'downloads',
 		})
 		return await handle.createWritable()
-	} catch {
+	} catch (error) {
+		if (error instanceof DOMException && error.name === 'AbortError')
+			throw error
 		return undefined
 	}
 }
