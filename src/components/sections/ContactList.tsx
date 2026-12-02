@@ -58,7 +58,8 @@ export function ContactList({
 										{contact.name}
 										{contact.device && (
 											<span className="text-muted-foreground">
-												· {contact.device}
+												<span aria-hidden="true">· </span>
+												{contact.device}
 											</span>
 										)}
 										{badge && (

@@ -1,0 +1,186 @@
+// @vitest-environment node
+import { spawnSync } from 'node:child_process'
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+const script = resolve('scripts/release.mjs')
+let repo
+
+const run = (args, cwd = repo) =>
+	spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8' })
+const write = (path, text) => writeFileSync(join(repo, path), text)
+
+const entry = (name, version) =>
+	`[[package]]\nname = "${name}"\nversion = "${version}"\n\n`
+// Only Waft's crates follow the version, not a dependency with a similar name.
+const lock = (version) =>
+	[
+		...['waft', 'waft-core', 'waft-web'].map((name) => entry(name, version)),
+		entry('waft-bindgen', '9.9.9'),
+	].join('')
+
+beforeEach(() => {
+	repo = mkdtempSync(join(tmpdir(), 'waft-release-'))
+	mkdirSync(join(repo, 'src-tauri'))
+	write('package.json', '{\n\t"name": "waft",\n\t"version": "0.8.0"\n}\n')
+	write(
+		'Cargo.toml',
+		'[workspace.package]\nversion = "0.8.0"\nrust-version = "1.91"\n'
+	)
+	write('Cargo.lock', lock('0.8.0'))
+	write('src-tauri/tauri.conf.json', '{ "version": "../package.json" }\n')
+})
+afterEach(() => rmSync(repo, { recursive: true, force: true }))
+
+describe('release check', () => {
+	it('passes in this repository', () => {
+		const result = run(['check'], resolve('.'))
+		expect(result.stderr).toBe('')
+		expect(result.status).toBe(0)
+	})
+
+	it.each([
+		['Cargo.toml', '[workspace.package]\nversion = "0.7.0"\n'],
+		['Cargo.lock', lock('0.7.0')],
+		['src-tauri/tauri.conf.json', '{ "version": "0.8.0" }\n'],
+	])('fails and names %s when it drifts', (path, text) => {
+		write(path, text)
+		const result = run(['check'])
+		expect(result.status).toBe(1)
+		expect(result.stderr).toContain(path)
+	})
+})
+
+describe('release notes', () => {
+	it('says the Android files are unsigned when they are', () => {
+		const { stdout, status } = run(['notes', 'false'])
+		expect(status).toBe(0)
+		expect(stdout).toContain('Android APK and AAB are **unsigned**')
+		expect(stdout).toContain('Windows installers are **unsigned**')
+	})
+
+	it('says the Android files are signed when they are', () => {
+		const { stdout } = run(['notes', 'true'])
+		expect(stdout).toContain('Android APK and AAB are signed')
+		expect(stdout).toContain('Windows installers are **unsigned**')
+	})
+
+	it('warns that the macOS and Linux packages carry no trusted signature', () => {
+		const { stdout } = run(['notes', 'true'])
+		expect(stdout).toContain('macOS app is ad-hoc signed and **not notarized**')
+		expect(stdout).toContain('Linux packages are **unsigned**')
+	})
+
+	it('refuses to guess', () => {
+		expect(run(['notes', '']).status).toBe(1)
+	})
+})
+
+describe('release set', () => {
+	const read = (path) => readFileSync(join(repo, path), 'utf8')
+
+	it('writes the version to every copy and leaves other versions alone', () => {
+		expect(run(['set', '0.9.0-rc.1']).status).toBe(0)
+		expect(read('package.json')).toBe(
+			'{\n\t"name": "waft",\n\t"version": "0.9.0-rc.1"\n}\n'
+		)
+		expect(read('Cargo.toml')).toBe(
+			'[workspace.package]\nversion = "0.9.0-rc.1"\nrust-version = "1.91"\n'
+		)
+		expect(read('Cargo.lock')).toBe(lock('0.9.0-rc.1'))
+		expect(run(['check']).status).toBe(0)
+	})
+
+	it.each(['0.10.12', '12.34.567-alpha-1.10', '1.0.0'])('accepts %s', (v) => {
+		expect(run(['set', v]).stderr).toBe('')
+		expect(read('package.json')).toContain(`"${v}"`)
+	})
+
+	it.each([
+		'',
+		'v0.8.0',
+		'0x8x0',
+		'0.8.0-rc..1',
+		'0.8.0-01',
+		'0.8',
+		'0.08.0',
+		'0.8.0+5',
+		'0.8.0-',
+		'0.8.0; echo hi',
+		'0.7.9',
+		'0.1000.0',
+	])('rejects %j and writes nothing', (version) => {
+		expect(run(['set', version]).status).toBe(1)
+		expect(read('package.json')).toContain('"0.8.0"')
+		expect(read('Cargo.toml')).toContain('"0.8.0"')
+	})
+})
+
+describe('release feed', () => {
+	const BASE = 'https://example.test/releases/download/v0.9.0'
+	const FILES = {
+		'Waft_0.9.0_x64-setup.exe': 'sig-windows',
+		'Waft_0.9.0_amd64.AppImage': 'sig-linux',
+		'Waft.app.tar.gz': 'sig-macos',
+	}
+	let dir
+	const feed = (version = '0.9.0') => run(['feed', dir, version, BASE])
+	const put = (files) => {
+		for (const [name, signature] of Object.entries(files)) {
+			write(join('artifacts', name), 'bundle')
+			if (signature) write(join('artifacts', `${name}.sig`), `${signature}\n`)
+		}
+	}
+
+	beforeEach(() => {
+		mkdirSync(join(repo, 'artifacts'))
+		dir = join(repo, 'artifacts')
+	})
+
+	it('lists each platform with its signature and download link', () => {
+		put(FILES)
+		const result = feed()
+		expect(result.status).toBe(0)
+		const { version, platforms } = JSON.parse(result.stdout)
+		expect(version).toBe('0.9.0')
+		expect(platforms).toEqual({
+			'windows-x86_64': {
+				signature: 'sig-windows',
+				url: `${BASE}/Waft_0.9.0_x64-setup.exe`,
+			},
+			'linux-x86_64': {
+				signature: 'sig-linux',
+				url: `${BASE}/Waft_0.9.0_amd64.AppImage`,
+			},
+			// One universal app serves both Macs.
+			'darwin-aarch64': {
+				signature: 'sig-macos',
+				url: `${BASE}/Waft.app.tar.gz`,
+			},
+			'darwin-x86_64': {
+				signature: 'sig-macos',
+				url: `${BASE}/Waft.app.tar.gz`,
+			},
+		})
+	})
+
+	it('refuses a feed that leaves a platform out', () => {
+		put({ ...FILES, 'Waft_0.9.0_amd64.AppImage': '' })
+		const result = feed()
+		expect(result.status).toBe(1)
+		expect(result.stderr).toContain('AppImage')
+	})
+
+	it('refuses a version that is not one', () => {
+		put(FILES)
+		expect(feed('v0.9.0').status).toBe(1)
+	})
+})

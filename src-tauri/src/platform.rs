@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use keyring_core::{Entry, Error as KeyringError};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
-use waft_core::{CoreError, Notification, Platform};
+use waft_core::{CoreError, DeviceKind, Notification, Platform};
+
+use crate::notification_text;
 
 /// The keychain service every Waft secret is filed under.
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
@@ -23,7 +25,8 @@ pub struct AppPlatform {
     transfer_active: AtomicBool,
     /// Asked for by the shell while this device should stay reachable.
     presence: AtomicBool,
-    service_running: Mutex<bool>,
+    /// What the Android service was last told: (presence, transfer).
+    service_running: Mutex<(bool, bool)>,
 }
 
 impl AppPlatform {
@@ -37,7 +40,7 @@ impl AppPlatform {
             data_dir,
             transfer_active: AtomicBool::new(false),
             presence: AtomicBool::new(false),
-            service_running: Mutex::new(false),
+            service_running: Mutex::new((false, false)),
         }
     }
 
@@ -49,8 +52,10 @@ impl AppPlatform {
     }
 
     fn update_background(&self) {
-        let want =
-            self.presence.load(Ordering::SeqCst) || self.transfer_active.load(Ordering::SeqCst);
+        let want = (
+            self.presence.load(Ordering::SeqCst),
+            self.transfer_active.load(Ordering::SeqCst),
+        );
         let mut running = self
             .service_running
             .lock()
@@ -58,10 +63,14 @@ impl AppPlatform {
         if *running == want {
             return;
         }
-        *running = want;
+        // Recorded only once Android accepts, so a refused start is retried
+        // on the next change (and by the plugin when the app comes back).
         #[cfg(target_os = "android")]
-        crate::android::set_background_service(want);
+        if !crate::android::set_background_service(want.0, want.1) {
+            return;
+        }
         // Desktop keeps running in the tray, so it needs nothing here.
+        *running = want;
     }
 
     fn legacy_path(&self, name: &str) -> PathBuf {
@@ -121,19 +130,76 @@ fn entry(name: &str) -> waft_core::Result<Entry> {
     Entry::new(KEYCHAIN_SERVICE, name).map_err(platform_error)
 }
 
+/// Asked once: the plugin's answer doesn't change while the app runs. A failed
+/// ask (plugin not loaded yet) sticks for the run; the name then falls back.
+#[cfg(target_os = "android")]
+fn android_device() -> Option<&'static crate::android::DeviceInfo> {
+    static INFO: std::sync::OnceLock<Option<crate::android::DeviceInfo>> =
+        std::sync::OnceLock::new();
+    INFO.get_or_init(|| crate::android::device_info().ok())
+        .as_ref()
+}
+
+/// The computer's own name, as its owner set it (Windows: the PC name Settings
+/// shows, not the upper-cased NetBIOS `COMPUTERNAME`).
+#[cfg(windows)]
+fn host_name() -> Option<String> {
+    use windows::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+    use windows::core::PWSTR;
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` holds `len` UTF-16 units, which the call updates to the
+    // length it wrote.
+    unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .ok()?;
+    Some(String::from_utf16_lossy(&buf[..len as usize])).filter(|n| !n.trim().is_empty())
+}
+
+/// macOS and Linux: the hostname is fine for now (`HOSTNAME` is rarely set for
+/// a GUI app, so ask `hostname`).
+#[cfg(not(windows))]
+fn host_name() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| {
+            let out = std::process::Command::new("hostname").output().ok()?;
+            String::from_utf8(out.stdout).ok()
+        })
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty())
+}
+
 impl Platform for AppPlatform {
     fn default_device_name(&self) -> String {
-        // TODO(waft): the user-facing device name (Windows: GetComputerNameEx,
-        // Android: Settings.Global DEVICE_NAME through the plugin).
-        std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| {
-                if cfg!(target_os = "android") {
-                    "Android phone".into()
-                } else {
-                    "My computer".into()
-                }
-            })
+        #[cfg(target_os = "android")]
+        if let Some(info) = android_device() {
+            return info.name.clone();
+        }
+        host_name().unwrap_or_else(|| {
+            if cfg!(target_os = "android") {
+                "Android phone".into()
+            } else {
+                "My computer".into()
+            }
+        })
+    }
+
+    fn device_kind(&self) -> DeviceKind {
+        #[cfg(target_os = "android")]
+        return match android_device() {
+            Some(info) if info.tablet => DeviceKind::Tablet,
+            _ => DeviceKind::Phone,
+        };
+        #[cfg(not(target_os = "android"))]
+        DeviceKind::Computer
     }
 
     fn load_secret(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
@@ -154,7 +220,17 @@ impl Platform for AppPlatform {
                 }
                 Ok(Some(secret))
             }
-            Err(err) => Err(platform_error(err)),
+            // A Secret Service that is locked: use the key the file holds, and
+            // never make a second identity when there is none.
+            Err(err) => match self.read_legacy(name)? {
+                Some(secret) if cfg!(target_os = "linux") => {
+                    eprintln!(
+                        "waft: the OS keychain is unavailable ({err}); using the app data folder"
+                    );
+                    Ok(Some(secret))
+                }
+                _ => Err(platform_error(err)),
+            },
         }
     }
 
@@ -162,7 +238,18 @@ impl Platform for AppPlatform {
         if !self.keychain {
             return self.write_legacy(name, secret);
         }
-        entry(name)?.set_secret(secret).map_err(platform_error)
+        match entry(name)?.set_secret(secret) {
+            Ok(()) => Ok(()),
+            // A Secret Service can run and still refuse writes (no default
+            // keyring). Only a key just made or migrated is stored, so the file loses nothing.
+            Err(err) if cfg!(target_os = "linux") => {
+                eprintln!(
+                    "waft: the OS keychain refused the key ({err}); keeping it in the app data folder"
+                );
+                self.write_legacy(name, secret)
+            }
+            Err(err) => Err(platform_error(err)),
+        }
     }
 
     fn notify(&self, notification: Notification) {
@@ -175,12 +262,13 @@ impl Platform for AppPlatform {
         if focused {
             return;
         }
+        let (title, body) = notification_text::text(&notification);
         let result = self
             .app
             .notification()
             .builder()
-            .title(notification.title)
-            .body(notification.body)
+            .title(title)
+            .body(body)
             .show();
         if let Err(err) = result {
             eprintln!("waft: notification failed: {err}");
@@ -211,6 +299,17 @@ impl Platform for AppPlatform {
         use waft_core::{ItemData, ItemSource};
         Box::pin(async move {
             match source {
+                // TODO(waft): send a picked folder (a SAF tree URI, which has no
+                // descriptor to open).
+                ItemSource::Path { path }
+                    if path.starts_with("content://")
+                        && path.contains("/tree/")
+                        && !path.contains("/document/") =>
+                {
+                    Err(CoreError::Unimplemented {
+                        feature: "sending folders on Android".into(),
+                    })
+                }
                 ItemSource::Path { path } if path.starts_with("content://") => {
                     tauri::async_runtime::spawn_blocking(move || crate::android::open_file(&path))
                         .await
@@ -226,8 +325,17 @@ impl Platform for AppPlatform {
     }
 
     #[cfg(target_os = "android")]
-    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> waft_core::Result<()> {
+    fn create_received(
+        &self,
+        name: &str,
+        folder: &str,
+    ) -> waft_core::Result<(std::fs::File, String)> {
         let tree = (folder != crate::android::DOWNLOADS).then_some(folder);
-        crate::android::save_received(&file.to_string_lossy(), name, tree).map(|_| ())
+        crate::android::create_received(name, tree)
+    }
+
+    #[cfg(target_os = "android")]
+    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> waft_core::Result<String> {
+        crate::android::finish_received(handle, name, keep)
     }
 }

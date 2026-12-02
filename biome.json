@@ -13,7 +13,8 @@
 			"!docs/brand",
 			"!src-tauri/icons",
 			"!src-tauri/gen",
-			"!README.md"
+			"!README.md",
+			"!vendor"
 		]
 	},
 	"formatter": {
