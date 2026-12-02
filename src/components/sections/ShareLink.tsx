@@ -2,18 +2,23 @@ import { CopyIcon } from '@phosphor-icons/react'
 import QRCode from 'react-qr-code'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
+import { useTranslation } from '@/i18n'
 import { copyText } from '@/lib/format'
 
 /** A link + QR for someone who isn't paired. Copy copies `url` unless `onCopy` is given. */
 export function ShareLink({
 	url,
 	note,
+	expiresAtMs,
 	onCopy,
 }: {
 	url: string
 	note?: string
+	/** When the link stops working; shown under the link. */
+	expiresAtMs?: number
 	onCopy?: () => void
 }) {
+	const { t } = useTranslation()
 	const copy =
 		onCopy ??
 		(() =>
@@ -33,6 +38,16 @@ export function ShareLink({
 					Copy
 				</Button>
 			</div>
+			{expiresAtMs != null && (
+				<p className="text-center text-muted-foreground text-xs">
+					{t('shareLink.expires', {
+						time: new Date(expiresAtMs).toLocaleString(undefined, {
+							dateStyle: 'medium',
+							timeStyle: 'short',
+						}),
+					})}
+				</p>
+			)}
 			{note && (
 				<p className="text-center text-muted-foreground text-xs">{note}</p>
 			)}

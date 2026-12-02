@@ -1,0 +1,116 @@
+// Release helper, run from the repo root. package.json holds the version;
+// tauri.conf.json points at it, and Cargo.toml and Cargo.lock hold copies.
+//   node scripts/release.mjs check
+//   node scripts/release.mjs set <version>
+//   node scripts/release.mjs notes <true|false: is the Android build signed>
+//   node scripts/release.mjs feed <folder of signed bundles> <version> <download base URL>
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const read = (path) => readFileSync(path, 'utf8')
+
+// Each pattern captures what precedes a copy of the version, then the version.
+const COPIES = {
+	'Cargo.toml': /(\[workspace\.package\][^[]*?\bversion = ")([^"]*)/g,
+	'Cargo.lock':
+		/(name = "(?:waft|waft-core|waft-web)"\r?\nversion = ")([^"]*)/g,
+}
+
+function check() {
+	const { version } = JSON.parse(read('package.json'))
+	const wrong = Object.entries(COPIES)
+		.filter(([path, pattern]) => {
+			const found = [...read(path).matchAll(pattern)]
+			return !found.length || found.some((match) => match[2] !== version)
+		})
+		.map(([path]) => `${path} does not say ${version}`)
+	const tauri = 'src-tauri/tauri.conf.json'
+	if (JSON.parse(read(tauri)).version !== '../package.json')
+		wrong.push(`${tauri} version must be "../package.json"`)
+	if (wrong.length)
+		throw new Error(
+			`${wrong.join('\n')}\nFix: node scripts/release.mjs set ${version}`
+		)
+}
+
+// Semver without build metadata: a pre-release part is a number or has a letter.
+const NUMBER = String.raw`(0|[1-9]\d*)`
+const PART = String.raw`(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)`
+const SEMVER = new RegExp(
+	String.raw`^${NUMBER}\.${NUMBER}\.${NUMBER}(?:-${PART}(?:\.${PART})*)?$`
+)
+
+function set(version = '') {
+	const match = version.match(SEMVER)
+	if (!match)
+		throw new Error(`"${version}" is not a version like 0.8.0 or 0.8.0-rc.1`)
+	const [major, minor, patch] = match.slice(1).map(Number)
+	if (major === 0 && minor < 8) throw new Error('versions start at 0.8.0')
+	// MSI caps major and minor at 255; Android's version code leaves patch 3 digits.
+	if (major > 255 || minor > 255 || patch > 999)
+		throw new Error('major and minor go up to 255, patch up to 999')
+	const patterns = {
+		'package.json': /("version": ")([^"]*)/,
+		...COPIES,
+	}
+	for (const [path, pattern] of Object.entries(patterns))
+		writeFileSync(path, read(path).replace(pattern, `$1${version}`))
+}
+
+// Prepended to GitHub's generated notes.
+function notes(androidSigned) {
+	if (androidSigned !== 'true' && androidSigned !== 'false')
+		throw new Error('notes needs true or false: is the Android build signed?')
+	const android =
+		androidSigned === 'true'
+			? 'Android APK and AAB are signed with the upload key.'
+			: 'Android APK and AAB are **unsigned** (signing secrets were missing). Android will not install the APK until it is signed.'
+	console.log(`## Signing
+
+- Windows installers are **unsigned**, so SmartScreen warns before running them.
+- The macOS app is ad-hoc signed and **not notarized**, so macOS blocks the first launch: allow it under System Settings → Privacy & Security → Open Anyway.
+- Linux packages are **unsigned**.
+- ${android}`)
+}
+
+// The updater feed (`latest.json`): which signed bundle updates which platform.
+const BUNDLES = [
+	[/-setup\.exe$/, ['windows-x86_64']],
+	[/\.AppImage$/, ['linux-x86_64']],
+	// One universal app serves both Macs.
+	[/\.app\.tar\.gz$/, ['darwin-aarch64', 'darwin-x86_64']],
+]
+
+function feed(folder, version, base) {
+	if (!SEMVER.test(version ?? '') || !folder || !base)
+		throw new Error('usage: feed <folder> <version> <download base URL>')
+	const files = readdirSync(folder)
+	const platforms = {}
+	for (const [pattern, keys] of BUNDLES) {
+		const name = files.find((file) => pattern.test(file))
+		if (!name || !files.includes(`${name}.sig`))
+			throw new Error(`no signed bundle matching ${pattern} in ${folder}`)
+		const entry = {
+			signature: read(join(folder, `${name}.sig`)).trim(),
+			url: `${base}/${encodeURIComponent(name)}`,
+		}
+		for (const key of keys) platforms[key] = entry
+	}
+	const pub_date = new Date().toISOString()
+	console.log(JSON.stringify({ version, pub_date, platforms }, null, 2))
+}
+
+const [command, argument, ...rest] = process.argv.slice(2)
+try {
+	if (command === 'check') check()
+	else if (command === 'set') set(argument)
+	else if (command === 'notes') notes(argument)
+	else if (command === 'feed') feed(argument, ...rest)
+	else
+		throw new Error(
+			'usage: node scripts/release.mjs check | set <version> | notes <true|false> | feed <folder> <version> <base URL>'
+		)
+} catch (error) {
+	console.error(error.message)
+	process.exit(1)
+}

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
@@ -7,10 +8,12 @@ import {
 	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
+import { saveFolderName } from '@/lib/browser-save'
 import { toFace } from '@/lib/format'
 import { IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
+import { prepareSaveFolder } from './prepareSaveFolder'
 import { ReceiveConflictSheet } from './ReceiveConflictSheet'
 
 /** The sheets for the core's questions, on every screen. One at a time. */
@@ -34,10 +37,18 @@ export function CorePrompts() {
 	const from = offer && contacts.find((c) => c.id === offer.from)
 	// A Nearby sender (LocalSend devices always ask) is named from the Nearby list.
 	const near = offer && !from && nearby.find((d) => d.id === offer.from)
+	const [webFolder, setWebFolder] = useState<string>()
+	const offerId = offer?.id
+	// Read per offer: the folder can change on the Receive screen meanwhile.
+	useEffect(() => {
+		if (IS_WEB && offerId) void saveFolderName().then(setWebFolder)
+	}, [offerId])
 	const savesTo =
-		!IS_WEB && settings?.downloadDir.kind === 'path'
-			? settings.downloadDir.path
-			: t('receiveScreen.downloads')
+		(IS_WEB
+			? webFolder
+			: settings?.downloadDir.kind === 'path'
+				? settings.downloadDir.path
+				: undefined) ?? t('receiveScreen.downloads')
 
 	// Conflicts block a running receive, so they come first.
 	if (conflict)
@@ -54,6 +65,7 @@ export function CorePrompts() {
 					who: { name: pair.name, photo: pair.photo ?? undefined },
 					code: pair.code ?? undefined,
 					viaLink: pair.viaLink,
+					outgoing: !pair.incoming,
 				}}
 				onRespond={(accept) => fail(prompts.respondToPair(accept))}
 			/>
@@ -65,22 +77,27 @@ export function CorePrompts() {
 					? {
 							sender: from
 								? toFace(from)
-								: near
-									? {
-											name: near.name,
-											device:
-												near.app === 'localSend'
-													? t('nearby.localSend')
-													: undefined,
-										}
-									: { name: t('history.row.unknownDevice') },
+								: {
+										name:
+											offer.sender?.name ??
+											(near ? near.name : t('history.row.unknownDevice')),
+										photo: offer.sender?.photo ?? undefined,
+										device:
+											near && near.app === 'localSend'
+												? t('nearby.localSend')
+												: undefined,
+									},
+							unverified: !from,
 							fileCount: offer.items.length,
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,
 						}
 					: null
 			}
-			onRespond={(accept) => fail(prompts.respondToOffer(accept))}
+			onRespond={(accept) => {
+				if (accept) void prepareSaveFolder()
+				fail(prompts.respondToOffer(accept))
+			}}
 		/>
 	)
 }

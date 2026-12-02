@@ -15,10 +15,29 @@ pub use n0_future::boxed::BoxFuture;
 use crate::error::{CoreError, Result};
 use crate::transfer::ItemSource;
 
+/// What sort of device this is, so others can show a phone apart from a laptop.
+/// Sent in the profile; a kind this version doesn't know reads as `Computer`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceKind {
+    Phone,
+    Tablet,
+    Browser,
+    // `other` must be the last variant.
+    #[default]
+    #[serde(other)]
+    Computer,
+}
+
 /// What the core needs from the operating system, apart from persistence.
 pub trait Platform: Send + Sync {
     /// The name this device shows before the user picks one ("Ayoub's laptop").
     fn default_device_name(&self) -> String;
+
+    /// What this device announces itself as.
+    fn device_kind(&self) -> DeviceKind {
+        DeviceKind::Computer
+    }
 
     /// Reads a secret (the device key) from the OS secret store.
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>>;
@@ -60,11 +79,21 @@ pub trait Platform: Send + Sync {
         None
     }
 
-    /// Moves a received file into `folder`, a place the core can't write
-    /// itself (an Android tree URI from the folder picker). `name` may hold
-    /// `/` for files inside a sent folder.
-    fn save_received(&self, file: PathBuf, name: &str, folder: &str) -> Result<()> {
-        let _ = (file, name, folder);
+    /// Creates an unfinished file for `name` in `folder`, a place the core
+    /// can't write itself (Android Downloads or a picked tree URI), and opens
+    /// it for writing. `name` may hold `/` for files inside a sent folder.
+    /// Returns the file and a handle for [`Platform::finish_received`].
+    #[cfg(not(target_family = "wasm"))]
+    fn create_received(&self, name: &str, folder: &str) -> Result<(std::fs::File, String)> {
+        let _ = (name, folder);
+        Err(CoreError::unimplemented("saving to this folder"))
+    }
+
+    /// Gives a file from [`Platform::create_received`] its real name once
+    /// written (`keep`), or deletes it. Returns where the file now is.
+    #[cfg(not(target_family = "wasm"))]
+    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> Result<String> {
+        let _ = (handle, name, keep);
         Err(CoreError::unimplemented("saving to this folder"))
     }
 }
@@ -78,28 +107,56 @@ pub enum ItemData {
     /// An open file the core copies in (an Android content URI's descriptor).
     #[cfg(not(target_family = "wasm"))]
     File(std::fs::File),
-    /// The whole item in memory (browser files).
+    /// The whole item in memory.
     Bytes(Vec<u8>),
+    /// The item read a chunk at a time (a browser `File`'s stream), so it is
+    /// never held twice. The reader stops when the receiver is dropped.
+    Chunks {
+        size: u64,
+        chunks: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    },
 }
 
-/// Received files on their way into the browser. Paths use `/` and stay
+/// Received files on their way into the browser, one file at a time and in
+/// chunks, so a big file never has to fit in memory. Paths use `/` and stay
 /// inside the sink.
 pub trait FileSink: Send + Sync {
     /// Whether a file is already there, so the core can ask keep both or replace.
     fn exists(&self, path: String) -> BoxFuture<Result<bool>>;
-    /// Writes one whole file, replacing any file at `path`.
-    // shortcut: whole files in memory, like the browser's blob store; stream
-    // chunks if browser receives of very large files run out of memory.
-    fn write(&self, path: String, data: Vec<u8>) -> BoxFuture<Result<()>>;
+    /// Starts the file at `path`, replacing any file there once it closes.
+    fn open(&self, path: String) -> BoxFuture<Result<()>>;
+    /// Appends the next piece of the open file.
+    fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>>;
+    /// The open file is complete.
+    fn close(&self) -> BoxFuture<Result<()>>;
+    /// The receive failed: drop the open file, leaving nothing half-written.
+    fn abort(&self) -> BoxFuture<Result<()>>;
     /// Called once after the last file (closes a zip, for example).
     fn finish(&self) -> BoxFuture<Result<()>>;
 }
 
-/// A notification the core asks the platform to show.
+/// A notification the core asks the platform to show: a message key and its
+/// parameters. Each shell words it with the UI's strings (`notify.*`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Notification {
-    pub title: String,
-    pub body: String,
+#[serde(tag = "key", rename_all = "camelCase")]
+pub enum Notification {
+    /// `name` is `None` when the sender isn't a contact.
+    IncomingOffer {
+        name: Option<String>,
+        count: u32,
+    },
+    PairRequest {
+        name: String,
+    },
+    Received {
+        count: u32,
+    },
+    Sent {
+        count: u32,
+    },
+    TransferFailed {
+        error: CoreError,
+    },
 }
 
 /// Small key-value persistence for the core's own state (settings, contacts,
@@ -190,6 +247,13 @@ pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(
 pub(crate) fn save_json<T: Serialize>(storage: &dyn Storage, key: &str, value: &T) -> Result<()> {
     let raw = serde_json::to_string(value).map_err(CoreError::storage)?;
     storage.save(key, &raw)
+}
+
+/// `N` random bytes from the OS. Every id and secret in the core comes from here.
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    bytes
 }
 
 /// Locks a mutex, recovering the data if another thread panicked while holding it.

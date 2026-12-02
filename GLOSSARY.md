@@ -4,7 +4,7 @@
 
 **My device**: a Contact of kind `myDevice`: another device the same person owns. Listed first; files from it can arrive without asking.
 
-**Pairing**: the handshake that makes two devices Contacts. Both screens show the same short code to compare. Started by code, invite link, or Nearby request.
+**Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare.
 
 **Invite link**: a one-time, expiring link that starts Pairing with this device. Not the same as a Link share, which sends files.
 

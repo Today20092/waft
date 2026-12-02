@@ -2,11 +2,11 @@
 //! not the UI: when the contact comes online, again after a failure, and after
 //! a restart. An entry waiting 7 days goes `stale` and asks the user again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use n0_future::time::Instant;
+use n0_future::time::{Instant, sleep_until};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -19,7 +19,7 @@ use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
-    Content, Recipient, RecipientState, SendItem, TransferChange, TransferId, TransferOutcome,
+    Content, Recipient, SendItem, TransferChange, TransferId, TransferOutcome, declined,
 };
 
 const KEY: &str = "outbox";
@@ -62,8 +62,6 @@ pub(crate) struct Outbox {
     storage: Arc<dyn Storage>,
     events: EventBus,
     entries: Mutex<Vec<OutboxEntry>>,
-    /// Deliveries the contact declined: dropped when their transfer finishes.
-    declined: Mutex<Vec<TransferId>>,
 }
 
 impl Outbox {
@@ -82,7 +80,6 @@ impl Outbox {
             storage,
             events,
             entries: Mutex::new(entries),
-            declined: Mutex::new(Vec::new()),
         }
     }
 
@@ -170,12 +167,8 @@ impl Outbox {
 
     /// A delivery finished: drop the entry when done or declined, else queue it again.
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
-        let declined = {
-            let mut declined = lock(&self.declined);
-            let was = declined.contains(transfer);
-            declined.retain(|t| t != transfer);
-            was
-        };
+        // The outcome says it, so a missed event can't turn a "no" into a retry.
+        let declined = *outcome == TransferOutcome::Failed { error: declined() };
         let _ = self.change(|entries| {
             let delivering =
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
@@ -204,23 +197,51 @@ impl Outbox {
 }
 
 /// When an entry may be tried again: the first try is immediate, then the wait
-/// doubles from 1 minute to 1 hour after each failure.
+/// doubles from 1 minute to 1 hour after each failure. The contact coming back
+/// cuts a wait short once; again only after a wait has run out.
 #[derive(Default)]
 struct Backoff {
-    next: HashMap<OutboxId, (Instant, Duration)>,
+    next: HashMap<OutboxId, Wait>,
+}
+
+struct Wait {
+    ends: Instant,
+    length: Duration,
+    cut_short: bool,
 }
 
 impl Backoff {
-    fn ready(&self, id: &OutboxId, now: Instant) -> bool {
-        self.next.get(id).is_none_or(|(at, _)| *at <= now)
+    /// Whether to try `id` now. The caller must then try it: saying yes to a
+    /// contact that `came_back` uses up its early retry.
+    fn take(&mut self, id: &OutboxId, now: Instant, came_back: bool) -> bool {
+        let Some(wait) = self.next.get_mut(id) else {
+            return true;
+        };
+        if wait.ends <= now {
+            wait.cut_short = false;
+        } else if came_back && !wait.cut_short {
+            wait.cut_short = true;
+        } else {
+            return false;
+        }
+        true
     }
 
     fn failed(&mut self, id: &OutboxId, now: Instant) {
-        let wait = self
-            .next
-            .get(id)
-            .map_or(RETRY_FIRST, |(_, wait)| (*wait * 2).min(RETRY_MAX));
-        self.next.insert(id.clone(), (now + wait, wait));
+        let last = self.next.get(id);
+        let length = last.map_or(RETRY_FIRST, |w| (w.length * 2).min(RETRY_MAX));
+        let wait = Wait {
+            ends: now + length,
+            length,
+            cut_short: last.is_some_and(|w| w.cut_short),
+        };
+        self.next.insert(id.clone(), wait);
+    }
+
+    /// The first wait that ends after `time`.
+    fn next_after(&self, time: Instant) -> Option<Instant> {
+        let ends = self.next.values().map(|w| w.ends);
+        ends.filter(|ends| *ends > time).min()
     }
 
     fn forget(&mut self, id: &OutboxId) {
@@ -245,7 +266,15 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
     // Imported once per entry and kept between tries.
     let mut imported: HashMap<OutboxId, Arc<Content>> = HashMap::new();
     let mut backoff = Backoff::default();
+    // Entries whose contact came back while a delivery was running: that
+    // delivery may fail on the old connection, and the return still counts.
+    let mut returned: HashSet<OutboxId> = HashSet::new();
+    // When queued entries were last looked at: a wait ending later needs a look.
+    let mut looked = Instant::now();
+    // Who was online then, to tell who has come back since.
+    let mut online: Vec<ContactId> = Vec::new();
     loop {
+        let retry = backoff.next_after(looked);
         let (event, lagged) = tokio::select! {
             event = rx.recv() => match event {
                 Ok(event) => (Some(event), false),
@@ -253,34 +282,34 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 Err(RecvError::Closed) => return,
             },
             _ = tick.tick() => (None, false),
+            () = sleep_until(retry.unwrap_or(looked)), if retry.is_some() => (None, false),
         };
         let Some(this) = inner.upgrade() else { return };
         if this.node.endpoint.is_closed() {
             return;
         }
         let now = Instant::now();
+        // A failed delivery whose contact returned meanwhile is looked at now.
+        let mut early = false;
         if let Some(CoreEvent::Transfer(event)) = &event
             && let Some(entry) = deliveries.get(&event.id).cloned()
         {
-            match &event.change {
-                TransferChange::Recipient {
-                    state: RecipientState::Declined,
-                    ..
-                } => lock(&this.outbox.declined).push(event.id.clone()),
-                TransferChange::Finished { outcome } => {
-                    deliveries.remove(&event.id);
-                    this.outbox.finished(&event.id, outcome);
-                    if *outcome == TransferOutcome::Completed {
-                        backoff.forget(&entry);
-                    } else {
-                        backoff.failed(&entry, now);
-                    }
+            if let TransferChange::Finished { outcome } = &event.change {
+                deliveries.remove(&event.id);
+                this.outbox.finished(&event.id, outcome);
+                if *outcome == TransferOutcome::Completed {
+                    backoff.forget(&entry);
+                    returned.remove(&entry);
+                } else {
+                    backoff.failed(&entry, now);
+                    early = returned.contains(&entry);
                 }
-                _ => {}
             }
-            continue;
+            if !early {
+                continue;
+            }
         }
-        if !matches!(event, None | Some(CoreEvent::Contacts(_))) {
+        if !early && !matches!(event, None | Some(CoreEvent::Contacts(_))) {
             continue;
         }
         // A delivery whose end this loop can't have seen (events skipped while
@@ -309,30 +338,38 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 }
             }
         }
+        looked = now;
         let entries = this.outbox.list();
         imported.retain(|id, _| entries.iter().any(|e| &e.id == id));
         backoff.retain(|id| entries.iter().any(|e| &e.id == id));
-        let online: Vec<ContactId> = this
-            .contacts
-            .list()
-            .into_iter()
-            .filter(|c| c.online && !c.blocked)
-            .map(|c| c.id)
-            .collect();
+        returned.retain(|id| entries.iter().any(|e| &e.id == id));
+        let contacts = this.contacts.list().into_iter();
+        let online_now = contacts.filter(|c| c.online && !c.blocked).map(|c| c.id);
+        let online_before = std::mem::replace(&mut online, online_now.collect());
+        for entry in &entries {
+            let back = online.contains(&entry.contact) && !online_before.contains(&entry.contact);
+            if back && matches!(entry.state, OutboxState::Delivering { .. }) {
+                returned.insert(entry.id.clone());
+            }
+        }
         for entry in this.outbox.due(&online) {
-            if !backoff.ready(&entry.id, now) {
+            let came_back = !online_before.contains(&entry.contact) || returned.contains(&entry.id);
+            if !backoff.take(&entry.id, now, came_back) {
                 continue;
             }
+            returned.remove(&entry.id);
             let to = vec![Recipient::Contact {
                 id: entry.contact.clone(),
             }];
             let content = match imported.get(&entry.id) {
-                Some(content) => content.clone(),
-                None => match this.import(&entry.items).await {
-                    Ok(content) => imported
-                        .entry(entry.id.clone())
-                        .or_insert(Arc::new(content))
-                        .clone(),
+                // A file changed since: its old hash can't be sent, so read it again.
+                Some(content) if content.changed().is_none() => content.clone(),
+                _ => match this.import(&entry.items).await {
+                    Ok(content) => {
+                        let content = Arc::new(content);
+                        imported.insert(entry.id.clone(), content.clone());
+                        content
+                    }
                     // shortcut: an entry that can't be read (a file gone missing)
                     // stays queued and backs off; surface it once there's a
                     // diagnostics event.
@@ -356,14 +393,221 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use n0_future::time::sleep;
+    use tokio::sync::broadcast;
+
     use super::*;
-    use crate::platform::MemoryStorage;
-    use crate::transfer::ItemSource;
+    use crate::platform::{BoxFuture, ItemData, MemoryStorage};
+    use crate::transfer::{ItemSource, TransferEvent};
+    use crate::{Contact, ContactKind, Core, DeviceKind, Discoverability, Notification, Platform};
+
+    /// Counts how often the core reads an item, which it does once per import.
+    #[derive(Default)]
+    struct CountingPlatform {
+        reads: AtomicUsize,
+    }
+
+    impl Platform for CountingPlatform {
+        fn default_device_name(&self) -> String {
+            "Test device".into()
+        }
+
+        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+
+        fn notify(&self, _: Notification) {}
+
+        fn keep_alive(&self, _: bool) {}
+
+        fn read_item(&self, _: ItemSource) -> BoxFuture<Result<ItemData>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(ItemData::Bytes(b"x".to_vec())) })
+        }
+    }
+
+    /// A Core with an entry queued for a contact that looks online but can't be
+    /// reached, so every delivery fails.
+    struct Unreachable {
+        core: Core,
+        platform: Arc<CountingPlatform>,
+        events: broadcast::Receiver<CoreEvent>,
+        contact: Contact,
+    }
+
+    impl Unreachable {
+        async fn start() -> Self {
+            Self::start_as(true).await
+        }
+
+        /// With `online` false the contact is away, so nothing is delivered yet.
+        async fn start_as(online: bool) -> Self {
+            let platform = Arc::new(CountingPlatform::default());
+            let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+                .await
+                .unwrap();
+            let events = core.subscribe();
+            let contact = Contact {
+                id: ContactId(iroh::SecretKey::generate().public().to_string()),
+                name: "Away".into(),
+                kind: ContactKind::Person,
+                trusted: false,
+                blocked: false,
+                paired_at_ms: 0,
+                online,
+                last_seen_ms: None,
+                photo: None,
+                device_kind: DeviceKind::default(),
+                renamed: false,
+            };
+            // Keep the test device off the LAN.
+            core.set_discoverability(Discoverability::ContactsOnly)
+                .unwrap();
+            core.inner.contacts.upsert(contact.clone()).unwrap();
+            core.enqueue(contact.id.clone(), vec![item()]).unwrap();
+            Self {
+                core,
+                platform,
+                events,
+                contact,
+            }
+        }
+
+        /// Waits for the next delivery to start and returns when it did.
+        async fn started(&mut self) -> Instant {
+            self.transfer(|c| matches!(c, TransferChange::Started { .. }))
+                .await
+        }
+
+        /// Waits for the running delivery to end and returns when it did.
+        async fn failed(&mut self) -> Instant {
+            self.transfer(|c| matches!(c, TransferChange::Finished { .. }))
+                .await
+        }
+
+        async fn transfer(&mut self, wanted: impl Fn(&TransferChange) -> bool) -> Instant {
+            tokio::time::timeout(3 * RETRY_MAX, async {
+                loop {
+                    if let CoreEvent::Transfer(TransferEvent { change, .. }) =
+                        self.events.recv().await.unwrap()
+                        && wanted(&change)
+                    {
+                        return Instant::now();
+                    }
+                }
+            })
+            .await
+            .expect("a delivery in time")
+        }
+
+        /// The contact goes offline and comes back, as presence would report it.
+        async fn reconnect(&self) {
+            for online in [false, true] {
+                let contact = Contact {
+                    online,
+                    ..self.contact.clone()
+                };
+                self.core.inner.contacts.upsert(contact).unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_retries_early_once_without_importing_again() {
+        let mut t = Unreachable::start().await;
+        t.started().await;
+        let failed = t.failed().await;
+
+        t.reconnect().await;
+        assert!(
+            t.started().await - failed < RETRY_FIRST,
+            "the return cuts the wait short"
+        );
+        t.failed().await;
+
+        t.reconnect().await;
+        let again = tokio::time::timeout(Duration::from_secs(5), t.started()).await;
+        assert!(again.is_err(), "a second return waits its turn");
+        assert_eq!(t.platform.reads.load(Ordering::SeqCst), 1);
+        t.core.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_during_a_delivery_still_retries_early_once_it_fails() {
+        let mut t = Unreachable::start().await;
+        t.started().await;
+        t.reconnect().await;
+        let failed = t.failed().await;
+        assert!(
+            t.started().await - failed < RETRY_FIRST,
+            "the return was missed while the delivery ran"
+        );
+        t.core.shutdown().await;
+    }
+
+    /// Marks the only entry as delivering `transfer`, as if an event about its
+    /// end was missed while the delivery loop lagged.
+    fn mid_delivery(t: &Unreachable, transfer: &TransferId) {
+        let entry = t.core.inner.outbox.list().remove(0);
+        t.core.inner.outbox.set_state(
+            &entry.id,
+            OutboxState::Delivering {
+                transfer: transfer.clone(),
+            },
+        );
+    }
+
+    fn state_of(t: &Unreachable) -> Option<OutboxState> {
+        t.core.inner.outbox.list().first().map(|e| e.state.clone())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delivery_whose_end_was_missed_is_settled_from_history() {
+        let t = Unreachable::start_as(false).await;
+        let done = TransferId("done".into());
+        mid_delivery(&t, &done);
+        for change in [
+            TransferChange::Started {
+                direction: crate::transfer::Direction::Send,
+                items: vec![],
+                recipients: vec![],
+            },
+            TransferChange::Finished {
+                outcome: TransferOutcome::Completed,
+            },
+        ] {
+            t.core.inner.history.record(&TransferEvent {
+                id: done.clone(),
+                change,
+            });
+        }
+        sleep(RETRY_TICK + Duration::from_secs(1)).await;
+        assert_eq!(state_of(&t), None, "delivered, so not sent again");
+        assert_eq!(t.platform.reads.load(Ordering::SeqCst), 0);
+        t.core.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delivery_that_vanished_without_a_trace_is_queued_again() {
+        let t = Unreachable::start_as(false).await;
+        mid_delivery(&t, &TransferId("gone".into()));
+        sleep(RETRY_TICK + Duration::from_secs(1)).await;
+        assert_eq!(state_of(&t), Some(OutboxState::Queued));
+        t.core.shutdown().await;
+    }
 
     fn item() -> SendItem {
         SendItem {
             name: "a.txt".into(),
             size: 1,
+            files: None,
             source: ItemSource::Path {
                 path: "C:/a.txt".into(),
             },
@@ -384,24 +628,43 @@ mod tests {
         assert!(outbox.cancel(&entry.id).is_err());
     }
 
-    #[test]
-    fn retries_back_off_from_a_minute_to_an_hour() {
+    #[tokio::test(start_paused = true)]
+    async fn retries_double_from_a_minute_to_an_hour() {
         let mut backoff = Backoff::default();
         let id = OutboxId("e".into());
-        let now = Instant::now();
-        assert!(backoff.ready(&id, now), "the first try is immediate");
-        backoff.failed(&id, now);
-        assert!(!backoff.ready(&id, now + RETRY_FIRST / 2));
-        assert!(backoff.ready(&id, now + RETRY_FIRST));
-        for _ in 0..10 {
-            backoff.failed(&id, now);
+        assert!(
+            backoff.take(&id, Instant::now(), false),
+            "the first try is immediate"
+        );
+        for minutes in [1, 2, 4, 8, 16, 32, 60, 60] {
+            let failed = Instant::now();
+            backoff.failed(&id, failed);
+            let ends = backoff.next_after(failed).unwrap();
+            assert_eq!(ends - failed, Duration::from_secs(minutes * 60));
+            sleep_until(ends - Duration::from_secs(1)).await;
+            assert!(!backoff.take(&id, Instant::now(), false));
+            sleep_until(ends).await;
+            assert!(backoff.take(&id, Instant::now(), false));
         }
-        assert_eq!(backoff.next[&id].1, RETRY_MAX);
         backoff.forget(&id);
-        assert!(backoff.ready(&id, now));
-        backoff.failed(&id, now);
+        assert!(backoff.take(&id, Instant::now(), false));
+        backoff.failed(&id, Instant::now());
         backoff.retain(|_| false);
         assert!(backoff.next.is_empty(), "entries that left are pruned");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_cuts_one_wait_short_until_a_wait_runs_out() {
+        let mut backoff = Backoff::default();
+        let id = OutboxId("e".into());
+        backoff.failed(&id, Instant::now());
+        assert!(backoff.take(&id, Instant::now(), true));
+        backoff.failed(&id, Instant::now());
+        assert!(!backoff.take(&id, Instant::now(), true), "not every time");
+        sleep_until(backoff.next_after(Instant::now()).unwrap()).await;
+        assert!(backoff.take(&id, Instant::now(), false));
+        backoff.failed(&id, Instant::now());
+        assert!(backoff.take(&id, Instant::now(), true));
     }
 
     #[test]
@@ -425,6 +688,21 @@ mod tests {
         assert_eq!(outbox.list()[0].state, OutboxState::Stale);
         outbox.keep(&entry.id).unwrap();
         assert_eq!(outbox.due(&[c]).len(), 1);
+    }
+
+    #[test]
+    fn a_declined_delivery_is_dropped_even_if_nobody_saw_the_decline() {
+        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let t = TransferId("t".into());
+        outbox.set_state(
+            &entry.id,
+            OutboxState::Delivering {
+                transfer: t.clone(),
+            },
+        );
+        outbox.finished(&t, &TransferOutcome::Failed { error: declined() });
+        assert!(outbox.list().is_empty());
     }
 
     #[test]

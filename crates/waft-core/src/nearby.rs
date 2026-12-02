@@ -2,7 +2,7 @@
 //! this one.
 //!
 //! Two ways in, one list: a Waft device found by mDNS is listed once it answers
-//! `Hello` with its profile (devices set to `contactsOnly` or `off` refuse
+//! `Probe` with its profile (devices set to `contactsOnly` or `off` refuse
 //! strangers, so they stay hidden); a LocalSend device is listed when its
 //! multicast announcement or `/register` arrives (see `localsend`). Nearby
 //! remembers which protocol reaches each id; the UI treats ids as opaque.
@@ -13,11 +13,11 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::Inner;
 use crate::error::Result;
 use crate::event::{CoreEvent, EventBus};
 use crate::platform::lock;
 use crate::settings::Discoverability;
+use crate::{DeviceKind, Inner};
 
 /// An unpaired device seen on the local network.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -27,6 +27,8 @@ pub struct NearbyDevice {
     pub name: String,
     #[serde(default)]
     pub photo: Option<String>,
+    #[serde(default)]
+    pub device_kind: DeviceKind,
     pub app: NearbyApp,
 }
 
@@ -267,8 +269,8 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>) {
 #[cfg(not(target_family = "wasm"))]
 impl Inner {
     /// Asks a discovered device for its profile and lists it if it answers.
-    /// Only a device visible to everyone looks others up: saying hello sends
-    /// this device's id, name and photo.
+    /// Only a device visible to everyone looks others up: even a `Probe`, which
+    /// carries no profile, shows them this device's id.
     /// Returns whether the device answered (with a profile or a refusal).
     pub(crate) async fn look_up(self: std::sync::Arc<Self>, addr: iroh::EndpointAddr) -> bool {
         if self.settings.get().discoverability != Discoverability::Everyone {
@@ -281,7 +283,7 @@ impl Inner {
         else {
             return false;
         };
-        let answer = self.hello(&conn).await;
+        let answer = self.ask_profile(&conn, &crate::wire::Request::Probe).await;
         conn.close(0u32.into(), b"looked up");
         match answer {
             Ok(Some(profile)) => {
@@ -290,6 +292,7 @@ impl Inner {
                     name: profile.name,
                     photo: profile.photo,
                     app: NearbyApp::Waft,
+                    device_kind: profile.kind,
                 };
                 self.nearby.edit(|d| {
                     let full = d.len() >= MAX_DEVICES;
@@ -314,11 +317,8 @@ impl Inner {
     /// while visible to everyone), so Nearby peers notice a new name or photo.
     pub(crate) fn announce_profile(&self) {
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
-        let token = visible.then(|| {
-            let mut bytes = [0u8; 6];
-            getrandom::fill(&mut bytes).expect("the OS random source is available");
-            data_encoding::HEXLOWER.encode(&bytes)
-        });
+        let token =
+            visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
     }
 }
@@ -359,6 +359,11 @@ impl Nearby {
             id: id.clone(),
             name,
             photo: None,
+            device_kind: match info.device_type.as_deref() {
+                Some("mobile") => DeviceKind::Phone,
+                Some("web") => DeviceKind::Browser,
+                _ => DeviceKind::Computer,
+            },
             app: NearbyApp::LocalSend,
         };
         let mut listed = false;

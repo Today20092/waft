@@ -23,12 +23,12 @@ export type {
 	Recipient,
 	RecipientState,
 	Route,
-	SendItem,
 	Theme,
 	TransferChange,
 	TransferEvent,
 	TransferId,
 	TransferOutcome,
+	UpdateInfo,
 } from './bindings'
 
 import type {
@@ -38,6 +38,7 @@ import type {
 	NearbyDevice_Serialize,
 	OutboxEntry_Serialize,
 	PairRequest_Serialize,
+	SendItem_Serialize,
 	Settings_Serialize,
 	SettingsPatch_Deserialize,
 } from './bindings'
@@ -48,5 +49,6 @@ export type HistoryEntry = HistoryEntry_Serialize
 export type NearbyDevice = NearbyDevice_Serialize
 export type OutboxEntry = OutboxEntry_Serialize
 export type PairRequest = PairRequest_Serialize
+export type SendItem = SendItem_Serialize
 export type Settings = Settings_Serialize
 export type SettingsPatch = SettingsPatch_Deserialize
