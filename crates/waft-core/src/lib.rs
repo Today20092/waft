@@ -155,6 +155,9 @@ impl Core {
     pub async fn network_changed(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake.notify_one();
+        // A VPN coming or going decides whether Nearby can be heard.
+        #[cfg(not(target_family = "wasm"))]
+        self.inner.check_multicast();
     }
 
     pub async fn shutdown(&self) {

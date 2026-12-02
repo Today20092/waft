@@ -199,7 +199,7 @@ impl Inner {
             self.localsend
                 .set_enabled(value == Discoverability::Everyone);
             match self.node.mdns.set(&self.node.endpoint, advertise) {
-                Ok(()) => self.nearby.set_unavailable(None),
+                Ok(()) => self.check_multicast(),
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
                     reason: error.to_string(),
                 })),
@@ -208,6 +208,29 @@ impl Inner {
         }
         let _ = value;
         Ok(())
+    }
+
+    /// mDNS can start and still never be heard: a VPN that takes all traffic
+    /// (common on phones) refuses every multicast send. Says so, or clears it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn check_multicast(&self) {
+        let refused = multicast_refused().map(|error| NearbyUnavailable {
+            reason: format!("this network or a VPN blocks local discovery ({error})"),
+        });
+        self.nearby.set_unavailable(refused);
+    }
+}
+
+/// Sends one empty mDNS query (valid, and nothing answers it) and returns the
+/// error if the system refuses multicast outright.
+#[cfg(not(target_family = "wasm"))]
+fn multicast_refused() -> Option<std::io::Error> {
+    use std::net::{Ipv4Addr, UdpSocket};
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let _ = socket.set_multicast_ttl_v4(1);
+    match socket.send_to(&[0u8; 12], (Ipv4Addr::new(224, 0, 0, 251), 5353)) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Some(error),
+        _ => None,
     }
 }
 
