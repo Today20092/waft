@@ -1,17 +1,24 @@
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
-import { FacePicker } from '@/components/sections/FacePicker'
+import { PhotoCropper } from '@/components/sections/PhotoCropper'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
 import { errorMessage, useClient, useContacts, useMyDevice } from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
-import { squarePhoto, useMyPhoto } from '@/lib/photo'
+import { useMyPhoto } from '@/lib/photo'
 import { contactStatus } from './contacts'
+
+// The face library is big; it loads the first time someone opens it.
+const FacePicker = lazy(() =>
+	import('@/components/sections/FacePicker').then((m) => ({
+		default: m.FacePicker,
+	}))
+)
 
 /** My profile: name, photo, my devices, Add device. */
 export function MePage({ onBack }: { onBack?: () => void } = {}) {
@@ -24,6 +31,8 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	const [name, setName] = useState('')
 	const photoInput = useRef<HTMLInputElement>(null)
 	const [pickingFace, setPickingFace] = useState(false)
+	const [facePickerUsed, setFacePickerUsed] = useState(false)
+	const [cropping, setCropping] = useState<File>()
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
@@ -47,11 +56,9 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 		await saveName(name.trim())
 	}
 
-	const pickPhoto = async (file: File | string | undefined) => {
+	// A data URL from the face picker or the cropper; an empty string removes the photo.
+	const savePhoto = async (photo: string) => {
 		try {
-			// An empty string removes the photo; a string is a picked face, ready to save.
-			const photo =
-				typeof file === 'string' ? file : file ? await squarePhoto(file) : ''
 			await client.patchSettings({ photo })
 		} catch {
 			toastManager.add({ title: t('contacts.photoFailed'), type: 'error' })
@@ -71,7 +78,12 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 		>
 			<div className="flex flex-col items-center gap-2 py-2">
 				<ContactFace
-					contact={{ name: myName || '?', photo: myPhoto, presence: 'mine' }}
+					contact={{
+						name: myName || '?',
+						photo: myPhoto,
+						presence: 'mine',
+						seed: me?.id,
+					}}
 					size={88}
 					showLabel={false}
 				/>
@@ -119,7 +131,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 					accept="image/*"
 					hidden
 					onChange={(e) => {
-						void pickPhoto(e.target.files?.[0])
+						setCropping(e.target.files?.[0])
 						e.target.value = ''
 					}}
 				/>
@@ -138,7 +150,10 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 						variant="ghost"
 						className="rounded-full"
 						disabled={!me}
-						onClick={() => setPickingFace(true)}
+						onClick={() => {
+							setFacePickerUsed(true)
+							setPickingFace(true)
+						}}
 					>
 						{t('contacts.pickFace')}
 					</Button>
@@ -147,7 +162,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 							size="xs"
 							variant="ghost"
 							className="rounded-full"
-							onClick={() => void pickPhoto(undefined)}
+							onClick={() => void savePhoto('')}
 						>
 							{t('contacts.removePhoto')}
 						</Button>
@@ -156,12 +171,22 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 				<p className="text-center text-muted-foreground text-xs">
 					{t('contacts.onlyContactsSee')}
 				</p>
-				<FacePicker
-					open={pickingFace}
-					onOpenChange={setPickingFace}
-					onPick={(photo) => {
-						setPickingFace(false)
-						void pickPhoto(photo)
+				{facePickerUsed && (
+					<Suspense>
+						<FacePicker
+							open={pickingFace}
+							onOpenChange={setPickingFace}
+							name={myName}
+							onPick={(photo) => void savePhoto(photo)}
+						/>
+					</Suspense>
+				)}
+				<PhotoCropper
+					file={cropping}
+					onCancel={() => setCropping(undefined)}
+					onCrop={(photo) => {
+						setCropping(undefined)
+						void savePhoto(photo)
 					}}
 				/>
 			</div>
@@ -174,7 +199,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 									contact: {
 										name: myName,
 										photo: myPhoto,
-
+										seed: me.id,
 										presence: 'mine' as const,
 									},
 									status: t('contacts.thisDevice'),
