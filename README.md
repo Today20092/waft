@@ -4,7 +4,11 @@
 
 Waft moves files straight from one device to another. Nothing is uploaded to a server, there's no account to make, and there's no size limit.
 
-> Waft is in early development. There are no releases yet.
+> Waft is in early development. Pre-releases are on the [releases page](https://github.com/Today20092/waft/releases).
+
+[<img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="54">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Today20092/waft)
+
+On Android, add Waft to [Obtainium](https://github.com/ImranR98/Obtainium) with the badge above. Until a stable release is out, turn on **Include prereleases** in the app's settings.
 
 ## Platforms
 
