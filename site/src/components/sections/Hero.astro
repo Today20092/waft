@@ -18,12 +18,13 @@ import Icon from '@/components/ui/Icon.astro'
 				<Icon name="ArrowRight" />
 			</a>
 		</div>
-		<ul class="platforms muted" aria-label="Available for">
-			<li><Icon name="WindowsLogo" label="Windows" /></li>
-			<li><Icon name="AppleLogo" label="macOS" /></li>
-			<li><Icon name="LinuxLogo" label="Linux" /></li>
-			<li><Icon name="AndroidLogo" label="Android" /></li>
-			<li><Icon name="Browser" label="Any browser" /></li>
+		<!-- Each logo is a direct download; the Downloads script points it at the release file. -->
+		<ul class="platforms" aria-label="Download for">
+			<li><a href="#download" data-platform="windows" aria-label="Download for Windows"><Icon name="WindowsLogo" /></a></li>
+			<li><a href="#download" data-platform="macos" aria-label="Download for macOS"><Icon name="AppleLogo" /></a></li>
+			<li><a href="#download" data-platform="linux" aria-label="Download for Linux"><Icon name="LinuxLogo" /></a></li>
+			<li><a href="#download" data-platform="android" aria-label="Download for Android"><Icon name="AndroidLogo" /></a></li>
+			<li><a href="/receive" aria-label="Open Waft in your browser"><Icon name="Browser" /></a></li>
 		</ul>
 		<p class="free muted">Free and open source</p>
 	</div>
@@ -100,6 +101,24 @@ import Icon from '@/components/ui/Icon.astro'
 	}
 	.platforms li {
 		display: flex;
+	}
+	.platforms a {
+		display: grid;
+		place-items: center;
+		width: 2.75rem;
+		height: 2.75rem;
+		margin-inline: -0.5rem;
+		border-radius: 0.75rem;
+		color: var(--muted-foreground);
+		transition:
+			color 150ms ease-out,
+			background-color 150ms ease-out,
+			translate var(--dur-snappy) var(--spring-snappy);
+		&:hover {
+			color: var(--primary);
+			background: var(--surface-tint);
+			translate: 0 -2px;
+		}
 	}
 	.free {
 		font-size: 0.9375rem;
