@@ -2,12 +2,13 @@
 // Who a send can go to (GLOSSARY: Recipient). A diagram of one device sending three ways,
 // with a seed flying each route when the section comes into view or a row is hovered.
 import Icon from '@/components/ui/Icon.astro'
+import Seed from '@/components/ui/Seed.astro'
 import { type IconName, icons } from '@/data/icons'
 
 const routes: { id: string; icon: IconName; title: string; body: string; y: number; d: string }[] = [
 	{
 		id: 'mine',
-		icon: 'Laptop',
+		icon: 'DeviceMobile',
 		title: 'Your own devices',
 		body: 'Pair once. Then one tap, from anywhere.',
 		y: 48,
@@ -107,12 +108,17 @@ const glyph = (name: IconName) => icons[name].duotone
 			}
 		</svg>
 
-		<ol class="routes">
+		<div class="stack">
+			<span class="mini-source" aria-hidden="true"><Icon name="Laptop" weight="duotone" /></span>
+			<ol class="routes">
 			{
 				routes.map((r) => (
 					<li data-route={r.id}>
-						<span class="node-mini">
+						<span class="node-mini" data-mini={r.id}>
 							<Icon name={r.icon} weight="duotone" />
+							<span class="mini-flyer" aria-hidden="true">
+								<Seed class="mini-seed" />
+							</span>
 						</span>
 						<div>
 							<h3>{r.title}</h3>
@@ -121,7 +127,8 @@ const glyph = (name: IconName) => icons[name].duotone
 					</li>
 				))
 			}
-		</ol>
+			</ol>
+		</div>
 	</div>
 </section>
 
@@ -130,7 +137,41 @@ const glyph = (name: IconName) => icons[name].duotone
 	const root = document.querySelector<HTMLElement>('[data-routes]')
 	const still = matchMedia('(prefers-reduced-motion: reduce)')
 	if (root) {
+		const map = root.querySelector<SVGSVGElement>('.map')
+		const stack = root.querySelector<HTMLElement>('.stack')
+		const source = root.querySelector<HTMLElement>('.mini-source')
+		// Phone layout: a vertical trunk from the source down through each row's node.
+		const measure = () => {
+			if (!stack || !source) return
+			const top = source.getBoundingClientRect()
+			const from = top.top + top.height / 2
+			let last = from
+			for (const mini of stack.querySelectorAll<HTMLElement>('[data-mini]')) {
+				const r = mini.getBoundingClientRect()
+				const center = r.top + r.height / 2
+				mini.style.setProperty('--dy', `${center - from}px`)
+				last = center
+			}
+			stack.style.setProperty('--line', `${last - from}px`)
+		}
+		measure()
+		new ResizeObserver(measure).observe(root)
+		const flyDown = (id: string) => {
+			const mini = root.querySelector<HTMLElement>(`[data-mini="${id}"]`)
+			const flyer = mini?.querySelector<HTMLElement>('.mini-flyer')
+			if (!mini || !flyer) return
+			if (still.matches) {
+				mini.classList.add('hit')
+				return
+			}
+			mini.classList.remove('hit')
+			flyer.classList.remove('go')
+			void flyer.offsetWidth
+			flyer.classList.add('go')
+			flyer.addEventListener('animationend', () => mini.classList.add('hit'), { once: true })
+		}
 		const fly = (id: string) => {
+			if (map && map.getBoundingClientRect().width === 0) return flyDown(id)
 			const target = root.querySelector(`[data-target="${id}"]`)
 			if (still.matches) {
 				target?.classList.add('hit')
@@ -158,6 +199,7 @@ const glyph = (name: IconName) => icons[name].duotone
 		).observe(root)
 		for (const row of root.querySelectorAll<HTMLElement>('[data-route]')) {
 			row.addEventListener('pointerenter', () => fly(row.dataset.route ?? ''))
+			row.addEventListener('click', () => fly(row.dataset.route ?? ''))
 		}
 	}
 </script>
@@ -209,6 +251,19 @@ const glyph = (name: IconName) => icons[name].duotone
 			animation: land var(--dur-bouncy) var(--spring-bouncy);
 		}
 	}
+	@keyframes drop {
+		from {
+			translate: 0 calc(-1 * var(--dy, 0px));
+			opacity: 1;
+		}
+		85% {
+			opacity: 1;
+		}
+		to {
+			translate: 0 0;
+			opacity: 0;
+		}
+	}
 	@keyframes land {
 		from {
 			scale: 0.82;
@@ -228,7 +283,13 @@ const glyph = (name: IconName) => icons[name].duotone
 		align-self: center;
 	}
 	/* On wide screens the map's nodes are the icons; on phones the map hides and each row carries its own. */
-	.node-mini {
+	/* The labels' column fills the map's height, so its three rows line up with the nodes. */
+	.stack {
+		align-self: stretch;
+		display: grid;
+	}
+	.node-mini,
+	.mini-source {
 		display: none;
 	}
 	h3 {
@@ -248,6 +309,55 @@ const glyph = (name: IconName) => icons[name].duotone
 		.map {
 			display: none;
 		}
+		.stack {
+			position: relative;
+		}
+		/* The trunk: dotted, from the source's centre to the last node's centre. */
+		.stack::before {
+			content: '';
+			position: absolute;
+			left: 1.75rem;
+			top: 1.75rem;
+			height: var(--line, 0);
+			border-left: 2.5px dotted color-mix(in oklab, var(--periwinkle) 50%, var(--background));
+			translate: -50% 0;
+		}
+		.mini-source {
+			position: relative;
+			z-index: 1;
+			display: grid;
+			place-items: center;
+			width: 3.5rem;
+			aspect-ratio: 1;
+			margin-bottom: 1.5rem;
+			border-radius: 50%;
+			background: var(--primary);
+			color: var(--primary-foreground);
+			font-size: 1.75rem;
+		}
+		.mini-flyer {
+			position: absolute;
+			inset: 0;
+			display: grid;
+			place-items: center;
+			opacity: 0;
+			pointer-events: none;
+			z-index: 2;
+		}
+		.mini-seed {
+			width: 1.9rem;
+			rotate: 150deg;
+		}
+		.mini-flyer.go {
+			animation: drop 900ms var(--spring-smooth);
+		}
+		.node-mini.hit {
+			border-color: var(--mint);
+			border-width: 2.5px;
+			@media (prefers-reduced-motion: no-preference) {
+				animation: land var(--dur-bouncy) var(--spring-bouncy);
+			}
+		}
 		.routes {
 			grid-template-rows: none;
 			gap: 1.5rem;
@@ -258,6 +368,8 @@ const glyph = (name: IconName) => icons[name].duotone
 			gap: 1rem;
 		}
 		.node-mini {
+			position: relative;
+			z-index: 1;
 			flex: none;
 			display: grid;
 			place-items: center;

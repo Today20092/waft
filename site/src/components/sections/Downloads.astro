@@ -112,7 +112,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 		background: var(--card);
 		color: var(--foreground);
 		text-decoration: none;
-		box-shadow: var(--shadow-sheet);
+		box-shadow: var(--card-shadow);
 		border: 1px solid var(--card-edge);
 		transition:
 			translate var(--dur-snappy) var(--spring-snappy),
@@ -175,7 +175,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 			padding: 0.1rem 0.6rem;
 			border-radius: 999px;
 			background: var(--brand-gradient);
-			color: #12142a;
+			color: var(--ink);
 			font-size: 0.8125rem;
 			font-weight: 700;
 		}
