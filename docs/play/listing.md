@@ -42,19 +42,19 @@ Free and open source: github.com/Today20092/waft
 
 ## Graphics
 
-| Asset | File |
-| --- | --- |
-| App icon, 512 × 512 | `graphics/icon-512.png` |
+| Asset                       | File                            |
+| --------------------------- | ------------------------------- |
+| App icon, 512 × 512         | `graphics/icon-512.png`         |
 | Feature graphic, 1024 × 500 | `graphics/feature-1024x500.png` |
-| Phone screenshots (2–8) | `screenshots/` |
+| Phone screenshots (2–8)     | `screenshots/`                  |
 
 ## Store settings
 
-| Field | Value |
-| --- | --- |
-| App or game | App |
-| Category | Tools |
-| Tags | File transfer, File sharing |
-| Website | https://usewaft.app |
-| Privacy policy | https://usewaft.app/privacy |
-| Email | The owner's public support address (required, shown on the listing) |
+| Field          | Value                                                               |
+| -------------- | ------------------------------------------------------------------- |
+| App or game    | App                                                                 |
+| Category       | Tools                                                               |
+| Tags           | File transfer, File sharing                                         |
+| Website        | https://usewaft.app                                                 |
+| Privacy policy | https://usewaft.app/privacy                                         |
+| Email          | The owner's public support address (required, shown on the listing) |

@@ -19,18 +19,18 @@ Checked against the code on 2026-12-02. If the app changes what it sends or to w
 
 ### App content
 
-| Form | Answer |
-| --- | --- |
-| Privacy policy | https://usewaft.app/privacy |
-| App access | All functionality is available without special access (no login) |
-| Ads | No ads |
-| Content rating | See below |
-| Target audience | 18 and over (keeps it out of the Families programme; nothing in the app is aimed at children) |
-| News app | No |
-| Government app | No |
-| Financial features | None |
-| Health | None |
-| Data safety | See below |
+| Form               | Answer                                                                                        |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| Privacy policy     | https://usewaft.app/privacy                                                                   |
+| App access         | All functionality is available without special access (no login)                              |
+| Ads                | No ads                                                                                        |
+| Content rating     | See below                                                                                     |
+| Target audience    | 18 and over (keeps it out of the Families programme; nothing in the app is aimed at children) |
+| News app           | No                                                                                            |
+| Government app     | No                                                                                            |
+| Financial features | None                                                                                          |
+| Health             | None                                                                                          |
+| Data safety        | See below                                                                                     |
 
 ### Data safety
 
@@ -55,10 +55,10 @@ Expect a rating of Everyone or Teen.
 
 Android 14+ asks why the app uses foreground services (App content → Foreground service permissions):
 
-| Type | What to write |
-| --- | --- |
+| Type              | What to write                                                                                                                                                                                                                                                                                                              |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `connectedDevice` | Keeps Waft reachable by the user's paired devices, and visible in Nearby when the user set it to be visible to everyone, while it is in the background, so they can send it files. It runs only after the user pairs a device or turns on Nearby visibility, and its ongoing notification says "Waft is ready to receive". |
-| `dataSync` | Keeps a file transfer the user started running when the screen turns off or they switch apps, until the transfer finishes. |
+| `dataSync`        | Keeps a file transfer the user started running when the screen turns off or they switch apps, until the transfer finishes.                                                                                                                                                                                                 |
 
 If Play asks for a video, record the phone showing "Waft is ready to receive" in the notification shade, and a transfer continuing after the screen locks.
 
