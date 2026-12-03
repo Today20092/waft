@@ -30,3 +30,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Smaller shipped apps: optimise for size, link the whole program at once, drop symbols.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

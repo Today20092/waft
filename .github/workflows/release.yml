@@ -137,7 +137,10 @@ jobs:
           else
             echo "::warning::Android signing secrets are missing, so this build is unsigned."
           fi
-          pnpm tauri android build --apk --aab
+          # The AAB keeps every ABI (stores serve each phone its own); the APK is arm64 only,
+          # ~25 MB instead of ~85 MB, which drops 32-bit and x86 phones from the APK.
+          pnpm tauri android build --aab
+          pnpm tauri android build --apk --target aarch64
       - name: Collect the files
         id: collect
         # Ask the APK itself, so the release notes can't claim a signature it lacks.
