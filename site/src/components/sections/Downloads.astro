@@ -1,5 +1,6 @@
 ---
 import Icon from '@/components/ui/Icon.astro'
+import Seed from '@/components/ui/Seed.astro'
 import type { IconName } from '@/data/icons'
 import { site } from '@/data/site'
 
@@ -28,6 +29,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 						<span class="note muted">{p.note}</span>
 						<span class="this">This device</span>
 						<Icon name="DownloadSimple" class="get" />
+						<span class="drop" aria-hidden="true"><Seed class="drop-seed" /></span>
 					</a>
 				</li>
 			))
@@ -159,7 +161,8 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 		translate: 0 2px;
 		color: var(--primary);
 	}
-	.this {
+	.this,
+	.drop {
 		display: none;
 	}
 	/* This visitor's platform: the gradient ring and a label. */
@@ -191,6 +194,53 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 				animation-timeline: --grid;
 				animation-range: entry 40% cover 35%;
 			}
+			/* A seed drifts down onto this device's download arrow, which nods as it lands. */
+			.card.mine .drop {
+				display: block;
+				position: absolute;
+				right: 1.05rem;
+				top: 50%;
+				width: 1.6rem;
+				margin-top: -0.8rem;
+				pointer-events: none;
+				animation: settle-seed linear both;
+				animation-timeline: --grid;
+				animation-range: entry 60% cover 50%;
+			}
+			.card.mine .get {
+				animation: nod var(--spring-bouncy) both;
+				animation-timeline: --grid;
+				animation-range: cover 44% cover 54%;
+			}
+		}
+	}
+	.drop-seed {
+		display: block;
+		width: 100%;
+	}
+	@keyframes settle-seed {
+		from {
+			translate: -2.5rem -4.5rem;
+			rotate: -25deg;
+			opacity: 1;
+		}
+		60% {
+			translate: 0.6rem -1.8rem;
+			rotate: 15deg;
+		}
+		88% {
+			opacity: 1;
+		}
+		to {
+			translate: 0 0;
+			rotate: 0deg;
+			opacity: 0;
+		}
+	}
+	@keyframes nod {
+		from {
+			translate: 0 0.35rem;
+			color: var(--primary);
 		}
 	}
 	@keyframes arrive {
