@@ -15,6 +15,7 @@ mod nearby;
 mod net;
 mod notify;
 mod outbox;
+mod pairing;
 mod platform;
 mod settings;
 #[cfg(test)]
@@ -31,15 +32,14 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
-pub use contacts::{
-    Contact, ContactId, ContactKind, InviteLink, PairRequest, PairRequestId, PairWaiting,
-};
+pub use contacts::{Contact, ContactId, ContactKind};
 pub use error::{CoreError, Result};
 pub use event::CoreEvent;
 pub use history::HistoryEntry;
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
 pub use outbox::{OutboxEntry, OutboxId, OutboxState};
+pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
 pub use platform::{
@@ -78,6 +78,7 @@ pub(crate) struct Inner {
     history: Arc<history::History>,
     transfers: transfer::Transfers,
     contacts: contacts::Contacts,
+    pairing: pairing::Pairing,
     nearby: nearby::Nearby,
     #[cfg(not(target_family = "wasm"))]
     localsend: localsend::LocalSend,
@@ -97,6 +98,7 @@ impl Core {
             settings: settings::SettingsStore::load(storage.clone(), events.clone()),
             transfers: transfer::Transfers::new(events.clone(), history.clone(), platform.clone()),
             contacts: contacts::Contacts::load(storage.clone(), events.clone()),
+            pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref())?,
@@ -233,7 +235,7 @@ impl Core {
     /// Answers a `pairRequest`: accept (the codes match) or decline.
     pub fn respond_to_pair_request(&self, id: &PairRequestId, accept: bool) -> Result<()> {
         let _rt = self.rt();
-        self.inner.contacts.respond(id, accept)
+        self.inner.pairing.respond(id, accept)
     }
 
     pub fn rename_contact(&self, id: &ContactId, name: &str) -> Result<()> {
