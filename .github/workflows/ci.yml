@@ -26,7 +26,10 @@ jobs:
       - run: pnpm test
       - name: Site (usewaft.app)
         working-directory: site
-        run: pnpm install --frozen-lockfile && pnpm check && pnpm build
+        # The What's new page reads GitHub Releases at build time; the token avoids the anonymous rate limit.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
 
   rust:
     strategy:

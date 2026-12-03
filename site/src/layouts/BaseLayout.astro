@@ -47,6 +47,7 @@ const canonical = new URL(Astro.url.pathname, site.url)
 			<nav aria-label="Site">
 				<a href="/#how">How it works</a>
 				<a href="/#download">Download</a>
+				<a href="/whats-new" class="news">What's new</a>
 				<a href={site.repo} class="gh" aria-label="Source code on GitHub"><Icon name="GithubLogo" /></a>
 			</nav>
 		</header>
@@ -58,6 +59,7 @@ const canonical = new URL(Astro.url.pathname, site.url)
 				<img src="/mark-color.svg" alt="" width="36" height="36" />
 				<Wordmark />
 			</a>
+			<a href="/whats-new">What's new</a>
 			<a href="/privacy">Privacy</a>
 			<a href={site.repo}>Source code</a>
 			<a href="/receive">Open the web version</a>
@@ -97,7 +99,9 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		}
 	}
 	@media (max-width: 30rem) {
-		nav a:not(.gh):first-child {
+		/* Phones keep Download and GitHub; the footer links the rest. */
+		nav a:not(.gh):first-child,
+		nav .news {
 			display: none;
 		}
 	}
