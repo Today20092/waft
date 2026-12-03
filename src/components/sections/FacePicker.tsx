@@ -1,4 +1,26 @@
-import { MagnifyingGlassIcon } from '@phosphor-icons/react'
+import {
+	BirdIcon,
+	ButterflyIcon,
+	CactusIcon,
+	CatIcon,
+	CoffeeIcon,
+	FishIcon,
+	FlowerLotusIcon,
+	GameControllerIcon,
+	HeartIcon,
+	LeafIcon,
+	LightningIcon,
+	MagnifyingGlassIcon,
+	MoonStarsIcon,
+	MountainsIcon,
+	MusicNotesIcon,
+	PawPrintIcon,
+	PlanetIcon,
+	RocketIcon,
+	SnowflakeIcon,
+	StarIcon,
+	SunIcon,
+} from '@phosphor-icons/react'
 import { motion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -29,20 +51,45 @@ import { cn } from '@/lib/utils'
 const emojiUrl = (slug: string) =>
 	`${import.meta.env.BASE_URL}emoji/${slug}.svg`
 type Index = { groups: string[]; emoji: [string, number, string][] }
+// Animals first: a face doesn't need to be a person.
 const SUGGESTED = [
-	'grinning_face',
-	'smiling_face_with_sunglasses',
-	'star-struck',
-	'nerd_face',
-	'cat_face',
-	'dog_face',
 	'fox',
 	'panda',
-	'bear',
+	'cat_face',
+	'dog_face',
 	'frog',
-	'unicorn',
-	'robot',
+	'owl',
+	'octopus',
+	'penguin',
+	'turtle',
+	'koala',
+	'tiger_face',
+	'rabbit_face',
+	'hedgehog',
+	'otter',
 ]
+const ICONS = {
+	cat: CatIcon,
+	bird: BirdIcon,
+	butterfly: ButterflyIcon,
+	paw: PawPrintIcon,
+	fish: FishIcon,
+	leaf: LeafIcon,
+	lotus: FlowerLotusIcon,
+	cactus: CactusIcon,
+	mountains: MountainsIcon,
+	sun: SunIcon,
+	moon: MoonStarsIcon,
+	snowflake: SnowflakeIcon,
+	lightning: LightningIcon,
+	planet: PlanetIcon,
+	rocket: RocketIcon,
+	star: StarIcon,
+	heart: HeartIcon,
+	music: MusicNotesIcon,
+	coffee: CoffeeIcon,
+	game: GameControllerIcon,
+}
 // The file name is the emoji's CLDR name: star-struck, cat_face.
 const label = (slug: string) => slug.replace(/[_-]/g, ' ')
 
@@ -75,7 +122,7 @@ export function FacePicker({
 	const [query, setQuery] = useState('')
 	const [content, setContent] = useState<FaceContent>({
 		kind: 'emoji',
-		url: emojiUrl('grinning_face'),
+		url: emojiUrl('fox'),
 	})
 	const [bg, setBg] = useState<Background>(() => backgroundFor(seed))
 	const [preview, setPreview] = useState<string>()
@@ -218,6 +265,39 @@ export function FacePicker({
 							</span>
 							{t('contacts.face.initials')}
 						</button>
+					)}
+					{!query && (
+						<section className="mb-4">
+							<h3 className="mb-2 font-medium text-muted-foreground text-xs">
+								{t('contacts.face.icons')}
+							</h3>
+							<div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1">
+								{Object.entries(ICONS).map(([name, Icon]) => {
+									const picked =
+										content.kind === 'icon' && content.name === name
+									return (
+										<button
+											key={name}
+											type="button"
+											aria-label={name}
+											aria-pressed={picked}
+											onClick={(e) => {
+												// The drawn icon's own markup (Phosphor sets xmlns) is what the canvas draws.
+												const svg =
+													e.currentTarget.querySelector('svg')?.outerHTML
+												if (svg) setContent({ kind: 'icon', name, svg })
+											}}
+											className={cn(
+												'grid aspect-square place-items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+												picked ? 'bg-primary/20' : 'hover:bg-muted'
+											)}
+										>
+											<Icon weight="duotone" size={28} />
+										</button>
+									)
+								})}
+							</div>
+						</section>
 					)}
 					{!index && (
 						<p className="text-muted-foreground text-sm">
