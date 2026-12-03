@@ -69,7 +69,7 @@ const glyph = (name: IconName) => icons[name].duotone
 
 			<g class="node source">
 				<circle cx="70" cy="140" r="34"></circle>
-				<svg x="50" y="120" width="40" height="40" viewBox="0 0 256 256">
+				<svg aria-hidden="true" x="50" y="120" width="40" height="40" viewBox="0 0 256 256">
 					{glyph('Laptop').map((p) => <path d={p.d} opacity={'o' in p ? p.o : undefined} />)}
 				</svg>
 			</g>
@@ -78,7 +78,7 @@ const glyph = (name: IconName) => icons[name].duotone
 				routes.map((r) => (
 					<g class="node target" data-target={r.id}>
 						<circle cx="338" cy={r.y} r="34" />
-						<svg x="318" y={r.y - 20} width="40" height="40" viewBox="0 0 256 256">
+						<svg aria-hidden="true" x="318" y={r.y - 20} width="40" height="40" viewBox="0 0 256 256">
 							{glyph(r.icon).map((p) => (
 								<path d={p.d} opacity={'o' in p ? p.o : undefined} />
 							))}
@@ -194,7 +194,9 @@ const glyph = (name: IconName) => icons[name].duotone
 			(entries, observer) => {
 				if (!entries.some((e) => e.isIntersecting)) return
 				observer.disconnect()
-				ids.forEach((id, i) => window.setTimeout(() => fly(id), i * 450))
+				ids.forEach((id, i) => {
+					window.setTimeout(() => fly(id), i * 450)
+				})
 			},
 			{ threshold: 0.5 },
 		).observe(root)
