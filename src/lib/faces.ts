@@ -1,3 +1,4 @@
+import { minidenticon } from 'minidenticons'
 import { luminance } from '@/lib/accent'
 import { PHOTO_SIZE } from '@/lib/photo'
 
@@ -11,6 +12,12 @@ export type Background = { id: string } & (
 export type FaceContent =
 	| { kind: 'emoji'; url: string }
 	| { kind: 'initials'; text: string }
+	/** A Phosphor icon's markup, drawn in the background's ink. */
+	| { kind: 'icon'; name: string; svg: string }
+
+/** A device's default face: a pattern drawn from its id (Minidenticons, MIT). */
+export const identiconUrl = (seed: string) =>
+	`data:image/svg+xml;utf8,${encodeURIComponent(minidenticon(seed, 70, 45))}`
 
 export const BACKGROUNDS: Background[] = [
 	...[
@@ -52,7 +59,7 @@ export const BACKGROUNDS: Background[] = [
 
 /** A device's own solid until its user picks one: the first ten solids are
  * ContactFace's fills in the same order, so the picker opens on the colour its
- * initials already show. */
+ * pattern already shows. */
 export const backgroundFor = (seed: string) => BACKGROUNDS[hashOf(seed) % 10]
 
 /** Dark text on light backgrounds, white on dark ones. */
@@ -109,7 +116,7 @@ function load(url: string) {
 	return image
 }
 
-/** A face (emoji or initials) on its background, as a JPEG data URL small enough to send to contacts. */
+/** A face (emoji, icon or initials) on its background, as a JPEG data URL small enough to send to contacts. */
 export async function renderFace(
 	content: FaceContent | null,
 	bg: Background,
@@ -120,10 +127,16 @@ export async function renderFace(
 	const ctx = canvas.getContext('2d')
 	if (!ctx) throw new Error("This browser can't edit images.")
 	paint(ctx, size, bg)
-	if (content?.kind === 'emoji') {
-		const side = size * 0.62
+	if (content?.kind === 'emoji' || content?.kind === 'icon') {
+		const side = size * (content.kind === 'icon' ? 0.56 : 0.62)
+		const url =
+			content.kind === 'emoji'
+				? content.url
+				: `data:image/svg+xml;utf8,${encodeURIComponent(
+						content.svg.replaceAll('currentColor', inkFor(bg))
+					)}`
 		ctx.drawImage(
-			await load(content.url),
+			await load(url),
 			(size - side) / 2,
 			(size - side) / 2,
 			side,

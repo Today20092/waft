@@ -15,7 +15,7 @@ import {
 } from 'motion/react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
 import { useTranslation } from '@/i18n'
-import { hashOf, initialsOf } from '@/lib/faces'
+import { hashOf, identiconUrl } from '@/lib/faces'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
@@ -26,10 +26,10 @@ export interface Contact {
 	/** Device label shown under the name, e.g. "iPhone". */
 	device?: string
 	photo?: string
-	/** Drawn instead of initials: one of my devices, by kind. */
+	/** Drawn instead of the pattern: one of my devices, by kind. */
 	icon?: 'computer' | 'phone' | 'tablet' | 'browser'
 	presence?: Presence
-	/** Picks the colour behind initials; defaults to the name. */
+	/** Picks the colour and the pattern; defaults to the name. */
 	seed?: string
 }
 
@@ -119,7 +119,11 @@ export function ContactFace({
 					style={{ width: size * 0.45, height: size * 0.45 }}
 				/>
 			) : (
-				initialsOf(contact.name)
+				<img
+					src={identiconUrl(contact.seed ?? contact.name)}
+					alt=""
+					className="size-[72%]"
+				/>
 			)}
 		</span>
 	)
