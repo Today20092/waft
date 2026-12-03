@@ -66,11 +66,13 @@ export function ContactList({
 												</span>
 											)}
 										</span>
-										<span
-											className={cn('block truncate text-xs', toneText[tone])}
-										>
-											{status}
-										</span>
+										{status && (
+											<span
+												className={cn('block truncate text-xs', toneText[tone])}
+											>
+												{status}
+											</span>
+										)}
 									</span>
 									{onClick && trailing === undefined && (
 										<CaretRightIcon className="size-4 text-muted-foreground" />

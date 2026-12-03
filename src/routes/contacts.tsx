@@ -28,11 +28,17 @@ import { useMyPhoto } from '@/lib/photo'
 
 type T = ReturnType<typeof useTranslation>['t']
 
-/** "Online", "Seen 2 hours ago", or "Offline" when never seen. */
+/** "Seen 2 hours ago" when away; nothing otherwise, since the face's dot says online or away. */
 export function presenceLabel(d: Contact, t: T): string {
-	if (d.online) return t('contacts.online')
-	if (d.lastSeenMs == null) return t('contacts.offline')
+	if (d.online || d.lastSeenMs == null) return ''
 	return t('contacts.lastSeen', { when: timeAgo(d.lastSeenMs) })
+}
+
+/** A row's status line: presence and trust, whichever apply. */
+export function contactStatus(d: Contact, t: T): string {
+	return [presenceLabel(d, t), d.trusted && t('contacts.acceptsAutomatically')]
+		.filter(Boolean)
+		.join(' · ')
 }
 
 /** My devices first, then online, then by name. */
@@ -68,12 +74,9 @@ export function ContactsPage({
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
 
-	const row = (d: Contact, isMine: boolean): ContactRow => ({
+	const row = (d: Contact): ContactRow => ({
 		contact: toFace(d),
-		status:
-			presenceLabel(d, t) +
-			(d.trusted ? ` · ${t('contacts.acceptsAutomatically')}` : ''),
-		tone: d.online && !isMine ? 'success' : 'muted',
+		status: contactStatus(d, t),
 		onClick: () => setOpenId(d.id),
 	})
 
@@ -160,7 +163,7 @@ export function ContactsPage({
 			{mine.length > 0 && (
 				<ContactList
 					label={t('contacts.myDevices')}
-					rows={mine.map((d) => row(d, true))}
+					rows={mine.map((d) => row(d))}
 				/>
 			)}
 			<ContactList
@@ -175,7 +178,7 @@ export function ContactsPage({
 						{t('contacts.addShort')}
 					</Button>
 				}
-				rows={people.map((d) => row(d, false))}
+				rows={people.map((d) => row(d))}
 			/>
 			{blocked.length > 0 && (
 				<ContactList

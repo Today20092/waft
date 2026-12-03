@@ -33,12 +33,7 @@ export function toFace(contact: Contact): Face {
 		name: contact.name,
 		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
-		presence:
-			contact.kind === 'myDevice'
-				? 'mine'
-				: contact.online
-					? 'online'
-					: 'offline',
+		presence: contact.online ? 'online' : 'offline',
 	}
 }
 
