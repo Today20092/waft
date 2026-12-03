@@ -39,10 +39,8 @@ import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
 	describeError,
-	errorMessage,
 	type SendItem,
 	type TransferView,
-	useClient,
 	useContacts,
 	useNearby,
 	useTransfers,
@@ -130,7 +128,6 @@ interface Target {
 export function SendPage() {
 	const { t } = useTranslation()
 	const navigate = useNavigate()
-	const client = useClient()
 	// The app-wide sender, so a send keeps going while you visit other screens.
 	const sender = useSenderContext()
 	const { items, attempts, link, code } = sender
@@ -188,39 +185,26 @@ export function SendPage() {
 	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
 	const dragging = useFileDrop(sender.addItems)
 
-	/** Offline contacts go to the Outbox; the core sends once they're online. */
-	const queue = async (contacts: Contact[]) => {
-		for (const contact of contacts) {
-			try {
-				await client.enqueueOutbox(contact.id, items)
-				toastManager.add({
-					title: t('sendScreen.queued', { name: contact.name }),
-					type: 'info',
-				})
-			} catch (error) {
-				toastManager.add({
-					title: t('sendScreen.failed'),
-					description: errorMessage(error),
-					type: 'error',
-				})
-			}
-		}
-	}
-
 	const send = async (ids: string[]) => {
 		if (!ids.length || !items.length) return
 		const chosen = ids.map(byId).filter((d): d is Target => !!d)
-		const contacts = chosen.flatMap((d) => (d.contact ? [d.contact] : []))
-		const online = contacts.filter((c) => c.online)
-		await queue(contacts.filter((c) => !c.online))
-		const recipients = [
-			...online.map((c) => ({ kind: 'contact', id: c.id }) as const),
-			...chosen
-				.filter((d) => !d.contact)
-				.map((d) => ({ kind: 'nearby', deviceId: d.id }) as const),
-		]
-		if (!recipients.length) return finish()
-		await sender.send(recipients)
+		// Offline contacts come back queued: the core sends once they're online.
+		const queued = await sender.send(
+			chosen.map((d) =>
+				d.contact
+					? ({ kind: 'contact', id: d.id } as const)
+					: ({ kind: 'nearby', deviceId: d.id } as const)
+			)
+		)
+		for (const entry of queued) {
+			toastManager.add({
+				title: t('sendScreen.queued', {
+					name: byId(entry.contact)?.name ?? t('history.row.unknownDevice'),
+				}),
+				type: 'info',
+			})
+		}
+		if (queued.length === chosen.length) finish()
 	}
 
 	// Face-first: picking files after a face sends after a short Undo window.
@@ -328,10 +312,12 @@ export function SendPage() {
 				: undefined
 			if (!transfer)
 				return { contact, value: 0, status: t('sendScreen.asking') }
-			const state = transfer.states[sender.keyOf(recipient)]
+			const key = sender.keyOf(recipient)
+			const state = transfer.states[key]
+			const moved = transfer.progress[key]
 			const value =
-				transfer.total > 0
-					? Math.round((transfer.done / transfer.total) * 100)
+				moved && moved.total > 0
+					? Math.round((moved.done / moved.total) * 100)
 					: 0
 			if (state?.kind === 'declined')
 				return {
@@ -347,7 +333,7 @@ export function SendPage() {
 					status: t('sendScreen.peerFailed'),
 					tone: 'error',
 				}
-			if (transfer.outcome?.kind === 'completed')
+			if (state?.kind === 'done')
 				return {
 					contact,
 					value: 100,
