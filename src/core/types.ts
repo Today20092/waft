@@ -34,6 +34,7 @@ export type {
 import type {
 	Contact_Serialize,
 	CoreEvent_Serialize,
+	ExternalItems_Serialize,
 	HistoryEntry_Serialize,
 	NearbyDevice_Serialize,
 	OutboxEntry_Serialize,
@@ -45,6 +46,7 @@ import type {
 
 export type Contact = Contact_Serialize
 export type CoreEvent = CoreEvent_Serialize
+export type ExternalItems = ExternalItems_Serialize
 export type HistoryEntry = HistoryEntry_Serialize
 export type NearbyDevice = NearbyDevice_Serialize
 export type OutboxEntry = OutboxEntry_Serialize

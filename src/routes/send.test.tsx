@@ -32,9 +32,12 @@ async function sending(shell: Partial<WaftClient> = {}) {
 			return () => listeners.delete(listener)
 		},
 		onExternalItems: () => () => {},
-		takeExternalItems: async () => [
-			{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
-		],
+		takeExternalItems: async () => ({
+			items: [
+				{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+			],
+			to: null,
+		}),
 		listContacts: async () => [
 			{
 				id: 'sam',
@@ -187,5 +190,43 @@ describe('a send that stays on the relay', () => {
 		// A disabled button loses keyboard focus; this one only says it's busy.
 		expect(waiting.hasAttribute('disabled')).toBe(false)
 		expect(waiting.getAttribute('aria-disabled')).toBe('true')
+	})
+})
+
+describe('a share aimed at one of my devices (Direct Share)', () => {
+	afterEach(cleanup)
+
+	it('sends at once, with no picking', async () => {
+		const send = vi.fn(async () => 't1')
+		const client = {
+			onEvent: () => () => {},
+			onExternalItems: () => () => {},
+			takeExternalItems: async () => ({
+				items: [
+					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+				],
+				to: 'sam',
+			}),
+			listContacts: async () => [],
+			listNearby: async () => [],
+			send,
+			firewallBlocksWaft: async () => false,
+		} as unknown as WaftClient
+		render(
+			<MemoryRouter>
+				<CoreProvider client={client}>
+					<TransfersProvider>
+						<SenderProvider>
+							<SendPage />
+						</SenderProvider>
+					</TransfersProvider>
+				</CoreProvider>
+			</MemoryRouter>
+		)
+		await act(async () => {})
+		expect(send).toHaveBeenCalledWith(
+			[{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } }],
+			sam
+		)
 	})
 })
