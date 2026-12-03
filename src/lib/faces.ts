@@ -50,6 +50,11 @@ export const BACKGROUNDS: Background[] = [
 	{ id: 'rings', kind: 'pattern', colors: ['#ddd6fe'], pattern: 'rings' },
 ]
 
+/** A device's own solid until its user picks one: the first ten solids are
+ * ContactFace's fills in the same order, so the picker opens on the colour its
+ * initials already show. */
+export const backgroundFor = (seed: string) => BACKGROUNDS[hashOf(seed) % 10]
+
 /** Dark text on light backgrounds, white on dark ones. */
 export const inkFor = (bg: Background) =>
 	bg.colors.reduce((s, c) => s + luminance(c), 0) / bg.colors.length > 0.18
