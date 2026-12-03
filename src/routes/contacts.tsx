@@ -132,7 +132,12 @@ export function ContactsPage({
 			>
 				<section className="flex flex-col items-center gap-2 py-10 text-center">
 					<ContactFace
-						contact={{ name: myName || '?', photo: myPhoto, presence: 'mine' }}
+						contact={{
+							name: myName || '?',
+							photo: myPhoto,
+							presence: 'mine',
+							seed: me?.id,
+						}}
 						size={72}
 						showLabel={false}
 					/>
@@ -153,7 +158,12 @@ export function ContactsPage({
 				className="-mx-2 flex items-center gap-3 rounded-2xl p-2 text-left hover:bg-muted/60"
 			>
 				<ContactFace
-					contact={{ name: myName || '?', photo: myPhoto, presence: 'mine' }}
+					contact={{
+						name: myName || '?',
+						photo: myPhoto,
+						presence: 'mine',
+						seed: me?.id,
+					}}
 					size={52}
 					showLabel={false}
 				/>

@@ -15,6 +15,7 @@ import {
 } from 'motion/react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
 import { useTranslation } from '@/i18n'
+import { hashOf, initialsOf } from '@/lib/faces'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
@@ -28,6 +29,8 @@ export interface Contact {
 	/** Drawn instead of initials: one of my devices, by kind. */
 	icon?: 'computer' | 'phone' | 'tablet' | 'browser'
 	presence?: Presence
+	/** Picks the colour behind initials; defaults to the name. */
+	seed?: string
 }
 
 const deviceIcons = {
@@ -37,24 +40,20 @@ const deviceIcons = {
 	browser: GlobeSimpleIcon,
 }
 
-// Warm, friendly fills picked by name so a face is stable without a photo.
+// Warm, friendly fills picked by id (or name) so a face is stable without a photo.
 const fills = [
 	'bg-rose-200 text-rose-900',
+	'bg-orange-200 text-orange-900',
 	'bg-amber-200 text-amber-900',
-	'bg-emerald-200 text-emerald-900',
-	'bg-sky-200 text-sky-900',
-	'bg-violet-200 text-violet-900',
 	'bg-lime-200 text-lime-900',
+	'bg-emerald-200 text-emerald-900',
+	'bg-teal-200 text-teal-900',
+	'bg-sky-200 text-sky-900',
+	'bg-indigo-200 text-indigo-900',
+	'bg-violet-200 text-violet-900',
+	'bg-fuchsia-200 text-fuchsia-900',
 ]
-const fillFor = (name: string) =>
-	fills[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % fills.length]
-const initials = (name: string) =>
-	name
-		.split(/\s+/)
-		.map((w) => w[0])
-		.join('')
-		.slice(0, 2)
-		.toUpperCase()
+const fillFor = (seed: string) => fills[hashOf(seed) % fills.length]
 
 const reactions: Variants = {
 	default: {},
@@ -103,7 +102,7 @@ export function ContactFace({
 		<span
 			className={cn(
 				'relative grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold',
-				!contact.photo && fillFor(contact.name),
+				!contact.photo && fillFor(contact.seed ?? contact.name),
 				contact.presence === 'offline' && 'opacity-60 grayscale'
 			)}
 			style={{
@@ -120,7 +119,7 @@ export function ContactFace({
 					style={{ width: size * 0.45, height: size * 0.45 }}
 				/>
 			) : (
-				initials(contact.name)
+				initialsOf(contact.name)
 			)}
 		</span>
 	)
