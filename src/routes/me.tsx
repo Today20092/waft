@@ -3,6 +3,7 @@ import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
+import { FacePicker } from '@/components/sections/FacePicker'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
@@ -22,6 +23,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	const [editing, setEditing] = useState(false)
 	const [name, setName] = useState('')
 	const photoInput = useRef<HTMLInputElement>(null)
+	const [pickingFace, setPickingFace] = useState(false)
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
@@ -45,10 +47,12 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 		await saveName(name.trim())
 	}
 
-	const pickPhoto = async (file: File | undefined) => {
+	const pickPhoto = async (file: File | string | undefined) => {
 		try {
-			// An empty string removes the photo.
-			await client.patchSettings({ photo: file ? await squarePhoto(file) : '' })
+			// An empty string removes the photo; a string is a picked face, ready to save.
+			const photo =
+				typeof file === 'string' ? file : file ? await squarePhoto(file) : ''
+			await client.patchSettings({ photo })
 		} catch {
 			toastManager.add({ title: t('contacts.photoFailed'), type: 'error' })
 		}
@@ -129,6 +133,15 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 					>
 						{t(myPhoto ? 'contacts.changePhoto' : 'contacts.addPhoto')}
 					</Button>
+					<Button
+						size="xs"
+						variant="ghost"
+						className="rounded-full"
+						disabled={!me}
+						onClick={() => setPickingFace(true)}
+					>
+						{t('contacts.pickFace')}
+					</Button>
 					{myPhoto && (
 						<Button
 							size="xs"
@@ -143,6 +156,14 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 				<p className="text-center text-muted-foreground text-xs">
 					{t('contacts.onlyContactsSee')}
 				</p>
+				<FacePicker
+					open={pickingFace}
+					onOpenChange={setPickingFace}
+					onPick={(photo) => {
+						setPickingFace(false)
+						void pickPhoto(photo)
+					}}
+				/>
 			</div>
 			<ContactList
 				label={t('contacts.myDevices')}

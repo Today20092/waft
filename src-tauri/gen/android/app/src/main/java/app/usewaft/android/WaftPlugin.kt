@@ -7,6 +7,16 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.util.Base64
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -74,6 +84,10 @@ class FinishArgs {
   var keep: Boolean = false
 }
 
+// Direct Share shortcut ids and category (res/xml/shortcuts.xml).
+private const val SHARE_PREFIX = "contact:"
+private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
+
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): network
  * changes, shares from other apps, system pickers, saving and opening received
@@ -85,7 +99,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private external fun nativeNetworkChanged()
 
   /** Implemented in Rust; a JSON array of SendItems another app shared. */
-  private external fun nativeItemsShared(json: String)
+  private external fun nativeItemsShared(json: String, to: String?)
 
   /** Implemented in Rust; a `waft://` link another app opened. */
   private external fun nativeLinkOpened(url: String)
@@ -171,9 +185,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           .orEmpty()
       else -> return
     }
+    // Picked one of my devices in the share sheet (Direct Share): send straight there.
+    val to = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+      ?.removePrefix(SHARE_PREFIX)
     // Handled: a configuration change must not deliver it again.
     intent.action = null
-    if (uris.isNotEmpty()) nativeItemsShared(JSONArray(uris.map(::describe)).toString())
+    if (uris.isNotEmpty()) nativeItemsShared(JSONArray(uris.map(::describe)).toString(), to)
   }
 
   /** A content URI as the core's SendItem JSON. */
@@ -189,6 +206,56 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }
     val source = JSONObject().put("kind", "path").put("path", uri.toString())
     return JSONObject().put("name", name).put("size", size).put("source", source)
+  }
+
+  /** My devices as Direct Share targets: Android lists them in its share sheet. */
+  @Command
+  fun setShareTargets(invoke: Invoke) {
+    val targets = invoke.getArgs().getJSONArray("targets")
+    val max = ShortcutManagerCompat.getMaxShortcutCountPerActivity(activity)
+    val shortcuts = (0 until minOf(targets.length(), max)).map { i ->
+      val t = targets.getJSONObject(i)
+      val id = t.getString("id")
+      val name = t.getString("name")
+      ShortcutInfoCompat.Builder(activity, SHARE_PREFIX + id)
+        .setShortLabel(name)
+        .setLongLived(true)
+        .setIcon(IconCompat.createWithAdaptiveBitmap(shareIcon(name, t.optString("photo"))))
+        .setCategories(setOf(SHARE_CATEGORY))
+        .setIntent(Intent(Intent.ACTION_DEFAULT, null, activity, MainActivity::class.java))
+        .build()
+    }
+    try {
+      ShortcutManagerCompat.setDynamicShortcuts(activity, shortcuts)
+    } catch (e: Exception) {
+      // Rate-limited or refused: the share sheet keeps the last ones.
+    }
+    invoke.resolve()
+  }
+
+  /** The contact's photo, else their initial on a soft fill, as an adaptive icon (108 dp art, 72 dp shown). */
+  private fun shareIcon(name: String, photo: String): Bitmap {
+    val size = 216
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val picture = photo.substringAfter("base64,", "").takeIf { it.isNotEmpty() }?.let {
+      runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull()
+    }?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    if (picture != null) {
+      canvas.drawBitmap(picture, null, Rect(0, 0, size, size), Paint(Paint.FILTER_BITMAP_FLAG))
+      return bitmap
+    }
+    val fills = intArrayOf(0xFFFECDD3.toInt(), 0xFFFDE68A.toInt(), 0xFFA7F3D0.toInt(), 0xFFBAE6FD.toInt(), 0xFFDDD6FE.toInt(), 0xFFD9F99D.toInt())
+    canvas.drawColor(fills[name.sumOf { it.code } % fills.size])
+    val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = 0xFF1E1B4B.toInt()
+      textSize = size * 0.3f
+      textAlign = Paint.Align.CENTER
+      typeface = Typeface.DEFAULT_BOLD
+    }
+    val initial = name.trim().take(1).uppercase().ifEmpty { "?" }
+    canvas.drawText(initial, size / 2f, size / 2f - (text.ascent() + text.descent()) / 2, text)
+    return bitmap
   }
 
   @Command
