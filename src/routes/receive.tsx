@@ -1,3 +1,4 @@
+import { ClipboardTextIcon } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
@@ -34,6 +35,7 @@ import {
 	saveFolderName,
 } from '@/lib/browser-save'
 import { formatFileSize, itemsTitle, routeStatus } from '@/lib/format'
+import { readClipboard } from '@/lib/invite'
 import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
 export function ReceivePage() {
@@ -161,17 +163,40 @@ export function ReceivePage() {
 						{t('receiveScreen.iosBody')}
 					</StatusNotice>
 				)}
-				<Input
-					className="rounded-full"
-					value={ticket}
-					onValueChange={(value) => setTicket(value)}
-					placeholder={t('receiveScreen.placeholder')}
-					aria-label={t('receiveScreen.linkLabel')}
-					enterKeyHint="go"
-					onKeyDown={(e) => {
-						if (e.key === 'Enter' && ticket.trim()) void receive()
-					}}
-				/>
+				<div className="flex gap-2">
+					<Input
+						className="rounded-full"
+						value={ticket}
+						onValueChange={(value) => setTicket(value)}
+						placeholder={t('receiveScreen.placeholder')}
+						aria-label={t('receiveScreen.linkLabel')}
+						enterKeyHint="go"
+						autoCapitalize="off"
+						autoCorrect="off"
+						spellCheck={false}
+						onKeyDown={(e) => {
+							if (e.key === 'Enter' && ticket.trim()) void receive()
+						}}
+					/>
+					{!ticket && (
+						<Button
+							variant="outline"
+							className="shrink-0 rounded-full"
+							onClick={async () => {
+								const text = await readClipboard()
+								if (text) setTicket(text.trim())
+								else
+									toastManager.add({
+										title: t('receiveScreen.clipboardEmpty'),
+										type: 'info',
+									})
+							}}
+						>
+							<ClipboardTextIcon />
+							{t('contacts.add.paste')}
+						</Button>
+					)}
+				</div>
 				{(IS_TAURI || CAN_PICK_FOLDER) && (
 					<div ref={saveTo} className="flex flex-col gap-2">
 						<SettingsList

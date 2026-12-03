@@ -1,4 +1,12 @@
-import { CheckIcon, MoonIcon, PlusIcon } from '@phosphor-icons/react'
+import {
+	CheckIcon,
+	DeviceMobileIcon,
+	DeviceTabletIcon,
+	GlobeSimpleIcon,
+	LaptopIcon,
+	MoonIcon,
+	PlusIcon,
+} from '@phosphor-icons/react'
 import {
 	AnimatePresence,
 	motion,
@@ -17,7 +25,16 @@ export interface Contact {
 	/** Device label shown under the name, e.g. "iPhone". */
 	device?: string
 	photo?: string
+	/** Drawn instead of initials: one of my devices, by kind. */
+	icon?: 'computer' | 'phone' | 'tablet' | 'browser'
 	presence?: Presence
+}
+
+const deviceIcons = {
+	computer: LaptopIcon,
+	phone: DeviceMobileIcon,
+	tablet: DeviceTabletIcon,
+	browser: GlobeSimpleIcon,
 }
 
 // Warm, friendly fills picked by name so a face is stable without a photo.
@@ -73,6 +90,7 @@ export function ContactFace({
 	const reduce = useReducedMotion()
 	const { t } = useTranslation()
 	const badge = Math.max(12, Math.round(size * 0.2))
+	const Icon = contact.icon && deviceIcons[contact.icon]
 	const ring = progress !== undefined
 	const delivered = ring && tone === 'success'
 	const ringColor = {
@@ -96,6 +114,11 @@ export function ContactFace({
 		>
 			{contact.photo ? (
 				<img src={contact.photo} alt="" className="size-full object-cover" />
+			) : Icon ? (
+				<Icon
+					weight="duotone"
+					style={{ width: size * 0.45, height: size * 0.45 }}
+				/>
 			) : (
 				initials(contact.name)
 			)}

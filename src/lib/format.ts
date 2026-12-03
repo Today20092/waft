@@ -18,7 +18,7 @@ export function formatFileSize(bytes: number): string {
 const KINDS = ['phone', 'tablet', 'browser'] as const
 
 /** A kind from a newer version, or none from an older one, reads as a computer. */
-function deviceKind(kind: string | undefined) {
+export function deviceKind(kind: string | undefined) {
 	return KINDS.find((k) => k === kind) ?? 'computer'
 }
 
@@ -33,6 +33,9 @@ export function toFace(contact: Contact): Face {
 		name: contact.name,
 		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
+		// My own devices are told apart by what they are, people by their initials.
+		icon:
+			contact.kind === 'myDevice' ? deviceKind(contact.deviceKind) : undefined,
 		presence: contact.online ? 'online' : 'offline',
 	}
 }
