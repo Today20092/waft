@@ -328,18 +328,16 @@ impl Platform for AppPlatform {
         })
     }
 
+    /// Downloads and picked folders are written through the plugin.
     #[cfg(target_os = "android")]
-    fn create_received(
+    fn receive_sink(
         &self,
-        name: &str,
-        folder: &str,
-    ) -> waft_core::Result<(std::fs::File, String)> {
-        let tree = (folder != crate::android::DOWNLOADS).then_some(folder);
-        crate::android::create_received(name, tree)
-    }
-
-    #[cfg(target_os = "android")]
-    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> waft_core::Result<String> {
-        crate::android::finish_received(handle, name, keep)
+        folder: Option<String>,
+        _files: usize,
+    ) -> waft_core::BoxFuture<waft_core::Result<Option<Box<dyn waft_core::FileSink>>>> {
+        let sink = folder.map(|folder| {
+            Box::new(crate::android::ReceivedFolder::new(&folder)) as Box<dyn waft_core::FileSink>
+        });
+        Box::pin(async move { Ok(sink) })
     }
 }

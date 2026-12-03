@@ -18,6 +18,8 @@
 
 **Recipient**: who a send goes to: a Contact, a Nearby device, a Link, or a Wormhole code.
 
+**Receive target**: where one receive's files land: a folder the core writes (desktop), or a `FileSink` the host writes (the page in the browser, Downloads or a picked folder on Android). The core asks it which names exist and decides, once for every host, what a taken name becomes: it asks keep both or replace (`receiveConflict`), and keep both saves "name (1).ext". In code: `transfer::Target`.
+
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.

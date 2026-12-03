@@ -139,10 +139,17 @@ struct Created {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FinishArgs<'a> {
     uri: &'a str,
     name: &'a str,
+    tree_uri: Option<&'a str>,
     keep: bool,
+}
+
+#[derive(Deserialize)]
+struct Exists {
+    exists: bool,
 }
 
 #[derive(Deserialize)]
@@ -151,7 +158,7 @@ struct Saved {
 }
 
 /// What `download_dir()` returns on Android: received files go through
-/// [`save_received`] into MediaStore Downloads, which the core can't write.
+/// [`ReceivedFolder`] into MediaStore Downloads, which the core can't write.
 pub const DOWNLOADS: &str = "content://media/external/downloads";
 
 #[derive(Serialize)]
@@ -196,24 +203,141 @@ pub fn open_received(uri: &str) -> waft_core::Result<()> {
     call::<serde_json::Value>("openReceived", OpenArgs { uri }).map(|_| ())
 }
 
-/// Creates an unfinished received file in Downloads (MediaStore, pending) or
-/// in a SAF folder from [`pick_directory`] (as `name.part`) and opens it for
-/// writing. `name` may hold `/` for files inside a sent folder. Returns the
-/// file and its content URI.
-pub fn create_received(
-    name: &str,
-    tree_uri: Option<&str>,
-) -> waft_core::Result<(std::fs::File, String)> {
-    use std::os::fd::FromRawFd;
-    let Created { fd, uri } = call("createReceived", CreateArgs { name, tree_uri })?;
-    // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
-    Ok((unsafe { std::fs::File::from_raw_fd(fd) }, uri))
+/// A receive into Downloads (MediaStore) or a folder from [`pick_directory`]
+/// (a SAF tree), neither of which the core can write as a path. Each file is
+/// written unfinished (pending in Downloads, `name.part` in a tree) through a
+/// descriptor, so nothing is staged in app storage, and on close takes its
+/// name, replacing any file there: the core has already decided that.
+pub struct ReceivedFolder {
+    tree: Option<String>,
+    open: Arc<std::sync::Mutex<Option<Open>>>,
 }
 
-/// Publishes a file from [`create_received`] under its real name, or deletes
-/// it. Returns its final content URI.
-pub fn finish_received(uri: &str, name: &str, keep: bool) -> waft_core::Result<String> {
-    Ok(call::<Saved>("finishReceived", FinishArgs { uri, name, keep })?.uri)
+struct Open {
+    file: std::fs::File,
+    uri: String,
+    name: String,
+}
+
+impl ReceivedFolder {
+    /// `folder` is [`DOWNLOADS`] or a tree URI.
+    pub fn new(folder: &str) -> Self {
+        Self {
+            tree: (folder != DOWNLOADS).then(|| folder.to_owned()),
+            open: Arc::default(),
+        }
+    }
+
+    /// Runs `work` off the async threads: plugin calls and writes block.
+    fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(Option<String>, &mut Option<Open>) -> waft_core::Result<T> + Send + 'static,
+    ) -> waft_core::BoxFuture<waft_core::Result<T>> {
+        let (tree, open) = (self.tree.clone(), self.open.clone());
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                work(tree, &mut open.lock().unwrap_or_else(|e| e.into_inner()))
+            })
+            .await
+            .map_err(|e| CoreError::Platform {
+                reason: e.to_string(),
+            })?
+        })
+    }
+}
+
+/// Publishes the open file under its name, or deletes it. Returns its final URI.
+fn finish(tree: Option<&str>, open: Open, keep: bool) -> waft_core::Result<String> {
+    let storage = |e: std::io::Error| CoreError::Storage {
+        reason: e.to_string(),
+    };
+    let Open { file, uri, name } = open;
+    if keep {
+        file.sync_all().map_err(storage)?;
+    }
+    drop(file);
+    let args = FinishArgs {
+        uri: &uri,
+        name: &name,
+        tree_uri: tree,
+        keep,
+    };
+    Ok(call::<Saved>("finishReceived", args)?.uri)
+}
+
+fn not_open() -> CoreError {
+    CoreError::InvalidInput {
+        reason: "no file is open".into(),
+    }
+}
+
+impl waft_core::FileSink for ReceivedFolder {
+    fn exists(&self, path: String) -> waft_core::BoxFuture<waft_core::Result<bool>> {
+        self.blocking(move |tree, _| {
+            let args = CreateArgs {
+                name: &path,
+                tree_uri: tree.as_deref(),
+            };
+            Ok(call::<Exists>("receivedExists", args)?.exists)
+        })
+    }
+
+    fn open(&self, path: String) -> waft_core::BoxFuture<waft_core::Result<()>> {
+        self.blocking(move |tree, open| {
+            use std::os::fd::FromRawFd;
+            let args = CreateArgs {
+                name: &path,
+                tree_uri: tree.as_deref(),
+            };
+            let Created { fd, uri } = call("createReceived", args)?;
+            // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            *open = Some(Open {
+                file,
+                uri,
+                name: path,
+            });
+            Ok(())
+        })
+    }
+
+    fn write_chunk(&self, data: Vec<u8>) -> waft_core::BoxFuture<waft_core::Result<()>> {
+        self.blocking(move |_, open| {
+            use std::io::Write;
+            let open = open.as_mut().ok_or_else(not_open)?;
+            open.file.write_all(&data).map_err(|e| CoreError::Storage {
+                reason: e.to_string(),
+            })
+        })
+    }
+
+    fn close(&self) -> waft_core::BoxFuture<waft_core::Result<Option<String>>> {
+        self.blocking(move |tree, open| {
+            let open = open.take().ok_or_else(not_open)?;
+            finish(tree.as_deref(), open, true).map(Some)
+        })
+    }
+
+    fn abort(&self) -> waft_core::BoxFuture<waft_core::Result<()>> {
+        self.blocking(move |tree, open| match open.take() {
+            Some(open) => finish(tree.as_deref(), open, false).map(|_| ()),
+            None => Ok(()),
+        })
+    }
+
+    fn finish(&self) -> waft_core::BoxFuture<waft_core::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl Drop for ReceivedFolder {
+    /// A cancelled receive drops its target mid-file: delete what was written.
+    fn drop(&mut self) {
+        let open = self.open.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(open) = open {
+            let _ = finish(self.tree.as_deref(), open, false);
+        }
+    }
 }
 
 /// Called by `WaftPlugin` (debounced) when the default network changes.
