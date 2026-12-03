@@ -1,0 +1,349 @@
+//! Where a receive's files land, and what a taken name becomes.
+//!
+//! A [`Target`] is one receive's destination, whatever the host: a folder the
+//! core writes itself (desktop), or a [`FileSink`] the host writes (the page in
+//! the browser, a folder only Android's storage APIs reach). The receive asks
+//! it which names exist and writes through it. [`names`] decides, once for
+//! every host, what happens to a name that is taken: the user is asked replace
+//! or keep both, and keep both numbers the new file past anything there.
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use iroh_blobs::Hash;
+
+use super::carrier::Ended;
+use super::numbered;
+use crate::error::{CoreError, Result};
+use crate::platform::FileSink;
+use crate::text::safe_relative_path;
+
+/// One receive's destination.
+pub(crate) enum Target {
+    /// A folder the core writes (desktop). Files move out of the blob store,
+    /// so a big one is never on disk twice.
+    Folder(PathBuf),
+    /// A destination the host writes: the page, or an Android folder.
+    /// `folder` is what to show when several files land.
+    Host {
+        sink: Arc<dyn FileSink>,
+        // The browser streams, never saves from the store, so never shows a folder.
+        #[cfg_attr(target_family = "wasm", allow(dead_code))]
+        folder: Option<String>,
+    },
+}
+
+impl Target {
+    /// Whether a file is already at `name` (relative, `/`-separated).
+    pub(crate) async fn exists(&self, name: &str) -> Result<bool> {
+        match self {
+            Self::Folder(dir) => Ok(in_folder(dir, name)?.exists()),
+            Self::Host { sink, .. } => sink.exists(name.to_owned()).await,
+        }
+    }
+
+    /// The host's sink, which a browser receive streams into.
+    pub(crate) fn sink(&self) -> Option<&Arc<dyn FileSink>> {
+        match self {
+            Self::Folder(_) => None,
+            Self::Host { sink, .. } => Some(sink),
+        }
+    }
+
+    /// Writes stored files under the names [`names`] chose, each replacing
+    /// any file there. Returns what to show: the file when there is one, else
+    /// the folder.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn save(
+        &self,
+        store: &iroh_blobs::api::Store,
+        leases: &super::store::Leases,
+        files: Vec<(String, Hash)>,
+    ) -> Result<Option<String>> {
+        match self {
+            Self::Folder(dir) => save_in_folder(dir, store, leases, files).await,
+            Self::Host { sink, folder } => {
+                let mut saved = Vec::new();
+                for (name, hash) in files {
+                    sink.open(name).await?;
+                    let written = match copy(store, hash, &**sink).await {
+                        Ok(()) => sink.close().await,
+                        Err(e) => Err(e),
+                    };
+                    match written {
+                        Ok(at) => saved.push(at),
+                        // An unfinished file is dropped, never left looking complete.
+                        Err(e) => {
+                            let _ = sink.abort().await;
+                            return Err(e);
+                        }
+                    }
+                }
+                sink.finish().await?;
+                Ok(match saved.as_slice() {
+                    [one] => one.clone(),
+                    _ => folder.clone(),
+                })
+            }
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) async fn save(
+        &self,
+        _: &iroh_blobs::api::Store,
+        _: &super::store::Leases,
+        _: Vec<(String, Hash)>,
+    ) -> Result<Option<String>> {
+        Err(CoreError::unimplemented(
+            "saving a stored receive in the browser",
+        ))
+    }
+}
+
+/// The names `files` are saved under in `target`. When any is taken, `ask`
+/// gets those names and answers replace (`true`) or keep both; keep both
+/// gives each taken file the first "name (n).ext" free in the target and
+/// unused by this receive.
+pub(crate) async fn names<Ask, Asked>(
+    target: &Target,
+    files: Vec<(String, Hash)>,
+    ask: Ask,
+) -> Ended<Vec<(String, Hash)>>
+where
+    Ask: FnOnce(Vec<String>) -> Asked,
+    Asked: Future<Output = Ended<bool>>,
+{
+    let mut taken = Vec::new();
+    for (name, _) in &files {
+        if target.exists(name).await? {
+            taken.push(name.clone());
+        }
+    }
+    let replace = taken.is_empty() || ask(taken.clone()).await?;
+    let mut used: HashSet<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    let mut named = Vec::with_capacity(files.len());
+    for (name, hash) in files {
+        if replace || !taken.contains(&name) {
+            named.push((name, hash));
+            continue;
+        }
+        let mut n = 1;
+        let free = loop {
+            let candidate = numbered(&name, n);
+            if !used.contains(&candidate) && !target.exists(&candidate).await? {
+                break candidate;
+            }
+            n += 1;
+        };
+        used.insert(free.clone());
+        named.push((free, hash));
+    }
+    Ok(named)
+}
+
+/// Where `name` lands under `dir`, refusing a path that leaves it.
+fn in_folder(dir: &Path, name: &str) -> Result<PathBuf> {
+    let rel = safe_relative_path(name)?;
+    #[cfg(not(target_family = "wasm"))]
+    if super::through_link(dir, &rel) {
+        return Err(CoreError::invalid(format!(
+            "{} would be saved through a link in the download folder",
+            crate::text::quoted(name)
+        )));
+    }
+    Ok(dir.join(rel))
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn save_in_folder(
+    dir: &Path,
+    store: &iroh_blobs::api::Store,
+    leases: &super::store::Leases,
+    files: Vec<(String, Hash)>,
+) -> Result<Option<String>> {
+    let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
+    let mut saved: Vec<PathBuf> = Vec::new();
+    // Files with the same content share one blob, which the first save moves
+    // out of the store: later ones copy that saved file.
+    let mut first: std::collections::HashMap<Hash, usize> = std::collections::HashMap::new();
+    for (name, hash) in &files {
+        let target = in_folder(&dir, name)?;
+        // Still there only when the answer was replace.
+        if target.exists() {
+            std::fs::remove_file(&target).map_err(CoreError::storage)?;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
+        }
+        match first.get(hash) {
+            Some(&i) => {
+                std::fs::copy(&saved[i], &target).map_err(CoreError::storage)?;
+            }
+            None => {
+                leases.move_out(store, *hash, &target).await?;
+                first.insert(*hash, saved.len());
+            }
+        }
+        saved.push(target);
+    }
+    // One file: reveal the file itself; several: the folder they went to.
+    let shown = match saved.as_slice() {
+        [one] => one.clone(),
+        _ => dir,
+    };
+    Ok(Some(shown.to_string_lossy().into_owned()))
+}
+
+/// Copies a stored blob into the open file of `sink`, a piece at a time.
+#[cfg(not(target_family = "wasm"))]
+async fn copy(store: &iroh_blobs::api::Store, hash: Hash, sink: &dyn FileSink) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut reader = store.reader(hash);
+    let mut buf = vec![0; super::SINK_CHUNK];
+    loop {
+        let n = reader.read(&mut buf).await.map_err(CoreError::storage)?;
+        if n == 0 {
+            return Ok(());
+        }
+        sink.write_chunk(buf[..n].to_vec()).await?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::platform::BoxFuture;
+
+    /// A host target in memory: the files already there, and what was asked.
+    #[derive(Default)]
+    struct Memory {
+        files: Mutex<BTreeMap<String, Vec<u8>>>,
+    }
+
+    impl FileSink for Memory {
+        fn exists(&self, path: String) -> BoxFuture<Result<bool>> {
+            let there = self.files.lock().unwrap().contains_key(&path);
+            Box::pin(async move { Ok(there) })
+        }
+        fn open(&self, _: String) -> BoxFuture<Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn write_chunk(&self, _: Vec<u8>) -> BoxFuture<Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn close(&self) -> BoxFuture<Result<Option<String>>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn abort(&self) -> BoxFuture<Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn finish(&self) -> BoxFuture<Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn target(there: &[&str]) -> Target {
+        let memory = Memory::default();
+        for name in there {
+            memory
+                .files
+                .lock()
+                .unwrap()
+                .insert((*name).into(), Vec::new());
+        }
+        Target::Host {
+            sink: Arc::new(memory),
+            folder: None,
+        }
+    }
+
+    fn files(names: &[&str]) -> Vec<(String, Hash)> {
+        names
+            .iter()
+            .map(|n| ((*n).to_owned(), Hash::new(n.as_bytes())))
+            .collect()
+    }
+
+    /// Runs [`names`] answering `answer`; returns the names and what was asked.
+    async fn run(there: &[&str], incoming: &[&str], answer: bool) -> (Vec<String>, Vec<String>) {
+        let asked = Mutex::new(Vec::new());
+        let named = names(&target(there), files(incoming), |taken| {
+            *asked.lock().unwrap() = taken;
+            async move { Ok(answer) }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("names failed"));
+        let hashes: Vec<_> = named.iter().map(|(_, h)| *h).collect();
+        assert_eq!(
+            hashes,
+            files(incoming)
+                .into_iter()
+                .map(|(_, h)| h)
+                .collect::<Vec<_>>()
+        );
+        let named = named.into_iter().map(|(n, _)| n).collect();
+        (named, asked.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn nothing_taken_asks_nothing() {
+        let asked = names(&target(&["other.txt"]), files(&["a.txt"]), |_| async {
+            panic!("asked with nothing taken")
+        })
+        .await
+        .unwrap_or_else(|_| panic!("names failed"));
+        assert_eq!(asked[0].0, "a.txt");
+    }
+
+    #[tokio::test]
+    async fn a_taken_name_is_asked_about_once_with_every_taken_name() {
+        let (_, asked) = run(&["a.txt", "b.txt"], &["a.txt", "b.txt", "c.txt"], true).await;
+        assert_eq!(asked, ["a.txt", "b.txt"]);
+    }
+
+    #[tokio::test]
+    async fn replace_keeps_every_name() {
+        let (named, _) = run(&["a.txt"], &["a.txt", "c.txt"], true).await;
+        assert_eq!(named, ["a.txt", "c.txt"]);
+    }
+
+    #[tokio::test]
+    async fn keep_both_numbers_past_what_is_there_and_what_arrives() {
+        // "a (1).txt" is there and "a (2).txt" arrives, so the taken "a.txt" is the third.
+        let (named, _) = run(&["a.txt", "a (1).txt"], &["a.txt", "a (2).txt"], false).await;
+        assert_eq!(named, ["a (3).txt", "a (2).txt"]);
+    }
+
+    #[tokio::test]
+    async fn keep_both_inside_a_sent_folder_numbers_the_file_in_its_folder() {
+        let (named, asked) = run(&["Trip/a.jpg"], &["Trip/a.jpg", "Trip/sub/b.jpg"], false).await;
+        assert_eq!(asked, ["Trip/a.jpg"]);
+        assert_eq!(named, ["Trip/a (1).jpg", "Trip/sub/b.jpg"]);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_question_ends_the_receive() {
+        let ended = names(&target(&["a.txt"]), files(&["a.txt"]), |_| async {
+            Err(super::super::End::Cancelled)
+        })
+        .await;
+        assert!(matches!(ended, Err(super::super::End::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn a_folder_target_sees_files_on_disk_and_refuses_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Trip")).unwrap();
+        std::fs::write(dir.path().join("Trip/a.jpg"), b"x").unwrap();
+        let folder = Target::Folder(dir.path().to_owned());
+        assert!(folder.exists("Trip/a.jpg").await.unwrap());
+        assert!(!folder.exists("Trip/b.jpg").await.unwrap());
+        assert!(folder.exists("../escape").await.is_err());
+    }
+}

@@ -17,8 +17,8 @@ export type BrowserHost = {
 	keepAlive(active: boolean): void
 	/** A picked or dropped `File`, by the handle in `ItemSource::Browser`. */
 	openFile(handle: number): File | undefined
-	/** Where a `ReceiveSink::Browser` receive writes. */
-	createSink(): Promise<BrowserSink>
+	/** Where a receive of `files` files writes. */
+	createSink(files: number): Promise<BrowserSink>
 }
 
 const DB_NAME = 'waft'
@@ -132,6 +132,6 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 		},
 		keepAlive: 'wakeLock' in navigator ? createWakeLock() : () => {},
 		openFile: browserFile,
-		createSink: () => createBrowserSink(warnSavingToDownloads),
+		createSink: (files) => createBrowserSink(warnSavingToDownloads, files),
 	}
 }

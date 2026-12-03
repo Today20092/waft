@@ -40,9 +40,11 @@ use crate::wire::{self, OfferMsg, Reply};
 
 mod carrier;
 mod store;
+mod target;
 use carrier::iroh::RECEIVER_CANCELLED;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 use store::{Lease, Leases, Partial};
+pub(crate) use target::Target;
 
 /// Link and QR shares. The site serves the web app at this path, so a browser
 /// without Waft can open it; the fragment never reaches the server. Android
@@ -286,7 +288,7 @@ pub(crate) struct Transfers {
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<String, usize>>,
     /// Who still needs each store entry Transfer added.
-    leases: Leases,
+    pub(crate) leases: Leases,
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
@@ -1380,7 +1382,9 @@ impl Inner {
             }
             progress(total);
             let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
-            let saved = self.save(id, root, sink, cancel.clone()).await?;
+            let files = self.collection_files(root).await?;
+            let target = self.target(&sink, files.len()).await?;
+            let saved = self.save(id, &target, files, cancel.clone()).await?;
             drop(lease);
             report.report(Step::Saved(saved));
             Ok(End::Done)
@@ -1399,7 +1403,7 @@ impl Inner {
     ) -> End {
         let store = &self.node.store;
         let partial = &Partial::new(fetch.root);
-        // The browser's page sink, kept outside the leg so a failure can abort it.
+        // The host's sink (the page, an Android folder), aborted on failure.
         let opened: &Mutex<Option<Arc<dyn FileSink>>> = &Mutex::new(None);
         let (id, from) = (fetch.id, fetch.from.clone());
         let flag = cancel.clone();
@@ -1408,18 +1412,24 @@ impl Inner {
             .run_leg(id, &from, |report| async move {
                 let work = async {
                     partial.keep(store).await?;
-                    let saved = if matches!(sink, ReceiveSink::Browser) {
+                    let files = self.collection_files(fetch.root).await?;
+                    let target = self.target(&sink, files.len()).await?;
+                    // Kept outside the leg so a failure can abort it.
+                    *lock(opened) = target.sink().cloned();
+                    let saved = match (&sink, target.sink()) {
                         // Streamed file by file into the page: the browser's blob
                         // store is memory, so the data never lands in it.
-                        let out: Arc<dyn FileSink> = self.platform.create_sink().await?.into();
-                        *lock(opened) = Some(out.clone());
-                        let files = self.sink_names(id, fetch.root, &*out, flag.clone()).await?;
-                        self.stream_blobs(&fetch, &files, &*out, &report, sender)
-                            .await?;
-                        None
-                    } else {
-                        self.fetch_blobs(&fetch, &sink, &report, sender).await?;
-                        self.save(id, fetch.root, sink, flag.clone()).await?
+                        (ReceiveSink::Browser, Some(out)) => {
+                            let ask = |taken| self.ask_conflict(id, taken, flag.clone());
+                            let files = target::names(&target, files, ask).await?;
+                            self.stream_blobs(&fetch, &files, &**out, &report, sender)
+                                .await?;
+                            None
+                        }
+                        _ => {
+                            self.fetch_blobs(&fetch, &sink, &report, sender).await?;
+                            self.save(id, &target, files, flag.clone()).await?
+                        }
                     };
                     partial.release(store).await;
                     report.report(Step::Saved(saved));
@@ -1446,37 +1456,6 @@ impl Inner {
         end
     }
 
-    /// The names a browser receive saves `root`'s files under, asking about
-    /// any the page already has (replace, or keep both).
-    async fn sink_names(
-        &self,
-        id: &TransferId,
-        root: Hash,
-        out: &dyn FileSink,
-        cancel: watch::Receiver<bool>,
-    ) -> Ended<Vec<(String, Hash)>> {
-        let files = self.collection_files(root).await?;
-        let mut taken = Vec::new();
-        for (name, _) in &files {
-            if out.exists(name.clone()).await? {
-                taken.push(name.clone());
-            }
-        }
-        let replace = self.ask_conflict(id, &taken, cancel).await?;
-        let mut named = Vec::new();
-        for (mut name, hash) in files {
-            if !replace && taken.contains(&name) {
-                let mut n = 1;
-                while out.exists(numbered(&name, n)).await? {
-                    n += 1;
-                }
-                name = numbered(&name, n);
-            }
-            named.push((name, hash));
-        }
-        Ok(named)
-    }
-
     /// The names and hashes in a collection already in the store, each name checked.
     async fn collection_files(&self, root: Hash) -> Result<Vec<(String, Hash)>> {
         let collection = Collection::load(root, &self.node.store)
@@ -1501,44 +1480,68 @@ impl Inner {
         store::partials(&self.node.store).await
     }
 
-    /// Writes a fetched collection into `sink`; returns where it landed.
+    /// The destination `sink` names for a receive of `files` files: what the
+    /// platform writes (the page, an Android folder), else a folder the core
+    /// writes itself.
+    pub(crate) async fn target(&self, sink: &ReceiveSink, files: usize) -> Result<Target> {
+        let folder = match sink {
+            ReceiveSink::Browser => None,
+            ReceiveSink::Directory { path } => Some(path.clone()),
+            ReceiveSink::DownloadDir => Some(
+                self.download_folder()
+                    .ok_or_else(|| CoreError::platform("no download folder"))?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        };
+        Ok(
+            match (
+                self.platform.receive_sink(folder.clone(), files).await?,
+                folder,
+            ) {
+                (Some(sink), folder) => Target::Host {
+                    sink: sink.into(),
+                    folder,
+                },
+                (None, Some(folder)) => Target::Folder(folder.into()),
+                (None, None) => return Err(CoreError::unimplemented("saving in the browser")),
+            },
+        )
+    }
+
+    /// Where `ReceiveSink::DownloadDir` points.
+    fn download_folder(&self) -> Option<std::path::PathBuf> {
+        match self.settings.get().download_dir {
+            DownloadDir::Path { path } => Some(path.into()),
+            DownloadDir::Default => self.platform.download_dir(),
+        }
+    }
+
+    /// Writes stored `files` into `target`, asking about names already
+    /// there; returns where they landed.
     async fn save(
         &self,
         id: &TransferId,
-        root: Hash,
-        sink: ReceiveSink,
+        target: &Target,
+        files: Vec<(String, Hash)>,
         cancel: watch::Receiver<bool>,
     ) -> Ended<Option<String>> {
-        let files = self.collection_files(root).await?;
-        let dir = match sink {
-            // Streamed by `stream_blobs`, never saved after the fact.
-            ReceiveSink::Browser => {
-                return Err(CoreError::invalid("a browser receive streams").into());
-            }
-            ReceiveSink::Directory { path } => std::path::PathBuf::from(path),
-            ReceiveSink::DownloadDir => match self.settings.get().download_dir {
-                DownloadDir::Path { path } => path.into(),
-                DownloadDir::Default => self
-                    .platform
-                    .download_dir()
-                    .ok_or_else(|| CoreError::platform("no download folder"))?,
-            },
-        };
-        self.export(id, &dir, files, cancel).await
+        let ask = |taken| self.ask_conflict(id, taken, cancel);
+        let files = target::names(target, files, ask).await?;
+        Ok(target
+            .save(&self.node.store, &self.transfers.leases, files)
+            .await?)
     }
 
     /// Fails early when the store's disk, or the folder's, can't hold the rest.
+    /// A folder that isn't a path (an Android content URI) has no free space
+    /// to read, which counts as enough.
     fn check_room(&self, sink: &ReceiveSink, needed: u64) -> Result<()> {
         let folder = match sink {
             ReceiveSink::Directory { path } => Some(std::path::PathBuf::from(path)),
-            ReceiveSink::DownloadDir => match self.settings.get().download_dir {
-                DownloadDir::Path { path } => Some(path.into()),
-                DownloadDir::Default => self.platform.download_dir(),
-            },
+            ReceiveSink::DownloadDir => self.download_folder(),
             ReceiveSink::Browser => None,
         };
-        // A content:// folder has no path to ask about.
-        let folder = folder.filter(|f| !f.to_string_lossy().starts_with("content://"));
         let free: Vec<_> = [self.platform.data_dir(), folder]
             .iter()
             .flatten()
@@ -1547,136 +1550,24 @@ impl Inner {
         check_room(needed, &free)
     }
 
-    /// Asks keep-both-or-replace when `taken` isn't empty; `true` means replace.
+    /// Asks keep-both-or-replace about `taken`; `true` means replace.
     async fn ask_conflict(
         &self,
         id: &TransferId,
-        taken: &[String],
+        taken: Vec<String>,
         mut cancel: watch::Receiver<bool>,
     ) -> Ended<bool> {
-        if taken.is_empty() {
-            return Ok(true);
-        }
         let answer = self.transfers.wait_conflict(id);
         self.events
             .emit(CoreEvent::ReceiveConflict(ReceiveConflict {
                 transfer: id.clone(),
-                names: taken.to_vec(),
+                names: taken,
             }));
         tokio::select! {
             // Dropped unanswered: the transfer stopped.
             a = answer => a.map_err(|_| End::Cancelled),
             () = cancelled(&mut cancel) => Err(End::Cancelled),
         }
-    }
-
-    #[cfg(target_family = "wasm")]
-    async fn export(
-        &self,
-        _: &TransferId,
-        _: &std::path::Path,
-        _: Vec<(String, Hash)>,
-        _: watch::Receiver<bool>,
-    ) -> Ended<Option<String>> {
-        Err(CoreError::unimplemented("saving to a folder in the browser").into())
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    async fn export(
-        &self,
-        id: &TransferId,
-        dir: &std::path::Path,
-        files: Vec<(String, Hash)>,
-        cancel: watch::Receiver<bool>,
-    ) -> Ended<Option<String>> {
-        let folder = dir.to_string_lossy().into_owned();
-        if folder.starts_with("content://") {
-            return Ok(self.export_via_platform(&folder, files).await?);
-        }
-        let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
-        let at = |name: &str| {
-            let rel = safe_relative_path(name)?;
-            if through_link(&dir, &rel) {
-                return Err(CoreError::invalid(format!(
-                    "{} would be saved through a link in the download folder",
-                    crate::text::quoted(name)
-                )));
-            }
-            Ok(dir.join(rel))
-        };
-        let mut taken = Vec::new();
-        for (name, _) in &files {
-            if at(name)?.exists() {
-                taken.push(name.clone());
-            }
-        }
-        let replace = self.ask_conflict(id, &taken, cancel).await?;
-        let mut saved: Vec<std::path::PathBuf> = Vec::new();
-        // Files with the same content share one blob, which the first save
-        // moves out of the store: later ones copy that saved file.
-        let mut first: HashMap<Hash, usize> = HashMap::new();
-        for (name, hash) in &files {
-            let mut target = at(name)?;
-            if target.exists() {
-                if replace {
-                    std::fs::remove_file(&target).map_err(CoreError::storage)?;
-                } else {
-                    let mut n = 1;
-                    while at(&numbered(name, n))?.exists() {
-                        n += 1;
-                    }
-                    target = at(&numbered(name, n))?;
-                }
-            }
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
-            }
-            match first.get(hash) {
-                Some(&i) => {
-                    std::fs::copy(&saved[i], &target).map_err(CoreError::storage)?;
-                }
-                None => {
-                    let leases = &self.transfers.leases;
-                    leases.move_out(&self.node.store, *hash, &target).await?;
-                    first.insert(*hash, saved.len());
-                }
-            }
-            saved.push(target);
-        }
-        // One file: reveal the file itself; several: the folder they went to.
-        let shown = match saved.as_slice() {
-            [one] => one.clone(),
-            _ => dir,
-        };
-        Ok(Some(shown.to_string_lossy().into_owned()))
-    }
-
-    /// For a folder only the platform can write (Android): stream each file
-    /// straight into a file the platform opens, so it is never staged in app
-    /// storage. The platform names duplicates, so there is no conflict question.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) async fn export_via_platform(
-        &self,
-        folder: &str,
-        files: Vec<(String, Hash)>,
-    ) -> Result<Option<String>> {
-        let mut saved = Vec::new();
-        for (name, hash) in files {
-            safe_relative_path(&name)?;
-            let (file, handle) = self.platform.create_received(&name, folder)?;
-            let written = write_blob(&self.node.store, hash, file).await;
-            // An unfinished file is deleted, never left looking complete.
-            let kept = self
-                .platform
-                .finish_received(&handle, &name, written.is_ok());
-            written?;
-            saved.push(kept?);
-        }
-        // As on desktop: one file is that file, several are the folder.
-        Ok(Some(match saved.as_slice() {
-            [one] => one.clone(),
-            _ => folder.to_owned(),
-        }))
     }
 }
 
@@ -1943,36 +1834,6 @@ async fn add_file(store: &iroh_blobs::api::Store, path: std::path::PathBuf) -> R
         })
         .temp_tag()
         .await
-        .map_err(CoreError::storage)
-}
-
-/// Writes a finished blob into `file`, a megabyte at a time.
-#[cfg(not(target_family = "wasm"))]
-async fn write_blob(
-    store: &iroh_blobs::api::Store,
-    hash: Hash,
-    mut file: std::fs::File,
-) -> Result<()> {
-    use tokio::io::AsyncReadExt;
-    let mut reader = store.reader(hash);
-    let mut buf = vec![0; 1024 * 1024];
-    loop {
-        let n = reader.read(&mut buf).await.map_err(CoreError::storage)?;
-        if n == 0 {
-            break;
-        }
-        let chunk = buf[..n].to_vec();
-        file = tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            file.write_all(&chunk).map(|()| file)
-        })
-        .await
-        .map_err(CoreError::storage)?
-        .map_err(CoreError::storage)?;
-    }
-    tokio::task::spawn_blocking(move || file.sync_all())
-        .await
-        .map_err(CoreError::storage)?
         .map_err(CoreError::storage)
 }
 
