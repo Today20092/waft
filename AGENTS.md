@@ -41,7 +41,7 @@ To cut a release (the owner's call): first merge a PR that runs `node scripts/re
 
 1. builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions), the Android APK and AAB, and the macOS and Linux packages (`package.yml`, which CI runs too: a universal .dmg, an AppImage and a .deb, each launched by `scripts/smoke-*.sh`);
 2. tags the commit it built as `v<version>` and pushes the tag;
-3. opens a draft release with the files and generated notes. Check it, then publish it.
+3. opens a draft release with the files and generated notes. Check it, add a `## What's new` section at the top with 2–4 `- ` bullets written for users (usewaft.app/whats-new shows only those), then publish it and run `pnpm deploy` in `site` so the page picks it up.
 
 If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v<version>`) and run it again. An rc and its final release share an Android version code, so Google Play accepts only one of them.
 

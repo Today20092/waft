@@ -4,15 +4,15 @@ The site in `site/` reads one way: a **page** picks a **layout** and lists **sec
 
 ## Folders
 
-| Folder                 | Holds                                                                                                                      | Example                                                   |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `pages/`               | Routes. Metadata plus an ordered list of sections, nothing else (long legal text in `privacy.astro` is the one exception). | `index.astro`                                             |
-| `layouts/`             | The document shell: `<head>`, header nav, footer. `wide` switches to the home page's width.                                | `BaseLayout.astro`                                        |
-| `components/sections/` | One band of a page each, in page order.                                                                                    | `Hero`, `Recipients`, `Direct`, `Downloads`               |
-| `components/`          | A component one section uses that is big enough to read on its own.                                                        | `SendDemo.astro` (the hero's animated scene)              |
-| `components/ui/`       | Small primitives any section can use.                                                                                      | `Icon` (Phosphor paths), `Seed` (the brand seed)          |
-| `data/`                | Facts and generated data, no markup.                                                                                       | `site.ts` (name, URLs), `icons.ts` (extracted icon paths) |
-| `styles/`              | `global.css`: brand tokens, springs, the shared `.button`, `.wide`, `.section` rhythm.                                     |                                                           |
+| Folder                 | Holds                                                                                                                      | Example                                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `pages/`               | Routes. Metadata plus an ordered list of sections, nothing else (long legal text in `privacy.astro` is the one exception). | `index.astro`                                                                                            |
+| `layouts/`             | The document shell: `<head>`, header nav, footer. `wide` switches to the home page's width.                                | `BaseLayout.astro`                                                                                       |
+| `components/sections/` | One band of a page each, in page order.                                                                                    | `Hero`, `Recipients`, `Direct`, `Downloads`, `Releases`                                                  |
+| `components/`          | A component one section uses that is big enough to read on its own.                                                        | `SendDemo.astro` (the hero's animated scene)                                                             |
+| `components/ui/`       | Small primitives any section can use.                                                                                      | `Icon` (Phosphor paths), `Seed` (the brand seed)                                                         |
+| `data/`                | Facts and generated data, no markup.                                                                                       | `site.ts` (name, URLs), `icons.ts` (extracted icon paths), `releases.ts` (GitHub Releases at build time) |
+| `styles/`              | `global.css`: brand tokens, springs, the shared `.button`, `.wide`, `.section` rhythm.                                     |                                                                                                          |
 
 ## Imports
 
