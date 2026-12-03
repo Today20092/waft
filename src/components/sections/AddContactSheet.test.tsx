@@ -138,6 +138,23 @@ describe('pairing with a code', () => {
 		expect(button('Copy code')).not.toBeNull()
 	})
 
+	it('shapes a typed code like the one on the other screen', async () => {
+		await openNearby('mDNS is blocked')
+		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
+		const field = () =>
+			screen.getByRole<HTMLInputElement>('textbox', {
+				name: 'Enter their code or link',
+			}).value
+
+		type('abcd')
+		expect(field()).toBe('ABCD')
+		type('abcde')
+		expect(field()).toBe('ABCD-E')
+		// 0, O, 1, I, L and U never appear in a code; extra characters stop at 8.
+		type('ab0c d-e1fghjk')
+		expect(field()).toBe('ABCD-EFGH')
+	})
+
 	it('takes a code or the invite link the same sheet shows', async () => {
 		const pairByCode = vi.fn(async () => ({}))
 		const pairByLink = vi.fn(async () => ({}))
