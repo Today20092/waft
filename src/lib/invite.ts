@@ -27,29 +27,32 @@ export function inviteKind(value: string): 'code' | 'link' | null {
 }
 
 /**
- * The clipboard's text if it holds a pairing code or link, formatted.
+ * The clipboard's text, or null if it can't be read or is empty.
  * `quiet` never prompts: in a browser it reads only when already allowed.
  */
-export async function clipboardInvite(quiet: boolean): Promise<string | null> {
+export async function readClipboard(quiet = false): Promise<string | null> {
 	try {
-		let text: string
 		if (IS_TAURI) {
 			const { readText } = await import('@tauri-apps/plugin-clipboard-manager')
-			text = await readText()
-		} else {
-			if (quiet) {
-				const state = await navigator.permissions
-					.query({ name: 'clipboard-read' as PermissionName })
-					.then((p) => p.state)
-				if (state !== 'granted') return null
-			}
-			text = await navigator.clipboard.readText()
+			return (await readText()) || null
 		}
-		// A long copied text that merely contains a code isn't an invite.
-		if (!text || text.length > 2000) return null
-		const value = formatInvite(text)
-		return inviteKind(value) ? value : null
+		if (quiet) {
+			const state = await navigator.permissions
+				.query({ name: 'clipboard-read' as PermissionName })
+				.then((p) => p.state)
+			if (state !== 'granted') return null
+		}
+		return (await navigator.clipboard.readText()) || null
 	} catch {
 		return null
 	}
+}
+
+/** The clipboard's text if it holds a pairing code or link, formatted. */
+export async function clipboardInvite(quiet: boolean): Promise<string | null> {
+	const text = await readClipboard(quiet)
+	// A long copied text that merely contains a code isn't an invite.
+	if (!text || text.length > 2000) return null
+	const value = formatInvite(text)
+	return inviteKind(value) ? value : null
 }
