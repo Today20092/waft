@@ -194,7 +194,7 @@ const glyph = (name: IconName) => icons[name].duotone
 			(entries, observer) => {
 				if (!entries.some((e) => e.isIntersecting)) return
 				observer.disconnect()
-				ids.forEach((id, i) => window.setTimeout(() => fly(id), i * 350))
+				ids.forEach((id, i) => window.setTimeout(() => fly(id), i * 450))
 			},
 			{ threshold: 0.5 },
 		).observe(root)

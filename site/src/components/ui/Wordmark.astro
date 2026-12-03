@@ -1,0 +1,20 @@
+---
+// The brand's outlined `waft` wordmark (docs/brand/assets/wordmark-ink.svg), drawn in currentColor
+// so it follows the theme. Read at build time: the brand thread's file stays the only source.
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+interface Props {
+	class?: string
+}
+const { class: className } = Astro.props
+// Resolved from the site package (where astro runs), so dev and the bundled build agree.
+const svg = readFileSync(resolve(process.cwd(), '../docs/brand/assets/wordmark-ink.svg'), 'utf8')
+const viewBox = svg.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 304 145'
+const inner = svg
+	.replace(/^[\s\S]*?<svg[^>]*>/, '')
+	.replace(/<\/svg>\s*$/, '')
+	.replace(/fill="#[0-9a-fA-F]{3,6}"/g, 'fill="currentColor"')
+---
+
+<svg class:list={['wordmark', className]} viewBox={viewBox} aria-hidden="true" focusable="false" set:html={inner} />
