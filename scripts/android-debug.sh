@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and launch a debug APK on a phone over adb (USB or wireless),
 # then save logs for debugging. Usage:
-#   scripts/android-debug.sh [build|install|run|logs|pull]   (default: build+install+run+logs)
+#   scripts/android-debug.sh [build|install|run|logs|shot|pull]   (default: build+install+run+logs)
 # Env: WAFT_DEVICE=<adb serial or ip:port> picks the phone when several are attached.
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored).
 set -euo pipefail
@@ -22,7 +22,11 @@ build() {
 	pnpm tauri android build --debug --apk --target aarch64
 }
 
-install() { adb install -r "$APK"; }
+# From the home screen: Samsung kills Waft if it is in front during install (#45).
+install() {
+	adb shell input keyevent KEYCODE_HOME
+	adb install -r "$APK"
+}
 
 run() {
 	adb logcat -c
@@ -41,6 +45,15 @@ logs() {
 	adb logcat -b main,system,crash -v threadtime --uid="$uid" | tee "$file"
 }
 
+# Saves a screenshot shrunk to 720 px wide (a full-size one costs ~4x the
+# tokens to read) and prints its path. Needs the phone unlocked.
+shot() {
+	local file=${1:-$LOGS/shot-$(date +%Y%m%d-%H%M%S).png}
+	adb exec-out screencap -p > "$file"
+	if command -v magick >/dev/null; then magick "$file" -resize '720x>' "$file"; fi
+	echo "$file"
+}
+
 # Copies the app's own log file and recent crash dumps off the phone.
 pull() {
 	local dir
@@ -48,7 +61,7 @@ pull() {
 	mkdir -p "$dir"
 	adb exec-out run-as "$PKG" cat logs/Waft.log > "$dir/Waft.log" || true
 	adb logcat -d -b crash > "$dir/crash.txt"
-	adb exec-out screencap -p > "$dir/screen.png"
+	shot "$dir/screen.png" >/dev/null
 	echo "saved to $dir"
 }
 
@@ -57,6 +70,7 @@ case "${1:-all}" in
 	install) install ;;
 	run) run ;;
 	logs) logs ;;
+	shot) shot ;;
 	pull) pull ;;
 	all) build && install && run && logs ;;
 	*) echo "unknown step: $1" >&2; exit 2 ;;

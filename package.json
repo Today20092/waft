@@ -16,7 +16,8 @@
 		"lint:fix": "biome check --write",
 		"typecheck": "tsc --noEmit -p .",
 		"test": "vitest run",
-		"bindings": "cargo run -p waft --features bindings --bin export-bindings"
+		"bindings": "cargo run -p waft --features bindings --bin export-bindings",
+		"prepare": "git config core.hooksPath .githooks || exit 0"
 	},
 	"engines": {
 		"node": ">=22.12.0"
