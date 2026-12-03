@@ -49,6 +49,11 @@ jobs:
           fi
           node scripts/release.mjs check
           node scripts/release.mjs set "$VERSION"
+          # main requires CI, so Actions can't push a bump commit: it lands in a PR first.
+          if ! git diff --quiet; then
+            echo "::error::main is not at $VERSION. Merge a PR with 'node scripts/release.mjs set $VERSION' first (AGENTS.md, Releases)."
+            exit 1
+          fi
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"; then
             echo "::error::Tag v$VERSION already exists."
             exit 1
@@ -210,13 +215,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node scripts/release.mjs set "$VERSION"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git diff --quiet || git commit -am "chore: release v$VERSION"
           git tag "v$VERSION"
-          # Both or neither; rejected if the branch moved while building.
-          git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/v$VERSION"
+          git push origin "refs/tags/v$VERSION"
           prerelease=()
           case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
           mapfile -t files < <(find "$RUNNER_TEMP/artifacts" -type f)
