@@ -10,6 +10,7 @@ import {
 	type TransferId,
 	useClient,
 } from '@/core'
+import { useTranslation } from '@/i18n'
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
 
@@ -23,6 +24,7 @@ export type SendAttempt = {
 /** The selection, the sends started from it, and the link and code shares. */
 export function useSender(onExternal?: () => void) {
 	const client = useClient()
+	const { t } = useTranslation()
 	const [items, setItems] = useState<SendItem[]>([])
 	const [attempts, setAttempts] = useState<SendAttempt[] | null>(null)
 	const [link, setLink] = useState<SendAttempt | null>(null)
@@ -74,8 +76,17 @@ export function useSender(onExternal?: () => void) {
 				setItems(more)
 				const recipient: Recipient = { kind: 'contact', id: to }
 				setAttempts([{ recipient }])
-				client.send(more, recipient).then(
-					(transfer) => setAttempts([{ recipient, transfer }]),
+				client.send(more, [recipient]).then(
+					({ transfer }) => {
+						if (transfer) return setAttempts([{ recipient, transfer }])
+						// Offline: the core queued it in the Outbox.
+						setAttempts(null)
+						setItems([])
+						toastManager.add({
+							title: t('sendScreen.queuedOffline'),
+							type: 'info',
+						})
+					},
 					(error) => setAttempts([{ recipient, error: errorMessage(error) }])
 				)
 			} else setItems((current) => (fresh ? more : [...current, ...more]))
@@ -84,7 +95,7 @@ export function useSender(onExternal?: () => void) {
 		const stop = client.onExternalItems(add)
 		void client.takeExternalItems().then(add, () => {})
 		return stop
-	}, [client])
+	}, [client, t])
 
 	/** A link or code share: the only recipient of its transfer. */
 	const start = useCallback(
