@@ -1,0 +1,33 @@
+---
+// A photo file: the thing a send carries in the illustrations.
+interface Props {
+	class?: string
+	/** Paint: a CSS colour, or omit for the brand gradient. */
+	color?: string
+}
+const { class: className, color } = Astro.props
+// Each gradient needs its own id on the page; a hash of the class keeps builds reproducible.
+const id = `file-${[...(className ?? 'file')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`
+const paint = color ?? `url(#${id})`
+// The picture on the page contrasts with the page itself.
+const ink = color ? 'var(--periwinkle)' : 'var(--on-gradient)'
+---
+
+<svg class:list={['file', className]} viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+	{
+		!color && (
+			<defs>
+				<linearGradient id={id} gradientUnits="userSpaceOnUse" x1="14" y1="4" x2="50" y2="60">
+					<stop offset="0" stop-color="#6f7cf7" />
+					<stop offset="1" stop-color="#4fd1b8" />
+				</linearGradient>
+			</defs>
+		)
+	}
+	<path d="M18 4h20l12 12v40a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z" style={`fill: ${paint}`}></path>
+	<g style={`fill: ${ink}`}>
+		<path d="M38 4v8a4 4 0 0 0 4 4h8Z" opacity="0.5"></path>
+		<circle cx="25" cy="31" r="3.5"></circle>
+		<path d="M19 51 28 39.5l6 7 4-4.5 7 9Z" stroke-linejoin="round"></path>
+	</g>
+</svg>

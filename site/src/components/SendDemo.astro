@@ -2,8 +2,9 @@
 // The hero's moving picture: the app's Send sheet on a laptop sends an album to a phone.
 // Purely illustrative (made-up file and device names); the real UI lives in src/.
 // One 8 s CSS timeline drives every part; sizes are in container units so the scene scales as one.
+
+import FileGlyph from '@/components/ui/FileGlyph.astro'
 import Icon from '@/components/ui/Icon.astro'
-import Seed from '@/components/ui/Seed.astro'
 ---
 
 <figure class="demo" data-demo>
@@ -55,10 +56,10 @@ import Seed from '@/components/ui/Seed.astro'
 			<p class="what"><b>Trip photos</b><span class="saved">Saved to Photos</span></p>
 		</div>
 
-		<div class="fly-x"><div class="fly-y"><Seed class="flyer" color="var(--on-gradient)" /></div></div>
+		<div class="fly-x"><div class="fly-y"><FileGlyph class="flyer" color="var(--on-gradient)" /></div></div>
 	</div>
 	<figcaption class="visually-hidden">
-		An animation of Waft's Send screen on a laptop. An album is picked, "My phone" is tapped, a seed flies
+		An animation of Waft's Send screen on a laptop. An album is picked, "My phone" is tapped, the album flies
 		across to the phone, its progress ring fills and the album is saved.
 	</figcaption>
 	<button class="pause" type="button" data-pause aria-label="Pause animation">
@@ -87,7 +88,7 @@ import Seed from '@/components/ui/Seed.astro'
 	}
 	.stage {
 		--loop: 8s;
-		/* Seed flight: start (the "My phone" row), distance to the phone's ring, arc height. */
+		/* File flight: start (the "My phone" row), distance to the phone's ring, arc height. */
 		--sx: 59cqw;
 		--sy: 42.8cqw;
 		--dx: 22cqw;
@@ -309,7 +310,7 @@ import Seed from '@/components/ui/Seed.astro'
 		font-weight: 700;
 	}
 
-	/* The seed, and the path it draws */
+	/* The file, and the path it draws */
 	.trail {
 		position: absolute;
 		inset: 0;
@@ -336,7 +337,7 @@ import Seed from '@/components/ui/Seed.astro'
 	.flyer {
 		display: block;
 		width: 100%;
-		/* A thin dark edge keeps the white seed visible when it lands on the white phone. */
+		/* A thin dark edge keeps the white file visible when it lands on the white phone. */
 		filter: drop-shadow(0 0 0.25cqw color-mix(in oklab, var(--ink) 55%, transparent)) drop-shadow(0 0.6cqw 0.8cqw color-mix(in oklab, var(--ink) 25%, transparent));
 	}
 
@@ -625,14 +626,14 @@ import Seed from '@/components/ui/Seed.astro'
 	@keyframes tumble {
 		0%,
 		22% {
-			rotate: -20deg;
+			rotate: -10deg;
 		}
 		36% {
-			rotate: 8deg;
+			rotate: 5deg;
 		}
 		50%,
 		100% {
-			rotate: 30deg;
+			rotate: 0deg;
 		}
 	}
 	@keyframes incoming {
@@ -652,7 +653,7 @@ import Seed from '@/components/ui/Seed.astro'
 			opacity: 0;
 		}
 	}
-	/* The file's name appears when the seed lands, not before. */
+	/* The file's name appears when the file lands, not before. */
 	@keyframes named {
 		0%,
 		49% {
