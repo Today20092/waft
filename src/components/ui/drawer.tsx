@@ -11,9 +11,10 @@ import {
 	XIcon,
 } from '@phosphor-icons/react'
 import type React from 'react'
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { useBackToClose } from '@/hooks/useBackToClose'
 import { cn } from '@/lib/utils'
 
 type DrawerPosition = 'right' | 'left' | 'top' | 'bottom'
@@ -43,9 +44,13 @@ export function Drawer({
 }: DrawerPrimitive.Root.Props & {
 	position?: DrawerPosition
 }): React.ReactElement {
+	// Waft: back closes the sheet (not part of the coss registry component).
+	const actions = useRef<DrawerPrimitive.Root.Actions | null>(null)
+	useBackToClose(props.open, actions)
 	return (
 		<DrawerContext.Provider value={{ position }}>
 			<DrawerPrimitive.Root
+				actionsRef={actions}
 				swipeDirection={swipeDirection ?? directionMap[position]}
 				{...props}
 			/>
