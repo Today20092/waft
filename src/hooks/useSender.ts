@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import {
+	type ExternalItems,
 	errorMessage,
 	type Recipient,
 	recipientKey,
@@ -59,15 +60,24 @@ export function useSender(onExternal?: () => void) {
 	// After a send, they start a new selection instead of joining the sent one
 	// (which keeps going in the background).
 	useEffect(() => {
-		const add = (more: SendItem[]) => {
+		const add = ({ items: more, to }: ExternalItems) => {
 			if (!more.length) return
 			const fresh = sent.current
-			if (fresh) {
+			if (fresh || to) {
 				setAttempts(null)
 				setLink(null)
 				setCode(null)
 			}
-			setItems((current) => (fresh ? more : [...current, ...more]))
+			// Shared to one of my devices from the share sheet: send it now.
+			if (to) {
+				setItems(more)
+				const recipient: Recipient = { kind: 'contact', id: to }
+				setAttempts([{ recipient }])
+				client.send(more, recipient).then(
+					(transfer) => setAttempts([{ recipient, transfer }]),
+					(error) => setAttempts([{ recipient, error: errorMessage(error) }])
+				)
+			} else setItems((current) => (fresh ? more : [...current, ...more]))
 			external.current?.()
 		}
 		const stop = client.onExternalItems(add)
