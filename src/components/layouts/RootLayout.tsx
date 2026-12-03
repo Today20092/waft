@@ -6,17 +6,21 @@ import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
+import { applyAccent } from '@/lib/accent'
 import { spring } from '@/lib/motion'
 import { IS_ANDROID } from '@/lib/platform'
 
-/** Applies the Theme setting: `data-theme` overrides the system choice. */
+/** Applies the Theme setting (`data-theme` overrides the system choice) and the Accent. */
 function ThemeSync() {
-	const theme = useSettings().data?.theme
+	const settings = useSettings().data
+	const theme = settings?.theme
+	const accent = settings?.accent
 	useEffect(() => {
 		const root = document.documentElement
 		if (!theme || theme === 'system') delete root.dataset.theme
 		else root.dataset.theme = theme
 	}, [theme])
+	useEffect(() => applyAccent(accent), [accent])
 	return null
 }
 

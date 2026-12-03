@@ -12,6 +12,7 @@ const settings: Settings = {
 	discoverability: 'everyone',
 	downloadDir: { kind: 'default' },
 	theme: 'system',
+	accent: 'periwinkle',
 	notifications: true,
 	autoAcceptFromMyDevices: true,
 	photo: null,
