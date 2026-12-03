@@ -65,6 +65,10 @@ pub struct Contact {
     /// The name was set here, so the contact's own profile name no longer replaces it.
     #[serde(default)]
     pub renamed: bool,
+    /// The name the contact gave itself, kept under a nickname; empty until
+    /// its profile arrives (contacts paired before this was stored).
+    #[serde(default)]
+    pub own_name: String,
     /// Pinned first in Send and in the share sheet.
     #[serde(default)]
     pub favorite: bool,
@@ -118,6 +122,17 @@ impl Contacts {
         self.update(id, |c| {
             c.name = name;
             c.renamed = true;
+        })
+    }
+
+    /// Drops the nickname: the contact is called by its own name again and
+    /// follows its own renames.
+    pub(crate) fn clear_nickname(&self, id: &ContactId) -> Result<()> {
+        self.update(id, |c| {
+            c.renamed = false;
+            if !c.own_name.is_empty() {
+                c.name = c.own_name.clone();
+            }
         })
     }
 
@@ -222,10 +237,11 @@ impl Contacts {
             c.last_seen_ms = Some(now_ms());
             c.photo = profile.photo;
             c.device_kind = profile.kind;
-            if !c.renamed
-                && let Ok(name) = valid_name(&profile.name)
-            {
-                c.name = name;
+            if let Ok(name) = valid_name(&profile.name) {
+                if !c.renamed {
+                    c.name = name.clone();
+                }
+                c.own_name = name;
             }
         });
         kept
@@ -332,10 +348,14 @@ impl Inner {
             photo: None,
             device_kind: profile.kind,
             renamed: false,
+            own_name: String::new(),
             favorite: false,
         });
         contact.blocked = false;
         contact.paired_at_ms = now_ms();
+        if let Ok(name) = valid_name(&profile.name) {
+            contact.own_name = name;
+        }
         if !contact.renamed {
             contact.name = valid_name(&profile.name).unwrap_or_else(|_| "Device".into());
         }
@@ -534,6 +554,7 @@ mod tests {
             photo: None,
             device_kind: DeviceKind::default(),
             renamed: false,
+            own_name: format!("Device {id}"),
             favorite: false,
         }
     }
@@ -554,6 +575,17 @@ mod tests {
         assert_eq!(a.name, "Mum's phone");
         assert!(a.renamed);
         assert!(!a.online, "presence is not persisted");
+    }
+
+    #[test]
+    fn clearing_a_nickname_goes_back_to_their_own_name() {
+        let (c, storage) = contacts();
+        let id = ContactId("a".into());
+        c.rename(&id, "Mum").unwrap();
+        c.clear_nickname(&id).unwrap();
+        let a = Contacts::load(storage, EventBus::new()).get(&id).unwrap();
+        assert_eq!(a.name, "Device a");
+        assert!(!a.renamed, "their own renames apply again");
     }
 
     #[test]

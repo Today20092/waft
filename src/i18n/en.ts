@@ -187,6 +187,8 @@ export const en = {
 	'contacts.isMyDeviceHint':
 		'My devices are listed first and can share settings.',
 	'contacts.nameOnDevice': 'Name on this device',
+	'contacts.ownName': 'They call themselves {name}',
+	'contacts.useOwnName': 'Use their own name',
 	'contacts.yourName': 'Your name',
 	'contacts.editName': 'Edit name',
 	'contacts.addPhoto': 'Add photo',
