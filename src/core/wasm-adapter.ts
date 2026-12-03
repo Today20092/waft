@@ -36,7 +36,7 @@ export const browserShell = {
 	// File System Access, so there's no folder path to return.
 	pickFolder: async () => null,
 	revealInFolder: () => unavailable('showing files in a folder'),
-	takeExternalItems: async () => [],
+	takeExternalItems: async () => ({ items: [], to: null }),
 	// A share or pairing link opens the page itself (usewaft.app/receive#<ticket>,
 	// usewaft.app/pair#<invite>). Taken once: the fragment is cleared so a
 	// reload doesn't open it again.

@@ -1,5 +1,5 @@
 import type { commands } from './bindings'
-import type { CoreError, CoreEvent, SendItem } from './types'
+import type { CoreError, CoreEvent, ExternalItems } from './types'
 
 type Commands = typeof commands
 
@@ -23,9 +23,10 @@ export type WaftClient = {
 	onEvent(listener: (event: CoreEvent) => void): () => void
 	/**
 	 * Calls `listener` with items dropped on the window or shared from another
-	 * app (the shell's `ExternalItems`). Returns the unsubscribe function.
+	 * app (the shell's `ExternalItems`; `to` is a device picked in Android's
+	 * share sheet). Returns the unsubscribe function.
 	 */
-	onExternalItems(listener: (items: SendItem[]) => void): () => void
+	onExternalItems(listener: (shared: ExternalItems) => void): () => void
 	/**
 	 * Calls `listener` with each `waft://` link opened from outside (a scanned
 	 * QR code). Returns the unsubscribe function.

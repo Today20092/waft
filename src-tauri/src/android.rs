@@ -10,7 +10,7 @@ use jni::objects::{JObject, JString};
 use serde::{Deserialize, Serialize};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Wry};
-use waft_core::{Core, CoreError, SendItem};
+use waft_core::{ContactId, Core, CoreError, SendItem};
 
 static PLUGIN: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
@@ -228,19 +228,58 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNetworkChanged(
 }
 
 /// Called by `WaftPlugin` with the items another app shared to Waft, as a
-/// JSON array of [`SendItem`]s.
+/// JSON array of [`SendItem`]s, and the contact id when the share picked one
+/// of my devices in the share sheet (null otherwise).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     mut env: JNIEnv,
     _this: JObject,
     json: JString,
+    to: JString,
 ) {
     let Ok(json) = env.get_string(&json) else {
         return;
     };
+    let to = if to.is_null() {
+        None
+    } else {
+        env.get_string(&to)
+            .ok()
+            .map(|id| ContactId(String::from(id)))
+    };
     match serde_json::from_str::<Vec<SendItem>>(&String::from(json)) {
-        Ok(items) => crate::external::offer(APP.get(), items),
+        Ok(items) => crate::external::offer(APP.get(), items, to),
         Err(err) => eprintln!("waft: bad shared items: {err}"),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareTarget<'a> {
+    id: &'a str,
+    name: &'a str,
+    photo: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ShareTargets<'a> {
+    targets: Vec<ShareTarget<'a>>,
+}
+
+/// Publishes my devices to Android's share sheet (Direct Share), so a share
+/// can go straight to one. Called at start and whenever contacts change.
+pub fn set_share_targets(contacts: &[waft_core::Contact]) {
+    let targets = contacts
+        .iter()
+        .filter(|c| c.kind == waft_core::ContactKind::MyDevice && !c.blocked)
+        .map(|c| ShareTarget {
+            id: &c.id.0,
+            name: &c.name,
+            photo: c.photo.as_deref(),
+        })
+        .collect();
+    if let Err(err) = call::<serde_json::Value>("setShareTargets", ShareTargets { targets }) {
+        eprintln!("waft: share targets: {err}");
     }
 }
 

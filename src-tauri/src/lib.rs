@@ -353,7 +353,7 @@ async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
 /// the app). Call once at startup; later ones arrive as `ExternalItems` events.
 #[tauri::command]
 #[specta::specta]
-fn take_external_items() -> Vec<SendItem> {
+fn take_external_items() -> external::ExternalItems {
     external::take()
 }
 
@@ -549,6 +549,8 @@ pub fn run() {
             ))?);
             platform.set_presence(wants_presence(&core));
 
+            #[cfg(target_os = "android")]
+            android::set_share_targets(&core.contacts());
             let mut events = core.subscribe();
             let handle = app.handle().clone();
             let watched = core.clone();
@@ -563,6 +565,10 @@ pub fn run() {
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Settings(settings) = &event {
                                 android::set_theme(settings.theme);
+                            }
+                            #[cfg(target_os = "android")]
+                            if let CoreEvent::Contacts(contacts) = &event {
+                                android::set_share_targets(contacts);
                             }
                             log::debug!(target: "waft_lib::events", "{event:?}");
                             let _ = CoreUpdate(event).emit(&handle);
