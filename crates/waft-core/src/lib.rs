@@ -255,6 +255,12 @@ impl Core {
         self.inner.contacts.rename(id, name)
     }
 
+    /// Drops a nickname given here; the contact goes back to its own name.
+    pub fn clear_contact_nickname(&self, id: &ContactId) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.contacts.clear_nickname(id)
+    }
+
     pub fn set_contact_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.contacts.set_trusted(id, trusted)

@@ -300,34 +300,55 @@ export function ContactDetailPage({
 				</div>
 			</div>
 			{editing ? (
-				<form
-					className="flex gap-2"
-					onSubmit={(e) => {
-						e.preventDefault()
-						void saveName()
-					}}
-				>
-					<Input
-						autoFocus
-						className="rounded-full"
-						value={name}
-						onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-							setName(e.target.value)
-						}
-						aria-label={t('contacts.nameOnDevice')}
-					/>
-					<Button type="submit" className="rounded-full">
-						{t('contacts.save')}
-					</Button>
-				</form>
+				<div className="flex flex-col gap-2">
+					<form
+						className="flex gap-2"
+						onSubmit={(e) => {
+							e.preventDefault()
+							void saveName()
+						}}
+					>
+						<Input
+							autoFocus
+							className="rounded-full"
+							value={name}
+							onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+								setName(e.target.value)
+							}
+							aria-label={t('contacts.nameOnDevice')}
+						/>
+						<Button type="submit" className="rounded-full">
+							{t('contacts.save')}
+						</Button>
+					</form>
+					{device.renamed && (
+						<Button
+							variant="ghost"
+							className="self-center rounded-full"
+							onClick={() => {
+								setEditing(false)
+								void client.clearContactNickname(device.id).catch(fail)
+							}}
+						>
+							{t('contacts.useOwnName')}
+						</Button>
+					)}
+				</div>
 			) : null}
 			<SettingsList
 				rows={[
 					{
 						kind: 'value',
 						label: t('contacts.nameOnDevice'),
+						description:
+							device.renamed && device.ownName && device.ownName !== device.name
+								? t('contacts.ownName', { name: device.ownName })
+								: undefined,
 						value: device.name,
-						onClick: () => setEditing(true),
+						onClick: () => {
+							setName(device.name)
+							setEditing(true)
+						},
 					},
 					{
 						kind: 'toggle',
