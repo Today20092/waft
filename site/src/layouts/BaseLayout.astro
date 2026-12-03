@@ -28,7 +28,8 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 		<link rel="preload" href="/fonts/PlusJakartaSans.ttf" as="font" type="font/ttf" crossorigin />
-		<meta name="theme-color" content="#5562e8" />
+		<meta name="theme-color" content="#f7f8ff" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#12142a" media="(prefers-color-scheme: dark)" />
 		<meta property="og:type" content="website" />
 		<meta property="og:title" content={fullTitle} />
 		<meta property="og:description" content={description} />

@@ -25,6 +25,11 @@
 	--on-gradient: #ffffff;
 	/* Card edges: invisible on the light ground, needed on the dark one. */
 	--card-edge: transparent;
+	/* The brand's ink (light-theme foreground), for marks that sit on brand colour in both themes. */
+	--ink: #1b1f3b;
+	/* Device bezels in the illustrations. */
+	--device: var(--ink);
+	--card-shadow: var(--shadow-sheet);
 	/* Derived surfaces: tints of the tokens above, not new colours. */
 	--surface-tint: color-mix(in oklab, var(--periwinkle) 9%, var(--background));
 	--shadow-color: 232 60% 30%;
@@ -51,6 +56,9 @@
 		--primary-foreground: #12142a;
 		--success: #4fd1b8;
 		--card-edge: var(--border);
+		--device: color-mix(in oklab, var(--muted-foreground) 35%, var(--background));
+		/* Dark cards are drawn by their edge, not a shadow (one elevation, not both). */
+		--card-shadow: none;
 		--surface-tint: color-mix(in oklab, var(--periwinkle) 10%, var(--background));
 		--shadow-color: 235 60% 4%;
 		--shadow-sheet: 0 1px 2px hsl(var(--shadow-color) / 0.5), 0 16px 40px -10px hsl(var(--shadow-color) / 0.7);

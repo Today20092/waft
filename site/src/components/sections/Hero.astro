@@ -24,8 +24,8 @@ import Icon from '@/components/ui/Icon.astro'
 			<li><Icon name="LinuxLogo" label="Linux" /></li>
 			<li><Icon name="AndroidLogo" label="Android" /></li>
 			<li><Icon name="Browser" label="Any browser" /></li>
-			<li class="free">Free and open source</li>
 		</ul>
+		<p class="free muted">Free and open source</p>
 	</div>
 	<SendDemo />
 </section>
@@ -96,18 +96,23 @@ import Icon from '@/components/ui/Icon.astro'
 		padding: 0;
 		margin: 2.25rem 0 0;
 		font-size: 1.65rem;
+		color: var(--muted-foreground);
 	}
 	.platforms li {
 		display: flex;
 	}
 	.free {
 		font-size: 0.9375rem;
-		margin-left: 0.25rem;
+		margin: 0.5rem 0 0;
 	}
 
 	/* Copy fades up on load with the smooth spring; the scene then starts its loop. */
 	@media (prefers-reduced-motion: no-preference) {
-		.copy > * {
+		/* The headline only moves; it is never invisible (it is the page's largest paint). */
+		h1 {
+			animation: settle var(--dur-smooth) var(--spring-smooth) both;
+		}
+		.copy > :not(h1) {
 			animation: rise var(--dur-smooth) var(--spring-smooth) both;
 		}
 		.copy > :nth-child(2) {
@@ -116,8 +121,13 @@ import Icon from '@/components/ui/Icon.astro'
 		.copy > :nth-child(3) {
 			animation-delay: 120ms;
 		}
-		.copy > :nth-child(4) {
+		.copy > :nth-child(n + 4) {
 			animation-delay: 180ms;
+		}
+	}
+	@keyframes settle {
+		from {
+			translate: 0 0.5rem;
 		}
 	}
 	@keyframes rise {
