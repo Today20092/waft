@@ -106,7 +106,8 @@ test('a download of several files goes wholly into one zip, none into the save d
 	vi.stubGlobal('document', {
 		createElement: () => {
 			const a = { href: '', download: '', click: () => {} }
-			a.click = () => downloads.push({ name: a.download, blob: blobs.get(a.href)! })
+			a.click = () =>
+				downloads.push({ name: a.download, blob: blobs.get(a.href)! })
 			return a
 		},
 	})
