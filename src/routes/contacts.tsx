@@ -300,30 +300,31 @@ export function ContactDetailPage({
 				</div>
 			</div>
 			{editing ? (
-				<form
-					className="flex gap-2"
-					onSubmit={(e) => {
-						e.preventDefault()
-						void saveName()
-					}}
-				>
-					<Input
-						autoFocus
-						className="rounded-full"
-						value={name}
-						onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-							setName(e.target.value)
-						}
-						aria-label={t('contacts.nameOnDevice')}
-					/>
-					<Button type="submit" className="rounded-full">
-						{t('contacts.save')}
-					</Button>
+				<div className="flex flex-col gap-2">
+					<form
+						className="flex gap-2"
+						onSubmit={(e) => {
+							e.preventDefault()
+							void saveName()
+						}}
+					>
+						<Input
+							autoFocus
+							className="rounded-full"
+							value={name}
+							onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+								setName(e.target.value)
+							}
+							aria-label={t('contacts.nameOnDevice')}
+						/>
+						<Button type="submit" className="rounded-full">
+							{t('contacts.save')}
+						</Button>
+					</form>
 					{device.renamed && (
 						<Button
-							type="button"
 							variant="ghost"
-							className="w-full rounded-full"
+							className="self-center rounded-full"
 							onClick={() => {
 								setEditing(false)
 								void client.clearContactNickname(device.id).catch(fail)
@@ -332,7 +333,7 @@ export function ContactDetailPage({
 							{t('contacts.useOwnName')}
 						</Button>
 					)}
-				</form>
+				</div>
 			) : null}
 			<SettingsList
 				rows={[
