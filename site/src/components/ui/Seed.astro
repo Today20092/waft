@@ -26,10 +26,10 @@ const paint = color ?? `url(#${id})`
 		<path
 			d="M32 22 13.6 17.1M32 22 20.4 6.9M32 22 32 3M32 22 43.6 6.9M32 22 50.4 17.1M32 22V40"
 			fill="none"
-			stroke={paint}
+			style={`stroke: ${paint}`}
 			stroke-width="3"
 			stroke-linecap="round"></path>
-		<g fill={paint}>
+		<g style={`fill: ${paint}`}>
 			<circle cx="13.6" cy="17.1" r="2.6"></circle>
 			<circle cx="20.4" cy="6.9" r="2.6"></circle>
 			<circle cx="32" cy="3" r="2.6"></circle>

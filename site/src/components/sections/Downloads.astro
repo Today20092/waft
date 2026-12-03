@@ -44,8 +44,9 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 	<p class="warn muted">
 		<Icon name="Warning" weight="duotone" />
 		<span>
-			The installers aren't signed with a paid certificate yet, so Windows and macOS may warn you the first
-			time. All files and older versions: <a href={site.releases}>GitHub releases</a>.
+			The installers aren't signed with a paid certificate yet, so the first launch may warn you. On Windows,
+			choose <b>More info</b> then <b>Run anyway</b>. On a Mac, right-click Waft and choose <b>Open</b>. All
+			files and older versions: <a href={site.releases}>GitHub releases</a>.
 		</span>
 	</p>
 </section>
@@ -54,7 +55,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 	import { site } from '@/data/site'
 
 	type Asset = { name: string; browser_download_url: string }
-	type Release = { tag_name: string; draft: boolean; assets: Asset[] }
+	type Release = { tag_name: string; draft: boolean; prerelease: boolean; assets: Asset[] }
 
 	const pick: Record<string, (name: string) => boolean> = {
 		windows: (n) => n.endsWith('-setup.exe'),
@@ -80,7 +81,8 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 				if (asset) link.href = asset.browser_download_url
 			}
 			const label = document.querySelector('[data-release]')
-			if (label) label.textContent = `Free and open source. Latest version: ${release.tag_name}.`
+			if (label)
+				label.textContent = `Free and open source. ${release.prerelease ? 'Latest preview' : 'Latest version'}: ${release.tag_name}.`
 		})
 		.catch(() => {})
 </script>

@@ -21,6 +21,8 @@
 	--primary: #5562e8;
 	--primary-foreground: #ffffff;
 	--success: #127a66;
+	/* Text and marks drawn on the brand gradient, in both themes. */
+	--on-gradient: #ffffff;
 	/* Derived surfaces: tints of the tokens above, not new colours. */
 	--surface-tint: color-mix(in oklab, var(--periwinkle) 9%, var(--background));
 	--shadow-color: 232 60% 30%;
