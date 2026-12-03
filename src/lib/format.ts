@@ -37,6 +37,7 @@ export function toFace(contact: Contact): Face {
 		icon:
 			contact.kind === 'myDevice' ? deviceKind(contact.deviceKind) : undefined,
 		presence: contact.online ? 'online' : 'offline',
+		seed: contact.id,
 	}
 }
 

@@ -1,82 +1,275 @@
+import { MagnifyingGlassIcon } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
+import { useEffect, useMemo, useState } from 'react'
+import { Button } from '@/components/ui/button'
 import {
 	Drawer,
+	DrawerFooter,
 	DrawerHeader,
 	DrawerPanel,
 	DrawerPopup,
 	DrawerTitle,
 } from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
 import { useTranslation } from '@/i18n'
+import {
+	BACKGROUNDS,
+	type Background,
+	type FaceContent,
+	initialsOf,
+	inkFor,
+	renderFace,
+} from '@/lib/faces'
 import { spring } from '@/lib/motion'
-import { PHOTO_SIZE } from '@/lib/photo'
+import { cn } from '@/lib/utils'
 
 // Fluent Emoji Flat, © Microsoft, MIT: https://github.com/microsoft/fluentui-emoji
-const faces = Object.values(
-	import.meta.glob<string>('@/assets/faces/*.svg', {
-		eager: true,
-		query: '?url',
-		import: 'default',
-	})
-)
+// (public/emoji, from scripts/fluent-emoji.mjs).
+const emojiUrl = (slug: string) =>
+	`${import.meta.env.BASE_URL}emoji/${slug}.svg`
+type Index = { groups: string[]; emoji: [string, number, string][] }
+const SUGGESTED = [
+	'grinning_face',
+	'smiling_face_with_sunglasses',
+	'star-struck',
+	'nerd_face',
+	'cat_face',
+	'dog_face',
+	'fox',
+	'panda',
+	'bear',
+	'frog',
+	'unicorn',
+	'robot',
+]
+// The file name is the emoji's CLDR name: star-struck, cat_face.
+const label = (slug: string) => slug.replace(/[_-]/g, ' ')
 
-// Soft fills behind each face (canvas needs real colours, not classes).
-const fills = ['#fecdd3', '#fde68a', '#a7f3d0', '#bae6fd', '#ddd6fe', '#d9f99d']
-const fillAt = (i: number) => fills[i % fills.length]
-
-/** A face drawn on its fill, as a photo data URL like `squarePhoto` makes. */
-async function facePhoto(url: string, fill: string): Promise<string> {
-	const image = new Image()
-	image.src = url
-	await image.decode()
-	const canvas = document.createElement('canvas')
-	canvas.width = canvas.height = PHOTO_SIZE
-	const ctx = canvas.getContext('2d')
-	if (!ctx) throw new Error("This browser can't edit images.")
-	ctx.fillStyle = fill
-	ctx.fillRect(0, 0, PHOTO_SIZE, PHOTO_SIZE)
-	const side = PHOTO_SIZE * 0.66
-	const at = (PHOTO_SIZE - side) / 2
-	ctx.drawImage(image, at, at, side, side)
-	return canvas.toDataURL('image/jpeg', 0.9)
+/** Small pictures of each background for its swatch, drawn once. */
+let swatches: Promise<string[]> | undefined
+const swatchImages = () => {
+	swatches ??= Promise.all(BACKGROUNDS.map((bg) => renderFace(null, bg, 64)))
+	return swatches
 }
 
-/** A sheet of friendly faces to use instead of a photo. */
+/** Build a face: an emoji or your initials, on a background, with a live preview. */
 export function FacePicker({
 	open,
 	onOpenChange,
+	name,
 	onPick,
 }: {
 	open: boolean
 	onOpenChange: (open: boolean) => void
+	/** My name, for the initials option. */
+	name: string
 	onPick: (photo: string) => void
 }) {
 	const { t } = useTranslation()
+	const [index, setIndex] = useState<Index>()
+	const [swatchUrls, setSwatchUrls] = useState<string[]>([])
+	const [query, setQuery] = useState('')
+	const [content, setContent] = useState<FaceContent>({
+		kind: 'emoji',
+		url: emojiUrl('grinning_face'),
+	})
+	const [bg, setBg] = useState<Background>(BACKGROUNDS[2])
+	const [preview, setPreview] = useState<string>()
+	const initials = initialsOf(name) || '?'
+	// Mounted lazily on first open; a drawer that mounts already open doesn't show, so open it one render later.
+	const [shown, setShown] = useState(false)
+	useEffect(() => {
+		setShown(open)
+		// Each visit starts from the whole library.
+		if (open) setQuery('')
+	}, [open])
+
+	// The library (about 1,000 emoji) loads only once the picker opens.
+	useEffect(() => {
+		if (!open || index) return
+		void import('@/assets/emoji.json').then((m) => setIndex(m.default as Index))
+		void swatchImages().then(setSwatchUrls)
+	}, [open, index])
+
+	useEffect(() => {
+		let live = true
+		renderFace(content, bg).then((url) => live && setPreview(url))
+		return () => {
+			live = false
+		}
+	}, [content, bg])
+
+	const sections = useMemo(() => {
+		if (!index) return []
+		const q = query.trim().toLowerCase()
+		if (q) {
+			// Every typed word starts some word of the emoji's name or keywords;
+			// whole-word matches ("cat") before partial ones ("catch").
+			const terms = q.split(/\s+/)
+			const score = (words: string) => {
+				const tokens = words.split(' ')
+				let n = 0
+				for (const term of terms) {
+					if (tokens.includes(term)) n += 2
+					else if (tokens.some((w) => w.startsWith(term))) n += 1
+					else return 0
+				}
+				return n
+			}
+			const hits = index.emoji
+				.map((e) => [e, score(e[2])] as const)
+				.filter(([, n]) => n > 0)
+				.sort((a, b) => b[1] - a[1])
+				.map(([e]) => e)
+			return [{ title: '', items: hits }]
+		}
+		const bySlug = new Map(index.emoji.map((e) => [e[0], e] as const))
+		return [
+			{
+				title: t('contacts.face.suggested'),
+				items: SUGGESTED.flatMap((s) => {
+					const e = bySlug.get(s)
+					return e ? [e] : []
+				}),
+			},
+			...index.groups.map((title, g) => ({
+				title,
+				items: index.emoji.filter((e) => e[1] === g),
+			})),
+		]
+	}, [index, query, t])
+
+	const isPicked = (url: string) =>
+		content.kind === 'emoji' && content.url === url
+	const save = async () => {
+		onPick(await renderFace(content, bg))
+		onOpenChange(false)
+	}
+
 	return (
-		<Drawer open={open} onOpenChange={onOpenChange}>
-			<DrawerPopup showBar>
-				<DrawerHeader>
+		<Drawer open={shown} onOpenChange={onOpenChange}>
+			<DrawerPopup showBar className="h-[88dvh]">
+				<DrawerHeader className="items-center gap-3">
 					<DrawerTitle>{t('contacts.pickFace')}</DrawerTitle>
-				</DrawerHeader>
-				<DrawerPanel>
-					<div className="grid grid-cols-4 gap-3 pb-4">
-						{faces.map((url, i) => (
-							<motion.button
-								key={url}
+					<motion.img
+						key={preview}
+						src={preview}
+						alt={t('contacts.face.preview')}
+						initial={{ scale: 0.92 }}
+						animate={{ scale: 1 }}
+						transition={spring.bouncy}
+						className="size-24 rounded-full bg-muted ring-1 ring-border"
+					/>
+					<fieldset className="-mx-6 flex min-w-0 border-0 w-[calc(100%+3rem)] gap-2 overflow-x-auto px-6 py-1 [scrollbar-width:none]">
+						<legend className="sr-only">{t('contacts.face.background')}</legend>
+						{BACKGROUNDS.map((b, i) => (
+							<button
+								key={b.id}
 								type="button"
-								aria-label={t('contacts.faceOption', { n: i + 1 })}
-								initial={{ scale: 0.6, opacity: 0 }}
-								animate={{ scale: 1, opacity: 1 }}
-								transition={{ ...spring.bouncy, delay: i * 0.025 }}
-								whileTap={{ scale: 0.9 }}
-								className="grid aspect-square place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-ring"
-								style={{ background: fillAt(i) }}
-								onClick={async () => onPick(await facePhoto(url, fillAt(i)))}
+								aria-pressed={bg.id === b.id}
+								aria-label={t('contacts.face.backgroundOption', { n: i + 1 })}
+								onClick={() => setBg(b)}
+								className={cn(
+									'size-9 shrink-0 overflow-hidden rounded-full ring-offset-2 ring-offset-background transition-shadow focus-visible:outline-2 focus-visible:outline-ring',
+									bg.id === b.id ? 'ring-2 ring-primary' : 'ring-1 ring-border'
+								)}
 							>
-								<img src={url} alt="" className="size-2/3" />
-							</motion.button>
+								{swatchUrls[i] && (
+									<img src={swatchUrls[i]} alt="" className="size-full" />
+								)}
+							</button>
 						))}
+					</fieldset>
+					<div className="relative w-full">
+						<MagnifyingGlassIcon className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 size-4 text-muted-foreground" />
+						<Input
+							type="search"
+							className="rounded-full ps-6"
+							value={query}
+							onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+								setQuery(e.target.value)
+							}
+							placeholder={t('contacts.face.search')}
+							aria-label={t('contacts.face.search')}
+							enterKeyHint="search"
+						/>
 					</div>
+				</DrawerHeader>
+				<DrawerPanel className="pt-2">
+					{!query && (
+						<button
+							type="button"
+							aria-pressed={content.kind === 'initials'}
+							onClick={() => setContent({ kind: 'initials', text: initials })}
+							className={cn(
+								'mb-4 flex w-full items-center gap-3 rounded-2xl p-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring',
+								content.kind === 'initials' ? 'bg-primary/15' : 'bg-muted/60'
+							)}
+						>
+							<span
+								className="grid size-10 place-items-center rounded-full font-semibold"
+								style={{ background: bg.colors[0], color: inkFor(bg) }}
+							>
+								{initials}
+							</span>
+							{t('contacts.face.initials')}
+						</button>
+					)}
+					{!index && (
+						<p className="text-muted-foreground text-sm">
+							{t('contacts.face.loading')}
+						</p>
+					)}
+					{sections.map((s) => (
+						<section key={s.title} className="mb-4">
+							{s.title && (
+								<h3 className="mb-2 font-medium text-muted-foreground text-xs">
+									{s.title}
+								</h3>
+							)}
+							{s.items.length === 0 ? (
+								<p className="text-muted-foreground text-sm">
+									{t('contacts.face.noMatch')}
+								</p>
+							) : (
+								<div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1">
+									{s.items.map(([slug]) => {
+										const url = emojiUrl(slug)
+										return (
+											<button
+												key={slug}
+												type="button"
+												aria-label={label(slug)}
+												aria-pressed={isPicked(url)}
+												onClick={() => setContent({ kind: 'emoji', url })}
+												className={cn(
+													'grid aspect-square place-items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+													isPicked(url) ? 'bg-primary/20' : 'hover:bg-muted'
+												)}
+											>
+												<img
+													src={url}
+													alt=""
+													loading="lazy"
+													className="size-3/4"
+												/>
+											</button>
+										)
+									})}
+								</div>
+							)}
+						</section>
+					))}
 				</DrawerPanel>
+				<DrawerFooter>
+					<Button
+						size="lg"
+						className="w-full rounded-full"
+						onClick={() => void save()}
+					>
+						{t('contacts.face.use')}
+					</Button>
+				</DrawerFooter>
 			</DrawerPopup>
 		</Drawer>
 	)
