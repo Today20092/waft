@@ -1,3 +1,4 @@
+import { luminance } from '@/lib/accent'
 import { PHOTO_SIZE } from '@/lib/photo'
 
 /** What sits behind a face. Drawn on a canvas, so colours are real values, not classes. */
@@ -48,15 +49,6 @@ export const BACKGROUNDS: Background[] = [
 	{ id: 'stripes', kind: 'pattern', colors: ['#fde68a'], pattern: 'stripes' },
 	{ id: 'rings', kind: 'pattern', colors: ['#ddd6fe'], pattern: 'rings' },
 ]
-
-/** Relative luminance (WCAG) of a #rrggbb colour. */
-export function luminance(hex: string): number {
-	const [r, g, b] = [1, 3, 5].map((i) => {
-		const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255
-		return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-	})
-	return 0.2126 * r + 0.7152 * g + 0.0722 * b
-}
 
 /** Dark text on light backgrounds, white on dark ones. */
 export const inkFor = (bg: Background) =>
