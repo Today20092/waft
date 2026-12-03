@@ -11,7 +11,7 @@ import Icon from '@/components/ui/Icon.astro'
 	<div class="panel">
 		<div class="section-head">
 			<h2 id="direct-title">Straight from you to them</h2>
-			<p class="muted">
+			<p class="text-muted-foreground">
 				Nothing is uploaded and Waft keeps no copy. If a network blocks the way, a relay carries the sealed
 				bytes across.
 			</p>
@@ -84,7 +84,7 @@ import Icon from '@/components/ui/Icon.astro'
 		place-items: center;
 		width: clamp(3.5rem, 9cqw, 5rem);
 		aspect-ratio: 1;
-		border-radius: 1.25rem;
+		border-radius: var(--radius-2xl);
 		background: var(--card);
 		color: var(--primary);
 		font-size: clamp(2rem, 5cqw, 2.75rem);
@@ -110,7 +110,7 @@ import Icon from '@/components/ui/Icon.astro'
 		width: 2.25rem;
 		aspect-ratio: 1;
 		border-radius: 50%;
-		border: 2px solid var(--periwinkle);
+		border: 2px solid var(--brand-periwinkle);
 		background: var(--surface-tint);
 		color: var(--primary);
 		font-size: 1.1rem;
@@ -206,7 +206,7 @@ import Icon from '@/components/ui/Icon.astro'
 		gap: 0.45rem;
 		width: 9.5rem;
 		padding: 1rem;
-		border-radius: 1rem;
+		border-radius: var(--radius-xl);
 		background: var(--card);
 		box-shadow: var(--card-shadow);
 		border: 1px solid var(--card-edge);
@@ -260,7 +260,7 @@ import Icon from '@/components/ui/Icon.astro'
 		width: 3.25rem;
 		aspect-ratio: 1;
 		border-radius: 50%;
-		border: 2px dashed color-mix(in oklab, var(--periwinkle) 55%, transparent);
+		border: 2px dashed color-mix(in oklab, var(--brand-periwinkle) 55%, transparent);
 	}
 	/* Resting frame = delivered: the file has gone into the laptop; motion starts it in the ring. */
 	.wait-seed {
@@ -277,8 +277,8 @@ import Icon from '@/components/ui/Icon.astro'
 		width: 1.4rem;
 		aspect-ratio: 1;
 		border-radius: 50%;
-		background: var(--mint);
-		color: var(--ink);
+		background: var(--brand-mint);
+		color: var(--brand-ink);
 		font-size: 0.85rem;
 	}
 
@@ -299,7 +299,7 @@ import Icon from '@/components/ui/Icon.astro'
 		position: relative;
 		width: 4rem;
 		height: 2px;
-		background: color-mix(in oklab, var(--periwinkle) 50%, transparent);
+		background: color-mix(in oklab, var(--brand-periwinkle) 50%, transparent);
 		container-type: inline-size;
 		i {
 			position: absolute;
@@ -308,11 +308,11 @@ import Icon from '@/components/ui/Icon.astro'
 			width: 8px;
 			aspect-ratio: 1;
 			border-radius: 50%;
-			background: var(--periwinkle);
+			background: var(--brand-periwinkle);
 			translate: calc(100cqw - 4px) 0;
 		}
 		i + i {
-			background: var(--mint);
+			background: var(--brand-mint);
 			translate: -4px 0;
 		}
 	}

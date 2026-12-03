@@ -1,0 +1,67 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { extname, join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+// Colours change in one place: src/styles/tokens.css, shared by the app and usewaft.app.
+// Everything else names a token (var(--primary), text-muted-foreground) or mixes tokens
+// with color-mix(), so the two can't drift apart.
+const TOKENS = 'src/styles/tokens.css'
+const ROOTS = ['src', 'site/src']
+const EXTENSIONS = new Set(['.ts', '.tsx', '.css', '.astro', '.html'])
+
+// Files that must hold literal colours, each with the reason. Keep this list short.
+const ALLOWED: Record<string, string> = {
+	'src/lib/accent.ts':
+		'Accent presets the user picks: JS checks their contrast and writes them to --user-accent.',
+	'src/lib/faces.ts':
+		'Face backgrounds painted onto a canvas: a palette of user choices, not the theme.',
+	'site/src/layouts/BaseLayout.astro':
+		'<meta name="theme-color"> cannot read CSS variables; keep it equal to --background.',
+	'src/core/bindings.ts': 'Generated from Rust.',
+}
+
+// #rgb, #rgba, #rrggbb, #rrggbbaa, and colour functions given literal numbers.
+// Relative colours (oklch(from var(--x) …)) and color-mix() of tokens stay allowed.
+const LITERAL =
+	/(?<![\w&/-]|href=["'])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(\s*[\d.]/gi
+
+function files(dir: string): string[] {
+	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		const path = join(dir, entry.name).replaceAll('\\', '/')
+		if (entry.isDirectory()) return files(path)
+		const isTest = /\.test\.tsx?$/.test(entry.name)
+		return EXTENSIONS.has(extname(entry.name)) && !isTest ? [path] : []
+	})
+}
+
+function rawColours(source: string): string[] {
+	return source.split('\n').flatMap((line, i) => {
+		const hits = line.match(LITERAL)
+		return hits ? [`${i + 1}: ${hits.join(', ')}`] : []
+	})
+}
+
+describe('design tokens', () => {
+	it('finds literals and leaves token references alone', () => {
+		expect(
+			rawColours('color: #fff;\nfill: rgb(0 0 0 / 0.5);\n[--c:#a1a1aa]')
+		).toHaveLength(3)
+		expect(
+			rawColours(
+				'color: var(--primary);\nhref="#add"\ncolor-mix(in oklab, var(--ink) 8%, transparent)\noklch(from var(--x) l c h)'
+			)
+		).toEqual([])
+	})
+
+	it('keeps every colour literal in src/styles/tokens.css', () => {
+		const offenders = ROOTS.flatMap(files)
+			.filter((path) => path !== TOKENS && !(path in ALLOWED))
+			.flatMap((path) =>
+				rawColours(readFileSync(path, 'utf8')).map((hit) => `${path}:${hit}`)
+			)
+		expect(
+			offenders,
+			`Use a token from ${TOKENS} (or color-mix() of tokens) instead`
+		).toEqual([])
+	})
+})

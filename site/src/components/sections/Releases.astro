@@ -7,7 +7,7 @@ const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', ye
 
 <section class="wrap releases">
 <h1>What's new</h1>
-<p class="muted lede">Every Waft release, newest first.</p>
+<p class="text-muted-foreground lede">Every Waft release, newest first.</p>
 <ol class="timeline">
 	{
 		releases.map((r) => (
@@ -16,7 +16,7 @@ const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', ye
 					{r.version}
 					{r.prerelease && <span class="tag">Pre-release</span>}
 				</h2>
-				<p class="muted">
+				<p class="text-muted-foreground">
 					<time datetime={r.date.toISOString()}>{day.format(r.date)}</time>
 				</p>
 				{r.notes.length > 0 ? (
