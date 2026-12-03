@@ -154,7 +154,7 @@
 			{
 				"name": "brand-gradient",
 				"value": "linear-gradient(155deg, #6f7cf7, #4fd1b8)",
-				"purpose": "Hero field, the seed in flight, small brand marks (file tile, This device badge, the Direct line). Same in both themes."
+				"purpose": "Hero field, the file in flight, small brand marks (file tile, This device badge, the Direct line). Same in both themes."
 			}
 		],
 		"typographyMeta": {
@@ -327,7 +327,7 @@
 		{
 			"name": "Route Node",
 			"kind": "custom",
-			"description": "A target on a dotted route; its stroke turns mint and it pops on the bouncy spring when a seed lands.",
+			"description": "A target on a dotted route; its stroke turns mint and it pops on the bouncy spring when a file lands.",
 			"html": "<div class=\"ds-route\"><span class=\"ds-node ds-source\">A</span><span class=\"ds-dots\"></span><button class=\"ds-node ds-hit\" type=\"button\" aria-label=\"Landed\">B</button></div>",
 			"css": ".ds-route { display: flex; align-items: center; gap: 0.5rem; font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif; } .ds-node { display: grid; place-items: center; width: 3.5rem; aspect-ratio: 1; border-radius: 50%; border: 1.5px solid var(--border, #e0e3f5); background: var(--card, #fff); color: var(--primary, #5562e8); font-weight: 800; } .ds-source { background: var(--primary, #5562e8); color: var(--primary-foreground, #fff); border: 0; } .ds-dots { width: 8rem; border-top: 2.5px dotted color-mix(in oklab, var(--periwinkle, #6f7cf7) 50%, var(--background, #f7f8ff)); } .ds-hit { border: 2.5px solid var(--mint, #4fd1b8); cursor: pointer; transition: scale var(--dur-bouncy, 555ms) var(--spring-bouncy, ease-out); } .ds-hit:active { scale: 0.82; } .ds-hit:focus-visible { outline: 2px solid var(--ring, #6f7cf7); outline-offset: 3px; }"
 		},
@@ -342,10 +342,10 @@
 	],
 	"narrative": {
 		"northStar": "The App, Playing Itself",
-		"overview": "The site explains Waft by showing it working. Instead of headline plus three feature cards, the app's own surfaces appear at poster scale: a Send sheet on a laptop, a receiving phone, a seed carried across on a visible path, a progress ring snapping to done. Every picture is drawn in code from the same tokens as the text around it, so illustration and interface read as one material.\n\nThe ground is a pale periwinkle wash (deep navy in dark mode). White sheets sit on it with a soft, blue-tinted shadow. The 155° periwinkle-to-mint gradient is the one loud surface, saved for the hero field and the seed itself. Type is Plus Jakarta Sans throughout, heavy (800) and tightly tracked for headlines, quiet at 400 for body. Motion is a breeze with mass: the app's three springs, never linear tweens for things that move, and every moving part has a destination.\n\nDensity is low. Few words per band, one pictogram per idea, generous air above headings. Calm over hype is a brand rule (BRAND.md voice), and it shows as restraint in colour and motion, not in scale: headlines and illustrations are big.",
+		"overview": "The site explains Waft by showing it working. Instead of headline plus three feature cards, the app's own surfaces appear at poster scale: a Send sheet on a laptop, a receiving phone, a file carried across on a visible path, a progress ring snapping to done. Every picture is drawn in code from the same tokens as the text around it, so illustration and interface read as one material.\n\nThe ground is a pale periwinkle wash (deep navy in dark mode). White sheets sit on it with a soft, blue-tinted shadow. The 155° periwinkle-to-mint gradient is the one loud surface, saved for the hero field and the file itself. Type is Plus Jakarta Sans throughout, heavy (800) and tightly tracked for headlines, quiet at 400 for body. Motion is a breeze with mass: the app's three springs, never linear tweens for things that move, and every moving part has a destination.\n\nDensity is low. Few words per band, one pictogram per idea, generous air above headings. Calm over hype is a brand rule (BRAND.md voice), and it shows as restraint in colour and motion, not in scale: headlines and illustrations are big.",
 		"keyCharacteristics": [
 			"App sheets at poster scale, in device bezels, as the page's illustrations.",
-			"One gradient (periwinkle → mint, 155°), reserved for the hero field, the seed and small brand marks.",
+			"One gradient (periwinkle → mint, 155°), reserved for the hero field, the file and small brand marks.",
 			"Mint means connected, landed, sent. Nothing else.",
 			"Plus Jakarta Sans only; 800 for every heading, 400 for reading.",
 			"The app's springs (smooth, snappy, bouncy) as CSS `linear()` easings.",
@@ -360,7 +360,7 @@
 			},
 			{
 				"name": "The One Gradient Rule",
-				"body": "The 155° periwinkle → mint gradient appears on the hero field, the seed, small brand marks (the file tile, the \"This device\" badge, the Direct line) and nowhere else. Never as a section background or a button.",
+				"body": "The 155° periwinkle → mint gradient appears on the hero field, the file, small brand marks (the file tile, the \"This device\" badge, the Direct line) and nowhere else. Never as a section background or a button.",
 				"section": "colors"
 			},
 			{
@@ -390,7 +390,7 @@
 			}
 		],
 		"dos": [
-			"**Do** explain a capability with a drawn piece of the app (a sheet, a node, a seed on a path), named in two to four words.",
+			"**Do** explain a capability with a drawn piece of the app (a sheet, a node, a file on a path), named in two to four words.",
 			"**Do** build every colour from the tokens or a `color-mix()` of two of them.",
 			"**Do** give every moving thing a visible path and a destination that reacts when it lands.",
 			"**Do** use the three springs for anything that moves; reserve `linear` for scroll-scrubbed progress.",
@@ -399,12 +399,12 @@
 			"**Do** size illustration internals in container units so the scene scales as one."
 		],
 		"donts": [
-			"**Don't** use the gradient as a section background, a button fill or text colour; it belongs to the hero field and the seed.",
+			"**Don't** use the gradient as a section background, a button fill or text colour; it belongs to the hero field and the file.",
 			"**Don't** use orange, coral, or flat sky blue with a white paper plane (BRAND.md).",
-			"**Don't** use the paper plane or a cloud as a brand mark; the seed is the mark. (The crossed-out cloud in Direct is an argument, not a logo.)",
+			"**Don't** use the paper plane or a cloud as a brand mark; the seed is the mark, and it stays still. (The crossed-out cloud in Direct is an argument, not a logo.)",
 			"**Don't** set a heading in anything but Plus Jakarta Sans 800, or add a second typeface.",
 			"**Don't** put an eyebrow or kicker above a section headline.",
-			"**Don't** let seeds drift randomly or animate with linear tweens.",
+			"**Don't** let files drift randomly or animate with linear tweens.",
 			"**Don't** give a card both a shadow and an edge.",
 			"**Don't** invent stats, testimonials or claims to fill a section."
 		]
