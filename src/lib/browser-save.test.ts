@@ -89,3 +89,50 @@ test('cancelling the save dialog aborts instead of downloading anyway', async ()
 		Reflect.deleteProperty(navigator, 'userActivation')
 	}
 })
+
+test('a download of several files goes wholly into one zip, none into the save dialog', async () => {
+	vi.resetModules()
+	const picked: string[] = []
+	vi.stubGlobal('showSaveFilePicker', (options: { suggestedName: string }) => {
+		picked.push(options.suggestedName)
+		return Promise.reject(new Error('the save dialog was opened'))
+	})
+	Object.defineProperty(navigator, 'userActivation', {
+		value: { isActive: true },
+		configurable: true,
+	})
+	const downloads: { name: string; blob: Blob }[] = []
+	const blobs = new Map<string, Blob>()
+	vi.stubGlobal('document', {
+		createElement: () => {
+			const a = { href: '', download: '', click: () => {} }
+			a.click = () => downloads.push({ name: a.download, blob: blobs.get(a.href)! })
+			return a
+		},
+	})
+	vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+		const url = `blob:${blobs.size}`
+		blobs.set(url, blob as Blob)
+		return url
+	})
+	vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+	try {
+		const { createBrowserSink } = await import('./browser-save')
+		const sink = await createBrowserSink(undefined, 2)
+		for (const path of ['a.txt', 'Trip/b.txt']) {
+			await sink.open(path)
+			await sink.write(bytes(path))
+			await sink.close()
+		}
+		await sink.finish()
+		expect(picked).toEqual([])
+		expect(downloads.map((d) => d.name)).toEqual(['Waft files.zip'])
+		const out = new DataView(await downloads[0]!.blob.arrayBuffer())
+		// Both files are in the zip's central directory.
+		expect(out.getUint16(out.byteLength - 22 + 10, true)).toBe(2)
+	} finally {
+		vi.unstubAllGlobals()
+		vi.restoreAllMocks()
+		Reflect.deleteProperty(navigator, 'userActivation')
+	}
+})
