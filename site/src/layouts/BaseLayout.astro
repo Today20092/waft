@@ -1,6 +1,7 @@
 ---
 import '@/styles/global.css'
 import Icon from '@/components/ui/Icon.astro'
+import Wordmark from '@/components/ui/Wordmark.astro'
 import { site } from '@/data/site'
 
 interface Props {
@@ -27,7 +28,7 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<link rel="icon" href="/favicon.ico" sizes="32x32" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-		<link rel="preload" href="/fonts/PlusJakartaSans.ttf" as="font" type="font/ttf" crossorigin />
+		<link rel="preload" href="/fonts/PlusJakartaSans.woff2" as="font" type="font/woff2" crossorigin />
 		<meta name="theme-color" content="#f7f8ff" media="(prefers-color-scheme: light)" />
 		<meta name="theme-color" content="#12142a" media="(prefers-color-scheme: dark)" />
 		<meta property="og:type" content="website" />
@@ -41,7 +42,7 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<header class:list={[width, 'top']}>
 			<a href="/" class="brand" aria-label={`${site.name} home`}>
 				<img src="/mark-color.svg" alt="" width="32" height="32" />
-				<span>waft</span>
+				<Wordmark />
 			</a>
 			<nav aria-label="Site">
 				<a href="/#how">How it works</a>
@@ -55,7 +56,7 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<footer class:list={[width, 'foot muted']}>
 			<a href="/" class="brand foot-brand" aria-label={`${site.name} home`}>
 				<img src="/mark-color.svg" alt="" width="28" height="28" />
-				<span>waft</span>
+				<Wordmark />
 			</a>
 			<a href="/privacy">Privacy</a>
 			<a href={site.repo}>Source code</a>
@@ -109,7 +110,13 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		font-weight: 800;
 		font-size: 1.5rem;
 		letter-spacing: -0.02em;
+	}	/* The outlined wordmark sits on the mark's baseline at the brand weight. */
+	.brand :global(.wordmark) {
+		height: 1.15em;
+		width: auto;
+		margin-top: 0.2em;
 	}
+
 	.foot {
 		display: flex;
 		flex-wrap: wrap;
