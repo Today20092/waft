@@ -1,0 +1,711 @@
+---
+// The hero's moving picture: the app's Send sheet on a laptop sends an album to a phone.
+// Purely illustrative (made-up file and device names); the real UI lives in src/.
+// One 8 s CSS timeline drives every part; sizes are in container units so the scene scales as one.
+import Icon from '@/components/ui/Icon.astro'
+import Seed from '@/components/ui/Seed.astro'
+---
+
+<figure class="demo" data-demo>
+	<div class="stage" aria-hidden="true">
+		<svg class="trail" viewBox="0 0 100 86" preserveAspectRatio="none">
+			<path class="trail-narrow" d="M85 28.8 C 90 16, 92 22, 76 49.5" pathLength="100"></path>
+			<path class="trail-wide" d="M59 42.8 C 63 14, 77 12, 81 49.5" pathLength="100"></path>
+		</svg>
+
+		<div class="laptop">
+			<div class="screen sheet">
+				<div class="sheet-head">
+					<strong>Send</strong>
+					<span class="dots"><i></i><i></i><i></i></span>
+				</div>
+				<div class="file">
+					<span class="tile"><Icon name="FileImage" weight="duotone" /></span>
+					<span><b>Trip photos</b><small>24 photos · 86 MB</small></span>
+				</div>
+				<p class="label">To</p>
+				<ul class="recipients">
+					<li class="target">
+						<Icon name="DeviceMobile" weight="duotone" />
+						<span>My phone</span>
+						<span class="status">
+							<span class="sending">Sending</span>
+							<span class="sent"><Icon name="Check" />Sent</span>
+						</span>
+					</li>
+					<li><Icon name="Laptop" weight="duotone" /><span>Alex · Nearby</span></li>
+					<li><Icon name="Users" weight="duotone" /><span>Sam · Nearby</span></li>
+					<li><Icon name="Link" weight="duotone" /><span>Share a link</span></li>
+				</ul>
+			</div>
+			<div class="base"></div>
+		</div>
+
+		<div class="phone sheet">
+			<div class="notch"></div>
+			<p class="from">From <b>Laptop</b></p>
+			<div class="ring">
+				<svg viewBox="0 0 44 44">
+					<circle class="track" cx="22" cy="22" r="19"></circle>
+					<circle class="fill" cx="22" cy="22" r="19" pathLength="100"></circle>
+				</svg>
+				<span class="ring-file"><Icon name="FileImage" weight="duotone" /></span>
+				<span class="ring-done"><Icon name="Check" /></span>
+			</div>
+			<p class="what"><b>Trip photos</b><span class="saved">Saved to Photos</span></p>
+		</div>
+
+		<div class="fly-x"><div class="fly-y"><Seed class="flyer" color="#ffffff" /></div></div>
+	</div>
+	<figcaption class="visually-hidden">
+		An animation of Waft's Send screen on a laptop. An album is picked, "My phone" is tapped, a seed flies
+		across to the phone, its progress ring fills and the album is saved.
+	</figcaption>
+	<button class="pause" type="button" data-pause aria-label="Pause animation">
+		<Icon name="Pause" class="when-playing" />
+		<Icon name="Play" class="when-paused" />
+	</button>
+</figure>
+
+<script>
+	for (const demo of document.querySelectorAll<HTMLElement>('[data-demo]')) {
+		const button = demo.querySelector<HTMLButtonElement>('[data-pause]')
+		button?.addEventListener('click', () => {
+			const paused = demo.toggleAttribute('data-paused')
+			button.setAttribute('aria-label', paused ? 'Play animation' : 'Pause animation')
+		})
+	}
+</script>
+
+<style>
+	.demo {
+		position: relative;
+		margin: 0;
+		container-type: inline-size;
+	}
+	.stage {
+		--loop: 8s;
+		/* Seed flight: start (the "My phone" row), distance to the phone's ring, arc height. */
+		--sx: 59cqw;
+		--sy: 42.8cqw;
+		--dx: 22cqw;
+		--dy: 6.7cqw;
+		--peak: -20cqw;
+		position: relative;
+		aspect-ratio: 100 / 86;
+		border-radius: clamp(1.25rem, 4cqw, 2rem);
+		background: var(--brand-gradient);
+		overflow: hidden;
+		font-size: 2.15cqw;
+		line-height: 1.3;
+		color: var(--foreground);
+		box-shadow: 0 30px 60px -30px color-mix(in oklab, var(--periwinkle) 70%, transparent);
+	}
+	/* Soft light across the field, like the icon's gradient catching the sun. */
+	.stage::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(60% 50% at 20% 0%, rgb(255 255 255 / 0.35), transparent 70%);
+	}
+
+	.sheet {
+		background: var(--card);
+		box-shadow: var(--shadow-sheet);
+	}
+
+	/* Laptop */
+	.laptop {
+		position: absolute;
+		left: 4cqw;
+		top: 19cqw;
+		width: 55cqw;
+	}
+	.screen {
+		border-radius: 2.4cqw 2.4cqw 0.8cqw 0.8cqw;
+		border: 1.1cqw solid #1b1f3b;
+		padding: 2.6cqw 3cqw 3cqw;
+		height: 45cqw;
+	}
+	.base {
+		height: 2.2cqw;
+		margin-inline: -5cqw;
+		border-radius: 0.4cqw 0.4cqw 2cqw 2cqw;
+		background: linear-gradient(#d9dcf0, #b9bedb);
+	}
+	.sheet-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		font-size: 1.35em;
+		margin-bottom: 1.6cqw;
+	}
+	.dots {
+		display: flex;
+		gap: 0.6cqw;
+		i {
+			width: 0.9cqw;
+			height: 0.9cqw;
+			border-radius: 50%;
+			background: var(--border);
+		}
+	}
+	.file {
+		display: flex;
+		align-items: center;
+		gap: 1.6cqw;
+		padding: 1.2cqw;
+		border-radius: 1.6cqw;
+		background: var(--surface-tint);
+		b,
+		small {
+			display: block;
+		}
+		small {
+			color: var(--muted-foreground);
+			font-size: 0.85em;
+		}
+	}
+	.tile {
+		display: grid;
+		place-items: center;
+		width: 4.6cqw;
+		height: 4.6cqw;
+		border-radius: 1.2cqw;
+		background: var(--brand-gradient);
+		color: #fff;
+		font-size: 1.5em;
+	}
+	.label {
+		margin: 1.8cqw 0 0.8cqw;
+		font-size: 0.85em;
+		font-weight: 700;
+		color: var(--muted-foreground);
+	}
+	.recipients {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.6cqw;
+		li {
+			display: flex;
+			align-items: center;
+			gap: 1.4cqw;
+			padding: 0.9cqw 1.2cqw;
+			border-radius: 1.4cqw;
+		}
+		.icon {
+			font-size: 1.35em;
+			color: var(--primary);
+		}
+	}
+	.target {
+		position: relative;
+		background: color-mix(in oklab, var(--primary) 14%, var(--card));
+		font-weight: 700;
+	}
+	.status {
+		position: relative;
+		margin-left: auto;
+		font-size: 0.85em;
+		font-weight: 700;
+	}
+	.sending {
+		position: absolute;
+		inset: 0 0 auto auto;
+		color: var(--primary);
+		opacity: 0;
+	}
+	.sent {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4cqw;
+		color: var(--success);
+		.icon {
+			color: inherit;
+			font-size: 1.1em;
+		}
+	}
+
+	/* Phone */
+	.phone {
+		position: absolute;
+		right: 6cqw;
+		bottom: 6cqw;
+		width: 26cqw;
+		height: 50cqw;
+		border-radius: 4.6cqw;
+		border: 1cqw solid #1b1f3b;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		text-align: center;
+		padding: 3.4cqw 2cqw 2cqw;
+	}
+	.notch {
+		position: absolute;
+		top: 1.2cqw;
+		width: 7cqw;
+		height: 1.6cqw;
+		border-radius: 1cqw;
+		background: #1b1f3b;
+	}
+	.from {
+		margin: 2cqw 0 0;
+		font-size: 0.85em;
+		color: var(--muted-foreground);
+	}
+	.ring {
+		position: relative;
+		width: 15cqw;
+		margin-block: 3cqw 2.4cqw;
+		aspect-ratio: 1;
+		> svg {
+			width: 100%;
+			rotate: -90deg;
+		}
+		circle {
+			fill: none;
+			stroke-width: 3.4;
+			stroke-linecap: round;
+		}
+	}
+	.track {
+		stroke: var(--border);
+	}
+	.fill {
+		stroke: var(--mint);
+		stroke-dasharray: 100;
+		stroke-dashoffset: 0;
+	}
+	.ring-file,
+	.ring-done {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		font-size: 2.6em;
+	}
+	.ring-file {
+		color: var(--primary);
+		opacity: 0;
+	}
+	.ring-done {
+		color: var(--success);
+	}
+	.what {
+		margin: 0;
+		b,
+		span {
+			display: block;
+		}
+	}
+	.saved {
+		font-size: 0.85em;
+		color: var(--success);
+		font-weight: 700;
+	}
+
+	/* The seed, and the path it draws */
+	.trail {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		path {
+			fill: none;
+			stroke: rgb(255 255 255 / 0.7);
+			stroke-dasharray: 100;
+			stroke-linecap: round;
+			stroke-width: 0.4;
+			opacity: 0;
+		}
+	}
+	.fly-x {
+		position: absolute;
+		left: var(--sx);
+		top: var(--sy);
+		width: 8cqw;
+		margin: -4cqw 0 0 -4cqw;
+		opacity: 0;
+		z-index: 2;
+	}
+	.flyer {
+		display: block;
+		width: 100%;
+		filter: drop-shadow(0 0.6cqw 0.8cqw rgb(27 31 59 / 0.25));
+	}
+
+	/* Phone-width scene: the laptop fills the width, the phone overlaps its lower right. */
+	.trail-narrow {
+		display: none;
+	}
+	@container (max-width: 34rem) {
+		.stage {
+			aspect-ratio: 100 / 112;
+			font-size: 3.3cqw;
+			--sx: 85cqw;
+			--sy: 37.5cqw;
+			--dx: -9cqw;
+			--dy: 26.9cqw;
+			--peak: -13cqw;
+		}
+		.laptop {
+			left: 5cqw;
+			top: 7cqw;
+			width: 80cqw;
+		}
+		.screen {
+			height: 66cqw;
+		}
+		.phone {
+			right: 5cqw;
+			bottom: 5cqw;
+			width: 38cqw;
+			height: 66cqw;
+			border-radius: 6.5cqw;
+		}
+		.ring {
+			width: 20cqw;
+		}
+		.trail-wide {
+			display: none;
+		}
+		.trail-narrow {
+			display: inline;
+		}
+		/* viewBox stays 100 × 86, so trail y values above are scaled by 86 / 112. */
+	}
+
+	/* Pause control (WCAG 2.2.2): only exists while something moves. */
+	.pause {
+		display: none;
+		position: absolute;
+		left: clamp(0.75rem, 3cqw, 1.25rem);
+		bottom: clamp(0.75rem, 3cqw, 1.25rem);
+		width: 2.75rem;
+		height: 2.75rem;
+		place-items: center;
+		border: 0;
+		border-radius: 50%;
+		background: rgb(255 255 255 / 0.85);
+		color: #1b1f3b;
+		font-size: 1.15rem;
+		cursor: pointer;
+		box-shadow: 0 4px 12px -4px rgb(27 31 59 / 0.35);
+		transition: scale var(--dur-snappy) var(--spring-snappy);
+		&:hover {
+			background: #fff;
+		}
+		&:active {
+			scale: 0.92;
+		}
+	}
+	.when-paused,
+	[data-paused] .when-playing {
+		display: none;
+	}
+	[data-paused] .when-paused {
+		display: block;
+	}
+
+	/*
+	 * Without reduced motion the scene loops. With it, the static frame above is the
+	 * finished send (album saved, "Sent"), which tells the same story without movement.
+	 */
+	@media (prefers-reduced-motion: no-preference) {
+		.pause {
+			display: grid;
+		}
+		.stage * {
+			animation-duration: var(--loop);
+			animation-iteration-count: infinite;
+			animation-fill-mode: both;
+		}
+		[data-paused] .stage * {
+			animation-play-state: paused;
+		}
+		.file {
+			animation-name: file-in;
+		}
+		.target {
+			animation-name: press;
+		}
+		.sending {
+			animation-name: sending;
+		}
+		.sent {
+			animation-name: sent;
+		}
+		.trail path {
+			animation-name: trail;
+		}
+		.fly-x {
+			animation-name: fly-x;
+		}
+		.fly-y {
+			animation-name: fly-y;
+		}
+		.flyer {
+			animation-name: tumble;
+		}
+		.fill {
+			animation-name: ring;
+		}
+		.ring-file {
+			animation-name: ring-file;
+		}
+		.ring-done {
+			animation-name: done-pop;
+		}
+		.from,
+		.what b {
+			animation-name: incoming;
+		}
+		.saved {
+			animation-name: saved;
+		}
+	}
+
+	@keyframes file-in {
+		0%,
+		6% {
+			opacity: 0;
+			translate: 0 2cqw;
+			scale: 0.96;
+			animation-timing-function: var(--spring-smooth);
+		}
+		14%,
+		92% {
+			opacity: 1;
+			translate: 0;
+			scale: 1;
+		}
+		98%,
+		100% {
+			opacity: 0;
+		}
+	}
+	@keyframes press {
+		0%,
+		16% {
+			background: transparent;
+			scale: 1;
+		}
+		18% {
+			scale: 0.95;
+			animation-timing-function: var(--spring-bouncy);
+		}
+		24%,
+		92% {
+			background: color-mix(in oklab, var(--primary) 14%, var(--card));
+			scale: 1;
+		}
+		98%,
+		100% {
+			background: transparent;
+		}
+	}
+	@keyframes sending {
+		0%,
+		20% {
+			opacity: 0;
+			translate: 0 0.6em;
+		}
+		24%,
+		60% {
+			opacity: 1;
+			translate: 0;
+		}
+		63%,
+		100% {
+			opacity: 0;
+			translate: 0 -0.6em;
+		}
+	}
+	@keyframes sent {
+		0%,
+		62% {
+			opacity: 0;
+			scale: 0.6;
+		}
+		63% {
+			animation-timing-function: var(--spring-bouncy);
+		}
+		68%,
+		92% {
+			opacity: 1;
+			scale: 1;
+		}
+		98%,
+		100% {
+			opacity: 0;
+		}
+	}
+	@keyframes trail {
+		0%,
+		22% {
+			opacity: 0;
+			stroke-dashoffset: 100;
+		}
+		26% {
+			opacity: 1;
+		}
+		48% {
+			opacity: 1;
+			stroke-dashoffset: 0;
+		}
+		60%,
+		100% {
+			opacity: 0;
+			stroke-dashoffset: 0;
+		}
+	}
+	@keyframes fly-x {
+		0%,
+		22% {
+			opacity: 0;
+			translate: 0 0;
+			scale: 0.4;
+			animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+		}
+		25% {
+			opacity: 1;
+			scale: 1;
+		}
+		48% {
+			opacity: 1;
+			scale: 0.7;
+		}
+		50%,
+		100% {
+			opacity: 0;
+			translate: var(--dx) 0;
+			scale: 0.3;
+		}
+	}
+	@keyframes fly-y {
+		0%,
+		22% {
+			translate: 0 0;
+			animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+		}
+		33% {
+			translate: 0 var(--peak);
+			animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.4);
+		}
+		50%,
+		100% {
+			translate: 0 var(--dy);
+		}
+	}
+	@keyframes tumble {
+		0%,
+		22% {
+			rotate: -20deg;
+		}
+		36% {
+			rotate: 8deg;
+		}
+		50%,
+		100% {
+			rotate: 30deg;
+		}
+	}
+	@keyframes incoming {
+		0%,
+		24% {
+			opacity: 0;
+			translate: 0 0.8em;
+			animation-timing-function: var(--spring-smooth);
+		}
+		30%,
+		92% {
+			opacity: 1;
+			translate: 0;
+		}
+		98%,
+		100% {
+			opacity: 0;
+		}
+	}
+	@keyframes ring {
+		0%,
+		26% {
+			stroke-dashoffset: 100;
+			stroke: var(--periwinkle);
+			animation-timing-function: cubic-bezier(0.3, 0.1, 0.3, 1);
+		}
+		60% {
+			stroke-dashoffset: 0;
+			stroke: var(--periwinkle);
+		}
+		64%,
+		92% {
+			stroke-dashoffset: 0;
+			stroke: var(--mint);
+			opacity: 1;
+		}
+		98%,
+		100% {
+			stroke-dashoffset: 0;
+			opacity: 0;
+		}
+	}
+	@keyframes ring-file {
+		0%,
+		24% {
+			opacity: 0;
+			scale: 0.7;
+		}
+		30%,
+		58% {
+			opacity: 1;
+			scale: 1;
+		}
+		62%,
+		100% {
+			opacity: 0;
+			scale: 0.6;
+		}
+	}
+	@keyframes done-pop {
+		0%,
+		61% {
+			opacity: 0;
+			scale: 0.4;
+		}
+		62% {
+			opacity: 1;
+			animation-timing-function: var(--spring-bouncy);
+		}
+		70%,
+		92% {
+			opacity: 1;
+			scale: 1;
+		}
+		98%,
+		100% {
+			opacity: 0;
+			scale: 1;
+		}
+	}
+	@keyframes saved {
+		0%,
+		64% {
+			opacity: 0;
+			translate: 0 0.6em;
+			animation-timing-function: var(--spring-smooth);
+		}
+		70%,
+		92% {
+			opacity: 1;
+			translate: 0;
+		}
+		98%,
+		100% {
+			opacity: 0;
+		}
+	}
+</style>

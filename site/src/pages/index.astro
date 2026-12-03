@@ -1,12 +1,14 @@
 ---
+import Direct from '@/components/sections/Direct.astro'
 import Downloads from '@/components/sections/Downloads.astro'
-import Features from '@/components/sections/Features.astro'
 import Hero from '@/components/sections/Hero.astro'
+import Recipients from '@/components/sections/Recipients.astro'
 import BaseLayout from '@/layouts/BaseLayout.astro'
 ---
 
-<BaseLayout>
+<BaseLayout wide>
 	<Hero />
-	<Features />
+	<Recipients />
+	<Direct />
 	<Downloads />
 </BaseLayout>

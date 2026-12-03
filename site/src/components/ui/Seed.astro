@@ -1,0 +1,41 @@
+---
+// The flying seed from docs/brand/assets/mark-color.svg, drawn alone ("Seed" composition).
+interface Props {
+	class?: string
+	/** Paint: a CSS colour, or omit for the brand gradient. */
+	color?: string
+}
+const { class: className, color } = Astro.props
+// Each gradient needs its own id on the page; a hash of the class keeps builds reproducible.
+const id = `seed-${[...(className ?? 'seed')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`
+const paint = color ?? `url(#${id})`
+---
+
+<svg class:list={['seed', className]} viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+	{
+		!color && (
+			<defs>
+				<linearGradient id={id} gradientUnits="userSpaceOnUse" x1="10" y1="0" x2="54" y2="64">
+					<stop offset="0" stop-color="#6f7cf7" />
+					<stop offset="1" stop-color="#4fd1b8" />
+				</linearGradient>
+			</defs>
+		)
+	}
+	<g transform="rotate(30 32 31)">
+		<path
+			d="M32 22 13.6 17.1M32 22 20.4 6.9M32 22 32 3M32 22 43.6 6.9M32 22 50.4 17.1M32 22V40"
+			fill="none"
+			stroke={paint}
+			stroke-width="3"
+			stroke-linecap="round"></path>
+		<g fill={paint}>
+			<circle cx="13.6" cy="17.1" r="2.6"></circle>
+			<circle cx="20.4" cy="6.9" r="2.6"></circle>
+			<circle cx="32" cy="3" r="2.6"></circle>
+			<circle cx="43.6" cy="6.9" r="2.6"></circle>
+			<circle cx="50.4" cy="17.1" r="2.6"></circle>
+			<path d="M32 38C36 44 36 52 32 60C28 52 28 44 32 38Z"></path>
+		</g>
+	</g>
+</svg>
