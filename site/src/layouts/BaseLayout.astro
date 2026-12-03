@@ -1,13 +1,17 @@
 ---
 import '@/styles/global.css'
+import Icon from '@/components/ui/Icon.astro'
 import { site } from '@/data/site'
 
 interface Props {
 	title?: string
 	description?: string
+	/** The home page runs wider than the reading pages. */
+	wide?: boolean
 }
 
-const { title, description = site.tagline } = Astro.props
+const { title, description = site.tagline, wide = false } = Astro.props
+const width = wide ? 'wide' : 'wrap'
 const fullTitle = title ? `${title} · ${site.name}` : `${site.name}: send files directly`
 const canonical = new URL(Astro.url.pathname, site.url)
 ---
@@ -33,16 +37,21 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<meta name="twitter:card" content="summary_large_image" />
 	</head>
 	<body>
-		<header class="wrap top">
+		<header class:list={[width, 'top']}>
 			<a href="/" class="brand" aria-label={`${site.name} home`}>
 				<img src="/mark-color.svg" alt="" width="32" height="32" />
 				<span>waft</span>
 			</a>
+			<nav aria-label="Site">
+				<a href="/#how">How it works</a>
+				<a href="/#download">Download</a>
+				<a href={site.repo} class="gh" aria-label="Source code on GitHub"><Icon name="GithubLogo" /></a>
+			</nav>
 		</header>
 		<main>
 			<slot />
 		</main>
-		<footer class="wrap foot muted">
+		<footer class:list={[width, 'foot muted']}>
 			<a href="/privacy">Privacy</a>
 			<a href={site.repo}>Source code</a>
 			<a href="/receive">Open the web version</a>
@@ -52,7 +61,39 @@ const canonical = new URL(Astro.url.pathname, site.url)
 
 <style>
 	.top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
 		padding-block: 1.25rem;
+	}
+	nav {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		a {
+			display: inline-flex;
+			align-items: center;
+			min-height: 2.75rem;
+			padding-inline: 0.75rem;
+			border-radius: 999px;
+			color: var(--foreground);
+			font-weight: 600;
+			font-size: 0.9375rem;
+			text-decoration: none;
+			transition: background-color 150ms ease-out;
+			&:hover {
+				background: var(--surface-tint);
+			}
+		}
+		.gh {
+			font-size: 1.4rem;
+		}
+	}
+	@media (max-width: 30rem) {
+		nav a:not(.gh):first-child {
+			display: none;
+		}
 	}
 	.brand {
 		display: inline-flex;
