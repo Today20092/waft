@@ -161,16 +161,21 @@ impl Platform for BrowserPlatform {
         })
     }
 
-    fn create_sink(&self) -> BoxFuture<waft_core::Result<Box<dyn FileSink>>> {
-        Box::pin(async {
-            let sink = call_js(&host(), "createSink", &[]).await?;
+    /// Every receive lands on the page: its picked folder, or a download.
+    fn receive_sink(
+        &self,
+        _folder: Option<String>,
+        files: usize,
+    ) -> BoxFuture<waft_core::Result<Option<Box<dyn FileSink>>>> {
+        Box::pin(async move {
+            let sink = call_js(&host(), "createSink", &[JsValue::from(files as u32)]).await?;
             let id = NEXT_SINK.with(|n| {
                 let id = n.get();
                 n.set(id.wrapping_add(1));
                 id
             });
             SINKS.with(|s| s.borrow_mut().insert(id, sink));
-            Ok(Box::new(BrowserSink(id)) as Box<dyn FileSink>)
+            Ok(Some(Box::new(BrowserSink(id)) as Box<dyn FileSink>))
         })
     }
 }
@@ -220,9 +225,10 @@ impl FileSink for BrowserSink {
         })
     }
 
-    fn close(&self) -> BoxFuture<waft_core::Result<()>> {
+    fn close(&self) -> BoxFuture<waft_core::Result<Option<String>>> {
         let sink = self.js();
-        Box::pin(async move { call_js(&sink, "close", &[]).await.map(|_| ()) })
+        // The page has nothing to show a file by.
+        Box::pin(async move { call_js(&sink, "close", &[]).await.map(|_| None) })
     }
 
     fn abort(&self) -> BoxFuture<waft_core::Result<()>> {

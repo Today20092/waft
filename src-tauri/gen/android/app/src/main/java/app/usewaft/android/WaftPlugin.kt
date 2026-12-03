@@ -3,6 +3,7 @@ package app.usewaft.android
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -81,6 +82,7 @@ class CreateArgs {
 class FinishArgs {
   lateinit var uri: String
   lateinit var name: String
+  var treeUri: String? = null
   var keep: Boolean = false
 }
 
@@ -451,6 +453,32 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }.start()
   }
 
+  /**
+   * Whether a received file named `name` ("Trip/a.jpg") is already in Downloads
+   * or the picked folder, so the core can ask keep both or replace. Downloads
+   * on Android 11+ only lists files this app saved; others read as absent.
+   */
+  @Command
+  fun receivedExists(invoke: Invoke) {
+    val args = invoke.parseArgs(CreateArgs::class.java)
+    Thread {
+      try {
+        val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
+        val name = args.name.substringAfterLast('/')
+        val exists = when {
+          args.treeUri != null -> find(Uri.parse(args.treeUri), args.name) != null
+          Build.VERSION.SDK_INT >= 29 -> downloadsEntry(name, folders) != null
+          else -> File(legacyDownloads(folders), name).exists()
+        }
+        val response = JSObject()
+        response.put("exists", exists)
+        invoke.resolve(response)
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "could not look for ${args.name}")
+      }
+    }.start()
+  }
+
   /** Publishes a written file under its real name, or deletes an unfinished one. */
   @Command
   fun finishReceived(invoke: Invoke) {
@@ -494,8 +522,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       }
       else -> {
         // Android 9 and older: the public folder, with WRITE_EXTERNAL_STORAGE.
-        @Suppress("DEPRECATION")
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folders.joinToString("/"))
+        val dir = legacyDownloads(folders)
         dir.mkdirs()
         Uri.fromFile(freeFile(dir, "$name.part"))
       }
@@ -505,7 +532,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun finish(args: FinishArgs): Uri {
     val resolver = activity.contentResolver
     val uri = Uri.parse(args.uri)
+    val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
     val name = args.name.substringAfterLast('/')
+    // The core picked `name`: a file already there is one the user chose to replace.
     when {
       uri.scheme == "file" -> {
         val part = File(uri.path!!)
@@ -513,7 +542,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           part.delete()
           return uri
         }
-        val done = freeFile(part.parentFile!!, name)
+        val done = File(part.parentFile!!, name)
+        done.delete()
         if (!part.renameTo(done)) error("could not rename ${args.name}")
         return Uri.fromFile(done)
       }
@@ -522,7 +552,16 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           resolver.delete(uri, null, null)
           return uri
         }
-        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        if (Build.VERSION.SDK_INT >= 29) {
+          downloadsEntry(name, folders)?.let { old ->
+            // Another app's file can't be deleted: then ours keeps the name Android gave it.
+            try { resolver.delete(old, null, null) } catch (e: SecurityException) {}
+          }
+        }
+        resolver.update(uri, ContentValues().apply {
+          put(MediaStore.Downloads.IS_PENDING, 0)
+          put(MediaStore.Downloads.DISPLAY_NAME, name)
+        }, null, null)
         return uri
       }
       else -> {
@@ -530,32 +569,71 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           DocumentsContract.deleteDocument(resolver, uri)
           return uri
         }
+        args.treeUri?.let { tree -> find(Uri.parse(tree), args.name)?.let { DocumentsContract.deleteDocument(resolver, it) } }
         return DocumentsContract.renameDocument(resolver, uri, name) ?: uri
       }
     }
   }
 
-  /** The folder `name` inside `parent` (a document in `tree`), created if missing. */
-  private fun childFolder(tree: Uri, parent: Uri, name: String): Uri {
-    val resolver = activity.contentResolver
+  /** Downloads on Android 9 and older: the public folder, with WRITE_EXTERNAL_STORAGE. */
+  @Suppress("DEPRECATION")
+  private fun legacyDownloads(folders: List<String>): File =
+    File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folders.joinToString("/"))
+
+  /** The finished Downloads entry `name` in `folders` (pending ones aren't listed), or null. */
+  private fun downloadsEntry(name: String, folders: List<String>): Uri? {
+    if (Build.VERSION.SDK_INT < 29) return null
+    val relative = (listOf(Environment.DIRECTORY_DOWNLOADS) + folders).joinToString("/") + "/"
+    activity.contentResolver.query(
+      MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+      arrayOf(MediaStore.Downloads._ID),
+      "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
+      arrayOf(name, relative),
+      null,
+    )?.use { cursor ->
+      if (cursor.moveToFirst()) {
+        return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(0))
+      }
+    }
+    return null
+  }
+
+  /** The document at `path` ("Trip/a.jpg") in `tree`, or null. */
+  private fun find(tree: Uri, path: String): Uri? {
+    val parts = path.split('/').filter { it.isNotEmpty() }
+    var at = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+    for ((i, part) in parts.withIndex()) {
+      at = child(tree, at, part, folder = i < parts.size - 1) ?: return null
+    }
+    return at
+  }
+
+  /** The folder or file `name` inside `parent` (a document in `tree`), or null. */
+  private fun child(tree: Uri, parent: Uri, name: String, folder: Boolean): Uri? {
     val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
     val columns = arrayOf(
       DocumentsContract.Document.COLUMN_DOCUMENT_ID,
       DocumentsContract.Document.COLUMN_DISPLAY_NAME,
       DocumentsContract.Document.COLUMN_MIME_TYPE,
     )
-    resolver.query(children, columns, null, null, null)?.use { cursor ->
+    activity.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
       while (cursor.moveToNext()) {
-        if (cursor.getString(1) == name && cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+        val isFolder = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+        if (cursor.getString(1) == name && isFolder == folder) {
           return DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
         }
       }
     }
-    return DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
-      ?: error("could not create folder $name")
+    return null
   }
 
-  /** `name`, or `name (2)`, `name (3)`… so an existing download is never overwritten. */
+  /** The folder `name` inside `parent` (a document in `tree`), created if missing. */
+  private fun childFolder(tree: Uri, parent: Uri, name: String): Uri =
+    child(tree, parent, name, folder = true)
+      ?: DocumentsContract.createDocument(activity.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
+      ?: error("could not create folder $name")
+
+  /** `name`, or `name (2)`, `name (3)`…: a free name for an unfinished `.part` file. */
   private fun freeFile(dir: File, name: String): File {
     val stem = name.substringBeforeLast('.')
     val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }

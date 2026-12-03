@@ -1,11 +1,11 @@
 // Where the browser build saves received files: a folder the user picks
 // (File System Access API, remembered in IndexedDB), or else the browser's
-// downloads, zipped when there is more than one file.
+// downloads, zipped when the receive holds more than one file.
 //
 // Files arrive in chunks and are never held whole in memory. A picked folder
-// gets each chunk straight into a writable stream. A download first tries the
-// browser's save dialog (`showSaveFilePicker`, Chromium, only while the
-// accepting click still counts) and streams into the file picked there.
+// gets each chunk straight into a writable stream. A download of one file
+// first tries the browser's save dialog (`showSaveFilePicker`, Chromium, only
+// while the accepting click still counts) and streams into the file picked there.
 // Otherwise it collects the chunks into a Blob, which browsers keep on disk
 // (not in the JS heap), then hands the finished file or ZIP64 to the browser
 // (ADR 0006).
@@ -270,7 +270,8 @@ function download(blob: Blob, name: string) {
 /** Chunks gathered before they are folded into the Blob (browsers keep Blobs on disk). */
 const FOLD_EVERY = 16
 
-function downloadSink(): BrowserSink {
+/** `files`: how many the receive holds; more than one go into one zip. */
+function downloadSink(files: number): BrowserSink {
 	const done: ZipEntry[] = []
 	let open:
 		| {
@@ -285,9 +286,9 @@ function downloadSink(): BrowserSink {
 		if (!open) throw new Error('no file is open')
 		return open
 	}
-	// The first file may stream into the save dialog's file instead.
+	// A lone file may stream into the save dialog's file instead.
 	let streamed: FileSystemWritableFileStream | undefined
-	let first = true
+	let first = files === 1
 	const fold = (file: NonNullable<typeof open>) => {
 		file.data = new Blob([file.data, ...file.pending])
 		file.pending = []
@@ -343,19 +344,20 @@ function downloadSink(): BrowserSink {
 }
 
 /**
- * The sink for a receive that's starting now. A receive accepted without a click
+ * The sink for a receive of `files` files that's starting now. A receive accepted without a click
  * (a trusted contact) can't ask for the folder again, so when the remembered
  * folder isn't usable and no click said so, `onFallback` gets its name.
  */
 export async function createBrowserSink(
-	onFallback?: (folder: string) => void
+	onFallback?: (folder: string) => void,
+	files = 1
 ): Promise<BrowserSink> {
 	// A small receive can finish while the permission prompt is still open.
 	await permissionPrompt
 	const root = await remembered()
 	if (root && (await usable(root, false))) return folderSink(root)
 	if (root && !clickAsked) onFallback?.(root.name)
-	return downloadSink()
+	return downloadSink(files)
 }
 
 // ---------- a store-only zip, enough to bundle a receive into one download ----------
