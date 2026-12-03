@@ -1,6 +1,12 @@
 import { CheckIcon, PlusIcon } from '@phosphor-icons/react'
-import { motion, useReducedMotion } from 'motion/react'
+import {
+	AnimatePresence,
+	motion,
+	useReducedMotion,
+	type Variants,
+} from 'motion/react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
+import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 export type Presence = 'online' | 'offline' | 'mine'
@@ -32,6 +38,20 @@ const initials = (name: string) =>
 		.slice(0, 2)
 		.toUpperCase()
 
+const reactions: Variants = {
+	default: {},
+	warning: {},
+	// Keyframes, so a timed curve: springs only take two values.
+	success: {
+		scale: [1, 1.12, 1],
+		transition: { duration: 0.5, times: [0, 0.35, 1], ease: 'easeInOut' },
+	},
+	error: {
+		x: [0, -5, 5, -3, 3, 0],
+		transition: { duration: 0.4, ease: 'easeOut' },
+	},
+}
+
 /** A contact's face. Selection is a check badge; transfer progress is a ring around the face. */
 export function ContactFace({
 	contact,
@@ -51,6 +71,7 @@ export function ContactFace({
 }) {
 	const reduce = useReducedMotion()
 	const ring = progress !== undefined
+	const delivered = ring && tone === 'success'
 	const ringColor = {
 		default: 'var(--primary)',
 		warning: 'var(--warning)',
@@ -81,10 +102,16 @@ export function ContactFace({
 		<motion.span
 			initial={reduce ? false : { scale: 0.8, opacity: 0 }}
 			animate={{ scale: 1, opacity: 1 }}
-			transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+			transition={spring.bouncy}
 			className="flex w-max flex-col items-center gap-1.5"
 		>
-			<span className="relative">
+			{/* One pulse when a delivery lands, a small shake when it fails. Labels, so only a change replays it. */}
+			<motion.span
+				className="relative"
+				variants={reactions}
+				initial={false}
+				animate={ring ? tone : 'default'}
+			>
 				{ring ? (
 					<ProgressCircle
 						value={progress}
@@ -98,15 +125,29 @@ export function ContactFace({
 				) : (
 					face
 				)}
-				{selected && (
-					<span className="absolute -right-0.5 -bottom-0.5 grid size-6 place-items-center rounded-full bg-primary text-primary-foreground ring-3 ring-background">
-						<CheckIcon weight="bold" className="size-3.5" />
-					</span>
-				)}
-				{!selected && contact.presence === 'online' && (
+				<AnimatePresence initial={false}>
+					{(selected || delivered) && (
+						<motion.span
+							key={delivered ? 'delivered' : 'selected'}
+							initial={{ scale: 0, rotate: -45 }}
+							animate={{ scale: 1, rotate: 0 }}
+							exit={{ scale: 0, opacity: 0 }}
+							transition={spring.bouncy}
+							className={cn(
+								'absolute -right-0.5 -bottom-0.5 grid size-6 place-items-center rounded-full ring-3 ring-background',
+								delivered
+									? 'bg-success text-white'
+									: 'bg-primary text-primary-foreground'
+							)}
+						>
+							<CheckIcon weight="bold" className="size-3.5" />
+						</motion.span>
+					)}
+				</AnimatePresence>
+				{!selected && !delivered && contact.presence === 'online' && (
 					<span className="absolute right-0.5 bottom-0.5 size-3 rounded-full bg-success ring-2 ring-background" />
 				)}
-			</span>
+			</motion.span>
 			{showLabel && (
 				<span className="max-w-20 text-center leading-tight">
 					<span className="block truncate font-medium text-xs">

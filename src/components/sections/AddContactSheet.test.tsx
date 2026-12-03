@@ -147,11 +147,49 @@ describe('pairing with a code', () => {
 		type('abcd-efgh')
 		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 		await wait(0)
-		expect(pairByCode).toHaveBeenCalledWith('abcd-efgh')
+		expect(pairByCode).toHaveBeenCalledWith('ABCD-EFGH')
 
 		type(' waft://pair#xyz ')
 		fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 		await wait(0)
 		expect(pairByLink).toHaveBeenCalledWith('waft://pair#xyz')
+	})
+
+	it('shapes a typed code like the one on the other screen', async () => {
+		await openNearby('mDNS is blocked')
+		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
+		const field = screen.getByRole('textbox', {
+			name: 'Enter their code or link',
+		}) as HTMLInputElement
+		type('mk pa')
+		expect(field.value).toBe('MKPA')
+		// 0, 1, I, L, O and U never appear in a code; a ninth character is dropped.
+		type('mkpaf0mk1824')
+		expect(field.value).toBe('MKPA-FMK8')
+		expect(
+			(screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement)
+				.disabled
+		).toBe(false)
+		type('MKP')
+		expect(
+			(screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement)
+				.disabled
+		).toBe(true)
+	})
+
+	it('pastes a copied code and pairs, then says why it failed', async () => {
+		const pairByCode = vi.fn(async () => {
+			throw { kind: 'network', message: 'no device answered this code' }
+		})
+		Object.defineProperty(navigator, 'clipboard', {
+			configurable: true,
+			value: { readText: async () => '  qpgx z68f ' },
+		})
+		await openNearby('mDNS is blocked', { pairByCode } as never)
+		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
+		fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
+		await wait(0)
+		expect(pairByCode).toHaveBeenCalledWith('QPGX-Z68F')
+		expect(screen.queryByText(/Ask them for a new one/)).not.toBeNull()
 	})
 })

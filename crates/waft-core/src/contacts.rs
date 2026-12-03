@@ -39,7 +39,10 @@ const CODE_LEN: usize = 8;
 const MAX_PAIR_REQUESTS: usize = 4;
 /// Wrong invite tokens tolerated before every open invite is withdrawn.
 const MAX_WRONG_TOKENS: u32 = 20;
-const PAIR_LINK_PREFIX: &str = "waft://pair#";
+/// An https link, so a phone camera can open it: Android hands it to Waft
+/// (App Links), and without Waft it opens the web app. `pair_by_link` still
+/// takes the older `waft://pair#` links.
+const PAIR_LINK_PREFIX: &str = "https://usewaft.app/pair#";
 /// A Nearby request has no secret to use as a password: the codes the two users
 /// compare are what authenticate it (ADR 0005).
 const NEARBY_PASSWORD: &str = "waft/nearby";

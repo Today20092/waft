@@ -1,6 +1,8 @@
 'use client'
 
+import { motion } from 'motion/react'
 import type * as React from 'react'
+import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 export type ProgressCircleProps = {
@@ -61,15 +63,17 @@ export function ProgressCircle({
 					r={radius}
 					strokeWidth={strokeWidth}
 				/>
-				<circle
-					className="transition-[stroke-dashoffset] duration-700 ease-out motion-reduce:transition-none"
+				{/* A spring keeps its velocity when progress updates arrive mid-move; a CSS transition would restart each time. */}
+				<motion.circle
+					initial={false}
+					animate={{ strokeDashoffset: offset }}
+					transition={spring.smooth}
 					cx={size / 2}
 					cy={size / 2}
 					fill="none"
 					r={radius}
 					stroke={color}
 					strokeDasharray={circumference}
-					strokeDashoffset={offset}
 					strokeLinecap="round"
 					strokeWidth={strokeWidth}
 				/>

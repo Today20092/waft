@@ -8,6 +8,7 @@ import {
 	MusicNoteIcon,
 	VideoIcon,
 } from '@phosphor-icons/react'
+import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 
 // Colour-coded type tiles: recognisable at a glance in a short list.
@@ -67,6 +68,7 @@ function TypeTile({ name, folder }: { name: string; folder?: boolean }) {
 }
 
 import { Button } from '@/components/ui/button'
+import { spring } from '@/lib/motion'
 
 export interface Item {
 	name: string
@@ -91,7 +93,12 @@ export function SelectionCard({
 }) {
 	const shown = items.slice(0, 3)
 	return (
-		<section className="rounded-3xl bg-muted/60">
+		<motion.section
+			initial={{ opacity: 0, y: 16, scale: 0.97 }}
+			animate={{ opacity: 1, y: 0, scale: 1 }}
+			transition={spring.bouncy}
+			className="rounded-3xl bg-muted/60"
+		>
 			<header className="flex items-center gap-3 px-4 pt-3 pb-1">
 				<div className="min-w-0 flex-1">
 					<div className="font-medium text-sm">{title}</div>
@@ -128,6 +135,6 @@ export function SelectionCard({
 					</li>
 				)}
 			</ul>
-		</section>
+		</motion.section>
 	)
 }
