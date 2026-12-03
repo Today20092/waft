@@ -1,0 +1,2 @@
+# LF everywhere: Biome checks LF, and shell scripts break with CRLF.
+* text=auto eol=lf

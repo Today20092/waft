@@ -23,13 +23,13 @@ The site in `site/` reads one way: a **page** picks a **layout** and lists **sec
 | components | ui, data             |
 | ui         | data                 |
 
-Never import upward (a ui primitive importing a section) or sideways between sections.
+Imports point down this table only; two sections share code through a component, not through each other.
 
 ## Rules
 
 - Extract a component when a second caller needs it or when a section passes ~200 lines of markup and motion; otherwise keep it in the section.
-- Colours come from the tokens in `global.css`, which copy `docs/brand/tokens.css`. Don't add new colours; mix existing ones with `color-mix()`.
-- Icons: add a name to the extraction list (see the comment in `data/icons.ts`) and re-extract; don't paste SVGs into sections.
+- Colours come from the tokens in `global.css`, which copy `docs/brand/tokens.css`; make a new shade by mixing tokens with `color-mix()`.
+- Icons: add a name to the extraction list (see the comment in `data/icons.ts`), re-extract, and render it with `<Icon>`.
 - Motion uses the springs in `global.css` (`--spring-smooth`, `--spring-snappy`, `--spring-bouncy`, sampled from the app's `src/lib/motion.ts`). Put movement inside `@media (prefers-reduced-motion: no-preference)` so the static frame is the default, and give anything that loops longer than 5 s a pause button.
 - Section-scoped styles reach child components (`scopedStyleStrategy: 'class'` in `astro.config.mjs`), so a section may style the `<Icon class="…">` it renders.
 

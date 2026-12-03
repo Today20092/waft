@@ -1,0 +1,57 @@
+# Android
+
+Read this before building, installing, signing or testing the Android app. App ID `app.usewaft.android`; the Gradle project is `src-tauri/gen/android`.
+
+## Setup
+
+Needs JDK 21 (`JAVA_HOME`), the Android SDK with NDK, the Rust targets (`rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`) and, on Windows, Developer Mode (the Tauri CLI symlinks the `.so` into `jniLibs`). Set these as well as the variables in `AGENTS.md` → Build and test (Git Bash; use the NDK version under `ndk/`, CI pins 28.2.13676358):
+
+```sh
+export ANDROID_HOME="$(cygpath -m "$LOCALAPPDATA")/Android/Sdk"
+export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+```
+
+## Build, install, test on a phone
+
+`scripts/android-debug.sh` does each step; run it instead of raw `adb`/Gradle commands. `WAFT_DEVICE=<serial or ip:port>` picks the phone when several are attached.
+
+| Step      | Does                                                                        |
+| --------- | --------------------------------------------------------------------------- |
+| `build`   | debug APK for phones (`aarch64`)                                            |
+| `install` | goes to the home screen, then `adb install -r`                              |
+| `run`     | force-stops, launches, prints the pid                                       |
+| `logs`    | streams the app's logcat (follows its uid across restarts) to `.waft-logs/` |
+| `shot`    | screenshot, shrunk to 720 px wide, path printed: read that file             |
+| `pull`    | the app's own log, crash dumps and a screenshot                             |
+
+- All four ABIs: `pnpm tauri android build --debug --apk`; `--target x86_64` for the emulator. The APK lands in `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` whichever targets you pick.
+- Version name and code come from `version` in `src-tauri/tauri.conf.json` (code = major × 1000000 + minor × 1000 + patch).
+- Afterwards delete the Gradle output under `src-tauri/gen/android`: `app/build`, `app/src/main/jniLibs`, `build`, `buildSrc/build`, `buildSrc/.gradle` and `.gradle`. Leave the shared `CARGO_TARGET_DIR`. `git clean -X` there also deletes `keystore.properties`, so delete those folders by name.
+
+## Device gotchas
+
+- **Samsung kills Waft on install while it is in front** (#45). `install` presses Home first for this reason.
+- **A phone VPN breaks Nearby.** Under a full-tunnel VPN (the owner's test phone runs Tailscale, which also carries their remote session: leave it on), Android refuses multicast, so mDNS and LocalSend discovery fail with EPERM, and LAN traffic goes through the tunnel, so control messages can lag 30–90 s (#44). Treat Nearby failures and slow pairing on that phone as the VPN until shown otherwise.
+- **Wireless debugging works over Tailscale**: `adb connect <phone tailscale IP>:<port>`, the port shown on the phone's Wireless debugging screen (it changes).
+- **Debug builds expose WebView DevTools**: `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>`, then call `window.__TAURI_INTERNALS__.invoke(...)`. Release builds have none; drive them with `adb shell input tap`/`keyevent` and `shot`.
+- **Screenshots need the phone unlocked**; ask the owner. In Git Bash, prefix `adb shell` commands that take `/sdcard/...` paths with `MSYS_NO_PATHCONV=1`.
+- **The photo picker shows the owner's personal files.** Test pickers with files you pushed yourself (`adb push`).
+- **A second desktop instance** for two-device tests needs `WAFT_DATA_DIR=<empty folder>` and its own `WEBVIEW2_USER_DATA_FOLDER`; add `--remote-debugging-port` through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to drive it.
+
+## Background service
+
+`PresenceService` is one foreground service with two types. `connectedDevice` keeps the endpoint reachable while the device has Contacts or is discoverable. `dataSync` is added only while a Transfer runs (core `Platform::keep_alive`), with a partial wake lock (6 h timeout as a safety net) and a high-perf Wi-Fi lock so transfers continue with the screen off. Android 15+ allows `dataSync` 6 h a day; `onTimeout` drops the type and the locks.
+
+Play Console: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
+
+## Release signing
+
+`pnpm tauri android build --apk` writes to `.../apk/universal/release/`. It signs (`app-universal-release.apk`) when these are set, and otherwise writes `app-universal-release-unsigned.apk`: `WAFT_KEYSTORE_PATH` (absolute), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. Each is read from the environment, else from the same name in `src-tauri/gen/android/keystore.properties` (git-ignored; forward slashes in paths). Check a signed APK with `"$ANDROID_HOME/build-tools/<version>/apksigner.bat" verify --print-certs <apk>`.
+
+The keystore lives outside the repo and the owner backs it up: every update must be signed with the same key. Create the upload keystore only when the owner asks:
+
+```sh
+keytool -genkeypair -v -keystore <folder>/waft-upload.jks -alias waft-upload -keyalg RSA -keysize 4096 -validity 10000
+```
+
+`site/public/.well-known/assetlinks.json` holds the release key's fingerprint for App Links; add Play's app-signing key there if Play re-signs.
