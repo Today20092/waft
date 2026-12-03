@@ -13,32 +13,44 @@ use tauri::AppHandle;
 use tauri_specta::Event;
 #[cfg(desktop)]
 use waft_core::Core;
-use waft_core::SendItem;
+use waft_core::{ContactId, SendItem};
 
 /// Items dropped on the window or shared from another app, ready to send.
-#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-pub struct ExternalItems(pub Vec<SendItem>);
+/// `to` is set when the share picked one of my devices in Android's share
+/// sheet (Direct Share): send straight to it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, Event)]
+pub struct ExternalItems {
+    pub items: Vec<SendItem>,
+    pub to: Option<ContactId>,
+}
 
 /// Items that arrived before the UI first asked (a share that launched the
 /// app). `None` once the UI has taken them; from then on events suffice.
-static PENDING: Mutex<Option<Vec<SendItem>>> = Mutex::new(Some(Vec::new()));
+static PENDING: Mutex<Option<ExternalItems>> = Mutex::new(Some(ExternalItems {
+    items: Vec::new(),
+    to: None,
+}));
 
-pub fn offer(app: Option<&AppHandle>, items: Vec<SendItem>) {
+pub fn offer(app: Option<&AppHandle>, items: Vec<SendItem>, to: Option<ContactId>) {
     if items.is_empty() {
         return;
     }
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     match (pending.as_mut(), app) {
         (None, Some(app)) => {
-            let _ = ExternalItems(items).emit(app);
+            let _ = ExternalItems { items, to }.emit(app);
         }
-        (Some(buffer), _) => buffer.extend(items),
+        (Some(buffer), _) => {
+            buffer.items.extend(items);
+            // The latest share decides where they go.
+            buffer.to = to;
+        }
         (None, None) => {}
     }
 }
 
 /// Everything buffered so far. After this call new items arrive only as events.
-pub fn take() -> Vec<SendItem> {
+pub fn take() -> ExternalItems {
     PENDING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -87,5 +99,5 @@ pub async fn offer_paths(app: AppHandle, core: Arc<Core>, paths: Vec<PathBuf>) {
             Err(err) => eprintln!("waft: dropped item skipped: {err}"),
         }
     }
-    offer(Some(&app), items);
+    offer(Some(&app), items, None);
 }
