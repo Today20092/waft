@@ -319,6 +319,19 @@ export function ContactDetailPage({
 					<Button type="submit" className="rounded-full">
 						{t('contacts.save')}
 					</Button>
+					{device.renamed && (
+						<Button
+							type="button"
+							variant="ghost"
+							className="w-full rounded-full"
+							onClick={() => {
+								setEditing(false)
+								void client.clearContactNickname(device.id).catch(fail)
+							}}
+						>
+							{t('contacts.useOwnName')}
+						</Button>
+					)}
 				</form>
 			) : null}
 			<SettingsList
@@ -326,8 +339,15 @@ export function ContactDetailPage({
 					{
 						kind: 'value',
 						label: t('contacts.nameOnDevice'),
+						description:
+							device.renamed && device.ownName && device.ownName !== device.name
+								? t('contacts.ownName', { name: device.ownName })
+								: undefined,
 						value: device.name,
-						onClick: () => setEditing(true),
+						onClick: () => {
+							setName(device.name)
+							setEditing(true)
+						},
 					},
 					{
 						kind: 'toggle',

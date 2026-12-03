@@ -382,6 +382,9 @@ impl WaftCore {
                         &from_js::<String>(arg(1))?,
                     ))
                 }
+                "clearContactNickname" => {
+                    settle(core.clear_contact_nickname(&from_js::<ContactId>(arg(0))?))
+                }
                 "setContactTrusted" => {
                     settle(core.set_contact_trusted(
                         &from_js::<ContactId>(arg(0))?,
