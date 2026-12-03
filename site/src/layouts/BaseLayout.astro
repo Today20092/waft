@@ -121,6 +121,10 @@ const canonical = new URL(Astro.url.pathname, site.url)
 	.foot .foot-brand {
 		font-size: 1.25rem;
 		margin-right: auto;
+		/* On phones the links take their own row under the mark. */
+		@media (max-width: 30rem) {
+			flex-basis: 100%;
+		}
 		color: var(--foreground);
 	}
 	.foot a {

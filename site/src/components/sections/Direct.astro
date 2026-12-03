@@ -34,8 +34,8 @@ import Seed from '@/components/ui/Seed.astro'
 				<div class="scene no-account" aria-hidden="true">
 					<div class="form">
 						<i></i><i></i><b></b>
+						<span class="strike"></span>
 					</div>
-					<span class="strike"></span>
 				</div>
 				<span>No account</span>
 			</li>
@@ -63,7 +63,7 @@ import Seed from '@/components/ui/Seed.astro'
 		container-type: inline-size;
 		border-radius: 2rem;
 		background: var(--surface-tint);
-		padding: clamp(2rem, 6vw, 4.5rem);
+		padding: clamp(1.5rem, 6vw, 4.5rem);
 	}
 
 	/* The diagram: phone ── seed ──> laptop, with the cloud detour struck out above it. */
@@ -157,11 +157,12 @@ import Seed from '@/components/ui/Seed.astro'
 		padding: 0;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
-		gap: 2.5rem;
+		gap: 1.25rem;
 		max-width: 56rem;
 		margin-inline: auto;
 		@container (min-width: 40rem) {
 			grid-template-columns: repeat(3, minmax(0, 1fr));
+			gap: 2.5rem;
 		}
 	}
 	.promises li {
@@ -197,6 +198,7 @@ import Seed from '@/components/ui/Seed.astro'
 
 	/* No account: a sign-up form, struck through. */
 	.form {
+		position: relative;
 		display: grid;
 		gap: 0.45rem;
 		width: 9.5rem;
@@ -204,9 +206,9 @@ import Seed from '@/components/ui/Seed.astro'
 		border-radius: 1rem;
 		background: var(--card);
 		box-shadow: var(--shadow-sheet);
-		opacity: 0.75;
 		i,
 		b {
+			opacity: 0.7;
 			height: 0.7rem;
 			border-radius: 0.35rem;
 			border: 1.5px solid var(--border);
@@ -219,11 +221,12 @@ import Seed from '@/components/ui/Seed.astro'
 	}
 	.strike {
 		position: absolute;
-		left: 50%;
+		/* Corner to corner of the card, a little past each edge. */
+		left: -4%;
 		top: 50%;
-		width: 11.5rem;
+		width: 108%;
 		height: 4px;
-		margin: -2px 0 0 -5.75rem;
+		margin-top: -2px;
 		border-radius: 2px;
 		background: var(--foreground);
 		rotate: -24deg;
@@ -264,7 +267,7 @@ import Seed from '@/components/ui/Seed.astro'
 		small {
 			position: absolute;
 			top: calc(100% + 0.35rem);
-			font-size: 0.75rem;
+			font-size: 0.8125rem;
 			font-weight: 600;
 			color: var(--muted-foreground);
 		}
