@@ -9,10 +9,8 @@ import type { IconName } from '@/data/icons'
 const promises: { icon: IconName; label: string }[] = [
 	{ icon: 'LockSimple', label: 'Encrypted end to end' },
 	{ icon: 'UserMinus', label: 'No account' },
-	{ icon: 'CloudSlash', label: 'No cloud copy' },
 	{ icon: 'ClockClockwise', label: 'Waits for offline devices' },
 	{ icon: 'ArrowsLeftRight', label: 'Works with LocalSend' },
-	{ icon: 'Code', label: 'Open source' },
 ]
 ---
 
@@ -31,7 +29,10 @@ const promises: { icon: IconName; label: string }[] = [
 				<span class="server"><Icon name="CloudSlash" weight="duotone" /></span>
 			</div>
 			<span class="end from"><Icon name="DeviceMobile" weight="duotone" /></span>
-			<span class="line"><span class="runner"><Seed class="runner-seed" /></span></span>
+			<span class="line">
+				<span class="relay"><Icon name="LockSimple" weight="duotone" /></span>
+				<span class="runner"><Seed class="runner-seed" /></span>
+			</span>
 			<span class="end to"><Icon name="Laptop" weight="duotone" /></span>
 		</div>
 
@@ -67,7 +68,7 @@ const promises: { icon: IconName; label: string }[] = [
 		gap: 1rem;
 		max-width: 46rem;
 		margin: 0 auto clamp(2.5rem, 6vw, 4rem);
-		padding-top: clamp(4.5rem, 12cqw, 7rem);
+		padding-top: clamp(3.5rem, 9cqw, 5rem);
 	}
 	.end {
 		display: grid;
@@ -86,13 +87,30 @@ const promises: { icon: IconName; label: string }[] = [
 		height: 4px;
 		border-radius: 2px;
 		background: var(--brand-gradient);
+		container-type: inline-size;
+	}
+	/* The relay a send may pass through: a padlock, because it carries sealed bytes it can't open. */
+	.relay {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		translate: -50% -50%;
+		display: grid;
+		place-items: center;
+		width: 2.25rem;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		border: 2px dashed color-mix(in oklab, var(--periwinkle) 60%, transparent);
+		background: var(--surface-tint);
+		color: var(--primary);
+		font-size: 1.1rem;
 	}
 	.runner {
 		position: absolute;
 		top: 50%;
-		left: 100%;
+		left: 0;
 		width: clamp(2rem, 5cqw, 2.75rem);
-		translate: -50% -60%;
+		translate: calc(100cqw - 50%) -60%;
 	}
 	.runner-seed {
 		display: block;
@@ -103,10 +121,10 @@ const promises: { icon: IconName; label: string }[] = [
 		position: absolute;
 		inset: 0 clamp(1.75rem, 4.5cqw, 2.5rem) auto;
 		height: calc(50% + clamp(2.25rem, 6cqw, 3.5rem));
-		border: 2px dashed color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+		border: 2px dashed color-mix(in oklab, var(--muted-foreground) 55%, transparent);
 		border-bottom: 0;
 		border-radius: 2.5rem 2.5rem 0 0;
-		opacity: 0.55;
+		opacity: 0.7;
 	}
 	.server {
 		position: absolute;
@@ -131,11 +149,10 @@ const promises: { icon: IconName; label: string }[] = [
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 2rem 1.5rem;
-		@container (min-width: 36rem) {
-			grid-template-columns: repeat(3, minmax(0, 1fr));
-		}
-		@container (min-width: 60rem) {
-			grid-template-columns: repeat(6, minmax(0, 1fr));
+		max-width: 52rem;
+		margin-inline: auto;
+		@container (min-width: 44rem) {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
 		}
 	}
 	.promises li {
@@ -189,10 +206,10 @@ const promises: { icon: IconName; label: string }[] = [
 	}
 	@keyframes run {
 		from {
-			left: 0%;
+			translate: -50% -60%;
 		}
 		to {
-			left: 100%;
+			translate: calc(100cqw - 50%) -60%;
 		}
 	}
 	@keyframes fade-detour {
@@ -200,7 +217,7 @@ const promises: { icon: IconName; label: string }[] = [
 			opacity: 1;
 		}
 		to {
-			opacity: 0.55;
+			opacity: 0.7;
 		}
 	}
 	@keyframes pop {

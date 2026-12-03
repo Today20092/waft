@@ -55,7 +55,7 @@ import Seed from '@/components/ui/Seed.astro'
 			<p class="what"><b>Trip photos</b><span class="saved">Saved to Photos</span></p>
 		</div>
 
-		<div class="fly-x"><div class="fly-y"><Seed class="flyer" color="#ffffff" /></div></div>
+		<div class="fly-x"><div class="fly-y"><Seed class="flyer" color="var(--on-gradient)" /></div></div>
 	</div>
 	<figcaption class="visually-hidden">
 		An animation of Waft's Send screen on a laptop. An album is picked, "My phone" is tapped, a seed flies
@@ -69,6 +69,8 @@ import Seed from '@/components/ui/Seed.astro'
 
 <script>
 	for (const demo of document.querySelectorAll<HTMLElement>('[data-demo]')) {
+		// Stop the loop while it is scrolled out of view; it costs nothing there.
+		new IntersectionObserver(([entry]) => demo.toggleAttribute('data-offscreen', !entry?.isIntersecting)).observe(demo)
 		const button = demo.querySelector<HTMLButtonElement>('[data-pause]')
 		button?.addEventListener('click', () => {
 			const paused = demo.toggleAttribute('data-paused')
@@ -315,10 +317,10 @@ import Seed from '@/components/ui/Seed.astro'
 		height: 100%;
 		path {
 			fill: none;
-			stroke: rgb(255 255 255 / 0.7);
+			stroke: rgb(255 255 255 / 0.8);
 			stroke-dasharray: 100;
 			stroke-linecap: round;
-			stroke-width: 0.4;
+			stroke-width: 0.55;
 			opacity: 0;
 		}
 	}
@@ -326,15 +328,16 @@ import Seed from '@/components/ui/Seed.astro'
 		position: absolute;
 		left: var(--sx);
 		top: var(--sy);
-		width: 8cqw;
-		margin: -4cqw 0 0 -4cqw;
+		width: 13cqw;
+		margin: -6.5cqw 0 0 -6.5cqw;
 		opacity: 0;
 		z-index: 2;
 	}
 	.flyer {
 		display: block;
 		width: 100%;
-		filter: drop-shadow(0 0.6cqw 0.8cqw rgb(27 31 59 / 0.25));
+		/* A thin dark edge keeps the white seed visible when it lands on the white phone. */
+		filter: drop-shadow(0 0 0.25cqw rgb(27 31 59 / 0.55)) drop-shadow(0 0.6cqw 0.8cqw rgb(27 31 59 / 0.25));
 	}
 
 	/* Phone-width scene: the laptop fills the width, the phone overlaps its lower right. */
@@ -423,8 +426,12 @@ import Seed from '@/components/ui/Seed.astro'
 			animation-iteration-count: infinite;
 			animation-fill-mode: both;
 		}
-		[data-paused] .stage * {
+		[data-paused] .stage *,
+		[data-offscreen] .stage * {
 			animation-play-state: paused;
+		}
+		.ring {
+			animation-name: ring-pop;
 		}
 		.file {
 			animation-name: file-in;
@@ -514,26 +521,27 @@ import Seed from '@/components/ui/Seed.astro'
 			translate: 0 0.6em;
 		}
 		24%,
-		60% {
+		63% {
 			opacity: 1;
 			translate: 0;
 		}
-		63%,
+		66%,
 		100% {
 			opacity: 0;
 			translate: 0 -0.6em;
 		}
 	}
+
 	@keyframes sent {
 		0%,
-		62% {
+		65% {
 			opacity: 0;
 			scale: 0.6;
 		}
-		63% {
+		66% {
 			animation-timing-function: var(--spring-bouncy);
 		}
-		68%,
+		71%,
 		92% {
 			opacity: 1;
 			scale: 1;
@@ -543,6 +551,7 @@ import Seed from '@/components/ui/Seed.astro'
 			opacity: 0;
 		}
 	}
+
 	@keyframes trail {
 		0%,
 		22% {
@@ -574,11 +583,13 @@ import Seed from '@/components/ui/Seed.astro'
 			opacity: 1;
 			scale: 1;
 		}
-		48% {
+		/* Lands in the ring's centre, then sinks into it as the ring starts to fill. */
+		50% {
 			opacity: 1;
-			scale: 0.7;
+			translate: var(--dx) 0;
+			scale: 0.75;
 		}
-		50%,
+		55%,
 		100% {
 			opacity: 0;
 			translate: var(--dx) 0;
@@ -632,16 +643,16 @@ import Seed from '@/components/ui/Seed.astro'
 	}
 	@keyframes ring {
 		0%,
-		26% {
+		50% {
 			stroke-dashoffset: 100;
 			stroke: var(--periwinkle);
 			animation-timing-function: cubic-bezier(0.3, 0.1, 0.3, 1);
 		}
-		60% {
+		63% {
 			stroke-dashoffset: 0;
 			stroke: var(--periwinkle);
 		}
-		64%,
+		66%,
 		92% {
 			stroke-dashoffset: 0;
 			stroke: var(--mint);
@@ -653,6 +664,22 @@ import Seed from '@/components/ui/Seed.astro'
 			opacity: 0;
 		}
 	}
+
+	@keyframes ring-pop {
+		0%,
+		63% {
+			scale: 1;
+		}
+		64% {
+			scale: 0.92;
+			animation-timing-function: var(--spring-bouncy);
+		}
+		73%,
+		100% {
+			scale: 1;
+		}
+	}
+
 	@keyframes ring-file {
 		0%,
 		24% {
@@ -660,27 +687,28 @@ import Seed from '@/components/ui/Seed.astro'
 			scale: 0.7;
 		}
 		30%,
-		58% {
+		60% {
 			opacity: 1;
 			scale: 1;
 		}
-		62%,
+		64%,
 		100% {
 			opacity: 0;
 			scale: 0.6;
 		}
 	}
+
 	@keyframes done-pop {
 		0%,
-		61% {
+		63% {
 			opacity: 0;
 			scale: 0.4;
 		}
-		62% {
+		64% {
 			opacity: 1;
 			animation-timing-function: var(--spring-bouncy);
 		}
-		70%,
+		72%,
 		92% {
 			opacity: 1;
 			scale: 1;
@@ -691,14 +719,15 @@ import Seed from '@/components/ui/Seed.astro'
 			scale: 1;
 		}
 	}
+
 	@keyframes saved {
 		0%,
-		64% {
+		66% {
 			opacity: 0;
 			translate: 0 0.6em;
 			animation-timing-function: var(--spring-smooth);
 		}
-		70%,
+		72%,
 		92% {
 			opacity: 1;
 			translate: 0;
@@ -708,4 +737,5 @@ import Seed from '@/components/ui/Seed.astro'
 			opacity: 0;
 		}
 	}
+
 </style>
