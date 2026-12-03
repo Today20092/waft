@@ -47,6 +47,8 @@ export const en = {
 	'sendScreen.codeWrong':
 		'Someone typed a wrong code. Codes work once, so make a new code.',
 	'shareLink.expires': 'Expires {time}',
+	'shareLink.copy': 'Copy',
+	'shareLink.copyFailed': "Couldn't copy",
 	'browserRelay.title': 'Browser transfers use a relay',
 	'browserRelay.body':
 		'In a browser, transfers always go through a relay, which only sees encrypted data. They may be slower than in the Waft app.',
@@ -219,11 +221,25 @@ export const en = {
 	'contacts.add.copyCode': 'Copy code',
 	'contacts.add.join': 'Add',
 	'contacts.add.copied': 'Copied',
+	'contacts.add.paste': 'Paste',
+	'contacts.add.connecting': 'Connecting…',
+	'contacts.add.finding': 'Looking for the other device…',
+	'contacts.add.stillFinding':
+		'Still looking. Keep Waft open on the other device, with this screen showing.',
+	'contacts.add.fromClipboard': 'Filled in from what you copied.',
+	'contacts.add.clipboardEmpty': "What you copied isn't a Waft code or link.",
+	'contacts.add.codeIncomplete': 'A code has 8 letters and numbers.',
+	'contacts.add.tryNewCode':
+		'Each code works once. Ask them for a new one, then try again.',
 	'contacts.add.added': '{name} added',
 	'externalLink.pairTitle': 'Pair with this invite?',
 	'externalLink.pairBody':
 		"Only pair with someone you know. They'll see when this device is online and can send you files.",
 	'externalLink.pair': 'Pair',
+	'externalLink.tryAgain': 'Try again',
+	'externalLink.openInApp': 'Open in the Waft app',
+	'externalLink.askAgain':
+		"An invite works once and for 10 minutes. If it's used up, ask for a new one.",
 	'contacts.add.deviceAdded': '{name} added to your devices',
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',

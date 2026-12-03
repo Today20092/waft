@@ -1,6 +1,8 @@
 import { UploadSimpleIcon } from '@phosphor-icons/react'
+import { motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
+import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 /**
@@ -21,21 +23,37 @@ export function DropTarget({
 }) {
 	const { t } = useTranslation()
 	return (
-		<section
+		// Swells a little while files hover over it, as if ready to catch them.
+		<motion.section
 			aria-label={t('sendScreen.dropLabel')}
+			animate={{ scale: dragging ? 1.02 : 1 }}
+			transition={spring.bouncy}
 			className={cn(
-				'flex flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed px-4 text-center',
+				'flex flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed px-4 text-center transition-colors',
 				compact ? 'py-5' : 'py-10',
 				dragging ? 'border-primary bg-primary/10' : 'border-border bg-muted/30'
 			)}
 		>
-			<UploadSimpleIcon
+			<motion.span
 				aria-hidden
-				className={cn(
-					'size-6',
-					dragging ? 'text-primary' : 'text-muted-foreground'
-				)}
-			/>
+				animate={dragging ? { y: [0, -5, 0] } : { y: 0 }}
+				transition={
+					dragging
+						? {
+								duration: 0.9,
+								repeat: Number.POSITIVE_INFINITY,
+								ease: 'easeInOut',
+							}
+						: spring.snappy
+				}
+			>
+				<UploadSimpleIcon
+					className={cn(
+						'size-6 transition-colors',
+						dragging ? 'text-primary' : 'text-muted-foreground'
+					)}
+				/>
+			</motion.span>
 			<p className="text-muted-foreground text-sm" aria-live="polite">
 				{dragging ? (
 					t('sendScreen.dropNow')
@@ -56,6 +74,6 @@ export function DropTarget({
 					{t('sendScreen.folder')}
 				</Button>
 			</div>
-		</section>
+		</motion.section>
 	)
 }

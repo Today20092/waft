@@ -520,6 +520,8 @@ pub fn run() {
     };
     let app = app
         .plugin(logging())
+        // Reads a copied pairing code or link so Add can offer it (the WebView's own clipboard read is unreliable).
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
