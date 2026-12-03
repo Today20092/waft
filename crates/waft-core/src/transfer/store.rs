@@ -1,0 +1,396 @@
+//! When an entry Transfer put in the blob store may go.
+//!
+//! Importing or receiving yields a [`Lease`] on the entries' hashes; sends and
+//! saves hold it. Sends of one file share one entry, so an entry stays until
+//! its last lease drops. Entries read through a held descriptor, and received
+//! files moved out of the store, are then deleted at once; the rest wait for
+//! GC. Partial downloads are kept by a named tag instead ([`Partial`]).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use iroh_blobs::api::{Store as Blobs, TempTag};
+use iroh_blobs::{Hash, HashAndFormat};
+use n0_future::StreamExt;
+
+use crate::error::{CoreError, Result};
+use crate::history::now_ms;
+use crate::platform::lock;
+
+/// Every live lease, per hash.
+#[derive(Clone, Default)]
+pub(crate) struct Leases(Arc<Mutex<HashMap<Hash, Held>>>);
+
+#[derive(Default)]
+struct Held {
+    leases: usize,
+    /// Delete the entry when its last lease drops.
+    doomed: bool,
+    /// Descriptors the entry reads through `/proc/self/fd/N`, the first one
+    /// in use. The numbers get reused and would then point at some other
+    /// file, so all stay open until the entry is gone.
+    #[cfg(not(target_family = "wasm"))]
+    files: Vec<std::fs::File>,
+}
+
+/// Keeps entries in the store until dropped; its temp tags keep GC off them.
+pub(crate) struct Lease {
+    leases: Leases,
+    blobs: Blobs,
+    tags: Vec<TempTag>,
+}
+
+impl Leases {
+    /// An empty lease; entries join it as they are added.
+    pub(crate) fn lease(&self, blobs: &Blobs) -> Lease {
+        Lease {
+            leases: self.clone(),
+            blobs: blobs.clone(),
+            tags: Vec::new(),
+        }
+    }
+
+    /// Saves a finished blob to `target`, moving the store's data file there
+    /// where it can (no second copy on disk), else copying it. Either way the
+    /// entry goes afterwards: at once, or when its last lease drops.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn move_out(
+        &self,
+        blobs: &Blobs,
+        hash: Hash,
+        target: &std::path::Path,
+    ) -> Result<()> {
+        use iroh_blobs::api::blobs::{ExportMode, ExportOptions};
+        let export = |mode| {
+            blobs
+                .export_with_opts(ExportOptions {
+                    hash,
+                    mode,
+                    target: target.to_owned(),
+                })
+                .finish()
+        };
+        let before = looked(target);
+        // iroh-blobs falls back to a copy only on Unix's cross-device error (18);
+        // Windows says 17, so any failed move is retried as a copy.
+        if export(ExportMode::TryReference).await.is_err() {
+            let size = match blobs.blobs().status(hash).await {
+                Ok(iroh_blobs::api::proto::BlobStatus::Complete { size }) => Some(size),
+                _ => None,
+            };
+            if !moved(before, looked(target), size) {
+                let _ = std::fs::remove_file(target);
+                export(ExportMode::Copy).await.map_err(CoreError::storage)?;
+            }
+        }
+        // The entry would point at the user's file, which they may move or edit
+        // before the same content arrives again (the store never deletes External files).
+        let leased = match lock(&self.0).get_mut(&hash) {
+            Some(held) => {
+                held.doomed = true;
+                true
+            }
+            None => false,
+        };
+        if !leased {
+            delete(blobs, vec![hash]).await;
+        }
+        Ok(())
+    }
+}
+
+impl Lease {
+    /// Adds the entry `tag` protects; returns its hash.
+    pub(crate) fn add(&mut self, tag: TempTag) -> Hash {
+        self.join(tag, |_| ())
+    }
+
+    /// Adds an entry the store reads through `file`'s descriptor: it stays
+    /// open, and the entry is deleted, when the hash's last lease drops.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn add_read_through(&mut self, tag: TempTag, file: std::fs::File) -> Hash {
+        self.join(tag, |held| {
+            held.doomed = true;
+            held.files.push(file);
+        })
+    }
+
+    fn join(&mut self, tag: TempTag, f: impl FnOnce(&mut Held)) -> Hash {
+        let hash = tag.hash();
+        let mut map = lock(&self.leases.0);
+        let held = map.entry(hash).or_default();
+        held.leases += 1;
+        f(held);
+        self.tags.push(tag);
+        hash
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut gone = Vec::new();
+        {
+            let mut map = lock(&self.leases.0);
+            for tag in &self.tags {
+                let hash = tag.hash();
+                let Some(held) = map.get_mut(&hash) else {
+                    continue;
+                };
+                held.leases -= 1;
+                if held.leases == 0
+                    && let Some(held) = map.remove(&hash)
+                    && held.doomed
+                {
+                    gone.push((hash, held));
+                }
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let blobs = self.blobs.clone();
+        n0_future::task::spawn(async move {
+            delete(&blobs, gone.iter().map(|(hash, _)| *hash).collect()).await;
+            // Descriptors close only once no entry reads them.
+            drop(gone);
+        });
+    }
+}
+
+/// Removes entries now, whatever tags protect them.
+async fn delete(blobs: &Blobs, hashes: Vec<Hash>) {
+    let options = iroh_blobs::api::proto::BlobDeleteRequest {
+        hashes,
+        force: true,
+    };
+    // Best effort: GC still removes whatever this misses.
+    let _ = blobs.blobs().delete_with_opts(options).await;
+}
+
+/// A file's length and last change, if it is there.
+#[cfg(not(target_family = "wasm"))]
+type Look = (u64, Option<std::time::SystemTime>);
+
+#[cfg(not(target_family = "wasm"))]
+fn looked(path: &std::path::Path) -> Option<Look> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()))
+}
+
+/// Whether a move that reported failure renamed the data file to the target
+/// anyway (and failed to record it): the target changed and holds the blob's
+/// full size. It is then the only copy, so the copy fallback must keep it.
+#[cfg(not(target_family = "wasm"))]
+fn moved(before: Option<Look>, after: Option<Look>, size: Option<u64>) -> bool {
+    after != before && after.zip(size).is_some_and(|((len, _), size)| len == size)
+}
+
+/// Partial downloads are tagged `waft-recv-<started ms>-<root>` and kept a week.
+const PARTIAL_TAG: &str = "waft-recv-";
+const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// A download's data, kept through restarts so a retry resumes.
+pub(crate) struct Partial {
+    name: String,
+    root: Hash,
+}
+
+impl Partial {
+    pub(crate) fn new(root: Hash) -> Self {
+        Self {
+            name: format!("{PARTIAL_TAG}{}-{root}", now_ms()),
+            root,
+        }
+    }
+
+    /// Keeps what arrives from now on, replacing older downloads of the root.
+    pub(crate) async fn keep(&self, blobs: &Blobs) -> Result<()> {
+        let root = self.root;
+        drop_partials(blobs, |_, r| r == root).await;
+        blobs
+            .tags()
+            .set(&self.name, HashAndFormat::hash_seq(root))
+            .await
+            .map_err(CoreError::storage)
+    }
+
+    /// Lets the data go: saved, or nothing to resume.
+    pub(crate) async fn release(&self, blobs: &Blobs) {
+        let _ = blobs.tags().delete(&self.name).await;
+    }
+}
+
+/// Drops partial downloads nobody resumed within a week.
+pub(crate) async fn sweep_partials(blobs: &Blobs) {
+    let cutoff = now_ms().saturating_sub(PARTIAL_KEEP_MS);
+    drop_partials(blobs, |started, _| started < cutoff).await;
+}
+
+/// The partial downloads kept, by content.
+#[cfg(test)]
+pub(crate) async fn partials(blobs: &Blobs) -> Vec<HashAndFormat> {
+    let Ok(list) = blobs.tags().list_prefix(PARTIAL_TAG).await else {
+        return Vec::new();
+    };
+    list.filter_map(|info| info.ok())
+        .map(|info| info.hash_and_format())
+        .collect()
+        .await
+}
+
+/// Deletes partial-download tags for which `drop(started_ms, root)` holds.
+async fn drop_partials(blobs: &Blobs, drop: impl Fn(u64, Hash) -> bool) {
+    let tags = &blobs.tags();
+    let Ok(list) = tags.list_prefix(PARTIAL_TAG).await else {
+        return;
+    };
+    let names: Vec<_> = list
+        .filter_map(|info| info.ok())
+        .map(|info| String::from_utf8_lossy(info.name.as_ref()).into_owned())
+        .collect()
+        .await;
+    for name in names {
+        let parsed = name
+            .strip_prefix(PARTIAL_TAG)
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(ms, root)| Some((ms.parse().ok()?, root.parse().ok()?)));
+        // Unreadable names are ours too (the prefix says so): drop them.
+        if parsed.is_none_or(|(ms, root)| drop(ms, root)) {
+            let _ = tags.delete(&name).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn gone(blobs: &Blobs, hash: Hash) -> bool {
+        for _ in 0..100 {
+            if !blobs.blobs().has(hash).await.unwrap() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn an_entry_read_through_a_descriptor_goes_with_its_last_lease() {
+        let store = iroh_blobs::store::mem::MemStore::new();
+        let (leases, body) = (Leases::default(), vec![7u8; 100_000]);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let send = |tag: TempTag, file: &str| {
+            let mut lease = leases.lease(&store);
+            lease.add_read_through(tag, std::fs::File::open(dir.join(file)).unwrap());
+            lease
+        };
+        let first = send(
+            store.add_bytes(body.clone()).temp_tag().await.unwrap(),
+            "Cargo.toml",
+        );
+        let second = send(
+            store.add_bytes(body).temp_tag().await.unwrap(),
+            "src/lib.rs",
+        );
+        let hash = first.tags[0].hash();
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            store.blobs().has(hash).await.unwrap(),
+            "the second send lost its entry"
+        );
+        // The entry reads the first send's descriptor: it must still be open.
+        let held = lock(&leases.0)[&hash].files[0].metadata().unwrap().len();
+        let first_len = std::fs::metadata(dir.join("Cargo.toml")).unwrap().len();
+        assert_eq!(held, first_len, "the first send's descriptor was closed");
+        drop(second);
+        assert!(gone(&store, hash).await, "the entry outlived both sends");
+        assert!(lock(&leases.0).is_empty(), "the descriptors stay open");
+    }
+
+    #[tokio::test]
+    async fn a_plain_entry_is_left_for_gc() {
+        let store = iroh_blobs::store::mem::MemStore::new();
+        let leases = Leases::default();
+        let mut lease = leases.lease(&store);
+        let hash = lease.add(store.add_bytes(vec![1u8; 100]).temp_tag().await.unwrap());
+        drop(lease);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(store.blobs().has(hash).await.unwrap());
+        assert!(lock(&leases.0).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_moved_out_receive_drops_its_entry_once_let_go() {
+        let store = iroh_blobs::store::mem::MemStore::new();
+        let leases = Leases::default();
+        let out = tempfile::tempdir().unwrap();
+        let target = out.path().join("got.bin");
+        let body = vec![3u8; 100_000];
+        let mut received = leases.lease(&store);
+        let hash = received.add(store.add_bytes(body.clone()).temp_tag().await.unwrap());
+        // Another holder (a send of the same content) keeps it past the save.
+        let mut sending = leases.lease(&store);
+        sending.add(store.add_bytes(body.clone()).temp_tag().await.unwrap());
+        leases.move_out(&store, hash, &target).await.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        drop(received);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(store.blobs().has(hash).await.unwrap(), "the send lost it");
+        drop(sending);
+        assert!(gone(&store, hash).await, "the moved entry stayed");
+
+        // Nobody holds it: it goes as soon as it is saved.
+        let again = out.path().join("again.bin");
+        let tag = store.add_bytes(body.clone()).temp_tag().await.unwrap();
+        leases.move_out(&store, tag.hash(), &again).await.unwrap();
+        assert!(!store.blobs().has(hash).await.unwrap());
+        assert_eq!(std::fs::read(&again).unwrap(), body);
+    }
+
+    #[test]
+    fn the_copy_fallback_keeps_a_target_the_move_filled() {
+        let then = Some(std::time::SystemTime::UNIX_EPOCH);
+        let now = Some(std::time::SystemTime::now());
+        // Renamed into place before failing: the only copy, keep it.
+        assert!(moved(None, Some((10, now)), Some(10)));
+        assert!(moved(Some((3, then)), Some((10, now)), Some(10)));
+        // Untouched, partial, or of unknown size: copy over it.
+        assert!(!moved(Some((10, then)), Some((10, then)), Some(10)));
+        assert!(!moved(None, Some((4, now)), Some(10)));
+        assert!(!moved(None, None, Some(10)));
+        assert!(!moved(None, Some((10, now)), None));
+    }
+
+    #[tokio::test]
+    async fn old_partial_downloads_are_swept() {
+        let store = iroh_blobs::store::mem::MemStore::new();
+        let tags = store.tags();
+        let root = Hash::new(b"partial");
+        let content = HashAndFormat::hash_seq(root);
+        let old = format!("{PARTIAL_TAG}1-{root}");
+        let fresh = Partial::new(root);
+        tags.set(&old, content).await.unwrap();
+        tags.set(&fresh.name, content).await.unwrap();
+        tags.set("waft-recv-garbage", content).await.unwrap();
+        sweep_partials(&store).await;
+        let left: Vec<String> = tags
+            .list()
+            .await
+            .unwrap()
+            .map(|t| String::from_utf8_lossy(t.unwrap().name.as_ref()).into_owned())
+            .collect()
+            .await;
+        assert_eq!(left, vec![fresh.name.clone()]);
+        assert_eq!(partials(&store).await, vec![content]);
+        fresh.release(&store).await;
+        assert!(partials(&store).await.is_empty());
+    }
+}

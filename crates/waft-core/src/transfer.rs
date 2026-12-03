@@ -50,6 +50,9 @@ use crate::settings::{Discoverability, DownloadDir};
 use crate::text::{display_name, safe_relative_path};
 use crate::wire::{self, OfferMsg, Reply, Request};
 
+mod store;
+use store::{Lease, Leases, Partial};
+
 /// Link and QR shares. The site serves the web app at this path, so a browser
 /// without Waft can open it; the fragment never reaches the server. Android
 /// opens it in the app (App Links); `waft://receive#` links still parse.
@@ -62,9 +65,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How much of a browser receive is handed to the page at a time.
 const SINK_CHUNK: usize = 1 << 20;
-/// Partial downloads are tagged `waft-recv-<started ms>-<root>` and kept a week.
-const PARTIAL_TAG: &str = "waft-recv-";
-const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Offers waiting for the user, in all and from one device.
 const MAX_OFFERS_WAITING: usize = 8;
 /// How long a send waits on a person at the other end (to answer an offer, or
@@ -294,9 +294,8 @@ pub(crate) struct Transfers {
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<String, usize>>,
-    /// Descriptors the store reads through `/proc/self/fd/N`, per hash.
-    #[cfg(not(target_family = "wasm"))]
-    descriptors: Descriptors,
+    /// Who still needs each store entry Transfer added.
+    leases: Leases,
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
@@ -332,8 +331,7 @@ impl Transfers {
             platform,
             running: Mutex::new(HashMap::new()),
             checking: Mutex::new(HashMap::new()),
-            #[cfg(not(target_family = "wasm"))]
-            descriptors: Descriptors::default(),
+            leases: Leases::default(),
             #[cfg(test)]
             link_lifetime: Mutex::new(LINK_LIFETIME),
         }
@@ -487,71 +485,14 @@ impl Transfers {
     }
 }
 
-/// Imported items, protected from garbage collection while this lives.
+/// Imported items, kept in the store while this lives.
 pub(crate) struct Content {
     pub(crate) root: Hash,
     pub(crate) items: Vec<ItemSummary>,
     total: u64,
-    _tags: Vec<TempTag>,
+    _lease: Lease,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
-    /// Entries read through descriptors held in `descriptors`: dropped with
-    /// them, since the numbers get reused and would then point at some other file.
-    #[cfg(not(target_family = "wasm"))]
-    by_descriptor: Vec<Hash>,
-    #[cfg(not(target_family = "wasm"))]
-    descriptors: Descriptors,
-    #[cfg(not(target_family = "wasm"))]
-    store: iroh_blobs::api::Store,
-}
-
-#[cfg(not(target_family = "wasm"))]
-impl Drop for Content {
-    fn drop(&mut self) {
-        let hashes = std::mem::take(&mut self.by_descriptor);
-        if hashes.is_empty() {
-            return;
-        }
-        // Release ours first, so `forget` sees only other holders' tags.
-        self._tags.clear();
-        let hashes: Vec<Hash> = hashes
-            .into_iter()
-            .filter(|hash| self.descriptors.release(hash))
-            .collect();
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            let store = self.store.clone();
-            rt.spawn(async move { forget(&store, hashes).await });
-        }
-    }
-}
-
-/// Open descriptors per hash. Sends of one file share one store entry, which
-/// reads the first send's `/proc/self/fd/N`, so every descriptor stays open
-/// until the last send of that hash ends.
-#[cfg(not(target_family = "wasm"))]
-#[derive(Clone, Default)]
-pub(crate) struct Descriptors(Arc<Mutex<HashMap<Hash, Vec<std::fs::File>>>>);
-
-#[cfg(not(target_family = "wasm"))]
-impl Descriptors {
-    fn hold(&self, hash: Hash, file: std::fs::File) {
-        lock(&self.0).entry(hash).or_default().push(file);
-    }
-
-    /// Lets go of one send's hold; true when it was the last.
-    fn release(&self, hash: &Hash) -> bool {
-        let mut map = lock(&self.0);
-        let Some(files) = map.get_mut(hash) else {
-            return true;
-        };
-        // Pop from the end: the first descriptor is the one the entry reads.
-        files.pop();
-        if files.is_empty() {
-            map.remove(hash);
-            return true;
-        }
-        false
-    }
 }
 
 /// A file sent from where it lies, and how it looked when imported.
@@ -789,13 +730,11 @@ impl Inner {
     pub(crate) async fn import(&self, items: &[SendItem]) -> Result<Content> {
         let store = &self.node.store;
         let mut collection = Collection::default();
-        let mut tags = Vec::new();
+        let mut lease = self.transfers.leases.lease(store);
         let mut summaries: Vec<ItemSummary> = Vec::new();
         let mut total = 0;
         let mut referenced = Vec::new();
         let mut chunked = 0;
-        #[cfg(not(target_family = "wasm"))]
-        let mut by_descriptor = Vec::new();
         // Two items with one name (two picked "a.jpg"s, a provider folder with
         // twins) would overwrite each other on arrival: later ones are numbered.
         let mut seen = std::collections::HashSet::new();
@@ -833,8 +772,7 @@ impl Inner {
                         .temp_tag()
                         .await
                         .map_err(CoreError::storage)?;
-                    collection.push(name.to_owned(), tag.hash());
-                    tags.push(tag);
+                    collection.push(name.to_owned(), lease.add(tag));
                 }
                 ItemData::Chunks { size: len, chunks } => {
                     // Only the browser streams chunks, into a store in wasm memory
@@ -848,8 +786,7 @@ impl Inner {
                     chunked = streamed;
                     size = len;
                     let tag = add_chunks(store, chunks).await?;
-                    collection.push(name.to_owned(), tag.hash());
-                    tags.push(tag);
+                    collection.push(name.to_owned(), lease.add(tag));
                 }
                 #[cfg(not(target_family = "wasm"))]
                 ItemData::File(file) => {
@@ -860,16 +797,11 @@ impl Inner {
                         Some(path) if !name.contains('/') => add_file(store, path).await.ok(),
                         _ => None,
                     };
-                    let tag = match in_place {
-                        Some(tag) => {
-                            self.transfers.descriptors.hold(tag.hash(), file);
-                            by_descriptor.push(tag.hash());
-                            tag
-                        }
-                        None => add_open_file(store, file).await?,
+                    let hash = match in_place {
+                        Some(tag) => lease.add_read_through(tag, file),
+                        None => lease.add(add_open_file(store, file).await?),
                     };
-                    collection.push(name.to_owned(), tag.hash());
-                    tags.push(tag);
+                    collection.push(name.to_owned(), hash);
                 }
                 ItemData::Path(path) => {
                     for (rel, file, len) in files_in(name, &path)? {
@@ -882,8 +814,7 @@ impl Inner {
                             stamp: before,
                         });
                         size += len;
-                        collection.push(rel, tag.hash());
-                        tags.push(tag);
+                        collection.push(rel, lease.add(tag));
                     }
                 }
             }
@@ -896,21 +827,13 @@ impl Inner {
                 }),
             }
         }
-        let root = collection.store(store).await.map_err(CoreError::storage)?;
-        let root_hash = root.hash();
-        tags.push(root);
+        let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
         Ok(Content {
-            root: root_hash,
+            root,
             items: summaries,
             total,
-            _tags: tags,
+            _lease: lease,
             referenced,
-            #[cfg(not(target_family = "wasm"))]
-            by_descriptor,
-            #[cfg(not(target_family = "wasm"))]
-            descriptors: self.transfers.descriptors.clone(),
-            #[cfg(not(target_family = "wasm"))]
-            store: store.clone(),
         })
     }
 
@@ -1776,10 +1699,12 @@ impl Inner {
             );
         };
         let work = async {
+            let store = &self.node.store;
             let mut collection = Collection::default();
-            let mut tags = Vec::new();
-            let (mut done, mut last) = (0, Instant::now());
-            while tags.len() < count {
+            // Held through the save, which drops each entry it moves out.
+            let mut lease = self.transfers.leases.lease(store);
+            let (mut done, mut last, mut files) = (0, Instant::now(), 0);
+            while files < count {
                 let next = timeout(PUSH_IDLE, pushed.recv())
                     .await
                     .map_err(|_| CoreError::network("the sending device stopped"))?;
@@ -1792,8 +1717,8 @@ impl Inner {
                         }
                     }
                     Some(Pushed::File { name, tag }) => {
-                        collection.push(name, tag.hash());
-                        tags.push(tag);
+                        collection.push(name, lease.add(tag));
+                        files += 1;
                     }
                     Some(Pushed::Failed(error)) => return Err(error),
                     // The sender cancelled.
@@ -1801,10 +1726,9 @@ impl Inner {
                 }
             }
             progress(total);
-            let store = &self.node.store;
-            let root = collection.store(store).await.map_err(CoreError::storage)?;
-            let saved = self.save(id, root.hash(), sink, save_cancel).await?;
-            drop((root, tags));
+            let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
+            let saved = self.save(id, root, sink, save_cancel).await?;
+            drop(lease);
             self.history.remember_saved(id, saved);
             Ok(true)
         };
@@ -1838,19 +1762,12 @@ impl Inner {
     ) -> TransferOutcome {
         let store = &self.node.store;
         let content = HashAndFormat::hash_seq(fetch.root);
-        // A named tag keeps partial data through restarts, so a retry resumes;
-        // its name carries the time, so a startup sweep can drop old ones.
-        let tag = format!("{PARTIAL_TAG}{}-{}", now_ms(), fetch.root);
+        let partial = Partial::new(fetch.root);
         let save_cancel = cancel.clone();
         // The browser's page sink, kept outside `work` so a failure can abort it.
         let opened: Mutex<Option<Arc<dyn FileSink>>> = Mutex::new(None);
         let work = async {
-            self.drop_partial_tags(|_, root| root == fetch.root).await;
-            store
-                .tags()
-                .set(&tag, content)
-                .await
-                .map_err(CoreError::storage)?;
+            partial.keep(store).await?;
             let conn = match fetch.conn.clone() {
                 Some(conn) => conn,
                 None => self.blob_conn(fetch.fallback.clone()).await?,
@@ -1865,7 +1782,7 @@ impl Inner {
                 *lock(&opened) = Some(out.clone());
                 self.stream_to_sink(&fetch, conn, &*out, save_cancel, report)
                     .await?;
-                let _ = store.tags().delete(&tag).await;
+                partial.release(store).await;
                 self.history.remember_saved(fetch.id, None);
                 return Ok(());
             }
@@ -1898,7 +1815,7 @@ impl Inner {
             self.report_progress(&fetch, fetch.total, report.as_deref_mut())
                 .await?;
             let saved = self.save(fetch.id, fetch.root, sink, save_cancel).await?;
-            let _ = store.tags().delete(&tag).await;
+            partial.release(store).await;
             self.history.remember_saved(fetch.id, saved);
             Ok(())
         };
@@ -1916,7 +1833,7 @@ impl Inner {
         // watches it too), so ask the flag, not which branch won.
         if result.is_err() && *cancel.borrow() {
             // Cancelled on purpose: nothing to resume, let the data go.
-            let _ = store.tags().delete(&tag).await;
+            partial.release(store).await;
             return TransferOutcome::Cancelled;
         }
         match result {
@@ -2070,33 +1987,15 @@ impl Inner {
         Ok(files)
     }
 
-    /// Deletes partial-download tags for which `drop(started_ms, root)` holds.
-    async fn drop_partial_tags(&self, drop: impl Fn(u64, Hash) -> bool) {
-        let tags = &self.node.store.tags();
-        let Ok(list) = tags.list_prefix(PARTIAL_TAG).await else {
-            return;
-        };
-        let names: Vec<_> = list
-            .filter_map(|info| info.ok())
-            .map(|info| String::from_utf8_lossy(info.name.as_ref()).into_owned())
-            .collect()
-            .await;
-        for name in names {
-            let parsed = name
-                .strip_prefix(PARTIAL_TAG)
-                .and_then(|rest| rest.split_once('-'))
-                .and_then(|(ms, root)| Some((ms.parse().ok()?, root.parse().ok()?)));
-            // Unreadable names are ours too (the prefix says so): drop them.
-            if parsed.is_none_or(|(ms, root)| drop(ms, root)) {
-                let _ = tags.delete(&name).await;
-            }
-        }
-    }
-
     /// Drops partial downloads nobody resumed within a week.
     pub(crate) async fn sweep_partials(&self) {
-        let cutoff = now_ms().saturating_sub(PARTIAL_KEEP_MS);
-        self.drop_partial_tags(|started, _| started < cutoff).await;
+        store::sweep_partials(&self.node.store).await;
+    }
+
+    /// The partial downloads kept, by content.
+    #[cfg(test)]
+    pub(crate) async fn partial_downloads(&self) -> Vec<HashAndFormat> {
+        store::partials(&self.node.store).await
     }
 
     /// A blob connection to the sender over the warm route, falling back to the
@@ -2247,7 +2146,8 @@ impl Inner {
                     std::fs::copy(&saved[i], &target).map_err(CoreError::storage)?;
                 }
                 None => {
-                    move_out(&self.node.store, *hash, &target).await?;
+                    let leases = &self.transfers.leases;
+                    leases.move_out(&self.node.store, *hash, &target).await?;
                     first.insert(*hash, saved.len());
                 }
             }
@@ -2586,71 +2486,6 @@ async fn add_file(store: &iroh_blobs::api::Store, path: std::path::PathBuf) -> R
         .map_err(CoreError::storage)
 }
 
-/// Saves a finished blob to `target`, moving the store's data file there
-/// where it can (no second copy on disk), else copying it. Either way the
-/// store keeps no copy of its own afterwards.
-#[cfg(not(target_family = "wasm"))]
-async fn move_out(
-    store: &iroh_blobs::api::Store,
-    hash: Hash,
-    target: &std::path::Path,
-) -> Result<()> {
-    use iroh_blobs::api::blobs::{ExportMode, ExportOptions};
-    let export = |mode| {
-        store
-            .export_with_opts(ExportOptions {
-                hash,
-                mode,
-                target: target.to_owned(),
-            })
-            .finish()
-    };
-    let looked = |path: &std::path::Path| {
-        std::fs::metadata(path)
-            .ok()
-            .map(|m| (m.len(), m.modified().ok()))
-    };
-    let before = looked(target);
-    // iroh-blobs falls back to a copy only on Unix's cross-device error (18);
-    // Windows says 17, so any failed move is retried as a copy.
-    if export(ExportMode::TryReference).await.is_err() {
-        // A move can rename the data file and then fail to record it: `target`
-        // then holds the only copy, so delete only a missing or partial one.
-        let size = match store.blobs().status(hash).await {
-            Ok(iroh_blobs::api::proto::BlobStatus::Complete { size }) => Some(size),
-            _ => None,
-        };
-        let after = looked(target);
-        let moved = after != before && after.zip(size).is_some_and(|((len, _), size)| len == size);
-        if !moved {
-            let _ = std::fs::remove_file(target);
-            export(ExportMode::Copy).await.map_err(CoreError::storage)?;
-        }
-    }
-    // Drop the entry now: it would point at the user's file, which they may move or edit
-    // before the same content arrives again (the store never deletes External files).
-    forget(store, [hash]).await;
-    Ok(())
-}
-
-/// Removes entries from the store at once, unless another send still holds
-/// one through a temp tag (two sends of the same file share its entry).
-#[cfg(not(target_family = "wasm"))]
-async fn forget(store: &iroh_blobs::api::Store, hashes: impl IntoIterator<Item = Hash>) {
-    let held: std::collections::HashSet<Hash> = match store.tags().list_temp_tags().await {
-        Ok(tags) => tags.map(|t| t.hash).collect().await,
-        // Unsure who holds what: keep everything, GC removes it later.
-        Err(_) => return,
-    };
-    let hashes = hashes.into_iter().filter(|h| !held.contains(h)).collect();
-    let options = iroh_blobs::api::proto::BlobDeleteRequest {
-        hashes,
-        force: true,
-    };
-    // Best effort: GC still removes whatever this misses.
-    let _ = store.blobs().delete_with_opts(options).await;
-}
-
 /// Writes a finished blob into `file`, a megabyte at a time.
 #[cfg(not(target_family = "wasm"))]
 async fn write_blob(
@@ -2746,80 +2581,6 @@ async fn add_file(_: &iroh_blobs::api::Store, _: std::path::PathBuf) -> Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn sent_content_drops_the_entries_it_read_through_descriptors() {
-        let store = iroh_blobs::store::mem::MemStore::new();
-        let body = vec![7u8; 100_000];
-        let tag = store.add_bytes(body).temp_tag().await.unwrap();
-        let hash = tag.hash();
-        let content = Content {
-            root: hash,
-            items: Vec::new(),
-            total: 0,
-            _tags: vec![tag],
-            referenced: Vec::new(),
-            by_descriptor: vec![hash],
-            descriptors: Descriptors::default(),
-            store: (*store).clone(),
-        };
-        drop(content);
-        for _ in 0..100 {
-            if !store.blobs().has(hash).await.unwrap() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the descriptor's entry is still in the store");
-    }
-
-    #[tokio::test]
-    async fn overlapping_sends_of_one_file_keep_its_entry_until_both_end() {
-        let store = iroh_blobs::store::mem::MemStore::new();
-        let body = vec![7u8; 100_000];
-        let descriptors = Descriptors::default();
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let send = |tag: TempTag, file: &str| {
-            descriptors.hold(tag.hash(), std::fs::File::open(dir.join(file)).unwrap());
-            Content {
-                root: tag.hash(),
-                items: Vec::new(),
-                total: 0,
-                by_descriptor: vec![tag.hash()],
-                _tags: vec![tag],
-                referenced: Vec::new(),
-                descriptors: descriptors.clone(),
-                store: (*store).clone(),
-            }
-        };
-        let first = send(
-            store.add_bytes(body.clone()).temp_tag().await.unwrap(),
-            "Cargo.toml",
-        );
-        let second = send(
-            store.add_bytes(body).temp_tag().await.unwrap(),
-            "src/lib.rs",
-        );
-        let hash = first.root;
-        drop(first);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            store.blobs().has(hash).await.unwrap(),
-            "the second send lost its entry"
-        );
-        // The entry reads the first send's descriptor: it must still be open.
-        let held = lock(&descriptors.0)[&hash][0].metadata().unwrap().len();
-        let first_len = std::fs::metadata(dir.join("Cargo.toml")).unwrap().len();
-        assert_eq!(held, first_len, "the first send's descriptor was closed");
-        drop(second);
-        for _ in 0..100 {
-            if !store.blobs().has(hash).await.unwrap() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the entry outlived both sends");
-    }
 
     struct NoPlatform;
 
