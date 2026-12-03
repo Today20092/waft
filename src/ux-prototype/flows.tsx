@@ -98,7 +98,7 @@ const S = (
 		{label}
 	</Button>
 )
-const url = 'https://dashbeam.app/r/k7f2-9qxa-hold'
+const url = 'https://usewaft.app/r/k7f2-9qxa-hold'
 const sendIdle = (
 	<ScreenShell title="Send">
 		<FaceRow label="Send to" contacts={everyone} add="Add" />
@@ -400,7 +400,7 @@ export const flows: Flow[] = [
 				id: 'context-menu',
 				label: 'Desktop right-click',
 				screen: osMenu(
-					'Send with DashBeam',
+					'Send with Waft',
 					'Right-click files in Explorer or Finder. Picking a face sends straight away, with Undo.'
 				),
 			},
@@ -408,7 +408,7 @@ export const flows: Flow[] = [
 				id: 'tray',
 				label: 'Tray menu',
 				screen: osMenu(
-					'DashBeam · send clipboard files to',
+					'Waft · send clipboard files to',
 					'Recent contacts in the tray or menu bar.'
 				),
 			},
@@ -454,7 +454,7 @@ export const flows: Flow[] = [
 				'Add them as a contact instead.',
 			],
 			[
-				'The link, and that DashBeam must stay open.',
+				'The link, and that Waft must stay open.',
 				'Copy link',
 				'Closed/expired → new link, same files.',
 			],
@@ -475,7 +475,7 @@ export const flows: Flow[] = [
 				label: 'Link sheet',
 				screen: (
 					<SheetPreview title="Share a link" behind={sendIdle}>
-						<ShareLink url={url} note="Keep DashBeam open until they finish." />
+						<ShareLink url={url} note="Keep Waft open until they finish." />
 						<div className="flex gap-2 *:flex-1 *:rounded-full">
 							{S('Stop')}
 							{P('Copy link')}
@@ -506,7 +506,7 @@ export const flows: Flow[] = [
 				screen: (
 					<SheetPreview title="Downloaded" behind={sendIdle}>
 						<p className="text-sm">
-							Sam’s Pixel got 1 folder, 3 files. You can close DashBeam now.
+							Sam’s Pixel got 1 folder, 3 files. You can close Waft now.
 						</p>
 						<div className="flex items-center gap-3 rounded-3xl bg-muted/60 p-3">
 							<ContactFace contact={sam} size={44} showLabel={false} />
@@ -527,7 +527,7 @@ export const flows: Flow[] = [
 				screen: (
 					<ScreenShell title="Link stopped" back action={P('New link')}>
 						<StatusNotice tone="error" title="This link no longer works">
-							DashBeam closed before anyone finished. Nothing was sent.
+							Waft closed before anyone finished. Nothing was sent.
 						</StatusNotice>
 					</ScreenShell>
 				),
@@ -572,8 +572,8 @@ export const flows: Flow[] = [
 					<SheetPreview title="Add a contact" behind={sendIdle}>
 						{addTabs('qr')}
 						<ShareLink
-							url="https://dashbeam.app/add/7Q2M-PX4K"
-							note="Ask them to scan this with DashBeam."
+							url="https://usewaft.app/add/7Q2M-PX4K"
+							note="Ask them to scan this with Waft."
 						/>
 					</SheetPreview>
 				),
@@ -661,7 +661,7 @@ export const flows: Flow[] = [
 					<SheetPreview title="Add a contact" behind={sendIdle}>
 						{addTabs('link')}
 						<ShareLink
-							url="https://dashbeam.app/add/QX8D-22LM"
+							url="https://usewaft.app/add/QX8D-22LM"
 							note="Works once, for 10 minutes. Send it in any chat."
 						/>
 					</SheetPreview>
@@ -806,7 +806,7 @@ export const flows: Flow[] = [
 				screen: (
 					<SheetPreview title="Add my device" behind={contactsBehind}>
 						<ShareLink
-							url="https://dashbeam.app/mine/9F3K-T7QA"
+							url="https://usewaft.app/mine/9F3K-T7QA"
 							note="On your other device: Add device → Scan."
 						/>
 					</SheetPreview>
@@ -870,7 +870,7 @@ export const flows: Flow[] = [
 							<div className="text-sm">
 								<div className="font-medium">1 folder, 3 files</div>
 								<div className="text-muted-foreground">
-									1.6 GB · saves to Downloads/DashBeam
+									1.6 GB · saves to Downloads/Waft
 								</div>
 							</div>
 						</div>
@@ -927,7 +927,7 @@ export const flows: Flow[] = [
 							/>
 						</div>
 						<p className="text-center text-sm">
-							1 folder, 3 files from Sara · Downloads/DashBeam
+							1 folder, 3 files from Sara · Downloads/Waft
 						</p>
 					</ScreenShell>
 				),
@@ -972,14 +972,14 @@ export const flows: Flow[] = [
 				label: 'Receive tab (iOS note)',
 				screen: (
 					<ScreenShell title="Receive" nav="receive" action={P('Receive')}>
-						<StatusNotice tone="info" title="Keep DashBeam open to receive">
+						<StatusNotice tone="info" title="Keep Waft open to receive">
 							iPhone pauses apps in the background. Your contacts can still send
 							when you open it.
 						</StatusNotice>
 						<Input
 							className="rounded-full"
-							placeholder="Paste a DashBeam link"
-							aria-label="DashBeam link"
+							placeholder="Paste a Waft link"
+							aria-label="Waft link"
 						/>
 					</ScreenShell>
 				),
@@ -1160,8 +1160,7 @@ export const flows: Flow[] = [
 							]}
 						/>
 						<p className="text-center text-muted-foreground text-xs">
-							Sends automatically when you’re both online. Keep DashBeam
-							running.
+							Sends automatically when you’re both online. Keep Waft running.
 						</p>
 					</ScreenShell>
 				),
@@ -1356,7 +1355,7 @@ export const flows: Flow[] = [
 								{
 									kind: 'value',
 									label: 'Save to',
-									value: 'Downloads/DashBeam',
+									value: 'Downloads/Waft',
 								},
 								{ kind: 'toggle', label: 'Show me on nearby Wi-Fi', on: true },
 							]}
