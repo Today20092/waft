@@ -2888,12 +2888,14 @@ async fn a_file_edited_mid_send_fails_with_send_it_again() {
     let sent = b.core.send_one(vec![item], to).await.unwrap();
     let got = a.incoming().await;
     a.progress(&got).await;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(MIB as u64)
-        .unwrap();
+    // Overwrite the tail rather than truncate: Windows refuses to shrink a file
+    // the store has mapped (os error 1224).
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::End(-(MIB as i64))).unwrap();
+        file.write_all(&vec![0xA5; MIB]).unwrap();
+    }
     let TransferOutcome::Failed { error } = b.finished(&sent).await else {
         panic!("the send should fail");
     };
