@@ -1,9 +1,11 @@
+import { CheckIcon } from '@phosphor-icons/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import {
+	type Accent,
 	type Discoverability,
 	errorMessage,
 	type SettingsPatch,
@@ -13,7 +15,9 @@ import {
 	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
+import { ACCENTS } from '@/lib/accent'
 import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
+import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
 
 const LINKS = [
@@ -105,6 +109,56 @@ function UpdateRow() {
 		</div>
 	)
 }
+
+/** Six accent circles, each in the shade it takes in the current theme. */
+function AccentPicker({
+	value,
+	onChange,
+}: {
+	value: Accent
+	onChange: (accent: Accent) => void
+}) {
+	const { t } = useTranslation()
+	return (
+		<fieldset className="flex min-w-0 flex-col gap-3 rounded-3xl border-0 bg-muted/60 px-4 py-3.5">
+			<legend className="float-left font-medium text-sm">
+				{t('settingsScreen.accent')}
+			</legend>
+			<div className="flex flex-wrap gap-3">
+				{(Object.keys(ACCENTS) as Accent[]).map((accent) => (
+					<button
+						key={accent}
+						type="button"
+						aria-pressed={value === accent}
+						aria-label={t(ACCENT_LABELS[accent])}
+						onClick={() => onChange(accent)}
+						style={
+							{
+								'--swatch': ACCENTS[accent].light,
+								'--swatch-dark': ACCENTS[accent].dark,
+							} as React.CSSProperties
+						}
+						className={cn(
+							'grid size-9 place-items-center rounded-full bg-(--swatch) text-white ring-offset-2 ring-offset-background transition-shadow focus-visible:outline-2 focus-visible:outline-ring dark:bg-(--swatch-dark) dark:text-background',
+							value === accent && 'ring-2 ring-foreground'
+						)}
+					>
+						{value === accent && <CheckIcon weight="bold" className="size-4" />}
+					</button>
+				))}
+			</div>
+		</fieldset>
+	)
+}
+
+const ACCENT_LABELS = {
+	periwinkle: 'settingsScreen.accentPeriwinkle',
+	teal: 'settingsScreen.accentTeal',
+	green: 'settingsScreen.accentGreen',
+	orange: 'settingsScreen.accentOrange',
+	rose: 'settingsScreen.accentRose',
+	violet: 'settingsScreen.accentViolet',
+} as const satisfies Record<Accent, string>
 
 /** Version and project links. */
 function About() {
@@ -240,6 +294,10 @@ export function SettingsPage2() {
 							onChange: (value) => patch({ theme: value as Theme }),
 						},
 					]}
+				/>
+				<AccentPicker
+					value={settings.accent}
+					onChange={(accent) => patch({ accent })}
 				/>
 			</Group>
 			<Group label={t('settingsScreen.app')}>

@@ -45,7 +45,7 @@ pub use platform::FileStorage;
 pub use platform::{
     BoxFuture, DeviceKind, FileSink, ItemData, MemoryStorage, Notification, Platform, Storage,
 };
-pub use settings::{Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
+pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
     ReceiveSink, Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent,

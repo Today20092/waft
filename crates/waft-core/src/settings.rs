@@ -34,6 +34,19 @@ pub enum Theme {
     Dark,
 }
 
+/// The app's accent colour: buttons, highlights, progress. The UI holds the colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Accent {
+    #[default]
+    Periwinkle,
+    Teal,
+    Green,
+    Orange,
+    Rose,
+    Violet,
+}
+
 /// Where received files go.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -54,6 +67,7 @@ pub struct Settings {
     pub discoverability: Discoverability,
     pub download_dir: DownloadDir,
     pub theme: Theme,
+    pub accent: Accent,
     pub notifications: bool,
     /// Accept files from my own devices without asking.
     pub auto_accept_from_my_devices: bool,
@@ -68,6 +82,7 @@ impl Default for Settings {
             discoverability: Discoverability::default(),
             download_dir: DownloadDir::default(),
             theme: Theme::default(),
+            accent: Accent::default(),
             notifications: true,
             auto_accept_from_my_devices: true,
             photo: None,
@@ -83,6 +98,7 @@ pub struct SettingsPatch {
     pub discoverability: Option<Discoverability>,
     pub download_dir: Option<DownloadDir>,
     pub theme: Option<Theme>,
+    pub accent: Option<Accent>,
     pub notifications: Option<bool>,
     pub auto_accept_from_my_devices: Option<bool>,
     /// A new photo as an image data URL; an empty string removes it.
@@ -148,6 +164,9 @@ impl SettingsStore {
         if let Some(v) = patch.theme {
             next.theme = v;
         }
+        if let Some(v) = patch.accent {
+            next.accent = v;
+        }
         if let Some(v) = patch.notifications {
             next.notifications = v;
         }
@@ -194,10 +213,12 @@ mod tests {
             .patch(SettingsPatch {
                 device_name: Some("  Desk  ".into()),
                 discoverability: Some(Discoverability::ContactsOnly),
+                accent: Some(Accent::Rose),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(next.device_name, "Desk");
+        assert_eq!(next.accent, Accent::Rose);
         assert_eq!(next.discoverability, Discoverability::ContactsOnly);
         assert_eq!(rx.try_recv().unwrap(), CoreEvent::Settings(next.clone()));
 
