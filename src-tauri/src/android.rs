@@ -266,12 +266,17 @@ struct ShareTargets<'a> {
     targets: Vec<ShareTarget<'a>>,
 }
 
-/// Publishes my devices to Android's share sheet (Direct Share), so a share
+/// Publishes my devices and favourites to Android's share sheet (Direct Share), so a share
 /// can go straight to one. Called at start and whenever contacts change.
 pub fn set_share_targets(contacts: &[waft_core::Contact]) {
-    let targets = contacts
+    // My devices and favourite people; favourites rank first.
+    let mut picked: Vec<_> = contacts
         .iter()
-        .filter(|c| c.kind == waft_core::ContactKind::MyDevice && !c.blocked)
+        .filter(|c| (c.kind == waft_core::ContactKind::MyDevice || c.favorite) && !c.blocked)
+        .collect();
+    picked.sort_by_key(|c| !c.favorite);
+    let targets = picked
+        .into_iter()
         .map(|c| ShareTarget {
             id: &c.id.0,
             name: &c.name,

@@ -181,6 +181,8 @@ export const en = {
 	'contacts.lastSeen': 'Seen {when}',
 	'contacts.acceptsAutomatically': 'Accepts automatically',
 	'contacts.acceptWithoutAsking': 'Accept files without asking',
+	'contacts.favorite': 'Favourite',
+	'contacts.favoriteHint': 'First in Send and in your phone’s share menu.',
 	'contacts.isMyDevice': 'This is my device',
 	'contacts.isMyDeviceHint':
 		'My devices are listed first and can share settings.',

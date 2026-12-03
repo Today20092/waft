@@ -260,6 +260,12 @@ impl Core {
         self.inner.contacts.set_trusted(id, trusted)
     }
 
+    /// Pins a contact first in Send and in the share sheet.
+    pub fn set_contact_favorite(&self, id: &ContactId, favorite: bool) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.contacts.set_favorite(id, favorite)
+    }
+
     /// Marks a contact as one of my devices or someone else's.
     pub fn set_contact_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
         let _rt = self.rt();

@@ -17,6 +17,7 @@ export const commands = {
 	createInviteLink: (options?: InvokeOptions) => typedError<InviteLink, CoreError>(__TAURI_INVOKE("create_invite_link", undefined, options)),
 	renameContact: (id: ContactId, name: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("rename_contact", { id, name }, options)),
 	setContactTrusted: (id: ContactId, trusted: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_trusted", { id, trusted }, options)),
+	setContactFavorite: (id: ContactId, favorite: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_favorite", { id, favorite }, options)),
 	setContactKind: (id: ContactId, kind: ContactKind, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_kind", { id, kind }, options)),
 	setContactBlocked: (id: ContactId, blocked: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_blocked", { id, blocked }, options)),
 	forgetContact: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("forget_contact", { id }, options)),
@@ -114,6 +115,8 @@ export type Contact_Deserialize = {
 	deviceKind?: DeviceKind_Deserialize,
 	/**  The name was set here, so the contact's own profile name no longer replaces it. */
 	renamed?: boolean,
+	/**  Pinned first in Send and in the share sheet. */
+	favorite?: boolean,
 };
 
 export type Contact_Serialize = {
@@ -134,6 +137,8 @@ export type Contact_Serialize = {
 	deviceKind: DeviceKind_Serialize,
 	/**  The name was set here, so the contact's own profile name no longer replaces it. */
 	renamed: boolean,
+	/**  Pinned first in Send and in the share sheet. */
+	favorite: boolean,
 };
 
 /**
