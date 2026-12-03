@@ -10,7 +10,7 @@ import { errorMessage, useClient, useContacts, useMyDevice } from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
 import { squarePhoto, useMyPhoto } from '@/lib/photo'
-import { presenceLabel } from './contacts'
+import { contactStatus } from './contacts'
 
 /** My profile: name, photo, my devices, Add device. */
 export function MePage({ onBack }: { onBack?: () => void } = {}) {
@@ -164,9 +164,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 						: []),
 					...mine.map((d) => ({
 						contact: toFace(d),
-						status:
-							presenceLabel(d, t) +
-							(d.trusted ? ` · ${t('contacts.acceptsAutomatically')}` : ''),
+						status: contactStatus(d, t),
 					})),
 				]}
 			/>

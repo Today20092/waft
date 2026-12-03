@@ -1,4 +1,4 @@
-import { CheckIcon, PlusIcon } from '@phosphor-icons/react'
+import { CheckIcon, MoonIcon, PlusIcon } from '@phosphor-icons/react'
 import {
 	AnimatePresence,
 	motion,
@@ -6,6 +6,7 @@ import {
 	type Variants,
 } from 'motion/react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
+import { useTranslation } from '@/i18n'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
@@ -70,6 +71,8 @@ export function ContactFace({
 	showLabel?: boolean
 }) {
 	const reduce = useReducedMotion()
+	const { t } = useTranslation()
+	const badge = Math.max(12, Math.round(size * 0.2))
 	const ring = progress !== undefined
 	const delivered = ring && tone === 'success'
 	const ringColor = {
@@ -144,9 +147,31 @@ export function ContactFace({
 						</motion.span>
 					)}
 				</AnimatePresence>
-				{!selected && !delivered && contact.presence === 'online' && (
-					<span className="absolute right-0.5 bottom-0.5 size-3 rounded-full bg-success ring-2 ring-background" />
-				)}
+				{/* Presence is a dot, not a word: green when online, a moon when away. */}
+				{!selected &&
+					!delivered &&
+					(contact.presence === 'online' || contact.presence === 'offline') && (
+						<span
+							className={cn(
+								'absolute right-0 bottom-0 grid place-items-center rounded-full ring-2 ring-background',
+								contact.presence === 'online'
+									? 'bg-success'
+									: 'bg-muted text-muted-foreground'
+							)}
+							style={{ width: badge, height: badge }}
+						>
+							{contact.presence === 'offline' && (
+								<MoonIcon weight="fill" style={{ width: badge * 0.7 }} />
+							)}
+							<span className="sr-only">
+								{t(
+									contact.presence === 'online'
+										? 'contacts.online'
+										: 'contacts.offline'
+								)}
+							</span>
+						</span>
+					)}
 			</motion.span>
 			{showLabel && (
 				<span className="max-w-20 text-center leading-tight">
