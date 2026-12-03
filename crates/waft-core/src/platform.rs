@@ -63,9 +63,18 @@ pub trait Platform: Send + Sync {
         })
     }
 
-    /// Where a `ReceiveSink::Browser` receive writes: a picked folder or a download.
-    fn create_sink(&self) -> BoxFuture<Result<Box<dyn FileSink>>> {
-        Box::pin(async { Err(CoreError::unimplemented("saving in the browser")) })
+    /// The destination of a receive into `folder` when the core can't write it
+    /// as a path: the page in the browser (`folder` is `None`: its picked
+    /// folder or a download), or a folder only Android's storage APIs reach
+    /// (Downloads, a picked tree). `None` lets the core write `folder` itself
+    /// (desktop). `files` is how many files the receive saves.
+    fn receive_sink(
+        &self,
+        folder: Option<String>,
+        files: usize,
+    ) -> BoxFuture<Result<Option<Box<dyn FileSink>>>> {
+        let _ = (folder, files);
+        Box::pin(async { Ok(None) })
     }
 
     /// Whether a VPN sends this device's local network traffic through its
@@ -84,24 +93,6 @@ pub trait Platform: Send + Sync {
     /// Where `DownloadDir::Default` points.
     fn download_dir(&self) -> Option<PathBuf> {
         None
-    }
-
-    /// Creates an unfinished file for `name` in `folder`, a place the core
-    /// can't write itself (Android Downloads or a picked tree URI), and opens
-    /// it for writing. `name` may hold `/` for files inside a sent folder.
-    /// Returns the file and a handle for [`Platform::finish_received`].
-    #[cfg(not(target_family = "wasm"))]
-    fn create_received(&self, name: &str, folder: &str) -> Result<(std::fs::File, String)> {
-        let _ = (name, folder);
-        Err(CoreError::unimplemented("saving to this folder"))
-    }
-
-    /// Gives a file from [`Platform::create_received`] its real name once
-    /// written (`keep`), or deletes it. Returns where the file now is.
-    #[cfg(not(target_family = "wasm"))]
-    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> Result<String> {
-        let _ = (handle, name, keep);
-        Err(CoreError::unimplemented("saving to this folder"))
     }
 }
 
@@ -124,9 +115,10 @@ pub enum ItemData {
     },
 }
 
-/// Received files on their way into the browser, one file at a time and in
-/// chunks, so a big file never has to fit in memory. Paths use `/` and stay
-/// inside the sink.
+/// Received files on their way into a destination the host writes (the page,
+/// an Android folder), one file at a time and in chunks, so a big file never
+/// has to fit in memory. Paths use `/` and stay inside the sink. The core
+/// decides what a taken name becomes (`transfer::target`).
 pub trait FileSink: Send + Sync {
     /// Whether a file is already there, so the core can ask keep both or replace.
     fn exists(&self, path: String) -> BoxFuture<Result<bool>>;
@@ -134,8 +126,8 @@ pub trait FileSink: Send + Sync {
     fn open(&self, path: String) -> BoxFuture<Result<()>>;
     /// Appends the next piece of the open file.
     fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>>;
-    /// The open file is complete.
-    fn close(&self) -> BoxFuture<Result<()>>;
+    /// The open file is complete. Returns where it is, when the host can show it.
+    fn close(&self) -> BoxFuture<Result<Option<String>>>;
     /// The receive failed: drop the open file, leaving nothing half-written.
     fn abort(&self) -> BoxFuture<Result<()>>;
     /// Called once after the last file (closes a zip, for example).

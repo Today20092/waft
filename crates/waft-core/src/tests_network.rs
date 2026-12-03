@@ -62,9 +62,9 @@ impl FileSink for TestSink {
         Box::pin(async { Ok(()) })
     }
 
-    fn close(&self) -> BoxFuture<Result<()>> {
+    fn close(&self) -> BoxFuture<Result<Option<String>>> {
         self.0.lock().unwrap().open = None;
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(None) })
     }
 
     fn abort(&self) -> BoxFuture<Result<()>> {
@@ -78,6 +78,63 @@ impl FileSink for TestSink {
 
     fn finish(&self) -> BoxFuture<Result<()>> {
         self.0.lock().unwrap().finished = true;
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Stands in for Android's picked folder: writes `<name>.part` in `dir`
+/// (`/` as `_`), renamed over any file there on close, deleted on abort.
+struct TreeSink {
+    dir: PathBuf,
+    open: Mutex<Option<(std::fs::File, String)>>,
+}
+
+impl TreeSink {
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.join(name.replace('/', "_"))
+    }
+    fn part(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{}.part", name.replace('/', "_")))
+    }
+}
+
+impl FileSink for TreeSink {
+    fn exists(&self, path: String) -> BoxFuture<Result<bool>> {
+        let there = self.at(&path).exists();
+        Box::pin(async move { Ok(there) })
+    }
+
+    fn open(&self, path: String) -> BoxFuture<Result<()>> {
+        let file = std::fs::File::create(self.part(&path)).map_err(CoreError::storage);
+        let opened = file.map(|f| *self.open.lock().unwrap() = Some((f, path)));
+        Box::pin(async move { opened })
+    }
+
+    fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>> {
+        use std::io::Write;
+        let mut open = self.open.lock().unwrap();
+        let written = open.as_mut().expect("a file is open").0.write_all(&data);
+        Box::pin(async move { written.map_err(CoreError::storage) })
+    }
+
+    fn close(&self) -> BoxFuture<Result<Option<String>>> {
+        let (file, name) = self.open.lock().unwrap().take().expect("a file is open");
+        drop(file);
+        let renamed = std::fs::rename(self.part(&name), self.at(&name))
+            .map(|()| Some(format!("content://saved/{name}")))
+            .map_err(CoreError::storage);
+        Box::pin(async move { renamed })
+    }
+
+    fn abort(&self) -> BoxFuture<Result<()>> {
+        if let Some((file, name)) = self.open.lock().unwrap().take() {
+            drop(file);
+            let _ = std::fs::remove_file(self.part(&name));
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn finish(&self) -> BoxFuture<Result<()>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -157,30 +214,22 @@ impl Platform for TestPlatform {
 
     fn keep_alive(&self, _: bool) {}
 
-    /// Stands in for Android's folder picker: writes `<name>.part` in
-    /// `downloads`, renamed (or deleted) when finished.
-    fn create_received(&self, name: &str, _folder: &str) -> Result<(std::fs::File, String)> {
-        let part = self
-            .downloads
-            .path()
-            .join(format!("{}.part", name.replace('/', "_")));
-        let file = std::fs::File::create(&part).map_err(CoreError::storage)?;
-        Ok((file, part.to_string_lossy().into_owned()))
-    }
-
-    fn finish_received(&self, handle: &str, name: &str, keep: bool) -> Result<String> {
-        if !keep {
-            std::fs::remove_file(handle).map_err(CoreError::storage)?;
-            return Err(CoreError::storage("not kept"));
-        }
-        let target = self.downloads.path().join(name.replace('/', "_"));
-        std::fs::rename(handle, target).map_err(CoreError::storage)?;
-        Ok(format!("content://saved/{name}"))
-    }
-
-    fn create_sink(&self) -> BoxFuture<Result<Box<dyn FileSink>>> {
-        let sink = TestSink(self.sunk.clone());
-        Box::pin(async move { Ok(Box::new(sink) as Box<dyn FileSink>) })
+    /// The browser's page (no folder), and Android's picked folders (`content://`
+    /// stands in for a tree URI, written into `downloads`).
+    fn receive_sink(
+        &self,
+        folder: Option<String>,
+        _files: usize,
+    ) -> BoxFuture<Result<Option<Box<dyn FileSink>>>> {
+        let sink: Option<Box<dyn FileSink>> = match folder {
+            None => Some(Box::new(TestSink(self.sunk.clone()))),
+            Some(f) if f.starts_with("content://") => Some(Box::new(TreeSink {
+                dir: self.downloads.path().to_owned(),
+                open: Mutex::default(),
+            })),
+            Some(_) => None,
+        };
+        Box::pin(async move { Ok(sink) })
     }
 
     fn data_dir(&self) -> Option<PathBuf> {
@@ -2970,10 +3019,14 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     let a = Device::start("a").await;
     // Not in the store, so reading it fails once the file is created.
     let missing = iroh_blobs::Hash::new(b"never stored");
-    let saved = a
-        .core
-        .inner
-        .export_via_platform("Waft", vec![("photo.jpg".into(), missing)])
+    let inner = &a.core.inner;
+    let sink = ReceiveSink::Directory {
+        path: "content://tree/Waft".into(),
+    };
+    let target = inner.target(&sink, 1).await.unwrap();
+    let files = vec![("photo.jpg".into(), missing)];
+    let saved = target
+        .save(&inner.node.store, &inner.transfers.leases, files)
         .await;
     assert!(saved.is_err(), "a failed write reported success");
     let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
