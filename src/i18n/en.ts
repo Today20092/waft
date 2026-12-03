@@ -97,6 +97,8 @@ export const en = {
 	// Receive
 	'receiveScreen.title': 'Receive',
 	'receiveScreen.linkLabel': 'Link or code',
+	'receiveScreen.clipboardEmpty':
+		'Nothing to paste. Copy the link or code first.',
 	'receiveScreen.placeholder': 'Paste a link or Wormhole code',
 	'receiveScreen.receive': 'Receive',
 	'receiveScreen.receiving': 'Receiving',

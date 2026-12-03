@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
@@ -22,6 +22,7 @@ import {
 	useContacts,
 	useMyDevice,
 } from '@/core'
+import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
 import { timeAgo, toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
@@ -64,6 +65,8 @@ export function ContactsPage({
 	const { data: contacts, error } = useContacts()
 	const me = useMyDevice()
 	const [openId, setOpenId] = useState<string | null>(null)
+	// Back (Android's swipe) leaves a contact's page for the list, like its back arrow.
+	const closeDetail = useRef({ close: () => setOpenId(null) })
 	const [adding, setAdding] = useState<null | 'contact' | 'device'>(null)
 
 	const sorted = sortContacts(contacts ?? [])
@@ -71,6 +74,7 @@ export function ContactsPage({
 	const people = sorted.filter((d) => d.kind !== 'myDevice')
 	const blocked = (contacts ?? []).filter((d) => d.blocked)
 	const open = contacts?.find((d) => d.id === openId)
+	useBackToClose(!!open, closeDetail)
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
 
