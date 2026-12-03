@@ -36,6 +36,10 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- My devices as Direct Share targets (res/xml/shortcuts.xml). -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
             <!-- "Share to Waft" from other apps. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

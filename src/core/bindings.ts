@@ -55,7 +55,7 @@ export const commands = {
 	 *  Items dropped or shared before the UI was listening (a share that launched
 	 *  the app). Call once at startup; later ones arrive as `ExternalItems` events.
 	 */
-	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<SendItem_Serialize[]>("take_external_items", undefined, options),
+	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<ExternalItems_Serialize>("take_external_items", undefined, options),
 	/**  The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`. */
 	takeExternalLink: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_external_link", undefined, options),
 	/**  Whether this device's firewall keeps others from connecting to Waft. */
@@ -262,14 +262,32 @@ export type DownloadDir =
 /**  The platform's Downloads folder. */
 { kind: "default" } | { kind: "path"; path: string };
 
-/**  Items dropped on the window or shared from another app, ready to send. */
+/**
+ *  Items dropped on the window or shared from another app, ready to send.
+ *  `to` is set when the share picked one of my devices in Android's share
+ *  sheet (Direct Share): send straight to it.
+ */
 export type ExternalItems = ExternalItems_Serialize | ExternalItems_Deserialize;
 
-/**  Items dropped on the window or shared from another app, ready to send. */
-export type ExternalItems_Deserialize = SendItem_Deserialize[];
+/**
+ *  Items dropped on the window or shared from another app, ready to send.
+ *  `to` is set when the share picked one of my devices in Android's share
+ *  sheet (Direct Share): send straight to it.
+ */
+export type ExternalItems_Deserialize = {
+	items: SendItem_Deserialize[],
+	to?: ContactId | null,
+};
 
-/**  Items dropped on the window or shared from another app, ready to send. */
-export type ExternalItems_Serialize = SendItem_Serialize[];
+/**
+ *  Items dropped on the window or shared from another app, ready to send.
+ *  `to` is set when the share picked one of my devices in Android's share
+ *  sheet (Direct Share): send straight to it.
+ */
+export type ExternalItems_Serialize = {
+	items: SendItem_Serialize[],
+	to: ContactId | null,
+};
 
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
 export type ExternalLink = string;
