@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BACKGROUNDS, hashOf, initialsOf, inkFor } from './faces'
+import { BACKGROUNDS, backgroundFor, hashOf, initialsOf, inkFor } from './faces'
 
 describe('faces', () => {
 	it('takes up to two initials, emoji included', () => {
@@ -18,5 +18,15 @@ describe('faces', () => {
 		const light = BACKGROUNDS.find((b) => b.colors[0] === '#fde68a')
 		expect(dark && inkFor(dark)).toBe('#ffffff')
 		expect(light && inkFor(light)).toBe('#1b1f3b')
+	})
+
+	it('opens each device on its own light solid, the same every time', () => {
+		const seen = new Set(
+			['a', 'b', 'c', 'd', 'e', 'f'].map((id) => backgroundFor(id).id)
+		)
+		expect(seen.size).toBeGreaterThan(1)
+		expect(backgroundFor('a')).toBe(backgroundFor('a'))
+		for (const id of seen)
+			expect(BACKGROUNDS.slice(0, 10).map((b) => b.id)).toContain(id)
 	})
 })

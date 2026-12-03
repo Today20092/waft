@@ -177,6 +177,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 							open={pickingFace}
 							onOpenChange={setPickingFace}
 							name={myName}
+							seed={me?.id ?? myName}
 							onPick={(photo) => void savePhoto(photo)}
 						/>
 					</Suspense>
