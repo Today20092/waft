@@ -60,6 +60,15 @@ pub struct MyDevice {
     pub name: String,
 }
 
+/// What a send started: one Transfer to every Recipient reachable now, and an
+/// Outbox entry for each offline Contact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Sent {
+    /// `None` when every Recipient was an offline Contact.
+    pub transfer: Option<TransferId>,
+    pub queued: Vec<OutboxEntry>,
+}
+
 /// The facade. Create one per process with [`Core::start`].
 pub struct Core {
     inner: Arc<Inner>,
@@ -174,14 +183,17 @@ impl Core {
         self.inner.describe(paths).await
     }
 
-    pub async fn send(&self, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
-        self.inner.send(items, vec![to]).await
+    /// Sends one set of items to every Recipient as one Transfer, with
+    /// per-Recipient state; offline Contacts wait in the Outbox instead. A
+    /// `Link` or `Wormhole` Recipient must be the only one.
+    pub async fn send(&self, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<Sent> {
+        self.inner.send_or_queue(items, to).await
     }
 
-    /// Sends one set of items to several recipients as one transfer, with
-    /// per-recipient state. A `Link` recipient must be the only one.
-    pub async fn send_many(&self, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<TransferId> {
-        self.inner.send(items, to).await
+    /// One Recipient that is reachable now: the Transfer's id.
+    #[cfg(test)]
+    pub(crate) async fn send_one(&self, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
+        self.inner.send(items, vec![to]).await
     }
 
     /// Receives from a link or QR ticket, or a Magic Wormhole code.
@@ -303,7 +315,10 @@ impl Core {
         self.inner.outbox.list()
     }
 
-    pub fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
+    /// Queues a send for `contact` whatever its presence. The UI goes through
+    /// [`Core::send`], which queues only offline Contacts.
+    #[cfg(test)]
+    pub(crate) fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
         let _rt = self.rt();
         self.inner.usable_contact(&contact)?;
         let entry = self.inner.outbox.enqueue(contact, items)?;
@@ -340,8 +355,8 @@ impl Core {
         self.inner.history.clear()
     }
 
-    /// Sends a sent row's items again to the same recipients.
-    pub async fn resend(&self, id: &TransferId) -> Result<TransferId> {
+    /// Sends a sent row's items again to the same recipients, as [`Core::send`] does.
+    pub async fn resend(&self, id: &TransferId) -> Result<Sent> {
         let entry = self
             .inner
             .history
@@ -350,7 +365,9 @@ impl Core {
         if entry.sources.is_empty() {
             return Err(CoreError::invalid("only sent rows can be sent again"));
         }
-        self.inner.send(entry.sources, entry.recipients).await
+        self.inner
+            .send_or_queue(entry.sources, entry.recipients)
+            .await
     }
 
     // Settings

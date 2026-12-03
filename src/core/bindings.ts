@@ -24,21 +24,19 @@ export const commands = {
 	setDiscoverability: (value: Discoverability, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("set_discoverability", { value }, options)),
 	requestNearbyPair: (deviceId: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("request_nearby_pair", { deviceId }, options)),
 	describePaths: (paths: string[], options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("describe_paths", { paths }, options)),
-	send: (items: SendItem_Deserialize[], to: Recipient, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
+	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),
 	cancelTransfer: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_transfer", { id }, options)),
 	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry_Serialize[]>("list_outbox", undefined, options),
-	enqueueOutbox: (contact: ContactId, items: SendItem_Deserialize[], options?: InvokeOptions) => typedError<OutboxEntry_Serialize, CoreError>(__TAURI_INVOKE("enqueue_outbox", { contact, items }, options)),
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
-	sendMany: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("send_many", { items, to }, options)),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
 	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
 	nearbyUnavailable: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyUnavailable | null>("nearby_unavailable", undefined, options),
 	keepOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("keep_outbox", { id }, options)),
-	resend: (id: TransferId, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("resend", { id }, options)),
+	resend: (id: TransferId, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id }, options)),
 	/**
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
 	 *  chosen files as items to send. Empty when the user cancels.
@@ -637,6 +635,32 @@ export type SendItem_Serialize = {
 	/**  How many files a folder holds, when its path was described. `None` for a file. */
 	files: number | null,
 	source: ItemSource,
+};
+
+/**
+ *  What a send started: one Transfer to every Recipient reachable now, and an
+ *  Outbox entry for each offline Contact.
+ */
+export type Sent = Sent_Serialize | Sent_Deserialize;
+
+/**
+ *  What a send started: one Transfer to every Recipient reachable now, and an
+ *  Outbox entry for each offline Contact.
+ */
+export type Sent_Deserialize = {
+	/**  `None` when every Recipient was an offline Contact. */
+	transfer?: TransferId | null,
+	queued: OutboxEntry_Deserialize[],
+};
+
+/**
+ *  What a send started: one Transfer to every Recipient reachable now, and an
+ *  Outbox entry for each offline Contact.
+ */
+export type Sent_Serialize = {
+	/**  `None` when every Recipient was an offline Contact. */
+	transfer: TransferId | null,
+	queued: OutboxEntry_Serialize[],
 };
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
