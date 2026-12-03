@@ -9,7 +9,9 @@ default-run = "waft"
 
 [lib]
 name = "waft_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# cdylib for Android, rlib for desktop. iOS needs "staticlib" too: add it back with
+# the iOS build (#30), since it makes every desktop build write a ~535 MB .lib.
+crate-type = ["cdylib", "rlib"]
 
 # A dev tool. The bundler packages every binary it is not told to skip.
 [[bin]]
