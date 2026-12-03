@@ -153,16 +153,16 @@ Scope: this file covers the marketing site in `site/` (usewaft.app). The app UI 
 
 **Creative North Star: "The App, Playing Itself"**
 
-The site explains Waft by showing it working. Instead of headline plus three feature cards, the app's own surfaces appear at poster scale: a Send sheet on a laptop, a receiving phone, a seed carried across on a visible path, a progress ring snapping to done. Every picture is drawn in code from the same tokens as the text around it, so illustration and interface read as one material.
+The site explains Waft by showing it working. Instead of headline plus three feature cards, the app's own surfaces appear at poster scale: a Send sheet on a laptop, a receiving phone, a file carried across on a visible path, a progress ring snapping to done. Every picture is drawn in code from the same tokens as the text around it, so illustration and interface read as one material.
 
-The ground is a pale periwinkle wash (deep navy in dark mode). White sheets sit on it with a soft, blue-tinted shadow. The 155° periwinkle-to-mint gradient is the one loud surface, saved for the hero field and the seed itself. Type is Plus Jakarta Sans throughout, heavy (800) and tightly tracked for headlines, quiet at 400 for body. Motion is a breeze with mass: the app's three springs, never linear tweens for things that move, and every moving part has a destination.
+The ground is a pale periwinkle wash (deep navy in dark mode). White sheets sit on it with a soft, blue-tinted shadow. The 155° periwinkle-to-mint gradient is the one loud surface, saved for the hero field and the file itself. Type is Plus Jakarta Sans throughout, heavy (800) and tightly tracked for headlines, quiet at 400 for body. Motion is a breeze with mass: the app's three springs, never linear tweens for things that move, and every moving part has a destination.
 
 Density is low. Few words per band, one pictogram per idea, generous air above headings. Calm over hype is a brand rule (BRAND.md voice), and it shows as restraint in colour and motion, not in scale: headlines and illustrations are big.
 
 **Key Characteristics:**
 
 - App sheets at poster scale, in device bezels, as the page's illustrations.
-- One gradient (periwinkle → mint, 155°), reserved for the hero field, the seed and small brand marks.
+- One gradient (periwinkle → mint, 155°), reserved for the hero field, the file and small brand marks.
 - Mint means connected, landed, sent. Nothing else.
 - Plus Jakarta Sans only; 800 for every heading, 400 for reading.
 - The app's springs (smooth, snappy, bouncy) as CSS `linear()` easings.
@@ -180,7 +180,7 @@ A cool, near-monochrome periwinkle world with one mint accent for success, and a
 
 ### Secondary
 
-- **Seed Mint** (`mint`): gradient end, the phone's progress ring, the "hit" stroke on a route node when a seed lands, text selection (40% mix). As a fill or stroke only.
+- **Seed Mint** (`mint`): gradient end, the phone's progress ring, the "hit" stroke on a route node when a file lands, text selection (40% mix). As a fill or stroke only.
 - **Deep Mint** (`success` / `success-dark`): "Sent" and "Saved to Photos" text and check icons. Mint itself in dark mode.
 
 ### Neutral
@@ -193,13 +193,13 @@ A cool, near-monochrome periwinkle world with one mint accent for success, and a
 - **Periwinkle Wash** (`surface-tint` / `surface-tint-dark`): a 9–10% periwinkle tint of the ground. Feature panels, the file row in the Send sheet, nav hover, the browser download card.
 - **Bezel** (`device` / `device-dark`): laptop and phone frames in the illustrations; ink in light mode, a muted navy in dark.
 - **Card Edge** (`card-edge` / `card-edge-dark`): transparent on light, `border` on dark, where cards are drawn by their edge.
-- **On Gradient** (`on-gradient`): white, for marks drawn on the gradient (the flying seed in the hero, the file tile glyph).
+- **On Gradient** (`on-gradient`): white, for marks drawn on the gradient (the flying file in the hero, the file tile glyph).
 
 ### Named Rules
 
 **The Tokens-Only Rule.** No new colours. Every value is a brand token or a `color-mix()` of two of them (BRAND.md, `docs/site-structure.md`). Derived surfaces are tints, not hues.
 
-**The One Gradient Rule.** The 155° periwinkle → mint gradient appears on the hero field, the seed, small brand marks (the file tile, the "This device" badge, the Direct line) and nowhere else. Never as a section background or a button.
+**The One Gradient Rule.** The 155° periwinkle → mint gradient appears on the hero field, the file, small brand marks (the file tile, the "This device" badge, the Direct line) and nowhere else. Never as a section background or a button.
 
 **The Mint Means Landed Rule.** Mint marks arrival: a ring filling, a node hit, "Sent". Don't use it decoratively.
 
@@ -259,7 +259,7 @@ Hybrid, and theme-dependent. In light mode, sheets and cards lift off the pale g
 
 Soft and round, nothing sharp. Sizes step up with the object: fields `field` (0.4rem), small forms `form` (1rem), icon tiles `tile` (1.15rem), cards and device ends `card` (1.25rem), panels and the hero field `panel` (2rem; the hero field clamps `1.25rem`–`2rem`). Every button, nav link and chip is a `pill`; route nodes, relay, pause control and avatars are circles. Inside the scaled illustrations radii are in `cqw` and follow the same proportions (laptop screen `2.4cqw` top, phone `4.6cqw`).
 
-Lines are dotted or dashed when they mean a route: round-capped dots (`stroke-dasharray: 1 7`, 2.5px) for paths a seed can travel, dashed for the cloud detour Waft does not take. Solid gradient line only for the direct path.
+Lines are dotted or dashed when they mean a route: round-capped dots (`stroke-dasharray: 1 7`, 2.5px) for paths a file can travel, dashed for the cloud detour Waft does not take. Solid gradient line only for the direct path.
 
 ## Components
 
@@ -287,9 +287,9 @@ Header: wordmark left (mark 32px + `waft` 800), links right as pills (600, 0.937
 
 The page's illustration unit: a `card` sheet with `shadow-sheet`, framed by a `device` bezel (laptop screen with a gradient-shaded base, or phone with a notch). Inside, the app's real anatomy at poster scale: a "Send" header, a file row on `surface-tint` with a gradient tile, a "To" label, recipient rows with duotone `primary` icons, the tapped row tinted 14% `primary`, "Sending" in `primary` turning to "Sent" with a check in `success`. The phone shows a progress ring (`border` track, `mint` fill, round caps) that pops to a check. Content is made up but plausible; the real UI lives in `src/`.
 
-### Seed in Flight (signature)
+### File in Flight (signature)
 
-The brand's lone dandelion seed (`Seed` component, the "Seed" composition from BRAND.md) is the thing that moves. It is painted with the gradient, or `on-gradient` white when it crosses the gradient field (with a faint ink drop shadow so it reads when it lands on a white sheet). It always follows one visible path: an arc between sheets in the hero, a dotted route to a node in Recipients, the gradient line in Direct. It lands; the target answers (ring fills, node stroke turns mint and pops on the bouncy spring).
+A photo file (`FileGlyph` component: a page with a folded corner and a picture on it) is the thing that moves; the dandelion seed stays a logo, not a moving part. It is painted with the gradient, or `on-gradient` white when it crosses the gradient field (with a faint ink drop shadow so it reads when it lands on a white sheet). It always follows one visible path: an arc between sheets in the hero, a dotted route to a node in Recipients, the gradient line in Direct. It lands; the target answers (ring fills, node stroke turns mint and pops on the bouncy spring).
 
 ### Route Diagram
 
@@ -312,7 +312,7 @@ Phosphor (MIT), extracted path data on a 256 grid via the `Icon` component: `reg
 
 ### Do:
 
-- **Do** explain a capability with a drawn piece of the app (a sheet, a node, a seed on a path), named in two to four words.
+- **Do** explain a capability with a drawn piece of the app (a sheet, a node, a file on a path), named in two to four words.
 - **Do** build every colour from the tokens or a `color-mix()` of two of them.
 - **Do** give every moving thing a visible path and a destination that reacts when it lands.
 - **Do** use the three springs for anything that moves; reserve `linear` for scroll-scrubbed progress.
@@ -322,11 +322,11 @@ Phosphor (MIT), extracted path data on a 256 grid via the `Icon` component: `reg
 
 ### Don't:
 
-- **Don't** use the gradient as a section background, a button fill or text colour; it belongs to the hero field and the seed.
+- **Don't** use the gradient as a section background, a button fill or text colour; it belongs to the hero field and the file.
 - **Don't** use orange, coral, or flat sky blue with a white paper plane (BRAND.md).
-- **Don't** use the paper plane or a cloud as a brand mark; the seed is the mark. (The crossed-out cloud in Direct is an argument, not a logo.)
+- **Don't** use the paper plane or a cloud as a brand mark; the seed is the mark, and it stays still. (The crossed-out cloud in Direct is an argument, not a logo.)
 - **Don't** set a heading in anything but Plus Jakarta Sans 800, or add a second typeface.
 - **Don't** put an eyebrow or kicker above a section headline.
-- **Don't** let seeds drift randomly or animate with linear tweens.
+- **Don't** let files drift randomly or animate with linear tweens.
 - **Don't** give a card both a shadow and an edge.
 - **Don't** invent stats, testimonials or claims to fill a section.

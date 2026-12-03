@@ -2,8 +2,9 @@
 // Waft's mechanism: the bytes go device to device, not up to a server and back.
 // The diagram plays as you scroll past it (scroll-driven); without support or with
 // reduced motion it rests on the finished picture.
+
+import FileGlyph from '@/components/ui/FileGlyph.astro'
 import Icon from '@/components/ui/Icon.astro'
-import Seed from '@/components/ui/Seed.astro'
 ---
 
 <section class="wide section" aria-labelledby="direct-title">
@@ -23,7 +24,7 @@ import Seed from '@/components/ui/Seed.astro'
 			<span class="end from"><Icon name="DeviceMobile" weight="duotone" /></span>
 			<span class="line">
 				<span class="relay"><Icon name="LockSimple" weight="duotone" /></span>
-				<span class="runner"><Seed class="runner-seed" /></span>
+				<span class="runner"><FileGlyph class="runner-seed" /></span>
 			</span>
 			<span class="end to"><Icon name="Laptop" weight="duotone" /></span>
 		</div>
@@ -42,14 +43,14 @@ import Seed from '@/components/ui/Seed.astro'
 			</li>
 			<li>
 				<div class="scene later" aria-hidden="true">
-					<span class="waiting"><Seed class="wait-seed" /></span>
+					<span class="waiting"><FileGlyph class="wait-seed" /></span>
 					<span class="tile asleep"><Icon name="Laptop" weight="duotone" /><span class="ok"><Icon name="Check" /></span></span>
 				</div>
 				<span>Delivers when they're back</span>
 			</li>
 			<li>
 				<div class="scene both-ways" aria-hidden="true">
-					<span class="tile"><Seed class="tile-seed" /></span>
+					<span class="tile"><FileGlyph class="tile-seed" /></span>
 					<span class="wire"><i></i><i></i></span>
 					<span class="tile ls"><Icon name="DeviceMobile" weight="duotone" /><small>LocalSend</small></span>
 				</div>
@@ -67,7 +68,7 @@ import Seed from '@/components/ui/Seed.astro'
 		padding: clamp(1.5rem, 6vw, 4.5rem);
 	}
 
-	/* The diagram: phone ── seed ──> laptop, with the cloud detour struck out above it. */
+	/* The diagram: phone ── file ──> laptop, with the cloud detour struck out above it. */
 	.path {
 		position: relative;
 		display: grid;
@@ -119,12 +120,11 @@ import Seed from '@/components/ui/Seed.astro'
 		top: 50%;
 		left: 0;
 		width: clamp(2rem, 5cqw, 2.75rem);
-		translate: calc(100cqw - 100% - 0.25rem) -60%;
+		translate: calc(100cqw - 100% - 0.25rem) -50%;
 	}
 	.runner-seed {
 		display: block;
 		width: 100%;
-		rotate: 60deg;
 	}
 	.detour {
 		position: absolute;
@@ -253,7 +253,7 @@ import Seed from '@/components/ui/Seed.astro'
 		rotate: -24deg;
 	}
 
-	/* Delivers later: the seed waits by a sleeping laptop, then goes in when it wakes. */
+	/* Delivers later: the file waits by a sleeping laptop, then goes in when it wakes. */
 	.waiting {
 		display: grid;
 		place-items: center;
@@ -262,10 +262,9 @@ import Seed from '@/components/ui/Seed.astro'
 		border-radius: 50%;
 		border: 2px dashed color-mix(in oklab, var(--periwinkle) 55%, transparent);
 	}
-	/* Resting frame = delivered: the seed has gone into the laptop; motion starts it in the ring. */
+	/* Resting frame = delivered: the file has gone into the laptop; motion starts it in the ring. */
 	.wait-seed {
 		width: 1.6rem;
-		rotate: 60deg;
 		translate: 4.2rem 0;
 		opacity: 0;
 	}
@@ -320,7 +319,7 @@ import Seed from '@/components/ui/Seed.astro'
 
 	@media (prefers-reduced-motion: no-preference) {
 		@supports (animation-timeline: view()) {
-			/* As the diagram crosses the viewport the seed runs the line and the detour fades. */
+			/* As the diagram crosses the viewport the file runs the line and the detour fades. */
 			.path {
 				view-timeline: --path block;
 			}
@@ -370,10 +369,10 @@ import Seed from '@/components/ui/Seed.astro'
 	}
 	@keyframes run {
 		from {
-			translate: -50% -60%;
+			translate: -50% -50%;
 		}
 		to {
-			translate: calc(100cqw - 100% - 0.25rem) -60%;
+			translate: calc(100cqw - 100% - 0.25rem) -50%;
 		}
 	}
 	@keyframes fade-detour {
