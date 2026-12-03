@@ -133,7 +133,7 @@ export function SendPage() {
 	const { items, attempts, link, code } = sender
 	const transfers = useTransfers()
 
-	// Own devices first, then online contacts.
+	// Favourites first, then my own devices, then online contacts.
 	const allContacts = useContacts().data
 	const devices = useMemo(
 		() =>
@@ -141,6 +141,7 @@ export function SendPage() {
 				.filter((c) => !c.blocked)
 				.sort(
 					(a, b) =>
+						Number(b.favorite) - Number(a.favorite) ||
 						Number(b.kind === 'myDevice') - Number(a.kind === 'myDevice') ||
 						Number(b.online) - Number(a.online)
 				),

@@ -65,6 +65,9 @@ pub struct Contact {
     /// The name was set here, so the contact's own profile name no longer replaces it.
     #[serde(default)]
     pub renamed: bool,
+    /// Pinned first in Send and in the share sheet.
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 pub(crate) struct Contacts {
@@ -120,6 +123,10 @@ impl Contacts {
 
     pub(crate) fn set_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
         self.update(id, |c| c.trusted = trusted)
+    }
+
+    pub(crate) fn set_favorite(&self, id: &ContactId, favorite: bool) -> Result<()> {
+        self.update(id, |c| c.favorite = favorite)
     }
 
     pub(crate) fn set_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
@@ -325,6 +332,7 @@ impl Inner {
             photo: None,
             device_kind: profile.kind,
             renamed: false,
+            favorite: false,
         });
         contact.blocked = false;
         contact.paired_at_ms = now_ms();
@@ -526,6 +534,7 @@ mod tests {
             photo: None,
             device_kind: DeviceKind::default(),
             renamed: false,
+            favorite: false,
         }
     }
 
@@ -564,6 +573,15 @@ mod tests {
         c.set_blocked(&id, true).unwrap();
         let a = c.get(&id).unwrap();
         assert!(a.blocked && !a.trusted);
+    }
+
+    #[test]
+    fn favorite_persists() {
+        let (c, storage) = contacts();
+        let id = ContactId("a".into());
+        c.set_favorite(&id, true).unwrap();
+        let reloaded = Contacts::load(storage, EventBus::new());
+        assert!(reloaded.get(&id).unwrap().favorite);
     }
 
     #[test]
