@@ -219,3 +219,39 @@ jobs:
           mapfile -t files < <(find "$RUNNER_TEMP/artifacts" -type f)
           gh release create "v$VERSION" "${files[@]}" --verify-tag --draft "${prerelease[@]}" \
             --title "Waft $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+
+  # Sends the signed AAB to Play's internal test track once the release is
+  # tagged. Skipped until PLAY_SERVICE_ACCOUNT_JSON is set (docs/play/README.md).
+  play:
+    needs: [android, draft]
+    if: ${{ !inputs.dry_run && needs.android.outputs.signed == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for the Play key
+        id: key
+        env:
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -n "$PLAY_JSON" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::PLAY_SERVICE_ACCOUNT_JSON is not set, so nothing was sent to Google Play."
+          fi
+      - if: steps.key.outputs.set == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: android
+          path: ${{ runner.temp }}/android
+      - if: steps.key.outputs.set == 'true'
+        # r0adkll/upload-google-play v1.1.5, pinned by commit.
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: app.usewaft.android
+          releaseFiles: ${{ runner.temp }}/android/*.aab
+          releaseName: ${{ inputs.version }}
+          track: internal
+          # shortcut: Play only accepts draft releases until the app's first
+          # release is reviewed; switch to completed after that so internal
+          # testers get each release without a click in Play Console.
+          status: draft
