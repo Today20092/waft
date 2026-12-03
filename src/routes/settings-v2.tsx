@@ -2,12 +2,6 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
-import {
-	Frame,
-	FrameDescription,
-	FramePanel,
-	FrameTitle,
-} from '@/components/ui/frame'
 import { toastManager } from '@/components/ui/toast'
 import {
 	type Discoverability,
@@ -27,6 +21,9 @@ const LINKS = [
 	['webPromo.privacy', 'https://usewaft.app/privacy'],
 	['webPromo.source', 'https://github.com/Today20092/waft'],
 ] as const
+
+// Rows match SettingsList so About reads as the same kind of card.
+const ROW = 'flex items-center justify-between gap-3 px-4 py-3.5'
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
 	return (
@@ -91,10 +88,10 @@ function UpdateRow() {
 		})
 	}
 	return (
-		<FramePanel className="flex items-center justify-between gap-3">
-			<FrameTitle role="status">
+		<div className={ROW}>
+			<span role="status" className="font-medium text-sm">
 				{t('settingsScreen.updateAvailable', { version: update.version })}
-			</FrameTitle>
+			</span>
 			<Button
 				size="sm"
 				className="rounded-full"
@@ -105,7 +102,7 @@ function UpdateRow() {
 					? t('settingsScreen.updating')
 					: t('settingsScreen.updateRestart')}
 			</Button>
-		</FramePanel>
+		</div>
 	)
 }
 
@@ -113,20 +110,24 @@ function UpdateRow() {
 function About() {
 	const { t } = useTranslation()
 	return (
-		<Frame>
-			<FramePanel className="flex items-center justify-between gap-3">
-				<FrameTitle>{t('settingsScreen.version')}</FrameTitle>
+		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
+			<div className={ROW}>
+				<span className="font-medium text-sm">
+					{t('settingsScreen.version')}
+				</span>
 				<span className="text-muted-foreground text-sm tabular-nums">
 					{version}
 				</span>
-			</FramePanel>
+			</div>
 			<UpdateRow />
 			{IS_WEB && (
-				<FramePanel>
-					<FrameDescription>{t('webPromo.notice')}</FrameDescription>
-				</FramePanel>
+				<div className="px-4 py-3.5">
+					<p className="text-muted-foreground text-sm">
+						{t('webPromo.notice')}
+					</p>
+				</div>
 			)}
-			<FramePanel>
+			<div className="px-4 py-3.5">
 				<nav
 					aria-label={t('webPromo.linksLabel')}
 					className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
@@ -143,8 +144,8 @@ function About() {
 						</a>
 					))}
 				</nav>
-			</FramePanel>
-		</Frame>
+			</div>
+		</div>
 	)
 }
 
