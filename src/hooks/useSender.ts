@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
+	type OutboxEntry,
 	type Recipient,
 	recipientKey,
 	type SendItem,
@@ -11,7 +12,7 @@ import {
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
 
-/** One recipient of the current send: its transfer once started, or why it didn't. */
+/** One recipient of the current send: its transfer once started (shared by all of them), or why it didn't start. */
 export type SendAttempt = {
 	recipient: Recipient
 	transfer?: TransferId
@@ -75,10 +76,12 @@ export function useSender(onExternal?: () => void) {
 		return stop
 	}, [client])
 
+	/** A link or code share: the only recipient of its transfer. */
 	const start = useCallback(
 		async (recipient: Recipient): Promise<SendAttempt> => {
 			try {
-				return { recipient, transfer: await client.send(items, recipient) }
+				const { transfer } = await client.send(items, [recipient])
+				return { recipient, transfer: transfer ?? undefined }
 			} catch (error) {
 				return { recipient, error: errorMessage(error) }
 			}
@@ -86,13 +89,34 @@ export function useSender(onExternal?: () => void) {
 		[client, items]
 	)
 
-	/** Starts one transfer per recipient. Failures stay on their own row. */
+	/**
+	 * Sends to every recipient as one transfer. The core puts offline
+	 * contacts in the Outbox instead; their entries are returned.
+	 */
 	const send = useCallback(
-		async (recipients: Recipient[]) => {
+		async (recipients: Recipient[]): Promise<OutboxEntry[]> => {
 			setAttempts(recipients.map((recipient) => ({ recipient })))
-			setAttempts(await Promise.all(recipients.map(start)))
+			try {
+				const { transfer, queued } = await client.send(items, recipients)
+				const waiting = new Set(queued.map((entry) => entry.contact))
+				const now = recipients.filter(
+					(r) => r.kind !== 'contact' || !waiting.has(r.id)
+				)
+				setAttempts(
+					transfer && now.length
+						? now.map((recipient) => ({ recipient, transfer }))
+						: null
+				)
+				return queued
+			} catch (error) {
+				const message = errorMessage(error)
+				setAttempts(
+					recipients.map((recipient) => ({ recipient, error: message }))
+				)
+				return []
+			}
 		},
-		[start]
+		[client, items]
 	)
 
 	const shareLink = useCallback(async () => {
