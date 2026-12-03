@@ -1,8 +1,10 @@
 import { CaretLeftIcon } from '@phosphor-icons/react'
+import { motion } from 'motion/react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppNav, type NavKey } from '@/components/layouts/AppNav'
 import { Button } from '@/components/ui/button'
+import { spring } from '@/lib/motion'
 
 interface ScreenShellProps {
 	title: string
@@ -40,18 +42,36 @@ export function ScreenShell({
 							<CaretLeftIcon />
 						</Button>
 					)}
-					<h1 className="truncate px-1 font-semibold text-base @3xl:text-lg">
+					{/* Keyed by title: "Sending" turning into "Sent" fades in instead of swapping. */}
+					<motion.h1
+						key={title}
+						initial={{ opacity: 0, y: 4 }}
+						animate={{ opacity: 1, y: 0 }}
+						className="truncate px-1 font-semibold text-base @3xl:text-lg"
+					>
 						{title}
-					</h1>
+					</motion.h1>
 				</header>
 				<main className="flex-1 overflow-y-auto px-4 py-5 @3xl:px-8 @3xl:py-8">
-					<div className="mx-auto flex max-w-xl flex-col gap-4">{children}</div>
+					{/* Each screen settles in from just below; the nav stays put, so you keep your bearings. */}
+					<motion.div
+						initial={{ opacity: 0, y: 10 }}
+						animate={{ opacity: 1, y: 0 }}
+						transition={spring.smooth}
+						className="mx-auto flex max-w-xl flex-col gap-4"
+					>
+						{children}
+					</motion.div>
 				</main>
 				{action && (
 					<footer className="shrink-0 px-4 pt-2 pb-4 @3xl:px-8">
-						<div className="mx-auto flex max-w-xl gap-2 *:flex-1 *:rounded-full">
+						<motion.div
+							initial={{ opacity: 0, y: 16 }}
+							animate={{ opacity: 1, y: 0 }}
+							className="mx-auto flex max-w-xl gap-2 *:flex-1 *:rounded-full"
+						>
 							{action}
-						</div>
+						</motion.div>
 					</footer>
 				)}
 				{!back && <AppNav active={nav} variant="bar" className="@3xl:hidden" />}

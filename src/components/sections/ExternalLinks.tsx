@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -9,9 +10,12 @@ import {
 	DrawerPopup,
 	DrawerTitle,
 } from '@/components/ui/drawer'
+import { Spinner } from '@/components/ui/spinner'
 import { toastManager } from '@/components/ui/toast'
 import { errorMessage, useClient } from '@/core'
 import { useTranslation } from '@/i18n'
+import { IS_WEB } from '@/lib/platform'
+import { StatusNotice } from './StatusNotice'
 
 /**
  * Opens `waft://` links from outside the app (a scanned QR code, a tapped
@@ -36,36 +40,91 @@ export function ExternalLinks() {
 		return stop
 	}, [client, navigate])
 
-	const pair = async (url: string) => {
+	const [busy, setBusy] = useState(false)
+	const [failed, setFailed] = useState<string | null>(null)
+	const close = () => {
 		setInvite(null)
-		navigate('/contacts')
+		setFailed(null)
+	}
+
+	// Stays open while pairing, so there's a visible "connecting" and any
+	// failure shows here, where the person just tapped.
+	const pair = async (url: string) => {
+		setBusy(true)
+		setFailed(null)
 		try {
 			const contact = await client.pairByLink(url)
+			close()
+			navigate('/contacts')
 			toastManager.add({
 				title: t('contacts.add.added', { name: contact.name }),
 				type: 'success',
 			})
 		} catch (error) {
-			toastManager.add({
-				title: t('settings.devices.pairFailed'),
-				description: errorMessage(error),
-				type: 'error',
-			})
+			setFailed(errorMessage(error))
+		} finally {
+			setBusy(false)
 		}
 	}
 
 	return (
-		<Drawer open={!!invite} onOpenChange={(o) => !o && setInvite(null)}>
+		<Drawer open={!!invite} onOpenChange={(o) => !o && !busy && close()}>
 			<DrawerPopup showBar>
 				<DrawerHeader>
 					<DrawerTitle>{t('externalLink.pairTitle')}</DrawerTitle>
 					<DrawerDescription>{t('externalLink.pairBody')}</DrawerDescription>
 				</DrawerHeader>
+				{(busy || failed) && (
+					<div className="px-6 text-sm" aria-live="polite">
+						{busy ? (
+							<TextShimmer className="text-sm">
+								{t('contacts.add.finding')}
+							</TextShimmer>
+						) : (
+							<StatusNotice
+								tone="error"
+								title={t('settings.devices.pairFailed')}
+							>
+								<p>{failed}</p>
+								<p>{t('externalLink.askAgain')}</p>
+							</StatusNotice>
+						)}
+					</div>
+				)}
 				<DrawerFooter className="*:rounded-full">
-					<Button size="lg" onClick={() => invite && void pair(invite)}>
-						{t('externalLink.pair')}
+					<Button
+						size="lg"
+						disabled={busy}
+						onClick={() => invite && void pair(invite)}
+					>
+						{busy ? (
+							<>
+								<Spinner />
+								{t('contacts.add.connecting')}
+							</>
+						) : (
+							t(failed ? 'externalLink.tryAgain' : 'externalLink.pair')
+						)}
 					</Button>
-					<Button size="lg" variant="ghost" onClick={() => setInvite(null)}>
+					{/* In a browser, the installed app may be the one meant to pair. */}
+					{IS_WEB && invite && (
+						<Button
+							size="lg"
+							variant="outline"
+							disabled={busy}
+							render={
+								<a
+									href={invite.replace(
+										/^https:\/\/usewaft\.app\/pair#/,
+										'waft://pair#'
+									)}
+								/>
+							}
+						>
+							{t('externalLink.openInApp')}
+						</Button>
+					)}
+					<Button size="lg" variant="ghost" disabled={busy} onClick={close}>
 						{t('sendScreen.cancel')}
 					</Button>
 				</DrawerFooter>
