@@ -72,6 +72,7 @@ describe('toFace', () => {
 		lastSeenMs: null,
 		photo: null,
 		renamed: false,
+		ownName: 'Ada',
 		favorite: false,
 		deviceKind: 'phone',
 	}
