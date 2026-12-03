@@ -30,6 +30,7 @@ Your devices and nearby people, direct and with no account (BRAND.md). Privacy a
 ## Brand Commitments
 
 Binding, owned by the brand thread (`docs/brand/`, do not edit there):
+
 - Name Waft; wordmark lowercase `waft`, Plus Jakarta Sans 800.
 - Plus Jakarta Sans for all type.
 - Colours from `docs/brand/tokens.css` only: periwinkle `#6f7cf7`, mint `#4fd1b8`, the 155° gradient for icon and hero areas, `--primary` for buttons/links. No orange or coral; no flat sky blue with a white paper plane.

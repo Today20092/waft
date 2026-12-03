@@ -1,4 +1,5 @@
 ---
+
 version: 1
 slug: "site-src-pages-index-astro"
 primary_target: "site/src/pages/index.astro"
