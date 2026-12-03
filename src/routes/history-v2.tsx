@@ -122,7 +122,8 @@ export function HistoryPage2() {
 				title: itemsTitle(rec.items),
 				who: peerOf(rec, devices, t),
 				when: at.toLocaleTimeString(undefined, { timeStyle: 'short' }),
-				status: statusOf(rec, t),
+				// The route ("On local network") is detail; the sheet shows it.
+				status: t(statusKeys[rec.outcome.kind]),
 				tone: tones[rec.outcome.kind],
 				onClick: () => setOpenId(rec.id),
 			}
