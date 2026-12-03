@@ -1,0 +1,488 @@
+//! The iroh-blobs adapter. Waft devices get an offer over `waft/control/1` and
+//! fetch from this device's store behind a per-transfer guest list; link
+//! shares serve from a throwaway endpoint so the device key stays out of
+//! tickets. Receives fetch a collection, into the store or straight into the
+//! browser's page.
+
+use std::time::Duration;
+
+use bao_tree::io::BaoContentItem;
+use iroh::endpoint::{Connection, SendStream};
+use iroh::protocol::Router;
+use iroh::{Endpoint, EndpointAddr, EndpointId};
+use iroh_blobs::format::collection::Collection;
+use iroh_blobs::get::fsm::{BlobContentNext, ConnectedNext, EndBlobNext};
+use iroh_blobs::provider::events::{
+    AbortReason, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
+};
+use iroh_blobs::ticket::BlobTicket;
+use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+use n0_future::StreamExt;
+use n0_future::task::AbortOnDropHandle;
+use n0_future::time::{Instant, timeout};
+use tokio::sync::watch;
+
+use super::{End, Ended, Reporter, Step, cancelled};
+use crate::Inner;
+use crate::error::{CoreError, Result};
+use crate::history::now_ms;
+use crate::net::{self, CONTROL_ALPN};
+use crate::platform::FileSink;
+use crate::text::safe_relative_path;
+use crate::transfer::{
+    ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, MAX_LISTING, MAX_META,
+    PROGRESS_EVERY, ReceiveSink, Recipient, SINK_CHUNK, TransferId, top_level,
+};
+use crate::wire::{self, OfferMsg, Reply, Request};
+
+/// What a receiver reports when its person cancelled the receive.
+pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
+
+impl Inner {
+    /// Offers `content` to a device over `waft/control/1`, then follows the
+    /// receiver's progress reports until it is done.
+    pub(in crate::transfer) async fn send_iroh(
+        &self,
+        id: &TransferId,
+        content: &Content,
+        recipient: &Recipient,
+        peer: EndpointId,
+        report: &Reporter,
+    ) -> Ended {
+        let guests = self.node.guests.clone();
+        guests.invite(content.root, peer);
+        let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
+        report.report(Step::Connecting);
+        let conn = self.control_conn(peer).await?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
+        let offer = Request::Offer(OfferMsg {
+            transfer: id.clone(),
+            items: content.items.clone(),
+            root: content.root.to_string(),
+            addr: self.node.endpoint.addr(),
+            // A contact has our profile already; only a stranger needs it.
+            profile: matches!(recipient, Recipient::Nearby { .. }).then(|| self.profile()),
+        });
+        wire::write(&mut send, &offer).await?;
+        report.report(Step::Waiting);
+        match wire::read_within(&mut recv, ANSWER_WAIT)
+            .await
+            .map_err(receiver_stopped)?
+        {
+            Reply::Accepted => self.node.guests.refresh(content.root, peer),
+            Reply::Refused => return Ok(End::Declined),
+            other => return Err(receiver_stopped(other).into()),
+        }
+        report.report(Step::Transferring);
+        let _route = self.follow_route(conn, report.clone());
+        loop {
+            match wire::read_within(&mut recv, ANSWER_WAIT)
+                .await
+                .map_err(receiver_stopped)?
+            {
+                Reply::Progress { done } => report.report(Step::Progress {
+                    done,
+                    total: content.total,
+                }),
+                Reply::Done => return Ok(End::Done),
+                // They stopped it on purpose: a "no", which the Outbox doesn't retry.
+                Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
+                    return Ok(End::Declined);
+                }
+                other => return Err(receiver_stopped(other).into()),
+            }
+        }
+    }
+
+    /// The live presence connection to `peer`, or a new one.
+    pub(crate) async fn control_conn(&self, peer: EndpointId) -> Result<Connection> {
+        if let Some(conn) = self.contacts.link(peer) {
+            return Ok(conn);
+        }
+        timeout(
+            CONNECT_TIMEOUT,
+            self.node.endpoint.connect(peer, CONTROL_ALPN),
+        )
+        .await
+        .map_err(|_| CoreError::network("the device didn't answer"))?
+        .map_err(|_| CoreError::network("couldn't connect to the device"))
+    }
+
+    /// Reports each new route `conn` takes until the returned handle drops.
+    fn follow_route(&self, conn: Connection, report: Reporter) -> AbortOnDropHandle<()> {
+        let ours = net::own_ips(&self.node.endpoint);
+        let mut last = None;
+        AbortOnDropHandle::new(n0_future::task::spawn(async move {
+            net::watch_route(&conn, &ours, |route| {
+                if last != Some(route) {
+                    last = Some(route);
+                    report.report(Step::Route(route));
+                }
+            })
+            .await;
+        }))
+    }
+
+    /// Serves `content` on a throwaway endpoint until the transfer is
+    /// cancelled or `lifetime` runs out. Done if anyone downloaded it.
+    pub(in crate::transfer) async fn share_link(
+        &self,
+        content: &Content,
+        lifetime: Duration,
+        mut cancel: watch::Receiver<bool>,
+        report: &Reporter,
+    ) -> Ended {
+        let endpoint = net::ephemeral_endpoint().await?;
+        // A link opens this share and nothing else in the store: `get` only for
+        // its root, no `observe` (it would reveal what else the store holds).
+        let mask = EventMask {
+            get: RequestMode::InterceptLog,
+            get_many: RequestMode::Disabled,
+            push: RequestMode::Disabled,
+            observe: ObserveMode::Intercept,
+            ..EventMask::DEFAULT
+        };
+        let (events, mut rx) = EventSender::channel(32, mask);
+        let router = Router::builder(endpoint.clone())
+            .accept(
+                iroh_blobs::ALPN,
+                iroh_blobs::BlobsProtocol::new(&self.node.store, Some(events)),
+            )
+            .spawn();
+        // Never fail because no relay came online: the ticket then carries direct addresses.
+        net::wait_for_relay(&endpoint).await;
+        let ticket = BlobTicket::new(endpoint.addr(), content.root, BlobFormat::HashSeq);
+        let expires_at_ms = now_ms() + lifetime.as_millis() as u64;
+        report.report(Step::LinkReady {
+            url: format!("{LINK_PREFIX}{ticket}"),
+            expires_at_ms,
+        });
+        report.report(Step::Waiting);
+        // true: a request completed; false: a request ended (completed or not).
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<bool>(4);
+        let mut served = false;
+        let mut expired = false;
+        let mut in_flight = 0usize;
+        loop {
+            // Past the deadline, downloads already running may finish.
+            if expired && in_flight == 0 {
+                break;
+            }
+            // Checked against the wall clock the UI shows, a minute at a time:
+            // the monotonic clock stops while the device sleeps.
+            let left = Duration::from_millis(expires_at_ms.saturating_sub(now_ms()))
+                .min(Duration::from_secs(60));
+            tokio::select! {
+                () = cancelled(&mut cancel) => break,
+                () = n0_future::time::sleep(left), if !expired => {
+                    expired = now_ms() >= expires_at_ms;
+                }
+                Some(completed) = done_rx.recv() => {
+                    if !completed {
+                        in_flight -= 1;
+                    } else {
+                        served = true;
+                        report.report(Step::Served);
+                    }
+                }
+                msg = rx.recv() => match msg {
+                    Some(ProviderMessage::ObserveRequestReceived(msg)) => {
+                        msg.tx.send(Err(AbortReason::Permission)).await.ok();
+                    }
+                    Some(ProviderMessage::GetRequestReceived(msg)) => {
+                        if expired || msg.request.hash != content.root {
+                            msg.tx.send(Err(AbortReason::Permission)).await.ok();
+                            continue;
+                        }
+                        msg.tx.send(Ok(())).await.ok();
+                        in_flight += 1;
+                        report.report(Step::Transferring);
+                        // shortcut: any completed request counts as a download, including a
+                        // receiver's metadata request; count bytes if this misleads.
+                        let mut updates = msg.rx;
+                        let done = done_tx.clone();
+                        n0_future::task::spawn(async move {
+                            while let Ok(Some(update)) = updates.recv().await {
+                                if matches!(update, iroh_blobs::provider::events::RequestUpdate::Completed(_)) {
+                                    let _ = done.send(true).await;
+                                }
+                            }
+                            let _ = done.send(false).await;
+                        });
+                    }
+                    Some(_) => {}
+                    None => break,
+                },
+            }
+        }
+        let _ = router.shutdown().await;
+        endpoint.close().await;
+        // A link downloaded before its deadline (or finishing past it) succeeded;
+        // only an unserved one expires.
+        Ok(if served {
+            End::Done
+        } else if expired {
+            End::Expired
+        } else {
+            End::Cancelled
+        })
+    }
+
+    /// The items of a shared collection and their total size, read from what
+    /// the sender proves (sizes are verified), fetching only the metadata.
+    /// Items are the top-level names, so a sent folder is one item.
+    pub(in crate::transfer) async fn fetch_listing(
+        &self,
+        conn: &Connection,
+        root: Hash,
+    ) -> Result<(Vec<ItemSummary>, u64)> {
+        let store = &self.node.store;
+        let (seq, sizes) =
+            iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
+                .await
+                .map_err(CoreError::network)?;
+        if seq.get(0).is_none() || sizes[0] > MAX_META {
+            return Err(CoreError::invalid("this share's list of files is unusable"));
+        }
+        // The hash sequence and its first child, the names, in one request on the
+        // root: a link only opens requests for its root.
+        let request = iroh_blobs::protocol::GetRequest::builder()
+            .root(iroh_blobs::protocol::ChunkRanges::all())
+            .next(iroh_blobs::protocol::ChunkRanges::all())
+            .build(root);
+        store
+            .remote()
+            .execute_get(conn.clone(), request)
+            .complete()
+            .await
+            .map_err(CoreError::network)?;
+        let collection = Collection::load(root, store)
+            .await
+            .map_err(CoreError::network)?;
+        let mut files = Vec::new();
+        for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
+            safe_relative_path(name)?;
+            files.push((name.as_str(), *size));
+        }
+        top_level(files).ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
+    }
+
+    /// A blob connection to the sender over the warm route, falling back to the
+    /// addresses it sent with the offer.
+    pub(in crate::transfer) async fn blob_conn(
+        &self,
+        fallback: Option<(EndpointId, EndpointAddr)>,
+    ) -> Result<Connection> {
+        let (peer, addr) = fallback.ok_or_else(|| CoreError::network("no sender address"))?;
+        let endpoint: &Endpoint = &self.node.endpoint;
+        match timeout(CONNECT_TIMEOUT, endpoint.connect(peer, iroh_blobs::ALPN)).await {
+            Ok(Ok(conn)) => Ok(conn),
+            _ => timeout(CONNECT_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
+                .await
+                .map_err(|_| CoreError::network("the sender didn't answer"))?
+                .map_err(|_| CoreError::network("couldn't connect to the sender")),
+        }
+    }
+
+    /// The open connection a receive came with, or a new one to its sender.
+    async fn fetch_conn(&self, fetch: &Fetch<'_>) -> Result<Connection> {
+        match fetch.conn.clone() {
+            Some(conn) => Ok(conn),
+            None => self.blob_conn(fetch.fallback.clone()).await,
+        }
+    }
+
+    /// Fetches a collection into the store, resuming whatever is already
+    /// local, once the disks have room for the rest. `sender` hears progress
+    /// too, on a receive it offered.
+    pub(in crate::transfer) async fn fetch_blobs(
+        &self,
+        fetch: &Fetch<'_>,
+        sink: &ReceiveSink,
+        report: &Reporter,
+        mut sender: Option<&mut SendStream>,
+    ) -> Result<()> {
+        let store = &self.node.store;
+        let content = HashAndFormat::hash_seq(fetch.root);
+        let conn = self.fetch_conn(fetch).await?;
+        report.report(Step::Transferring);
+        let _route = self.follow_route(conn.clone(), report.clone());
+        let local = store
+            .remote()
+            .local(content)
+            .await
+            .map_err(CoreError::storage)?
+            .local_bytes();
+        self.check_room(sink, fetch.total.saturating_sub(local))?;
+        let mut progress = store.remote().fetch(conn, content).stream();
+        let mut last = Instant::now();
+        while let Some(item) = progress.next().await {
+            match item {
+                iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
+                    if last.elapsed() < PROGRESS_EVERY {
+                        continue;
+                    }
+                    last = Instant::now();
+                    tell(report, sender.as_deref_mut(), local + n, fetch.total).await?;
+                }
+                iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
+                // The error can quote the sender's reason for closing.
+                iroh_blobs::api::remote::GetProgressItem::Error(_) => {
+                    return Err(CoreError::network("the download stopped"));
+                }
+            }
+        }
+        tell(report, sender, fetch.total, fetch.total).await
+    }
+
+    /// Streams a collection's files from the sender into `out`, each under the
+    /// name given with its hash, in one request on the root so a link share
+    /// still opens it, holding at most one chunk.
+    pub(in crate::transfer) async fn stream_blobs(
+        &self,
+        fetch: &Fetch<'_>,
+        files: &[(String, Hash)],
+        out: &dyn FileSink,
+        report: &Reporter,
+        mut sender: Option<&mut SendStream>,
+    ) -> Result<()> {
+        let conn = self.fetch_conn(fetch).await?;
+        report.report(Step::Transferring);
+        let _route = self.follow_route(conn.clone(), report.clone());
+        // Child 0 is the list of names (already here); the files follow it.
+        let mut request = iroh_blobs::protocol::GetRequest::builder()
+            .root(iroh_blobs::protocol::ChunkRanges::empty())
+            .next(iroh_blobs::protocol::ChunkRanges::empty());
+        for _ in files {
+            request = request.next(iroh_blobs::protocol::ChunkRanges::all());
+        }
+        let connected =
+            iroh_blobs::get::fsm::start(conn, request.build(fetch.root), Default::default())
+                .next()
+                .await
+                .map_err(stopped)?;
+        let mut next = connected.next().await.map_err(stopped)?;
+        let (mut done, mut last) = (0u64, Instant::now());
+        // The hashes already pin each size; this stops a lie about the offer too.
+        let mut budget = Budget::new(fetch.total);
+        let closing = loop {
+            let child = match next {
+                ConnectedNext::StartChild(child) => child,
+                ConnectedNext::Closing(closing) => break closing,
+                ConnectedNext::StartRoot(_) => return Err(stopped(())),
+            };
+            // Offset 1 is the names, so the files start at 2.
+            let (name, hash) = usize::try_from(child.offset())
+                .ok()
+                .and_then(|offset| offset.checked_sub(2))
+                .and_then(|index| files.get(index))
+                .ok_or_else(|| stopped(()))?;
+            let (mut content, _size) = child.next(*hash).next().await.map_err(stopped)?;
+            out.open(name.clone()).await?;
+            let mut chunk = Vec::new();
+            let end = loop {
+                match content.next().await {
+                    BlobContentNext::More((more, item)) => {
+                        content = more;
+                        if let BaoContentItem::Leaf(leaf) = item.map_err(stopped)? {
+                            let len = leaf.data.len() as u64;
+                            budget.take(len)?;
+                            done += len;
+                            chunk.extend_from_slice(&leaf.data);
+                            if chunk.len() >= SINK_CHUNK {
+                                out.write_chunk(std::mem::take(&mut chunk)).await?;
+                            }
+                            if last.elapsed() >= PROGRESS_EVERY {
+                                last = Instant::now();
+                                tell(report, sender.as_deref_mut(), done, fetch.total).await?;
+                            }
+                        }
+                    }
+                    BlobContentNext::Done(end) => break end,
+                }
+            };
+            if !chunk.is_empty() {
+                out.write_chunk(chunk).await?;
+            }
+            out.close().await?;
+            next = match end.next() {
+                EndBlobNext::MoreChildren(child) => ConnectedNext::StartChild(child),
+                EndBlobNext::Closing(closing) => break closing,
+            };
+        };
+        closing.next().await.map_err(stopped)?;
+        tell(report, sender, fetch.total, fetch.total).await?;
+        out.finish().await
+    }
+}
+
+/// Reports how much has arrived, and tells the sender on a receive it offered.
+async fn tell(
+    report: &Reporter,
+    sender: Option<&mut SendStream>,
+    done: u64,
+    total: u64,
+) -> Result<()> {
+    report.report(Step::Progress { done, total });
+    if let Some(send) = sender {
+        wire::write(send, &Reply::Progress { done }).await?;
+    }
+    Ok(())
+}
+
+/// Any failure while streaming a download. The error can quote the sender's
+/// reason for closing, so none of it is passed on.
+fn stopped<E>(_: E) -> CoreError {
+    CoreError::network("the download stopped")
+}
+
+/// Why a send ended when the receiver's side went wrong. A peer controls its
+/// replies, the parse errors they cause and its reason for closing, so none of
+/// that reaches the UI or a notification.
+fn receiver_stopped<T>(_: T) -> CoreError {
+    CoreError::network("the receiving device stopped")
+}
+
+/// What a streamed receive may still take: the total the sender offered.
+struct Budget(u64);
+
+impl Budget {
+    fn new(offered: u64) -> Self {
+        Self(offered)
+    }
+
+    /// Spends `n` bytes, or refuses when the sender goes past its offer.
+    fn take(&mut self, n: u64) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(n)
+            .ok_or_else(|| CoreError::network("the sender sent more than it offered"))?;
+        Ok(())
+    }
+}
+
+/// Runs a closure when dropped.
+struct Defer<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sender_that_overruns_its_offer_is_refused() {
+        let mut budget = Budget::new(10);
+        budget.take(6).unwrap();
+        budget.take(4).unwrap();
+        assert!(budget.take(1).is_err(), "one byte over the offered total");
+        let mut budget = Budget::new(10);
+        assert!(budget.take(u64::MAX).is_err(), "no overflow");
+    }
+}
