@@ -23,6 +23,8 @@
 	--success: #127a66;
 	/* Text and marks drawn on the brand gradient, in both themes. */
 	--on-gradient: #ffffff;
+	/* Card edges: invisible on the light ground, needed on the dark one. */
+	--card-edge: transparent;
 	/* Derived surfaces: tints of the tokens above, not new colours. */
 	--surface-tint: color-mix(in oklab, var(--periwinkle) 9%, var(--background));
 	--shadow-color: 232 60% 30%;
@@ -48,6 +50,7 @@
 		--primary: #8b95ff;
 		--primary-foreground: #12142a;
 		--success: #4fd1b8;
+		--card-edge: var(--border);
 		--surface-tint: color-mix(in oklab, var(--periwinkle) 10%, var(--background));
 		--shadow-color: 235 60% 4%;
 		--shadow-sheet: 0 1px 2px hsl(var(--shadow-color) / 0.5), 0 16px 40px -10px hsl(var(--shadow-color) / 0.7);

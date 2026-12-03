@@ -52,6 +52,10 @@ const canonical = new URL(Astro.url.pathname, site.url)
 			<slot />
 		</main>
 		<footer class:list={[width, 'foot muted']}>
+			<a href="/" class="brand foot-brand" aria-label={`${site.name} home`}>
+				<img src="/mark-color.svg" alt="" width="28" height="28" />
+				<span>waft</span>
+			</a>
 			<a href="/privacy">Privacy</a>
 			<a href={site.repo}>Source code</a>
 			<a href="/receive">Open the web version</a>
@@ -109,10 +113,15 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.5rem 1.5rem;
-		padding-block: 3rem 2rem;
-		margin-top: 3rem;
+		align-items: center;
+		padding-block: 2rem;
 		border-top: 1px solid var(--border);
 		font-size: 0.9375rem;
+	}
+	.foot .foot-brand {
+		font-size: 1.25rem;
+		margin-right: auto;
+		color: var(--foreground);
 	}
 	.foot a {
 		color: inherit;

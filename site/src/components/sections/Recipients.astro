@@ -69,7 +69,7 @@ const glyph = (name: IconName) => icons[name].duotone
 			<g class="node source">
 				<circle cx="70" cy="140" r="34"></circle>
 				<svg x="50" y="120" width="40" height="40" viewBox="0 0 256 256">
-					{glyph('DeviceMobile').map((p) => <path d={p.d} opacity={'o' in p ? p.o : undefined} />)}
+					{glyph('Laptop').map((p) => <path d={p.d} opacity={'o' in p ? p.o : undefined} />)}
 				</svg>
 			</g>
 
@@ -165,9 +165,9 @@ const glyph = (name: IconName) => icons[name].duotone
 <style>
 	.layout {
 		display: grid;
-		grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
 		align-items: center;
-		gap: clamp(2rem, 5vw, 4rem);
+		gap: clamp(1rem, 2.5vw, 2rem);
 	}
 	.map {
 		width: 100%;
