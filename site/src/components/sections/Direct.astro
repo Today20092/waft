@@ -4,14 +4,6 @@
 // reduced motion it rests on the finished picture.
 import Icon from '@/components/ui/Icon.astro'
 import Seed from '@/components/ui/Seed.astro'
-import type { IconName } from '@/data/icons'
-
-const promises: { icon: IconName; label: string }[] = [
-	{ icon: 'LockSimple', label: 'Encrypted end to end' },
-	{ icon: 'UserMinus', label: 'No account' },
-	{ icon: 'ClockClockwise', label: 'Waits for offline devices' },
-	{ icon: 'ArrowsLeftRight', label: 'Works with LocalSend' },
-]
 ---
 
 <section class="wide section" aria-labelledby="direct-title">
@@ -36,17 +28,32 @@ const promises: { icon: IconName; label: string }[] = [
 			<span class="end to"><Icon name="Laptop" weight="duotone" /></span>
 		</div>
 
+		<!-- Three promises, each a small picture of itself; the label only names it. -->
 		<ul class="promises">
-			{
-				promises.map((p) => (
-					<li>
-						<span class="glyph">
-							<Icon name={p.icon} weight="duotone" />
-						</span>
-						<span>{p.label}</span>
-					</li>
-				))
-			}
+			<li>
+				<div class="scene no-account" aria-hidden="true">
+					<div class="form">
+						<i></i><i></i><b></b>
+					</div>
+					<span class="strike"></span>
+				</div>
+				<span>No account</span>
+			</li>
+			<li>
+				<div class="scene later" aria-hidden="true">
+					<span class="waiting"><Seed class="wait-seed" /></span>
+					<span class="tile asleep"><Icon name="Laptop" weight="duotone" /><span class="ok"><Icon name="Check" /></span></span>
+				</div>
+				<span>Delivers when they're back</span>
+			</li>
+			<li>
+				<div class="scene both-ways" aria-hidden="true">
+					<span class="tile"><Seed class="tile-seed" /></span>
+					<span class="wire"><i></i><i></i></span>
+					<span class="tile ls"><Icon name="DeviceMobile" weight="duotone" /><small>LocalSend</small></span>
+				</div>
+				<span>Works with LocalSend</span>
+			</li>
 		</ul>
 	</div>
 </section>
@@ -100,7 +107,7 @@ const promises: { icon: IconName; label: string }[] = [
 		width: 2.25rem;
 		aspect-ratio: 1;
 		border-radius: 50%;
-		border: 2px dashed color-mix(in oklab, var(--periwinkle) 60%, transparent);
+		border: 2px solid var(--periwinkle);
 		background: var(--surface-tint);
 		color: var(--primary);
 		font-size: 1.1rem;
@@ -136,44 +143,152 @@ const promises: { icon: IconName; label: string }[] = [
 		width: 3.25rem;
 		aspect-ratio: 1;
 		border-radius: 50%;
-		background: var(--background);
+		background: var(--surface-tint);
+		/* The panel colour around the cloud cuts the dashed road on both sides: not this way. */
+		box-shadow: 0 0 0 1rem var(--surface-tint);
 		color: var(--muted-foreground);
 		font-size: 1.75rem;
 	}
 
-	/* The promises, as pictograms first and three words second. */
+	/* The promises: one small picture each, drawn in the diagram's language. */
 	.promises {
 		list-style: none;
 		margin: 0;
 		padding: 0;
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 2rem 1.5rem;
-		max-width: 52rem;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2.5rem;
+		max-width: 56rem;
 		margin-inline: auto;
-		@container (min-width: 44rem) {
-			grid-template-columns: repeat(4, minmax(0, 1fr));
+		@container (min-width: 40rem) {
+			grid-template-columns: repeat(3, minmax(0, 1fr));
 		}
 	}
 	.promises li {
 		display: grid;
 		justify-items: center;
-		gap: 0.75rem;
+		gap: 1rem;
 		text-align: center;
 		font-weight: 700;
 		line-height: 1.3;
 		text-wrap: balance;
 	}
-	.glyph {
+	.scene {
+		position: relative;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.75rem;
+		height: 7.5rem;
+		width: 100%;
+	}
+	.tile {
+		position: relative;
 		display: grid;
 		place-items: center;
-		width: 4rem;
+		width: 4.5rem;
 		aspect-ratio: 1;
-		border-radius: 50%;
+		border-radius: 1.15rem;
 		background: var(--card);
 		color: var(--primary);
-		font-size: 2rem;
+		font-size: 2.4rem;
 		box-shadow: var(--shadow-sheet);
+	}
+
+	/* No account: a sign-up form, struck through. */
+	.form {
+		display: grid;
+		gap: 0.45rem;
+		width: 9.5rem;
+		padding: 1rem;
+		border-radius: 1rem;
+		background: var(--card);
+		box-shadow: var(--shadow-sheet);
+		opacity: 0.75;
+		i,
+		b {
+			height: 0.7rem;
+			border-radius: 0.35rem;
+			border: 1.5px solid var(--border);
+		}
+		b {
+			width: 55%;
+			border: 0;
+			background: color-mix(in oklab, var(--primary) 35%, var(--card));
+		}
+	}
+	.strike {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		width: 11.5rem;
+		height: 4px;
+		margin: -2px 0 0 -5.75rem;
+		border-radius: 2px;
+		background: var(--foreground);
+		rotate: -24deg;
+	}
+
+	/* Delivers later: the seed waits by a sleeping laptop, then goes in when it wakes. */
+	.waiting {
+		display: grid;
+		place-items: center;
+		width: 3.25rem;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		border: 2px dashed color-mix(in oklab, var(--periwinkle) 55%, transparent);
+	}
+	.wait-seed {
+		width: 1.6rem;
+		rotate: 60deg;
+	}
+	.ok {
+		position: absolute;
+		right: -0.4rem;
+		bottom: -0.4rem;
+		display: grid;
+		place-items: center;
+		width: 1.4rem;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		background: var(--mint);
+		color: #12142a;
+		font-size: 0.85rem;
+	}
+
+	/* Works with LocalSend: Waft and a LocalSend device trading files both ways. */
+	.tile-seed {
+		width: 2.1rem;
+	}
+	.ls {
+		small {
+			position: absolute;
+			top: calc(100% + 0.35rem);
+			font-size: 0.75rem;
+			font-weight: 600;
+			color: var(--muted-foreground);
+		}
+	}
+	.wire {
+		position: relative;
+		width: 4rem;
+		height: 2px;
+		background: color-mix(in oklab, var(--periwinkle) 50%, transparent);
+		container-type: inline-size;
+		i {
+			position: absolute;
+			top: -3px;
+			left: 0;
+			width: 8px;
+			aspect-ratio: 1;
+			border-radius: 50%;
+			background: var(--periwinkle);
+			translate: calc(100cqw - 4px) 0;
+		}
+		i + i {
+			background: var(--mint);
+			translate: -4px 0;
+		}
 	}
 
 	@media (prefers-reduced-motion: no-preference) {
@@ -192,15 +307,37 @@ const promises: { icon: IconName; label: string }[] = [
 				animation-timeline: --path;
 				animation-range: entry 60% cover 55%;
 			}
-			.promises li {
-				animation: pop linear both;
-				animation-timeline: view();
-				animation-range: entry 10% entry 90%;
+			/* Each promise acts itself out once as it scrolls in, each with its own motion. */
+			.scene {
+				view-timeline: --scene block;
 			}
-			.promises .glyph {
-				animation: pop-glyph var(--spring-bouncy) both;
-				animation-timeline: view();
-				animation-range: entry 20% entry 100%;
+			.strike {
+				animation: strike var(--spring-snappy) both;
+				animation-timeline: --scene;
+				animation-range: entry 70% cover 50%;
+			}
+			.wait-seed {
+				animation: deliver var(--spring-smooth) both;
+				animation-timeline: --scene;
+				animation-range: entry 80% cover 55%;
+			}
+			.asleep {
+				animation: wake linear both;
+				animation-timeline: --scene;
+				animation-range: entry 80% cover 55%;
+			}
+			.ok {
+				animation: ok var(--spring-bouncy) both;
+				animation-timeline: --scene;
+				animation-range: cover 48% cover 58%;
+			}
+			.wire i {
+				animation: to-right var(--spring-smooth) both;
+				animation-timeline: --scene;
+				animation-range: entry 80% cover 55%;
+			}
+			.wire i + i {
+				animation-name: to-left;
 			}
 		}
 	}
@@ -220,15 +357,43 @@ const promises: { icon: IconName; label: string }[] = [
 			opacity: 0.7;
 		}
 	}
-	@keyframes pop {
+	@keyframes strike {
 		from {
-			opacity: 0;
-			translate: 0 1.5rem;
+			scale: 0 1;
 		}
 	}
-	@keyframes pop-glyph {
+	@keyframes deliver {
 		from {
-			scale: 0.5;
+			translate: 0 0;
+			opacity: 1;
+		}
+		80% {
+			opacity: 1;
+		}
+		to {
+			translate: 4.2rem 0;
+			opacity: 0;
+		}
+	}
+	@keyframes wake {
+		from {
+			opacity: 0.4;
+			filter: grayscale(1);
+		}
+	}
+	@keyframes ok {
+		from {
+			scale: 0;
+		}
+	}
+	@keyframes to-right {
+		from {
+			translate: 0 0;
+		}
+	}
+	@keyframes to-left {
+		from {
+			translate: calc(100cqw - 4px) 0;
 		}
 	}
 </style>

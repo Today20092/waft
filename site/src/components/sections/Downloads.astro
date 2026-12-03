@@ -89,7 +89,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 
 <style>
 	.last {
-		padding-bottom: clamp(3rem, 8vw, 6rem);
+		padding-bottom: clamp(2.5rem, 6vw, 4rem);
 	}
 	.grid {
 		list-style: none;
@@ -113,6 +113,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 		color: var(--foreground);
 		text-decoration: none;
 		box-shadow: var(--shadow-sheet);
+		border: 1px solid var(--card-edge);
 		transition:
 			translate var(--dur-snappy) var(--spring-snappy),
 			box-shadow 200ms ease-out;
@@ -167,6 +168,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 		outline-offset: -2px;
 		.this {
 			display: block;
+			z-index: 1;
 			position: absolute;
 			top: -0.7rem;
 			right: 1rem;
@@ -176,6 +178,25 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 			color: #12142a;
 			font-size: 0.8125rem;
 			font-weight: 700;
+		}
+	}
+	/* This device's card springs up once as the section scrolls in. */
+	@media (prefers-reduced-motion: no-preference) {
+		@supports (animation-timeline: view()) {
+			.grid {
+				view-timeline: --grid block;
+			}
+			.card.mine {
+				animation: arrive var(--spring-bouncy) both;
+				animation-timeline: --grid;
+				animation-range: entry 40% cover 35%;
+			}
+		}
+	}
+	@keyframes arrive {
+		from {
+			translate: 0 1.25rem;
+			scale: 0.94;
 		}
 	}
 	.warn {

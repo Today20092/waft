@@ -64,7 +64,7 @@ import Icon from '@/components/ui/Icon.astro'
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
 		align-items: center;
-		gap: clamp(2rem, 5vw, 4.5rem);
+		gap: clamp(2rem, 4vw, 3.5rem);
 		padding-block: clamp(1.5rem, 4vw, 3.5rem) 0;
 	}
 	h1 {
@@ -81,6 +81,9 @@ import Icon from '@/components/ui/Icon.astro'
 	.actions {
 		display: flex;
 		flex-wrap: wrap;
+		@media (min-width: 52rem) {
+			flex-wrap: nowrap;
+		}
 		align-items: center;
 		gap: 1rem 1.5rem;
 	}
@@ -92,7 +95,7 @@ import Icon from '@/components/ui/Icon.astro'
 		gap: 0.75rem 1rem;
 		padding: 0;
 		margin: 2.25rem 0 0;
-		font-size: 1.4rem;
+		font-size: 1.65rem;
 	}
 	.platforms li {
 		display: flex;
