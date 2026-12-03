@@ -2,10 +2,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
-use crate::contacts::{Contact, PairRequest, PairRequestId, PairWaiting};
+use crate::contacts::Contact;
 use crate::history::HistoryEntry;
 use crate::nearby::{NearbyDevice, NearbyUnavailable};
 use crate::outbox::OutboxEntry;
+use crate::pairing::{PairRequest, PairRequestId, PairWaiting};
 use crate::settings::Settings;
 use crate::transfer::{IncomingOffer, ReceiveConflict, TransferEvent};
 

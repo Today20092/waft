@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::broadcast;
 
-use crate::contacts::Flow;
+use crate::pairing::Flow;
 use crate::*;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -2016,6 +2016,30 @@ fn profile(name: &str) -> wire::Profile {
     }
 }
 
+/// A hostile peer's half of the pairing PAKE, written apart from `pairing` so
+/// these tests don't lean on the code they test: the message to send, and how
+/// to turn the other side's message into the session key.
+fn hostile_pake(
+    password: &str,
+    joiner: iroh::EndpointId,
+    host: iroh::EndpointId,
+    joining: bool,
+) -> (Vec<u8>, impl FnOnce(&[u8]) -> [u8; 32]) {
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+    let (password, joiner, host) = (
+        Password::new(password),
+        Identity::new(joiner.as_bytes()),
+        Identity::new(host.as_bytes()),
+    );
+    let (state, message) = if joining {
+        Spake2::<Ed25519Group>::start_a(&password, &joiner, &host)
+    } else {
+        Spake2::<Ed25519Group>::start_b(&password, &joiner, &host)
+    };
+    let finish = move |theirs: &[u8]| state.finish(theirs).unwrap().try_into().unwrap();
+    (message, finish)
+}
+
 /// The relay knows nothing secret; the code flow still fails through it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_in_the_middle_of_a_code_pairing_fails() {
@@ -2045,8 +2069,6 @@ async fn a_device_in_the_middle_of_a_code_pairing_fails() {
 /// that is what tells them someone sits between them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
-    use spake2::{Ed25519Group, Identity, Password, Spake2};
-
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
     for device in [&a, &b] {
@@ -2058,21 +2080,6 @@ async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
     let middle = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
     let (listener, a_addr) = (middle.clone(), a.core.inner.node.endpoint.addr());
     let man = tokio::spawn(async move {
-        let pake = |joining, joiner: iroh::EndpointId, host: iroh::EndpointId| {
-            let (password, joiner, host) = (
-                Password::new("waft/nearby"),
-                Identity::new(joiner.as_bytes()),
-                Identity::new(host.as_bytes()),
-            );
-            if joining {
-                Spake2::<Ed25519Group>::start_a(&password, &joiner, &host)
-            } else {
-                Spake2::<Ed25519Group>::start_b(&password, &joiner, &host)
-            }
-        };
-        let key = |state: Spake2<Ed25519Group>, theirs: &[u8]| -> [u8; 32] {
-            state.finish(theirs).unwrap().try_into().unwrap()
-        };
         // Both devices look it up as a Nearby device first; then the joiner asks.
         let mut held = Vec::new();
         let (near, mut to_b, mut from_b) = loop {
@@ -2090,7 +2097,8 @@ async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
                 other => panic!("unexpected {other:?}"),
             }
         };
-        let (host_state, host_msg) = pake(false, near.remote_id(), listener.id());
+        let (host_msg, host_key) =
+            hostile_pake("waft/nearby", near.remote_id(), listener.id(), false);
         wire::write(&mut to_b, &wire::Reply::PairHello { pake: host_msg })
             .await
             .unwrap();
@@ -2100,14 +2108,14 @@ async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
         else {
             panic!("no reveal");
         };
-        let toward_b = key(host_state, &from_joiner);
+        let toward_b = host_key(&from_joiner);
         // Toward the host, as its joiner.
         let far = listener
             .connect(a_addr.clone(), CONTROL_ALPN)
             .await
             .unwrap();
         let (mut to_a, mut from_a) = far.open_bi().await.unwrap();
-        let (join_state, join_msg) = pake(true, listener.id(), a_addr.id);
+        let (join_msg, join_key) = hostile_pake("waft/nearby", listener.id(), a_addr.id, true);
         let request = wire::Request::Pair {
             invite: None,
             commit: blake3::hash(&join_msg).into(),
@@ -2117,7 +2125,7 @@ async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
         else {
             panic!("no hello");
         };
-        let toward_a = key(join_state, &from_host);
+        let toward_a = join_key(&from_host);
         let reveal = wire::Reply::Reveal {
             pake: join_msg,
             proof: blake3::keyed_hash(&toward_a, b"joiner").into(),
@@ -2226,8 +2234,6 @@ async fn a_wrong_code_fails_and_uses_up_the_invite() {
 /// a device in the middle search for messages that make both codes match.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_joiner_that_swaps_its_committed_message_is_refused() {
-    use spake2::{Ed25519Group, Identity, Password, Spake2};
-
     let a = Device::start("Alpha").await;
     let joiner = raw_endpoint(vec![]).await;
     let host = a.core.inner.node.endpoint.addr();
@@ -2235,16 +2241,10 @@ async fn a_joiner_that_swaps_its_committed_message_is_refused() {
         let invite = a.core.create_invite_link().await.unwrap();
         let payload = link_payload(&invite.url);
         let token = payload["token"].as_str().unwrap();
-        let start = || {
-            Spake2::<Ed25519Group>::start_a(
-                &Password::new(token),
-                &Identity::new(joiner.id().as_bytes()),
-                &Identity::new(host.id.as_bytes()),
-            )
-        };
-        let (kept, committed) = start();
-        let (swapped, other) = start();
-        let (state, revealed) = if swap {
+        let start = || hostile_pake(token, joiner.id(), host.id, true);
+        let (committed, kept) = start();
+        let (other, swapped) = start();
+        let (finish, revealed) = if swap {
             (swapped, other)
         } else {
             (kept, committed.clone())
@@ -2260,7 +2260,7 @@ async fn a_joiner_that_swaps_its_committed_message_is_refused() {
         let wire::Reply::PairHello { pake, .. } = wire::read(&mut recv).await.unwrap() else {
             panic!("no hello");
         };
-        let key: [u8; 32] = state.finish(&pake).unwrap().try_into().unwrap();
+        let key = finish(&pake);
         let reveal = wire::Reply::Reveal {
             pake: revealed,
             proof: blake3::keyed_hash(&key, b"joiner").into(),
@@ -2285,8 +2285,6 @@ async fn a_joiner_that_swaps_its_committed_message_is_refused() {
 /// The joiner needs the host's proof, not only its word that it accepted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_that_cannot_prove_the_key_is_not_saved() {
-    use spake2::{Ed25519Group, Identity, Password, Spake2};
-
     let a = Device::start("Alpha").await;
     let b = Device::start("Bravo").await;
     let invite = a.core.create_invite_link().await.unwrap();
@@ -2299,11 +2297,7 @@ async fn a_host_that_cannot_prove_the_key_is_not_saved() {
         let (mut send, mut recv) = conn.accept_bi().await.unwrap();
         let request: wire::Request = wire::read(&mut recv).await.unwrap();
         log.lock().unwrap().push(format!("{request:?}"));
-        let (_, pake) = Spake2::<Ed25519Group>::start_b(
-            &Password::new("a guess"),
-            &Identity::new(conn.remote_id().as_bytes()),
-            &Identity::new(host.id().as_bytes()),
-        );
+        let (pake, _) = hostile_pake("a guess", conn.remote_id(), host.id(), false);
         let hello = wire::Reply::PairHello { pake };
         wire::write(&mut send, &hello).await.unwrap();
         let reveal: wire::Reply = wire::read(&mut recv).await.unwrap();
@@ -2354,11 +2348,7 @@ async fn a_stranger_with_half_an_invite_learns_no_profile() {
             .to_owned();
         let conn = stranger.connect(host.clone(), CONTROL_ALPN).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
-        let (_, guess) = spake2::Spake2::<spake2::Ed25519Group>::start_a(
-            &spake2::Password::new("a guess"),
-            &spake2::Identity::new(stranger.id().as_bytes()),
-            &spake2::Identity::new(host.id.as_bytes()),
-        );
+        let (guess, _) = hostile_pake("a guess", stranger.id(), host.id, true);
         let request = wire::Request::Pair {
             invite: Some(wire::InviteHint::Link(token[..4].into())),
             commit: blake3::hash(&guess).into(),
@@ -2386,8 +2376,6 @@ async fn a_stranger_with_half_an_invite_learns_no_profile() {
 /// the host's stream open.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_joiner_that_goes_quiet_after_confirm_is_dropped() {
-    use spake2::{Ed25519Group, Identity, Password, Spake2};
-
     let a = Device::start("Alpha").await;
     let joiner = raw_endpoint(vec![]).await;
     let host = a.core.inner.node.endpoint.addr();
@@ -2396,11 +2384,7 @@ async fn a_joiner_that_goes_quiet_after_confirm_is_dropped() {
         .as_str()
         .unwrap()
         .to_owned();
-    let (state, mine) = Spake2::<Ed25519Group>::start_a(
-        &Password::new(&token),
-        &Identity::new(joiner.id().as_bytes()),
-        &Identity::new(host.id.as_bytes()),
-    );
+    let (mine, finish) = hostile_pake(&token, joiner.id(), host.id, true);
     let conn = joiner.connect(host, CONTROL_ALPN).await.unwrap();
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     let request = wire::Request::Pair {
@@ -2411,7 +2395,7 @@ async fn a_joiner_that_goes_quiet_after_confirm_is_dropped() {
     let wire::Reply::PairHello { pake } = wire::read(&mut recv).await.unwrap() else {
         panic!("no hello");
     };
-    let key: [u8; 32] = state.finish(&pake).unwrap().try_into().unwrap();
+    let key = finish(&pake);
     let reveal = wire::Reply::Reveal {
         pake: mine,
         proof: blake3::keyed_hash(&key, b"joiner").into(),
