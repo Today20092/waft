@@ -465,6 +465,7 @@ mod tests {
                 photo: None,
                 device_kind: DeviceKind::default(),
                 renamed: false,
+                favorite: false,
             };
             // Keep the test device off the LAN.
             core.set_discoverability(Discoverability::ContactsOnly)

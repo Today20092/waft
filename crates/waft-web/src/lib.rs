@@ -382,6 +382,10 @@ impl WaftCore {
                         from_js::<bool>(arg(1))?,
                     ))
                 }
+                "setContactFavorite" => settle(core.set_contact_favorite(
+                    &from_js::<ContactId>(arg(0))?,
+                    from_js::<bool>(arg(1))?,
+                )),
                 "setContactKind" => settle(core.set_contact_kind(
                     &from_js::<ContactId>(arg(0))?,
                     from_js::<ContactKind>(arg(1))?,
