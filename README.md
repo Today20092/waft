@@ -1,42 +1,80 @@
-# Waft
+<h1 align="center">
+  <a href="https://usewaft.app">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/assets/lockup-white.svg">
+      <img alt="Waft" src="docs/brand/assets/lockup-ink.svg" width="240" height="71">
+    </picture>
+  </a>
+</h1>
 
-**Send files to your devices and the people near you. Directly, privately, no account.**
+<p align="center"><strong>Send files to your devices and the people near you. Directly, privately, no account.</strong></p>
 
-Waft moves files straight from one device to another. Nothing is uploaded to a server, there's no account to make, and there's no size limit.
+<p align="center">
+  <a href="https://github.com/Today20092/waft/releases"><img alt="Latest pre-release" src="https://img.shields.io/github/v/release/Today20092/waft?include_prereleases&amp;label=Pre-release&amp;style=for-the-badge&amp;logo=github&amp;color=C4A7E7&amp;labelColor=493267"></a>
+  <a href="#download"><img alt="Platforms: Windows, macOS, Linux, Android and web" src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20Web-B5DFE8?style=for-the-badge&amp;labelColor=29626B"></a>
+  <br>
+  <a href="#how-it-works"><img alt="Direct and end-to-end encrypted" src="https://img.shields.io/badge/Transfers-Direct%20%26%20encrypted-A2FFB0?style=for-the-badge&amp;labelColor=246732"></a>
+  <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/License-MIT%20or%20Apache--2.0-F4C98B?style=for-the-badge&amp;labelColor=75512B"></a>
+</p>
 
-> Waft is in early development. Pre-releases are on the [releases page](https://github.com/Today20092/waft/releases).
+<p align="center">
+  <a href="#download"><strong>Download</strong></a> ·
+  <a href="https://usewaft.app">Website</a> ·
+  <a href="https://usewaft.app/receive">Open in your browser</a> ·
+  <a href="https://github.com/Today20092/waft/issues">Report a problem</a> ·
+  <a href="#build-from-source">Build from source</a>
+</p>
 
-[<img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="54">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Today20092/waft)
+<p align="center">
+  <a href="https://usewaft.app"><img alt="The usewaft.app home page: a laptop sends 24 trip photos to a phone, with Download for Windows and Use it in your browser buttons" src="docs/screenshots/website.png" width="800" height="440"></a>
+</p>
 
-On Android, add Waft to [Obtainium](https://github.com/ImranR98/Obtainium) with the badge above. Until a stable release is out, turn on **Include prereleases** in the app's settings.
+Waft moves files straight from one device to another. Nothing is stored on a server, there's no account to make, and there's no size limit.
 
-## Platforms
+- **Your devices.** Pair your phone and computer once, then send between them from anywhere.
+- **People nearby.** Devices on the same Wi-Fi show up on their own. Tap a person and send.
+- **Everyone else.** Share a link or QR code. They can receive in a browser without installing anything.
+- **Real files.** Send whole folders, large videos and many files at once. Send an interrupted file again and it picks up where it stopped.
+- **Private.** Encrypted end to end. No accounts, no tracking, no ads.
+- **Works with LocalSend.** Waft sends to [LocalSend](https://localsend.org) devices and accepts [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
 
-| Platform | Status |
+## Download
+
+> [!NOTE]
+> Waft is in early development. Every build so far is a pre-release, so expect rough edges.
+
+| Platform | Get it |
 | --- | --- |
-| Windows | In progress |
-| Android | In progress |
-| Web (receive in a browser, no install) | In progress |
-| macOS, Linux | Planned |
-| iPhone and iPad | Planned |
+| Windows | [Installer (`.exe`)](https://github.com/Today20092/waft/releases) |
+| macOS | [Universal `.dmg`](https://github.com/Today20092/waft/releases) (not notarized yet, so allow it in Privacy & Security settings the first time) |
+| Linux | [AppImage or `.deb`](https://github.com/Today20092/waft/releases) |
+| Android | [APK](https://github.com/Today20092/waft/releases), or [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Today20092/waft) with **Include prereleases** turned on |
+| Any browser | [usewaft.app/receive](https://usewaft.app/receive), no install |
 
-## What it does
+iPhone and iPad are planned.
 
-- **Nearby:** devices on the same network find each other. Tap a person and send.
-- **Your devices:** pair your phone and computer once, then send between them any time.
-- **Anyone else:** share a link, code or QR. The other person can receive in a browser.
-- **Any file, any size:** files and whole folders, checked end to end so nothing arrives corrupted.
-- **Private:** encrypted end to end. No accounts, no tracking, no ads.
+## Screenshots
+
+<p align="center">
+  <img alt="Waft at phone width: a folder, a video and a PDF picked to send to Sara and Omar; Sara's prompt to accept or decline 2.3 GB from Alex; and the sending screen, where Omar is at 8 percent and Sara has not accepted yet" src="docs/screenshots/app.png" width="800" height="543">
+</p>
 
 ## How it works
 
-Waft is built on [iroh](https://github.com/n0-computer/iroh). Every device has its own key, and Waft connects devices directly to each other, even across different networks. When a direct path isn't possible, traffic passes through a relay that only sees encrypted data. Connections are QUIC with TLS 1.3, and files are verified with BLAKE3.
+Every device has its own key. Waft connects devices directly, even across different networks, using [iroh](https://github.com/n0-computer/iroh). When a direct path isn't possible, traffic passes through a relay that only sees encrypted data. Connections use QUIC with TLS 1.3, and every file is checked with BLAKE3, so nothing arrives corrupted.
 
-The app is a [Tauri 2](https://tauri.app) shell with a React interface over one Rust core.
+[`docs/adr/`](docs/adr/) records the design decisions behind it.
 
-## Brand
+## Build from source
 
-The logo, colours and type are in [`docs/brand/BRAND.md`](docs/brand/BRAND.md).
+Waft is a [Tauri 2](https://tauri.app) app. A React interface sits over one Rust core, which also runs in the browser as WebAssembly.
+
+- [Build, test and run](AGENTS.md#build-and-test) (in AGENTS.md)
+- [Android builds](AGENTS.md#android) (in AGENTS.md)
+- [Words used in the code](GLOSSARY.md)
+- [Logo, colours and type](docs/brand/BRAND.md)
+
+Bug reports and ideas are welcome in [Issues](https://github.com/Today20092/waft/issues).
 
 ## License
 
