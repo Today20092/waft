@@ -187,6 +187,8 @@ export const en = {
 	'contacts.editName': 'Edit name',
 	'contacts.addPhoto': 'Add photo',
 	'contacts.changePhoto': 'Change photo',
+	'contacts.pickFace': 'Pick a face',
+	'contacts.faceOption': 'Face {n}',
 	'contacts.removePhoto': 'Remove photo',
 	'contacts.photoFailed': "Couldn't use that picture. Try a JPEG or PNG.",
 	'contacts.onlyContactsSee': 'Only your contacts see your name.',
