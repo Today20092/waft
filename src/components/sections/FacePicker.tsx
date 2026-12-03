@@ -15,6 +15,7 @@ import { useTranslation } from '@/i18n'
 import {
 	BACKGROUNDS,
 	type Background,
+	backgroundFor,
 	type FaceContent,
 	initialsOf,
 	inkFor,
@@ -57,12 +58,15 @@ export function FacePicker({
 	open,
 	onOpenChange,
 	name,
+	seed,
 	onPick,
 }: {
 	open: boolean
 	onOpenChange: (open: boolean) => void
 	/** My name, for the initials option. */
 	name: string
+	/** My device id, which picks the background it opens on. */
+	seed: string
 	onPick: (photo: string) => void
 }) {
 	const { t } = useTranslation()
@@ -73,7 +77,7 @@ export function FacePicker({
 		kind: 'emoji',
 		url: emojiUrl('grinning_face'),
 	})
-	const [bg, setBg] = useState<Background>(BACKGROUNDS[2])
+	const [bg, setBg] = useState<Background>(() => backgroundFor(seed))
 	const [preview, setPreview] = useState<string>()
 	const initials = initialsOf(name) || '?'
 	// Mounted lazily on first open; a drawer that mounts already open doesn't show, so open it one render later.
