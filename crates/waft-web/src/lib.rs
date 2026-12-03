@@ -407,7 +407,7 @@ impl WaftCore {
                 "send" => settle(
                     core.send(
                         from_js::<Vec<SendItem>>(arg(0))?,
-                        from_js::<Recipient>(arg(1))?,
+                        from_js::<Vec<Recipient>>(arg(1))?,
                     )
                     .await,
                 ),
@@ -417,22 +417,11 @@ impl WaftCore {
                 ),
                 "cancelTransfer" => settle(core.cancel_transfer(&from_js::<TransferId>(arg(0))?)),
                 "listOutbox" => settle(Ok(core.outbox())),
-                "enqueueOutbox" => settle(core.enqueue(
-                    from_js::<ContactId>(arg(0))?,
-                    from_js::<Vec<SendItem>>(arg(1))?,
-                )),
                 "cancelOutbox" => settle(core.cancel_outbox(&from_js::<OutboxId>(arg(0))?)),
                 "keepOutbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg(0))?)),
                 "listHistory" => settle(Ok(core.history())),
                 "clearHistory" => settle(core.clear_history()),
                 "resend" => settle(core.resend(&from_js::<TransferId>(arg(0))?).await),
-                "sendMany" => settle(
-                    core.send_many(
-                        from_js::<Vec<SendItem>>(arg(0))?,
-                        from_js::<Vec<Recipient>>(arg(1))?,
-                    )
-                    .await,
-                ),
                 "respondToOffer" => {
                     settle(core.respond_to_offer(
                         &from_js::<TransferId>(arg(0))?,

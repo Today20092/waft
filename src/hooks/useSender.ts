@@ -3,16 +3,18 @@ import { toastManager } from '@/components/ui/toast'
 import {
 	type ExternalItems,
 	errorMessage,
+	type OutboxEntry,
 	type Recipient,
 	recipientKey,
 	type SendItem,
 	type TransferId,
 	useClient,
 } from '@/core'
+import { useTranslation } from '@/i18n'
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
 
-/** One recipient of the current send: its transfer once started, or why it didn't. */
+/** One recipient of the current send: its transfer once started (shared by all of them), or why it didn't start. */
 export type SendAttempt = {
 	recipient: Recipient
 	transfer?: TransferId
@@ -22,6 +24,7 @@ export type SendAttempt = {
 /** The selection, the sends started from it, and the link and code shares. */
 export function useSender(onExternal?: () => void) {
 	const client = useClient()
+	const { t } = useTranslation()
 	const [items, setItems] = useState<SendItem[]>([])
 	const [attempts, setAttempts] = useState<SendAttempt[] | null>(null)
 	const [link, setLink] = useState<SendAttempt | null>(null)
@@ -73,8 +76,17 @@ export function useSender(onExternal?: () => void) {
 				setItems(more)
 				const recipient: Recipient = { kind: 'contact', id: to }
 				setAttempts([{ recipient }])
-				client.send(more, recipient).then(
-					(transfer) => setAttempts([{ recipient, transfer }]),
+				client.send(more, [recipient]).then(
+					({ transfer }) => {
+						if (transfer) return setAttempts([{ recipient, transfer }])
+						// Offline: the core queued it in the Outbox.
+						setAttempts(null)
+						setItems([])
+						toastManager.add({
+							title: t('sendScreen.queuedOffline'),
+							type: 'info',
+						})
+					},
 					(error) => setAttempts([{ recipient, error: errorMessage(error) }])
 				)
 			} else setItems((current) => (fresh ? more : [...current, ...more]))
@@ -83,12 +95,14 @@ export function useSender(onExternal?: () => void) {
 		const stop = client.onExternalItems(add)
 		void client.takeExternalItems().then(add, () => {})
 		return stop
-	}, [client])
+	}, [client, t])
 
+	/** A link or code share: the only recipient of its transfer. */
 	const start = useCallback(
 		async (recipient: Recipient): Promise<SendAttempt> => {
 			try {
-				return { recipient, transfer: await client.send(items, recipient) }
+				const { transfer } = await client.send(items, [recipient])
+				return { recipient, transfer: transfer ?? undefined }
 			} catch (error) {
 				return { recipient, error: errorMessage(error) }
 			}
@@ -96,13 +110,34 @@ export function useSender(onExternal?: () => void) {
 		[client, items]
 	)
 
-	/** Starts one transfer per recipient. Failures stay on their own row. */
+	/**
+	 * Sends to every recipient as one transfer. The core puts offline
+	 * contacts in the Outbox instead; their entries are returned.
+	 */
 	const send = useCallback(
-		async (recipients: Recipient[]) => {
+		async (recipients: Recipient[]): Promise<OutboxEntry[]> => {
 			setAttempts(recipients.map((recipient) => ({ recipient })))
-			setAttempts(await Promise.all(recipients.map(start)))
+			try {
+				const { transfer, queued } = await client.send(items, recipients)
+				const waiting = new Set(queued.map((entry) => entry.contact))
+				const now = recipients.filter(
+					(r) => r.kind !== 'contact' || !waiting.has(r.id)
+				)
+				setAttempts(
+					transfer && now.length
+						? now.map((recipient) => ({ recipient, transfer }))
+						: null
+				)
+				return queued
+			} catch (error) {
+				const message = errorMessage(error)
+				setAttempts(
+					recipients.map((recipient) => ({ recipient, error: message }))
+				)
+				return []
+			}
 		},
-		[start]
+		[client, items]
 	)
 
 	const shareLink = useCallback(async () => {

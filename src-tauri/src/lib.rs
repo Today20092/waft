@@ -20,7 +20,8 @@ use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Discoverability, FileStorage,
     HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer, OutboxEntry,
-    OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Settings, SettingsPatch, TransferId,
+    OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Sent, Settings, SettingsPatch,
+    TransferId,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -145,7 +146,7 @@ async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<S
 
 #[tauri::command]
 #[specta::specta]
-async fn send(core: CoreState<'_>, items: Vec<SendItem>, to: Recipient) -> Result<TransferId> {
+async fn send(core: CoreState<'_>, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<Sent> {
     core.send(items, to).await
 }
 
@@ -169,16 +170,6 @@ fn list_outbox(core: CoreState<'_>) -> Vec<OutboxEntry> {
 
 #[tauri::command]
 #[specta::specta]
-fn enqueue_outbox(
-    core: CoreState<'_>,
-    contact: ContactId,
-    items: Vec<SendItem>,
-) -> Result<OutboxEntry> {
-    core.enqueue(contact, items)
-}
-
-#[tauri::command]
-#[specta::specta]
 fn cancel_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.cancel_outbox(&id)
 }
@@ -187,16 +178,6 @@ fn cancel_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
 #[specta::specta]
 fn keep_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.keep_outbox(&id)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn send_many(
-    core: CoreState<'_>,
-    items: Vec<SendItem>,
-    to: Vec<Recipient>,
-) -> Result<TransferId> {
-    core.send_many(items, to).await
 }
 
 #[tauri::command]
@@ -225,7 +206,7 @@ fn nearby_unavailable(core: CoreState<'_>) -> Option<NearbyUnavailable> {
 
 #[tauri::command]
 #[specta::specta]
-async fn resend(core: CoreState<'_>, id: TransferId) -> Result<TransferId> {
+async fn resend(core: CoreState<'_>, id: TransferId) -> Result<Sent> {
     core.resend(&id).await
 }
 
@@ -394,11 +375,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             receive,
             cancel_transfer,
             list_outbox,
-            enqueue_outbox,
             cancel_outbox,
             list_history,
             clear_history,
-            send_many,
             respond_to_offer,
             respond_to_pair_request,
             resolve_conflict,

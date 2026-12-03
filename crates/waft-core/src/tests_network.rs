@@ -327,7 +327,11 @@ impl Device {
 
     /// Shares `item` by link; the transfer and its URL.
     async fn share(&mut self, item: SendItem) -> (TransferId, String) {
-        let sent = self.core.send(vec![item], Recipient::Link).await.unwrap();
+        let sent = self
+            .core
+            .send_one(vec![item], Recipient::Link)
+            .await
+            .unwrap();
         let url = self
             .wait(|e| match e {
                 CoreEvent::Transfer(TransferEvent {
@@ -422,7 +426,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     let item = b.file("hello.txt", b"hello over the lan");
     let sent = b
         .core
-        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
         .await
         .unwrap();
     let got = a.incoming().await;
@@ -454,7 +458,10 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert!(received.saved_to.unwrap().ends_with("hello.txt"));
 
     // Resend: same bytes, same name, so the receiver is asked about the conflict.
-    let again = b.core.resend(&sent).await.unwrap();
+    let a_id = a.id();
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+    let again = b.core.resend(&sent).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
     let conflict = a.conflict().await;
     assert_eq!(conflict.transfer, got);
@@ -483,7 +490,7 @@ async fn after_a_restart_contacts_reconnect_over_mdns_and_send() {
 
     let sent = b
         .core
-        .send(
+        .send_one(
             vec![b.file("again.txt", b"still on the lan")],
             Recipient::Contact { id: a_id },
         )
@@ -549,7 +556,7 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
 
     let sent = b
         .core
-        .send(
+        .send_one(
             vec![b.file("note.txt", b"new")],
             Recipient::Contact { id: a.id() },
         )
@@ -574,7 +581,7 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
     // Declining: the sender sees `declined`.
     let sent = b
         .core
-        .send(
+        .send_one(
             vec![b.file("no.txt", b"x")],
             Recipient::Contact { id: a.id() },
         )
@@ -604,7 +611,7 @@ async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
     for _ in 0..16 {
         let item = b.file("note.txt", b"new");
         let to = Recipient::Contact { id: a.id() };
-        b.core.send(vec![item], to).await.unwrap();
+        b.core.send_one(vec![item], to).await.unwrap();
         let got = a.incoming().await;
         a.conflict().await;
         a.core.cancel_transfer(&got).unwrap();
@@ -642,7 +649,7 @@ async fn a_stranger_is_refused() {
     // A contactsOnly device takes no files from strangers.
     let sent = stranger
         .core
-        .send(
+        .send_one(
             vec![stranger.file("spam.txt", b"spam")],
             Recipient::Nearby {
                 device_id: a.id().0,
@@ -660,7 +667,7 @@ async fn a_stranger_is_refused() {
         .unwrap();
     let sent = stranger
         .core
-        .send(
+        .send_one(
             vec![stranger.file("spam2.txt", b"spam")],
             Recipient::Nearby {
                 device_id: a.id().0,
@@ -819,7 +826,7 @@ async fn an_offer_says_who_sent_it() {
         device_id: a.id().0,
     };
     b.core
-        .send(vec![b.file("hi.txt", b"hi")], to)
+        .send_one(vec![b.file("hi.txt", b"hi")], to)
         .await
         .unwrap();
     let offer = a
@@ -849,7 +856,7 @@ async fn blocking_mid_transfer_cuts_it_off() {
     let big = vec![7u8; 96 * 1024 * 1024];
     let sent = b
         .core
-        .send(
+        .send_one(
             vec![b.file("big.bin", &big)],
             Recipient::Contact { id: a.id() },
         )
@@ -871,7 +878,7 @@ async fn blocking_mid_transfer_cuts_it_off() {
     assert!(!a.platform.downloads.path().join("big.bin").exists());
     assert!(
         b.core
-            .send(vec![b.file("x", b"x")], Recipient::Contact { id: a.id() })
+            .send_one(vec![b.file("x", b"x")], Recipient::Contact { id: a.id() })
             .await
             .is_err(),
         "a blocked contact can't be sent to"
@@ -890,7 +897,7 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
         unreachable!()
     };
     *path = format!("fd:{path}");
-    let sent = b.core.send(vec![pic], Recipient::Link).await.unwrap();
+    let sent = b.core.send_one(vec![pic], Recipient::Link).await.unwrap();
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
@@ -926,7 +933,7 @@ async fn a_link_share_stops_serving_when_it_expires() {
     let before = crate::history::now_ms();
     let sent = b
         .core
-        .send(vec![b.file("a.txt", b"hi")], Recipient::Link)
+        .send_one(vec![b.file("a.txt", b"hi")], Recipient::Link)
         .await
         .unwrap();
     let expires_at_ms = b
@@ -952,7 +959,7 @@ async fn a_downloaded_link_share_completes_when_it_expires() {
         std::time::Duration::from_secs(5);
     let sent = b
         .core
-        .send(vec![b.file("a.txt", b"hi")], Recipient::Link)
+        .send_one(vec![b.file("a.txt", b"hi")], Recipient::Link)
         .await
         .unwrap();
     let url = b
@@ -996,7 +1003,7 @@ async fn a_received_file_is_moved_out_of_the_store_not_copied() {
     // Past the 16 KiB the store keeps inline, so it gets a data file.
     let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     let sent = b.file("big.bin", &body);
-    b.core.send(vec![sent], Recipient::Link).await.unwrap();
+    b.core.send_one(vec![sent], Recipient::Link).await.unwrap();
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
@@ -1071,7 +1078,7 @@ async fn a_browser_receive_streams_each_file_into_the_sink() {
         .push("note.txt".into());
     let items = vec![b.file("big.bin", &big), b.file("note.txt", b"hello")];
     let (sent, url) = {
-        let sent = b.core.send(items, Recipient::Link).await.unwrap();
+        let sent = b.core.send_one(items, Recipient::Link).await.unwrap();
         let url = b
             .wait(|e| match e {
                 CoreEvent::Transfer(TransferEvent {
@@ -1171,7 +1178,7 @@ async fn a_contact_can_offer_the_same_files_twice() {
             .describe_paths(vec![trip.display().to_string()])
             .await
             .unwrap();
-        let sent = b.core.send(items, to.clone()).await.unwrap();
+        let sent = b.core.send_one(items, to.clone()).await.unwrap();
         assert_eq!(
             b.finished(&sent).await,
             TransferOutcome::Completed,
@@ -1204,7 +1211,7 @@ async fn items_with_one_name_are_numbered_not_overwritten() {
         mem("Trip/b.txt", "three"),
         mem("Trip/b.txt", "four"),
     ];
-    let sent = b.core.send(items, Recipient::Link).await.unwrap();
+    let sent = b.core.send_one(items, Recipient::Link).await.unwrap();
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
@@ -1250,7 +1257,7 @@ async fn files_with_the_same_content_all_arrive() {
         .describe_paths(vec![trip.display().to_string()])
         .await
         .unwrap();
-    let sent = b.core.send(items, Recipient::Link).await.unwrap();
+    let sent = b.core.send_one(items, Recipient::Link).await.unwrap();
     let url = b
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {
@@ -1300,7 +1307,7 @@ async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
     let (sent, url) = {
         let sent = b
             .core
-            .send(
+            .send_one(
                 vec![
                     part("Trip/a.jpg", "aaa"),
                     part("Trip/sub/b.jpg", "bb"),
@@ -1343,7 +1350,7 @@ async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
         },
         ..part("Trip/x.jpg", "")
     };
-    assert!(b.core.send(vec![bad], Recipient::Link).await.is_err());
+    assert!(b.core.send_one(vec![bad], Recipient::Link).await.is_err());
 
     b.core.cancel_transfer(&sent).unwrap();
     a.core.shutdown().await;
@@ -1362,7 +1369,7 @@ async fn a_receive_into_a_picked_android_folder_reports_the_file_when_it_is_one(
         let mut b = Device::start("Bravo").await;
         let items = names.iter().map(|n| b.file(n, b"pic")).collect();
         let (sent, url) = {
-            let sent = b.core.send(items, Recipient::Link).await.unwrap();
+            let sent = b.core.send_one(items, Recipient::Link).await.unwrap();
             let url = b
                 .wait(|e| match e {
                     CoreEvent::Transfer(TransferEvent {
@@ -1536,11 +1543,22 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
     // `a` goes away (blocks `b` for a moment), so `b` sees it offline.
     a.core.set_contact_blocked(&b_id, true).unwrap();
     b.until(online(&a_id, false)).await;
-    let entry = b
+    // A send to an offline Contact waits in the Outbox; no Transfer starts.
+    let sent = b
         .core
-        .enqueue(a_id.clone(), vec![b.file("later.txt", b"queued")])
+        .send(
+            vec![b.file("later.txt", b"queued")],
+            vec![Recipient::Contact { id: a_id.clone() }],
+        )
+        .await
         .unwrap();
-    assert_eq!(b.core.outbox()[0].state, OutboxState::Queued);
+    assert_eq!(sent.transfer, None);
+    let [entry] = &sent.queued[..] else {
+        panic!("one entry queued: {sent:?}")
+    };
+    let entry = entry.clone();
+    assert_eq!(b.core.outbox(), vec![entry.clone()]);
+    assert_eq!(entry.state, OutboxState::Queued);
 
     // `a` comes back: presence reconnects and the outbox delivers.
     a.core.set_contact_blocked(&b_id, false).unwrap();
@@ -1608,7 +1626,7 @@ async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>, hang: bool) -
         device_id: fake.id().to_string(),
     };
     let item = b.file("a.txt", b"a");
-    let sent = b.core.send(vec![item], to).await.unwrap();
+    let sent = b.core.send_one(vec![item], to).await.unwrap();
     let outcome = b.finished(&sent).await;
     drop(known);
     fake.close().await;
@@ -1700,7 +1718,7 @@ async fn a_link_opens_its_share_and_nothing_else() {
         .unwrap();
     let sent = b
         .core
-        .send(vec![b.file("shared.txt", b"shared")], Recipient::Link)
+        .send_one(vec![b.file("shared.txt", b"shared")], Recipient::Link)
         .await
         .unwrap();
     let url = b
@@ -2655,15 +2673,26 @@ async fn one_send_reaches_two_contacts() {
         device.core.set_contact_trusted(&a.id(), true).unwrap();
     }
 
+    let (b_id, c_id) = (b.id(), c.id());
+    a.until(move |core: &Core| {
+        let contacts = core.contacts();
+        [&b_id, &c_id]
+            .iter()
+            .all(|id| contacts.iter().any(|c| &&c.id == id && c.online))
+    })
+    .await;
+
     let to = vec![
         Recipient::Contact { id: b.id() },
         Recipient::Contact { id: c.id() },
     ];
     let sent = a
         .core
-        .send_many(vec![a.file("both.txt", b"for two")], to)
+        .send(vec![a.file("both.txt", b"for two")], to)
         .await
         .unwrap();
+    assert!(sent.queued.is_empty(), "both are online: {sent:?}");
+    let sent = sent.transfer.unwrap();
     for device in [&mut b, &mut c] {
         let got = device.incoming().await;
         assert_eq!(device.finished(&got).await, TransferOutcome::Completed);
@@ -2751,7 +2780,7 @@ async fn a_device_in_nearby_sends_after_its_receiver_accepts() {
 
     let sent = b
         .core
-        .send(
+        .send_one(
             vec![b.file("hi.txt", b"hello stranger")],
             Recipient::Nearby {
                 device_id: a.id().0,
@@ -2785,7 +2814,7 @@ async fn either_side_can_cancel_mid_way() {
     // The receiver cancels: nothing is saved and no partial data is kept.
     let item = b.big_file("one.bin", 128);
     let to = Recipient::Contact { id: a.id() };
-    let sent = b.core.send(vec![item], to.clone()).await.unwrap();
+    let sent = b.core.send_one(vec![item], to.clone()).await.unwrap();
     let got = a.incoming().await;
     a.progress(&got).await;
     a.core.cancel_transfer(&got).unwrap();
@@ -2819,7 +2848,7 @@ async fn either_side_can_cancel_mid_way() {
 
     // The sender cancels: the receiver's download ends without a file.
     let item = b.big_file("two.bin", 128);
-    let sent = b.core.send(vec![item], to).await.unwrap();
+    let sent = b.core.send_one(vec![item], to).await.unwrap();
     let got = a.incoming().await;
     a.progress(&got).await;
     b.core.cancel_transfer(&sent).unwrap();
@@ -2840,15 +2869,17 @@ async fn a_file_edited_mid_send_fails_with_send_it_again() {
         unreachable!()
     };
     let to = Recipient::Contact { id: a.id() };
-    let sent = b.core.send(vec![item], to).await.unwrap();
+    let sent = b.core.send_one(vec![item], to).await.unwrap();
     let got = a.incoming().await;
     a.progress(&got).await;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(MIB as u64)
-        .unwrap();
+    // Overwrite the tail rather than truncate: Windows refuses to shrink a file
+    // the store has mapped (os error 1224).
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::End(-(MIB as i64))).unwrap();
+        file.write_all(&vec![0xA5; MIB]).unwrap();
+    }
     let TransferOutcome::Failed { error } = b.finished(&sent).await else {
         panic!("the send should fail");
     };
@@ -2868,7 +2899,7 @@ async fn a_transfer_carries_on_through_a_network_change() {
     let item = b.big_file("moving.bin", 128);
     let sent = b
         .core
-        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
         .await
         .unwrap();
     let got = a.incoming().await;
@@ -2891,7 +2922,7 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     let item = b.big_file("resume.bin", 128);
     let sent = b
         .core
-        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
         .await
         .unwrap();
     let got = a.incoming().await;
@@ -2921,7 +2952,10 @@ async fn a_cut_off_download_resumes_when_sent_again() {
         .await;
     b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
         .await;
-    let again = b.core.resend(&sent).await.unwrap();
+    let a_id = a.id();
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+    let again = b.core.resend(&sent).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
     let first = a.progress(&got).await;
     assert!(
@@ -2946,7 +2980,7 @@ async fn a_gigabyte_arrives_intact() {
     let item = b.big_file("gigabyte.bin", 1024);
     let sent = b
         .core
-        .send(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
         .await
         .unwrap();
     let got = a.incoming().await;
