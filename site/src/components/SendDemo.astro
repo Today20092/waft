@@ -337,7 +337,7 @@ import Seed from '@/components/ui/Seed.astro'
 		display: block;
 		width: 100%;
 		/* A thin dark edge keeps the white seed visible when it lands on the white phone. */
-		filter: drop-shadow(0 0 0.25cqw rgb(27 31 59 / 0.55)) drop-shadow(0 0.6cqw 0.8cqw rgb(27 31 59 / 0.25));
+		filter: drop-shadow(0 0 0.25cqw color-mix(in oklab, var(--ink) 55%, transparent)) drop-shadow(0 0.6cqw 0.8cqw color-mix(in oklab, var(--ink) 25%, transparent));
 	}
 
 	/* Phone-width scene: the laptop fills the width, the phone overlaps its lower right. */
@@ -405,7 +405,7 @@ import Seed from '@/components/ui/Seed.astro'
 		color: var(--ink);
 		font-size: 1.15rem;
 		cursor: pointer;
-		box-shadow: 0 4px 12px -4px rgb(27 31 59 / 0.35);
+		box-shadow: 0 4px 12px -4px color-mix(in oklab, var(--ink) 35%, transparent);
 		transition: scale var(--dur-snappy) var(--spring-snappy);
 		&:hover {
 			background: var(--on-gradient);

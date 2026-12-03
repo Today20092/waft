@@ -87,7 +87,8 @@ import Seed from '@/components/ui/Seed.astro'
 		background: var(--card);
 		color: var(--primary);
 		font-size: clamp(2rem, 5cqw, 2.75rem);
-		box-shadow: var(--shadow-sheet);
+		box-shadow: var(--card-shadow);
+		border: 1px solid var(--card-edge);
 		z-index: 1;
 	}
 	.line {
@@ -194,7 +195,8 @@ import Seed from '@/components/ui/Seed.astro'
 		background: var(--card);
 		color: var(--primary);
 		font-size: 2.4rem;
-		box-shadow: var(--shadow-sheet);
+		box-shadow: var(--card-shadow);
+		border: 1px solid var(--card-edge);
 	}
 
 	/* No account: a sign-up form, struck through. */
@@ -206,7 +208,7 @@ import Seed from '@/components/ui/Seed.astro'
 		padding: 1rem;
 		border-radius: 1rem;
 		background: var(--card);
-		box-shadow: var(--shadow-sheet);
+		box-shadow: var(--card-shadow);
 		border: 1px solid var(--card-edge);
 		i,
 		b {
