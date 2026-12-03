@@ -42,13 +42,15 @@ export function contactStatus(d: Contact, t: T): string {
 		.join(' · ')
 }
 
-/** My devices first, then online, then by name. */
+/** Favourites first, then online, then by name. */
 function sortContacts(contacts: Contact[]): Contact[] {
 	return [...contacts]
 		.filter((c) => !c.blocked)
 		.sort(
 			(a, b) =>
-				Number(b.online) - Number(a.online) || a.name.localeCompare(b.name)
+				Number(b.favorite) - Number(a.favorite) ||
+				Number(b.online) - Number(a.online) ||
+				a.name.localeCompare(b.name)
 		)
 }
 
@@ -326,6 +328,14 @@ export function ContactDetailPage({
 						label: t('contacts.nameOnDevice'),
 						value: device.name,
 						onClick: () => setEditing(true),
+					},
+					{
+						kind: 'toggle',
+						label: t('contacts.favorite'),
+						description: t('contacts.favoriteHint'),
+						on: device.favorite,
+						onChange: (on) =>
+							void client.setContactFavorite(device.id, on).catch(fail),
 					},
 					{
 						kind: 'toggle',

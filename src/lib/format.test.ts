@@ -72,6 +72,7 @@ describe('toFace', () => {
 		lastSeenMs: null,
 		photo: null,
 		renamed: false,
+		favorite: false,
 		deviceKind: 'phone',
 	}
 	const kind = (deviceKind: string | undefined) =>

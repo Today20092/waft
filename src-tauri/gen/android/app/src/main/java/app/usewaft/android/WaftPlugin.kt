@@ -208,7 +208,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     return JSONObject().put("name", name).put("size", size).put("source", source)
   }
 
-  /** My devices as Direct Share targets: Android lists them in its share sheet. */
+  /** My devices and favourites as Direct Share targets, in order: Android lists them in its share sheet. */
   @Command
   fun setShareTargets(invoke: Invoke) {
     val targets = invoke.getArgs().getJSONArray("targets")
@@ -220,6 +220,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       ShortcutInfoCompat.Builder(activity, SHARE_PREFIX + id)
         .setShortLabel(name)
         .setLongLived(true)
+        .setRank(i)
         .setIcon(IconCompat.createWithAdaptiveBitmap(shareIcon(name, t.optString("photo"))))
         .setCategories(setOf(SHARE_CATEGORY))
         .setIntent(Intent(Intent.ACTION_DEFAULT, null, activity, MainActivity::class.java))
