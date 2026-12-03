@@ -1,37 +1,25 @@
 //! Transfer: send items to recipients, receive an offer into a sink, cancel,
 //! and a typed event stream with progress, per-recipient state and route.
 //!
-//! How bytes move is private to this module, one adapter per protocol (see
-//! [`Carrier`]); per-recipient states, progress, conflicts, cancel and History
-//! are the same for all of them:
-//!
-//! - Contacts and Waft devices in Nearby get an offer over `waft/control/1` and
-//!   fetch the items from this device's blob store (iroh-blobs), behind a
-//!   per-transfer guest list.
-//! - LocalSend devices in Nearby get the items over LocalSend's upload API, and
-//!   push theirs to its server (`Pushed`).
-//!
-//! Link shares serve from a throwaway endpoint so the device key stays out of tickets.
+//! How bytes move is private to this module, one adapter per protocol in
+//! [`carrier`]: iroh-blobs (Waft devices and links), LocalSend and Wormhole.
+//! Each moves one leg (a Recipient, or a receive's sender) and reports; the
+//! state machine here turns the reports into per-recipient states, events and
+//! History, and the legs' ends into the outcome, the same for all of them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bao_tree::io::BaoContentItem;
 use iroh::endpoint::{Connection, SendStream};
-use iroh::protocol::Router;
-use iroh::{Endpoint, EndpointAddr, EndpointId};
+use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
-use iroh_blobs::get::fsm::{BlobContentNext, ConnectedNext, EndBlobNext};
-use iroh_blobs::provider::events::{
-    AbortReason, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
-};
 use iroh_blobs::ticket::BlobTicket;
-use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
-use n0_future::StreamExt;
-use n0_future::task::AbortOnDropHandle;
-use n0_future::time::{Instant, timeout};
+use iroh_blobs::{BlobFormat, Hash};
+#[cfg(not(target_family = "wasm"))]
+use n0_future::time::Instant;
+use n0_future::time::timeout;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 #[cfg(not(target_family = "wasm"))]
@@ -42,15 +30,18 @@ use crate::Inner;
 use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
-use crate::history::{History, now_ms};
+use crate::history::History;
 use crate::nearby::is_localsend;
-use crate::net::{self, CONTROL_ALPN};
+use crate::net;
 use crate::platform::{FileSink, ItemData, Platform, lock, random_bytes};
 use crate::settings::{Discoverability, DownloadDir};
 use crate::text::{display_name, safe_relative_path};
-use crate::wire::{self, OfferMsg, Reply, Request};
+use crate::wire::{self, OfferMsg, Reply};
 
+mod carrier;
 mod store;
+use carrier::iroh::RECEIVER_CANCELLED;
+use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 use store::{Lease, Leases, Partial};
 
 /// Link and QR shares. The site serves the web app at this path, so a browser
@@ -483,6 +474,91 @@ impl Transfers {
             },
         );
     }
+
+    /// Runs one leg of a transfer: emits what its adapter reports as it
+    /// happens, then its end as that Recipient's last state. The only place
+    /// leg reports become events.
+    async fn run_leg<F>(
+        &self,
+        id: &TransferId,
+        with: &Recipient,
+        work: impl FnOnce(Reporter) -> F,
+    ) -> End
+    where
+        F: Future<Output = Ended>,
+    {
+        let (reporter, mut steps) = Reporter::new();
+        let mut work = std::pin::pin!(work(reporter));
+        let end = loop {
+            tokio::select! {
+                biased;
+                Some(step) = steps.recv() => self.report(id, with, step),
+                ended = &mut work => break ended.unwrap_or_else(|end| end),
+            }
+        };
+        while let Ok(step) = steps.try_recv() {
+            self.report(id, with, step);
+        }
+        let last = match &end {
+            End::Done => RecipientState::Done,
+            End::Declined => RecipientState::Declined,
+            // The outcome says so; the Recipient didn't fail.
+            End::Cancelled => return end,
+            End::Expired => RecipientState::Failed {
+                error: link_expired(),
+            },
+            End::Failed(error) => RecipientState::Failed {
+                error: error.clone(),
+            },
+        };
+        self.state(id, with, last);
+        end
+    }
+
+    /// Runs every Recipient's leg of a send together, then finishes it.
+    async fn run_legs<F>(
+        &self,
+        id: &TransferId,
+        to: &[Recipient],
+        work: impl Fn(Recipient, Reporter) -> F,
+    ) where
+        F: Future<Output = Ended>,
+    {
+        let legs = to.iter().map(|recipient| async {
+            let end = self
+                .run_leg(id, recipient, |report| work(recipient.clone(), report))
+                .await;
+            (recipient.clone(), end)
+        });
+        let ends = n0_future::join_all(legs).await;
+        let outcome = outcome(&ends);
+        self.change(id, TransferChange::Finished { outcome });
+    }
+
+    fn report(&self, id: &TransferId, with: &Recipient, step: Step) {
+        let recipient = with.clone();
+        match step {
+            Step::Connecting => self.state(id, with, RecipientState::Connecting),
+            Step::Waiting => self.state(id, with, RecipientState::Waiting),
+            Step::Transferring => self.state(id, with, RecipientState::Transferring),
+            Step::Served => self.state(id, with, RecipientState::Done),
+            Step::Route(route) => self.change(id, TransferChange::Route { recipient, route }),
+            Step::Progress { done, total } => self.change(
+                id,
+                TransferChange::Progress {
+                    recipient,
+                    done,
+                    total,
+                },
+            ),
+            Step::LinkReady { url, expires_at_ms } => {
+                self.change(id, TransferChange::LinkReady { url, expires_at_ms })
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Step::WormholeCode(code) => self.change(id, TransferChange::WormholeCodeReady { code }),
+            Step::Saved(saved) => self.history.remember_saved(id, saved),
+        }
+    }
 }
 
 /// Imported items, kept in the store while this lives.
@@ -516,14 +592,6 @@ impl Content {
             .iter()
             .find(|f| stamp(&f.path) != f.stamp)
             .map(|f| f.name.as_str())
-    }
-}
-
-/// Waits until `cancel` fires.
-async fn cancelled(cancel: &mut watch::Receiver<bool>) {
-    if cancel.wait_for(|c| *c).await.is_err() {
-        // The transfer was dropped without cancelling; never fire.
-        std::future::pending::<()>().await;
     }
 }
 
@@ -606,38 +674,10 @@ impl Inner {
         let inner = self.clone();
         let task_id = id.clone();
         n0_future::task::spawn(async move {
-            let results = n0_future::join_all(to.iter().map(|recipient| {
-                inner.deliver(&task_id, &content, recipient.clone(), cancel.clone())
-            }))
-            .await;
-            // A link share ends when the user stops it; it succeeded if anyone downloaded.
-            let served_link = to
-                .iter()
-                .zip(&results)
-                .any(|(t, r)| *t == Recipient::Link && *r == RecipientState::Done);
-            let cancelled = *cancel.borrow();
-            let expired = results
-                .iter()
-                .any(|r| matches!(r, RecipientState::Failed { error } if *error == link_expired()));
-            let outcome = if expired {
-                TransferOutcome::Expired
-            } else if served_link || (!cancelled && results.contains(&RecipientState::Done)) {
-                TransferOutcome::Completed
-            } else if cancelled {
-                TransferOutcome::Cancelled
-            } else {
-                let error = results
-                    .into_iter()
-                    .find_map(|r| match r {
-                        RecipientState::Failed { error } => Some(error),
-                        _ => None,
-                    })
-                    .unwrap_or_else(declined);
-                TransferOutcome::Failed { error }
+            let deliver = |recipient, report| {
+                inner.deliver(&task_id, &content, recipient, cancel.clone(), report)
             };
-            inner
-                .transfers
-                .change(&task_id, TransferChange::Finished { outcome });
+            inner.transfers.run_legs(&task_id, &to, deliver).await;
         });
         Ok(id)
     }
@@ -837,379 +877,46 @@ impl Inner {
         })
     }
 
+    /// One Recipient's leg of a send, through whichever adapter reaches it.
     async fn deliver(
-        self: &Arc<Self>,
+        &self,
         id: &TransferId,
         content: &Content,
         recipient: Recipient,
-        mut cancel: watch::Receiver<bool>,
-    ) -> RecipientState {
+        cancel: watch::Receiver<bool>,
+        report: Reporter,
+    ) -> Ended {
+        let report = &report;
         if recipient == Recipient::Link {
             // A link share stops itself on cancel and reports whether it was used.
-            let state = self
-                .share_link(id, content, &recipient, cancel)
-                .await
-                .unwrap_or_else(|error| RecipientState::Failed { error });
-            self.transfers.state(id, &recipient, state.clone());
-            return state;
+            let lifetime = self.transfers.link_lifetime();
+            return self.share_link(content, lifetime, cancel, report).await;
         }
         let work = async {
             match self.carrier(&recipient)? {
                 None => unreachable!("links are handled above"),
-                Some((_, Carrier::Iroh(peer))) => self.offer(id, content, &recipient, peer).await,
+                Some((_, Carrier::Iroh(peer))) => {
+                    self.send_iroh(id, content, &recipient, peer, report).await
+                }
                 #[cfg(not(target_family = "wasm"))]
                 Some((_, Carrier::LocalSend(peer))) => {
-                    self.offer_localsend(id, content, &recipient, peer).await
+                    self.send_localsend(content, peer, report).await
                 }
                 #[cfg(not(target_family = "wasm"))]
-                Some((_, Carrier::Wormhole)) => self.offer_wormhole(id, content, &recipient).await,
+                Some((_, Carrier::Wormhole)) => self.send_wormhole(content, report).await,
             }
         };
-        let state = tokio::select! {
-            r = work => r.unwrap_or_else(|error| RecipientState::Failed {
-                error: match content.changed() {
-                    Some(name) => CoreError::invalid(format!(
-                        "{} changed while it was being sent; send it again",
-                        crate::text::quoted(name)
-                    )),
-                    None => error,
-                },
-            }),
-            () = cancelled(&mut cancel) => return RecipientState::Failed {
-                error: CoreError::invalid("cancelled"),
-            },
-        };
-        self.transfers.state(id, &recipient, state.clone());
-        state
-    }
-
-    /// Offers `content` to a device over `waft/control/1`, then follows the
-    /// receiver's progress reports until it is done.
-    async fn offer(
-        self: &Arc<Self>,
-        id: &TransferId,
-        content: &Content,
-        recipient: &Recipient,
-        peer: EndpointId,
-    ) -> Result<RecipientState> {
-        let guests = self.node.guests.clone();
-        guests.invite(content.root, peer);
-        let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
-        self.transfers
-            .state(id, recipient, RecipientState::Connecting);
-        let conn = self.control_conn(peer).await?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
-        let offer = Request::Offer(OfferMsg {
-            transfer: id.clone(),
-            items: content.items.clone(),
-            root: content.root.to_string(),
-            addr: self.node.endpoint.addr(),
-            // A contact has our profile already; only a stranger needs it.
-            profile: matches!(recipient, Recipient::Nearby { .. }).then(|| self.profile()),
-        });
-        wire::write(&mut send, &offer).await?;
-        self.transfers.state(id, recipient, RecipientState::Waiting);
-        match wire::read_within(&mut recv, ANSWER_WAIT)
-            .await
-            .map_err(receiver_stopped)?
-        {
-            Reply::Accepted => self.node.guests.refresh(content.root, peer),
-            Reply::Refused => return Ok(RecipientState::Declined),
-            other => return Err(receiver_stopped(other)),
+        match until_cancelled(cancel, work).await {
+            // A file edited mid-send fails every receiver: say which.
+            Err(End::Failed(error)) => Err(End::Failed(match content.changed() {
+                Some(name) => CoreError::invalid(format!(
+                    "{} changed while it was being sent; send it again",
+                    crate::text::quoted(name)
+                )),
+                None => error,
+            })),
+            ended => ended,
         }
-        self.transfers
-            .state(id, recipient, RecipientState::Transferring);
-        let _route = self.follow_route(id, recipient, conn);
-        loop {
-            match wire::read_within(&mut recv, ANSWER_WAIT)
-                .await
-                .map_err(receiver_stopped)?
-            {
-                Reply::Progress { done } => self.transfers.change(
-                    id,
-                    TransferChange::Progress {
-                        recipient: recipient.clone(),
-                        done,
-                        total: content.total,
-                    },
-                ),
-                Reply::Done => return Ok(RecipientState::Done),
-                // They stopped it on purpose: a "no", which the Outbox doesn't retry.
-                Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
-                    return Ok(RecipientState::Declined);
-                }
-                other => return Err(receiver_stopped(other)),
-            }
-        }
-    }
-
-    /// The files of imported `content`: name, hash and size each.
-    #[cfg(not(target_family = "wasm"))]
-    async fn stored_files(&self, content: &Content) -> Result<Vec<(String, Hash, u64)>> {
-        use iroh_blobs::api::proto::BlobStatus;
-        let store = &self.node.store;
-        let collection = Collection::load(content.root, store)
-            .await
-            .map_err(CoreError::storage)?;
-        let mut files = Vec::new();
-        for (name, hash) in collection.iter() {
-            let BlobStatus::Complete { size } =
-                store.status(*hash).await.map_err(CoreError::storage)?
-            else {
-                return Err(CoreError::storage("an item is missing from the store"));
-            };
-            files.push((name.clone(), *hash, size));
-        }
-        Ok(files)
-    }
-
-    /// Sends `content` to a LocalSend device with its upload API.
-    #[cfg(not(target_family = "wasm"))]
-    async fn offer_localsend(
-        self: &Arc<Self>,
-        id: &TransferId,
-        content: &Content,
-        recipient: &Recipient,
-        peer: crate::localsend::Peer,
-    ) -> Result<RecipientState> {
-        use crate::localsend::{OutFile, Step};
-        self.transfers
-            .state(id, recipient, RecipientState::Connecting);
-        let store = &self.node.store;
-        let files = self
-            .stored_files(content)
-            .await?
-            .into_iter()
-            .map(|(name, hash, size)| OutFile { name, hash, size })
-            .collect();
-        let me = self.localsend_info(None);
-        let delivered = self
-            .localsend
-            .upload(&me, &peer, store, files, |step| match step {
-                Step::Waiting => self.transfers.state(id, recipient, RecipientState::Waiting),
-                Step::Sending => {
-                    self.transfers
-                        .state(id, recipient, RecipientState::Transferring);
-                    let (recipient, route) = (recipient.clone(), Route::Local);
-                    self.transfers
-                        .change(id, TransferChange::Route { recipient, route });
-                }
-                Step::Progress { done, total } => self.transfers.change(
-                    id,
-                    TransferChange::Progress {
-                        recipient: recipient.clone(),
-                        done,
-                        total,
-                    },
-                ),
-            })
-            .await?;
-        Ok(if delivered {
-            RecipientState::Done
-        } else {
-            RecipientState::Declined
-        })
-    }
-
-    /// Sends `content` to whoever types a new Wormhole code, which goes out in
-    /// a `wormholeCodeReady` change.
-    #[cfg(not(target_family = "wasm"))]
-    async fn offer_wormhole(
-        self: &Arc<Self>,
-        id: &TransferId,
-        content: &Content,
-        recipient: &Recipient,
-    ) -> Result<RecipientState> {
-        use crate::wormhole::{OutFile, Step};
-        let files = self
-            .stored_files(content)
-            .await?
-            .into_iter()
-            .map(|(name, hash, size)| OutFile { name, hash, size })
-            .collect();
-        let mut on = |step| match step {
-            Step::Code(code) => {
-                self.transfers
-                    .change(id, TransferChange::WormholeCodeReady { code });
-                self.transfers.state(id, recipient, RecipientState::Waiting);
-            }
-            Step::Connecting => self
-                .transfers
-                .state(id, recipient, RecipientState::Connecting),
-            Step::Sending(route) => {
-                self.transfers
-                    .state(id, recipient, RecipientState::Transferring);
-                let recipient = recipient.clone();
-                self.transfers
-                    .change(id, TransferChange::Route { recipient, route });
-            }
-            Step::Progress { done, total } => self.transfers.change(
-                id,
-                TransferChange::Progress {
-                    recipient: recipient.clone(),
-                    done,
-                    total,
-                },
-            ),
-        };
-        let delivered = self.wormhole.send(&self.node.store, files, &mut on).await?;
-        Ok(if delivered {
-            RecipientState::Done
-        } else {
-            RecipientState::Declined
-        })
-    }
-
-    /// The live presence connection to `peer`, or a new one.
-    pub(crate) async fn control_conn(&self, peer: EndpointId) -> Result<Connection> {
-        if let Some(conn) = self.contacts.link(peer) {
-            return Ok(conn);
-        }
-        timeout(
-            CONNECT_TIMEOUT,
-            self.node.endpoint.connect(peer, CONTROL_ALPN),
-        )
-        .await
-        .map_err(|_| CoreError::network("the device didn't answer"))?
-        .map_err(|_| CoreError::network("couldn't connect to the device"))
-    }
-
-    /// Emits `Route` events for `conn` until the returned handle drops.
-    fn follow_route(
-        self: &Arc<Self>,
-        id: &TransferId,
-        recipient: &Recipient,
-        conn: Connection,
-    ) -> AbortOnDropHandle<()> {
-        let (inner, id, recipient) = (self.clone(), id.clone(), recipient.clone());
-        let mut last = None;
-        AbortOnDropHandle::new(n0_future::task::spawn(async move {
-            let ours = net::own_ips(&inner.node.endpoint);
-            net::watch_route(&conn, &ours, |route| {
-                if last != Some(route) {
-                    last = Some(route);
-                    inner.transfers.change(
-                        &id,
-                        TransferChange::Route {
-                            recipient: recipient.clone(),
-                            route,
-                        },
-                    );
-                }
-            })
-            .await;
-        }))
-    }
-
-    /// Serves `content` on a throwaway endpoint until the transfer is cancelled.
-    async fn share_link(
-        &self,
-        id: &TransferId,
-        content: &Content,
-        recipient: &Recipient,
-        mut cancel: watch::Receiver<bool>,
-    ) -> Result<RecipientState> {
-        let endpoint = net::ephemeral_endpoint().await?;
-        // A link opens this share and nothing else in the store: `get` only for
-        // its root, no `observe` (it would reveal what else the store holds).
-        let mask = EventMask {
-            get: RequestMode::InterceptLog,
-            get_many: RequestMode::Disabled,
-            push: RequestMode::Disabled,
-            observe: ObserveMode::Intercept,
-            ..EventMask::DEFAULT
-        };
-        let (events, mut rx) = EventSender::channel(32, mask);
-        let router = Router::builder(endpoint.clone())
-            .accept(
-                iroh_blobs::ALPN,
-                iroh_blobs::BlobsProtocol::new(&self.node.store, Some(events)),
-            )
-            .spawn();
-        // Never fail because no relay came online: the ticket then carries direct addresses.
-        net::wait_for_relay(&endpoint).await;
-        let ticket = BlobTicket::new(endpoint.addr(), content.root, BlobFormat::HashSeq);
-        let expires_at_ms = now_ms() + self.transfers.link_lifetime().as_millis() as u64;
-        self.transfers.change(
-            id,
-            TransferChange::LinkReady {
-                url: format!("{LINK_PREFIX}{ticket}"),
-                expires_at_ms,
-            },
-        );
-        self.transfers.state(id, recipient, RecipientState::Waiting);
-        // true: a request completed; false: a request ended (completed or not).
-        let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<bool>(4);
-        let mut served = false;
-        let mut expired = false;
-        let mut in_flight = 0usize;
-        loop {
-            // Past the deadline, downloads already running may finish.
-            if expired && in_flight == 0 {
-                break;
-            }
-            // Checked against the wall clock the UI shows, a minute at a time:
-            // the monotonic clock stops while the device sleeps.
-            let left = Duration::from_millis(expires_at_ms.saturating_sub(now_ms()))
-                .min(Duration::from_secs(60));
-            tokio::select! {
-                () = cancelled(&mut cancel) => break,
-                () = n0_future::time::sleep(left), if !expired => {
-                    expired = now_ms() >= expires_at_ms;
-                }
-                Some(completed) = done_rx.recv() => {
-                    if !completed {
-                        in_flight -= 1;
-                    } else {
-                        served = true;
-                        self.transfers.state(id, recipient, RecipientState::Done);
-                    }
-                }
-                msg = rx.recv() => match msg {
-                    Some(ProviderMessage::ObserveRequestReceived(msg)) => {
-                        msg.tx.send(Err(AbortReason::Permission)).await.ok();
-                    }
-                    Some(ProviderMessage::GetRequestReceived(msg)) => {
-                        if expired || msg.request.hash != content.root {
-                            msg.tx.send(Err(AbortReason::Permission)).await.ok();
-                            continue;
-                        }
-                        msg.tx.send(Ok(())).await.ok();
-                        in_flight += 1;
-                        self.transfers.state(id, recipient, RecipientState::Transferring);
-                        // shortcut: any completed request counts as a download, including a
-                        // receiver's metadata request; count bytes if this misleads.
-                        let mut updates = msg.rx;
-                        let done = done_tx.clone();
-                        n0_future::task::spawn(async move {
-                            while let Ok(Some(update)) = updates.recv().await {
-                                if matches!(update, iroh_blobs::provider::events::RequestUpdate::Completed(_)) {
-                                    let _ = done.send(true).await;
-                                }
-                            }
-                            let _ = done.send(false).await;
-                        });
-                    }
-                    Some(_) => {}
-                    None => break,
-                },
-            }
-        }
-        let _ = router.shutdown().await;
-        endpoint.close().await;
-        // A link downloaded before its deadline (or finishing past it) succeeded;
-        // only an unserved one expires.
-        Ok(if served {
-            RecipientState::Done
-        } else if expired {
-            RecipientState::Failed {
-                error: link_expired(),
-            }
-        } else {
-            RecipientState::Failed {
-                error: CoreError::invalid("cancelled"),
-            }
-        })
     }
 
     pub(crate) async fn receive(
@@ -1246,7 +953,7 @@ impl Inner {
         .map_err(CoreError::network)?;
         let (items, total) = self.fetch_listing(&conn, ticket.hash()).await?;
         let id = TransferId::random();
-        let mut cancel = self.transfers.begin(&id, Vec::new())?;
+        let cancel = self.transfers.begin(&id, Vec::new())?;
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -1265,7 +972,8 @@ impl Inner {
                 conn: Some(conn),
                 fallback: None,
             };
-            let outcome = inner.fetch_and_save(fetch, sink, &mut cancel, None).await;
+            let end = inner.receive_blobs(fetch, sink, &cancel, None).await;
+            let outcome = outcome(&[(Recipient::Link, end)]);
             endpoint.close().await;
             inner
                 .transfers
@@ -1294,7 +1002,7 @@ impl Inner {
                 .ok_or_else(|| CoreError::invalid("the sender's sizes don't add up"))?;
         self.check_room(&sink, incoming.room())?;
         let id = TransferId::random();
-        let mut cancel = self.transfers.begin(&id, Vec::new())?;
+        let cancel = self.transfers.begin(&id, Vec::new())?;
         let from = Recipient::Wormhole;
         self.transfers.change(
             &id,
@@ -1306,71 +1014,26 @@ impl Inner {
         );
         let (inner, task_id) = (self.clone(), id.clone());
         n0_future::task::spawn(async move {
-            let (to, mut pushed) = mpsc::channel(16);
             let expected = (total, incoming.count());
-            let receiving = async {
-                let route = |route| {
-                    let recipient = Recipient::Wormhole;
-                    inner
-                        .transfers
-                        .change(&task_id, TransferChange::Route { recipient, route });
-                };
-                if let Err(error) = incoming.accept(&inner.node.store, &to, route).await {
-                    let _ = to.send(Pushed::Failed(error)).await;
-                }
+            let (inner, task_id, cancel) = (&inner, &task_id, &cancel);
+            let leg = |report: Reporter| async move {
+                let (to, mut pushed) = mpsc::channel(16);
+                let receiving = inner.accept_wormhole(incoming, to, &report);
                 // Saving ends the receive, once it has every file.
-                std::future::pending::<()>().await;
+                let saving =
+                    inner.save_pushed(task_id, expected, &mut pushed, sink, cancel, &report);
+                tokio::select! {
+                    ended = saving => ended,
+                    () = receiving => unreachable!("receiving never ends by itself"),
+                }
             };
-            let saving =
-                inner.save_pushed(&task_id, &from, expected, &mut pushed, sink, &mut cancel);
-            let outcome = tokio::select! {
-                outcome = saving => outcome,
-                () = receiving => unreachable!("receiving never ends by itself"),
-            };
+            let end = inner.transfers.run_leg(task_id, &from, leg).await;
+            let outcome = outcome(&[(from, end)]);
             inner
                 .transfers
-                .change(&task_id, TransferChange::Finished { outcome });
+                .change(task_id, TransferChange::Finished { outcome });
         });
         Ok(id)
-    }
-
-    /// The items of a shared collection and their total size, read from what
-    /// the sender proves (sizes are verified), fetching only the metadata.
-    /// Items are the top-level names, so a sent folder is one item.
-    async fn fetch_listing(
-        &self,
-        conn: &Connection,
-        root: Hash,
-    ) -> Result<(Vec<ItemSummary>, u64)> {
-        let store = &self.node.store;
-        let (seq, sizes) =
-            iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
-                .await
-                .map_err(CoreError::network)?;
-        if seq.get(0).is_none() || sizes[0] > MAX_META {
-            return Err(CoreError::invalid("this share's list of files is unusable"));
-        }
-        // The hash sequence and its first child, the names, in one request on the
-        // root: a link only opens requests for its root.
-        let request = iroh_blobs::protocol::GetRequest::builder()
-            .root(iroh_blobs::protocol::ChunkRanges::all())
-            .next(iroh_blobs::protocol::ChunkRanges::all())
-            .build(root);
-        store
-            .remote()
-            .execute_get(conn.clone(), request)
-            .complete()
-            .await
-            .map_err(CoreError::network)?;
-        let collection = Collection::load(root, store)
-            .await
-            .map_err(CoreError::network)?;
-        let mut files = Vec::new();
-        for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
-            safe_relative_path(name)?;
-            files.push((name.as_str(), *size));
-        }
-        top_level(files).ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
     }
 
     /// Decides whether to consider an offer at all, and what it really holds.
@@ -1506,29 +1169,27 @@ impl Inner {
         };
         let Some(sink) = sink else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
-            self.transfers.change(
-                &id,
-                TransferChange::Finished {
-                    outcome: TransferOutcome::Cancelled,
-                },
-            );
+            let outcome = outcome(&[(from, End::Cancelled)]);
+            self.transfers
+                .change(&id, TransferChange::Finished { outcome });
             return;
         };
-        let outcome = match wire::write(&mut send, &Reply::Accepted).await {
+        let end = match wire::write(&mut send, &Reply::Accepted).await {
             Ok(()) => {
                 let fetch = Fetch {
                     id: &id,
-                    from,
+                    from: from.clone(),
                     root,
                     total,
                     conn: None,
                     fallback: Some((peer, addr)),
                 };
-                self.fetch_and_save(fetch, sink, &mut cancel, Some(&mut send))
+                self.receive_blobs(fetch, sink, &cancel, Some(&mut send))
                     .await
             }
-            Err(error) => TransferOutcome::Failed { error },
+            Err(error) => End::Failed(error),
         };
+        let outcome = outcome(&[(from, end)]);
         let reply = match &outcome {
             TransferOutcome::Completed => Reply::Done,
             // Fixed words: the error may name local paths or the user.
@@ -1651,53 +1312,45 @@ impl Inner {
                 }),
         };
         let sink = self.ask(offer, slot, answer.closed(), &mut cancel).await;
-        let outcome = match sink {
+        let end = match sink {
             Some(sink) => match answer.send(true) {
                 Ok(()) => {
-                    let route = TransferChange::Route {
-                        recipient: recipient.clone(),
-                        route: Route::Local,
-                    };
-                    self.transfers.change(&id, route);
                     let expected = (total, files.len());
-                    self.save_pushed(&id, &recipient, expected, &mut pushed, sink, &mut cancel)
-                        .await
+                    let (inner, on, pushed, cancel) = (&*self, &id, &mut pushed, &cancel);
+                    let leg = |report: Reporter| async move {
+                        report.report(Step::Route(Route::Local));
+                        inner
+                            .save_pushed(on, expected, pushed, sink, cancel, &report)
+                            .await
+                    };
+                    self.transfers.run_leg(&id, &recipient, leg).await
                 }
-                Err(_) => TransferOutcome::Cancelled,
+                Err(_) => End::Cancelled,
             },
             None => {
                 let _ = answer.send(false);
-                TransferOutcome::Cancelled
+                End::Cancelled
             }
         };
+        let outcome = outcome(&[(recipient, end)]);
         self.transfers
             .change(&id, TransferChange::Finished { outcome });
     }
 
-    /// Collects `count` pushed files into the store, then saves them.
+    /// A pushed receive's leg (LocalSend, Wormhole): collects `count` pushed
+    /// files into the store, then saves them.
     #[cfg(not(target_family = "wasm"))]
     async fn save_pushed(
-        self: &Arc<Self>,
+        &self,
         id: &TransferId,
-        from: &Recipient,
         (total, count): (u64, usize),
         pushed: &mut mpsc::Receiver<Pushed>,
         sink: ReceiveSink,
-        cancel: &mut watch::Receiver<bool>,
-    ) -> TransferOutcome {
-        self.transfers.state(id, from, RecipientState::Transferring);
-        let save_cancel = cancel.clone();
-        let progress = |done| {
-            let recipient = from.clone();
-            self.transfers.change(
-                id,
-                TransferChange::Progress {
-                    recipient,
-                    done,
-                    total,
-                },
-            );
-        };
+        cancel: &watch::Receiver<bool>,
+        report: &Reporter,
+    ) -> Ended {
+        report.report(Step::Transferring);
+        let progress = |done| report.report(Step::Progress { done, total });
         let work = async {
             let store = &self.node.store;
             let mut collection = Collection::default();
@@ -1720,183 +1373,98 @@ impl Inner {
                         collection.push(name, lease.add(tag));
                         files += 1;
                     }
-                    Some(Pushed::Failed(error)) => return Err(error),
+                    Some(Pushed::Failed(error)) => return Err(error.into()),
                     // The sender cancelled.
-                    Some(Pushed::Stopped) | None => return Ok(false),
+                    Some(Pushed::Stopped) | None => return Err(End::Cancelled),
                 }
             }
             progress(total);
             let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
-            let saved = self.save(id, root, sink, save_cancel).await?;
+            let saved = self.save(id, root, sink, cancel.clone()).await?;
             drop(lease);
-            self.history.remember_saved(id, saved);
-            Ok(true)
+            report.report(Step::Saved(saved));
+            Ok(End::Done)
         };
-        let result = tokio::select! {
-            r = work => r,
-            () = cancelled(cancel) => return TransferOutcome::Cancelled,
-        };
-        match result {
-            Ok(true) => {
-                self.transfers.state(id, from, RecipientState::Done);
-                TransferOutcome::Completed
-            }
-            Ok(false) => TransferOutcome::Cancelled,
-            Err(error) => {
-                let state = RecipientState::Failed {
-                    error: error.clone(),
-                };
-                self.transfers.state(id, from, state);
-                TransferOutcome::Failed { error }
-            }
-        }
+        until_cancelled(cancel.clone(), work).await
     }
 
-    /// Fetches a collection (resuming whatever is already local), then saves it.
-    async fn fetch_and_save(
-        self: &Arc<Self>,
+    /// A receive's leg over iroh-blobs: fetches the collection (resuming
+    /// whatever is already local) and saves it into `sink`.
+    async fn receive_blobs(
+        &self,
         fetch: Fetch<'_>,
         sink: ReceiveSink,
-        cancel: &mut watch::Receiver<bool>,
-        mut report: Option<&mut SendStream>,
-    ) -> TransferOutcome {
+        cancel: &watch::Receiver<bool>,
+        sender: Option<&mut SendStream>,
+    ) -> End {
         let store = &self.node.store;
-        let content = HashAndFormat::hash_seq(fetch.root);
-        let partial = Partial::new(fetch.root);
-        let save_cancel = cancel.clone();
-        // The browser's page sink, kept outside `work` so a failure can abort it.
-        let opened: Mutex<Option<Arc<dyn FileSink>>> = Mutex::new(None);
-        let work = async {
-            partial.keep(store).await?;
-            let conn = match fetch.conn.clone() {
-                Some(conn) => conn,
-                None => self.blob_conn(fetch.fallback.clone()).await?,
-            };
-            self.transfers
-                .state(fetch.id, &fetch.from, RecipientState::Transferring);
-            let _route = self.follow_route(fetch.id, &fetch.from, conn.clone());
-            if matches!(sink, ReceiveSink::Browser) {
-                // Streamed file by file into the page: the browser's blob store
-                // is memory, so the data never lands in it.
-                let out: Arc<dyn FileSink> = self.platform.create_sink().await?.into();
-                *lock(&opened) = Some(out.clone());
-                self.stream_to_sink(&fetch, conn, &*out, save_cancel, report)
-                    .await?;
-                partial.release(store).await;
-                self.history.remember_saved(fetch.id, None);
-                return Ok(());
-            }
-            let local = store
-                .remote()
-                .local(content)
-                .await
-                .map_err(CoreError::storage)?
-                .local_bytes();
-            self.check_room(&sink, fetch.total.saturating_sub(local))?;
-            let mut progress = store.remote().fetch(conn, content).stream();
-            let mut last = Instant::now();
-            while let Some(item) = progress.next().await {
-                match item {
-                    iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
-                        if last.elapsed() < PROGRESS_EVERY {
-                            continue;
-                        }
-                        last = Instant::now();
-                        self.report_progress(&fetch, local + n, report.as_deref_mut())
+        let partial = &Partial::new(fetch.root);
+        // The browser's page sink, kept outside the leg so a failure can abort it.
+        let opened: &Mutex<Option<Arc<dyn FileSink>>> = &Mutex::new(None);
+        let (id, from) = (fetch.id, fetch.from.clone());
+        let flag = cancel.clone();
+        let end = self
+            .transfers
+            .run_leg(id, &from, |report| async move {
+                let work = async {
+                    partial.keep(store).await?;
+                    let saved = if matches!(sink, ReceiveSink::Browser) {
+                        // Streamed file by file into the page: the browser's blob
+                        // store is memory, so the data never lands in it.
+                        let out: Arc<dyn FileSink> = self.platform.create_sink().await?.into();
+                        *lock(opened) = Some(out.clone());
+                        let files = self.sink_names(id, fetch.root, &*out, flag.clone()).await?;
+                        self.stream_blobs(&fetch, &files, &*out, &report, sender)
                             .await?;
-                    }
-                    iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
-                    // The error can quote the sender's reason for closing.
-                    iroh_blobs::api::remote::GetProgressItem::Error(_) => {
-                        return Err(CoreError::network("the download stopped"));
-                    }
+                        None
+                    } else {
+                        self.fetch_blobs(&fetch, &sink, &report, sender).await?;
+                        self.save(id, fetch.root, sink, flag.clone()).await?
+                    };
+                    partial.release(store).await;
+                    report.report(Step::Saved(saved));
+                    Ok(End::Done)
+                };
+                match until_cancelled(flag.clone(), work).await {
+                    // A failure can come from the same cancel first, so ask the
+                    // flag, not which branch won.
+                    Err(_) if *flag.borrow() => Err(End::Cancelled),
+                    ended => ended,
                 }
-            }
-            self.report_progress(&fetch, fetch.total, report.as_deref_mut())
-                .await?;
-            let saved = self.save(fetch.id, fetch.root, sink, save_cancel).await?;
-            partial.release(store).await;
-            self.history.remember_saved(fetch.id, saved);
-            Ok(())
-        };
-        let result = tokio::select! {
-            r = work => r,
-            () = cancelled(cancel) => Err(CoreError::invalid("cancelled")),
-        };
-        if result.is_err() {
-            let out = lock(&opened).take();
+            })
+            .await;
+        if end != End::Done {
+            let out = lock(opened).take();
             if let Some(out) = out {
                 let _ = out.abort().await;
             }
         }
-        // `work` can fail from the same cancel first (the conflict question
-        // watches it too), so ask the flag, not which branch won.
-        if result.is_err() && *cancel.borrow() {
+        if end == End::Cancelled {
             // Cancelled on purpose: nothing to resume, let the data go.
             partial.release(store).await;
-            return TransferOutcome::Cancelled;
         }
-        match result {
-            Ok(()) => {
-                self.transfers
-                    .state(fetch.id, &fetch.from, RecipientState::Done);
-                TransferOutcome::Completed
-            }
-            Err(error) => {
-                self.transfers.state(
-                    fetch.id,
-                    &fetch.from,
-                    RecipientState::Failed {
-                        error: error.clone(),
-                    },
-                );
-                TransferOutcome::Failed { error }
-            }
-        }
+        end
     }
 
-    /// Tells the UI (and the sender, on a nearby receive) how much has arrived.
-    async fn report_progress(
+    /// The names a browser receive saves `root`'s files under, asking about
+    /// any the page already has (replace, or keep both).
+    async fn sink_names(
         &self,
-        fetch: &Fetch<'_>,
-        done: u64,
-        report: Option<&mut SendStream>,
-    ) -> Result<()> {
-        self.transfers.change(
-            fetch.id,
-            TransferChange::Progress {
-                recipient: fetch.from.clone(),
-                done,
-                total: fetch.total,
-            },
-        );
-        if let Some(send) = report {
-            wire::write(send, &Reply::Progress { done }).await?;
-        }
-        Ok(())
-    }
-
-    /// Streams a collection's files from the sender into `out`, one request on
-    /// the root so a link share still opens it, holding at most one chunk.
-    async fn stream_to_sink(
-        &self,
-        fetch: &Fetch<'_>,
-        conn: Connection,
+        id: &TransferId,
+        root: Hash,
         out: &dyn FileSink,
         cancel: watch::Receiver<bool>,
-        mut report: Option<&mut SendStream>,
-    ) -> Result<()> {
-        let files = self.collection_files(fetch.root).await?;
+    ) -> Ended<Vec<(String, Hash)>> {
+        let files = self.collection_files(root).await?;
         let mut taken = Vec::new();
         for (name, _) in &files {
             if out.exists(name.clone()).await? {
                 taken.push(name.clone());
             }
         }
-        let replace = self.ask_conflict(fetch.id, &taken, cancel).await?;
-        let mut names = Vec::new();
-        for (name, _) in &files {
-            let mut name = name.clone();
+        let replace = self.ask_conflict(id, &taken, cancel).await?;
+        let mut named = Vec::new();
+        for (mut name, hash) in files {
             if !replace && taken.contains(&name) {
                 let mut n = 1;
                 while out.exists(numbered(&name, n)).await? {
@@ -1904,74 +1472,9 @@ impl Inner {
                 }
                 name = numbered(&name, n);
             }
-            names.push(name);
+            named.push((name, hash));
         }
-
-        // Child 0 is the list of names (already here); the files follow it.
-        let mut request = iroh_blobs::protocol::GetRequest::builder()
-            .root(iroh_blobs::protocol::ChunkRanges::empty())
-            .next(iroh_blobs::protocol::ChunkRanges::empty());
-        for _ in &files {
-            request = request.next(iroh_blobs::protocol::ChunkRanges::all());
-        }
-        let connected =
-            iroh_blobs::get::fsm::start(conn, request.build(fetch.root), Default::default())
-                .next()
-                .await
-                .map_err(stopped)?;
-        let mut next = connected.next().await.map_err(stopped)?;
-        let (mut done, mut last) = (0u64, Instant::now());
-        // The hashes already pin each size; this stops a lie about the offer too.
-        let mut budget = Budget::new(fetch.total);
-        let closing = loop {
-            let child = match next {
-                ConnectedNext::StartChild(child) => child,
-                ConnectedNext::Closing(closing) => break closing,
-                ConnectedNext::StartRoot(_) => return Err(stopped(())),
-            };
-            // Offset 1 is the names, so the files start at 2.
-            let index = usize::try_from(child.offset())
-                .ok()
-                .and_then(|offset| offset.checked_sub(2))
-                .filter(|index| *index < files.len())
-                .ok_or_else(|| stopped(()))?;
-            let (mut content, _size) = child.next(files[index].1).next().await.map_err(stopped)?;
-            out.open(names[index].clone()).await?;
-            let mut chunk = Vec::new();
-            let end = loop {
-                match content.next().await {
-                    BlobContentNext::More((more, item)) => {
-                        content = more;
-                        if let BaoContentItem::Leaf(leaf) = item.map_err(stopped)? {
-                            let len = leaf.data.len() as u64;
-                            budget.take(len)?;
-                            done += len;
-                            chunk.extend_from_slice(&leaf.data);
-                            if chunk.len() >= SINK_CHUNK {
-                                out.write_chunk(std::mem::take(&mut chunk)).await?;
-                            }
-                            if last.elapsed() >= PROGRESS_EVERY {
-                                last = Instant::now();
-                                self.report_progress(fetch, done, report.as_deref_mut())
-                                    .await?;
-                            }
-                        }
-                    }
-                    BlobContentNext::Done(end) => break end,
-                }
-            };
-            if !chunk.is_empty() {
-                out.write_chunk(chunk).await?;
-            }
-            out.close().await?;
-            next = match end.next() {
-                EndBlobNext::MoreChildren(child) => ConnectedNext::StartChild(child),
-                EndBlobNext::Closing(closing) => break closing,
-            };
-        };
-        closing.next().await.map_err(stopped)?;
-        self.report_progress(fetch, fetch.total, report).await?;
-        out.finish().await
+        Ok(named)
     }
 
     /// The names and hashes in a collection already in the store, each name checked.
@@ -1994,22 +1497,8 @@ impl Inner {
 
     /// The partial downloads kept, by content.
     #[cfg(test)]
-    pub(crate) async fn partial_downloads(&self) -> Vec<HashAndFormat> {
+    pub(crate) async fn partial_downloads(&self) -> Vec<iroh_blobs::HashAndFormat> {
         store::partials(&self.node.store).await
-    }
-
-    /// A blob connection to the sender over the warm route, falling back to the
-    /// addresses it sent with the offer.
-    async fn blob_conn(&self, fallback: Option<(EndpointId, EndpointAddr)>) -> Result<Connection> {
-        let (peer, addr) = fallback.ok_or_else(|| CoreError::network("no sender address"))?;
-        let endpoint: &Endpoint = &self.node.endpoint;
-        match timeout(CONNECT_TIMEOUT, endpoint.connect(peer, iroh_blobs::ALPN)).await {
-            Ok(Ok(conn)) => Ok(conn),
-            _ => timeout(CONNECT_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
-                .await
-                .map_err(|_| CoreError::network("the sender didn't answer"))?
-                .map_err(|_| CoreError::network("couldn't connect to the sender")),
-        }
     }
 
     /// Writes a fetched collection into `sink`; returns where it landed.
@@ -2019,11 +1508,13 @@ impl Inner {
         root: Hash,
         sink: ReceiveSink,
         cancel: watch::Receiver<bool>,
-    ) -> Result<Option<String>> {
+    ) -> Ended<Option<String>> {
         let files = self.collection_files(root).await?;
         let dir = match sink {
-            // Streamed by `stream_to_sink`, never saved after the fact.
-            ReceiveSink::Browser => return Err(CoreError::invalid("a browser receive streams")),
+            // Streamed by `stream_blobs`, never saved after the fact.
+            ReceiveSink::Browser => {
+                return Err(CoreError::invalid("a browser receive streams").into());
+            }
             ReceiveSink::Directory { path } => std::path::PathBuf::from(path),
             ReceiveSink::DownloadDir => match self.settings.get().download_dir {
                 DownloadDir::Path { path } => path.into(),
@@ -2062,7 +1553,7 @@ impl Inner {
         id: &TransferId,
         taken: &[String],
         mut cancel: watch::Receiver<bool>,
-    ) -> Result<bool> {
+    ) -> Ended<bool> {
         if taken.is_empty() {
             return Ok(true);
         }
@@ -2073,8 +1564,9 @@ impl Inner {
                 names: taken.to_vec(),
             }));
         tokio::select! {
-            a = answer => a.map_err(|_| CoreError::invalid("cancelled")),
-            () = cancelled(&mut cancel) => Err(CoreError::invalid("cancelled")),
+            // Dropped unanswered: the transfer stopped.
+            a = answer => a.map_err(|_| End::Cancelled),
+            () = cancelled(&mut cancel) => Err(End::Cancelled),
         }
     }
 
@@ -2085,10 +1577,8 @@ impl Inner {
         _: &std::path::Path,
         _: Vec<(String, Hash)>,
         _: watch::Receiver<bool>,
-    ) -> Result<Option<String>> {
-        Err(CoreError::unimplemented(
-            "saving to a folder in the browser",
-        ))
+    ) -> Ended<Option<String>> {
+        Err(CoreError::unimplemented("saving to a folder in the browser").into())
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -2098,10 +1588,10 @@ impl Inner {
         dir: &std::path::Path,
         files: Vec<(String, Hash)>,
         cancel: watch::Receiver<bool>,
-    ) -> Result<Option<String>> {
+    ) -> Ended<Option<String>> {
         let folder = dir.to_string_lossy().into_owned();
         if folder.starts_with("content://") {
-            return self.export_via_platform(&folder, files).await;
+            return Ok(self.export_via_platform(&folder, files).await?);
         }
         let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
         let at = |name: &str| {
@@ -2200,34 +1690,38 @@ fn default_sink() -> ReceiveSink {
     }
 }
 
-/// Any failure while streaming a download. The error can quote the sender's
-/// reason for closing, so none of it is passed on.
-fn stopped<E>(_: E) -> CoreError {
-    CoreError::network("the download stopped")
+/// How a transfer ends, from how each of its legs ended: the only place an
+/// outcome is decided, for sends and receives.
+fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
+    if ends.iter().any(|(_, end)| *end == End::Expired) {
+        return TransferOutcome::Expired;
+    }
+    // A link share ends when the user stops it; it succeeded if anyone downloaded.
+    let served_link = ends
+        .iter()
+        .any(|(to, end)| *to == Recipient::Link && *end == End::Done);
+    let cancelled = ends.iter().any(|(_, end)| *end == End::Cancelled);
+    let done = ends.iter().any(|(_, end)| *end == End::Done);
+    if served_link || (!cancelled && done) {
+        TransferOutcome::Completed
+    } else if cancelled {
+        TransferOutcome::Cancelled
+    } else {
+        let error = ends
+            .iter()
+            .find_map(|(_, end)| match end {
+                End::Failed(error) => Some(error.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(declined);
+        TransferOutcome::Failed { error }
+    }
 }
 
 /// How a send ends when the only recipient said no. The Outbox tells a "no"
 /// (dropped) from a failure (retried) by this.
 pub(crate) fn declined() -> CoreError {
     CoreError::invalid("the recipient declined")
-}
-
-/// What a streamed receive may still take: the total the sender offered.
-struct Budget(u64);
-
-impl Budget {
-    fn new(offered: u64) -> Self {
-        Self(offered)
-    }
-
-    /// Spends `n` bytes, or refuses when the sender goes past its offer.
-    fn take(&mut self, n: u64) -> Result<()> {
-        self.0 = self
-            .0
-            .checked_sub(n)
-            .ok_or_else(|| CoreError::network("the sender sent more than it offered"))?;
-        Ok(())
-    }
 }
 
 /// Refuses a receive of `needed` bytes when any disk it lands on (each `free`,
@@ -2301,19 +1795,6 @@ fn numbered(name: &str, n: u32) -> String {
     }
 }
 
-/// How one recipient's bytes travel: Transfer's private seam, one adapter per
-/// protocol. The rest of a transfer doesn't depend on which.
-enum Carrier {
-    /// Waft devices: an offer over `waft/control/1`, then iroh-blobs.
-    Iroh(EndpointId),
-    /// LocalSend devices: their HTTPS upload API.
-    #[cfg(not(target_family = "wasm"))]
-    LocalSend(crate::localsend::Peer),
-    /// Any Magic Wormhole app: a code, then classic transit.
-    #[cfg(not(target_family = "wasm"))]
-    Wormhole,
-}
-
 #[cfg(not(target_family = "wasm"))]
 fn wormhole_carrier() -> Result<Carrier> {
     Ok(Carrier::Wormhole)
@@ -2385,28 +1866,6 @@ struct Fetch<'a> {
     fallback: Option<(EndpointId, EndpointAddr)>,
 }
 
-/// Runs a closure when dropped.
-struct Defer<F: FnOnce()>(Option<F>);
-
-impl<F: FnOnce()> Drop for Defer<F> {
-    fn drop(&mut self) {
-        if let Some(f) = self.0.take() {
-            f();
-        }
-    }
-}
-
-/// Why a send ended when the receiver's side went wrong. A peer controls its
-/// replies, the parse errors they cause and its reason for closing, so none of
-/// that reaches the UI or a notification.
-/// What a receiver reports when its person cancelled the receive.
-const RECEIVER_CANCELLED: &str = "cancelled";
-
-fn receiver_stopped<T>(_: T) -> CoreError {
-    CoreError::network("the receiving device stopped")
-}
-
-/// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.
 /// What a link share's recipient reports when its time limit ends it.
 fn link_expired() -> CoreError {
     CoreError::invalid("the link expired")
@@ -2416,6 +1875,7 @@ fn not_a_link() -> CoreError {
     CoreError::invalid("this isn't a Waft link, a ticket or a Wormhole code")
 }
 
+/// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.
 fn parse_link(link: &str) -> Result<BlobTicket> {
     let raw = link
         .rsplit_once("receive#")
@@ -2676,16 +2136,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sender_that_overruns_its_offer_is_refused() {
-        let mut budget = Budget::new(10);
-        budget.take(6).unwrap();
-        budget.take(4).unwrap();
-        assert!(budget.take(1).is_err(), "one byte over the offered total");
-        let mut budget = Budget::new(10);
-        assert!(budget.take(u64::MAX).is_err(), "no overflow");
-    }
-
-    #[test]
     fn offers_being_checked_count_against_the_caps() {
         let events = EventBus::new();
         let history = Arc::new(History::load(
@@ -2706,6 +2156,193 @@ mod tests {
         assert!(transfers.reserve_offer(&peer()).is_none(), "in all");
         drop(others);
         assert!(transfers.reserve_offer(&peer()).is_some());
+    }
+
+    /// Transfers with no network, and every transfer change it emits.
+    fn offline() -> (
+        Transfers,
+        tokio::sync::broadcast::Receiver<CoreEvent>,
+        TransferId,
+    ) {
+        let events = EventBus::new();
+        let history = Arc::new(History::load(
+            Arc::new(crate::platform::MemoryStorage::default()),
+            events.clone(),
+        ));
+        let rx = events.subscribe();
+        let transfers = Transfers::new(events, history, Arc::new(NoPlatform));
+        (transfers, rx, TransferId("t".into()))
+    }
+
+    fn changes(rx: &mut tokio::sync::broadcast::Receiver<CoreEvent>) -> Vec<TransferChange> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                CoreEvent::Transfer(event) => Some(event.change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn states(changes: &[TransferChange], of: &Recipient) -> Vec<RecipientState> {
+        changes
+            .iter()
+            .filter_map(|change| match change {
+                TransferChange::Recipient { recipient, state } if recipient == of => {
+                    Some(state.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn finished(changes: &[TransferChange]) -> Option<&TransferOutcome> {
+        match changes.last() {
+            Some(TransferChange::Finished { outcome }) => Some(outcome),
+            _ => None,
+        }
+    }
+
+    fn nearby(name: &str) -> Recipient {
+        Recipient::Nearby {
+            device_id: name.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_send_completes_when_one_recipient_declines_and_another_takes_it() {
+        let (transfers, mut rx, id) = offline();
+        let (yes, no) = (nearby("yes"), nearby("no"));
+        let to = [yes.clone(), no.clone()];
+        transfers
+            .run_legs(&id, &to, |to, report| async move {
+                report.report(Step::Connecting);
+                if to != nearby("yes") {
+                    return Ok(End::Declined);
+                }
+                report.report(Step::Transferring);
+                report.report(Step::Progress { done: 3, total: 3 });
+                Ok(End::Done)
+            })
+            .await;
+        let changes = changes(&mut rx);
+        use RecipientState::*;
+        assert_eq!(states(&changes, &yes), [Connecting, Transferring, Done]);
+        assert_eq!(states(&changes, &no), [Connecting, Declined]);
+        assert!(changes.contains(&TransferChange::Progress {
+            recipient: yes,
+            done: 3,
+            total: 3
+        }));
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Completed));
+    }
+
+    #[tokio::test]
+    async fn a_send_cancelled_midway_is_cancelled_and_no_recipient_failed() {
+        let (transfers, mut rx, id) = offline();
+        let cancel = transfers.begin(&id, vec![]).unwrap();
+        let (to, report_started) = ([nearby("a")], tokio::sync::Notify::new());
+        let send = transfers.run_legs(&id, &to, |_, report| {
+            let (cancel, started) = (cancel.clone(), &report_started);
+            async move {
+                report.report(Step::Transferring);
+                started.notify_one();
+                until_cancelled(cancel, std::future::pending()).await
+            }
+        });
+        let stop = async {
+            report_started.notified().await;
+            transfers.cancel(&id).unwrap();
+        };
+        tokio::join!(send, stop);
+        let changes = changes(&mut rx);
+        assert_eq!(
+            states(&changes, &nearby("a")),
+            [RecipientState::Transferring]
+        );
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Cancelled));
+        assert!(!transfers.is_running(&id));
+    }
+
+    #[tokio::test]
+    async fn an_unused_link_share_expires_and_a_used_one_completes() {
+        let (transfers, mut rx, id) = offline();
+        transfers
+            .run_legs(&id, &[Recipient::Link], |_, report| async move {
+                let url = "https://usewaft.app/receive#x".to_owned();
+                report.report(Step::LinkReady {
+                    url,
+                    expires_at_ms: 1,
+                });
+                report.report(Step::Waiting);
+                Ok(End::Expired)
+            })
+            .await;
+        let changes = changes(&mut rx);
+        assert!(matches!(changes[0], TransferChange::LinkReady { .. }));
+        let expired = RecipientState::Failed {
+            error: link_expired(),
+        };
+        assert_eq!(
+            states(&changes, &Recipient::Link),
+            [RecipientState::Waiting, expired]
+        );
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Expired));
+
+        // Downloaded, then stopped by the user: it served its purpose.
+        let used = [(Recipient::Link, End::Done)];
+        assert_eq!(outcome(&used), TransferOutcome::Completed);
+    }
+
+    #[tokio::test]
+    async fn a_failure_reaches_its_recipient_and_the_outcome() {
+        let (transfers, mut rx, id) = offline();
+        let gone = CoreError::network("the receiving device stopped");
+        let to = [nearby("a"), nearby("b")];
+        transfers
+            .run_legs(&id, &to, |to, _| {
+                let gone = gone.clone();
+                async move {
+                    if to == nearby("a") {
+                        Err(gone.into())
+                    } else {
+                        Ok(End::Declined)
+                    }
+                }
+            })
+            .await;
+        let changes = changes(&mut rx);
+        let failed = RecipientState::Failed {
+            error: gone.clone(),
+        };
+        assert_eq!(states(&changes, &nearby("a")), [failed]);
+        assert_eq!(
+            finished(&changes),
+            Some(&TransferOutcome::Failed { error: gone })
+        );
+
+        // Nobody failed, everybody said no: the Outbox reads this as a "no".
+        let declined_all = [(nearby("a"), End::Declined)];
+        assert_eq!(
+            outcome(&declined_all),
+            TransferOutcome::Failed { error: declined() }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_receive_whose_sender_gives_up_is_cancelled_not_failed() {
+        let (transfers, mut rx, id) = offline();
+        let from = nearby("a");
+        let end = transfers
+            .run_leg(&id, &from, |report| async move {
+                report.report(Step::Transferring);
+                Err(End::Cancelled)
+            })
+            .await;
+        assert_eq!(outcome(&[(from.clone(), end)]), TransferOutcome::Cancelled);
+        assert_eq!(
+            states(&changes(&mut rx), &from),
+            [RecipientState::Transferring]
+        );
     }
 
     #[test]
