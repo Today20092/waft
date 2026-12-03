@@ -22,6 +22,7 @@ export function useBackToClose(
 	useEffect(() => {
 		if (!open) return
 		let depth = 0
+		let retry: ReturnType<typeof setTimeout> | undefined
 		const push = () => {
 			depth = depthOf(history.state) + 1
 			history.pushState({ ...history.state, waftSheet: depth }, '')
@@ -31,11 +32,12 @@ export function useBackToClose(
 			if (depthOf(history.state) >= depth) return
 			actions.current?.close()
 			// A sheet that refuses to close (busy) keeps its entry for the next back.
-			setTimeout(() => openRef.current && push(), 0)
+			retry = setTimeout(() => openRef.current && push(), 0)
 		}
 		window.addEventListener('popstate', onPop)
 		return () => {
 			window.removeEventListener('popstate', onPop)
+			clearTimeout(retry)
 			// Closed some other way (button, swipe down, Escape): drop our entry,
 			// unless the app already navigated on top of it.
 			if (depthOf(history.state) === depth) history.back()

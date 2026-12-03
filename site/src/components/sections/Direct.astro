@@ -1,0 +1,426 @@
+---
+// Waft's mechanism: the bytes go device to device, not up to a server and back.
+// The diagram plays as you scroll past it (scroll-driven); without support or with
+// reduced motion it rests on the finished picture.
+import Icon from '@/components/ui/Icon.astro'
+import Seed from '@/components/ui/Seed.astro'
+---
+
+<section class="wide section" aria-labelledby="direct-title">
+	<div class="panel">
+		<div class="section-head">
+			<h2 id="direct-title">Straight from you to them</h2>
+			<p class="muted">
+				Nothing is uploaded and Waft keeps no copy. If a network blocks the way, a relay carries the sealed
+				bytes across.
+			</p>
+		</div>
+
+		<div class="path" aria-hidden="true">
+			<div class="detour">
+				<span class="server"><Icon name="CloudSlash" weight="duotone" /></span>
+			</div>
+			<span class="end from"><Icon name="DeviceMobile" weight="duotone" /></span>
+			<span class="line">
+				<span class="relay"><Icon name="LockSimple" weight="duotone" /></span>
+				<span class="runner"><Seed class="runner-seed" /></span>
+			</span>
+			<span class="end to"><Icon name="Laptop" weight="duotone" /></span>
+		</div>
+
+		<!-- Three promises, each a small picture of itself; the label only names it. -->
+		<ul class="promises">
+			<li>
+				<div class="scene no-account" aria-hidden="true">
+					<div class="form">
+						<span class="avatar"></span>
+						<i>@</i><i>••••</i><b></b>
+						<span class="strike"></span>
+					</div>
+				</div>
+				<span>No account</span>
+			</li>
+			<li>
+				<div class="scene later" aria-hidden="true">
+					<span class="waiting"><Seed class="wait-seed" /></span>
+					<span class="tile asleep"><Icon name="Laptop" weight="duotone" /><span class="ok"><Icon name="Check" /></span></span>
+				</div>
+				<span>Delivers when they're back</span>
+			</li>
+			<li>
+				<div class="scene both-ways" aria-hidden="true">
+					<span class="tile"><Seed class="tile-seed" /></span>
+					<span class="wire"><i></i><i></i></span>
+					<span class="tile ls"><Icon name="DeviceMobile" weight="duotone" /><small>LocalSend</small></span>
+				</div>
+				<span>Works with LocalSend</span>
+			</li>
+		</ul>
+	</div>
+</section>
+
+<style>
+	.panel {
+		container-type: inline-size;
+		border-radius: 2rem;
+		background: var(--surface-tint);
+		padding: clamp(1.5rem, 6vw, 4.5rem);
+	}
+
+	/* The diagram: phone ── seed ──> laptop, with the cloud detour struck out above it. */
+	.path {
+		position: relative;
+		display: grid;
+		grid-template-columns: auto 1fr auto;
+		align-items: center;
+		gap: 1rem;
+		max-width: 46rem;
+		margin: 0 auto clamp(2.5rem, 6vw, 4rem);
+		padding-top: clamp(3.5rem, 9cqw, 5rem);
+	}
+	.end {
+		display: grid;
+		place-items: center;
+		width: clamp(3.5rem, 9cqw, 5rem);
+		aspect-ratio: 1;
+		border-radius: 1.25rem;
+		background: var(--card);
+		color: var(--primary);
+		font-size: clamp(2rem, 5cqw, 2.75rem);
+		box-shadow: var(--card-shadow);
+		border: 1px solid var(--card-edge);
+		z-index: 1;
+	}
+	.line {
+		position: relative;
+		height: 4px;
+		border-radius: 2px;
+		background: var(--brand-gradient);
+		container-type: inline-size;
+	}
+	/* The relay a send may pass through: a padlock, because it carries sealed bytes it can't open. */
+	.relay {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		translate: -50% -50%;
+		display: grid;
+		place-items: center;
+		width: 2.25rem;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		border: 2px solid var(--periwinkle);
+		background: var(--surface-tint);
+		color: var(--primary);
+		font-size: 1.1rem;
+	}
+	.runner {
+		position: absolute;
+		top: 50%;
+		left: 0;
+		width: clamp(2rem, 5cqw, 2.75rem);
+		translate: calc(100cqw - 100% - 0.25rem) -60%;
+	}
+	.runner-seed {
+		display: block;
+		width: 100%;
+		rotate: 60deg;
+	}
+	.detour {
+		position: absolute;
+		inset: 0 clamp(1.75rem, 4.5cqw, 2.5rem) auto;
+		height: calc(50% + clamp(2.25rem, 6cqw, 3.5rem));
+		border: 2px dashed color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+		border-bottom: 0;
+		border-radius: 2.5rem 2.5rem 0 0;
+		opacity: 0.7;
+	}
+	.server {
+		position: absolute;
+		left: 50%;
+		top: 0;
+		translate: -50% -50%;
+		display: grid;
+		place-items: center;
+		width: 3.25rem;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		background: var(--surface-tint);
+		/* The panel colour around the cloud cuts the dashed road on both sides: not this way. */
+		box-shadow: 0 0 0 1rem var(--surface-tint);
+		color: var(--muted-foreground);
+		font-size: 1.75rem;
+	}
+
+	/* The promises: one small picture each, drawn in the diagram's language. */
+	.promises {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1.25rem;
+		max-width: 56rem;
+		margin-inline: auto;
+		@container (min-width: 40rem) {
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+			gap: 2.5rem;
+		}
+	}
+	.promises li {
+		display: grid;
+		justify-items: center;
+		gap: 1rem;
+		text-align: center;
+		font-weight: 700;
+		line-height: 1.3;
+		text-wrap: balance;
+	}
+	.scene {
+		position: relative;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.75rem;
+		height: 7.5rem;
+		width: 100%;
+	}
+	.tile {
+		position: relative;
+		display: grid;
+		place-items: center;
+		width: 4.5rem;
+		aspect-ratio: 1;
+		border-radius: 1.15rem;
+		background: var(--card);
+		color: var(--primary);
+		font-size: 2.4rem;
+		box-shadow: var(--card-shadow);
+		border: 1px solid var(--card-edge);
+	}
+
+	/* No account: a sign-up form, struck through. */
+	.form {
+		position: relative;
+		display: grid;
+		gap: 0.45rem;
+		width: 9.5rem;
+		padding: 1rem;
+		border-radius: 1rem;
+		background: var(--card);
+		box-shadow: var(--card-shadow);
+		border: 1px solid var(--card-edge);
+		i,
+		b {
+			height: 1.05rem;
+			border-radius: 0.4rem;
+			border: 1.5px solid var(--border);
+		}
+		i {
+			padding-left: 0.4rem;
+			text-align: start;
+			font-style: normal;
+			font-size: 0.6875rem;
+			font-weight: 700;
+			line-height: 0.85rem;
+			color: var(--muted-foreground);
+		}
+		b {
+			width: 55%;
+			border: 0;
+			background: color-mix(in oklab, var(--primary) 35%, var(--card));
+		}
+	}
+	.avatar {
+		justify-self: center;
+		width: 1.5rem;
+		aspect-ratio: 1;
+		margin-bottom: 0.1rem;
+		border-radius: 50%;
+		border: 1.5px solid var(--border);
+		background: var(--surface-tint);
+	}
+	.strike {
+		position: absolute;
+		/* Corner to corner of the card, a little past each edge. */
+		left: -4%;
+		top: 50%;
+		width: 108%;
+		height: 4px;
+		margin-top: -2px;
+		border-radius: 2px;
+		background: var(--foreground);
+		rotate: -24deg;
+	}
+
+	/* Delivers later: the seed waits by a sleeping laptop, then goes in when it wakes. */
+	.waiting {
+		display: grid;
+		place-items: center;
+		width: 3.25rem;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		border: 2px dashed color-mix(in oklab, var(--periwinkle) 55%, transparent);
+	}
+	/* Resting frame = delivered: the seed has gone into the laptop; motion starts it in the ring. */
+	.wait-seed {
+		width: 1.6rem;
+		rotate: 60deg;
+		translate: 4.2rem 0;
+		opacity: 0;
+	}
+	.ok {
+		position: absolute;
+		right: -0.4rem;
+		bottom: -0.4rem;
+		display: grid;
+		place-items: center;
+		width: 1.4rem;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		background: var(--mint);
+		color: var(--ink);
+		font-size: 0.85rem;
+	}
+
+	/* Works with LocalSend: Waft and a LocalSend device trading files both ways. */
+	.tile-seed {
+		width: 2.1rem;
+	}
+	.ls {
+		small {
+			position: absolute;
+			top: calc(100% + 0.35rem);
+			font-size: 0.8125rem;
+			font-weight: 600;
+			color: var(--muted-foreground);
+		}
+	}
+	.wire {
+		position: relative;
+		width: 4rem;
+		height: 2px;
+		background: color-mix(in oklab, var(--periwinkle) 50%, transparent);
+		container-type: inline-size;
+		i {
+			position: absolute;
+			top: -3px;
+			left: 0;
+			width: 8px;
+			aspect-ratio: 1;
+			border-radius: 50%;
+			background: var(--periwinkle);
+			translate: calc(100cqw - 4px) 0;
+		}
+		i + i {
+			background: var(--mint);
+			translate: -4px 0;
+		}
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		@supports (animation-timeline: view()) {
+			/* As the diagram crosses the viewport the seed runs the line and the detour fades. */
+			.path {
+				view-timeline: --path block;
+			}
+			.runner {
+				animation: run linear both;
+				animation-timeline: --path;
+				animation-range: entry 60% cover 55%;
+			}
+			.detour {
+				animation: fade-detour linear both;
+				animation-timeline: --path;
+				animation-range: entry 60% cover 55%;
+			}
+			/* Each promise acts itself out once as it scrolls in, each with its own motion. */
+			.scene {
+				view-timeline: --scene block;
+			}
+			.strike {
+				animation: strike var(--spring-snappy) both;
+				animation-timeline: --scene;
+				animation-range: entry 70% cover 50%;
+			}
+			.wait-seed {
+				animation: deliver var(--spring-smooth) both;
+				animation-timeline: --scene;
+				animation-range: entry 80% cover 55%;
+			}
+			.asleep {
+				animation: wake linear both;
+				animation-timeline: --scene;
+				animation-range: entry 80% cover 55%;
+			}
+			.ok {
+				animation: ok var(--spring-bouncy) both;
+				animation-timeline: --scene;
+				animation-range: cover 48% cover 58%;
+			}
+			.wire i {
+				animation: to-right var(--spring-smooth) both;
+				animation-timeline: --scene;
+				animation-range: entry 80% cover 55%;
+			}
+			.wire i + i {
+				animation-name: to-left;
+			}
+		}
+	}
+	@keyframes run {
+		from {
+			translate: -50% -60%;
+		}
+		to {
+			translate: calc(100cqw - 100% - 0.25rem) -60%;
+		}
+	}
+	@keyframes fade-detour {
+		from {
+			opacity: 1;
+		}
+		to {
+			opacity: 0.7;
+		}
+	}
+	@keyframes strike {
+		from {
+			scale: 0 1;
+		}
+	}
+	@keyframes deliver {
+		from {
+			translate: 0 0;
+			opacity: 1;
+		}
+		80% {
+			opacity: 1;
+		}
+		to {
+			translate: 4.2rem 0;
+			opacity: 0;
+		}
+	}
+	@keyframes wake {
+		from {
+			opacity: 0.4;
+			filter: grayscale(1);
+		}
+	}
+	@keyframes ok {
+		from {
+			scale: 0;
+		}
+	}
+	@keyframes to-right {
+		from {
+			translate: 0 0;
+		}
+	}
+	@keyframes to-left {
+		from {
+			translate: calc(100cqw - 4px) 0;
+		}
+	}
+</style>
