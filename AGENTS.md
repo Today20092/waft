@@ -33,10 +33,10 @@ Rust types are the source of truth: events are `CoreUpdate` variants and errors 
 
 ## Build and test
 
-Set these first; C: is short on space and one target dir is shared:
+Set these first; one target dir is shared to save space on C:. Keep incremental builds on (Cargo's default for dev): an edit then rebuilds in about half the time. Eight test threads finish the suite in about 57 s instead of 76 s; more than that gives flaky timeouts (`.cargo/config.toml` keeps four for CI):
 
 ```sh
-export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target RUST_TEST_THREADS=8
 ```
 
 `pnpm install` turns on `.githooks/pre-push`, which runs `pnpm lint`, `pnpm typecheck`, `pnpm test` and `cargo fmt --all --check`. A red hook is a red CI run caught early: fix it, then push.

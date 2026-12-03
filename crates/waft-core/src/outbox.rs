@@ -25,7 +25,13 @@ use crate::transfer::{
 const KEY: &str = "outbox";
 const STALE_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// How often queued entries are looked at for contacts that are online.
-const RETRY_TICK: Duration = Duration::from_secs(60);
+/// Shorter in tests: the paused clock advances slowly while iroh runs, and
+/// tests that wait for a sweep took ~50 s each on Windows.
+const RETRY_TICK: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(60)
+};
 /// Backoff after a failed delivery: 1 minute, doubling to 1 hour.
 const RETRY_FIRST: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
