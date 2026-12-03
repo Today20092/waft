@@ -3,6 +3,12 @@
 [target.wasm32-unknown-unknown]
 linker = "rust-lld"
 
+# rust-lld (shipped with rustup) links faster than link.exe: test builds after an
+# edit took 13 s instead of 15 s. The Windows manifest is a linked resource, so it
+# survives (lld ignores only `manifestdependency` directives, which Waft doesn't use).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
 # The network tests each start two or three devices with their own sockets. On
 # Windows, a machine with many cores runs enough of them at once to exhaust
 # socket buffer space (os error 10055, "Failed to bind sockets"). Four at a time

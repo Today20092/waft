@@ -31,7 +31,12 @@ const DEVICE_KEY: &str = "device-key";
 const GUEST_TTL: Duration = Duration::from_secs(60 * 60);
 const GC_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// How long a send waits for a relay before using direct addresses only.
-pub(crate) const RELAY_WAIT: Duration = Duration::from_secs(4);
+/// Tests' relay never answers (see `relay_mode`), so waiting there only slows them.
+pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(4)
+};
 
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
