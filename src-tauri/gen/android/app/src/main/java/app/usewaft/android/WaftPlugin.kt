@@ -84,15 +84,16 @@ class FinishArgs {
   var keep: Boolean = false
 }
 
+// Direct Share shortcut ids and category (res/xml/shortcuts.xml).
+private const val SHARE_PREFIX = "contact:"
+private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
+
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): network
  * changes, shares from other apps, system pickers, saving and opening received
  * files, and the background presence service.
  */
 @TauriPlugin
-private const val SHARE_PREFIX = "contact:"
-private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
-
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
