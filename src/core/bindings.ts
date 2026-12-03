@@ -82,6 +82,9 @@ export const events = {
 };
 
 /* Types */
+/**  The app's accent colour: buttons, highlights, progress. The UI holds the colours. */
+export type Accent = "periwinkle" | "teal" | "green" | "orange" | "rose" | "violet";
+
 export type Contact = Contact_Serialize | Contact_Deserialize;
 
 /**  A contact's device key (its iroh endpoint id). */
@@ -674,6 +677,7 @@ export type SettingsPatch_Deserialize = {
 	discoverability?: Discoverability | null,
 	downloadDir?: DownloadDir | null,
 	theme?: Theme | null,
+	accent?: Accent | null,
 	notifications?: boolean | null,
 	autoAcceptFromMyDevices?: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
@@ -686,6 +690,7 @@ export type SettingsPatch_Serialize = {
 	discoverability: Discoverability | null,
 	downloadDir: DownloadDir | null,
 	theme: Theme | null,
+	accent: Accent | null,
 	notifications: boolean | null,
 	autoAcceptFromMyDevices: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
@@ -698,6 +703,7 @@ export type Settings_Deserialize = {
 	discoverability?: Discoverability,
 	downloadDir?: DownloadDir,
 	theme?: Theme,
+	accent?: Accent,
 	notifications?: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices?: boolean,
@@ -711,6 +717,7 @@ export type Settings_Serialize = {
 	discoverability: Discoverability,
 	downloadDir: DownloadDir,
 	theme: Theme,
+	accent: Accent,
 	notifications: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices: boolean,
