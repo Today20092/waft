@@ -1,6 +1,7 @@
 // The UI's names for the generated core types. Inputs use the `_Deserialize`
 // shape (what Rust accepts), outputs the `_Serialize` shape (what Rust sends).
 export type {
+	Accent,
 	ContactId,
 	ContactKind,
 	CoreError,

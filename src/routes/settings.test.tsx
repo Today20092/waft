@@ -33,6 +33,7 @@ async function openSettings(
 			autoAcceptFromMyDevices: false,
 			notifications: true,
 			theme: 'system',
+			accent: 'periwinkle',
 		}),
 		checkForUpdate,
 		installUpdate,

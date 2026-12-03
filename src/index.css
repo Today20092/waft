@@ -53,9 +53,10 @@
 	--accent-foreground: #1b1f3b;
 	--border: #e0e3f5;
 	--input: #e0e3f5;
-	--ring: #6f7cf7;
+	/* --user-accent: the Accent setting (src/lib/accent.ts); unset is the brand periwinkle. */
+	--ring: var(--user-accent, #6f7cf7);
 	/* Periwinkle darkened so white text passes AA. */
-	--primary: #5562e8;
+	--primary: var(--user-accent, #5562e8);
 	--primary-foreground: #ffffff;
 	--destructive: #c93a54;
 	--destructive-foreground: #c93a54;
@@ -84,8 +85,8 @@
 		--accent-foreground: #eef0ff;
 		--border: #2c3060;
 		--input: #2c3060;
-		--ring: #8b95ff;
-		--primary: #8b95ff;
+		--ring: var(--user-accent-dark, #8b95ff);
+		--primary: var(--user-accent-dark, #8b95ff);
 		--primary-foreground: #12142a;
 		--destructive: #ff7a8f;
 		--destructive-foreground: #ff7a8f;
@@ -113,8 +114,8 @@
 	--accent-foreground: #eef0ff;
 	--border: #2c3060;
 	--input: #2c3060;
-	--ring: #8b95ff;
-	--primary: #8b95ff;
+	--ring: var(--user-accent-dark, #8b95ff);
+	--primary: var(--user-accent-dark, #8b95ff);
 	--primary-foreground: #12142a;
 	--destructive: #ff7a8f;
 	--destructive-foreground: #ff7a8f;
