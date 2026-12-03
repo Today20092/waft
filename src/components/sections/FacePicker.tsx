@@ -14,8 +14,8 @@ import { Input } from '@/components/ui/input'
 import { useTranslation } from '@/i18n'
 import {
 	BACKGROUNDS,
-	backgroundFor,
 	type Background,
+	backgroundFor,
 	type FaceContent,
 	initialsOf,
 	inkFor,
