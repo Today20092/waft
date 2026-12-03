@@ -45,7 +45,7 @@ import Icon from '@/components/ui/Icon.astro'
 		<div class="phone sheet">
 			<div class="notch"></div>
 			<p class="from">From <b>Laptop</b></p>
-			<div class="ring">
+			<div class="progress-ring">
 				<svg viewBox="0 0 44 44" aria-hidden="true">
 					<circle class="track" cx="22" cy="22" r="19"></circle>
 					<circle class="fill" cx="22" cy="22" r="19" pathLength="100"></circle>
@@ -56,9 +56,9 @@ import Icon from '@/components/ui/Icon.astro'
 			<p class="what"><b>Trip photos</b><span class="saved">Saved to Photos</span></p>
 		</div>
 
-		<div class="fly-x"><div class="fly-y"><FileGlyph class="flyer" color="var(--on-gradient)" /></div></div>
+		<div class="fly-x"><div class="fly-y"><FileGlyph class="flyer" color="var(--brand-paper)" /></div></div>
 	</div>
-	<figcaption class="visually-hidden">
+	<figcaption class="sr-only">
 		An animation of Waft's Send screen on a laptop. An album is picked, "My phone" is tapped, the album flies
 		across to the phone, its progress ring fills and the album is saved.
 	</figcaption>
@@ -102,14 +102,14 @@ import Icon from '@/components/ui/Icon.astro'
 		font-size: 2.15cqw;
 		line-height: 1.3;
 		color: var(--foreground);
-		box-shadow: 0 30px 60px -30px color-mix(in oklab, var(--periwinkle) 70%, transparent);
+		box-shadow: 0 30px 60px -30px color-mix(in oklab, var(--brand-periwinkle) 70%, transparent);
 	}
 	/* Soft light across the field, like the icon's gradient catching the sun. */
 	.stage::before {
 		content: '';
 		position: absolute;
 		inset: 0;
-		background: radial-gradient(60% 50% at 20% 0%, rgb(255 255 255 / 0.35), transparent 70%);
+		background: radial-gradient(60% 50% at 20% 0%, color-mix(in oklab, var(--brand-paper) 35%, transparent), transparent 70%);
 	}
 
 	.sheet {
@@ -176,7 +176,7 @@ import Icon from '@/components/ui/Icon.astro'
 		height: 4.6cqw;
 		border-radius: 1.2cqw;
 		background: var(--brand-gradient);
-		color: var(--on-gradient);
+		color: var(--brand-paper);
 		font-size: 1.5em;
 	}
 	.label {
@@ -224,7 +224,7 @@ import Icon from '@/components/ui/Icon.astro'
 		display: inline-flex;
 		align-items: center;
 		gap: 0.4cqw;
-		color: var(--success);
+		color: var(--success-foreground);
 		.icon {
 			color: inherit;
 			font-size: 1.1em;
@@ -259,7 +259,7 @@ import Icon from '@/components/ui/Icon.astro'
 		font-size: 0.85em;
 		color: var(--muted-foreground);
 	}
-	.ring {
+	.progress-ring {
 		position: relative;
 		width: 15cqw;
 		margin-block: 3cqw 2.4cqw;
@@ -278,7 +278,7 @@ import Icon from '@/components/ui/Icon.astro'
 		stroke: var(--border);
 	}
 	.fill {
-		stroke: var(--mint);
+		stroke: var(--brand-mint);
 		stroke-dasharray: 100;
 		stroke-dashoffset: 0;
 	}
@@ -295,7 +295,7 @@ import Icon from '@/components/ui/Icon.astro'
 		opacity: 0;
 	}
 	.ring-done {
-		color: var(--success);
+		color: var(--success-foreground);
 	}
 	.what {
 		margin: 0;
@@ -306,7 +306,7 @@ import Icon from '@/components/ui/Icon.astro'
 	}
 	.saved {
 		font-size: 0.85em;
-		color: var(--success);
+		color: var(--success-foreground);
 		font-weight: 700;
 	}
 
@@ -318,7 +318,7 @@ import Icon from '@/components/ui/Icon.astro'
 		height: 100%;
 		path {
 			fill: none;
-			stroke: rgb(255 255 255 / 0.8);
+			stroke: color-mix(in oklab, var(--brand-paper) 80%, transparent);
 			stroke-dasharray: 100;
 			stroke-linecap: round;
 			stroke-width: 0.55;
@@ -338,7 +338,7 @@ import Icon from '@/components/ui/Icon.astro'
 		display: block;
 		width: 100%;
 		/* A thin dark edge keeps the white file visible when it lands on the white phone. */
-		filter: drop-shadow(0 0 0.25cqw color-mix(in oklab, var(--ink) 55%, transparent)) drop-shadow(0 0.6cqw 0.8cqw color-mix(in oklab, var(--ink) 25%, transparent));
+		filter: drop-shadow(0 0 0.25cqw color-mix(in oklab, var(--brand-ink) 55%, transparent)) drop-shadow(0 0.6cqw 0.8cqw color-mix(in oklab, var(--brand-ink) 25%, transparent));
 	}
 
 	/* Phone-width scene: the laptop fills the width, the phone overlaps its lower right. */
@@ -370,7 +370,7 @@ import Icon from '@/components/ui/Icon.astro'
 			height: 66cqw;
 			border-radius: 6.5cqw;
 		}
-		.ring {
+		.progress-ring {
 			width: 20cqw;
 		}
 		/* Fewer, larger things at phone width. */
@@ -402,14 +402,14 @@ import Icon from '@/components/ui/Icon.astro'
 		place-items: center;
 		border: 0;
 		border-radius: 50%;
-		background: rgb(255 255 255 / 0.85);
-		color: var(--ink);
+		background: color-mix(in oklab, var(--brand-paper) 85%, transparent);
+		color: var(--brand-ink);
 		font-size: 1.15rem;
 		cursor: pointer;
-		box-shadow: 0 4px 12px -4px color-mix(in oklab, var(--ink) 35%, transparent);
+		box-shadow: 0 4px 12px -4px color-mix(in oklab, var(--brand-ink) 35%, transparent);
 		transition: scale var(--dur-snappy) var(--spring-snappy);
 		&:hover {
-			background: var(--on-gradient);
+			background: var(--brand-paper);
 		}
 		&:active {
 			scale: 0.92;
@@ -440,7 +440,7 @@ import Icon from '@/components/ui/Icon.astro'
 		[data-offscreen] .stage * {
 			animation-play-state: paused;
 		}
-		.ring {
+		.progress-ring {
 			animation-name: ring-pop;
 		}
 		.file {
@@ -675,17 +675,17 @@ import Icon from '@/components/ui/Icon.astro'
 		0%,
 		50% {
 			stroke-dashoffset: 100;
-			stroke: var(--periwinkle);
+			stroke: var(--brand-periwinkle);
 			animation-timing-function: cubic-bezier(0.3, 0.1, 0.3, 1);
 		}
 		63% {
 			stroke-dashoffset: 0;
-			stroke: var(--periwinkle);
+			stroke: var(--brand-periwinkle);
 		}
 		66%,
 		92% {
 			stroke-dashoffset: 0;
-			stroke: var(--mint);
+			stroke: var(--brand-mint);
 			opacity: 1;
 		}
 		98%,

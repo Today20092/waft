@@ -10,7 +10,7 @@ const { class: className, color } = Astro.props
 const id = `file-${[...(className ?? 'file')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`
 const paint = color ?? `url(#${id})`
 // The picture on the page contrasts with the page itself.
-const ink = color ? 'var(--periwinkle)' : 'var(--on-gradient)'
+const ink = color ? 'var(--brand-periwinkle)' : 'var(--brand-paper)'
 ---
 
 <svg class:list={['file', className]} viewBox="0 0 64 64" aria-hidden="true" focusable="false">
@@ -18,8 +18,8 @@ const ink = color ? 'var(--periwinkle)' : 'var(--on-gradient)'
 		!color && (
 			<defs>
 				<linearGradient id={id} gradientUnits="userSpaceOnUse" x1="14" y1="4" x2="50" y2="60">
-					<stop offset="0" stop-color="#6f7cf7" />
-					<stop offset="1" stop-color="#4fd1b8" />
+					<stop offset="0" style="stop-color: var(--brand-periwinkle)" />
+					<stop offset="1" style="stop-color: var(--brand-mint)" />
 				</linearGradient>
 			</defs>
 		)

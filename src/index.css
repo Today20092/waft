@@ -1,12 +1,9 @@
-/* Waft's one stylesheet. Colour values are docs/brand/tokens.css's colours written
-   as oklch(lightness chroma hue); when the brand changes, update them to match.
-   Derive a shade by changing L or C, and mix with color-mix(in oklab, …), not
-   in oklch, which drifts through other hues. Component tokens follow the
-   coss/shadcn names, so status `-foreground` tokens are text colours on the page
-   (not text on a filled status surface). */
+/* The app's stylesheet. Colours, radius and the font family live in
+   ./styles/tokens.css, shared with usewaft.app; change them there, never here. */
 
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./styles/tokens.css";
 
 /* Plus Jakarta Sans, variable, bundled (SIL OFL 1.1, see assets/fonts/OFL.txt). */
 @font-face {
@@ -17,158 +14,7 @@
 	font-display: swap;
 }
 
-/* Dark when the user picks dark, or when the system is dark and they didn't pick light. */
-@custom-variant dark {
-	&:where([data-theme="dark"], [data-theme="dark"] *) {
-		@slot;
-	}
-	@media (prefers-color-scheme: dark) {
-		&:where(
-				:root:not([data-theme="light"]),
-				:root:not([data-theme="light"]) *
-			) {
-			@slot;
-		}
-	}
-}
-
-:root {
-	--font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-	--radius: 0.75rem;
-
-	/* Brand colours: the icon, hero and illustrations only. Never put text on them. */
-	--brand-periwinkle: oklch(0.637 0.182 275.4);
-	--brand-mint: oklch(0.7825 0.1194 177.93);
-	--brand-gradient: linear-gradient(
-		155deg,
-		var(--brand-periwinkle),
-		var(--brand-mint)
-	);
-
-	--background: oklch(0.98 0.009 279.7);
-	--foreground: oklch(0.251 0.053 275.7);
-	--card: oklch(1 0 0);
-	--card-foreground: oklch(0.251 0.053 275.7);
-	--popover: oklch(1 0 0);
-	--popover-foreground: oklch(0.251 0.053 275.7);
-	--muted: oklch(0.951 0.018 279.1);
-	--muted-foreground: oklch(0.493 0.048 277.1);
-	--secondary: oklch(0.951 0.018 279.1);
-	--secondary-foreground: oklch(0.251 0.053 275.7);
-	--accent: oklch(0.951 0.018 279.1);
-	--accent-foreground: oklch(0.251 0.053 275.7);
-	--border: oklch(0.919 0.025 278.4);
-	--input: oklch(0.919 0.025 278.4);
-	/* --user-accent: the Accent setting (src/lib/accent.ts); unset is the brand periwinkle. */
-	--ring: var(--user-accent, oklch(0.637 0.182 275.4));
-	/* Periwinkle darkened so white text passes AA. */
-	--primary: var(--user-accent, oklch(0.563 0.2 273.8));
-	--primary-foreground: oklch(1 0 0);
-	--destructive: oklch(0.566 0.179 14.7);
-	--destructive-foreground: oklch(0.566 0.179 14.7);
-	--success: oklch(0.7825 0.1194 177.93);
-	--success-foreground: oklch(0.5197 0.0933 175.29);
-	--success-surface-foreground: oklch(0.3248 0.0544 176.13);
-	--info: oklch(0.563 0.2 273.8);
-	--info-foreground: oklch(0.501 0.195 273);
-	--warning: oklch(0.8186 0.1495 80.77);
-	--warning-foreground: oklch(0.508 0.108 73.3);
-}
-
-@media (prefers-color-scheme: dark) {
-	:root:not([data-theme="light"]) {
-		--background: oklch(0.202 0.044 277.8);
-		--foreground: oklch(0.958 0.02 279.9);
-		--card: oklch(0.243 0.051 277.1);
-		--card-foreground: oklch(0.958 0.02 279.9);
-		--popover: oklch(0.243 0.051 277.1);
-		--popover-foreground: oklch(0.958 0.02 279.9);
-		--muted: oklch(0.285 0.066 276.6);
-		--muted-foreground: oklch(0.74 0.052 278.8);
-		--secondary: oklch(0.285 0.066 276.6);
-		--secondary-foreground: oklch(0.958 0.02 279.9);
-		--accent: oklch(0.285 0.066 276.6);
-		--accent-foreground: oklch(0.958 0.02 279.9);
-		--border: oklch(0.332 0.084 277.2);
-		--input: oklch(0.332 0.084 277.2);
-		--ring: var(--user-accent-dark, oklch(0.708 0.154 277.6));
-		--primary: var(--user-accent-dark, oklch(0.708 0.154 277.6));
-		--primary-foreground: oklch(0.202 0.044 277.8);
-		--destructive: oklch(0.739 0.162 12.1);
-		--destructive-foreground: oklch(0.739 0.162 12.1);
-		--success: oklch(0.7825 0.1194 177.93);
-		--success-foreground: oklch(0.7825 0.1194 177.93);
-		--info: oklch(0.708 0.154 277.6);
-		--info-foreground: oklch(0.708 0.154 277.6);
-		--warning: oklch(0.8186 0.1495 80.77);
-		--warning-foreground: oklch(0.852 0.123 83.3);
-	}
-}
-
-:root[data-theme="dark"] {
-	--background: oklch(0.202 0.044 277.8);
-	--foreground: oklch(0.958 0.02 279.9);
-	--card: oklch(0.243 0.051 277.1);
-	--card-foreground: oklch(0.958 0.02 279.9);
-	--popover: oklch(0.243 0.051 277.1);
-	--popover-foreground: oklch(0.958 0.02 279.9);
-	--muted: oklch(0.285 0.066 276.6);
-	--muted-foreground: oklch(0.74 0.052 278.8);
-	--secondary: oklch(0.285 0.066 276.6);
-	--secondary-foreground: oklch(0.958 0.02 279.9);
-	--accent: oklch(0.285 0.066 276.6);
-	--accent-foreground: oklch(0.958 0.02 279.9);
-	--border: oklch(0.332 0.084 277.2);
-	--input: oklch(0.332 0.084 277.2);
-	--ring: var(--user-accent-dark, oklch(0.708 0.154 277.6));
-	--primary: var(--user-accent-dark, oklch(0.708 0.154 277.6));
-	--primary-foreground: oklch(0.202 0.044 277.8);
-	--destructive: oklch(0.739 0.162 12.1);
-	--destructive-foreground: oklch(0.739 0.162 12.1);
-	--success: oklch(0.7825 0.1194 177.93);
-	--success-foreground: oklch(0.7825 0.1194 177.93);
-	--info: oklch(0.708 0.154 277.6);
-	--info-foreground: oklch(0.708 0.154 277.6);
-	--warning: oklch(0.8186 0.1495 80.77);
-	--warning-foreground: oklch(0.852 0.123 83.3);
-}
-
 @theme inline {
-	--font-sans: var(--font-sans);
-	--color-background: var(--background);
-	--color-foreground: var(--foreground);
-	--color-card: var(--card);
-	--color-card-foreground: var(--card-foreground);
-	--color-popover: var(--popover);
-	--color-popover-foreground: var(--popover-foreground);
-	--color-primary: var(--primary);
-	--color-primary-foreground: var(--primary-foreground);
-	--color-secondary: var(--secondary);
-	--color-secondary-foreground: var(--secondary-foreground);
-	--color-muted: var(--muted);
-	--color-muted-foreground: var(--muted-foreground);
-	--color-accent: var(--accent);
-	--color-accent-foreground: var(--accent-foreground);
-	--color-destructive: var(--destructive);
-	--color-destructive-foreground: var(--destructive-foreground);
-	--color-success: var(--success);
-	--color-success-foreground: var(--success-foreground);
-	--color-success-surface-foreground: var(--success-surface-foreground);
-	--color-info: var(--info);
-	--color-info-foreground: var(--info-foreground);
-	--color-warning: var(--warning);
-	--color-warning-foreground: var(--warning-foreground);
-	--color-border: var(--border);
-	--color-input: var(--input);
-	--color-ring: var(--ring);
-	--color-brand-periwinkle: var(--brand-periwinkle);
-	--color-brand-mint: var(--brand-mint);
-	--radius-sm: calc(var(--radius) - 4px);
-	--radius-md: calc(var(--radius) - 2px);
-	--radius-lg: var(--radius);
-	--radius-xl: calc(var(--radius) + 4px);
-	--radius-2xl: calc(var(--radius) + 8px);
-	--radius-3xl: calc(var(--radius) + 12px);
 	/* A bouncy spring as a CSS curve (`ease-spring`), for CSS transitions that
 	   can't use motion's springs. Overshoots ~15%; pair with ~0.5s. Curve from
 	   Jake Archibald's linear() examples (developer.chrome.com/docs/css-ui/css-linear-easing). */
@@ -244,15 +90,6 @@
 @layer base {
 	* {
 		@apply border-border outline-ring/50;
-	}
-	html {
-		color-scheme: light dark;
-	}
-	:root[data-theme="light"] {
-		color-scheme: light;
-	}
-	:root[data-theme="dark"] {
-		color-scheme: dark;
 	}
 	body {
 		@apply bg-background font-sans text-foreground antialiased;

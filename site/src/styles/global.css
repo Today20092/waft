@@ -1,4 +1,13 @@
-/* Tokens copied from docs/brand/tokens.css (the brand thread owns that file). */
+/* Site styles. Colours, radius and the font family come from the app's tokens
+   (src/styles/tokens.css, imported below); change them there, never here. This file
+   adds only site-only tokens (springs, shadows, tints), each built from those with
+   var() or color-mix(). Tailwind runs without preflight so the page keeps its own
+   base styles; utilities can override anything in the base and components layers. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "../../../src/styles/tokens.css";
+
 @font-face {
 	font-family: "Plus Jakarta Sans";
 	/* Latin subset of docs/brand/fonts (SIL OFL), made with fonttools pyftsubset --flavor=woff2. */
@@ -8,36 +17,26 @@
 }
 
 :root {
-	color-scheme: light dark;
-	--font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-	--periwinkle: #6f7cf7;
-	--mint: #4fd1b8;
-	--brand-gradient: linear-gradient(155deg, var(--periwinkle), var(--mint));
-	--background: #f7f8ff;
-	--foreground: #1b1f3b;
-	--card: #ffffff;
-	--muted-foreground: #5a5f7d;
-	--border: #e0e3f5;
-	--ring: #6f7cf7;
-	--primary: #5562e8;
-	--primary-foreground: #ffffff;
-	--success: #127a66;
-	/* Text and marks drawn on the brand gradient, in both themes. */
-	--on-gradient: #ffffff;
 	/* Card edges: invisible on the light ground, needed on the dark one. */
 	--card-edge: transparent;
-	/* The brand's ink (light-theme foreground), for marks that sit on brand colour in both themes. */
-	--ink: #1b1f3b;
 	/* Device bezels in the illustrations. */
-	--device: var(--ink);
+	--device: var(--brand-ink);
 	--card-shadow: var(--shadow-sheet);
 	/* Derived surfaces: tints of the tokens above, not new colours. */
-	--surface-tint: color-mix(in oklab, var(--periwinkle) 9%, var(--background));
-	--shadow-color: 232 60% 30%;
+	--surface-tint: color-mix(
+		in oklab,
+		var(--brand-periwinkle) 9%,
+		var(--background)
+	);
+	/* Shadows are the brand ink leaning towards periwinkle, faded with color-mix(). */
+	--shadow-color: color-mix(
+		in oklab,
+		var(--brand-periwinkle) 30%,
+		var(--brand-ink)
+	);
 	--shadow-sheet:
-		0 1px 2px hsl(var(--shadow-color) / 0.08),
-		0 12px 32px -8px hsl(var(--shadow-color) / 0.22);
-
+		0 1px 2px color-mix(in oklab, var(--shadow-color) 8%, transparent),
+		0 12px 32px -8px color-mix(in oklab, var(--shadow-color) 22%, transparent);
 	/* The app's springs (src/lib/motion.ts), sampled into linear(). Durations are when each settles. */
 	--spring-smooth: linear(
 		0,
@@ -141,16 +140,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-	:root {
-		--background: #12142a;
-		--foreground: #eef0ff;
-		--card: #1a1d38;
-		--muted-foreground: #a3a8cc;
-		--border: #2c3060;
-		--ring: #8b95ff;
-		--primary: #8b95ff;
-		--primary-foreground: #12142a;
-		--success: #4fd1b8;
+	:root:not([data-theme="light"]) {
 		--card-edge: var(--border);
 		--device: color-mix(
 			in oklab,
@@ -161,159 +151,155 @@
 		--card-shadow: none;
 		--surface-tint: color-mix(
 			in oklab,
-			var(--periwinkle) 10%,
+			var(--brand-periwinkle) 10%,
 			var(--background)
 		);
-		--shadow-color: 235 60% 4%;
+		--shadow-color: color-mix(in oklab, var(--background) 30%, black);
 		--shadow-sheet:
-			0 1px 2px hsl(var(--shadow-color) / 0.5),
-			0 16px 40px -10px hsl(var(--shadow-color) / 0.7);
+			0 1px 2px color-mix(in oklab, var(--shadow-color) 50%, transparent),
+			0 16px 40px -10px
+			color-mix(in oklab, var(--shadow-color) 70%, transparent);
 	}
 }
 
-*,
-*::before,
-*::after {
-	box-sizing: border-box;
-}
-
-html {
-	scroll-behavior: smooth;
-	scrollbar-color: color-mix(in oklab, var(--periwinkle) 45%, var(--background))
-		transparent;
-	@media (prefers-reduced-motion: reduce) {
-		scroll-behavior: auto;
+@layer base {
+	*,
+	*::before,
+	*::after {
+		box-sizing: border-box;
 	}
-}
 
-body {
-	margin: 0;
-	background: var(--background);
-	color: var(--foreground);
-	font-family: var(--font-sans);
-	font-size: 1.0625rem;
-	line-height: 1.6;
-	-webkit-font-smoothing: antialiased;
-	accent-color: var(--primary);
-	caret-color: var(--primary);
-}
-
-::selection {
-	background: color-mix(in oklab, var(--mint) 40%, transparent);
-	color: var(--foreground);
-}
-
-a {
-	color: var(--primary);
-	text-underline-offset: 0.2em;
-	text-decoration-thickness: 0.08em;
-}
-
-:focus-visible {
-	outline: 2px solid var(--ring);
-	outline-offset: 3px;
-	border-radius: 4px;
-}
-
-.wrap {
-	width: min(100% - 2rem, 44rem);
-	margin-inline: auto;
-}
-
-.wide {
-	width: min(100% - 2rem, 72rem);
-	margin-inline: auto;
-}
-
-h1,
-h2,
-h3 {
-	line-height: 1.15;
-	letter-spacing: -0.025em;
-	text-wrap: balance;
-}
-
-p {
-	text-wrap: pretty;
-}
-
-.muted {
-	color: var(--muted-foreground);
-}
-
-.visually-hidden {
-	position: absolute;
-	width: 1px;
-	height: 1px;
-	overflow: hidden;
-	clip-path: inset(50%);
-	white-space: nowrap;
-}
-
-/* The one button shape: a pill that presses like the app's (snappy spring). */
-.button {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.6em;
-	padding: 0.8rem 1.5rem;
-	border-radius: 999px;
-	background: var(--primary);
-	color: var(--primary-foreground);
-	font-weight: 700;
-	text-decoration: none;
-	box-shadow:
-		0 1px 2px hsl(var(--shadow-color) / 0.2),
-		0 8px 20px -6px color-mix(in oklab, var(--primary) 60%, transparent);
-	transition:
-		scale var(--dur-snappy) var(--spring-snappy),
-		background-color 150ms ease-out,
-		box-shadow 200ms ease-out;
-	&:hover {
-		background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
-		box-shadow:
-			0 1px 2px hsl(var(--shadow-color) / 0.2),
-			0 12px 28px -6px color-mix(in oklab, var(--primary) 70%, transparent);
-	}
-	&:active {
-		scale: 0.96;
-		transition-duration: 120ms;
-	}
-	.icon {
-		font-size: 1.25em;
-	}
-}
-
-.text-link {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.4em;
-	font-weight: 600;
-	text-decoration: none;
-	.icon {
-		transition: translate var(--dur-snappy) var(--spring-snappy);
-	}
-	&:hover {
-		text-decoration: underline;
-		.icon {
-			translate: 0.2em 0;
+	html {
+		scroll-behavior: smooth;
+		scrollbar-color: color-mix(
+				in oklab,
+				var(--brand-periwinkle) 45%,
+				var(--background)
+			)
+			transparent;
+		@media (prefers-reduced-motion: reduce) {
+			scroll-behavior: auto;
 		}
 	}
+
+	body {
+		margin: 0;
+		background: var(--background);
+		color: var(--foreground);
+		font-family: var(--font-sans);
+		font-size: 1.0625rem;
+		line-height: 1.6;
+		-webkit-font-smoothing: antialiased;
+		accent-color: var(--primary);
+		caret-color: var(--primary);
+	}
+
+	::selection {
+		background: color-mix(in oklab, var(--brand-mint) 40%, transparent);
+		color: var(--foreground);
+	}
+
+	a {
+		color: var(--primary);
+		text-underline-offset: 0.2em;
+		text-decoration-thickness: 0.08em;
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--ring);
+		outline-offset: 3px;
+		border-radius: 4px;
+	}
+
+	.wrap {
+		width: min(100% - 2rem, 44rem);
+		margin-inline: auto;
+	}
+
+	.wide {
+		width: min(100% - 2rem, 72rem);
+		margin-inline: auto;
+	}
+
+	h1,
+	h2,
+	h3 {
+		line-height: 1.15;
+		letter-spacing: -0.025em;
+		text-wrap: balance;
+	}
+
+	p {
+		text-wrap: pretty;
+	}
 }
 
-/* Shared section rhythm: more air above a heading than below it. */
-.section {
-	padding-block: clamp(4rem, 10vw, 7.5rem) 0;
-}
-.section-head {
-	max-width: 40rem;
-	margin-bottom: clamp(2rem, 5vw, 3.5rem);
-	h2 {
-		font-size: clamp(2rem, 4.5vw, 3rem);
-		font-weight: 800;
-		margin: 0 0 0.5rem;
+@layer components {
+	/* The one button shape: a pill that presses like the app's (snappy spring). */
+	.button {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.6em;
+		padding: 0.8rem 1.5rem;
+		border-radius: 999px;
+		background: var(--primary);
+		color: var(--primary-foreground);
+		font-weight: 700;
+		text-decoration: none;
+		box-shadow:
+			0 1px 2px color-mix(in oklab, var(--shadow-color) 20%, transparent),
+			0 8px 20px -6px color-mix(in oklab, var(--primary) 60%, transparent);
+		transition:
+			scale var(--dur-snappy) var(--spring-snappy),
+			background-color 150ms ease-out,
+			box-shadow 200ms ease-out;
+		&:hover {
+			background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+			box-shadow:
+				0 1px 2px color-mix(in oklab, var(--shadow-color) 20%, transparent),
+				0 12px 28px -6px color-mix(in oklab, var(--primary) 70%, transparent);
+		}
+		&:active {
+			scale: 0.96;
+			transition-duration: 120ms;
+		}
+		.icon {
+			font-size: 1.25em;
+		}
 	}
-	p {
-		margin: 0;
-		font-size: 1.125rem;
+
+	.text-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4em;
+		font-weight: 600;
+		text-decoration: none;
+		.icon {
+			transition: translate var(--dur-snappy) var(--spring-snappy);
+		}
+		&:hover {
+			text-decoration: underline;
+			.icon {
+				translate: 0.2em 0;
+			}
+		}
+	}
+
+	/* Shared section rhythm: more air above a heading than below it. */
+	.section {
+		padding-block: clamp(4rem, 10vw, 7.5rem) 0;
+	}
+	.section-head {
+		max-width: 40rem;
+		margin-bottom: clamp(2rem, 5vw, 3.5rem);
+		h2 {
+			font-size: clamp(2rem, 4.5vw, 3rem);
+			font-weight: 800;
+			margin: 0 0 0.5rem;
+		}
+		p {
+			margin: 0;
+			font-size: 1.125rem;
+		}
 	}
 }

@@ -17,7 +17,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 <section class="wide section last" id="download" aria-labelledby="download-title">
 	<div class="section-head">
 		<h2 id="download-title">Get Waft</h2>
-		<p class="muted" data-release>Free and open source. Pick your device.</p>
+		<p class="text-muted-foreground" data-release>Free and open source. Pick your device.</p>
 	</div>
 	<ul class="grid">
 		{
@@ -26,7 +26,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 					<a class="card" href={site.releases} data-platform={p.id}>
 						<Icon name={p.icon} class="os" />
 						<span class="name">{p.name}</span>
-						<span class="note muted">{p.note}</span>
+						<span class="note text-muted-foreground">{p.note}</span>
 						<span class="this">This device</span>
 						<Icon name="DownloadSimple" class="get" />
 						<span class="drop" aria-hidden="true"><FileGlyph class="drop-seed" /></span>
@@ -38,12 +38,12 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 			<a class="card" href="/receive">
 				<Icon name="Browser" class="os" />
 				<span class="name">Browser</span>
-				<span class="note muted">No install. Any phone, iPhone too</span>
+				<span class="note text-muted-foreground">No install. Any phone, iPhone too</span>
 				<Icon name="ArrowUpRight" class="get" />
 			</a>
 		</li>
 	</ul>
-	<p class="warn muted">
+	<p class="warn text-muted-foreground">
 		<Icon name="Warning" weight="duotone" />
 		<span>
 			The installers aren't signed with a paid certificate yet, so the first launch may warn you. On Windows,
@@ -110,7 +110,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 		align-items: center;
 		height: 100%;
 		padding: 1.25rem 1.25rem 1.25rem 1.5rem;
-		border-radius: 1.25rem;
+		border-radius: var(--radius-2xl);
 		background: var(--card);
 		color: var(--foreground);
 		text-decoration: none;
@@ -121,7 +121,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 			box-shadow 200ms ease-out;
 		&:hover {
 			translate: 0 -3px;
-			box-shadow: 0 1px 2px hsl(var(--shadow-color) / 0.1), 0 18px 40px -10px hsl(var(--shadow-color) / 0.3);
+			box-shadow: 0 1px 2px color-mix(in oklab, var(--shadow-color) 10%, transparent), 0 18px 40px -10px color-mix(in oklab, var(--shadow-color) 30%, transparent);
 		}
 		&:active {
 			translate: 0 0;
@@ -167,7 +167,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 	}
 	/* This visitor's platform: the gradient ring and a label. */
 	.card.mine {
-		outline: 2px solid var(--periwinkle);
+		outline: 2px solid var(--brand-periwinkle);
 		outline-offset: -2px;
 		.this {
 			display: block;
@@ -178,7 +178,7 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 			padding: 0.1rem 0.6rem;
 			border-radius: 999px;
 			background: var(--brand-gradient);
-			color: var(--ink);
+			color: var(--brand-ink);
 			font-size: 0.8125rem;
 			font-weight: 700;
 		}

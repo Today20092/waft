@@ -54,7 +54,7 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<main>
 			<slot />
 		</main>
-		<footer class:list={[width, 'foot muted']}>
+		<footer class:list={[width, 'foot text-muted-foreground']}>
 			<a href="/" class="brand foot-brand" aria-label={`${site.name} home`}>
 				<img src="/mark-color.svg" alt="" width="36" height="36" />
 				<Wordmark />
