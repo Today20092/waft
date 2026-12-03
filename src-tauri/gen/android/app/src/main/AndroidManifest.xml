@@ -50,12 +50,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="waft" />
             </intent-filter>
-            <!-- https share links, verified by the site's /.well-known/assetlinks.json. -->
+            <!-- https share and pairing links, verified by the site's /.well-known/assetlinks.json. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="usewaft.app" android:path="/receive" />
+                <data android:path="/pair" />
             </intent-filter>
         </activity>
 

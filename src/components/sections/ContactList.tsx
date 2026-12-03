@@ -1,4 +1,5 @@
 import { CaretRightIcon } from '@phosphor-icons/react'
+import { AnimatePresence, motion } from 'motion/react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
@@ -39,73 +40,81 @@ export function ContactList({
 					{action}
 				</div>
 			)}
-			<ul className="-mx-2 flex flex-col">
-				{rows.map(
-					({
-						id,
-						contact,
-						status,
-						tone = 'muted',
-						badge,
-						trailing,
-						onClick,
-					}) => {
-						const body = (
-							<>
-								<ContactFace contact={contact} size={44} showLabel={false} />
-								<span className="min-w-0 flex-1">
-									<span className="flex items-center gap-1.5 truncate font-medium text-sm">
-										{contact.name}
-										{contact.device && (
-											<span className="text-muted-foreground">
-												<span aria-hidden="true">· </span>
-												{contact.device}
-											</span>
-										)}
-										{badge && (
-											<span className="rounded-full bg-muted px-1.5 py-0.5 font-normal text-[10px] text-muted-foreground">
-												{badge}
+			<ul className="relative -mx-2 flex flex-col">
+				{/* Rows cascade in; added or removed rows slide the others into place. */}
+				<AnimatePresence mode="popLayout">
+					{rows.map(
+						(
+							{ id, contact, status, tone = 'muted', badge, trailing, onClick },
+							i
+						) => {
+							const body = (
+								<>
+									<ContactFace contact={contact} size={44} showLabel={false} />
+									<span className="min-w-0 flex-1">
+										<span className="flex items-center gap-1.5 truncate font-medium text-sm">
+											{contact.name}
+											{contact.device && (
+												<span className="text-muted-foreground">
+													<span aria-hidden="true">· </span>
+													{contact.device}
+												</span>
+											)}
+											{badge && (
+												<span className="rounded-full bg-muted px-1.5 py-0.5 font-normal text-[10px] text-muted-foreground">
+													{badge}
+												</span>
+											)}
+										</span>
+										{status && (
+											<span
+												className={cn('block truncate text-xs', toneText[tone])}
+											>
+												{status}
 											</span>
 										)}
 									</span>
-									<span
-										className={cn('block truncate text-xs', toneText[tone])}
-									>
-										{status}
-									</span>
-								</span>
-								{onClick && trailing === undefined && (
-									<CaretRightIcon className="size-4 text-muted-foreground" />
-								)}
-							</>
-						)
-						const rowClass =
-							'flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-2 py-2 text-left'
-						// A trailing action sits beside the row button, never inside it.
-						return (
-							<li
-								key={id ?? contact.name + contact.device}
-								className="flex items-center gap-2"
-							>
-								{onClick ? (
-									<button
-										type="button"
-										onClick={onClick}
-										className={cn(
-											rowClass,
-											'transition-colors hover:bg-muted/60 active:bg-muted'
-										)}
-									>
-										{body}
-									</button>
-								) : (
-									<div className={rowClass}>{body}</div>
-								)}
-								{trailing && <div className="shrink-0 pe-2">{trailing}</div>}
-							</li>
-						)
-					}
-				)}
+									{onClick && trailing === undefined && (
+										<CaretRightIcon className="size-4 text-muted-foreground" />
+									)}
+								</>
+							)
+							const rowClass =
+								'flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-2 py-2 text-left'
+							// A trailing action sits beside the row button, never inside it.
+							return (
+								<motion.li
+									key={id ?? contact.name + contact.device}
+									layout
+									initial={{ opacity: 0, y: 8 }}
+									animate={{
+										opacity: 1,
+										y: 0,
+										transition: { delay: Math.min(i, 8) * 0.03 },
+									}}
+									exit={{ opacity: 0, scale: 0.96 }}
+									className="flex items-center gap-2"
+								>
+									{onClick ? (
+										<button
+											type="button"
+											onClick={onClick}
+											className={cn(
+												rowClass,
+												'transition-colors hover:bg-muted/60 active:bg-muted'
+											)}
+										>
+											{body}
+										</button>
+									) : (
+										<div className={rowClass}>{body}</div>
+									)}
+									{trailing && <div className="shrink-0 pe-2">{trailing}</div>}
+								</motion.li>
+							)
+						}
+					)}
+				</AnimatePresence>
 			</ul>
 		</section>
 	)

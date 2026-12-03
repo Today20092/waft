@@ -1,3 +1,4 @@
+import { motion } from 'motion/react'
 import { SlidingNumber } from '@/components/motion/sliding-number'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
@@ -23,9 +24,13 @@ const toneText = {
 export function RecipientProgress({ recipients }: { recipients: Recipient[] }) {
 	return (
 		<ul className="flex flex-col gap-3">
-			{recipients.map((r) => (
-				<li
+			{recipients.map((r, i) => (
+				<motion.li
 					key={r.contact.name + r.contact.device}
+					// Rows arrive one after another, so the eye can follow them down.
+					initial={{ opacity: 0, y: 12 }}
+					animate={{ opacity: 1, y: 0 }}
+					transition={{ delay: i * 0.05 }}
 					className="flex items-center gap-3"
 				>
 					<ContactFace
@@ -45,11 +50,15 @@ export function RecipientProgress({ recipients }: { recipients: Recipient[] }) {
 								</span>
 							)}
 						</div>
-						<div
+						{/* Keyed by text: each new status rises in, so the change is noticed. */}
+						<motion.div
+							key={r.status}
+							initial={{ opacity: 0, y: 4 }}
+							animate={{ opacity: 1, y: 0 }}
 							className={cn('truncate text-xs', toneText[r.tone ?? 'default'])}
 						>
 							{r.status}
-						</div>
+						</motion.div>
 						{r.hint && (
 							<p className="text-muted-foreground text-xs">{r.hint}</p>
 						)}
@@ -58,7 +67,7 @@ export function RecipientProgress({ recipients }: { recipients: Recipient[] }) {
 						<SlidingNumber value={r.value} />
 						<span className="text-muted-foreground text-xs">%</span>
 					</span>
-				</li>
+				</motion.li>
 			))}
 		</ul>
 	)

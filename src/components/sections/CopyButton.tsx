@@ -1,0 +1,52 @@
+import { CheckIcon, CopyIcon } from '@phosphor-icons/react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { useTranslation } from '@/i18n'
+import { copyText } from '@/lib/format'
+import { spring } from '@/lib/motion'
+
+/**
+ * Copies `text` and says so on the button itself, where the person is looking,
+ * instead of a toast elsewhere on screen.
+ */
+export function CopyButton({ text, label }: { text: string; label?: string }) {
+	const { t } = useTranslation()
+	const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+	useEffect(() => {
+		if (state === 'idle') return
+		const timer = setTimeout(() => setState('idle'), 1800)
+		return () => clearTimeout(timer)
+	}, [state])
+	const text_ = {
+		idle: label ?? t('shareLink.copy'),
+		copied: t('contacts.add.copied'),
+		failed: t('shareLink.copyFailed'),
+	}[state]
+	return (
+		<Button
+			size="sm"
+			variant="outline"
+			onClick={() =>
+				copyText(text).then(
+					() => setState('copied'),
+					() => setState('failed')
+				)
+			}
+		>
+			<AnimatePresence mode="popLayout" initial={false}>
+				<motion.span
+					key={state}
+					initial={{ scale: 0.5, opacity: 0 }}
+					animate={{ scale: 1, opacity: 1 }}
+					exit={{ scale: 0.5, opacity: 0 }}
+					transition={spring.bouncy}
+					className="inline-flex"
+				>
+					{state === 'copied' ? <CheckIcon weight="bold" /> : <CopyIcon />}
+				</motion.span>
+			</AnimatePresence>
+			<span aria-live="polite">{text_}</span>
+		</Button>
+	)
+}

@@ -6,6 +6,7 @@ import {
 	KeyIcon,
 	LinkIcon,
 } from '@phosphor-icons/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
@@ -50,6 +51,7 @@ import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import { formatFileSize, routeStatus, toFace } from '@/lib/format'
+import { spring } from '@/lib/motion'
 import { IS_TAURI } from '@/lib/platform'
 
 const UNDO_SECONDS = 5
@@ -513,13 +515,20 @@ export function SendPage() {
 				) : (
 					<section className="flex flex-col items-center gap-3 py-6 text-center">
 						<div className="flex -space-x-3">
-							{['You', 'Phone', 'Friend'].map((name) => (
-								<ContactFace
+							{/* The faces bob out of step, like seeds drifting: the screen feels alive while it waits. */}
+							{['You', 'Phone', 'Friend'].map((name, i) => (
+								<motion.span
 									key={name}
-									contact={{ name }}
-									size={56}
-									showLabel={false}
-								/>
+									animate={{ y: [0, -4, 0] }}
+									transition={{
+										duration: 3,
+										delay: i * 0.4,
+										repeat: Number.POSITIVE_INFINITY,
+										ease: 'easeInOut',
+									}}
+								>
+									<ContactFace contact={{ name }} size={56} showLabel={false} />
+								</motion.span>
 							))}
 						</div>
 						<h2 className="font-semibold text-lg">
@@ -542,18 +551,28 @@ export function SendPage() {
 					onFiles={() => void sender.pickFiles(hasFiles)}
 					onFolder={() => void sender.pickFolder(hasFiles)}
 				/>
-				{undo && undoDevice && (
-					<div className="mt-auto">
-						<UndoSend
-							contact={undoDevice.face}
-							what={t('sendScreen.items', {
-								count: items.length,
-							})}
-							secondsLeft={undo.left}
-							onUndo={() => setUndo(null)}
-						/>
-					</div>
-				)}
+				{/* Rises like a toast and drops away when the window closes or is undone. */}
+				<AnimatePresence>
+					{undo && undoDevice && (
+						<motion.div
+							key="undo"
+							initial={{ opacity: 0, y: 24, scale: 0.92 }}
+							animate={{ opacity: 1, y: 0, scale: 1 }}
+							exit={{ opacity: 0, y: 16, scale: 0.96 }}
+							transition={spring.bouncy}
+							className="mt-auto"
+						>
+							<UndoSend
+								contact={undoDevice.face}
+								what={t('sendScreen.items', {
+									count: items.length,
+								})}
+								secondsLeft={undo.left}
+								onUndo={() => setUndo(null)}
+							/>
+						</motion.div>
+					)}
+				</AnimatePresence>
 			</ScreenShell>
 
 			<Drawer
@@ -578,16 +597,23 @@ export function SendPage() {
 							</div>
 						)}
 						<div className="grid grid-cols-3 gap-2">
-							{pickers.map(([label, PickerIcon, browse]) => (
-								<button
+							{pickers.map(([label, PickerIcon, browse], i) => (
+								<motion.button
 									key={label}
 									type="button"
+									initial={{ opacity: 0, y: 12 }}
+									animate={{
+										opacity: 1,
+										y: 0,
+										transition: { ...spring.bouncy, delay: 0.1 + i * 0.05 },
+									}}
+									whileTap={{ scale: 0.95 }}
 									onClick={() => faceFirst && pickFor(faceFirst, browse)}
-									className="flex flex-col items-center gap-1.5 rounded-3xl bg-muted/60 py-4 text-sm motion-safe:active:scale-95"
+									className="flex flex-col items-center gap-1.5 rounded-3xl bg-muted/60 py-4 text-sm"
 								>
 									<PickerIcon weight="fill" className="size-6" />
 									{label}
-								</button>
+								</motion.button>
 							))}
 						</div>
 					</DrawerPanel>

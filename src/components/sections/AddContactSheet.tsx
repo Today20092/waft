@@ -1,9 +1,5 @@
-import {
-	CopyIcon,
-	LinkIcon,
-	QrCodeIcon,
-	WifiHighIcon,
-} from '@phosphor-icons/react'
+import { LinkIcon, QrCodeIcon, WifiHighIcon } from '@phosphor-icons/react'
+import { motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,10 +10,10 @@ import {
 	DrawerPopup,
 	DrawerTitle,
 } from '@/components/ui/drawer'
-import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
+	type InviteLink,
 	useClient,
 	useContacts,
 	useNearby,
@@ -25,10 +21,13 @@ import {
 	usePairWaiting,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { copyText, deviceLabel, toFace } from '@/lib/format'
+import { deviceLabel, toFace } from '@/lib/format'
+import { inviteKind } from '@/lib/invite'
 import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
 import { ContactFace } from './ContactFace'
 import { ContactList } from './ContactList'
+import { CopyButton } from './CopyButton'
+import { InviteField } from './InviteField'
 import { NearbyFallback } from './NearbyFallback'
 import { VerificationSheet } from './PairRequestSheet'
 import { SettingsList } from './SettingsList'
@@ -50,17 +49,13 @@ export function AddContactSheet({
 }) {
 	const { t } = useTranslation()
 	const [tab, setTab] = useState<Tab>('qr')
-	const [joinCode, setJoinCode] = useState('')
 	const [added, setAdded] = useState<string | null>(null)
 	const known = useRef<Set<string> | null>(null)
 	const client = useClient()
 	const devices = useContacts().data ?? []
-	const [invite, setInvite] = useState<{ url: string; code: string } | null>(
-		null
-	)
+	const [invite, setInvite] = useState<InviteLink | null>(null)
 	// Set when a fallback button opened a tab, so its focus doesn't vanish.
 	const [focusTab, setFocusTab] = useState(false)
-	const [joining, setJoining] = useState(false)
 	const trustDevice = (id: string, on: boolean) =>
 		client.setContactTrusted(id, on)
 
@@ -77,6 +72,16 @@ export function AddContactSheet({
 		client.createInviteLink().then(setInvite, () => setInvite(null))
 	}, [open])
 
+	// A code works for 10 minutes; swap in a fresh one before the shown one stops working.
+	useEffect(() => {
+		if (!open || !invite?.expiresAtMs) return
+		const timer = setTimeout(
+			() => client.createInviteLink().then(setInvite, () => setInvite(null)),
+			Math.max(invite.expiresAtMs - Date.now() - 5_000, 0)
+		)
+		return () => clearTimeout(timer)
+	}, [open, invite, client])
+
 	// A device that appears while the sheet is open is the one just added.
 	useEffect(() => {
 		if (!known.current) return
@@ -92,33 +97,11 @@ export function AddContactSheet({
 
 	const addedDevice = devices.find((d) => d.id === added)
 
-	const copy = (text: string) => {
-		void copyText(text).then(() =>
-			toastManager.add({
-				title: t('contacts.add.copied'),
-				type: 'success',
-			})
-		)
-	}
-
-	const join = async () => {
-		setJoining(true)
-		try {
-			const entered = joinCode.trim()
-			// The invite link above is as good as its code.
-			await (entered.includes('pair#')
-				? client.pairByLink(entered)
-				: client.pairByCode(entered))
-			setJoinCode('')
-		} catch (error) {
-			toastManager.add({
-				title: t('settings.devices.pairFailed'),
-				description: errorMessage(error),
-				type: 'error',
-			})
-		} finally {
-			setJoining(false)
-		}
+	// Shared by the code and link fields: a link carries its own address, a code is looked up.
+	const pairWith = async (entered: string) => {
+		await (inviteKind(entered) === 'link'
+			? client.pairByLink(entered)
+			: client.pairByCode(entered))
 	}
 
 	const qr = (
@@ -127,7 +110,6 @@ export function AddContactSheet({
 				<>
 					<ShareLink
 						url={invite.url}
-						onCopy={() => copy(invite.url)}
 						note={t(mine ? 'contacts.add.deviceNote' : 'contacts.add.qrNote')}
 					/>
 					<section className="flex flex-col gap-2 rounded-3xl bg-muted/60 p-4">
@@ -143,14 +125,10 @@ export function AddContactSheet({
 									{invite.code}
 								</p>
 							</div>
-							<Button
-								size="sm"
-								variant="outline"
-								onClick={() => copy(invite.code)}
-							>
-								<CopyIcon />
-								{t('contacts.add.copyCode')}
-							</Button>
+							<CopyButton
+								text={invite.code}
+								label={t('contacts.add.copyCode')}
+							/>
 						</div>
 						<p className="text-muted-foreground text-xs">
 							{t('contacts.add.codeNote')}
@@ -160,30 +138,10 @@ export function AddContactSheet({
 			) : (
 				<StatusNotice tone="warning" title={t('contacts.add.noCode')} />
 			)}
-			<form
-				className="flex gap-2"
-				onSubmit={(e) => {
-					e.preventDefault()
-					void join()
-				}}
-			>
-				<Input
-					className="rounded-full"
-					value={joinCode}
-					onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-						setJoinCode(e.target.value)
-					}
-					placeholder={t('contacts.add.pastePlaceholder')}
-					aria-label={t('contacts.add.pastePlaceholder')}
-				/>
-				<Button
-					type="submit"
-					className="rounded-full"
-					disabled={!joinCode.trim() || joining}
-				>
-					{t('contacts.add.join')}
-				</Button>
-			</form>
+			<InviteField
+				onPair={pairWith}
+				exclude={invite ? [invite.code, invite.url] : []}
+			/>
 		</>
 	)
 
@@ -229,19 +187,28 @@ export function AddContactSheet({
 									setFocusTab(false)
 								}}
 							/>
-							{tab === 'qr' && qr}
-							{tab === 'nearby' && (
-								<NearbyTab
-									onSent={() => onOpenChange(false)}
-									onFallback={(next) => {
-										setTab(next)
-										setFocusTab(true)
-									}}
-								/>
-							)}
-							{tab === 'link' && (
-								<LinkTab copy={copy} onSent={() => onOpenChange(false)} />
-							)}
+							{/* Each tab's content rises in, so it visibly belongs to the tab just picked. */}
+							<motion.div
+								key={tab}
+								initial={{ opacity: 0, y: 8 }}
+								animate={{ opacity: 1, y: 0 }}
+								className="flex flex-col gap-4"
+							>
+								{tab === 'qr' && qr}
+								{tab === 'nearby' && (
+									<NearbyTab
+										onSent={() => onOpenChange(false)}
+										onFallback={(next) => {
+											setTab(next)
+											setFocusTab(true)
+										}}
+									/>
+								)}
+								{tab === 'link' && (
+									<LinkTab onSent={() => onOpenChange(false)} />
+								)}
+								
+							</motion.div>
 						</>
 					)}
 				</DrawerPanel>
@@ -288,8 +255,16 @@ function AddTabs({
 					type="button"
 					aria-pressed={k === tab}
 					onClick={() => onChange(k)}
-					className="flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-muted-foreground text-sm aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm"
+					className="relative isolate flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-muted-foreground text-sm transition-colors aria-pressed:font-medium aria-pressed:text-foreground"
 				>
+					{/* The thumb slides to the picked tab instead of jumping. */}
+					{k === tab && (
+						<motion.span
+							aria-hidden
+							layoutId="add-contact-tab"
+							className="absolute inset-0 -z-10 rounded-full bg-background shadow-sm"
+						/>
+					)}
 					<Icon className="size-4" />
 					{label}
 				</button>
@@ -299,16 +274,9 @@ function AddTabs({
 }
 
 /** One-time 10-minute invite links; both sides confirm before pairing. */
-function LinkTab({
-	copy,
-	onSent,
-}: {
-	copy: (text: string) => void
-	onSent: () => void
-}) {
+function LinkTab({ onSent }: { onSent: () => void }) {
 	const { t } = useTranslation()
 	const [link, setLink] = useState<string | null>(null)
-	const [paste, setPaste] = useState('')
 	const [busy, setBusy] = useState(false)
 	const client = useClient()
 
@@ -327,35 +295,19 @@ function LinkTab({
 		}
 	}
 
-	const accept = async () => {
-		setBusy(true)
-		try {
-			await client.pairByLink(paste.trim())
-			toastManager.add({
-				title: t('contacts.add.linkSent'),
-				type: 'success',
-			})
-			setPaste('')
-			onSent()
-		} catch (error) {
-			toastManager.add({
-				title: t('contacts.add.linkFailed'),
-				description: errorMessage(error),
-				type: 'error',
-			})
-		} finally {
-			setBusy(false)
-		}
+	// Throws to InviteField, which shows why under the field.
+	const accept = async (entered: string) => {
+		await (inviteKind(entered) === 'link'
+			? client.pairByLink(entered)
+			: client.pairByCode(entered))
+		toastManager.add({ title: t('contacts.add.linkSent'), type: 'success' })
+		onSent()
 	}
 
 	return (
 		<>
 			{link ? (
-				<ShareLink
-					url={link}
-					onCopy={() => copy(link)}
-					note={t('contacts.add.linkNote')}
-				/>
+				<ShareLink url={link} note={t('contacts.add.linkNote')} />
 			) : (
 				<Button
 					className="rounded-full"
@@ -365,30 +317,7 @@ function LinkTab({
 					{t('contacts.add.createLink')}
 				</Button>
 			)}
-			<form
-				className="flex gap-2"
-				onSubmit={(e) => {
-					e.preventDefault()
-					void accept()
-				}}
-			>
-				<Input
-					className="rounded-full"
-					value={paste}
-					onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-						setPaste(e.target.value)
-					}
-					placeholder={t('contacts.add.pasteLink')}
-					aria-label={t('contacts.add.pasteLink')}
-				/>
-				<Button
-					type="submit"
-					className="rounded-full"
-					disabled={!paste.trim() || busy}
-				>
-					{t('contacts.add.join')}
-				</Button>
-			</form>
+			<InviteField onPair={accept} exclude={link ? [link] : []} />
 		</>
 	)
 }

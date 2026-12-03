@@ -5,9 +5,11 @@ import {
 	PaperPlaneTiltIcon,
 	UsersThreeIcon,
 } from '@phosphor-icons/react'
+import { motion } from 'motion/react'
 import { Link } from 'react-router-dom'
 import lockupInk from '@/assets/brand/lockup-ink.svg'
 import lockupWhite from '@/assets/brand/lockup-white.svg'
+import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 export type NavKey = 'send' | 'receive' | 'history' | 'contacts' | 'settings'
@@ -62,17 +64,38 @@ export function AppNav({
 					to={paths[key]}
 					aria-current={key === active ? 'page' : undefined}
 					className={cn(
-						'flex items-center text-muted-foreground aria-[current=page]:text-foreground',
+						'relative isolate flex items-center text-muted-foreground transition-colors aria-[current=page]:text-foreground',
 						bar
-							? 'flex-1 flex-col gap-0.5 py-2 text-[11px]'
-							: 'gap-2 rounded-lg px-2 py-1.5 text-sm aria-[current=page]:bg-muted aria-[current=page]:font-medium'
+							? 'flex-1 flex-col gap-0.5 py-1 text-[11px]'
+							: 'gap-2 rounded-lg px-2 py-1.5 text-sm aria-[current=page]:font-medium'
 					)}
 				>
-					<Icon
-						aria-hidden
-						className="size-5"
-						weight={key === active ? 'fill' : 'regular'}
-					/>
+					{/* Each screen mounts its own nav; the shared layoutId lets the pill glide from the old tab to the new one. */}
+					{key === active && (
+						<motion.span
+							aria-hidden
+							layoutId={bar ? 'nav-pill-bar' : 'nav-pill'}
+							className={cn(
+								'absolute -z-10 bg-muted',
+								bar
+									? 'inset-x-0 top-1 mx-auto h-7 w-14 rounded-full'
+									: 'inset-0 rounded-lg'
+							)}
+						/>
+					)}
+					<motion.span
+						key={key === active ? 'on' : 'off'}
+						initial={key === active ? { scale: 0.7 } : false}
+						animate={{ scale: 1 }}
+						transition={spring.bouncy}
+						className={cn('grid', bar && 'h-7 place-items-center')}
+					>
+						<Icon
+							aria-hidden
+							className="size-5"
+							weight={key === active ? 'fill' : 'regular'}
+						/>
+					</motion.span>
 					{label}
 				</Link>
 			))}

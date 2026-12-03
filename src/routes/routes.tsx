@@ -28,6 +28,8 @@ export const router = createBrowserRouter([
 			{ path: 'receive', Component: ReceivePage },
 			{ path: 'history', Component: HistoryPage2 },
 			{ path: 'contacts', Component: ContactsRoute },
+			// A pairing link opened in the browser (usewaft.app/pair#…): Contacts, with the pair prompt over it.
+			{ path: 'pair', Component: ContactsRoute },
 			{ path: 'me', Component: MePage },
 			{ path: 'outbox', Component: OutboxPage },
 			{ path: 'settings/*', Component: SettingsPage2 },
