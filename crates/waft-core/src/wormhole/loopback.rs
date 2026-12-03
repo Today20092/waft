@@ -187,7 +187,11 @@ async fn device(name: &str, servers: &Servers) -> Device {
 
 /// Starts a send by code; returns the transfer and its code.
 async fn send_by_code(sender: &mut Device, items: Vec<SendItem>) -> (TransferId, String) {
-    let id = sender.core.send(items, Recipient::Wormhole).await.unwrap();
+    let id = sender
+        .core
+        .send_one(items, Recipient::Wormhole)
+        .await
+        .unwrap();
     let code = sender
         .wait(|e| match e {
             CoreEvent::Transfer(TransferEvent {

@@ -50,7 +50,7 @@ async function sending(shell: Partial<WaftClient> = {}) {
 			},
 		],
 		listNearby: async () => [],
-		send: async () => 't1',
+		send: async () => ({ transfer: 't1', queued: [] }),
 		firewallBlocksWaft: async () => false,
 		...shell,
 	} as unknown as WaftClient
@@ -197,7 +197,7 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 	afterEach(cleanup)
 
 	it('sends at once, with no picking', async () => {
-		const send = vi.fn(async () => 't1')
+		const send = vi.fn(async () => ({ transfer: 't1', queued: [] }))
 		const client = {
 			onEvent: () => () => {},
 			onExternalItems: () => () => {},
@@ -226,7 +226,7 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 		await act(async () => {})
 		expect(send).toHaveBeenCalledWith(
 			[{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } }],
-			sam
+			[sam]
 		)
 	})
 })

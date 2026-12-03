@@ -20,7 +20,7 @@
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
-**Outbox**: sends waiting for an offline Contact. The core delivers them when the Contact comes online; the UI only lists and cancels.
+**Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 
 **History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.
 

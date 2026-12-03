@@ -587,6 +587,9 @@ async fn cancelled(cancel: &mut watch::Receiver<bool>) {
 }
 
 impl Inner {
+    /// Sends to `to` whatever their presence: tests dial Contacts before
+    /// presence reports them online.
+    #[cfg(test)]
     pub(crate) async fn send(
         self: &Arc<Self>,
         items: Vec<SendItem>,
@@ -598,6 +601,45 @@ impl Inner {
         self.peers_of(&to)?;
         let content = Arc::new(self.import(&items).await?);
         self.send_imported(content, items, to)
+    }
+
+    /// [`Self::send`] to the Recipients reachable now; each offline Contact
+    /// gets an Outbox entry instead. Nothing is queued if the send can't start.
+    pub(crate) async fn send_or_queue(
+        self: &Arc<Self>,
+        items: Vec<SendItem>,
+        to: Vec<Recipient>,
+    ) -> Result<crate::Sent> {
+        if items.is_empty() {
+            return Err(CoreError::invalid("nothing to send"));
+        }
+        if to.is_empty() {
+            return Err(CoreError::invalid("nobody to send to"));
+        }
+        let mut offline = Vec::new();
+        let mut now = Vec::new();
+        for recipient in to {
+            match &recipient {
+                Recipient::Contact { id } if !self.usable_contact(id)?.online => {
+                    offline.push(id.clone())
+                }
+                _ => now.push(recipient),
+            }
+        }
+        let content = if now.is_empty() {
+            None
+        } else {
+            self.peers_of(&now)?;
+            Some(Arc::new(self.import(&items).await?))
+        };
+        let queued = offline
+            .into_iter()
+            .map(|contact| self.outbox.enqueue(contact, items.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        let transfer = content
+            .map(|content| self.send_imported(content, items, now))
+            .transpose()?;
+        Ok(crate::Sent { transfer, queued })
     }
 
     /// Starts sending content already imported (the Outbox keeps it between tries).

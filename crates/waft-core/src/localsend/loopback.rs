@@ -364,7 +364,11 @@ async fn waft_sends_to_a_localsend_server_and_off_stops_it() {
 
     // Accepted: delivered into the Download folder.
     let item = a.file("hello.txt", b"hello over LocalSend");
-    let sent = a.core.send(vec![item.clone()], to.clone()).await.unwrap();
+    let sent = a
+        .core
+        .send_one(vec![item.clone()], to.clone())
+        .await
+        .unwrap();
     let offer = next_offer(&mut b).await;
     assert_eq!(offer.from.0, format!("localsend:{}", fingerprint(&a)));
     b.core.respond_to_offer(&offer.id, true).unwrap();
@@ -375,7 +379,11 @@ async fn waft_sends_to_a_localsend_server_and_off_stops_it() {
     assert_eq!(a.core.history()[0].peer_name.as_deref(), Some("Bravo"));
 
     // Declined: the recipient shows Declined.
-    let sent = a.core.send(vec![item.clone()], to.clone()).await.unwrap();
+    let sent = a
+        .core
+        .send_one(vec![item.clone()], to.clone())
+        .await
+        .unwrap();
     let offer = next_offer(&mut b).await;
     b.core.respond_to_offer(&offer.id, false).unwrap();
     a.wait(|e| match e {
@@ -392,7 +400,7 @@ async fn waft_sends_to_a_localsend_server_and_off_stops_it() {
     ));
 
     // Cancelled by the receiver as soon as it accepted: neither side completes.
-    let sent = a.core.send(vec![item], to.clone()).await.unwrap();
+    let sent = a.core.send_one(vec![item], to.clone()).await.unwrap();
     let offer = next_offer(&mut b).await;
     b.core.respond_to_offer(&offer.id, true).unwrap();
     b.core.cancel_transfer(&offer.id).unwrap();
