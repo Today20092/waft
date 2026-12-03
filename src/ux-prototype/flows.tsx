@@ -1160,8 +1160,7 @@ export const flows: Flow[] = [
 							]}
 						/>
 						<p className="text-center text-muted-foreground text-xs">
-							Sends automatically when you’re both online. Keep Waft
-							running.
+							Sends automatically when you’re both online. Keep Waft running.
 						</p>
 					</ScreenShell>
 				),
