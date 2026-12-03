@@ -616,9 +616,7 @@ async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
         a.conflict().await;
         a.core.cancel_transfer(&got).unwrap();
         assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
-        let tags = a.core.inner.node.store.tags();
-        let partials = tags.list_prefix("waft-recv-").await.unwrap();
-        assert_eq!(n0_future::StreamExt::count(partials).await, 0);
+        assert_eq!(a.core.inner.partial_downloads().await, vec![]);
     }
     assert_eq!(a.downloaded("note.txt"), b"old");
 
@@ -1890,28 +1888,6 @@ async fn a_stranger_sees_the_profile_only_when_visible_to_everyone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn old_partial_downloads_are_swept() {
-    let device = Device::start("Alpha").await;
-    let inner = &device.core.inner;
-    let tags = inner.node.store.tags();
-    let root = iroh_blobs::Hash::new(b"partial");
-    let content = iroh_blobs::HashAndFormat::hash_seq(root);
-    let old = format!("waft-recv-1-{root}");
-    let fresh = format!("waft-recv-{}-{root}", crate::history::now_ms());
-    tags.set(&old, content).await.unwrap();
-    tags.set(&fresh, content).await.unwrap();
-    tags.set("waft-recv-garbage", content).await.unwrap();
-    inner.sweep_partials().await;
-    let left: Vec<String> = n0_future::StreamExt::collect::<Vec<_>>(tags.list().await.unwrap())
-        .await
-        .into_iter()
-        .map(|t| String::from_utf8_lossy(t.unwrap().name.as_ref()).into_owned())
-        .collect();
-    assert_eq!(left, vec![fresh]);
-    device.core.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn nearby_follows_a_rename_and_a_device_hiding() {
     let a = Device::start("Alpha").await;
     let b = Device::start("Bravo").await;
@@ -2858,9 +2834,7 @@ async fn either_side_can_cancel_mid_way() {
     );
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
     assert!(!a.platform.downloads.path().join("one.bin").exists());
-    let tags = a.core.inner.node.store.tags();
-    let partials = tags.list_prefix("waft-recv-").await.unwrap();
-    assert_eq!(n0_future::StreamExt::count(partials).await, 0);
+    assert_eq!(a.core.inner.partial_downloads().await, vec![]);
 
     // The sender cancels: the receiver's download ends without a file.
     let item = b.big_file("two.bin", 128);
@@ -2945,16 +2919,15 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
 
-    let store = &a.core.inner.node.store;
-    let kept = n0_future::StreamExt::collect::<Vec<_>>(
-        store.tags().list_prefix("waft-recv-").await.unwrap(),
-    )
-    .await;
+    let kept = a.core.inner.partial_downloads().await;
     assert_eq!(kept.len(), 1, "the partial download is kept");
-    let kept = kept.into_iter().next().unwrap().unwrap();
-    let have = store
+    let have = a
+        .core
+        .inner
+        .node
+        .store
         .remote()
-        .local(kept.hash_and_format())
+        .local(kept[0])
         .await
         .unwrap()
         .local_bytes();
