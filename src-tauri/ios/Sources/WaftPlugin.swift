@@ -23,8 +23,14 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   private var theme = "system"
   private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
   private var pendingFolder: Invoke?
+  // Read in load (on the main thread). Commands run on Tauri's IPC queue while
+  // app setup holds the main thread waiting for them, so they never wait on it.
+  private var deviceName = "iPhone"
+  private var tablet = false
 
   override func load(webview: WKWebView) {
+    deviceName = UIDevice.current.name
+    tablet = UIDevice.current.userInterfaceIdiom == .pad
     // Edge to edge: the page pads itself with env(safe-area-inset-*)
     // (RootLayout). WKWebView's own insets would leave a white strip under the tab bar.
     webview.scrollView.contentInsetAdjustmentBehavior = .never
@@ -41,16 +47,13 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   /// The device's name and whether it is an iPad. iOS 16 and later answer
   /// "iPhone" or "iPad" unless Apple grants the user-assigned name entitlement.
   @objc public func deviceInfo(_ invoke: Invoke) {
-    onMain {
-      let device = UIDevice.current
-      invoke.resolve(["name": device.name, "tablet": device.userInterfaceIdiom == .pad])
-    }
+    invoke.resolve(["name": deviceName, "tablet": tablet])
   }
 
   /// Light or dark status bar and system controls, to match the app's theme.
   @objc public func setTheme(_ invoke: Invoke) throws {
     theme = try invoke.parseArgs(ThemeArgs.self).theme
-    onMain { self.applyTheme() }
+    DispatchQueue.main.async { self.applyTheme() }
     invoke.resolve()
   }
 
@@ -67,7 +70,7 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   /// person leaves the app. `active` (staying reachable) has no iOS equivalent.
   @objc public func setBackgroundService(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ActiveArgs.self)
-    onMain {
+    DispatchQueue.main.async {
       if args.transfer {
         if self.backgroundTask == .invalid {
           self.backgroundTask = UIApplication.shared.beginBackgroundTask(
@@ -77,8 +80,8 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
       } else {
         self.endBackgroundTask()
       }
-      invoke.resolve()
     }
+    invoke.resolve()
   }
 
   private func endBackgroundTask() {
@@ -130,13 +133,6 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
     pendingFolder?.resolve(["path": nil])
     pendingFolder = nil
   }
-}
-
-/// Runs `block` on the main thread. Rust calls these commands synchronously,
-/// sometimes from the main thread itself (app setup): queueing the answer
-/// there would wait on the thread that is waiting for it.
-private func onMain(_ block: @escaping () -> Void) {
-  if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
 }
 
 @_cdecl("init_plugin_waft")
