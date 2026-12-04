@@ -41,7 +41,7 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   /// The device's name and whether it is an iPad. iOS 16 and later answer
   /// "iPhone" or "iPad" unless Apple grants the user-assigned name entitlement.
   @objc public func deviceInfo(_ invoke: Invoke) {
-    DispatchQueue.main.async {
+    onMain {
       let device = UIDevice.current
       invoke.resolve(["name": device.name, "tablet": device.userInterfaceIdiom == .pad])
     }
@@ -50,7 +50,7 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   /// Light or dark status bar and system controls, to match the app's theme.
   @objc public func setTheme(_ invoke: Invoke) throws {
     theme = try invoke.parseArgs(ThemeArgs.self).theme
-    DispatchQueue.main.async { self.applyTheme() }
+    onMain { self.applyTheme() }
     invoke.resolve()
   }
 
@@ -67,7 +67,7 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   /// person leaves the app. `active` (staying reachable) has no iOS equivalent.
   @objc public func setBackgroundService(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ActiveArgs.self)
-    DispatchQueue.main.async {
+    onMain {
       if args.transfer {
         if self.backgroundTask == .invalid {
           self.backgroundTask = UIApplication.shared.beginBackgroundTask(
@@ -130,6 +130,13 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
     pendingFolder?.resolve(["path": nil])
     pendingFolder = nil
   }
+}
+
+/// Runs `block` on the main thread. Rust calls these commands synchronously,
+/// sometimes from the main thread itself (app setup): queueing the answer
+/// there would wait on the thread that is waiting for it.
+private func onMain(_ block: @escaping () -> Void) {
+  if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
 }
 
 @_cdecl("init_plugin_waft")
