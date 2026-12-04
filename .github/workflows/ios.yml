@@ -42,8 +42,9 @@ jobs:
         run: scripts/ios-sim.sh build
       - name: Launch
         # A freshly booted Simulator takes up to ~25 s to show the first page.
-        # The first launch asks for notifications, as Android does.
-        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch" "tap_label Allow" "shot allowed"
+        # The first launch asks for notifications, as Android does; the taps
+        # are points read off the screenshots (idb finds no accessibility tree here).
+        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch" "tap 275 517" "shot allowed"
       - name: The device key stays in the keychain across a relaunch
         run: |
           scripts/ios-sim.sh run logs
@@ -64,8 +65,8 @@ jobs:
           xcrun simctl ui booted appearance light
       - name: Pickers
         run: |
-          scripts/ios-sim.sh run "tap_label Files" "shot picker-files"
-          scripts/ios-sim.sh run "tap_label Folder" "shot picker-folder"
+          scripts/ios-sim.sh run "tap 162 503" "shot picker-files"
+          scripts/ios-sim.sh run "tap 232 503" "shot picker-folder"
       - name: waft:// links
         run: |
           scripts/ios-sim.sh run "open waft://pair#ci-test" "shot link-pair"
