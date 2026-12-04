@@ -3282,6 +3282,7 @@ async fn a_request_from_a_newer_version_leaves_the_link_working() {
     assert!(contact_of(&b.core, &a_id).unwrap().online);
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
 
 /// A sealed send (ADR 0011) opens in every receive target (the Download
 /// folder, an Android folder, the browser's page) and only for its recipient:
