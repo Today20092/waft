@@ -13,7 +13,7 @@ The brand thread owns `docs/brand/`, `README.md` and `src-tauri/icons/`: read th
 ## Module map
 
 - `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. No Tauri.
-  - `transfer` is the state machine; `transfer/carrier` holds one adapter per protocol (iroh, `localsend`, `wormhole`; ADR 0009) and `transfer/target` decides where received files land.
+  - `transfer` is the state machine; `transfer/content` imports what a send offers, `transfer/carrier` holds one adapter per protocol (iroh, `localsend`, `wormhole`; ADR 0009) and `transfer/target` decides where received files land.
   - `net` holds the iroh endpoint, `wire` and `control` the `waft/control/1` protocol, `platform` the `Platform` and `Storage` seams, `text` the cleaning of names that come from peers.
   - Behaviour tests live mostly in `tests_network.rs`: two or three Cores over loopback.
 - `crates/waft-web`: wasm-bindgen wrapper of the core for the browser, plus the browser adapters.
