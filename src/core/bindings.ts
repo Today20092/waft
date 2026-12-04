@@ -34,6 +34,8 @@ export const commands = {
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
+	usagePreview: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport>("usage_preview", undefined, options),
+	takeUsageReport: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport | null>("take_usage_report", undefined, options),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
 	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
@@ -730,6 +732,7 @@ export type SettingsPatch_Deserialize = {
 	autoAcceptFromMyDevices?: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo?: string | null,
+	usageCounts?: boolean | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -743,6 +746,7 @@ export type SettingsPatch_Serialize = {
 	autoAcceptFromMyDevices: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo: string | null,
+	usageCounts: boolean | null,
 };
 
 export type Settings_Deserialize = {
@@ -757,6 +761,11 @@ export type Settings_Deserialize = {
 	autoAcceptFromMyDevices?: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
 	photo?: string | null,
+	/**
+	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
+	 *  No thanks / off (`false`).
+	 */
+	usageCounts?: boolean | null,
 };
 
 export type Settings_Serialize = {
@@ -771,6 +780,11 @@ export type Settings_Serialize = {
 	autoAcceptFromMyDevices: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
 	photo: string | null,
+	/**
+	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
+	 *  No thanks / off (`false`).
+	 */
+	usageCounts: boolean | null,
 };
 
 export type Theme = "system" | "light" | "dark";
@@ -818,6 +832,27 @@ export type UpdateInfo_Serialize = {
 	available: boolean,
 	/**  Set when the update is downloaded by hand rather than installed in place. */
 	downloadUrl: string | null,
+};
+
+/**
+ *  What one daily count contains. Field names are the API's (`/ping`), so the
+ *  shell sends it as is, adding only the platform and version.
+ */
+export type UsageReport = {
+	/**  The first count in this UTC week (Monday-based), for weekly users. */
+	new_week: boolean,
+	/**  Sends that completed. */
+	ok: number,
+	/**  Sends that failed. Cancelled and expired ones count as neither. */
+	failed: number,
+	/**  Completed sends by how they connected. */
+	direct: number,
+	relay: number,
+	localsend: number,
+	wormhole: number,
+	/**  Bytes of completed sends, rounded to the nearest 10 MiB. */
+	bytes_direct: number,
+	bytes_relay: number,
 };
 
 /* Tauri Specta runtime */

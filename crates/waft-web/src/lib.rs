@@ -435,6 +435,7 @@ impl WaftCore {
                 "listHistory" => settle(Ok(core.history())),
                 "clearHistory" => settle(core.clear_history()),
                 "diagnostics" => settle(Ok(core.diagnostics())),
+                "usagePreview" => settle(Ok(core.usage_preview())),
                 "resend" => settle(core.resend(&from_js::<TransferId>(arg(0))?).await),
                 "respondToOffer" => {
                     settle(core.respond_to_offer(

@@ -73,6 +73,9 @@ pub struct Settings {
     pub auto_accept_from_my_devices: bool,
     /// The profile photo contacts see: an image data URL (~256px), or `None`.
     pub photo: Option<String>,
+    /// The anonymous daily count: `None` until asked, then Allow (`true`) or
+    /// No thanks / off (`false`).
+    pub usage_counts: Option<bool>,
 }
 
 impl Default for Settings {
@@ -86,6 +89,7 @@ impl Default for Settings {
             notifications: true,
             auto_accept_from_my_devices: true,
             photo: None,
+            usage_counts: None,
         }
     }
 }
@@ -103,6 +107,7 @@ pub struct SettingsPatch {
     pub auto_accept_from_my_devices: Option<bool>,
     /// A new photo as an image data URL; an empty string removes it.
     pub photo: Option<String>,
+    pub usage_counts: Option<bool>,
 }
 
 pub(crate) struct SettingsStore {
@@ -172,6 +177,9 @@ impl SettingsStore {
         }
         if let Some(v) = patch.auto_accept_from_my_devices {
             next.auto_accept_from_my_devices = v;
+        }
+        if let Some(v) = patch.usage_counts {
+            next.usage_counts = Some(v);
         }
         if next == *current {
             return Ok(next);

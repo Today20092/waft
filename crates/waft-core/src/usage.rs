@@ -1,0 +1,314 @@
+//! Usage: the anonymous daily count, derived from History. At most one report
+//! per UTC day, only with consent, counting only sends finished since the last
+//! report. Holds no names, files, contacts or ids.
+
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::diagnostics::Method;
+use crate::history::HistoryEntry;
+use crate::platform::{Storage, load_json, lock, save_json};
+use crate::transfer::{Direction, TransferOutcome};
+
+const KEY: &str = "usage";
+const DAY_MS: u64 = 86_400_000;
+/// Byte totals are rounded to the nearest 10 MiB.
+const BYTES_STEP: u64 = 10 * 1024 * 1024;
+/// The API's cap on each count.
+const MAX_COUNT: u32 = 100_000;
+
+/// What one daily count contains. Field names are the API's (`/ping`), so the
+/// shell sends it as is, adding only the platform and version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UsageReport {
+    /// The first count in this UTC week (Monday-based), for weekly users.
+    pub new_week: bool,
+    /// Sends that completed.
+    pub ok: u32,
+    /// Sends that failed. Cancelled and expired ones count as neither.
+    pub failed: u32,
+    /// Completed sends by how they connected.
+    pub direct: u32,
+    pub relay: u32,
+    pub localsend: u32,
+    pub wormhole: u32,
+    /// Bytes of completed sends, rounded to the nearest 10 MiB.
+    pub bytes_direct: u64,
+    pub bytes_relay: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct State {
+    /// UTC day number of the last report.
+    last_day: Option<u64>,
+    /// UTC Monday-based week number of the last report.
+    last_week: Option<u64>,
+    /// Sends that finished after this are counted; 0 until consent starts it.
+    since_ms: u64,
+}
+
+pub(crate) struct Usage {
+    storage: Arc<dyn Storage>,
+    state: Mutex<State>,
+}
+
+fn day(ms: u64) -> u64 {
+    ms / DAY_MS
+}
+
+/// Weeks start on Monday; 1970-01-01 was a Thursday.
+fn week(ms: u64) -> u64 {
+    (day(ms) + 3) / 7
+}
+
+fn round_bytes(bytes: u64) -> u64 {
+    bytes.saturating_add(BYTES_STEP / 2) / BYTES_STEP * BYTES_STEP
+}
+
+impl Usage {
+    pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
+        let state = load_json(storage.as_ref(), KEY);
+        Self {
+            storage,
+            state: Mutex::new(state),
+        }
+    }
+
+    /// Consent was just given: count from now on, nothing earlier.
+    pub(crate) fn start(&self, now_ms: u64) {
+        let mut state = lock(&self.state);
+        state.since_ms = now_ms;
+        // shortcut: a failed write starts over at the next launch; the count is best effort.
+        let _ = save_json(self.storage.as_ref(), KEY, &*state);
+    }
+
+    /// What the next count would contain.
+    pub(crate) fn preview(&self, entries: &[HistoryEntry], now_ms: u64) -> UsageReport {
+        let state = lock(&self.state);
+        report(
+            entries,
+            state.since_ms,
+            state.last_week != Some(week(now_ms)),
+        )
+    }
+
+    /// Today's count, once per UTC day and only when `allowed`. Taking it
+    /// starts the next period, so nothing is counted twice.
+    pub(crate) fn take(
+        &self,
+        entries: &[HistoryEntry],
+        allowed: bool,
+        now_ms: u64,
+    ) -> Option<UsageReport> {
+        if !allowed {
+            return None;
+        }
+        let mut state = lock(&self.state);
+        if state.last_day == Some(day(now_ms)) {
+            return None;
+        }
+        // Allowed before this module kept state: start counting now instead
+        // of reporting the whole History.
+        let first = state.since_ms == 0;
+        let report = report(
+            entries,
+            state.since_ms,
+            state.last_week != Some(week(now_ms)),
+        );
+        let next = State {
+            last_day: Some(day(now_ms)),
+            last_week: Some(week(now_ms)),
+            since_ms: now_ms,
+        };
+        // A count that can't be recorded isn't sent, so it can't repeat.
+        save_json(self.storage.as_ref(), KEY, &next).ok()?;
+        *state = next;
+        (!first).then_some(report)
+    }
+}
+
+fn report(entries: &[HistoryEntry], since_ms: u64, new_week: bool) -> UsageReport {
+    let mut r = UsageReport {
+        new_week,
+        ..UsageReport::default()
+    };
+    let (mut direct_bytes, mut relay_bytes) = (0u64, 0u64);
+    let sends = entries
+        .iter()
+        .filter(|e| e.direction == Direction::Send && e.finished_at_ms > since_ms);
+    for entry in sends {
+        match entry.outcome {
+            TransferOutcome::Completed => {}
+            TransferOutcome::Failed { .. } => {
+                r.failed = (r.failed + 1).min(MAX_COUNT);
+                continue;
+            }
+            TransferOutcome::Cancelled | TransferOutcome::Expired => continue,
+        }
+        r.ok = (r.ok + 1).min(MAX_COUNT);
+        let method = Method::of(entry);
+        let count = match method {
+            Method::Direct => &mut r.direct,
+            Method::Relay => &mut r.relay,
+            Method::LocalSend => &mut r.localsend,
+            Method::Wormhole => &mut r.wormhole,
+        };
+        *count = (*count + 1).min(MAX_COUNT);
+        let bytes: u64 = entry.items.iter().map(|i| i.size).sum();
+        let total = if method == Method::Relay {
+            &mut relay_bytes
+        } else {
+            &mut direct_bytes
+        };
+        *total = total.saturating_add(bytes);
+    }
+    r.bytes_direct = round_bytes(direct_bytes);
+    r.bytes_relay = round_bytes(relay_bytes);
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CoreError;
+    use crate::contacts::ContactId;
+    use crate::platform::MemoryStorage;
+    use crate::transfer::{ItemSummary, Recipient, Route, TransferId};
+
+    const MIB: u64 = 1024 * 1024;
+    /// A Monday, 2026-11-30, at noon UTC.
+    const MONDAY: u64 = 1_796_040_000_000;
+
+    fn entry(
+        direction: Direction,
+        route: Route,
+        outcome: TransferOutcome,
+        size: u64,
+        at: u64,
+    ) -> HistoryEntry {
+        HistoryEntry {
+            id: TransferId("t".into()),
+            direction,
+            items: vec![ItemSummary {
+                name: "x".into(),
+                size,
+            }],
+            recipients: vec![Recipient::Contact {
+                id: ContactId("c".into()),
+            }],
+            route: Some(route),
+            outcome,
+            started_at_ms: at,
+            finished_at_ms: at,
+            sources: Vec::new(),
+            saved_to: None,
+            peer_name: None,
+        }
+    }
+
+    fn sent(route: Route, size: u64, at: u64) -> HistoryEntry {
+        entry(Direction::Send, route, TransferOutcome::Completed, size, at)
+    }
+
+    fn usage() -> Usage {
+        Usage::load(Arc::new(MemoryStorage::default()))
+    }
+
+    #[test]
+    fn the_test_monday_is_a_monday() {
+        assert_eq!(week(MONDAY), week(MONDAY + 6 * DAY_MS));
+        assert_ne!(week(MONDAY), week(MONDAY - DAY_MS));
+    }
+
+    #[test]
+    fn counts_only_sends_and_rounds_bytes() {
+        let failed = TransferOutcome::Failed {
+            error: CoreError::Busy,
+        };
+        let entries = vec![
+            sent(Route::Direct, 14 * MIB, MONDAY),
+            sent(Route::Local, 2 * MIB, MONDAY),
+            sent(Route::Relay, 16 * MIB, MONDAY),
+            entry(Direction::Send, Route::Relay, failed, 99 * MIB, MONDAY),
+            entry(
+                Direction::Send,
+                Route::Direct,
+                TransferOutcome::Cancelled,
+                MIB,
+                MONDAY,
+            ),
+            entry(
+                Direction::Receive,
+                Route::Direct,
+                TransferOutcome::Completed,
+                MIB,
+                MONDAY,
+            ),
+            sent(Route::Direct, MIB, MONDAY - 10), // before the period
+        ];
+        let r = report(&entries, MONDAY - 1, true);
+        assert_eq!(
+            r,
+            UsageReport {
+                new_week: true,
+                ok: 3,
+                failed: 1,
+                direct: 2,
+                relay: 1,
+                localsend: 0,
+                wormhole: 0,
+                // 14 + 2 MiB and 16 MiB each round to 20 MiB.
+                bytes_direct: 20 * MIB,
+                bytes_relay: 20 * MIB,
+            }
+        );
+        assert_eq!(round_bytes(4 * MIB), 0);
+        assert_eq!(round_bytes(5 * MIB), 10 * MIB);
+    }
+
+    #[test]
+    fn needs_consent_and_reports_once_a_day() {
+        let u = usage();
+        let entries = vec![sent(Route::Direct, MIB, MONDAY + 1)];
+        u.start(MONDAY);
+        assert_eq!(u.take(&entries, false, MONDAY + 2), None, "no consent");
+        let first = u.take(&entries, true, MONDAY + 2).expect("first count");
+        assert_eq!((first.ok, first.new_week), (1, true));
+        assert_eq!(u.take(&entries, true, MONDAY + 3), None, "same day");
+
+        // Tuesday: a new day, the same week, and the old send isn't counted again.
+        let tuesday = MONDAY + DAY_MS;
+        let next = u.take(&entries, true, tuesday).expect("next day");
+        assert_eq!((next.ok, next.new_week), (0, false));
+
+        // Next Monday: a new week.
+        let later = u
+            .take(&entries, true, MONDAY + 7 * DAY_MS)
+            .expect("next week");
+        assert!(later.new_week);
+    }
+
+    #[test]
+    fn earlier_activity_is_never_reported() {
+        let u = usage();
+        let entries = vec![sent(Route::Direct, MIB, MONDAY - 1)];
+        // Allowed without a start (state lost): the first take only starts counting.
+        assert_eq!(u.take(&entries, true, MONDAY), None);
+        let u = usage();
+        u.start(MONDAY);
+        assert_eq!(u.preview(&entries, MONDAY).ok, 0);
+        assert_eq!(u.take(&entries, true, MONDAY).map(|r| r.ok), Some(0));
+    }
+
+    #[test]
+    fn serializes_with_the_api_field_names() {
+        let json = serde_json::to_string(&UsageReport::default()).unwrap();
+        assert_eq!(
+            json,
+            r#"{"new_week":false,"ok":0,"failed":0,"direct":0,"relay":0,"localsend":0,"wormhole":0,"bytes_direct":0,"bytes_relay":0}"#
+        );
+    }
+}

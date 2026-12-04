@@ -32,6 +32,7 @@ export type {
 	TransferId,
 	TransferOutcome,
 	UpdateInfo,
+	UsageReport,
 } from './bindings'
 
 import type {
