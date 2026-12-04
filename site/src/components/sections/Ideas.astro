@@ -1,48 +1,67 @@
 ---
+import Icon from '@/components/ui/Icon.astro'
 import { site } from '@/data/site'
 
 // The board fills in from api.usewaft.app/ideas, which reads the public repo's issues by
 // label (docs/feedback.md), so moving a card on GitHub shows here without a redeploy.
 const columns = [
-	['heard', "We've heard", 'Ideas and problems people have told us about.'],
+	['heard', 'Heard', 'Ideas and problems people have told us about.'],
 	['planned', 'Planned', "We're going to do these."],
 	['building', 'Building', 'Being worked on now.'],
-	['done', 'Done', 'In Waft today.'],
+	['done', 'Done', 'In Waft today. Newest first.'],
 ] as const
 ---
 
 <section class="wide ideas" aria-labelledby="ideas-title">
 	<h1 id="ideas-title">Ideas and fixes</h1>
 	<p class="text-muted-foreground lede">
-		What people have asked for, and where each one stands. Something missing or broken? <a href="/feedback"
-			>Tell us</a
-		>, or use Settings → Help &amp; feedback in the app.
+		What people have asked for, and where each one stands. Look for yours here first. If it isn't on the board, <a
+			href="/feedback">tell us</a
+		>.
 	</p>
 	<div class="board" data-ideas={`${site.api}/ideas`}>
 		{
 			columns.map(([key, title, hint]) => (
-				<section class="column" aria-labelledby={`col-${key}`}>
+				<section class:list={['column', key]} aria-labelledby={`col-${key}`}>
 					<h2 id={`col-${key}`}>
-						{title} <span class="count text-muted-foreground" data-count={key} />
+						{title} <span class="count" data-count={key} />
 					</h2>
-					<p class="hint text-muted-foreground">{hint}</p>
+					<p class="hint">{hint}</p>
 					<ul data-column={key}>
 						<li class="empty text-muted-foreground">Loading…</li>
 					</ul>
+					{key === 'done' && (
+						<details class="more" hidden>
+							<summary>
+								<span class="show">
+									Show <span data-more-count /> more
+								</span>
+								<span class="hide">Show fewer</span>
+							</summary>
+							<ul data-more />
+						</details>
+					)}
 				</section>
 			))
 		}
 	</div>
-	<details class="not-doing">
-		<summary>
-			Not doing <span class="count text-muted-foreground" data-count="notDoing" />
-		</summary>
-		<p class="hint text-muted-foreground">Things we've decided against, and why.</p>
+	<details class="not-doing" hidden>
+		<summary>Not doing <span class="count" data-count="notDoing"></span></summary>
+		<p class="hint">Things we've decided against, and why.</p>
 		<ul data-column="notDoing"></ul>
 	</details>
+	<div class="ask">
+		<h2>Not on the board?</h2>
+		<p class="text-muted-foreground">
+			Tell us what you'd like or what went wrong. In the app, it's under Settings → Help &amp; feedback.
+		</p>
+		<a class="button" href="/feedback">Suggest an idea or report a problem <Icon name="ArrowRight" /></a>
+	</div>
 	<p class="text-muted-foreground source">
-		The board is built from <a href={`${site.repo}/issues`}>Waft's public issues</a>.
+		The board is built from <a href={`${site.repo}/issues`}>Waft's public issues</a>. Each card opens its issue on
+		GitHub.
 	</p>
+	<template id="idea-link-icon"><Icon name="ArrowUpRight" /></template>
 </section>
 
 <script>
@@ -54,38 +73,75 @@ const columns = [
 	}
 	type Board = Record<'heard' | 'planned' | 'building' | 'done' | 'notDoing', Card[]>
 
+	// Done grows forever; the board leads with what's coming, so only the newest few show.
+	const DONE_SHOWN = 5
+
 	const root = document.querySelector<HTMLElement>('[data-ideas]')
+	const icon = document.querySelector<HTMLTemplateElement>('#idea-link-icon')
+
+	const cardFor = (card: Card, quiet = false) => {
+		const li = document.createElement('li')
+		const link = document.createElement('a')
+		link.className = 'card'
+		link.href = card.url
+		const title = document.createElement('span')
+		title.className = 'card-title'
+		title.textContent = card.title
+		link.append(title)
+		if (card.reason) {
+			const reason = document.createElement('span')
+			reason.className = 'reason text-muted-foreground'
+			reason.textContent = card.reason
+			link.append(reason)
+		}
+		const label = document.createElement('span')
+		label.textContent = ` #${card.number} on GitHub` // the space keeps the accessible name readable
+		const arrow = icon?.content.cloneNode(true) ?? ''
+		if (quiet) {
+			// Done is a quiet list: the arrow alone marks the link, the label stays for screen
+			// readers. The arrow is glued to the last word so it never wraps onto a line alone.
+			const words = card.title.split(' ')
+			const tail = document.createElement('span')
+			tail.className = 'whitespace-nowrap'
+			tail.append(words.pop() ?? '', arrow)
+			title.replaceChildren(words.length ? `${words.join(' ')} ` : '', tail)
+			label.className = 'sr-only'
+			link.append(label)
+		} else {
+			const meta = document.createElement('span')
+			meta.className = 'card-meta text-muted-foreground'
+			meta.append(label, arrow)
+			link.append(meta)
+		}
+		li.append(link)
+		return li
+	}
 
 	const fill = (board: Board) => {
 		for (const [key, cards] of Object.entries(board)) {
 			const list = document.querySelector(`[data-column="${key}"]`)
 			const counter = document.querySelector(`[data-count="${key}"]`)
 			if (!list) continue
-			list.replaceChildren()
-			if (counter) counter.textContent = cards.length ? String(cards.length) : ''
-			if (!cards.length && key !== 'notDoing') {
+			if (counter) counter.textContent = String(cards.length)
+			const shown = key === 'done' ? cards.slice(0, DONE_SHOWN) : cards
+			list.replaceChildren(...shown.map((c) => cardFor(c, key === 'done')))
+			if (!cards.length) {
 				const empty = document.createElement('li')
 				empty.className = 'empty text-muted-foreground'
 				empty.textContent = 'Nothing here yet.'
 				list.append(empty)
 			}
-			for (const card of cards) {
-				const li = document.createElement('li')
-				li.className = 'card'
-				const link = document.createElement('a')
-				link.className = 'card-title'
-				link.href = card.url
-				link.textContent = card.title
-				li.append(link)
-				if (card.reason) {
-					const reason = document.createElement('p')
-					reason.className = 'reason text-muted-foreground'
-					reason.textContent = card.reason
-					li.append(reason)
-				}
-				list.append(li)
-			}
 		}
+		const rest = board.done.slice(DONE_SHOWN)
+		const more = document.querySelector<HTMLDetailsElement>('.more')
+		if (more && rest.length) {
+			more.querySelector('[data-more]')?.replaceChildren(...rest.map((c) => cardFor(c, true)))
+			const count = more.querySelector('[data-more-count]')
+			if (count) count.textContent = String(rest.length)
+			more.hidden = false
+		}
+		const notDoing = document.querySelector<HTMLDetailsElement>('.not-doing')
+		if (notDoing) notDoing.hidden = !board.notDoing.length
 	}
 
 	if (root?.dataset.ideas)
@@ -93,7 +149,7 @@ const columns = [
 			.then((res) => (res.ok ? (res.json() as Promise<Board>) : Promise.reject(res.status)))
 			.then(fill)
 			.catch(() => {
-				for (const list of document.querySelectorAll('[data-column]')) {
+				for (const list of root.querySelectorAll('[data-column]')) {
 					const li = document.createElement('li')
 					li.className = 'empty text-muted-foreground'
 					li.textContent = "Couldn't load. See the issues on GitHub."
@@ -120,24 +176,57 @@ const columns = [
 		gap: 0.75rem;
 		align-items: start;
 	}
+	/* What's coming gets the room; Done is a narrower, quieter record. */
+	@media (min-width: 64rem) {
+		.board {
+			grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 0.85fr);
+		}
+	}
 	.column {
 		padding: 1rem;
 		border-radius: var(--radius-2xl);
 		background: var(--surface-tint);
+		border: 1px solid transparent;
 	}
-	h2,
+	.column.done {
+		background: none;
+		border-color: var(--border);
+	}
 	summary {
+		cursor: pointer;
+		width: fit-content;
+	}
+	.column h2,
+	.not-doing summary {
 		font-size: 1.0625rem;
 		font-weight: 650;
 		margin: 0;
 	}
+	.column h2 {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
 	.count {
-		font-weight: 500;
+		display: inline-block;
+		min-width: 1.5rem;
+		padding: 0.05rem 0.45rem;
+		border-radius: 999px;
+		background: var(--background);
+		border: 1px solid var(--border);
+		color: var(--foreground);
+		font-size: 0.8125rem;
+		font-weight: 600;
+		text-align: center;
 		font-variant-numeric: tabular-nums;
+		&:empty {
+			display: none;
+		}
 	}
 	.hint {
-		margin: 0.15rem 0 0.75rem;
-		font-size: 0.8125rem;
+		margin: 0.25rem 0 0.75rem;
+		font-size: 0.875rem;
+		color: var(--muted-foreground);
 	}
 	ul {
 		list-style: none;
@@ -147,37 +236,99 @@ const columns = [
 		gap: 0.5rem;
 	}
 	.ideas :global(.card) {
+		display: grid;
+		gap: 0.3rem;
 		padding: 0.7rem 0.85rem;
 		border-radius: var(--radius-lg);
 		background: var(--background);
 		border: 1px solid var(--border);
-	}
-	.ideas :global(.card-title) {
 		color: var(--foreground);
 		text-decoration: none;
-		font-size: 0.9375rem;
+		transition: border-color 150ms ease-out;
 		&:hover {
-			text-decoration: underline;
+			border-color: var(--muted-foreground);
+			.card-title {
+				text-decoration: underline;
+			}
 		}
 	}
+	.ideas :global(.card-title) {
+		font-size: 0.9375rem;
+	}
+	.ideas :global(.card-meta) {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+	}
 	.ideas :global(.reason) {
-		margin: 0.35rem 0 0;
 		font-size: 0.8125rem;
+	}
+	/* Done cards drop the box: a plain list that reads as history, not work in progress. */
+	.done :global(.card) {
+		display: block;
+		padding: 0.2rem 0;
+		background: none;
+		border-color: transparent;
+		border-radius: 0;
+		color: var(--muted-foreground);
+		font-size: 0.875rem;
+		line-height: 1.45;
+	}
+	.done :global(.card-title) {
+		font-size: inherit;
+	}
+	.done :global(.card-title .icon) {
+		margin-inline-start: 0.25rem;
+		vertical-align: -0.1em;
+	}
+	.done ul {
+		gap: 0.35rem;
+	}
+	.done :global(.card:hover) {
+		border-color: transparent;
 	}
 	.ideas :global(.empty) {
 		font-size: 0.875rem;
+	}
+	.more {
+		margin-top: 0.5rem;
+		& ul {
+			margin-top: 0.5rem;
+		}
+		&[open] .show,
+		&:not([open]) .hide {
+			display: none;
+		}
+	}
+	.more summary {
+		font-size: 0.875rem;
+		font-weight: 600;
+		padding-block: 0.25rem;
 	}
 	.not-doing {
 		margin-top: 1.25rem;
 		padding: 1rem;
 		border-radius: var(--radius-2xl);
 		border: 1px solid var(--border);
+		& ul {
+			margin-top: 0.25rem;
+		}
 	}
-	summary {
-		cursor: pointer;
-	}
-	.not-doing ul {
-		margin-top: 0.25rem;
+	.ask {
+		margin-top: 2.5rem;
+		padding: clamp(1rem, 4vw, 1.5rem);
+		border-radius: var(--radius-2xl);
+		background: var(--surface-tint);
+		h2 {
+			font-size: 1.375rem;
+			margin: 0 0 0.25rem;
+		}
+		p {
+			margin: 0 0 1.25rem;
+			max-width: 40rem;
+		}
 	}
 	.source {
 		margin: 1.25rem 0 0;
