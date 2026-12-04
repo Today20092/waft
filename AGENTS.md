@@ -4,7 +4,7 @@ Peer-to-peer file sending: Tauri 2 shell, React UI, one Rust core on iroh. Terms
 
 ## Licence
 
-Waft is MIT OR Apache-2.0 (ADR 0002). Copy code only from permissive projects, and credit the source in a comment. From copyleft projects (GPL, AGPL, such as `alt-sendme`), learn the behaviour and write your own code. Prefer open-source dependencies; the allowed licences live in `deny.toml` and `.github/workflows/licences.yml`, which CI checks.
+Waft is MIT OR Apache-2.0 (ADR 0002). Copy code only from permissive projects, and credit the source in a comment. From copyleft projects (GPL, AGPL), learn the behaviour and write your own code. Prefer open-source dependencies; the allowed licences live in `deny.toml` and `.github/workflows/licences.yml`, which CI checks.
 
 ## Off-limits paths
 
