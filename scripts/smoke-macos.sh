@@ -28,9 +28,19 @@ plutil -extract NSLocalNetworkUsageDescription raw "$plist"
 plutil -extract NSBonjourServices json -o - "$plist" | grep -q '"_waft._udp"' ||
   fail "NSBonjourServices does not list _waft._udp"
 
-# A key as 0.8.0 left it. -A lets any app read it, so CI gets no password prompt.
+# A key as 0.8.0 left it, in a keychain whose password this script knows: a
+# key added by `security` is fenced to Apple tools (its partition list), and
+# only that password can open it to Waft, so CI gets no password prompt.
 key=$(openssl rand -hex 32)
-security add-generic-password -U -A -s app.usewaft -a device-key -X "$key"
+kc=$work/smoke.keychain-db
+security create-keychain -p smoke "$kc"
+security unlock-keychain -p smoke "$kc"
+security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+security default-keychain -d user -s "$kc"
+security add-generic-password -A -s app.usewaft -a device-key -X "$key" "$kc"
+cdhash=$(codesign -dvvv "$app" 2>&1 | sed -n 's/^CDHash=//p')
+security set-generic-password-partition-list -S "apple-tool:,apple:,unsigned:,cdhash:$cdhash" \
+  -s app.usewaft -a device-key -k smoke "$kc" >/dev/null
 file="$HOME/Library/Application Support/app.usewaft.desktop/secrets/device-key.key"
 rm -f "$file"
 
@@ -39,6 +49,7 @@ pid=$!
 sleep 20
 cat "$work/log"
 kill -0 "$pid" || fail "the app stopped"
+[ -f "$file" ] || sample "$pid" 1 2>/dev/null | grep -iE 'keychain|secitem|keyring' | head -20 || true
 kill "$pid"
 
 [ -f "$file" ] || fail "no device key in the data folder"
