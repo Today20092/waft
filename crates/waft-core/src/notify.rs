@@ -26,6 +26,7 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         let Some(this) = inner.upgrade() else { return };
         let note = match event {
             CoreEvent::IncomingOffer(offer) => Some(Notification::IncomingOffer {
+                id: offer.id,
                 // A stranger is named as the offer sheet names it, not "a nearby device".
                 name: (this.contacts.get(&offer.from).map(|c| c.name))
                     .or_else(|| offer.sender.map(|s| s.name)),
@@ -169,6 +170,7 @@ mod tests {
         }
         let expected = [
             Notification::IncomingOffer {
+                id: TransferId("offer".into()),
                 name: None,
                 count: 0,
             },

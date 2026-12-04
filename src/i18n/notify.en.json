@@ -1,6 +1,8 @@
 {
 	"notify.incomingOffer.title": "{name} wants to send you files",
 	"notify.nearbyDevice": "A nearby device",
+	"notify.accept": "Accept",
+	"notify.decline": "Decline",
 	"notify.items": { "one": "{count} item", "other": "{count} items" },
 	"notify.pairRequest.title": "Pair request",
 	"notify.pairRequest.body": "{name} wants to pair with this device",

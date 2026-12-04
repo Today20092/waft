@@ -638,7 +638,12 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         .await;
     assert_eq!(offer.from, b.id());
     assert_eq!(offer.items[0].name, "note.txt");
+    // A page that missed the event still finds it.
+    assert_eq!(a.core.questions().offers, vec![offer.clone()]);
     a.core.respond_to_offer(&offer.id, true).unwrap();
+    // Answered (here, or from its notification): its sheet closes.
+    a.wait(|e| matches!(e, CoreEvent::Questions(q) if q.offers.is_empty()).then_some(()))
+        .await;
     let got = offer.id;
     a.conflict().await;
     a.core.resolve_conflict(&got, true).unwrap();

@@ -504,16 +504,22 @@ export type Notification = Notification_Serialize | Notification_Deserialize;
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  */
 export type Notification_Deserialize = 
-/**  `name` is `None` when the sender isn't a contact. */
-{ key: "incomingOffer"; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+/**
+ *  `name` is `None` when the sender isn't a contact. `id` lets the
+ *  notification answer the offer (`Core::respond_to_offer`).
+ */
+{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
 
 /**
  *  A notification the core asks the platform to show: a message key and its
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  */
 export type Notification_Serialize = 
-/**  `name` is `None` when the sender isn't a contact. */
-{ key: "incomingOffer"; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+/**
+ *  `name` is `None` when the sender isn't a contact. `id` lets the
+ *  notification answer the offer (`Core::respond_to_offer`).
+ */
+{ key: "incomingOffer"; id: TransferId; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
 
 /**  A link or QR ticket to receive from. */
 export type Offer = {

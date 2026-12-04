@@ -132,7 +132,9 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 			if (document.visibilityState === 'visible' && document.hasFocus()) return
 			if ('Notification' in window && Notification.permission === 'granted') {
 				const { title, body } = notificationText(note)
-				new Notification(title, { body, icon: '/icon-192.png' })
+				// A click brings the tab forward, where the offer's sheet waits.
+				new Notification(title, { body, icon: '/icon-192.png' }).onclick = () =>
+					window.focus()
 			}
 		},
 		keepAlive: 'wakeLock' in navigator ? createWakeLock() : () => {},

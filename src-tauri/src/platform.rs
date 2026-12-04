@@ -4,15 +4,60 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use std::sync::Arc;
+
 use keyring_core::{Entry, Error as KeyringError};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_notification::NotificationExt;
-use waft_core::{CoreError, DeviceKind, Notification, Platform};
+use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
+use waft_core::{Core, CoreError, DeviceKind, Notification, Platform, TransferId};
 
 use crate::notification_text;
 
 /// The keychain service every Waft secret is filed under.
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
+/// The action type of an offer's notification: Accept and Decline buttons.
+const OFFER_ACTIONS: &str = "offer";
+/// The notification's extra field holding the offer's [`TransferId`].
+const OFFER_EXTRA: &str = "offer";
+
+/// Lets an offer's notification answer it: its buttons accept or decline, and
+/// a tap opens the window, where the offer's sheet waits.
+pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
+    let notifications = app.notification();
+    let (accept, decline) = notification_text::offer_actions();
+    let offer = ActionType::builder(OFFER_ACTIONS)
+        .actions(vec![
+            Action::builder("accept", accept).build(),
+            Action::builder("decline", decline)
+                .destructive(true)
+                .build(),
+        ])
+        .build();
+    let handle = app.clone();
+    let result = notifications
+        .register_action_types(vec![offer])
+        .and_then(|()| {
+            notifications.on_action(move |done| match done.action_id() {
+                "tap" => crate::show_main(&handle),
+                action @ ("accept" | "decline") => {
+                    let Some(id) = offer_id(done) else { return };
+                    // Not found: answered in the app first, or the sender gave up.
+                    if let Err(err) = core.respond_to_offer(&id, action == "accept") {
+                        log::info!("offer from a notification: {err}");
+                    }
+                }
+                _ => {}
+            })
+        });
+    if let Err(err) = result {
+        log::warn!("notification actions unavailable: {err}");
+    }
+}
+
+fn offer_id(done: &ActionPerformed) -> Option<TransferId> {
+    let value = done.notification()?.extra().get(OFFER_EXTRA)?;
+    serde_json::from_value(value.clone()).ok()
+}
 
 pub struct AppPlatform {
     app: AppHandle,
@@ -292,13 +337,11 @@ impl Platform for AppPlatform {
             return;
         }
         let (title, body) = notification_text::text(&notification);
-        let result = self
-            .app
-            .notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .show();
+        let mut builder = self.app.notification().builder().title(title).body(body);
+        if let Notification::IncomingOffer { id, .. } = &notification {
+            builder = builder.action_type_id(OFFER_ACTIONS).extra(OFFER_EXTRA, id);
+        }
+        let result = builder.show();
         if let Err(err) = result {
             eprintln!("waft: notification failed: {err}");
         }
@@ -364,5 +407,24 @@ impl Platform for AppPlatform {
             Box::new(crate::android::ReceivedFolder::new(&folder)) as Box<dyn waft_core::FileSink>
         });
         Box::pin(async move { Ok(sink) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notification_action_names_its_offer() {
+        // The shape both the desktop and Android plugins report.
+        let done: ActionPerformed = serde_json::from_value(serde_json::json!({
+            "actionId": "accept",
+            "notification": { "id": 1, "extra": { "offer": "t1" } },
+        }))
+        .unwrap();
+        assert_eq!(offer_id(&done), Some(TransferId("t1".into())));
+        let tap: ActionPerformed =
+            serde_json::from_value(serde_json::json!({ "actionId": "tap" })).unwrap();
+        assert_eq!(offer_id(&tap), None);
     }
 }

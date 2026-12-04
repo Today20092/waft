@@ -13,7 +13,7 @@ use specta::Type;
 pub use n0_future::boxed::BoxFuture;
 
 use crate::error::{CoreError, Result};
-use crate::transfer::{ItemSource, SendItem};
+use crate::transfer::{ItemSource, SendItem, TransferId};
 
 /// What sort of device this is, so others can show a phone apart from a laptop.
 /// Sent in the profile; a kind this version doesn't know reads as `Computer`.
@@ -144,8 +144,10 @@ pub trait FileSink: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "key", rename_all = "camelCase")]
 pub enum Notification {
-    /// `name` is `None` when the sender isn't a contact.
+    /// `name` is `None` when the sender isn't a contact. `id` lets the
+    /// notification answer the offer (`Core::respond_to_offer`).
     IncomingOffer {
+        id: TransferId,
         name: Option<String>,
         count: u32,
     },
