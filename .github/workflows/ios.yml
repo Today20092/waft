@@ -33,7 +33,8 @@ jobs:
       - name: Boot a Simulator, and idb to tap in it
         run: |
           scripts/ios-sim.sh boot
-          brew tap facebook/fb >/dev/null && brew install idb-companion >/dev/null
+          # Homebrew 6 trusts a third-party formula only by its full name.
+          brew install facebook/fb/idb-companion >/dev/null
           pipx install fb-idb >/dev/null
       - name: Build for the Simulator
         run: scripts/ios-sim.sh build
