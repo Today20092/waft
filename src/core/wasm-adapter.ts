@@ -1,12 +1,12 @@
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { commands } from './bindings'
 import { type BrowserHost, createBrowserHost } from './browser-host'
-import { type WaftClient, WaftError } from './client'
+import { unwrap, type WaftClient, WaftError } from './client'
 import type { CoreError, CoreEvent } from './types'
 
 /** The shape of `crates/waft-web`'s `WaftCore` as wasm-bindgen exports it. */
 type WasmCore = {
-	call(command: string, args: unknown[]): Promise<unknown>
+	call(command: string, args: Record<string, unknown>): Promise<unknown>
 	subscribe(listener: (event: CoreEvent) => void): void
 }
 
@@ -81,17 +81,30 @@ export async function createWasmClient(): Promise<WaftClient> {
 		for (const listener of listeners) listener(event)
 	})
 
+	// The generated commands call Tauri's `invoke`; here it reaches the wasm
+	// core under the same command name with the same named arguments.
+	Object.assign(window, {
+		__TAURI_INTERNALS__: {
+			invoke: (command: string, args?: Record<string, unknown>) =>
+				core.call(command, args ?? {}),
+		},
+	})
 	const methods = Object.fromEntries(
-		Object.keys(commands)
-			.filter((name) => !(name in browserShell))
-			.map((name) => [
+		Object.entries(commands)
+			.filter(([name]) => !(name in browserShell))
+			.map(([name, command]) => [
 				name,
 				async (...args: unknown[]) => {
+					let result: unknown
 					try {
-						return await core.call(name, args)
+						result = await (command as (...a: unknown[]) => Promise<unknown>)(
+							...args
+						)
 					} catch (error) {
+						// Commands that can't fail aren't wrapped in a result.
 						throw new WaftError(error as CoreError)
 					}
+					return unwrap(result)
 				},
 			])
 	)
