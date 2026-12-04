@@ -1435,7 +1435,7 @@ export const flows: Flow[] = [
 			],
 		],
 		counts: { today: 'No map.', proposed: 'One screen.' },
-		gaps: ['Holding (issue #128, stage 3).'],
+		gaps: ['Holding (issue 128, stage 3).'],
 		states: [
 			{
 				id: 'map',

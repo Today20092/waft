@@ -205,7 +205,7 @@ function Card({
 					{holdsLabel}
 				</span>
 			)}
-			{/* TODO(waft): a dot when a held send waits here (issue #128, stage 3). */}
+			{/* TODO(waft): a dot when a held send waits here (issue 128, stage 3). */}
 		</>
 	)
 	const className = cn(

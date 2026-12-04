@@ -375,7 +375,7 @@ export function ContactDetailPage({
 					},
 				]}
 			/>
-			{/* TODO(waft): what this device holds, and holding on or off (issue #128, stage 3). */}
+			{/* TODO(waft): what this device holds, and holding on or off (issue 128, stage 3). */}
 			<div className="flex flex-wrap justify-center gap-2">
 				{device.blocked ? (
 					<Button

@@ -12,7 +12,7 @@ import { ContactDetailPage } from './contacts'
 
 /**
  * My devices and everyone I send to, as a map. Holder settings join it on
- * desktops in issue #128 stage 3.
+ * desktops in issue 128 stage 3.
  */
 export function DevicesPage({
 	onSend,
@@ -88,7 +88,7 @@ export function DevicesPage({
 					onOpen={setOpenId}
 				/>
 			)}
-			{/* TODO(waft): holder settings on desktops (issue #128, stage 3). */}
+			{/* TODO(waft): holder settings on desktops (issue 128, stage 3). */}
 		</ScreenShell>
 	)
 }
