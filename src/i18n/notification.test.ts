@@ -30,32 +30,28 @@ describe('notificationText', () => {
 		[
 			failed({ kind: 'notFound', what: 'why' }),
 			'Transfer failed',
-			'why not found',
+			'The why no longer exists.',
 		],
-		[
-			failed({ kind: 'invalidInput', reason: 'why' }),
-			'Transfer failed',
-			'invalid input: why',
-		],
+		[failed({ kind: 'invalidInput', reason: 'why' }), 'Transfer failed', 'Why'],
 		[
 			failed({ kind: 'unimplemented', feature: 'why' }),
 			'Transfer failed',
-			'why is not implemented yet',
+			"Why isn't available yet.",
 		],
 		[
 			failed({ kind: 'storage', reason: 'why' }),
 			'Transfer failed',
-			'storage failed: why',
+			"Couldn't save: why",
 		],
 		[
 			failed({ kind: 'network', reason: 'why' }),
 			'Transfer failed',
-			'network failed: why',
+			'Network problem: why',
 		],
 		[
 			failed({ kind: 'platform', reason: 'why' }),
 			'Transfer failed',
-			'platform failed: why',
+			'Device problem: why',
 		],
 	])('words %o', (note, title, body) => {
 		expect(notificationText(note)).toEqual({ title, body })
