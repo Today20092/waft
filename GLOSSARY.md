@@ -34,6 +34,8 @@
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 
+**Sealed send**: a send encrypted before it goes into the blob store, so a device can keep and serve it without reading it (ADR 0011). A signed header, sealed to each of the recipient's devices, carries the key and the real names; the recipient checks the sender's signature, never whoever served the bytes. In code: `seal`, `Content::sealed`.
+
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 
 **History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.
