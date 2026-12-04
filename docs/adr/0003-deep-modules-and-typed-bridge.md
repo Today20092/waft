@@ -4,7 +4,7 @@ Status: accepted (2026-12-01)
 
 ## Context
 
-In `alt-sendme`, behaviour leaked into the UI (the UI ran the Outbox, kept history, parsed colon-encoded progress strings) and commands returned `Result<_, String>`. Every shell had to repeat that logic.
+In the earlier app Waft replaces, behaviour leaked into the UI (the UI ran the Outbox, kept history, parsed colon-encoded progress strings) and commands returned `Result<_, String>`. Every shell had to repeat that logic.
 
 ## Decision
 
