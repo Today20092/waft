@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import type { NavKey } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
@@ -207,10 +208,12 @@ export function ContactsPage({
 
 export function ContactDetailPage({
 	device,
+	nav = 'contacts',
 	onBack,
 	onSend,
 }: {
 	device: Contact
+	nav?: NavKey
 	onBack: () => void
 	onSend?: (contactId: string) => void
 }) {
@@ -273,7 +276,7 @@ export function ContactDetailPage({
 		<ScreenShell
 			title={name_}
 			back={onBack}
-			nav="contacts"
+			nav={nav}
 			action={
 				onSend &&
 				!device.blocked && (
@@ -361,12 +364,18 @@ export function ContactDetailPage({
 					{
 						kind: 'toggle',
 						label: t('contacts.isMyDevice'),
-						description: t('contacts.isMyDeviceHint'),
-						on: isMine,
+						description:
+							device.myDeviceRequest === 'sent'
+								? t('contacts.myDeviceWaiting', { name: device.name })
+								: device.myDeviceRequest === 'received'
+									? t('contacts.myDeviceAsked', { name: device.name })
+									: t('contacts.isMyDeviceHint'),
+						on: isMine || device.myDeviceRequest === 'sent',
 						onChange: (on) => setMine(on),
 					},
 				]}
 			/>
+			{/* TODO(waft): what this device holds, and holding on or off (issue 128, stage 3). */}
 			<div className="flex flex-wrap justify-center gap-2">
 				{device.blocked ? (
 					<Button

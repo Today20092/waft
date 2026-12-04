@@ -1,0 +1,516 @@
+//! My devices (ADR 0011): a confirmed group of one person's devices, kept in
+//! step across every device in it, and shared with that person's contacts.
+//!
+//! The group is a list of entries, one per device that is or was in it. Each
+//! entry carries when it last changed; merging two lists keeps the newer entry
+//! for each device, so adds and removals reach every member in any order.
+//! Contacts follow the list: a member is a `MyDevice` contact, a removed one a
+//! `Person`. Nothing else may make a contact `MyDevice`.
+
+use std::sync::{Arc, Mutex};
+
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::contacts::{Contact, ContactId, ContactKind, Contacts};
+use crate::error::{CoreError, Result};
+use crate::history::now_ms;
+use crate::platform::{Storage, load_json, lock, save_json};
+use crate::wire::{self, Reply, Request};
+use crate::{DeviceKind, Inner, net, text};
+
+const KEY: &str = "my_devices";
+/// More devices than anyone owns; a longer list from a peer is cut here.
+const MAX_DEVICES: usize = 64;
+
+/// One device in a contact's My devices, as they shared it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedDevice {
+    pub id: ContactId,
+    pub name: String,
+    pub device_kind: DeviceKind,
+    /// The device keeps sends for its owner while their other devices are off.
+    /// TODO(waft): set once holding exists (issue #128, stage 3).
+    pub holds: bool,
+}
+
+/// A "This is my device" waiting for the other side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MyDeviceRequest {
+    /// Asked here; the other device has to confirm.
+    Sent,
+    /// The other device asked; confirm or decline here.
+    Received,
+}
+
+/// One device in the group, or a tombstone for one removed from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Entry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: DeviceKind,
+    pub member: bool,
+    /// When `member` last changed, on the clock of the device that changed it.
+    pub at_ms: u64,
+}
+
+/// Merges `theirs` into `mine`; true when `mine` changed. The newer entry wins;
+/// at the same time a removal wins, so it sticks. If `me` was removed, the list
+/// empties: this device has left the group.
+// shortcut: device clocks decide which change is newer; a clock hours off can
+// lose a change made at nearly the same time. Use version vectors if that shows.
+pub(crate) fn merge(mine: &mut Vec<Entry>, theirs: Vec<Entry>, me: &str) -> bool {
+    let before = mine.clone();
+    for entry in theirs.into_iter().take(MAX_DEVICES) {
+        let room = mine.len() < MAX_DEVICES;
+        match mine.iter_mut().find(|e| e.id == entry.id) {
+            Some(e) if (entry.at_ms, !entry.member) > (e.at_ms, !e.member) => *e = entry,
+            Some(_) => {}
+            None if room => mine.push(entry),
+            None => {}
+        }
+    }
+    // Removed: this device forgets the group, so nothing it later says about
+    // the others can be taken for their removal too.
+    if mine.iter().any(|e| e.id == me && !e.member) {
+        mine.clear();
+    }
+    *mine != before
+}
+
+pub(crate) struct Group {
+    storage: Arc<dyn Storage>,
+    entries: Mutex<Vec<Entry>>,
+}
+
+impl Group {
+    /// Loads the group. On the first start with groups, a device marked
+    /// `MyDevice` the old, one-sided way becomes a request this device sent:
+    /// the other side confirms it, or both asked and it is confirmed at once.
+    pub(crate) fn load(storage: Arc<dyn Storage>, contacts: &Contacts) -> Self {
+        let entries = if matches!(storage.load(KEY), Ok(Some(_))) {
+            load_json(storage.as_ref(), KEY)
+        } else {
+            for c in contacts.list() {
+                if c.kind == ContactKind::MyDevice {
+                    let _ = contacts.update(&c.id, |c| {
+                        c.kind = ContactKind::Person;
+                        c.my_device_request = Some(MyDeviceRequest::Sent);
+                    });
+                }
+            }
+            let _ = save_json(storage.as_ref(), KEY, &Vec::<Entry>::new());
+            Vec::new()
+        };
+        Self {
+            storage,
+            entries: Mutex::new(entries),
+        }
+    }
+
+    pub(crate) fn entries(&self) -> Vec<Entry> {
+        lock(&self.entries).clone()
+    }
+
+    fn is_member(&self, id: &str) -> bool {
+        lock(&self.entries).iter().any(|e| e.id == id && e.member)
+    }
+
+    fn knows(&self, id: &str) -> bool {
+        lock(&self.entries).iter().any(|e| e.id == id)
+    }
+
+    /// Merges and persists; the ids whose entry changed.
+    fn merge(&self, theirs: Vec<Entry>, me: &str) -> Result<Vec<String>> {
+        let mut entries = lock(&self.entries);
+        let mut next = entries.clone();
+        if !merge(&mut next, theirs, me) {
+            return Ok(Vec::new());
+        }
+        save_json(self.storage.as_ref(), KEY, &next)?;
+        // Changed or gone (a device that left forgets every entry).
+        let gone = entries
+            .iter()
+            .filter(|e| !next.iter().any(|n| n.id == e.id));
+        let changed = next
+            .iter()
+            .filter(|e| !entries.contains(e))
+            .chain(gone)
+            .map(|e| e.id.clone())
+            .collect();
+        *entries = next;
+        Ok(changed)
+    }
+
+    fn set(&self, contact: &Contact, member: bool, me: &str) -> Result<Vec<String>> {
+        self.merge(
+            vec![Entry {
+                id: contact.id.0.clone(),
+                name: contact.name.clone(),
+                kind: contact.device_kind,
+                member,
+                at_ms: now_ms(),
+            }],
+            me,
+        )
+    }
+}
+
+/// A peer's list, kept to valid device keys and clean names.
+fn clean_shared(list: Vec<SharedDevice>, skip: &[&str]) -> Vec<SharedDevice> {
+    list.into_iter()
+        .filter(|d| net::parse_id(&d.id.0).is_ok() && !skip.contains(&d.id.0.as_str()))
+        .take(MAX_DEVICES)
+        .map(|d| SharedDevice {
+            name: clean_or_device(&d.name),
+            ..d
+        })
+        .collect()
+}
+
+fn clean_entries(list: Vec<Entry>) -> Vec<Entry> {
+    list.into_iter()
+        .filter(|e| net::parse_id(&e.id).is_ok())
+        .map(|e| Entry {
+            name: clean_or_device(&e.name),
+            ..e
+        })
+        .collect()
+}
+
+fn clean_or_device(name: &str) -> String {
+    let name = text::clean_name(name);
+    if name.is_empty() {
+        "Device".into()
+    } else {
+        name
+    }
+}
+
+impl Inner {
+    /// "This is my device", or confirming the other device's ask. Confirmed at
+    /// once if the other device asked already; otherwise it waits for it.
+    pub(crate) fn ask_my_device(self: &Arc<Self>, id: &ContactId) -> Result<()> {
+        let contact = self.usable_contact(id)?;
+        if contact.kind != ContactKind::MyDevice {
+            if contact.my_device_request == Some(MyDeviceRequest::Received) {
+                self.join(&contact)?;
+            } else {
+                self.contacts
+                    .update(id, |c| c.my_device_request = Some(MyDeviceRequest::Sent))?;
+            }
+        }
+        let inner = self.clone();
+        let id = id.clone();
+        n0_future::task::spawn(async move { inner.send_ask(&id).await });
+        Ok(())
+    }
+
+    /// Takes a device out of My devices on every device in the group, or
+    /// declines or withdraws a request.
+    pub(crate) fn leave_my_device(self: &Arc<Self>, id: &ContactId) -> Result<()> {
+        let contact = self
+            .contacts
+            .get(id)
+            .ok_or_else(|| CoreError::not_found("contact"))?;
+        if let Some(request) = contact.my_device_request {
+            self.contacts.update(id, |c| c.my_device_request = None)?;
+            if request == MyDeviceRequest::Received {
+                self.send_to(id, Request::MyDeviceDecline);
+            }
+        }
+        if self.group.is_member(&id.0) {
+            let changed = self.group.set(&contact, false, &self.node.device_id())?;
+            self.group_changed(changed);
+        }
+        Ok(())
+    }
+
+    /// Adds `contact` to the group here, then tells the group.
+    fn join(self: &Arc<Self>, contact: &Contact) -> Result<()> {
+        let changed = self.group.set(contact, true, &self.node.device_id())?;
+        self.group_changed(changed);
+        Ok(())
+    }
+
+    /// Makes contacts follow the group, then tells every member, every device
+    /// whose entry `changed`, and every Person contact online.
+    fn group_changed(self: &Arc<Self>, changed: Vec<String>) {
+        if changed.is_empty() {
+            return;
+        }
+        let me = self.node.device_id();
+        let mut added = false;
+        for entry in self.group.entries().into_iter().filter(|e| e.id != me) {
+            let id = ContactId(entry.id.clone());
+            match (entry.member, self.contacts.get(&id)) {
+                (true, Some(_)) => {
+                    let _ = self.contacts.update(&id, |c| {
+                        c.kind = ContactKind::MyDevice;
+                        c.my_device_request = None;
+                        c.devices.clear();
+                    });
+                }
+                (true, None) => {
+                    let mut contact = Contact::new(id, &entry.name, entry.kind);
+                    contact.kind = ContactKind::MyDevice;
+                    let _ = self.contacts.upsert(contact);
+                    added = true;
+                }
+                _ => {}
+            }
+        }
+        for c in self.contacts.list() {
+            if c.kind == ContactKind::MyDevice && !self.group.is_member(&c.id.0) {
+                let _ = self
+                    .contacts
+                    .update(&c.id, |c| c.kind = ContactKind::Person);
+            }
+        }
+        if added {
+            // A device met through the group: dial it now, not on the next tick.
+            self.contacts.wake.notify_one();
+        }
+        for entry in self.group.entries() {
+            if entry.id != me && (entry.member || changed.contains(&entry.id)) {
+                self.send_to(
+                    &ContactId(entry.id),
+                    Request::MyDevices(self.group.entries()),
+                );
+            }
+        }
+        self.share_with_contacts();
+    }
+
+    /// The group as this device shares it with its contacts: itself first.
+    fn shared_devices(&self) -> Vec<SharedDevice> {
+        let me = SharedDevice {
+            id: ContactId(self.node.device_id()),
+            name: self.device_name(),
+            device_kind: self.platform.device_kind(),
+            holds: false,
+        };
+        let mine = self
+            .contacts
+            .list()
+            .into_iter()
+            .filter(|c| c.kind == ContactKind::MyDevice && self.group.is_member(&c.id.0))
+            .map(|c| SharedDevice {
+                id: c.id,
+                name: if c.own_name.is_empty() {
+                    c.name
+                } else {
+                    c.own_name
+                },
+                device_kind: c.device_kind,
+                holds: false,
+            });
+        std::iter::once(me).chain(mine).collect()
+    }
+
+    fn share_with_contacts(self: &Arc<Self>) {
+        for c in self.contacts.list() {
+            if c.kind == ContactKind::Person && c.online && !c.blocked {
+                self.send_to(&c.id, Request::SharedDevices(self.shared_devices()));
+            }
+        }
+    }
+
+    /// What a contact that just came online needs to hear about the group.
+    pub(crate) fn greet_with_group(self: &Arc<Self>, contact: &Contact) {
+        if self.group.knows(&contact.id.0) {
+            self.send_to(&contact.id, Request::MyDevices(self.group.entries()));
+        }
+        match (contact.kind, contact.my_device_request) {
+            (ContactKind::Person, Some(MyDeviceRequest::Sent)) => {
+                let inner = self.clone();
+                let id = contact.id.clone();
+                n0_future::task::spawn(async move { inner.send_ask(&id).await });
+            }
+            (ContactKind::Person, _) => {
+                self.send_to(&contact.id, Request::SharedDevices(self.shared_devices()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Sends the ask; a confirmed answer joins the group here.
+    async fn send_ask(self: &Arc<Self>, id: &ContactId) {
+        let Ok(Reply::MyDeviceAnswer { confirmed: true }) =
+            self.request(id, &Request::MyDeviceAsk).await
+        else {
+            return;
+        };
+        if let Some(contact) = self.contacts.get(id)
+            && !self.group.is_member(&id.0)
+        {
+            let _ = self.join(&contact);
+        }
+    }
+
+    /// Sends `request` on the live link and waits for the reply. An older peer
+    /// that doesn't know the request drops the stream: an error, nothing more.
+    async fn request(&self, id: &ContactId, request: &Request) -> Result<Reply> {
+        let peer = net::parse_id(&id.0)?;
+        let conn = self
+            .contacts
+            .link(peer)
+            .ok_or_else(|| CoreError::network("offline"))?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
+        wire::write(&mut send, request).await?;
+        let _ = send.finish();
+        wire::read(&mut recv).await
+    }
+
+    /// Sends in the background; an offline device hears on its next connect.
+    fn send_to(self: &Arc<Self>, id: &ContactId, request: Request) {
+        let inner = self.clone();
+        let id = id.clone();
+        n0_future::task::spawn(async move {
+            if let Err(e) = inner.request(&id, &request).await {
+                log::debug!("a device missed a My devices update: {e}");
+            }
+        });
+    }
+
+    /// Answers the My devices requests (see [`Request`]).
+    pub(crate) async fn on_my_devices(
+        self: &Arc<Self>,
+        conn: Connection,
+        request: Request,
+        mut send: SendStream,
+        _recv: RecvStream,
+    ) {
+        let peer = conn.remote_id();
+        let id = ContactId(peer.to_string());
+        let reply = match self.contacts.get(&id) {
+            Some(contact) if !contact.blocked => self.answer(&contact, request),
+            _ => Reply::Refused,
+        };
+        if wire::write(&mut send, &reply).await.is_ok() {
+            let _ = send.finish();
+        }
+    }
+
+    fn answer(self: &Arc<Self>, contact: &Contact, request: Request) -> Reply {
+        let id = &contact.id;
+        match request {
+            Request::MyDeviceAsk => {
+                let confirmed = self.group.is_member(&id.0)
+                    || (contact.my_device_request == Some(MyDeviceRequest::Sent)
+                        && self.join(contact).is_ok());
+                if !confirmed {
+                    let _ = self.contacts.update(id, |c| {
+                        c.my_device_request = Some(MyDeviceRequest::Received);
+                    });
+                }
+                Reply::MyDeviceAnswer { confirmed }
+            }
+            Request::MyDeviceDecline => {
+                let _ = self.contacts.update(id, |c| {
+                    if c.my_device_request == Some(MyDeviceRequest::Sent) {
+                        c.my_device_request = None;
+                    }
+                });
+                Reply::Done
+            }
+            // Only a member may change the group; a device it removed hears it
+            // here once, while it still counts the sender as a member.
+            Request::MyDevices(entries) if self.group.is_member(&id.0) => {
+                match self
+                    .group
+                    .merge(clean_entries(entries), &self.node.device_id())
+                {
+                    Ok(changed) => {
+                        self.group_changed(changed);
+                        Reply::Done
+                    }
+                    Err(_) => Reply::Refused,
+                }
+            }
+            Request::SharedDevices(list) if contact.kind == ContactKind::Person => {
+                let me = self.node.device_id();
+                let list = clean_shared(list, &[&id.0, &me]);
+                let _ = self.contacts.update(id, |c| c.devices = list);
+                Reply::Done
+            }
+            _ => Reply::Refused,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, member: bool, at_ms: u64) -> Entry {
+        Entry {
+            id: id.into(),
+            name: id.into(),
+            kind: DeviceKind::Computer,
+            member,
+            at_ms,
+        }
+    }
+
+    #[test]
+    fn the_newer_change_wins_and_a_tie_goes_to_removal() {
+        let mut mine = vec![entry("a", true, 5), entry("b", true, 5)];
+        let changed = merge(
+            &mut mine,
+            vec![
+                entry("a", false, 4),
+                entry("b", false, 5),
+                entry("c", true, 1),
+            ],
+            "me",
+        );
+        assert!(changed);
+        assert_eq!(
+            mine,
+            vec![
+                entry("a", true, 5),
+                entry("b", false, 5),
+                entry("c", true, 1)
+            ]
+        );
+        assert!(!merge(&mut mine.clone(), mine.clone(), "me"), "idempotent");
+    }
+
+    #[test]
+    fn a_removed_device_forgets_the_group() {
+        let mut mine = vec![entry("me", true, 1), entry("a", true, 2)];
+        assert!(merge(&mut mine, vec![entry("me", false, 5)], "me"));
+        assert!(mine.is_empty());
+    }
+
+    #[test]
+    fn an_old_one_sided_label_becomes_an_ask_once() {
+        use crate::event::EventBus;
+        let storage: Arc<dyn Storage> = Arc::new(crate::platform::MemoryStorage::default());
+        let contacts = Contacts::load(storage.clone(), EventBus::new());
+        let id = ContactId("a".into());
+        let mut old = Contact::new(id.clone(), "A", DeviceKind::Phone);
+        old.kind = ContactKind::MyDevice;
+        contacts.upsert(old).unwrap();
+
+        Group::load(storage.clone(), &contacts);
+        let a = contacts.get(&id).unwrap();
+        assert_eq!(a.kind, ContactKind::Person);
+        assert_eq!(a.my_device_request, Some(MyDeviceRequest::Sent));
+
+        contacts
+            .update(&id, |c| c.my_device_request = None)
+            .unwrap();
+        Group::load(storage, &contacts);
+        assert_eq!(
+            contacts.get(&id).unwrap().my_device_request,
+            None,
+            "only once"
+        );
+    }
+}

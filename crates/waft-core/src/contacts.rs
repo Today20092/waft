@@ -16,10 +16,12 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
+use crate::my_devices::{MyDeviceRequest, SharedDevice};
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::Discoverability;
 use crate::text;
+use crate::transfer::Route;
 use crate::wire::{self, Profile, Reply, Request};
 use crate::{DeviceKind, Inner};
 
@@ -82,6 +84,40 @@ pub struct Contact {
     /// Pinned first in Send and in the share sheet.
     #[serde(default)]
     pub favorite: bool,
+    /// A "This is my device" waiting for one side to confirm.
+    #[serde(default)]
+    pub my_device_request: Option<MyDeviceRequest>,
+    /// The other devices in a person's My devices, as they shared them.
+    #[serde(default)]
+    pub devices: Vec<SharedDevice>,
+    /// How the live link to the contact travels; `None` while offline.
+    #[serde(default)]
+    pub route: Option<Route>,
+}
+
+impl Contact {
+    /// A Person contact nobody has seen online yet.
+    pub(crate) fn new(id: ContactId, name: &str, device_kind: DeviceKind) -> Self {
+        let name = valid_name(name).unwrap_or_else(|_| "Device".into());
+        Self {
+            id,
+            own_name: name.clone(),
+            name,
+            kind: ContactKind::Person,
+            trusted: false,
+            blocked: false,
+            paired_at_ms: now_ms(),
+            online: false,
+            last_seen_ms: None,
+            photo: None,
+            device_kind,
+            renamed: false,
+            favorite: false,
+            my_device_request: None,
+            devices: Vec::new(),
+            route: None,
+        }
+    }
 }
 
 pub(crate) struct Contacts {
@@ -101,6 +137,7 @@ impl Contacts {
         // Presence is live state; nobody is online until the network says so.
         for contact in &mut list {
             contact.online = false;
+            contact.route = None;
         }
         Self {
             storage,
@@ -152,10 +189,6 @@ impl Contacts {
 
     pub(crate) fn set_favorite(&self, id: &ContactId, favorite: bool) -> Result<()> {
         self.update(id, |c| c.favorite = favorite)
-    }
-
-    pub(crate) fn set_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
-        self.update(id, |c| c.kind = kind)
     }
 
     /// Blocks or unblocks. The caller drops live connections (see `Inner::drop_peer`).
@@ -270,6 +303,7 @@ impl Contacts {
         }
         let _ = self.update(&ContactId(peer.to_string()), |c| {
             c.online = false;
+            c.route = None;
             c.last_seen_ms = Some(now_ms());
         });
     }
@@ -290,7 +324,7 @@ impl Contacts {
         }
     }
 
-    fn update(&self, id: &ContactId, edit: impl FnOnce(&mut Contact)) -> Result<()> {
+    pub(crate) fn update(&self, id: &ContactId, edit: impl FnOnce(&mut Contact)) -> Result<()> {
         self.change(|list| {
             let contact = list
                 .iter_mut()
@@ -346,21 +380,10 @@ impl Inner {
         dialed: bool,
     ) -> Result<Contact> {
         let id = ContactId(peer.to_string());
-        let mut contact = self.contacts.get(&id).unwrap_or(Contact {
-            id: id.clone(),
-            name: String::new(),
-            kind: ContactKind::Person,
-            trusted: false,
-            blocked: false,
-            paired_at_ms: now_ms(),
-            online: false,
-            last_seen_ms: None,
-            photo: None,
-            device_kind: profile.kind,
-            renamed: false,
-            own_name: String::new(),
-            favorite: false,
-        });
+        let mut contact = self
+            .contacts
+            .get(&id)
+            .unwrap_or_else(|| Contact::new(id.clone(), &profile.name, profile.kind));
         contact.blocked = false;
         contact.paired_at_ms = now_ms();
         if let Ok(name) = valid_name(&profile.name) {
@@ -398,6 +421,29 @@ impl Inner {
         if dialed {
             n0_future::task::spawn(crate::control::serve(inner.clone(), conn.clone()));
         }
+        if let Some(contact) = self.contacts.by_peer(peer) {
+            self.greet_with_group(&contact);
+        }
+        let ours = net::own_ips(&self.node.endpoint);
+        let (watched, routed) = (conn.clone(), inner.clone());
+        n0_future::task::spawn(async move {
+            net::watch_route(&watched, &ours, |route| {
+                let Some(inner) = routed.upgrade() else {
+                    return;
+                };
+                // Only the link presence keeps speaks for the contact.
+                if inner
+                    .contacts
+                    .link(peer)
+                    .is_some_and(|l| l.stable_id() == watched.stable_id())
+                {
+                    let _ = inner
+                        .contacts
+                        .update(&ContactId(peer.to_string()), |c| c.route = Some(route));
+                }
+            })
+            .await;
+        });
         n0_future::task::spawn(async move {
             conn.closed().await;
             if let Some(inner) = inner.upgrade() {
@@ -593,6 +639,9 @@ mod tests {
             renamed: false,
             own_name: format!("Device {id}"),
             favorite: false,
+            my_device_request: None,
+            devices: Vec::new(),
+            route: None,
         }
     }
 
@@ -651,14 +700,6 @@ mod tests {
         c.set_favorite(&id, true).unwrap();
         let reloaded = Contacts::load(storage, EventBus::new());
         assert!(reloaded.get(&id).unwrap().favorite);
-    }
-
-    #[test]
-    fn set_kind_marks_my_device() {
-        let (c, _) = contacts();
-        let id = ContactId("a".into());
-        c.set_kind(&id, ContactKind::MyDevice).unwrap();
-        assert_eq!(c.get(&id).unwrap().kind, ContactKind::MyDevice);
     }
 
     #[test]

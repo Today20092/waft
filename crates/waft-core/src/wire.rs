@@ -88,6 +88,17 @@ pub(crate) enum Request {
     /// Files waiting to be fetched over iroh-blobs. Answered with `Accepted` or
     /// `Refused`, then `Progress`… and `Done` or `Failed`.
     Offer(OfferMsg),
+    /// "This is my device" (ADR 0011). Answered with `MyDeviceAnswer`:
+    /// confirmed when the receiver asked too, or already counts the sender in.
+    MyDeviceAsk,
+    /// The receiver's ask was declined. Answered with `Done`.
+    MyDeviceDecline,
+    /// The sender's My devices list, tombstones included, for a member to
+    /// merge. Answered with `Done` or `Refused`.
+    MyDevices(Vec<crate::my_devices::Entry>),
+    /// The sender's My devices as it shows them to a Person contact.
+    /// Answered with `Done` or `Refused`.
+    SharedDevices(Vec<crate::my_devices::SharedDevice>),
 }
 
 /// The public first characters of an invite's short code or link token: enough
@@ -126,6 +137,7 @@ pub(crate) enum Reply {
     Progress { done: u64 },
     Done,
     Failed { reason: String },
+    MyDeviceAnswer { confirmed: bool },
 }
 
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {

@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest'
+import type { Contact } from '@/core'
+import { CARD_W, groupPeople, layoutMap } from './devicesMap.logic'
+
+const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
+	id,
+	name: id,
+	kind: 'person',
+	trusted: false,
+	blocked: false,
+	pairedAtMs: 0,
+	online: true,
+	lastSeenMs: null,
+	photo: null,
+	deviceKind: 'computer',
+	renamed: false,
+	ownName: id,
+	favorite: false,
+	myDeviceRequest: null,
+	devices: [],
+	route: 'direct',
+	...extra,
+})
+
+const me = { id: 'me', name: 'Me', kind: 'computer' as const }
+const labels = { myDevices: 'My devices' }
+
+describe('devices map layout', () => {
+	it('shows my devices in full and folds each person into one bubble', () => {
+		const sam = contact('sam', {
+			devices: [
+				{ id: 'sam-phone', name: 'Phone', deviceKind: 'phone', holds: true },
+			],
+		})
+		const layout = layoutMap({
+			me,
+			contacts: [contact('laptop', { kind: 'myDevice' }), sam],
+			open: new Set(),
+			width: 800,
+			labels,
+		})
+		expect(layout.groups.map((g) => g.key)).toEqual(['mine', 'sam'])
+		expect(layout.cards.map((c) => c.key)).toEqual([
+			'me',
+			'laptop',
+			'person:sam',
+		])
+		const bubble = layout.cards[2]
+		expect(bubble?.count).toBe(2)
+		expect(bubble?.holds).toBe(true)
+		expect(layout.lines.map((l) => l.key)).toEqual(['laptop', 'person:sam'])
+	})
+
+	it('opens a bubble into its devices; only paired ones get a line', () => {
+		const sam = contact('sam', {
+			route: 'relay',
+			devices: [
+				{ id: 'sam-phone', name: 'Phone', deviceKind: 'phone', holds: false },
+			],
+		})
+		const layout = layoutMap({
+			me,
+			contacts: [sam],
+			open: new Set(['sam']),
+			width: 800,
+			labels,
+		})
+		expect(layout.cards.map((c) => c.key)).toEqual(['me', 'sam', 'sam-phone'])
+		expect(layout.lines).toHaveLength(1)
+		expect(layout.lines[0]?.state).toBe('relay')
+	})
+
+	it('marks offline links and leaves blocked contacts off the map', () => {
+		const layout = layoutMap({
+			me,
+			contacts: [
+				contact('a', { online: false }),
+				contact('b', { blocked: true }),
+			],
+			open: new Set(),
+			width: 800,
+			labels,
+		})
+		expect(layout.lines.map((l) => [l.key, l.state])).toEqual([
+			['person:a', 'offline'],
+		])
+	})
+
+	it('wraps groups and cards to the width so nothing runs off a phone', () => {
+		const width = 320
+		const layout = layoutMap({
+			me,
+			contacts: ['a', 'b', 'c'].map((id) => contact(id, { kind: 'myDevice' })),
+			open: new Set(),
+			width,
+			labels,
+		})
+		for (const c of layout.cards)
+			expect(c.x + CARD_W).toBeLessThanOrEqual(width)
+		expect(new Set(layout.cards.map((c) => c.y)).size).toBeGreaterThan(1)
+	})
+
+	it('treats contacts that share each other’s devices as one person', () => {
+		const people = groupPeople([
+			contact('phone', {
+				devices: [
+					{ id: 'laptop', name: 'L', deviceKind: 'computer', holds: false },
+				],
+			}),
+			contact('laptop'),
+			contact('other'),
+		])
+		expect(people.map((p) => p.contacts.map((c) => c.id).sort())).toEqual([
+			['laptop', 'phone'],
+			['other'],
+		])
+		expect(people[0]?.others).toEqual([])
+	})
+})

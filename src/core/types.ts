@@ -15,6 +15,7 @@ export type {
 	ItemSummary,
 	Method,
 	MyDevice,
+	MyDeviceRequest,
 	NearbyUnavailable,
 	Offer,
 	OutboxId,
@@ -38,6 +39,7 @@ export type {
 import type {
 	Contact_Serialize,
 	CoreEvent_Serialize,
+	DeviceKind_Serialize,
 	ExternalItems_Serialize,
 	HistoryEntry_Serialize,
 	NearbyDevice_Serialize,
@@ -47,11 +49,14 @@ import type {
 	SendItem_Serialize,
 	Settings_Serialize,
 	SettingsPatch_Deserialize,
+	SharedDevice_Serialize,
 	TransferStatus_Serialize,
 } from './bindings'
 
 export type Contact = Contact_Serialize
 export type CoreEvent = CoreEvent_Serialize
+export type DeviceKind = DeviceKind_Serialize
+export type SharedDevice = SharedDevice_Serialize
 export type ExternalItems = ExternalItems_Serialize
 export type HistoryEntry = HistoryEntry_Serialize
 export type NearbyDevice = NearbyDevice_Serialize

@@ -2,7 +2,13 @@
 
 **Contact**: a paired device, mine or someone else's, that this device trusts by its device key. Can be renamed (locally), trusted (accepts without asking), blocked or forgotten. In code: `Contact`, `ContactKind`.
 
-**My device**: a Contact of kind `myDevice`: another device the same person owns. Listed first; files from it can arrive without asking.
+**My device**: a Contact of kind `myDevice`: another device the same person owns, confirmed on both devices (ADR 0011). Listed first; files from it can arrive without asking. In code: `ContactKind::MyDevice`, `MyDeviceRequest` while one side waits.
+
+**My devices**: the group of a person's devices. It stays the same on every device in it: adding or removing a device on one changes it on all (`my_devices::Group`).
+
+**Shared devices**: a Person contact's My devices, as they shared them, so the Devices map can show them. Each says whether it holds sends (`holds`). In code: `SharedDevice`, `Contact.devices`.
+
+**Devices map**: the Devices screen's picture of My devices and contacts' devices, with each link marked direct, relay or offline (`Contact.route`).
 
 **Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005, `0005-pake-pairing.md`). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
 

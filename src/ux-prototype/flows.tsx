@@ -16,6 +16,7 @@ import { TextMorph } from '@/components/motion/text-morph'
 import { CodeCompare } from '@/components/sections/CodeCompare'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
+import { DevicesMap } from '@/components/sections/DevicesMap'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { HistoryList } from '@/components/sections/HistoryList'
@@ -31,6 +32,7 @@ import { Waiting } from '@/components/sections/Waiting'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import type { Contact as CoreContact } from '@/core'
 
 export interface State {
 	id: string
@@ -49,6 +51,51 @@ export interface Flow {
 }
 
 // ---------- sample data ----------
+const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
+	id,
+	name: id,
+	kind: 'person',
+	trusted: false,
+	blocked: false,
+	pairedAtMs: 0,
+	online: true,
+	lastSeenMs: null,
+	photo: null,
+	deviceKind: 'phone',
+	renamed: false,
+	ownName: id,
+	favorite: false,
+	myDeviceRequest: null,
+	devices: [],
+	route: 'direct',
+	...extra,
+})
+const sampleDevices: CoreContact[] = [
+	device('Pixel 8', { kind: 'myDevice' }),
+	device('Office PC', {
+		kind: 'myDevice',
+		deviceKind: 'computer',
+		route: 'relay',
+	}),
+	device('iPad', {
+		kind: 'myDevice',
+		deviceKind: 'tablet',
+		online: false,
+		route: null,
+	}),
+	device('Sara', {
+		devices: [
+			{
+				id: 'sara-laptop',
+				name: 'Sara’s laptop',
+				deviceKind: 'computer',
+				holds: true,
+			},
+		],
+	}),
+	device('Omar', { route: 'relay' }),
+	device('Mum', { online: false, route: null, deviceKind: 'tablet' }),
+]
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
 	name: 'Ayoub',
@@ -1371,6 +1418,35 @@ export const flows: Flow[] = [
 							<span>Relay</span>
 							<Switch defaultChecked aria-label="Use relay" />
 						</div>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'devices',
+		title: 'Devices map',
+		quote: 'Which of my devices are on, and how do they connect?',
+		decisions: [
+			[
+				'My devices in full, each contact folded into a bubble, lines marked direct, relay or offline.',
+				'Tap a device',
+				'Tap a bubble to open it; tap again to fold it.',
+			],
+		],
+		counts: { today: 'No map.', proposed: 'One screen.' },
+		gaps: ['Holding (issue 128, stage 3).'],
+		states: [
+			{
+				id: 'map',
+				label: 'Map',
+				screen: (
+					<ScreenShell title="Devices" nav="devices">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={sampleDevices}
+							onOpen={() => {}}
+						/>
 					</ScreenShell>
 				),
 			},

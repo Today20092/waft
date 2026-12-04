@@ -3118,3 +3118,167 @@ async fn sync_methods_work_from_a_thread_without_a_runtime() {
     });
     a.core.shutdown().await;
 }
+
+// My devices (ADR 0011)
+
+fn contact_of(core: &Core, id: &ContactId) -> Option<Contact> {
+    core.contacts().into_iter().find(|c| &c.id == id)
+}
+
+fn kind_of(core: &Core, id: &ContactId) -> Option<ContactKind> {
+    contact_of(core, id).map(|c| c.kind)
+}
+
+/// `a` says `b` is its device and `b` confirms.
+async fn make_mine(a: &Device, b: &Device) {
+    let (a_id, b_id) = (a.id(), b.id());
+    a.core
+        .set_contact_kind(&b_id, ContactKind::MyDevice)
+        .unwrap();
+    b.until(|core| {
+        contact_of(core, &a_id).and_then(|c| c.my_device_request) == Some(MyDeviceRequest::Received)
+    })
+    .await;
+    b.core
+        .set_contact_kind(&a_id, ContactKind::MyDevice)
+        .unwrap();
+    a.until(|core| kind_of(core, &b_id) == Some(ContactKind::MyDevice))
+        .await;
+    b.until(|core| kind_of(core, &a_id) == Some(ContactKind::MyDevice))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_is_mine_only_once_both_sides_confirm() {
+    let (a, b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    a.core
+        .set_contact_kind(&b_id, ContactKind::MyDevice)
+        .unwrap();
+    b.until(|core| {
+        contact_of(core, &a_id).and_then(|c| c.my_device_request) == Some(MyDeviceRequest::Received)
+    })
+    .await;
+    let asked = contact_of(&a.core, &b_id).unwrap();
+    assert_eq!(asked.kind, ContactKind::Person, "not mine until confirmed");
+    assert_eq!(asked.my_device_request, Some(MyDeviceRequest::Sent));
+    assert_eq!(kind_of(&b.core, &a_id), Some(ContactKind::Person));
+
+    // Declining clears both sides.
+    b.core.set_contact_kind(&a_id, ContactKind::Person).unwrap();
+    a.until(|core| contact_of(core, &b_id).unwrap().my_device_request.is_none())
+        .await;
+
+    make_mine(&a, &b).await;
+    assert!(
+        contact_of(&a.core, &b_id)
+            .unwrap()
+            .my_device_request
+            .is_none()
+    );
+    assert!(
+        contact_of(&b.core, &a_id)
+            .unwrap()
+            .my_device_request
+            .is_none()
+    );
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_devices_sync_across_the_group_and_a_removal_reaches_everyone() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    make_mine(&a, &c).await;
+    let (a_id, b_id, c_id) = (a.id(), b.id(), c.id());
+
+    // b and c never paired: the group introduced them.
+    b.until(|core| kind_of(core, &c_id) == Some(ContactKind::MyDevice))
+        .await;
+    c.until(|core| kind_of(core, &b_id) == Some(ContactKind::MyDevice))
+        .await;
+    b.until(|core| contact_of(core, &c_id).is_some_and(|c| c.online))
+        .await;
+
+    // Removed on b, c leaves the group everywhere.
+    b.core.set_contact_kind(&c_id, ContactKind::Person).unwrap();
+    a.until(|core| kind_of(core, &c_id) == Some(ContactKind::Person))
+        .await;
+    c.until(|core| {
+        kind_of(core, &a_id) == Some(ContactKind::Person)
+            && kind_of(core, &b_id) == Some(ContactKind::Person)
+    })
+    .await;
+    assert_eq!(kind_of(&a.core, &b_id), Some(ContactKind::MyDevice));
+    assert_eq!(kind_of(&b.core, &a_id), Some(ContactKind::MyDevice));
+    for d in [a, b, c] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_sees_the_other_devices_in_my_group() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let p = Device::start("Papa").await;
+    pair(&mut a, &p).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
+        .await;
+    let shared = contact_of(&p.core, &a_id).unwrap().devices;
+    assert_eq!(
+        shared.len(),
+        1,
+        "the contact itself isn't repeated: {shared:?}"
+    );
+    assert_eq!(shared[0].name, "Bravo");
+    assert!(!shared[0].holds);
+    assert_eq!(
+        kind_of(&p.core, &b_id),
+        None,
+        "shown, not added as a contact"
+    );
+
+    // A device that leaves the group leaves what contacts see.
+    a.core.set_contact_kind(&b_id, ContactKind::Person).unwrap();
+    p.until(|core| contact_of(core, &a_id).unwrap().devices.is_empty())
+        .await;
+    for d in [a, b, p] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_from_a_newer_version_leaves_the_link_working() {
+    let (a, b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let conn = a
+        .core
+        .inner
+        .contacts
+        .link(net::parse_id(&b_id.0).unwrap())
+        .unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    wire::write(&mut send, &serde_json::json!({ "SomethingNew": [1, 2] }))
+        .await
+        .unwrap();
+    assert!(
+        wire::read::<wire::Reply>(&mut recv).await.is_err(),
+        "dropped"
+    );
+
+    // The same link still carries what both understand.
+    a.core
+        .set_contact_kind(&b_id, ContactKind::MyDevice)
+        .unwrap();
+    b.until(|core| {
+        contact_of(core, &a_id).and_then(|c| c.my_device_request) == Some(MyDeviceRequest::Received)
+    })
+    .await;
+    assert!(contact_of(&b.core, &a_id).unwrap().online);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}

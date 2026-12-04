@@ -88,6 +88,9 @@ describe('toFace', () => {
 		ownName: 'Ada',
 		favorite: false,
 		deviceKind: 'phone',
+		myDeviceRequest: null,
+		devices: [],
+		route: null,
 	}
 	const kind = (deviceKind: string | undefined) =>
 		toFace({ ...contact, deviceKind: deviceKind as Contact['deviceKind'] })

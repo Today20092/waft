@@ -150,6 +150,12 @@ export type Contact_Deserialize = {
 	ownName?: string,
 	/**  Pinned first in Send and in the share sheet. */
 	favorite?: boolean,
+	/**  A "This is my device" waiting for one side to confirm. */
+	myDeviceRequest?: MyDeviceRequest | null,
+	/**  The other devices in a person's My devices, as they shared them. */
+	devices?: SharedDevice_Deserialize[],
+	/**  How the live link to the contact travels; `None` while offline. */
+	route?: Route | null,
 };
 
 export type Contact_Serialize = {
@@ -177,6 +183,12 @@ export type Contact_Serialize = {
 	ownName: string,
 	/**  Pinned first in Send and in the share sheet. */
 	favorite: boolean,
+	/**  A "This is my device" waiting for one side to confirm. */
+	myDeviceRequest: MyDeviceRequest | null,
+	/**  The other devices in a person's My devices, as they shared them. */
+	devices: SharedDevice_Serialize[],
+	/**  How the live link to the contact travels; `None` while offline. */
+	route: Route | null,
 };
 
 /**
@@ -467,6 +479,13 @@ export type MyDevice = {
 	id: string,
 	name: string,
 };
+
+/**  A "This is my device" waiting for the other side. */
+export type MyDeviceRequest = 
+/**  Asked here; the other device has to confirm. */
+"sent" | 
+/**  The other device asked; confirm or decline here. */
+"received";
 
 /**  What a Nearby device runs. Only Waft devices can be paired. */
 export type NearbyApp = "waft" | "localSend";
@@ -845,6 +864,33 @@ export type Settings_Serialize = {
 	 *  No thanks / off (`false`).
 	 */
 	usageCounts: boolean | null,
+};
+
+/**  One device in a contact's My devices, as they shared it. */
+export type SharedDevice = SharedDevice_Serialize | SharedDevice_Deserialize;
+
+/**  One device in a contact's My devices, as they shared it. */
+export type SharedDevice_Deserialize = {
+	id: ContactId,
+	name: string,
+	deviceKind: DeviceKind_Deserialize,
+	/**
+	 *  The device keeps sends for its owner while their other devices are off.
+	 *  TODO(waft): set once holding exists (issue #128, stage 3).
+	 */
+	holds: boolean,
+};
+
+/**  One device in a contact's My devices, as they shared it. */
+export type SharedDevice_Serialize = {
+	id: ContactId,
+	name: string,
+	deviceKind: DeviceKind_Serialize,
+	/**
+	 *  The device keeps sends for its owner while their other devices are off.
+	 *  TODO(waft): set once holding exists (issue #128, stage 3).
+	 */
+	holds: boolean,
 };
 
 export type Theme = "system" | "light" | "dark";

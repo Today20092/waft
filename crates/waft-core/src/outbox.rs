@@ -409,7 +409,7 @@ mod tests {
     use super::*;
     use crate::platform::{BoxFuture, ItemData, MemoryStorage};
     use crate::transfer::{ItemSource, TransferEvent};
-    use crate::{Contact, ContactKind, Core, DeviceKind, Discoverability, Notification, Platform};
+    use crate::{Contact, Core, DeviceKind, Discoverability, Notification, Platform};
 
     /// Counts how often the core reads an item, which it does once per import.
     #[derive(Default)]
@@ -462,19 +462,12 @@ mod tests {
                 .unwrap();
             let events = core.subscribe();
             let contact = Contact {
-                id: ContactId(iroh::SecretKey::generate().public().to_string()),
-                name: "Away".into(),
-                kind: ContactKind::Person,
-                trusted: false,
-                blocked: false,
-                paired_at_ms: 0,
                 online,
-                last_seen_ms: None,
-                photo: None,
-                device_kind: DeviceKind::default(),
-                renamed: false,
-                own_name: String::new(),
-                favorite: false,
+                ..Contact::new(
+                    ContactId(iroh::SecretKey::generate().public().to_string()),
+                    "Away",
+                    DeviceKind::default(),
+                )
             };
             // Keep the test device off the LAN.
             core.set_discoverability(Discoverability::ContactsOnly)
