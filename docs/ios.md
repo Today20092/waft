@@ -4,7 +4,7 @@ Read this before building, running or changing the iOS app. App ID `app.usewaft.
 
 ## Setup (on a Mac)
 
-Needs Xcode (CI uses the runner's default, 16.4 at the time of writing), Node 22 with pnpm, and the Rust targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). Run `pnpm install`. Simulator builds need no Apple account or signing.
+Needs Xcode (CI uses the `macos-26` runner's default, Xcode 26; idb needs 26), Node 22 with pnpm, and the Rust targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). Run `pnpm install`. Simulator builds need no Apple account or signing.
 
 ## Build, run, screenshot in the Simulator
 
@@ -16,6 +16,7 @@ Needs Xcode (CI uses the runner's default, 16.4 at the time of writing), Node 22
 | `boot`        | boots the Simulator and waits until it is ready                                              |
 | `install`     | installs the built `Waft.app`                                                                |
 | `run`         | relaunches the app and waits `WAFT_SETTLE` seconds (default 15)                              |
+| `stop`        | quits the app (to test a link that launches it)                                              |
 | `shot <name>` | saves `<name>.png`                                                                           |
 | `tap <x> <y>` | taps at a point (screenshot pixels ÷ 3), with [idb](https://fbidb.io)                        |
 | `open <url>`  | opens a URL as a tapped link would (`waft://…`)                                              |
@@ -23,6 +24,8 @@ Needs Xcode (CI uses the runner's default, 16.4 at the time of writing), Node 22
 | `data`        | prints the app's data folder (`Documents` holds received files)                              |
 
 Steps run in order and take their argument in the same quotes: `scripts/ios-sim.sh install run "shot home" "open waft://…" "shot link"`.
+
+Debug builds open `WAFT_OPEN=<route>` first (`SIMCTL_CHILD_WAFT_OPEN=/me scripts/ios-sim.sh run "shot me"`), for screens a script can't tap its way to.
 
 To see CI's results, open the run's `ios-simulator` artifact, or `gh run download <run id> -n ios-simulator`.
 
@@ -34,6 +37,47 @@ To see CI's results, open the run's `ios-simulator` artifact, or `gh run downloa
 - **Info.plist.** `tauri ios build` merges `src-tauri/Info.plist` (shared with macOS: the local network prompt and the Bonjour service Nearby announces) and `src-tauri/Info.ios.plist` (iOS only) into `gen/apple/waft_iOS/Info.plist`, and sets the version from `tauri.conf.json`.
 - **App icons** in `gen/apple/Assets.xcassets` come from `src-tauri/icons/ios` (the brand thread's folder). Don't run `tauri icon`.
 
+### The Swift half
+
+`src-tauri/ios/Sources/WaftPlugin.swift` is the iOS half of the shell, like `WaftPlugin.kt` on Android. `build.rs` links it the way Tauri plugins link their Swift packages (it copies Tauri's Swift API into `src-tauri/ios/.tauri`, git-ignored), and `src/ios.rs` registers it and calls its commands. It reports back through C functions that `ios.rs` exports (`waft_ios_foreground`).
+
 ### Regenerating the Xcode project
 
-`pnpm ios init` rewrites `src-tauri/gen/apple`. Afterwards put back what the generator doesn't know, in both `project.yml` and `waft.xcodeproj/project.pbxproj`: the build phase command (`node "${SRCROOT}/../../../scripts/ios.mjs" xcode-script …`), `SystemConfiguration.framework`, `OTHER_LDFLAGS = "$(inherited) -lresolv"`, and the `.gitignore`. Check the diff against the committed project before keeping anything.
+`pnpm ios init` rewrites `src-tauri/gen/apple`. Afterwards put back what the generator doesn't know, in both `project.yml` and `waft.xcodeproj/project.pbxproj`: the build phase command (`node "${SRCROOT}/../../../scripts/ios.mjs" xcode-script …`), `SystemConfiguration.framework`, `waft_iOS/PrivacyInfo.xcprivacy` as a resource, `OTHER_LDFLAGS = "$(inherited) -lresolv"`, and the `.gitignore`. Check the diff against the committed project before keeping anything.
+
+## Parity with Android
+
+What each Android feature does on iOS, and whether CI's Simulator run proves it (the `ios-simulator` artifact holds the screenshots).
+
+| Feature                                | Android                                 | iOS                                                                                        | Proven in the Simulator                                                                                                   |
+| -------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Device key                             | Android Keystore                        | iOS keychain (data protection keychain)                                                    | Yes: same device id after a relaunch, no key file in the data folder                                                      |
+| My device name                         | the name set in Settings                | `UIDevice.name`: "iPhone" or "iPad" on iOS 16 and later (see next steps)                   | Screenshot of Me: "iPhone 17 Pro" (the Simulator gives the model)                                                         |
+| Device kind                            | Phone or Tablet by screen width         | Phone, or Tablet on an iPad                                                                | Screenshot of Me (Phone)                                                                                                  |
+| Pick files                             | document picker, photo picker for media | dialog plugin: document picker, photo picker for media; copies into Caches                 | Yes: screenshot of the picker                                                                                             |
+| Pick a folder to send                  | SAF tree                                | document picker for a folder, copied into Caches (access lasts only while the URL is held) | Yes: screenshot of the picker                                                                                             |
+| Receive target                         | Downloads, or a chosen folder           | Waft's own folder in Files (On My iPhone › Waft); no folder choice                         | Receive screen without "Save to"                                                                                          |
+| Show a received file                   | opens it                                | Show in Files (`shareddocuments://`)                                                       | No: needs a finished Transfer                                                                                             |
+| `waft://` links                        | intent filter                           | `CFBundleURLTypes`                                                                         | Yes while Waft runs: pair prompt, Receive filled in. A link that launches Waft is dropped (tao 0.37); Tauri 2.13 fixes it |
+| `https://usewaft.app/receive` links    | App Links                               | universal links need the associated domains entitlement                                    | No: paid account (next steps)                                                                                             |
+| Share from other apps                  | share target and Direct Share           | share extension                                                                            | No: not built (next steps)                                                                                                |
+| Notifications                          | asked on first launch                   | asked on first launch                                                                      | Yes: the prompt, then allowed                                                                                             |
+| Staying reachable in the background    | foreground service                      | none: iOS suspends the app soon after it leaves the screen                                 | No: only a real iPhone shows it                                                                                           |
+| Finishing a Transfer in the background | foreground service with wake locks      | a background task, about 30 seconds                                                        | No: only a real iPhone shows it                                                                                           |
+| Theme                                  | system bar colours                      | status bar style                                                                           | Dark mode screenshot (system theme)                                                                                       |
+| Nearby, LocalSend devices              | mDNS and multicast                      | the same code; real iPhones need Apple's multicast entitlement                             | No: the Simulator uses the Mac's network                                                                                  |
+| Updates                                | in-app check for sideloaded builds      | the App Store                                                                              | Not applicable                                                                                                            |
+| Open at login, firewall                | not on Android                          | not on iOS                                                                                 | Not applicable                                                                                                            |
+
+## Next steps (need an Apple developer account)
+
+Nothing below is half-built; each needs the 99 USD a year membership, a real iPhone, or both.
+
+1. **Signing.** Set `bundle.iOS.developmentTeam` in `src-tauri/tauri.ios.conf.json` (or `APPLE_DEVELOPMENT_TEAM`), then `pnpm ios build` for a device and `pnpm ios dev` with the phone attached. Register `app.usewaft.ios` in the developer portal.
+2. **Multicast entitlement** (`com.apple.developer.networking.multicast`). Nearby (mDNS on `_waft._udp`) and LocalSend discovery send their own multicast packets, which iOS blocks on a real device without it. Apply as soon as the account exists: approval takes time. Contacts, links and the relay work without it.
+3. **Universal links.** Add `applinks:usewaft.app` to `waft_iOS.entitlements` and serve `site/public/.well-known/apple-app-site-association` with the team id, so `https://usewaft.app/receive` and `/pair` links open the app, as App Links do on Android.
+4. **Device name.** Ask Apple for `com.apple.developer.device-information.user-assigned-device-name`, so My device shows the name the person gave their iPhone instead of "iPhone".
+5. **Push notifications** to wake a suspended iPhone when a Contact sends: the relay design in `docs/research/p2p-notifications.md` (a Worker that sends to APNs, a push token swapped at Pairing, a notification service extension that decrypts).
+6. **Share extension**, the iOS version of Android's share target: a second target in the Xcode project and an App Group to hand files to the app.
+7. **On the iPhone:** test Nearby on real Wi-Fi, background suspension during a Transfer, a Waft QR code scanned with the Camera app (it opens the `waft://` link), and the photo picker with real photos.
+8. **App Store:** TestFlight, the App Privacy answers (they must match `PrivacyInfo.xcprivacy`), screenshots and the listing.

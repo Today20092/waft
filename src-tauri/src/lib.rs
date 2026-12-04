@@ -681,5 +681,12 @@ pub fn run() {
             {
                 tray::show_window(_app);
             }
+            // iOS: a waft:// link (Info.ios.plist registers the scheme).
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                for url in urls.iter().filter(|url| url.scheme() == "waft") {
+                    external::offer_link(Some(_app), url.to_string());
+                }
+            }
         });
 }

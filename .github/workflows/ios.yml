@@ -14,7 +14,8 @@ env:
 
 jobs:
   simulator:
-    runs-on: macos-15
+    # macOS 26: idb (the taps below) needs Xcode 26 at runtime.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -30,13 +31,20 @@ jobs:
           # The first Rust build takes ~13 minutes; keep it even when a later step fails.
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
-      - name: Boot a Simulator
-        run: scripts/ios-sim.sh boot
+      - name: Boot a Simulator, and idb to tap in it
+        run: |
+          scripts/ios-sim.sh boot
+          # Homebrew 6 trusts a third-party formula only by its full name; it
+          # installs Meta's prebuilt companion.
+          brew install facebook/fb/idb-companion >/dev/null
+          pipx install fb-idb >/dev/null
       - name: Build for the Simulator
         run: scripts/ios-sim.sh build
       - name: Launch
         # A freshly booted Simulator takes up to ~25 s to show the first page.
-        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch"
+        # The first launch asks for notifications, as Android does; the taps
+        # are points read off the screenshots (idb finds no accessibility tree here).
+        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch" "tap 275 517" "shot allowed"
       - name: The device key stays in the keychain across a relaunch
         run: |
           scripts/ios-sim.sh run logs
@@ -55,6 +63,17 @@ jobs:
           xcrun simctl ui booted appearance dark
           scripts/ios-sim.sh run "shot send-dark"
           xcrun simctl ui booted appearance light
+      - name: Pickers
+        run: |
+          scripts/ios-sim.sh run "tap 162 503" "shot picker-files"
+          scripts/ios-sim.sh run "tap 232 503" "shot picker-folder"
+      - name: waft:// links
+        run: |
+          # iOS asks "Open in Waft?" first; 275 474 is its Open button.
+          scripts/ios-sim.sh run "open waft://pair#ci-test" "tap 275 474" "shot link-pair"
+          scripts/ios-sim.sh run "open waft://receive#ci-test" "tap 275 474" "shot link-receive"
+          # A link that launches the app (the UI takes it at startup).
+          WAFT_SETTLE=20 scripts/ios-sim.sh stop "open waft://pair#ci-cold" "tap 275 474" "shot link-cold"
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs
