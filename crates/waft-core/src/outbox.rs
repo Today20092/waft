@@ -49,6 +49,14 @@ pub enum OutboxState {
     Delivering { transfer: TransferId },
     /// Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it.
     Stale,
+    /// A holder keeps it until the contact is online (ADR 0013): "Held on
+    /// `holder_name`: delivers when … is online". Cancelling deletes the copy.
+    Held {
+        holder: ContactId,
+        holder_name: String,
+        /// The sealed send's root, as the holder knows it.
+        root: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -62,6 +70,10 @@ pub struct OutboxEntry {
     /// When the current 7-day wait started (creation, or the last "keep").
     #[serde(default)]
     pub waiting_since_ms: u64,
+    /// Why it isn't held, when a holder refused: "Desktop is full, kept on
+    /// this device instead".
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 pub(crate) struct Outbox {
@@ -106,6 +118,7 @@ impl Outbox {
             state: OutboxState::Queued,
             created_at_ms: now,
             waiting_since_ms: now,
+            note: None,
         };
         self.change(|entries| {
             entries.push(entry.clone());
@@ -114,20 +127,65 @@ impl Outbox {
         Ok(entry)
     }
 
-    /// Removes an entry; returns the transfer to cancel if it was delivering.
-    pub(crate) fn cancel(&self, id: &OutboxId) -> Result<Option<TransferId>> {
-        let mut running = None;
+    /// Removes an entry; returns it (a running delivery or a held copy to stop).
+    pub(crate) fn cancel(&self, id: &OutboxId) -> Result<OutboxEntry> {
+        let mut removed = None;
         self.change(|entries| {
             let index = entries
                 .iter()
                 .position(|e| &e.id == id)
                 .ok_or_else(|| CoreError::not_found("outbox entry"))?;
-            if let OutboxState::Delivering { transfer } = entries.remove(index).state {
-                running = Some(transfer);
-            }
+            removed = Some(entries.remove(index));
             Ok(())
         })?;
-        Ok(running)
+        removed.ok_or_else(|| CoreError::not_found("outbox entry"))
+    }
+
+    /// A holder took a queued entry; false if it is no longer queued.
+    pub(crate) fn set_held(&self, id: &OutboxId, state: OutboxState) -> bool {
+        let mut held = false;
+        let _ = self.change(|entries| {
+            if let Some(e) = entries
+                .iter_mut()
+                .find(|e| &e.id == id && e.state == OutboxState::Queued)
+            {
+                e.state = state;
+                e.note = None;
+                held = true;
+            }
+            Ok(())
+        });
+        held
+    }
+
+    pub(crate) fn set_note(&self, id: &OutboxId, note: Option<String>) {
+        let _ = self.change(|entries| {
+            if let Some(e) = entries.iter_mut().find(|e| &e.id == id) {
+                e.note = note;
+            }
+            Ok(())
+        });
+    }
+
+    /// Removes the entry `holder` holds as `root` for `for_device`.
+    pub(crate) fn take_held(
+        &self,
+        holder: &str,
+        root: &str,
+        for_device: &str,
+    ) -> Option<OutboxEntry> {
+        let mut taken = None;
+        let _ = self.change(|entries| {
+            let held = |e: &OutboxEntry| {
+                e.contact.0 == for_device
+                    && matches!(&e.state, OutboxState::Held { holder: h, root: r, .. } if h.0 == holder && r == root)
+            };
+            if let Some(index) = entries.iter().position(held) {
+                taken = Some(entries.remove(index));
+            }
+            Ok(())
+        });
+        taken
     }
 
     /// Keeps waiting for a stale entry: another 7 days.
@@ -626,7 +684,7 @@ mod tests {
             Outbox::load(storage.clone(), EventBus::new()).list(),
             vec![entry.clone()]
         );
-        assert_eq!(outbox.cancel(&entry.id).unwrap(), None);
+        assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
     }

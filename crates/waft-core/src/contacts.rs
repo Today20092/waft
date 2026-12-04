@@ -93,6 +93,15 @@ pub struct Contact {
     /// How the live link to the contact travels; `None` while offline.
     #[serde(default)]
     pub route: Option<Route>,
+    /// Runs a version that opens sealed and held sends (ADR 0012, ADR 0013).
+    #[serde(default)]
+    pub seals: bool,
+    /// A desktop that holds sends for its owner's devices while they're off.
+    #[serde(default)]
+    pub holds: bool,
+    /// A desktop that holds sends from its contacts, to anyone.
+    #[serde(default)]
+    pub holds_for_contacts: bool,
 }
 
 impl Contact {
@@ -116,6 +125,9 @@ impl Contact {
             my_device_request: None,
             devices: Vec::new(),
             route: None,
+            seals: false,
+            holds: false,
+            holds_for_contacts: false,
         }
     }
 }
@@ -280,6 +292,9 @@ impl Contacts {
             c.last_seen_ms = Some(now_ms());
             c.photo = profile.photo;
             c.device_kind = profile.kind;
+            c.seals = profile.seals;
+            c.holds = profile.holds_mine;
+            c.holds_for_contacts = profile.holds_contacts;
             if let Ok(name) = valid_name(&profile.name) {
                 if !c.renamed {
                     c.name = name.clone();
@@ -642,6 +657,9 @@ mod tests {
             my_device_request: None,
             devices: Vec::new(),
             route: None,
+            seals: false,
+            holds: false,
+            holds_for_contacts: false,
         }
     }
 

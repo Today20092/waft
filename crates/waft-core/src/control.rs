@@ -55,6 +55,19 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
         | Request::MyDeviceDecline
         | Request::MyDevices(_)
         | Request::SharedDevices(_)) => inner.on_my_devices(conn, request, send, recv).await,
+        Request::Hold(hold) => inner.on_hold(conn, hold, send).await,
+        Request::HoldCancel { root, for_device } => {
+            inner.on_hold_cancel(conn, root, for_device, send).await;
+        }
+        Request::HeldEnded {
+            root,
+            for_device,
+            outcome,
+        } => {
+            inner
+                .on_held_ended(conn, root, for_device, outcome, send)
+                .await
+        }
         // Only a short code's rendezvous endpoint answers `Locate`.
         Request::Locate => {
             let _ = wire::write(&mut send, &Reply::Refused).await;

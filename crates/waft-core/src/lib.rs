@@ -11,6 +11,7 @@ mod error;
 mod event;
 mod held;
 mod history;
+mod holding;
 #[cfg(not(target_family = "wasm"))]
 mod localsend;
 mod my_devices;
@@ -106,6 +107,8 @@ pub(crate) struct Inner {
     wormhole: wormhole::Wormhole,
     outbox: outbox::Outbox,
     usage: usage::Usage,
+    /// Wakes the holding loop: a send arrived or ended.
+    hold_wake: Arc<tokio::sync::Notify>,
 }
 
 impl Core {
@@ -130,6 +133,7 @@ impl Core {
             wormhole: wormhole::Wormhole::new(),
             usage: usage::Usage::load(storage.clone()),
             outbox: outbox::Outbox::load(storage, events.clone()),
+            hold_wake: Arc::default(),
             history,
             node,
             events,
@@ -145,6 +149,7 @@ impl Core {
         });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone()));
+        n0_future::task::spawn(holding::run_holding(weak.clone()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(localsend::run(weak.clone()));
@@ -326,6 +331,7 @@ impl Core {
         self.inner.leave_my_device(id)?;
         self.inner.contacts.forget(id)?;
         self.inner.drop_peer(id);
+        self.inner.drop_held_device(&id.0);
         Ok(())
     }
 
@@ -373,11 +379,21 @@ impl Core {
         Ok(entry)
     }
 
-    /// Removes an entry, cancelling its delivery if one is running.
+    /// Removes an entry, cancelling its delivery if one is running, and
+    /// asking its holder to delete a held copy.
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
-        if let Some(transfer) = self.inner.outbox.cancel(id)? {
-            let _ = self.inner.transfers.cancel(&transfer);
+        let entry = self.inner.outbox.cancel(id)?;
+        match entry.state {
+            OutboxState::Delivering { transfer } => {
+                let _ = self.inner.transfers.cancel(&transfer);
+            }
+            OutboxState::Held { holder, root, .. } => {
+                if let Ok(holder) = net::parse_id(&holder.0) {
+                    self.inner.cancel_held(holder, root, entry.contact.0);
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -449,7 +465,6 @@ impl Core {
 
     /// What this device holds for others, and the storage limit's ceiling.
     pub async fn holding(&self) -> Holding {
-        // shortcut: expiry is swept at start and on each look, not on a timer; add one when hand-off lands.
         self.inner.sweep_held().await;
         let max = self.inner.holder_max();
         Holding {
@@ -460,9 +475,14 @@ impl Core {
         }
     }
 
-    /// Drops one held send; its data goes with it.
+    /// Drops one held send; its data goes with it, and its sender hears
+    /// "Not delivered: the holder removed it".
     pub async fn drop_held(&self, id: String) -> Result<()> {
         let removed = self.inner.held.drop_one(&id)?;
+        self.inner
+            .held
+            .tell(&removed, wire::HeldOutcome::Removed, &[]);
+        self.inner.hold_wake.notify_one();
         held::release(&self.inner.node.store, &removed).await;
         Ok(())
     }
@@ -474,10 +494,16 @@ impl Core {
         if settings.usage_counts == Some(true) && before.usage_counts != Some(true) {
             self.inner.usage.start(history::now_ms());
         }
+        let holds_changed = settings.hold_for_my_devices != before.hold_for_my_devices
+            || settings.hold_for_contacts != before.hold_for_contacts;
         let profile_changed =
             settings.device_name != before.device_name || settings.photo != before.photo;
-        if profile_changed {
+        if profile_changed || holds_changed {
             self.inner.announce_to_contacts();
+        }
+        if holds_changed {
+            // Contacts choose holders from the shared list (decision 6).
+            self.inner.share_with_contacts();
         }
         if settings.discoverability != before.discoverability {
             self.inner.apply_discoverability(settings.discoverability)?;
@@ -497,8 +523,19 @@ impl Inner {
     }
 
     async fn sweep_held(&self) {
-        match self.held.sweep(history::now_ms()) {
-            Ok(removed) => held::release(&self.node.store, &removed).await,
+        self.expire_held(history::now_ms()).await;
+    }
+
+    /// Drops what expired by `now`; its senders hear "Expired: not delivered".
+    async fn expire_held(&self, now: u64) {
+        match self.held.sweep(now) {
+            Ok(removed) => {
+                if !removed.is_empty() {
+                    self.held.tell(&removed, wire::HeldOutcome::Expired, &[]);
+                    self.hold_wake.notify_one();
+                }
+                held::release(&self.node.store, &removed).await;
+            }
             Err(e) => tracing::warn!("held sweep: {e}"),
         }
     }
@@ -514,10 +551,15 @@ impl Inner {
 
     /// What this device tells other devices about itself.
     fn profile(&self) -> wire::Profile {
+        let settings = self.settings.get();
+        let holder = self.holder_max().is_some();
         wire::Profile {
             name: self.device_name(),
             kind: self.platform.device_kind(),
-            photo: self.settings.get().photo,
+            photo: settings.photo,
+            seals: true,
+            holds_mine: holder && settings.hold_for_my_devices,
+            holds_contacts: holder && settings.hold_for_contacts,
         }
     }
 

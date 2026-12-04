@@ -143,8 +143,7 @@ impl Inner {
     /// encrypted into the store under an opaque name, and the header carries
     /// the real names and the key. Any of `recipients` can open it; a device
     /// that only keeps or serves it can't. The plaintext entries go.
-    /// Holding (issue #128, stage 3) seals, then calls `send_imported`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Holding (ADR 0013) seals, then hands the send to a holder.
     pub(crate) async fn seal_content(
         &self,
         content: Content,
@@ -186,7 +185,6 @@ impl Inner {
 }
 
 /// Encrypts a stored blob into a new one; returns it and the plaintext size.
-#[cfg_attr(not(test), allow(dead_code))]
 async fn seal_blob(
     store: &iroh_blobs::api::Store,
     hash: Hash,
