@@ -488,6 +488,15 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+/// Brings the window back from the tray or the taskbar. On Android a
+/// notification tap already opens the activity.
+fn show_main(app: &AppHandle) {
+    #[cfg(desktop)]
+    tray::show_window(app);
+    #[cfg(mobile)]
+    let _ = app;
+}
+
 /// Writes every panic, with a backtrace, to the log file as well as stderr.
 fn log_panics() {
     let previous = std::panic::take_hook();
@@ -567,6 +576,7 @@ pub fn run() {
             ))?);
             platform.set_presence(wants_presence(&core));
             usage::spawn(core.clone());
+            platform::answer_from_notifications(app.handle(), core.clone());
 
             #[cfg(target_os = "android")]
             android::set_share_targets(&core.contacts());
