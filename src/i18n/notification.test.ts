@@ -10,12 +10,12 @@ const failed = (error: CoreError): Notification => ({
 describe('notificationText', () => {
 	it.each<[Notification, string, string]>([
 		[
-			{ key: 'incomingOffer', name: 'Sam', count: 1 },
+			{ key: 'incomingOffer', id: 't', name: 'Sam', count: 1 },
 			'Sam wants to send you files',
 			'1 item',
 		],
 		[
-			{ key: 'incomingOffer', name: null, count: 3 },
+			{ key: 'incomingOffer', id: 't', name: null, count: 3 },
 			'A nearby device wants to send you files',
 			'3 items',
 		],
