@@ -36,7 +36,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
-	const mine = contacts.filter((d) => d.kind === 'myDevice')
+	const mine = contacts.filter((d) => d.kind === 'myDevice' && !d.blocked)
 
 	const saveName = async (deviceName: string) => {
 		try {

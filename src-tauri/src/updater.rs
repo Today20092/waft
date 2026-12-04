@@ -106,14 +106,15 @@ fn compare(current: semver::Version, latest: semver::Version) -> UpdateInfo {
 pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
     #[cfg(desktop)]
     {
-        if let Some(update) = find(&app).await? {
-            update
-                .download_and_install(|_, _| {}, || {})
-                .await
-                .map_err(update_failed)?;
-            app.restart();
-        }
-        Ok(())
+        // The feed can change between the check and the tap.
+        let Some(update) = find(&app).await? else {
+            return Err(update_failed("no newer version"));
+        };
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(update_failed)?;
+        app.restart();
     }
     #[cfg(not(desktop))]
     {

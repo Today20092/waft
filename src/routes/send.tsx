@@ -156,7 +156,7 @@ export function SendPage() {
 			...devices.map((c) => ({
 				id: c.id,
 				name: c.name,
-				face: { ...toFace(c), id: c.id },
+				face: toFace(c),
 				contact: c,
 			})),
 			...(nearby ?? [])

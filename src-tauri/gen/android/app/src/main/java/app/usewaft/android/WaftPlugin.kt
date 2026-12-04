@@ -92,15 +92,16 @@ class FinishArgs {
 private const val SHARE_PREFIX = "contact:"
 private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
 
+/** The desktop updater's feed; its `version` is the newest stable release. */
+private const val FEED = "https://github.com/Today20092/waft/releases/latest/download/latest.json"
+
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): network
  * changes, shares from other apps, system pickers, saving and opening received
  * files, and the background presence service.
  */
+// The annotation must sit on the class: R8 keeps only classes that carry it.
 @TauriPlugin
-/** The desktop updater's feed; its `version` is the newest stable release. */
-private const val FEED = "https://github.com/Today20092/waft/releases/latest/download/latest.json"
-
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
@@ -266,7 +267,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       textAlign = Paint.Align.CENTER
       typeface = Typeface.DEFAULT_BOLD
     }
-    val initial = name.trim().take(1).uppercase().ifEmpty { "?" }
+    // The first code point, so an emoji isn't cut in half.
+    val trimmed = name.trim()
+    val initial = if (trimmed.isEmpty()) "?" else trimmed.substring(0, trimmed.offsetByCodePoints(0, 1)).uppercase()
     canvas.drawText(initial, size / 2f, size / 2f - (text.ascent() + text.descent()) / 2, text)
     return bitmap
   }

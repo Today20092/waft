@@ -526,6 +526,8 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
             if this.node.endpoint.is_closed() {
                 return;
             }
+            // Waits count from this tick, so the first retry rides the next one.
+            let started = Instant::now();
             for contact in this.contacts.list() {
                 let Ok(peer) = net::parse_id(&contact.id.0) else {
                     continue;
@@ -547,9 +549,9 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
                     if dialed.is_ok() {
                         backoff.remove(&peer);
                     } else {
-                        let (fails, next) = backoff.entry(peer).or_insert((0, Instant::now()));
+                        let (fails, next) = backoff.entry(peer).or_insert((0, started));
                         *fails += 1;
-                        *next = Instant::now() + redial_after(*fails);
+                        *next = started + redial_after(*fails);
                     }
                     drop(backoff);
                     lock(&dialing).remove(&peer);

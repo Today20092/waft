@@ -35,6 +35,7 @@ export function deviceLabel(kind: string | undefined) {
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
 	return {
+		id: contact.id,
 		name: contact.name,
 		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
