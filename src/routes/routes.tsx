@@ -1,6 +1,7 @@
 import { createBrowserRouter, useNavigate } from 'react-router-dom'
 import { RootLayout } from '@/components/layouts/RootLayout'
 import { ContactsPage } from './contacts'
+import { DevicesPage } from './devices'
 import { HistoryPage } from './history'
 import { MePage } from './me'
 import { NotFoundPage } from './notfound'
@@ -19,6 +20,13 @@ function ContactsRoute() {
 	)
 }
 
+function DevicesRoute() {
+	const navigate = useNavigate()
+	return (
+		<DevicesPage onSend={(sendTo) => navigate('/', { state: { sendTo } })} />
+	)
+}
+
 export const router = createBrowserRouter([
 	{
 		path: '/',
@@ -30,6 +38,7 @@ export const router = createBrowserRouter([
 			{ path: 'contacts', Component: ContactsRoute },
 			// A pairing link opened in the browser (usewaft.app/pair#…): Contacts, with the pair prompt over it.
 			{ path: 'pair', Component: ContactsRoute },
+			{ path: 'devices', Component: DevicesRoute },
 			{ path: 'me', Component: MePage },
 			{ path: 'outbox', Component: OutboxPage },
 			{ path: 'settings/*', Component: SettingsPage },

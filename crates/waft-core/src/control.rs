@@ -51,6 +51,10 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
             inner.on_pair(conn, invite, commit, send, recv).await;
         }
         Request::Offer(offer) => inner.on_offer(conn, offer, send, recv).await,
+        request @ (Request::MyDeviceAsk
+        | Request::MyDeviceDecline
+        | Request::MyDevices(_)
+        | Request::SharedDevices(_)) => inner.on_my_devices(conn, request, send, recv).await,
         // Only a short code's rendezvous endpoint answers `Locate`.
         Request::Locate => {
             let _ = wire::write(&mut send, &Reply::Refused).await;

@@ -12,6 +12,7 @@ mod event;
 mod history;
 #[cfg(not(target_family = "wasm"))]
 mod localsend;
+mod my_devices;
 mod nearby;
 mod net;
 mod notify;
@@ -39,6 +40,7 @@ pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
 pub use history::HistoryEntry;
+pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
 pub use outbox::{OutboxEntry, OutboxId, OutboxState};
@@ -91,6 +93,7 @@ pub(crate) struct Inner {
     history: Arc<history::History>,
     transfers: transfer::Transfers,
     contacts: contacts::Contacts,
+    group: my_devices::Group,
     pairing: pairing::Pairing,
     nearby: nearby::Nearby,
     #[cfg(not(target_family = "wasm"))]
@@ -108,10 +111,12 @@ impl Core {
         let events = event::EventBus::new();
         let history = Arc::new(history::History::load(storage.clone(), events.clone()));
         let node = net::Node::start(platform.as_ref()).await?;
+        let contacts = contacts::Contacts::load(storage.clone(), events.clone());
         let inner = Arc::new(Inner {
+            group: my_devices::Group::load(storage.clone(), &contacts),
+            contacts,
             settings: settings::SettingsStore::load(storage.clone(), events.clone()),
             transfers: transfer::Transfers::new(events.clone(), history.clone(), platform.clone()),
-            contacts: contacts::Contacts::load(storage.clone(), events.clone()),
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
             #[cfg(not(target_family = "wasm"))]
@@ -284,10 +289,15 @@ impl Core {
         self.inner.contacts.set_favorite(id, favorite)
     }
 
-    /// Marks a contact as one of my devices or someone else's.
+    /// `MyDevice`: "This is my device", or confirms the other device's ask;
+    /// it counts once both have said so (ADR 0011). `Person`: takes it out of
+    /// My devices on every device in the group, or declines or withdraws the ask.
     pub fn set_contact_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
         let _rt = self.rt();
-        self.inner.contacts.set_kind(id, kind)
+        match kind {
+            ContactKind::MyDevice => self.inner.ask_my_device(id),
+            ContactKind::Person => self.inner.leave_my_device(id),
+        }
     }
 
     /// Blocking drops the contact's live connections and transfers at once.
@@ -302,8 +312,10 @@ impl Core {
         Ok(())
     }
 
+    /// Forgetting one of my devices takes it out of My devices everywhere first.
     pub fn forget_contact(&self, id: &ContactId) -> Result<()> {
         let _rt = self.rt();
+        self.inner.leave_my_device(id)?;
         self.inner.contacts.forget(id)?;
         self.inner.drop_peer(id);
         Ok(())

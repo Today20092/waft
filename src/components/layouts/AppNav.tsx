@@ -1,5 +1,6 @@
 import {
 	ClockCounterClockwiseIcon,
+	DevicesIcon,
 	DownloadSimpleIcon,
 	GearSixIcon,
 	PaperPlaneTiltIcon,
@@ -12,13 +13,20 @@ import lockupWhite from '@/assets/brand/lockup-white.svg'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
-export type NavKey = 'send' | 'receive' | 'history' | 'contacts' | 'settings'
+export type NavKey =
+	| 'send'
+	| 'receive'
+	| 'history'
+	| 'contacts'
+	| 'devices'
+	| 'settings'
 
 const paths: Record<NavKey, string> = {
 	send: '/',
 	receive: '/receive',
 	history: '/history',
 	contacts: '/contacts',
+	devices: '/devices',
 	settings: '/settings',
 }
 
@@ -27,6 +35,7 @@ const items = [
 	{ key: 'receive', label: 'Receive', Icon: DownloadSimpleIcon },
 	{ key: 'history', label: 'History', Icon: ClockCounterClockwiseIcon },
 	{ key: 'contacts', label: 'Contacts', Icon: UsersThreeIcon },
+	{ key: 'devices', label: 'Devices', Icon: DevicesIcon },
 	{ key: 'settings', label: 'Settings', Icon: GearSixIcon },
 ] as const
 
