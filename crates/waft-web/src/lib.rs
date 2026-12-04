@@ -435,6 +435,8 @@ impl WaftCore {
                         .await,
                 ),
                 "cancelTransfer" => settle(core.cancel_transfer(&from_js::<TransferId>(arg(0))?)),
+                "listTransfers" => settle(Ok(core.transfers())),
+                "questions" => settle(Ok(core.questions())),
                 "listOutbox" => settle(Ok(core.outbox())),
                 "cancelOutbox" => settle(core.cancel_outbox(&from_js::<OutboxId>(arg(0))?)),
                 "keepOutbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg(0))?)),

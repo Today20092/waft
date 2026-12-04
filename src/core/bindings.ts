@@ -29,6 +29,8 @@ export const commands = {
 	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),
 	cancelTransfer: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_transfer", { id }, options)),
+	listTransfers: (options?: InvokeOptions) => __TAURI_INVOKE<TransferStatus_Serialize[]>("list_transfers", undefined, options),
+	questions: (options?: InvokeOptions) => __TAURI_INVOKE<Questions_Serialize>("questions", undefined, options),
 	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry_Serialize[]>("list_outbox", undefined, options),
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
@@ -100,6 +102,12 @@ export const events = {
 /* Types */
 /**  The app's accent colour: buttons, highlights, progress. The UI holds the colours. */
 export type Accent = "periwinkle" | "teal" | "green" | "orange" | "rose" | "violet";
+
+/**  Bytes moved for one recipient. */
+export type Bytes = {
+	done: number,
+	total: number,
+};
 
 export type Contact = Contact_Serialize | Contact_Deserialize;
 
@@ -206,23 +214,28 @@ export type CoreEvent = CoreEvent_Serialize | CoreEvent_Deserialize;
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Deserialize[] } | 
-/**  A device wants to send; the transfer waits for `respond_to_offer`. */
-{ kind: "incomingOffer"; data: IncomingOffer_Deserialize } | 
-/**  A pairing waits for `respond_to_pair_request`. */
-{ kind: "pairRequest"; data: PairRequest_Deserialize } | 
+export type CoreEvent_Deserialize = 
 /**
- *  A pair request is no longer waiting (answered, timed out, or the other
- *  side gave up): close its sheet.
+ *  One change to one Transfer, for core modules. The UI shows `Transfers`
+ *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "pairRequestClosed"; data: PairRequestId } | 
+{ kind: "transfer"; data: TransferEvent } | 
+/**  Running Transfers and the most recent finished ones, oldest first. */
+{ kind: "transfers"; data: TransferStatus_Deserialize[] } | { kind: "contacts"; data: Contact_Deserialize[] } | 
+/**
+ *  The moment a device asks to send, for notifications; the UI shows
+ *  `Questions`.
+ */
+{ kind: "incomingOffer"; data: IncomingOffer_Deserialize } | 
+/**  The moment a pairing asks, for notifications; the UI shows `Questions`. */
+{ kind: "pairRequest"; data: PairRequest_Deserialize } | 
+/**  Every question waiting for the user. */
+{ kind: "questions"; data: Questions_Deserialize } | 
 /**
  *  The user confirmed a pairing they asked of a Nearby device: show this
  *  code until it answers too.
  */
-{ kind: "pairWaiting"; data: PairWaiting } | 
-/**  A receive waits for `resolve_conflict`. */
-{ kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
+{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
 { kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize };
 
@@ -230,23 +243,28 @@ export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | 
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Serialize[] } | 
-/**  A device wants to send; the transfer waits for `respond_to_offer`. */
-{ kind: "incomingOffer"; data: IncomingOffer_Serialize } | 
-/**  A pairing waits for `respond_to_pair_request`. */
-{ kind: "pairRequest"; data: PairRequest_Serialize } | 
+export type CoreEvent_Serialize = 
 /**
- *  A pair request is no longer waiting (answered, timed out, or the other
- *  side gave up): close its sheet.
+ *  One change to one Transfer, for core modules. The UI shows `Transfers`
+ *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "pairRequestClosed"; data: PairRequestId } | 
+{ kind: "transfer"; data: TransferEvent } | 
+/**  Running Transfers and the most recent finished ones, oldest first. */
+{ kind: "transfers"; data: TransferStatus_Serialize[] } | { kind: "contacts"; data: Contact_Serialize[] } | 
+/**
+ *  The moment a device asks to send, for notifications; the UI shows
+ *  `Questions`.
+ */
+{ kind: "incomingOffer"; data: IncomingOffer_Serialize } | 
+/**  The moment a pairing asks, for notifications; the UI shows `Questions`. */
+{ kind: "pairRequest"; data: PairRequest_Serialize } | 
+/**  Every question waiting for the user. */
+{ kind: "questions"; data: Questions_Serialize } | 
 /**
  *  The user confirmed a pairing they asked of a Nearby device: show this
  *  code until it answers too.
  */
-{ kind: "pairWaiting"; data: PairWaiting } | 
-/**  A receive waits for `resolve_conflict`. */
-{ kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
+{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
 { kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize };
 
@@ -619,6 +637,38 @@ export type PairWaiting = {
 };
 
 /**
+ *  Questions waiting for the user, oldest first. Each stays until answered
+ *  with its command (`respond_to_offer`, `respond_to_pair_request`,
+ *  `resolve_conflict`) or until it closes on its own: a pair request times out
+ *  or the other side gives up; an offer or conflict ends with its transfer.
+ */
+export type Questions = Questions_Serialize | Questions_Deserialize;
+
+/**
+ *  Questions waiting for the user, oldest first. Each stays until answered
+ *  with its command (`respond_to_offer`, `respond_to_pair_request`,
+ *  `resolve_conflict`) or until it closes on its own: a pair request times out
+ *  or the other side gives up; an offer or conflict ends with its transfer.
+ */
+export type Questions_Deserialize = {
+	offers: IncomingOffer_Deserialize[],
+	pairRequests: PairRequest_Deserialize[],
+	conflicts: ReceiveConflict[],
+};
+
+/**
+ *  Questions waiting for the user, oldest first. Each stays until answered
+ *  with its command (`respond_to_offer`, `respond_to_pair_request`,
+ *  `resolve_conflict`) or until it closes on its own: a pair request times out
+ *  or the other side gives up; an offer or conflict ends with its transfer.
+ */
+export type Questions_Serialize = {
+	offers: IncomingOffer_Serialize[],
+	pairRequests: PairRequest_Serialize[],
+	conflicts: ReceiveConflict[],
+};
+
+/**
  *  A receive would write over files that already exist; answer with
  *  `resolve_conflict` (replace, or keep both as "name (1).ext").
  */
@@ -809,6 +859,55 @@ export type TransferId = string;
 export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } | 
 /**  A link share reached its time limit and stopped serving. */
 { kind: "expired" } | { kind: "failed"; error: CoreError };
+
+/**  One Transfer as its events left it. */
+export type TransferStatus = TransferStatus_Serialize | TransferStatus_Deserialize;
+
+/**  One Transfer as its events left it. */
+export type TransferStatus_Deserialize = {
+	id: TransferId,
+	direction: Direction,
+	items: ItemSummary[],
+	recipients: Recipient[],
+	/**  Bytes moved: the sums of `progress`, or the items' size before any. */
+	done: number,
+	total: number,
+	/**  Per recipient, keyed by [`recipient_key`]. */
+	states: { [key in string]: RecipientState },
+	progress: { [key in string]: Bytes },
+	routes: { [key in string]: Route },
+	/**  The latest of `routes`. */
+	route?: Route | null,
+	link?: string | null,
+	/**  When the link stops working (milliseconds since the Unix epoch). */
+	linkExpiresAtMs?: number | null,
+	/**  The Wormhole code a code share waits on. */
+	wormholeCode?: string | null,
+	outcome?: TransferOutcome | null,
+};
+
+/**  One Transfer as its events left it. */
+export type TransferStatus_Serialize = {
+	id: TransferId,
+	direction: Direction,
+	items: ItemSummary[],
+	recipients: Recipient[],
+	/**  Bytes moved: the sums of `progress`, or the items' size before any. */
+	done: number,
+	total: number,
+	/**  Per recipient, keyed by [`recipient_key`]. */
+	states: { [key in string]: RecipientState },
+	progress: { [key in string]: Bytes },
+	routes: { [key in string]: Route },
+	/**  The latest of `routes`. */
+	route: Route | null,
+	link: string | null,
+	/**  When the link stops working (milliseconds since the Unix epoch). */
+	linkExpiresAtMs: number | null,
+	/**  The Wormhole code a code share waits on. */
+	wormholeCode: string | null,
+	outcome: TransferOutcome | null,
+};
 
 /**  The feed's answer: the newest version, and whether it's newer than this one. */
 export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;

@@ -82,7 +82,7 @@ export function useCoreEvents(listener: (event: CoreEvent) => void) {
  * Loads a value once and keeps it current from the core's `kind` events.
  * `data` is undefined until the first load.
  */
-function useLive<K extends CoreEvent['kind'], T extends EventData<K>>(
+export function useLive<K extends CoreEvent['kind'], T extends EventData<K>>(
 	kind: K,
 	load: (client: WaftClient) => Promise<T>
 ) {

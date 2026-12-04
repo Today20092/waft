@@ -321,7 +321,7 @@ impl Device {
 
     async fn conflict(&mut self) -> ReceiveConflict {
         self.wait(|e| match e {
-            CoreEvent::ReceiveConflict(c) => Some(c.clone()),
+            CoreEvent::Questions(q) => q.conflicts.first().cloned(),
             _ => None,
         })
         .await
@@ -442,13 +442,15 @@ async fn pair(a: &mut Device, b: &Device) {
         assert_eq!(request.name, b.platform.name);
         assert!(request.via_link && request.code.is_none());
         a.core.respond_to_pair_request(&request.id, true).unwrap();
-        let closed = a
-            .wait(|e| match e {
-                CoreEvent::PairRequestClosed(id) => Some(id.clone()),
-                _ => None,
-            })
-            .await;
-        assert_eq!(closed, request.id, "the sheet closes once answered");
+        a.wait(|e| match e {
+            CoreEvent::Questions(q) => q.pair_requests.is_empty().then_some(()),
+            _ => None,
+        })
+        .await;
+        assert!(
+            a.core.questions().pair_requests.is_empty(),
+            "the question closes once answered"
+        );
     };
     let (contact, ()) = tokio::join!(b.core.pair_by_link(&invite.url), host);
     let contact = contact.unwrap();

@@ -23,8 +23,8 @@ use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
     FileStorage, HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer,
-    OutboxEntry, OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Sent, Settings,
-    SettingsPatch, TransferId, UsageReport,
+    OutboxEntry, OutboxId, PairRequestId, Questions, ReceiveSink, Recipient, SendItem, Sent,
+    Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -175,6 +175,18 @@ async fn receive(core: CoreState<'_>, offer: Offer, sink: ReceiveSink) -> Result
 #[specta::specta]
 fn cancel_transfer(core: CoreState<'_>, id: TransferId) -> Result<()> {
     core.cancel_transfer(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn list_transfers(core: CoreState<'_>) -> Vec<TransferStatus> {
+    core.transfers()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn questions(core: CoreState<'_>) -> Questions {
+    core.questions()
 }
 
 #[tauri::command]
@@ -403,6 +415,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             send,
             receive,
             cancel_transfer,
+            list_transfers,
+            questions,
             list_outbox,
             cancel_outbox,
             list_history,

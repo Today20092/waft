@@ -39,11 +39,13 @@ use crate::wire::{self, OfferMsg, Reply};
 
 mod carrier;
 mod content;
+mod status;
 mod store;
 mod target;
 use carrier::iroh::RECEIVER_CANCELLED;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
+pub use status::{Bytes, TransferStatus};
 use store::{Leases, Partial};
 pub(crate) use target::Target;
 
@@ -288,6 +290,8 @@ pub(crate) struct Transfers {
     history: Arc<History>,
     platform: Arc<dyn Platform>,
     running: Mutex<HashMap<TransferId, Running>>,
+    /// What the UI shows of running and recently finished transfers.
+    statuses: Mutex<Vec<TransferStatus>>,
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<String, usize>>,
@@ -327,6 +331,7 @@ impl Transfers {
             history,
             platform,
             running: Mutex::new(HashMap::new()),
+            statuses: Mutex::new(Vec::new()),
             checking: Mutex::new(HashMap::new()),
             leases: Leases::default(),
             #[cfg(test)]
@@ -407,6 +412,10 @@ impl Transfers {
         Ok(())
     }
 
+    pub(crate) fn statuses(&self) -> Vec<TransferStatus> {
+        lock(&self.statuses).clone()
+    }
+
     pub(crate) fn is_running(&self, id: &TransferId) -> bool {
         lock(&self.running).contains_key(id)
     }
@@ -456,12 +465,27 @@ impl Transfers {
     pub(crate) fn emit(&self, event: TransferEvent) {
         self.history.record(&event);
         if let TransferChange::Finished { .. } = &event.change {
-            let mut running = lock(&self.running);
-            if running.remove(&event.id).is_some() && running.is_empty() {
-                self.platform.keep_alive(false);
+            {
+                let mut running = lock(&self.running);
+                if running.remove(&event.id).is_some() && running.is_empty() {
+                    self.platform.keep_alive(false);
+                }
             }
+            let id = &event.id;
+            self.events.questions_change(|q| {
+                q.offers.retain(|o| o.id != *id);
+                q.conflicts.retain(|c| c.transfer != *id);
+            });
         }
+        // Folded and sent under one lock, so snapshots can't go out of order.
+        let mut statuses = lock(&self.statuses);
+        status::apply(&mut statuses, &event);
+        // Progress is too frequent for a whole snapshot; it stays a delta.
+        let snapshot = !matches!(event.change, TransferChange::Progress { .. });
         self.events.emit(CoreEvent::Transfer(event));
+        if snapshot {
+            self.events.emit(CoreEvent::Transfers(statuses.clone()));
+        }
     }
 
     fn change(&self, id: &TransferId, change: TransferChange) {
@@ -600,12 +624,18 @@ impl Transfers {
         let answer = self.wait_answer(&offer.id);
         // Now counted as waiting for an answer.
         drop(slot);
+        let id = offer.id.clone();
+        self.events
+            .questions_change(|q| q.offers.push(offer.clone()));
         self.events.emit(CoreEvent::IncomingOffer(offer));
-        tokio::select! {
+        let sink = tokio::select! {
             a = answer => a.ok().flatten(),
             _ = gone => None,
             () = cancelled(cancel) => None,
-        }
+        };
+        self.events
+            .questions_change(|q| q.offers.retain(|o| o.id != id));
+        sink
     }
 
     fn report(&self, id: &TransferId, with: &Recipient, step: Step) {
@@ -1432,16 +1462,19 @@ impl Inner {
         mut cancel: watch::Receiver<bool>,
     ) -> Ended<bool> {
         let answer = self.transfers.wait_conflict(id);
-        self.events
-            .emit(CoreEvent::ReceiveConflict(ReceiveConflict {
-                transfer: id.clone(),
-                names: taken,
-            }));
-        tokio::select! {
+        let conflict = ReceiveConflict {
+            transfer: id.clone(),
+            names: taken,
+        };
+        self.events.questions_change(|q| q.conflicts.push(conflict));
+        let replace = tokio::select! {
             // Dropped unanswered: the transfer stopped.
             a = answer => a.map_err(|_| End::Cancelled),
             () = cancelled(&mut cancel) => Err(End::Cancelled),
-        }
+        };
+        self.events
+            .questions_change(|q| q.conflicts.retain(|c| c.transfer != *id));
+        replace
     }
 }
 
@@ -1704,6 +1737,7 @@ fn through_link(dir: &std::path::Path, rel: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::Questions;
 
     struct NoPlatform;
 
@@ -2059,10 +2093,28 @@ mod tests {
         let run = transfers.run_receive(receive, consent, gone, carry);
         let act = async {
             let offer = asked(&mut events).await;
+            let open = transfers.events.questions().offers;
+            assert_eq!(
+                open,
+                std::slice::from_ref(&offer),
+                "the snapshot holds the question"
+            );
             meanwhile(&transfers, &id, offer).await;
         };
         tokio::join!(run, act);
         assert!(!transfers.is_running(&id));
+        // Answered, cancelled or given up: the question closes, in the getter
+        // and in the last snapshot sent.
+        assert_eq!(transfers.events.questions(), Questions::default());
+        let mut last = None;
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::Questions(q) = event {
+                last = Some(q);
+            }
+        }
+        assert_eq!(last, Some(Questions::default()));
+        let status = transfers.statuses().pop().expect("a status");
+        assert_eq!(status.outcome, Some(TransferOutcome::Cancelled));
         let handed = lock(handed).take();
         (handed, changes(&mut rx))
     }

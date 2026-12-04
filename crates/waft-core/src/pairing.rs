@@ -167,17 +167,20 @@ impl Pairing {
             }
             requests.insert(id.clone(), (from, tx));
         }
+        self.events
+            .questions_change(|q| q.pair_requests.push(request.clone()));
         self.events.emit(CoreEvent::PairRequest(request));
         let accepted = matches!(timeout(ANSWER_TIMEOUT, rx).await, Ok(Ok(true)));
         self.close_request(&id);
         accepted
     }
 
-    /// Forgets an unanswered request and tells the UI to close its sheet
-    /// (answered, timed out, or the other side gave up).
+    /// Forgets an unanswered request and closes its question (answered, timed
+    /// out, or the other side gave up).
     fn close_request(&self, id: &PairRequestId) {
         lock(&self.requests).remove(id);
-        self.events.emit(CoreEvent::PairRequestClosed(id.clone()));
+        self.events
+            .questions_change(|q| q.pair_requests.retain(|r| r.id != *id));
     }
 
     /// Uses up the invite `hint` names: one try per invite, whether or not the
