@@ -18,16 +18,16 @@ import {
 	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
+import { PRIVACY_URL } from '@/lib/feedback'
 import { formatFileSize } from '@/lib/format'
-import { IS_ANDROID, IS_TAURI, IS_WINDOWS } from '@/lib/platform'
+import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WINDOWS } from '@/lib/platform'
 import { version } from '../../../package.json'
-
-const PRIVACY_URL = 'https://usewaft.app/privacy'
 
 /** What the shell sends as `platform` (Rust's `std::env::consts::OS`). */
 function platform(): string {
 	if (IS_ANDROID) return 'android'
 	if (IS_WINDOWS) return 'windows'
+	if (IS_IOS) return 'ios'
 	return /Macintosh/.test(navigator.userAgent) ? 'macos' : 'linux'
 }
 

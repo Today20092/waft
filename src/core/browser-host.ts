@@ -96,7 +96,10 @@ export function createWakeLock() {
 	async function acquire() {
 		if (!wanted || lock || document.visibilityState !== 'visible') return
 		try {
-			lock = await navigator.wakeLock.request('screen')
+			const taken = await navigator.wakeLock.request('screen')
+			// keepAlive(false), or a second request, may have won while this one was pending.
+			if (!wanted || lock) return void taken.release()
+			lock = taken
 			lock.addEventListener('release', () => {
 				lock = null
 			})

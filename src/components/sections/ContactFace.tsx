@@ -31,6 +31,8 @@ export interface Contact {
 	presence?: Presence
 	/** Picks the colour and the pattern; defaults to the name. */
 	seed?: string
+	/** Tells two faces with the same name apart in a list; defaults to name and device. */
+	id?: string
 }
 
 const deviceIcons = {

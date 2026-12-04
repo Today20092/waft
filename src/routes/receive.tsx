@@ -68,7 +68,11 @@ export function ReceivePage() {
 	// contact or a Nearby device show who sent them in the accept sheet.
 	const sender: Contact = { name: t('receiveScreen.sender') }
 
+	// One receive per tap: a double tap or a second Enter must not start two.
+	const [starting, setStarting] = useState(false)
 	const receive = async () => {
+		if (starting) return
+		setStarting(true)
 		void prepareSaveFolder()
 		try {
 			setId(
@@ -79,6 +83,8 @@ export function ReceivePage() {
 			)
 		} catch (e) {
 			setError(errorMessage(e))
+		} finally {
+			setStarting(false)
 		}
 	}
 	const reset = () => {
@@ -158,7 +164,7 @@ export function ReceivePage() {
 				action={
 					<Button
 						size="lg"
-						disabled={!ticket.trim()}
+						disabled={!ticket.trim() || starting}
 						onClick={() => void receive()}
 					>
 						{t('receiveScreen.receive')}

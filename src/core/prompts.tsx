@@ -53,17 +53,18 @@ export function usePrompts() {
 		conflict: conflicts[0],
 		respondToOffer: (accept: boolean) => {
 			const [first] = offers
-			setOffers((q) => q.slice(1))
+			// By id: a double tap or a just-finished transfer must not drop the next one.
+			setOffers((q) => q.filter((o) => o !== first))
 			return first ? client.respondToOffer(first.id, accept) : null
 		},
 		respondToPair: (accept: boolean) => {
 			const [first] = pairs
-			setPairs((q) => q.slice(1))
+			setPairs((q) => q.filter((p) => p !== first))
 			return first ? client.respondToPairRequest(first.id, accept) : null
 		},
 		resolveConflict: (replace: boolean) => {
 			const [first] = conflicts
-			setConflicts((q) => q.slice(1))
+			setConflicts((q) => q.filter((c) => c !== first))
 			return first ? client.resolveConflict(first.transfer, replace) : null
 		},
 	}

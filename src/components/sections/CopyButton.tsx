@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
-import { copyText } from '@/lib/format'
 import { spring } from '@/lib/motion'
 
 /**
@@ -28,7 +27,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
 			size="sm"
 			variant="outline"
 			onClick={() =>
-				copyText(text).then(
+				navigator.clipboard.writeText(text).then(
 					() => setState('copied'),
 					() => setState('failed')
 				)

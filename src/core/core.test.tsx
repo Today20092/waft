@@ -155,6 +155,26 @@ describe('usePrompts', () => {
 		expect(result.current.pair?.id).toBe('b')
 	})
 
+	it('keeps the next request when one is answered twice', async () => {
+		const { client, emit } = fakeClient()
+		Object.assign(client, { respondToPairRequest: vi.fn(async () => null) })
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		act(() => {
+			for (const id of ['a', 'b'])
+				emit({ kind: 'pairRequest', data: { id } } as unknown as CoreEvent)
+		})
+		// A double tap: both answers come from the same render.
+		const { respondToPair } = result.current
+		await act(async () => {
+			await respondToPair(true)
+			await respondToPair(true)
+		})
+		expect(result.current.pair?.id).toBe('b')
+	})
+
 	it('closes a pair request the core withdrew', () => {
 		const { client, emit } = fakeClient()
 		const wrapper = ({ children }: { children: ReactNode }) => (

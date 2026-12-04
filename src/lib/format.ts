@@ -12,7 +12,7 @@ export function formatFileSize(bytes: number): string {
 		value /= 1024
 		unit++
 	}
-	return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
+	return `${unit === 0 ? Math.round(value) : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
 }
 
 const KINDS = ['phone', 'tablet', 'browser'] as const
@@ -94,8 +94,4 @@ export function routeStatus(
 			? `${formatFileSize(transfer.bytesPerSecond)}/s`
 			: '…'
 	return `${routeLabel(route)} · ${speed}`
-}
-
-export async function copyText(text: string): Promise<void> {
-	await navigator.clipboard.writeText(text)
 }
