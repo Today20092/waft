@@ -15,8 +15,13 @@ const anchor = (version: string) => `v${version}`
 					<article aria-labelledby={`${anchor(r.version)}-title`}>
 						<header class="rel-head">
 							<h2 class="version" id={`${anchor(r.version)}-title`}>{r.version}</h2>
-							{i === 0 && <span class="chip latest">Latest</span>}
-							{r.prerelease && <span class="chip">Pre-release</span>}
+							{i === 0 && (
+								<span class="chip chip-fresh">
+									<Icon name="Sparkle" weight="duotone" />
+									Latest
+								</span>
+							)}
+							{r.prerelease && <span class="chip chip-caution">Pre-release</span>}
 							<time class="text-muted-foreground" datetime={r.date.toISOString()}>
 								{releaseDate.format(r.date)}
 							</time>
@@ -40,7 +45,7 @@ const anchor = (version: string) => `v${version}`
 				{
 					releases.map((r) => (
 						<li>
-							<a href={`#${anchor(r.version)}`}>
+							<a href={`#${anchor(r.version)}`} class:list={{ newest: r === releases[0] }}>
 								<span>{r.version}</span>
 								<time class="text-muted-foreground" datetime={r.date.toISOString()}>
 									{releaseDate.format(r.date)}
@@ -110,6 +115,17 @@ const anchor = (version: string) => `v${version}`
 			font-weight: 400;
 			font-size: 0.875rem;
 		}
+		/* The newest release wears the same mint dot as the timeline. */
+		.newest span::before {
+			content: '';
+			display: inline-block;
+			width: 0.5rem;
+			height: 0.5rem;
+			margin-right: 0.4rem;
+			border-radius: 50%;
+			background: var(--fresh);
+			vertical-align: 0.1em;
+		}
 	}
 
 	.timeline {
@@ -138,9 +154,15 @@ const anchor = (version: string) => `v${version}`
 				background: var(--border);
 				box-shadow: 0 0 0 4px var(--background);
 			}
-			/* Only the newest release gets the brand gradient. */
-			&:first-child::before {
-				background: var(--brand-gradient);
+			/* The newest release: a mint dot, and the line fades from mint into the rest. */
+			&:first-child {
+				border-image: linear-gradient(var(--fresh), var(--border) 60%) 1;
+				&::before {
+					background: var(--fresh);
+					box-shadow:
+						0 0 0 4px var(--background),
+						0 0 0 7px var(--fresh-tint);
+				}
 			}
 		}
 	}
@@ -155,10 +177,6 @@ const anchor = (version: string) => `v${version}`
 		font-size: clamp(1.375rem, 2.4vw, 1.75rem);
 		font-weight: 800;
 		font-variant-numeric: tabular-nums;
-	}
-	.latest {
-		background: color-mix(in oklab, var(--primary) 14%, var(--background));
-		color: var(--primary);
 	}
 	.rel-head time {
 		flex-basis: 100%;

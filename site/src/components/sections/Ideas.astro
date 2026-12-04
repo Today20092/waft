@@ -109,8 +109,25 @@ const columns: { key: string; title: string; hint: string; icon: IconName }[] = 
 		gap: 1rem;
 		align-items: start;
 	}
+	/* Each column has a tone, named in its heading and icon too, so colour is never the only cue:
+	   heard is neutral, planned is the brand periwinkle, building is amber, done is mint. */
 	.column {
 		padding: 1.25rem;
+		--tone-surface: var(--surface-tint);
+		--tone-text: var(--muted-foreground);
+		background: var(--tone-surface);
+	}
+	.planned {
+		--tone-surface: var(--primary-tint);
+		--tone-text: var(--on-primary-tint);
+	}
+	.building {
+		--tone-surface: var(--caution-tint);
+		--tone-text: var(--on-caution);
+	}
+	.done {
+		--tone-surface: var(--fresh-tint);
+		--tone-text: var(--on-fresh-tint);
 	}
 	h2,
 	summary {
@@ -124,21 +141,13 @@ const columns: { key: string; title: string; hint: string; icon: IconName }[] = 
 	}
 	.status {
 		font-size: 1.35rem;
-		color: var(--muted-foreground);
-	}
-	.planned .status,
-	.building .status {
-		color: var(--primary);
-	}
-	/* Done is the one landed state, so it gets the success colour. */
-	.done .status {
-		color: var(--success-foreground);
+		color: var(--tone-text, var(--muted-foreground));
 	}
 	.count {
 		margin-left: auto;
-		color: var(--muted-foreground);
+		color: var(--tone-text, var(--muted-foreground));
 		font-size: 0.9375rem;
-		font-weight: 600;
+		font-weight: 700;
 		font-variant-numeric: tabular-nums;
 	}
 	.hint {

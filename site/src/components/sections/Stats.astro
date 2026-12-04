@@ -35,7 +35,36 @@ const groups = [
 		],
 	},
 ] as const
+
+// The charts fill in from the same response: per day for the last 30 days, and per release.
+const noCounts = 'No counts yet. They start when people on 0.8.0-rc.4 or later allow the anonymous daily count.'
+const charts = [
+	{ key: 'users', title: 'People using Waft each day', empty: noCounts },
+	{ key: 'transfers', title: 'Transfers each day', empty: noCounts },
+	{ key: 'visitors', title: 'Website visitors each day', empty: 'No visits counted yet.' },
+	{ key: 'releases', title: 'Downloads by release', empty: 'Per-release counts arrive with the next GitHub sync.' },
+] as const
 ---
+
+<section class="trends" aria-labelledby="trends-title">
+	<h2 id="trends-title">Over time</h2>
+	<div class="charts">
+		{
+			charts.map((c) => (
+				<figure class:list={['chart', 'surface', c.key]}>
+					<figcaption>
+						<h3>{c.title}</h3>
+						<span class="total" data-total={c.key} />
+					</figcaption>
+					<div class="plot" data-plot={c.key} />
+					<p class="empty text-muted-foreground" data-empty={c.key} hidden>
+						{c.empty}
+					</p>
+				</figure>
+			))
+		}
+	</div>
+</section>
 
 <div class="stats" data-stats={`${site.api}/stats`}>
 	{
@@ -58,8 +87,26 @@ const groups = [
 <p class="updated text-muted-foreground" data-updated role="status"></p>
 
 <script>
+	import type { ChartPoint } from '@tanstack/charts'
+	import { areaY, barY, defineChart, lineY, mountChart } from '@tanstack/charts'
+	import { scaleBand } from '@tanstack/charts/scales/band'
+	import { scaleLinear } from '@tanstack/charts/scales/linear'
+	import { scalePoint } from '@tanstack/charts/scales/point'
+	import { tooltip } from '@tanstack/charts/tooltip'
+
+	interface Day {
+		day: string
+		users: number
+		transfers: number
+		bytes: number
+	}
 	interface Stats {
 		updated: string
+		history?: {
+			days: Day[]
+			visitors: { day: string; visits: number }[] | null
+			releases: { version: string; published: string; downloads: number }[] | null
+		}
 		users: { daily: Record<string, number>; weekly: Record<string, number> }
 		transfers: { week: number; failedWeek: number; total: number }
 		bytes: { week: number; total: number }
@@ -88,6 +135,75 @@ const groups = [
 		if (bytes < 1024 ** 3) return `${count.format(Math.round(bytes / 1024 ** 2))} MB`
 		const gb = bytes / 1024 ** 3
 		return gb >= 1000 ? `${count.format(Math.round(gb / 1024))} TB` : `${count.format(Math.round(gb))} GB`
+	}
+
+	const compact = new Intl.NumberFormat('en-GB', { notation: 'compact' })
+	const dayLabel = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+	const dayName = (day: string) => dayLabel.format(new Date(`${day}T00:00:00Z`))
+
+	const plot = (key: string) => document.querySelector<HTMLElement>(`[data-plot="${key}"]`)
+	const total = (key: string, text: string) => {
+		const el = document.querySelector(`[data-total="${key}"]`)
+		if (el) el.textContent = text
+	}
+	const empty = (key: string) => {
+		plot(key)?.setAttribute('hidden', '')
+		document.querySelector(`[data-empty="${key}"]`)?.removeAttribute('hidden')
+	}
+
+	/** One value per day as a line over a soft area. The API fills missing days with zeros, so
+	 * evenly spaced points (scalePoint) are honest and no time scale is needed. */
+	const daily = (key: string, label: string, all: { day: string; value: number }[] | undefined) => {
+		const el = plot(key)
+		const first = all?.findIndex((r) => r.value > 0) ?? -1
+		if (!el || !all || first < 0) return empty(key)
+		// Start at the first counted day (keeping a week at least), not with weeks of zeros from before it existed.
+		const rows = all.slice(Math.max(0, Math.min(first, all.length - 7)))
+		total(key, `${count.format(rows.reduce((sum, r) => sum + r.value, 0))} in ${rows.length} days`)
+		mountChart(el, {
+			definition: defineChart(({ width }) => ({
+				marks: [
+					areaY(rows, { id: `${key}-area`, x: 'day', y: 'value', fillOpacity: 0.16 }),
+					lineY(rows, { id: `${key}-line`, x: 'day', y: 'value', strokeWidth: 2.5 }),
+				],
+				scales: {
+					x: { scale: scalePoint<string>, axis: { ticks: { size: 0, format: dayName }, tickLabels: { thin: { priority: 'ends' } } } },
+					y: { scale: scaleLinear, nice: true, grid: true, axis: { ticks: { count: width < 420 ? 3 : 4, size: 0, format: compact.format } } },
+				},
+				tooltip: { use: tooltip, format: (p: ChartPoint) => `${dayName(String(p.xValue))}: ${count.format(Number(p.yValue))}` },
+			})),
+			height: 200,
+			initialWidth: 480,
+			ariaLabel: label,
+		})
+	}
+
+	/** Downloads per release, oldest to newest; the newest bar is mint, like "Latest" on What's new. */
+	const releases = (rows: { version: string; downloads: number }[] | null | undefined) => {
+		const el = plot('releases')
+		if (!el || !rows?.length) return empty('releases')
+		const newest = rows.at(-1)?.version
+		total('releases', `${count.format(rows.reduce((sum, r) => sum + r.downloads, 0))} in all`)
+		mountChart(el, {
+			definition: defineChart(({ width }) => ({
+				marks: [
+					barY(rows, {
+						x: 'version',
+						y: 'downloads',
+						fill: (r) => (r.version === newest ? 'var(--ts-chart-2)' : 'var(--ts-chart-1)'),
+						radius: { end: 4 },
+					}),
+				],
+				scales: {
+					x: { scale: () => scaleBand<string>().padding(0.3), axis: { ticks: { size: 0 } } },
+					y: { scale: scaleLinear, nice: true, grid: true, axis: { ticks: { count: width < 420 ? 3 : 4, size: 0, format: compact.format } } },
+				},
+				tooltip: { use: tooltip, format: (p: ChartPoint) => `${p.xValue}: ${count.format(Number(p.yValue))} downloads` },
+			})),
+			height: 200,
+			initialWidth: 480,
+			ariaLabel: 'Downloads by release',
+		})
 	}
 
 	const root = document.querySelector<HTMLElement>('[data-stats]')
@@ -130,17 +246,88 @@ const groups = [
 				)
 				set('visitors', s.websiteVisitorsWeek === null ? null : count.format(s.websiteVisitorsWeek))
 				set('stars', s.stars === null ? null : count.format(s.stars))
+				const days = s.history?.days
+				daily('users', 'People using Waft each day', days?.map((d) => ({ day: d.day, value: d.users })))
+				daily('transfers', 'Transfers each day', days?.map((d) => ({ day: d.day, value: d.transfers })))
+				daily('visitors', 'Website visitors each day', s.history?.visitors?.map((d) => ({ day: d.day, value: d.visits })))
+				releases(s.history?.releases)
 				const updated = document.querySelector('[data-updated]')
 				if (updated)
 					updated.textContent = `Updated ${new Date(s.updated).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}.`
 			})
 			.catch(() => {
+				for (const key of ['users', 'transfers', 'visitors', 'releases']) empty(key)
 				const updated = document.querySelector('[data-updated]')
 				if (updated) updated.textContent = "The numbers couldn't load. Try again in a minute."
 			})
 </script>
 
 <style>
+	.trends {
+		margin-bottom: clamp(2.5rem, 5vw, 3.5rem);
+	}
+	.charts {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+		gap: 1rem;
+	}
+	/* Each chart has one colour: periwinkle for the app, mint for transfers (files that
+	   landed), and the release chart pairs them so the newest release is mint. */
+	.chart {
+		margin: 0;
+		padding: 1.25rem 1.25rem 0.75rem;
+		color: var(--muted-foreground);
+		--ts-chart-1: var(--primary);
+		--ts-chart-2: var(--fresh);
+		--ts-chart-tooltip-background: var(--popover);
+		--ts-chart-tooltip-color: var(--popover-foreground);
+		--ts-chart-tooltip-border: 1px solid var(--border);
+		--ts-chart-tooltip-border-radius: var(--radius-lg);
+		--ts-chart-tooltip-shadow: var(--shadow-sheet);
+		--ts-chart-tooltip-font: 600 0.875rem/1.4 var(--font-sans);
+	}
+	.chart.transfers {
+		--ts-chart-1: var(--fresh);
+	}
+	figcaption {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.25rem 1rem;
+		margin-bottom: 0.75rem;
+		h3 {
+			margin: 0;
+			color: var(--foreground);
+			font-size: 1rem;
+			font-weight: 800;
+			letter-spacing: -0.01em;
+		}
+	}
+	.total {
+		font-size: 0.875rem;
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+	}
+	/* Holds the chart's height before the data arrives, so nothing below jumps. */
+	.plot {
+		min-height: 200px;
+		font-size: 0.8125rem;
+		font-variant-numeric: tabular-nums;
+	}
+	.empty {
+		display: grid;
+		place-items: center;
+		min-height: 8rem;
+		margin: 0;
+		padding: 0 1rem 0.5rem;
+		text-align: center;
+		font-size: 0.9375rem;
+		text-wrap: balance;
+		&[hidden] {
+			display: none;
+		}
+	}
 	.stats {
 		display: grid;
 		gap: clamp(2rem, 4vw, 3rem);

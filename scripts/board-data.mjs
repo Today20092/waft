@@ -55,6 +55,8 @@ for (const issue of issues)
 	}
 const { stargazers_count: stars } = await gh('')
 const releases = (await gh('/releases?per_page=100')).map((r) => ({
+	version: r.tag_name.replace(/^v/, ''),
+	published: r.published_at,
 	assets: r.assets.map((a) => ({
 		name: a.name,
 		download_count: a.download_count,

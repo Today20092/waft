@@ -288,3 +288,39 @@ export async function verifySignature(
 	const expected = `sha256=${[...mac].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 	return sameText(expected, header)
 }
+
+/** Every day from `from` to `to`, with zeros where nothing was counted, so charts don't skip days. */
+export function fillDays<T extends { day: string }>(
+	rows: readonly T[],
+	from: string,
+	to: string,
+	empty: Omit<T, 'day'>
+): T[] {
+	const byDay = new Map(rows.map((r) => [r.day, r]))
+	const out: T[] = []
+	for (
+		let d = new Date(`${from}T00:00:00Z`);
+		dayOf(d) <= to;
+		d = new Date(d.getTime() + 86_400_000)
+	)
+		out.push(byDay.get(dayOf(d)) ?? ({ ...empty, day: dayOf(d) } as T))
+	return out
+}
+
+/** Installer downloads per release, oldest first; releases sent before versions were included are left out. */
+export function downloadsByRelease(
+	releases: {
+		version?: string
+		published?: string | null
+		assets: { name: string; download_count: number }[]
+	}[]
+) {
+	return releases
+		.filter((r) => r.version && r.published)
+		.map((r) => ({
+			version: r.version as string,
+			published: r.published as string,
+			downloads: countDownloads([r]),
+		}))
+		.sort((a, b) => a.published.localeCompare(b.published))
+}

@@ -25,6 +25,20 @@
 	--page-width: 72rem;
 	--measure: 42rem;
 	--section-top: clamp(4rem, 10vw, 7.5rem);
+	/* Status colours on the site. Periwinkle (primary) is for actions and links; mint marks what
+	   is new or landed, amber what is unfinished. Each is a surface with its own text colour. */
+	--fresh: var(--brand-mint);
+	--on-fresh: var(--brand-ink);
+	--fresh-tint: color-mix(in oklab, var(--brand-mint) 16%, var(--background));
+	--on-fresh-tint: var(--success-surface-foreground);
+	--caution-tint: color-mix(in oklab, var(--warning) 24%, var(--background));
+	--on-caution: color-mix(
+		in oklab,
+		var(--warning-foreground) 70%,
+		var(--foreground)
+	);
+	--primary-tint: color-mix(in oklab, var(--primary) 14%, var(--background));
+	--on-primary-tint: color-mix(in oklab, var(--primary) 75%, var(--foreground));
 	/* Card edges: invisible on the light ground, needed on the dark one. */
 	--card-edge: transparent;
 	/* Device bezels in the illustrations. */
@@ -150,6 +164,12 @@
 @media (prefers-color-scheme: dark) {
 	:root:not([data-theme="light"]) {
 		--card-edge: var(--border);
+		--fresh-tint: color-mix(in oklab, var(--brand-mint) 14%, var(--background));
+		--on-fresh-tint: var(--success-foreground);
+		--caution-tint: color-mix(in oklab, var(--warning) 16%, var(--background));
+		--on-caution: var(--warning-foreground);
+		--primary-tint: color-mix(in oklab, var(--primary) 18%, var(--background));
+		--on-primary-tint: var(--primary);
 		--device: color-mix(
 			in oklab,
 			var(--muted-foreground) 35%,
@@ -346,6 +366,15 @@
 		letter-spacing: 0;
 		line-height: 1.6;
 		white-space: nowrap;
+	}
+	/* New: the one solid chip, so it is the first thing seen. */
+	.chip-fresh {
+		background: var(--fresh);
+		color: var(--on-fresh);
+	}
+	.chip-caution {
+		background: var(--caution-tint);
+		color: var(--on-caution);
 	}
 
 	/* Long-form text: the privacy policy, release notes. Works on Markdown output too. */

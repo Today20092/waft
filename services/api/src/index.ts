@@ -6,6 +6,8 @@ import {
 	boardFrom,
 	countDownloads,
 	dayOf,
+	downloadsByRelease,
+	fillDays,
 	findReplyToken,
 	type GitHubIssue,
 	issueFor,
@@ -181,7 +183,7 @@ async function websiteVisitors(env: Env, from: string, to: string) {
 	if (!env.CF_ANALYTICS_TOKEN || !env.WEB_ANALYTICS_SITE_TAG) return null
 	const query = `query($account: String!, $tag: String!, $from: Date!, $to: Date!) {
 		viewer { accounts(filter: { accountTag: $account }) {
-			rumPageloadEventsAdaptiveGroups(limit: 1, filter: { siteTag: $tag, date_geq: $from, date_leq: $to }) { sum { visits } }
+			rumPageloadEventsAdaptiveGroups(limit: 100, filter: { siteTag: $tag, date_geq: $from, date_leq: $to }, orderBy: [date_ASC]) { dimensions { date } sum { visits } }
 		} } }`
 	const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
 		method: 'POST',
@@ -207,15 +209,18 @@ async function websiteVisitors(env: Env, from: string, to: string) {
 		data?: {
 			viewer?: {
 				accounts?: {
-					rumPageloadEventsAdaptiveGroups?: { sum: { visits: number } }[]
+					rumPageloadEventsAdaptiveGroups?: {
+						dimensions: { date: string }
+						sum: { visits: number }
+					}[]
 				}[]
 			}
 		}
 	}
-	return (
-		data.data?.viewer?.accounts?.[0]?.rumPageloadEventsAdaptiveGroups?.[0]?.sum
-			.visits ?? 0
-	)
+	const days = (
+		data.data?.viewer?.accounts?.[0]?.rumPageloadEventsAdaptiveGroups ?? []
+	).map((g) => ({ day: g.dimensions.date, visits: g.sum.visits }))
+	return fillDays(days, from, to, { visits: 0 })
 }
 
 async function computeStats(env: Env) {
@@ -223,8 +228,10 @@ async function computeStats(env: Env) {
 	const yesterday = dayOf(new Date(now.getTime() - 86_400_000))
 	const week = lastFullWeek(now)
 	const sevenDaysAgo = dayOf(new Date(now.getTime() - 7 * 86_400_000))
+	// The charts on /stats show the last 30 full days.
+	const monthAgo = dayOf(new Date(now.getTime() - 30 * 86_400_000))
 
-	const [daily, weekly, recent, total] = await env.DB.batch([
+	const [daily, weekly, recent, total, perDay] = await env.DB.batch([
 		env.DB.prepare(
 			'SELECT platform, SUM(devices) AS n FROM daily WHERE day = ? GROUP BY platform'
 		).bind(yesterday),
@@ -238,6 +245,11 @@ async function computeStats(env: Env) {
 		env.DB.prepare(
 			'SELECT SUM(ok) AS ok, TOTAL(bytes_direct) + TOTAL(bytes_relay) AS bytes FROM daily'
 		),
+		env.DB.prepare(
+			`SELECT day, SUM(devices) AS users, SUM(ok) AS transfers,
+			        TOTAL(bytes_direct) + TOTAL(bytes_relay) AS bytes
+			 FROM daily WHERE day BETWEEN ? AND ? GROUP BY day`
+		).bind(monthAgo, yesterday),
 	])
 	const byPlatform = (rows: unknown[]) =>
 		Object.fromEntries(
@@ -252,7 +264,7 @@ async function computeStats(env: Env) {
 
 	const [snapshot, visitors] = await Promise.all([
 		githubSnapshot(env),
-		websiteVisitors(env, sevenDaysAgo, yesterday).catch((e) => {
+		websiteVisitors(env, monthAgo, yesterday).catch((e) => {
 			console.error('web analytics failed', e)
 			return null
 		}),
@@ -280,14 +292,33 @@ async function computeStats(env: Env) {
 			// Hand-maintained until Play's install reports are wired up (docs/feedback.md).
 			play: Number(env.PLAY_INSTALLS) || null,
 		},
-		websiteVisitorsWeek: visitors,
+		websiteVisitorsWeek: visitors
+			? visitors
+					.filter((d) => d.day >= sevenDaysAgo)
+					.reduce((sum, d) => sum + d.visits, 0)
+			: null,
 		stars: snapshot?.stars ?? null,
+		history: {
+			days: fillDays(
+				perDay.results as {
+					day: string
+					users: number
+					transfers: number
+					bytes: number
+				}[],
+				monthAgo,
+				yesterday,
+				{ users: 0, transfers: 0, bytes: 0 }
+			),
+			visitors,
+			releases: snapshot ? downloadsByRelease(snapshot.releases) : null,
+		},
 	}
 }
 
 async function stats(request: Request, env: Env, ctx: ExecutionContext) {
 	const cache = caches.default
-	const key = new Request(new URL('/stats', request.url).toString())
+	const key = new Request(new URL('/stats?v=2', request.url).toString())
 	const hit = await cache.match(key)
 	if (hit) return hit
 	const res = json(await computeStats(env), 200, {
@@ -330,7 +361,11 @@ async function inbox(request: Request, env: Env) {
 interface GitHubSnapshot {
 	issues: (GitHubIssue & { reason?: string })[]
 	stars: number
-	releases: { assets: { name: string; download_count: number }[] }[]
+	releases: {
+		version?: string
+		published?: string | null
+		assets: { name: string; download_count: number }[]
+	}[]
 }
 
 async function githubSnapshot(env: Env) {
