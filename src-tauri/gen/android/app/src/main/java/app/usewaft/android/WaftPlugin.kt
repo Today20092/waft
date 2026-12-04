@@ -96,6 +96,9 @@ private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
  * files, and the background presence service.
  */
 @TauriPlugin
+/** The desktop updater's feed; its `version` is the newest stable release. */
+private const val FEED = "https://github.com/Today20092/waft/releases/latest/download/latest.json"
+
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
@@ -378,6 +381,38 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** A name the core accepts as one path part. */
   private fun plain(name: String) = name.replace('/', '_').replace('\\', '_')
+
+  /**
+   * The newest version in the release feed, for installs Play doesn't update.
+   * Resolves with no `version` for a Play install. Reads off the main thread.
+   */
+  @Command
+  fun latestVersion(invoke: Invoke) {
+    val installer = try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        activity.packageManager.getInstallSourceInfo(activity.packageName).installingPackageName
+      else @Suppress("DEPRECATION") activity.packageManager.getInstallerPackageName(activity.packageName)
+    } catch (e: Exception) {
+      null
+    }
+    if (installer == "com.android.vending") {
+      invoke.resolve(JSObject())
+      return
+    }
+    Thread {
+      try {
+        val connection = java.net.URL(FEED).openConnection() as java.net.HttpURLConnection
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 10_000
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        val response = JSObject()
+        response.put("version", JSONObject(body).getString("version"))
+        invoke.resolve(response)
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "could not read the release feed")
+      }
+    }.start()
+  }
 
   /** Opens a content URI to send; Rust takes ownership of the descriptor. */
   @Command

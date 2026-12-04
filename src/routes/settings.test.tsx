@@ -24,8 +24,18 @@ const settle = () => act(async () => {})
 // jsdom has no PointerEvent; Base UI's Switch builds one on click.
 globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
 
+const newer = (version: string, downloadUrl: string | null = null) => ({
+	version,
+	available: true,
+	downloadUrl,
+})
+
 async function openSettings(
-	update: { version: string } | null,
+	update: {
+		version: string
+		available: boolean
+		downloadUrl: string | null
+	} | null,
 	installUpdate = vi.fn(async () => null),
 	setOpenAtLogin = vi.fn(async (on: boolean) => on)
 ) {
@@ -64,7 +74,7 @@ describe('Settings updates', () => {
 	})
 
 	it('offers a newer version and installs it on request', async () => {
-		const { installUpdate } = await openSettings({ version: '0.9.0' })
+		const { installUpdate } = await openSettings(newer('0.9.0'))
 
 		expect(screen.getByText(/Update available/)).not.toBeNull()
 		expect(screen.getByText(/0\.9\.0/)).not.toBeNull()
@@ -72,9 +82,14 @@ describe('Settings updates', () => {
 		expect(installUpdate).toHaveBeenCalledOnce()
 	})
 
-	it('says nothing when Waft is up to date', async () => {
-		await openSettings(null)
+	it('says when Waft is up to date', async () => {
+		await openSettings({
+			version: '0.8.0',
+			available: false,
+			downloadUrl: null,
+		})
 
+		expect(screen.getByText(/Up to date/)).not.toBeNull()
 		expect(screen.queryByText(/Update available/)).toBeNull()
 		expect(
 			screen.queryByRole('button', { name: 'Restart to update' })
@@ -83,9 +98,28 @@ describe('Settings updates', () => {
 
 	it('does not look for updates in a browser tab', async () => {
 		platform.desktop = false
-		const { checkForUpdate } = await openSettings({ version: '0.9.0' })
+		const { checkForUpdate } = await openSettings(newer('0.9.0'))
 
 		expect(checkForUpdate).not.toHaveBeenCalled()
+		expect(screen.queryByText(/Update available/)).toBeNull()
+	})
+
+	it('offers a download, not a restart, for an install updated by hand', async () => {
+		const { installUpdate } = await openSettings(
+			newer('0.9.0', 'https://github.com/Today20092/waft/releases/latest')
+		)
+
+		expect(screen.getByRole('button', { name: 'Download' })).not.toBeNull()
+		expect(
+			screen.queryByRole('button', { name: 'Restart to update' })
+		).toBeNull()
+		expect(installUpdate).not.toHaveBeenCalled()
+	})
+
+	it('shows no update state where nothing is checked', async () => {
+		await openSettings(null)
+
+		expect(screen.queryByText(/Up to date/)).toBeNull()
 		expect(screen.queryByText(/Update available/)).toBeNull()
 	})
 })

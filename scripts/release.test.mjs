@@ -130,6 +130,7 @@ describe('release feed', () => {
 	const FILES = {
 		'nsis/Waft_0.9.0_x64-setup.exe': 'sig-windows',
 		'appimage/Waft_0.9.0_amd64.AppImage': 'sig-linux',
+		'deb/Waft_0.9.0_amd64.deb': 'sig-deb',
 		'macos/Waft.app.tar.gz': 'sig-macos',
 	}
 	let dir
@@ -161,6 +162,15 @@ describe('release feed', () => {
 			'linux-x86_64': {
 				signature: 'sig-linux',
 				url: `${BASE}/Waft_0.9.0_amd64.AppImage`,
+			},
+			'linux-x86_64-appimage': {
+				signature: 'sig-linux',
+				url: `${BASE}/Waft_0.9.0_amd64.AppImage`,
+			},
+			// A .deb install updates with a .deb, not the AppImage.
+			'linux-x86_64-deb': {
+				signature: 'sig-deb',
+				url: `${BASE}/Waft_0.9.0_amd64.deb`,
 			},
 			// One universal app serves both Macs.
 			'darwin-aarch64': {

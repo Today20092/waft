@@ -53,6 +53,20 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 
 iPhone and iPad are planned.
 
+### From the command line
+
+```sh
+winget install Waft.Waft                   # Windows
+choco install waft                         # Windows, Chocolatey
+brew install --cask today20092/tap/waft    # macOS
+```
+
+winget and Chocolatey list stable releases only, so they start with Waft 0.8.0. The Homebrew tap has the newest build now.
+
+### Updates
+
+The desktop app updates itself: when a new version is out, it says so at launch and in Settings, and **Restart to update** installs it. Installs from Google Play update through Play. An APK installed by hand shows **Download** for the new version, or let [Obtainium](https://github.com/ImranR98/Obtainium) update it. [How each install updates](docs/releasing.md#updates).
+
 ## Screenshots
 
 <p align="center">

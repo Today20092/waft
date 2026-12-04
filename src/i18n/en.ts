@@ -340,6 +340,8 @@ export const en = {
 	'settingsScreen.version': 'Version',
 	'settingsScreen.updateAvailable': 'Update available: {version}',
 	'settingsScreen.updateRestart': 'Restart to update',
+	'settingsScreen.updateDownload': 'Download',
+	'settingsScreen.upToDate': 'Up to date',
 	'settingsScreen.updating': 'Updating…',
 	'settingsScreen.updateFailed': "Couldn't update",
 	'webPromo.notice':

@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { Outlet } from 'react-router-dom'
 import { CorePrompts } from '@/components/sections/CorePrompts'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
+import { UpdateNotice } from '@/components/sections/UpdateNotice'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
@@ -57,6 +58,7 @@ export function RootLayout() {
 						<MotionConfig transition={spring.snappy} reducedMotion="user">
 							<CorePrompts />
 							<ExternalLinks />
+							<UpdateNotice />
 							<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
 								<Outlet />
 							</div>

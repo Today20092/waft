@@ -76,7 +76,10 @@ function notes(androidSigned) {
 // The updater feed (`latest.json`): which signed bundle updates which platform.
 const BUNDLES = [
 	[/-setup\.exe$/, ['windows-x86_64']],
-	[/\.AppImage$/, ['linux-x86_64']],
+	// The updater asks for `{os}-{arch}-{bundle}` first, so a .deb install gets
+	// a .deb (installed with dpkg), not the AppImage it can't install.
+	[/\.AppImage$/, ['linux-x86_64', 'linux-x86_64-appimage']],
+	[/\.deb$/, ['linux-x86_64-deb']],
 	// One universal app serves both Macs.
 	[/\.app\.tar\.gz$/, ['darwin-aarch64', 'darwin-x86_64']],
 ]

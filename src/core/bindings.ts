@@ -65,10 +65,11 @@ export const commands = {
 	/**  Opens Windows' "Allow an app through the firewall" page. */
 	openFirewallSettings: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("open_firewall_settings", undefined, options)),
 	/**
-	 *  Whether the feed has a newer version. Failing to reach it is an error the
-	 *  UI ignores: offline, or before the first release publishes a feed.
+	 *  Whether the feed has a newer version, or `None` where this install isn't
+	 *  checked (Play, the App Store). Failing to reach the feed is an error the
+	 *  UI ignores: offline, or before the first stable release publishes one.
 	 */
-	checkForUpdate: (options?: InvokeOptions) => typedError<UpdateInfo | null, CoreError>(__TAURI_INVOKE("check_for_update", undefined, options)),
+	checkForUpdate: (options?: InvokeOptions) => typedError<UpdateInfo_Serialize | null, CoreError>(__TAURI_INVOKE("check_for_update", undefined, options)),
 	/**
 	 *  Downloads the newer version, verifies its signature, installs it and
 	 *  restarts. The installer needs the same key as the one in `tauri.conf.json`.
@@ -769,9 +770,27 @@ export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } |
 /**  A link share reached its time limit and stopped serving. */
 { kind: "expired" } | { kind: "failed"; error: CoreError };
 
-/**  A newer version that can be installed. */
-export type UpdateInfo = {
+/**  The feed's answer: the newest version, and whether it's newer than this one. */
+export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;
+
+/**  The feed's answer: the newest version, and whether it's newer than this one. */
+export type UpdateInfo_Deserialize = {
+	/**  The newest version; this app's own when it is up to date. */
 	version: string,
+	/**  The newest version is newer than this app. */
+	available: boolean,
+	/**  Set when the update is downloaded by hand rather than installed in place. */
+	downloadUrl?: string | null,
+};
+
+/**  The feed's answer: the newest version, and whether it's newer than this one. */
+export type UpdateInfo_Serialize = {
+	/**  The newest version; this app's own when it is up to date. */
+	version: string,
+	/**  The newest version is newer than this app. */
+	available: boolean,
+	/**  Set when the update is downloaded by hand rather than installed in place. */
+	downloadUrl: string | null,
 };
 
 /* Tauri Specta runtime */

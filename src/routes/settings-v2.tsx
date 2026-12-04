@@ -2,6 +2,10 @@ import { CheckIcon } from '@phosphor-icons/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
+import {
+	applyUpdate,
+	updateActionKey,
+} from '@/components/sections/UpdateNotice'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -13,6 +17,7 @@ import {
 	type UpdateInfo,
 	useClient,
 	useSettings,
+	useUpdate,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
@@ -58,31 +63,20 @@ const THEME_LABELS = {
 } as const
 
 /**
- * A newer version, once the feed has one. The check fails quietly: offline, or
- * before the first release has published a feed. The desktop app only.
+ * A newer version, once the feed has one: installed in place on desktop,
+ * downloaded on Android outside Play. The check fails quietly: offline, or
+ * before the first stable release has published a feed.
  */
-function UpdateRow() {
+function UpdateRow({ update }: { update: UpdateInfo | null }) {
 	const { t } = useTranslation()
 	const client = useClient()
-	const [update, setUpdate] = useState<UpdateInfo | null>(null)
 	const [installing, setInstalling] = useState(false)
 
-	useEffect(() => {
-		if (!IS_TAURI || IS_MOBILE) return
-		let current = true
-		client.checkForUpdate().then(
-			(found) => current && setUpdate(found),
-			() => {}
-		)
-		return () => {
-			current = false
-		}
-	}, [client])
-
-	if (!update) return null
+	if (!update?.available) return null
 	const install = () => {
-		setInstalling(true)
-		client.installUpdate().catch((e) => {
+		// A download only opens the browser, so the button stays usable.
+		if (!update.downloadUrl) setInstalling(true)
+		applyUpdate(client, update).catch((e) => {
 			setInstalling(false)
 			toastManager.add({
 				title: t('settingsScreen.updateFailed'),
@@ -102,9 +96,7 @@ function UpdateRow() {
 				disabled={installing}
 				onClick={install}
 			>
-				{installing
-					? t('settingsScreen.updating')
-					: t('settingsScreen.updateRestart')}
+				{installing ? t('settingsScreen.updating') : t(updateActionKey(update))}
 			</Button>
 		</div>
 	)
@@ -204,6 +196,7 @@ const ACCENT_LABELS = {
 /** Version and project links. */
 function About() {
 	const { t } = useTranslation()
+	const update = useUpdate()
 	return (
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
 			<div className={ROW}>
@@ -212,9 +205,10 @@ function About() {
 				</span>
 				<span className="text-muted-foreground text-sm tabular-nums">
 					{version}
+					{update && !update.available && ` · ${t('settingsScreen.upToDate')}`}
 				</span>
 			</div>
-			<UpdateRow />
+			<UpdateRow update={update} />
 			{IS_WEB && (
 				<div className="px-4 py-3.5">
 					<p className="text-muted-foreground text-sm">
