@@ -20,22 +20,16 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      ui: ${{ github.event_name == 'push' || steps.filter.outputs.ui == 'true' }}
+      ui: ${{ github.event_name == 'push' || steps.ui.outputs.ui == 'true' }}
       rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust == 'true' }}
       android: ${{ github.event_name == 'push' || steps.filter.outputs.android == 'true' }}
     steps:
       - uses: actions/checkout@v4
+      # Two steps: predicate-quantifier applies to every filter in a step.
       - uses: dorny/paths-filter@v3
         id: filter
         with:
-          predicate-quantifier: every
           filters: |
-            ui:
-              - '**'
-              - '!docs/**'
-              - '!**/*.md'
-              - '!crates/**'
-              - '!Cargo.*'
             rust:
               - '{crates,src-tauri}/**'
               - '{Cargo.toml,Cargo.lock,rust-toolchain.toml}'
@@ -45,6 +39,17 @@ jobs:
               - '{crates,src-tauri}/**'
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - '.github/workflows/ci.yml'
+      - uses: dorny/paths-filter@v3
+        id: ui
+        with:
+          predicate-quantifier: every
+          filters: |
+            ui:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+              - '!crates/**'
+              - '!Cargo.*'
 
   ui:
     needs: changes
