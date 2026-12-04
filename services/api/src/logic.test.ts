@@ -198,6 +198,30 @@ test('board: plain titles, furthest column wins, closed and pull requests skippe
 		[2]
 	)
 	assert.equal(board.done.length, 0)
+	const voted = boardFrom(
+		[
+			issue(6, ['heard']),
+			issue(7, ['heard'], { votes: 3 }),
+			issue(8, ['heard'], { votes: -2 }),
+			issue(9, ['heard'], { votes: 3 }),
+			issue(10, ['done'], { votes: 1 }),
+			issue(11, ['done'], { votes: 9 }),
+		],
+		'x/y'
+	)
+	assert.deepEqual(
+		voted.heard.map((c) => [c.number, c.votes]),
+		[
+			[7, 3],
+			[9, 3],
+			[6, 0],
+			[8, 0],
+		]
+	)
+	assert.deepEqual(
+		voted.done.map((c) => c.number),
+		[10, 11]
+	)
 })
 
 test('bearer secrets: none set, wrong or missing header never pass', () => {

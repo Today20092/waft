@@ -118,7 +118,7 @@ import { site } from '@/data/site'
 		button.disabled = false
 		if (response?.ok) {
 			form.reset()
-			say('Thanks! Your message is on its way to us.')
+			say('Thanks! We read every message. Ideas we take on appear on the board.')
 		} else if (response?.status === 400 && (await response.json().catch(() => null))?.error === 'email') {
 			say(BAD_EMAIL, true)
 		} else if (response?.status === 429) {

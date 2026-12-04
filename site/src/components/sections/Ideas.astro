@@ -14,7 +14,7 @@ const columns: [key: string, title: string, hint: string, icon: IconName][] = [
 ---
 
 <div class="ideas">
-	<div class="board" data-ideas={`${site.api}/ideas`}>
+	<div class="board" data-ideas>
 		{
 			columns.map(([key, title, hint, icon]) => (
 				<section class:list={['column', key]} aria-labelledby={`col-${key}`}>
@@ -49,25 +49,20 @@ const columns: [key: string, title: string, hint: string, icon: IconName][] = [
 	<div class="ask">
 		<h2>Not on the board?</h2>
 		<p class="text-muted-foreground">
-			Tell us what you'd like or what went wrong. In the app, it's under Settings → Help &amp; feedback.
+			Tell us what you'd like or what went wrong. In the app, it's under Settings → Help &amp; feedback. We read
+			every idea, and the ones we take on appear on this board.
 		</p>
 		<a class="button" href="/feedback">Suggest an idea or report a problem <Icon name="ArrowRight" /></a>
 	</div>
 	<p class="text-muted-foreground source">
 		The board is built from <a href={`${site.repo}/issues`}>Waft's public issues</a>. Each card opens its issue on
-		GitHub.
+		GitHub, where you can vote with a 👍 or comment. Cards with the most votes come first.
 	</p>
 	<template id="idea-link-icon"><Icon name="ArrowUpRight" /></template>
 </div>
 
 <script>
-	interface Card {
-		number: number
-		title: string
-		url: string
-		reason?: string
-	}
-	type Board = Record<'heard' | 'planned' | 'building' | 'done' | 'notDoing', Card[]>
+	import { type Board, type Card, loadBoard } from '@/data/board'
 
 	// Done grows forever; the board leads with what's coming, so only the newest few show.
 	const DONE_SHOWN = 5
@@ -91,7 +86,8 @@ const columns: [key: string, title: string, hint: string, icon: IconName][] = [
 			link.append(reason)
 		}
 		const label = document.createElement('span')
-		label.textContent = ` #${card.number} on GitHub` // the space keeps the accessible name readable
+		const votes = card.votes ? ` ${card.votes} ${card.votes === 1 ? 'vote' : 'votes'} ·` : ''
+		label.textContent = `${votes} #${card.number} on GitHub` // the space keeps the accessible name readable
 		const arrow = icon?.content.cloneNode(true) ?? ''
 		if (quiet) {
 			// Done is a quiet list: the arrow alone marks the link, the label stays for screen
@@ -140,9 +136,8 @@ const columns: [key: string, title: string, hint: string, icon: IconName][] = [
 		if (notDoing) notDoing.hidden = !board.notDoing.length
 	}
 
-	if (root?.dataset.ideas)
-		fetch(root.dataset.ideas)
-			.then((res) => (res.ok ? (res.json() as Promise<Board>) : Promise.reject(res.status)))
+	if (root)
+		loadBoard()
 			.then(fill)
 			.catch(() => {
 				for (const list of root.querySelectorAll('[data-column]')) {

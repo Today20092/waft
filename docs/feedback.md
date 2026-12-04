@@ -21,6 +21,8 @@ How it gets there depends on which secret the Worker has:
 1. Read new issues in `waft-feedback`. Close spam and duplicates as "not planned"; no email goes out.
 2. To make one public, use **Transfer issue** (the issue's right-hand sidebar) to `Today20092/waft`. Edit out anything personal first. The reply token in the body moves with it, so the done email still works.
 3. On the public repo, add a board label: `heard`, `planned`, `building`, `done` or `not-doing`. usewaft.app/ideas shows issues with these labels within a minute or so: the `Board data` workflow (`.github/workflows/board.yml`, running `scripts/board-data.mjs`) sends them to the Worker on every issue change and hourly, because GitHub rate-limits its API from Cloudflare's shared addresses, with conventional prefixes like `feat(ios):` dropped from titles. An issue with several board labels shows in the furthest column. A `not-doing` card shows the first line of the issue's last comment as its reason.
+   The issues are the roadmap's only source: the board, "Coming next" on the homepage and on What's new, all read `api.usewaft.app/ideas` (`site/src/data/board.ts`). To add or move a feature, change its label; nothing on the site is edited.
+   Votes are 👍 reactions on the issue. Open columns are sorted by them, most first (`boardFrom` in `services/api/src/logic.ts`). Reactions don't fire issue events, so new votes show after the hourly run.
 4. When it ships, close the issue as **completed**. If the reporter left an email, the Worker sends one "it's done" email and deletes the address.
 
 When the inbox gets busy, the same flow scales: transfer more, or point `INBOX_REPO` at the public repo once reports no longer need screening.
