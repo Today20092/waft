@@ -388,8 +388,10 @@ export const en = {
 	'feedback.checkFailed':
 		"The spam check didn't load. Reload the page and try again.",
 	'feedback.reportThis': 'Report this',
-	'feedback.sendFailed': 'Sending failed: {error}',
-	'feedback.receiveFailed': 'Receiving failed: {error}',
+	'feedback.sendFailed': 'Sending failed.',
+	'feedback.receiveFailed': 'Receiving failed.',
+	'feedback.badEmail':
+		'Check the email address. It should look like name@example.com.',
 	'crash.title': 'Waft closed unexpectedly last time',
 	'crash.description':
 		'Send a report? This is exactly what we’d receive. Nothing is sent unless you tap Send report.',

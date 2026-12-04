@@ -1,4 +1,5 @@
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -10,10 +11,27 @@ import { CoreProvider, type WaftClient } from '@/core'
 import { version } from '../../../package.json'
 import { FeedbackProvider, ReportThis } from './FeedbackSheet'
 
+const platform = vi.hoisted(() => ({ web: false }))
 vi.mock('@/lib/platform', async (original) => ({
 	...(await original<typeof import('@/lib/platform')>()),
-	IS_TAURI: true,
-	IS_WEB: false,
+	get IS_TAURI() {
+		return !platform.web
+	},
+	get IS_WEB() {
+		return platform.web
+	},
+}))
+
+// Each rendered Turnstile widget hands its callback here; a test passes a token.
+const widgets = vi.hoisted(() => [] as ((token: string) => void)[])
+vi.mock('@/lib/turnstile', () => ({
+	loadTurnstile: async () => ({
+		render: (_: HTMLElement, options: { callback: (t: string) => void }) => {
+			widgets.push(options.callback)
+			return String(widgets.length)
+		},
+		remove: () => {},
+	}),
 }))
 
 // jsdom has no PointerEvent; Base UI's Checkbox builds one on click.
@@ -41,6 +59,8 @@ describe('FeedbackSheet', () => {
 	afterEach(() => {
 		cleanup()
 		vi.unstubAllGlobals()
+		platform.web = false
+		widgets.length = 0
 	})
 
 	it('sends the report as JSON without an unticked diagnostic', async () => {
@@ -89,7 +109,8 @@ describe('FeedbackSheet', () => {
 		const message = (await screen.findByLabelText(
 			'Your message'
 		)) as HTMLTextAreaElement
-		expect(message.value).toMatch(/^Sending failed: /)
+		// A fixed sentence: reason text can quote file names.
+		expect(message.value).toBe('Sending failed.')
 		await waitFor(() =>
 			expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty(
 				'disabled',
@@ -98,5 +119,32 @@ describe('FeedbackSheet', () => {
 		)
 		fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 		await screen.findByText(/Try again in a minute/)
+	})
+
+	it('in a browser, sends a fresh Turnstile token each time', async () => {
+		platform.web = true
+		const fetch = vi.fn(async () => new Response('{}', { status: 502 }))
+		vi.stubGlobal('fetch', fetch)
+		renderSheet()
+		fireEvent.click(screen.getByRole('button', { name: 'Report this' }))
+		const send = () => screen.getByRole('button', { name: 'Send' })
+		await waitFor(() => expect(widgets).toHaveLength(1))
+		expect(send()).toHaveProperty('disabled', true)
+		act(() => widgets[0]?.('first'))
+		fireEvent.click(send())
+		await screen.findByText(/Couldn't send/)
+
+		// The used token is gone: Send waits for the remounted widget's new one.
+		await waitFor(() => expect(widgets).toHaveLength(2))
+		expect(send()).toHaveProperty('disabled', true)
+		act(() => widgets[1]?.('second'))
+		fireEvent.click(send())
+		await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+		const tokens = fetch.mock.calls.map(
+			(call) =>
+				JSON.parse((call as unknown as [string, RequestInit])[1].body as string)
+					.turnstile
+		)
+		expect(tokens).toEqual(['first', 'second'])
 	})
 })

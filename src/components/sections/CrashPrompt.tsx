@@ -11,8 +11,7 @@ import {
 } from '@/components/ui/drawer'
 import { useClient } from '@/core'
 import { useTranslation } from '@/i18n'
-import { sendFeedback } from '@/lib/feedback'
-import { asDiagnostics, useDiagnostics } from './FeedbackSheet'
+import { type FeedbackResult, sendFeedback } from '@/lib/feedback'
 
 /**
  * After a crash: asks once, on launch, whether to send the crash note, showing
@@ -22,8 +21,9 @@ export function CrashPrompt() {
 	const { t } = useTranslation()
 	const client = useClient()
 	const [note, setNote] = useState<string | null>(null)
-	const [status, setStatus] = useState<'idle' | 'sending' | 'failed'>('idle')
-	const items = useDiagnostics(note != null)
+	const [status, setStatus] = useState<'idle' | 'sending' | FeedbackResult>(
+		'idle'
+	)
 
 	useEffect(() => {
 		client.pendingCrash().then(setNote, () => {})
@@ -40,10 +40,9 @@ export function CrashPrompt() {
 			kind: 'crash',
 			source: 'app',
 			message: note.slice(0, 20000),
-			diagnostics: asDiagnostics(items),
 		})
 		if (result === 'sent') dismiss()
-		else setStatus('failed')
+		else setStatus(result)
 	}
 
 	return (
@@ -61,13 +60,16 @@ export function CrashPrompt() {
 				<DrawerPanel className="flex flex-col gap-3">
 					<pre className="wrap-anywhere whitespace-pre-wrap rounded-2xl bg-muted/60 p-4 font-mono text-xs">
 						{note}
-						{items.map((item) => `\n${item.label}: ${item.text}`).join('')}
 					</pre>
 					<p
 						role="status"
 						className="text-destructive-foreground text-sm empty:hidden"
 					>
-						{status === 'failed' ? t('feedback.failed') : ''}
+						{status === 'slowDown'
+							? t('feedback.slowDown')
+							: status === 'failed' || status === 'badEmail'
+								? t('feedback.failed')
+								: ''}
 					</p>
 				</DrawerPanel>
 				<DrawerFooter className="flex-row *:flex-1 *:rounded-full">

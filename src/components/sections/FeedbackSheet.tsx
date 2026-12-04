@@ -22,10 +22,11 @@ import {
 import { Input } from '@/components/ui/input'
 import { Radio, RadioGroup } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
-import { type CoreError, describeError, type Method, useClient } from '@/core'
+import { type CoreError, type Method, useClient } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
 import {
 	describeDevice,
+	EMAIL,
 	type FeedbackResult,
 	PRIVACY_URL,
 	sendFeedback,
@@ -45,7 +46,7 @@ export type FeedbackPrefill = {
 }
 
 /** One thing attached to a report: `text` is shown, `value` is sent under `key`. */
-export type DiagnosticItem = {
+type DiagnosticItem = {
 	key: string
 	label: string
 	text: string
@@ -69,10 +70,7 @@ const METHODS: Record<Method, MessageKey> = {
  * What a report may carry: the app version, the device, how recent transfers
  * connected and recent error codes. Never names, keys or addresses.
  */
-export function useDiagnostics(
-	active: boolean,
-	errorKind?: string
-): DiagnosticItem[] {
+function useDiagnostics(active: boolean, errorKind?: string): DiagnosticItem[] {
 	const { t } = useTranslation()
 	const client = useClient()
 	const [items, setItems] = useState<DiagnosticItem[]>([])
@@ -134,7 +132,7 @@ export function useDiagnostics(
 	return items
 }
 
-export const asDiagnostics = (items: DiagnosticItem[]) =>
+const asDiagnostics = (items: DiagnosticItem[]) =>
 	Object.fromEntries(items.map((item) => [item.key, item.value]))
 
 const FeedbackContext = createContext<(prefill?: FeedbackPrefill) => void>(
@@ -194,6 +192,8 @@ export function FeedbackForm({
 	const [removed, setRemoved] = useState<Set<string>>(new Set())
 	const [token, setToken] = useState<string>()
 	const [status, setStatus] = useState<Status>('idle')
+	// A Turnstile token works once: each failed send remounts the widget for a new one.
+	const [attempt, setAttempt] = useState(0)
 	const items = useDiagnostics(true, prefill.errorKind)
 
 	const sending = status === 'sending'
@@ -203,6 +203,7 @@ export function FeedbackForm({
 	const submit = async (event: React.FormEvent) => {
 		event.preventDefault()
 		if (!canSend) return
+		if (email.trim() && !EMAIL.test(email.trim())) return setStatus('badEmail')
 		setStatus('sending')
 		const result = await sendFeedback({
 			kind,
@@ -213,6 +214,10 @@ export function FeedbackForm({
 			turnstile: token,
 		})
 		setStatus(result)
+		if (result !== 'sent' && IS_WEB) {
+			setToken(undefined)
+			setAttempt((n) => n + 1)
+		}
 	}
 
 	if (status === 'sent')
@@ -291,6 +296,8 @@ export function FeedbackForm({
 							autoComplete="email"
 							autoCapitalize="none"
 							spellCheck={false}
+							pattern={EMAIL.source.slice(1, -1)}
+							aria-invalid={status === 'badEmail' || undefined}
 							aria-describedby={`${id}-email-hint`}
 							value={email}
 							onChange={(e) => setEmail(e.target.value)}
@@ -353,7 +360,7 @@ export function FeedbackForm({
 						</a>
 					</p>
 
-					{IS_WEB && <TurnstileWidget onToken={setToken} />}
+					{IS_WEB && <TurnstileWidget key={attempt} onToken={setToken} />}
 
 					<p
 						role="status"
@@ -361,9 +368,11 @@ export function FeedbackForm({
 					>
 						{status === 'slowDown'
 							? t('feedback.slowDown')
-							: status === 'failed'
-								? t('feedback.failed')
-								: ''}
+							: status === 'badEmail'
+								? t('feedback.badEmail')
+								: status === 'failed'
+									? t('feedback.failed')
+									: ''}
 					</p>
 				</form>
 			</DrawerPanel>
@@ -424,32 +433,38 @@ function TurnstileWidget({
 	)
 }
 
-/** "Report this" on a failed transfer: opens the sheet with the error filled in. */
+/**
+ * "Report this" on a failed transfer: opens the sheet with a fixed sentence and
+ * the error's kind as a removable diagnostic. Never the reason text, which can
+ * quote file names. `onOpen` closes a drawer it sits in first, so the sheet
+ * never stacks on another modal.
+ */
 export function ReportThis({
 	what,
 	error,
+	onOpen,
 }: {
 	what: 'send' | 'receive'
 	error: CoreError | string
+	onOpen?: () => void
 }) {
 	const { t } = useTranslation()
 	const open = useFeedback()
-	const text = typeof error === 'string' ? error : describeError(error)
 	return (
 		<Button
 			variant="ghost"
 			size="sm"
 			className="rounded-full"
-			onClick={() =>
+			onClick={() => {
+				onOpen?.()
 				open({
 					kind: 'bug',
 					message: t(
-						what === 'send' ? 'feedback.sendFailed' : 'feedback.receiveFailed',
-						{ error: text }
+						what === 'send' ? 'feedback.sendFailed' : 'feedback.receiveFailed'
 					),
 					errorKind: typeof error === 'string' ? undefined : error.kind,
 				})
-			}
+			}}
 		>
 			{t('feedback.reportThis')}
 		</Button>

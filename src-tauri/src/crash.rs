@@ -56,13 +56,17 @@ fn note(message: &str, at: &str) -> String {
 /// addresses or long keys (node ids, device keys) with placeholders.
 fn redact(text: &str, home: Option<&str>) -> String {
     let mut text = text.to_owned();
-    let home = home.filter(|h| h.len() > 1);
+    let home = home
+        .map(|h| h.trim_end_matches(['/', '\\']))
+        .filter(|h| h.len() > 1);
     if let Some(home) = home {
         for form in [home.to_owned(), home.replace('\\', "/")] {
             text = text.replace(&form, "~");
         }
     }
-    let user = home.and_then(|h| h.rsplit(['/', '\\']).next());
+    let user = home
+        .and_then(|h| h.rsplit(['/', '\\']).next())
+        .filter(|u| !u.is_empty());
     let mut out = String::with_capacity(text.len());
     let mut token = String::new();
     for c in text.chars().chain(std::iter::once('\n')) {
@@ -86,7 +90,6 @@ fn redact_token(token: &str, user: Option<&str>) -> String {
                 .iter()
                 .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
     };
-    let host = token.split(':').next().unwrap_or_default();
     let ipv6 = token.matches(':').count() >= 2
         && token.bytes().any(|b| b.is_ascii_hexdigit())
         && token.bytes().all(|b| b.is_ascii_hexdigit() || b == b':');
@@ -95,7 +98,7 @@ fn redact_token(token: &str, user: Option<&str>) -> String {
         .any(|part| part.len() >= 32 && part.bytes().all(|b| b.is_ascii_alphanumeric()));
     if user.is_some_and(|u| token.eq_ignore_ascii_case(u)) {
         "<user>".into()
-    } else if ipv4(host) || ipv6 {
+    } else if token.split(':').any(ipv4) || ipv6 {
         "<address>".into()
     } else if long_key {
         "<key>".into()
@@ -137,14 +140,20 @@ mod tests {
     fn redacts_home_user_addresses_and_keys() {
         let text = "Panic: can't open C:\\Users\\sam\\Downloads\\x.txt or \
                     C:/Users/sam/a, same user Sam, peer 192.168.1.20:4433 [fe80::1:2] \
-                    node 5d1f0c3a9b7e4f2a8c6d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d\n\
+                    [::ffff:10.0.0.7]:80 node 5d1f0c3a9b7e4f2a8c6d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d\n\
                     At: crates/waft-core/src/transfer.rs:120\n";
         let out = redact(text, Some("C:\\Users\\sam"));
         assert_eq!(
             out,
             "Panic: can't open ~\\Downloads\\x.txt or ~/a, same user <user>, peer <address> \
-             [<address>] node <key>\nAt: crates/waft-core/src/transfer.rs:120\n"
+             [<address>] [<address>]:80 node <key>\nAt: crates/waft-core/src/transfer.rs:120\n"
         );
+    }
+
+    #[test]
+    fn a_home_with_a_trailing_slash_still_names_the_user() {
+        let out = redact("Panic: /home/sam/x for sam\n", Some("/home/sam/"));
+        assert_eq!(out, "Panic: ~/x for <user>\n");
     }
 
     #[test]

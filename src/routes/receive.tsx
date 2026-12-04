@@ -138,7 +138,13 @@ export function ReceivePage() {
 					<Button size="lg" onClick={() => setError(null)}>
 						{t('ok')}
 					</Button>
-					{error && <ReportThis what="receive" error={error} />}
+					{error && (
+						<ReportThis
+							what="receive"
+							error={error}
+							onOpen={() => setError(null)}
+						/>
+					)}
 				</DrawerFooter>
 			</DrawerPopup>
 		</Drawer>

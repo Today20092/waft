@@ -55,6 +55,7 @@ import { site } from '@/data/site'
 	const status = document.getElementById('feedback-status') as HTMLElement
 	const button = form.querySelector('button[type="submit"]') as HTMLButtonElement
 
+	const BAD_EMAIL = 'Check the email address. It should look like name@example.com.'
 	const say = (text: string, failed = false) => {
 		status.textContent = text
 		status.classList.toggle('failed', failed)
@@ -67,6 +68,9 @@ import { site } from '@/data/site'
 		const email = String(data.get('email') ?? '').trim()
 		const turnstile = String(data.get('cf-turnstile-response') ?? '')
 		if (!message) return say('Please write a message first.', true)
+		// The same check the API makes.
+		if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+			return say(BAD_EMAIL, true)
 		if (!turnstile) return say('Wait for the check above to finish, then send again.', true)
 
 		button.disabled = true
@@ -89,6 +93,8 @@ import { site } from '@/data/site'
 		if (response?.ok) {
 			form.reset()
 			say('Thanks! Your message is on its way to us.')
+		} else if (response?.status === 400 && (await response.json().catch(() => null))?.error === 'email') {
+			say(BAD_EMAIL, true)
 		} else if (response?.status === 429) {
 			say('Too many messages just now. Try again in a minute.', true)
 		} else {

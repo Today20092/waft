@@ -271,7 +271,13 @@ export function SendPage() {
 		<StatusNotice
 			tone="error"
 			title={t('sendScreen.failed')}
-			action={<ReportThis what="send" error={link.error} />}
+			action={
+				<ReportThis
+					what="send"
+					error={link.error}
+					onOpen={() => setLinkOpen(false)}
+				/>
+			}
 		>
 			{link.error}
 		</StatusNotice>
@@ -644,7 +650,11 @@ export function SendPage() {
 									title={t('sendScreen.failed')}
 									action={
 										codeFailure && (
-											<ReportThis what="send" error={codeFailure} />
+											<ReportThis
+												what="send"
+												error={codeFailure}
+												onOpen={() => setLinkOpen(false)}
+											/>
 										)
 									}
 								>
