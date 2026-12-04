@@ -30,6 +30,8 @@ concurrency:
 
 jobs:
   send:
+    # A comment matters only on an issue marked not-doing: its last team comment is the reason.
+    if: github.event_name != 'issue_comment' || (!github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'not-doing'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

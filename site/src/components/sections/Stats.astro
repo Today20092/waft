@@ -29,7 +29,7 @@ const tiles = [
 				<div class="tile">
 					<dt>{label}</dt>
 					<dd data-stat={key}>—</dd>
-					<p class="detail text-muted-foreground" data-detail={key} />
+					<dd class="detail text-muted-foreground" data-detail={key} />
 				</div>
 			))
 		}
@@ -65,6 +65,7 @@ const tiles = [
 			.map(([p, n]) => `${PLATFORMS[p] ?? p} ${count.format(n)}`)
 			.join(' · ')
 	const size = (bytes: number) => {
+		if (bytes < 1024 ** 3) return `${count.format(Math.round(bytes / 1024 ** 2))} MB`
 		const gb = bytes / 1024 ** 3
 		return gb >= 1000 ? `${count.format(Math.round(gb / 1024))} TB` : `${count.format(Math.round(gb))} GB`
 	}
@@ -146,7 +147,7 @@ const tiles = [
 		font-size: 0.875rem;
 		color: var(--muted-foreground);
 	}
-	dd {
+	dd:not(.detail) {
 		margin: 0.35rem 0 0;
 		font-size: 2rem;
 		font-weight: 700;

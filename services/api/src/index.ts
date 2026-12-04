@@ -2,6 +2,7 @@
 // app's anonymous daily count becomes per-day totals, and /stats serves the public numbers.
 // No IP address is stored anywhere; the rate limiter keys on it in memory only.
 import {
+	authorized,
 	boardFrom,
 	countDownloads,
 	dayOf,
@@ -296,10 +297,7 @@ async function stats(request: Request, env: Env, ctx: ExecutionContext) {
 
 /** The inbox repo's workflow takes queued issues (GET) and confirms the ones it filed (POST). */
 async function inbox(request: Request, env: Env) {
-	if (
-		!env.INBOX_SECRET ||
-		request.headers.get('authorization') !== `Bearer ${env.INBOX_SECRET}`
-	)
+	if (!authorized(request.headers.get('authorization'), env.INBOX_SECRET))
 		return json({ error: 'unauthorized' }, 401)
 	if (request.method === 'GET') {
 		const { results } = await env.DB.prepare(
@@ -307,10 +305,14 @@ async function inbox(request: Request, env: Env) {
 		).all<{ id: number; issue: string }>()
 		return json(results.map((r) => ({ id: r.id, ...JSON.parse(r.issue) })))
 	}
+	if (request.method !== 'POST') return json({ error: 'not_found' }, 404)
 	const body = (await readJson(request, 10_000)) as
 		| { ids?: unknown }
 		| undefined
-	const ids = Array.isArray(body?.ids) ? body.ids.filter(Number.isInteger) : []
+	// D1 binds at most 100 parameters per query.
+	const ids = Array.isArray(body?.ids)
+		? body.ids.filter(Number.isInteger).slice(0, 100)
+		: []
 	if (ids.length)
 		await env.DB.prepare(
 			`DELETE FROM pending WHERE id IN (${ids.map(() => '?').join(',')})`
@@ -339,10 +341,7 @@ async function githubSnapshot(env: Env) {
 }
 
 async function saveSnapshot(request: Request, env: Env) {
-	if (
-		!env.SYNC_SECRET ||
-		request.headers.get('authorization') !== `Bearer ${env.SYNC_SECRET}`
-	)
+	if (!authorized(request.headers.get('authorization'), env.SYNC_SECRET))
 		return json({ error: 'unauthorized' }, 401)
 	const body = (await readJson(request, 2_000_000)) as
 		| Partial<GitHubSnapshot>
@@ -363,7 +362,7 @@ async function saveSnapshot(request: Request, env: Env) {
 
 async function computeIdeas(env: Env) {
 	const snapshot = await githubSnapshot(env)
-	const board = boardFrom(snapshot?.issues ?? [])
+	const board = boardFrom(snapshot?.issues ?? [], env.PUBLIC_REPO)
 	const reasons = new Map(snapshot?.issues.map((i) => [i.number, i.reason]))
 	for (const card of board.notDoing)
 		card.reason = reasons.get(card.number)?.slice(0, 200)
