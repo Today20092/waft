@@ -8,5 +8,17 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<!-- waft://pair# and waft://receive# links (a scanned QR code, a tapped link), as on Android. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.usewaft.link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>waft</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

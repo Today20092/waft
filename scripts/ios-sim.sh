@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Waft for the iOS Simulator, run it and take screenshots. Needs a Mac
 # with Xcode; CI runs it (.github/workflows/ios.yml). Usage:
-#   scripts/ios-sim.sh build|boot|install|run|shot <name>|tap <x> <y>|open <url>|logs|data
+#   scripts/ios-sim.sh build|boot|install|run|stop|shot <name>|tap <x> <y>|tap_label <label>|open <url>|logs|data
 #   (several steps in a row: scripts/ios-sim.sh boot install run "shot launch")
 # Env: WAFT_SIM=<udid> picks the Simulator (default: the first available iPhone).
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored) gets screenshots and logs.
@@ -53,6 +53,11 @@ run() {
 	sleep "${WAFT_SETTLE:-15}"
 }
 
+# Quits the app (to test a link that launches it).
+stop() {
+	xcrun simctl terminate "$(sim)" "$BUNDLE" 2>/dev/null || true
+}
+
 shot() {
 	xcrun simctl io "$(sim)" screenshot "$LOGS/$1.png" >/dev/null
 	echo "$LOGS/$1.png"
@@ -63,6 +68,24 @@ shot() {
 tap() {
 	idb ui tap --udid "$(sim)" "$1" "$2"
 	sleep "${WAFT_SETTLE:-3}"
+}
+
+# Taps the first on-screen element whose accessibility label is $1 (a button's
+# text, an alert's "Allow"). Needs idb, like tap.
+tap_label() {
+	local xy
+	xy=$(idb ui describe-all --udid "$(sim)" --json | python3 -c '
+import json, sys
+label = sys.argv[1]
+for e in json.load(sys.stdin):
+    if e.get("AXLabel") == label:
+        f = e["frame"]
+        print(f["x"] + f["width"] / 2, f["y"] + f["height"] / 2)
+        break
+' "$1")
+	[ -n "$xy" ] || { echo "nothing labelled '$1' on screen" >&2; return 1; }
+	# shellcheck disable=SC2086 # "x y"
+	tap $xy
 }
 
 # Opens a URL the way a tapped link would (waft://… or a file:// URL).

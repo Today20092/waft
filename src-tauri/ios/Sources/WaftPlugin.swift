@@ -5,6 +5,7 @@
 import Tauri
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 import WebKit
 
 @_silgen_name("waft_ios_foreground")
@@ -42,6 +43,12 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
       forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
     ) { _ in waftForeground(false) }
     waftForeground(UIApplication.shared.applicationState == .active)
+    // Asked once at first launch, as WaftPlugin.kt does on Android; iOS shows
+    // the prompt only while the answer is undecided. The local network prompt
+    // comes on its own the first time Nearby looks for devices.
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) {
+      _, _ in
+    }
   }
 
   /// The device's name and whether it is an iPad. iOS 16 and later answer
