@@ -365,7 +365,8 @@ impl Nearby {
     ///
     /// `proven`: the device showed the certificate its fingerprint names (a
     /// pinned TLS exchange). An unproven message only claims the fingerprint,
-    /// so it can add a new device but never move or rename a listed one.
+    /// so it can add a new device but never move or rename a listed one; from
+    /// another address it gets an unlisted `localsend:unverified@<ip>` id.
     pub(crate) fn saw_localsend(
         &self,
         info: &crate::localsend::Info,
@@ -376,16 +377,18 @@ impl Nearby {
             "{LOCALSEND_PREFIX}{}",
             info.fingerprint.to_ascii_uppercase()
         );
-        if info.device_model.as_deref() == Some(crate::localsend::WAFT_MODEL)
-            || info.protocol.as_deref() == Some("http")
-        {
-            return id;
-        }
         let peer = crate::localsend::Peer::of(info, ip);
         if !proven && let Some((known, seen)) = lock(&self.localsend).get_mut(&id) {
             if *known == peer {
                 *seen = std::time::Instant::now();
+                return id;
             }
+            // Someone else claiming a listed fingerprint: never lend them its id or name.
+            return format!("{LOCALSEND_PREFIX}unverified@{ip}");
+        }
+        if info.device_model.as_deref() == Some(crate::localsend::WAFT_MODEL)
+            || info.protocol.as_deref() == Some("http")
+        {
             return id;
         }
         let name = crate::text::clean_name(&info.alias);
@@ -524,7 +527,12 @@ mod tests {
         nearby.saw_localsend(&info("Alice", 1, "https"), alice, false);
         assert_eq!(addr(&nearby), Some("192.168.1.5:1".parse().unwrap()));
         // Someone else claiming the fingerprint can't move or rename the entry.
-        nearby.saw_localsend(&info("Mallory", 2, "https"), mallory, false);
+        let id = nearby.saw_localsend(&info("Mallory", 2, "https"), mallory, false);
+        // Nor borrow its id, so an offer can't show up under Alice's name.
+        assert_eq!(id, "localsend:unverified@192.168.1.66");
+        assert!(nearby.list().iter().all(|d| d.id != id));
+        let id = nearby.saw_localsend(&info("Mallory", 1, "http"), mallory, false);
+        assert_eq!(id, "localsend:unverified@192.168.1.66");
         nearby.saw_localsend(&info("Mallory", 1, "http"), alice, false);
         assert_eq!(addr(&nearby), Some("192.168.1.5:1".parse().unwrap()));
         assert_eq!(nearby.list()[0].name, "Alice");

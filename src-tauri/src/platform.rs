@@ -86,8 +86,34 @@ impl AppPlatform {
     }
 
     fn write_legacy(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
-        std::fs::create_dir_all(&self.legacy_dir).map_err(platform_error)?;
-        std::fs::write(self.legacy_path(name), secret).map_err(platform_error)
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(&self.legacy_dir).map_err(platform_error)?;
+            std::fs::write(self.legacy_path(name), secret).map_err(platform_error)
+        }
+        // Only this user may read the key: other accounts could impersonate the device.
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.legacy_dir)
+                .map_err(platform_error)?;
+            let path = self.legacy_path(name);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(platform_error)?;
+            // `mode` only applies to a new file; an older key may be world-readable.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(platform_error)?;
+            file.write_all(secret).map_err(platform_error)
+        }
     }
 }
 

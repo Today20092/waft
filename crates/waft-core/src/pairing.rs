@@ -568,7 +568,11 @@ impl Inner {
             .agree(&conn, &profile, flow, true, &key, (&mut send, &mut recv))
             .await
         {
-            let _ = self.add_paired(peer, conn, profile, false);
+            // The joiner already heard yes: closing the link is how it learns this side failed.
+            if let Err(err) = self.add_paired(peer, conn.clone(), profile, false) {
+                log::warn!("couldn't save the paired device: {err}");
+                conn.close(1u32.into(), b"pairing failed");
+            }
         }
     }
 
