@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Drawer, DrawerPopup, DrawerTitle } from '@/components/ui/drawer'
 
 function Sheet({ busy = false }: { busy?: boolean }) {
@@ -11,6 +11,29 @@ function Sheet({ busy = false }: { busy?: boolean }) {
 			<Drawer open={open} onOpenChange={(o) => !busy && setOpen(o)}>
 				<DrawerPopup>
 					<DrawerTitle>Sheet</DrawerTitle>
+				</DrawerPopup>
+			</Drawer>
+		</>
+	)
+}
+
+// One sheet that swaps itself for another in a single render, like
+// "See what's sent" on the usage card.
+function Swap() {
+	const [second, setSecond] = useState(false)
+	return (
+		<>
+			<Drawer open={!second}>
+				<DrawerPopup>
+					<DrawerTitle>First</DrawerTitle>
+					<button type="button" onClick={() => setSecond(true)}>
+						Next
+					</button>
+				</DrawerPopup>
+			</Drawer>
+			<Drawer open={second} onOpenChange={(o) => !o && setSecond(false)}>
+				<DrawerPopup>
+					<DrawerTitle>Second</DrawerTitle>
 				</DrawerPopup>
 			</Drawer>
 		</>
@@ -32,5 +55,27 @@ describe('back closes the open sheet', () => {
 		act(() => history.back())
 		await waitFor(() => expect(history.state?.waftSheet).toBe(1))
 		expect(screen.getByText('open')).toBeTruthy()
+	})
+
+	it('a sheet opened as another closes stays open', async () => {
+		// Browsers land a back a moment later, after any pushState made meanwhile;
+		// jsdom drops it, so play the browser's part.
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {
+			setTimeout(() => {
+				const state = { waftSheet: (history.state?.waftSheet ?? 1) - 1 }
+				history.replaceState(state, '')
+				window.dispatchEvent(new PopStateEvent('popstate', { state }))
+			}, 5)
+		})
+		const wait = (ms: number) =>
+			act(() => new Promise((r) => setTimeout(r, ms)))
+		await wait(350) // let an earlier test's back settle
+		const base = history.state?.waftSheet ?? 0
+		render(<Swap />)
+		act(() => screen.getByText('Next').click())
+		await wait(50)
+		expect(screen.getByText('Second')).toBeTruthy()
+		expect(history.state?.waftSheet).toBe(base + 1)
+		back.mockRestore()
 	})
 })

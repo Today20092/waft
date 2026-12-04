@@ -1,7 +1,7 @@
 {
 	"name": "waft",
 	"private": true,
-	"version": "0.8.0-rc.5",
+	"version": "0.8.0",
 	"type": "module",
 	"license": "MIT OR Apache-2.0",
 	"scripts": {
@@ -12,7 +12,8 @@
 		"build": "tsc --noEmit -p . && vite build",
 		"preview": "vite preview",
 		"tauri": "tauri",
-		"lint": "biome check",
+		"lint": "biome check && node scripts/check-tauri-plugin.mjs",
+		"check:changed": "biome check --changed --since=origin/main --no-errors-on-unmatched && node scripts/check-tauri-plugin.mjs && tsc --noEmit -p . && vitest run --changed origin/main",
 		"lint:fix": "biome check --write",
 		"typecheck": "tsc --noEmit -p .",
 		"test": "vitest run",

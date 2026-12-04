@@ -5,13 +5,55 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a PR cancels its older run; main keeps every run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  # Which parts a PR touched; main runs everything. Skipped jobs count as passed in `ci-ok`.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      ui: ${{ github.event_name == 'push' || steps.ui.outputs.ui == 'true' }}
+      rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust == 'true' }}
+      android: ${{ github.event_name == 'push' || steps.filter.outputs.android == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      # Two steps: predicate-quantifier applies to every filter in a step.
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - '{crates,src-tauri}/**'
+              - '{Cargo.toml,Cargo.lock,rust-toolchain.toml}'
+              - 'src/core/bindings.ts'
+              - '.github/workflows/ci.yml'
+            android:
+              - '{crates,src-tauri}/**'
+              - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
+              - '.github/workflows/ci.yml'
+      - uses: dorny/paths-filter@v3
+        id: ui
+        with:
+          predicate-quantifier: every
+          filters: |
+            ui:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+              - '!crates/**'
+              - '!Cargo.*'
+
   ui:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +77,8 @@ jobs:
         run: pnpm install --frozen-lockfile && pnpm check && pnpm test
 
   rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -67,10 +111,14 @@ jobs:
           cargo run -p waft --features bindings --bin export-bindings
           git diff --exit-code src/core/bindings.ts
 
+  # Release packages build on main and in release.yml, not on PRs.
   package:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/package.yml
 
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -98,3 +146,13 @@ jobs:
           name: waft-android-arm64-debug
           path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           if-no-files-found: error
+
+  # The one required check: passes when every job above passed or was skipped.
+  ci-ok:
+    if: always()
+    needs: [changes, ui, rust, package, android]
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo ok
