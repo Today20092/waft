@@ -1,0 +1,47 @@
+# Keeps usewaft.app/ideas and /stats current: see scripts/board-data.mjs.
+name: Board data
+
+on:
+  issues:
+    types:
+      [
+        opened,
+        edited,
+        labeled,
+        unlabeled,
+        closed,
+        reopened,
+        transferred,
+        deleted,
+      ]
+  issue_comment:
+    types: [created, edited, deleted]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: read
+  contents: read
+
+concurrency:
+  group: board-data
+  cancel-in-progress: true
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Send board issues, stars and downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+          REPO: ${{ github.repository }}
+        run: node scripts/board-data.mjs

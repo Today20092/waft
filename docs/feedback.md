@@ -20,7 +20,7 @@ How it gets there depends on which secret the Worker has:
 
 1. Read new issues in `waft-feedback`. Close spam and duplicates as "not planned"; no email goes out.
 2. To make one public, use **Transfer issue** (the issue's right-hand sidebar) to `Today20092/waft`. Edit out anything personal first. The reply token in the body moves with it, so the done email still works.
-3. On the public repo, add a board label: `heard`, `planned`, `building`, `done` or `not-doing`. usewaft.app/ideas shows issues with these labels (from `GET api.usewaft.app/ideas`, cached 10 minutes), with conventional prefixes like `feat(ios):` dropped from titles. An issue with several board labels shows in the furthest column. A `not-doing` card shows the first line of the issue's last comment as its reason.
+3. On the public repo, add a board label: `heard`, `planned`, `building`, `done` or `not-doing`. usewaft.app/ideas shows issues with these labels within a minute or so: the `Board data` workflow (`.github/workflows/board.yml`, running `scripts/board-data.mjs`) sends them to the Worker on every issue change and hourly, because GitHub rate-limits its API from Cloudflare's shared addresses, with conventional prefixes like `feat(ios):` dropped from titles. An issue with several board labels shows in the furthest column. A `not-doing` card shows the first line of the issue's last comment as its reason.
 4. When it ships, close the issue as **completed**. If the reporter left an email, the Worker sends one "it's done" email and deletes the address.
 
 When the inbox gets busy, the same flow scales: transfer more, or point `INBOX_REPO` at the public repo once reports no longer need screening.
@@ -38,7 +38,7 @@ Sent by the app at most once a day, only after the person taps Allow, to `POST /
 | Daily users per platform           | Counts received yesterday (UTC)                                                                  |
 | Weekly users per platform          | Counts flagged "first this week" in the last full Monday-to-Sunday week                          |
 | Transfers, data moved, relay share | Sums of the daily counts                                                                         |
-| GitHub downloads, stars            | GitHub API (installers only; signatures and `latest.json` skipped)                               |
+| GitHub downloads, stars            | Sent by the `Board data` workflow (installers only; signatures and `latest.json` skipped)        |
 | Play installs                      | `PLAY_INSTALLS` in `services/api/wrangler.jsonc`, updated by hand from Play Console → Statistics |
 | Website visitors (7 days)          | Cloudflare Web Analytics via the GraphQL API                                                     |
 
@@ -50,6 +50,7 @@ Set with `wrangler secret put` in `services/api`:
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `GITHUB_TOKEN`       | Optional. Fine-grained token: Issues read and write on `waft-feedback` only. Without it, reports queue for the inbox workflow |
 | `INBOX_SECRET`       | Shared with the `waft-feedback` repo secret of the same name, for `/inbox`                                                    |
+| `SYNC_SECRET`        | Shared with the `waft` repo secret of the same name, for `POST /github-data`                                                  |
 | `WEBHOOK_SECRET`     | Shared with the `issues` webhooks on `waft` and `waft-feedback`                                                               |
 | `TURNSTILE_SECRET`   | Turnstile widget "usewaft feedback"                                                                                           |
 | `CF_ANALYTICS_TOKEN` | Cloudflare account token, Account Analytics Read only                                                                         |

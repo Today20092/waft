@@ -148,7 +148,7 @@ test('webhook signature', async () => {
 })
 
 test('board: plain titles, furthest column wins, pull requests skipped', () => {
-	assert.equal(plainTitle('feat(ios): iOS build'), 'IOS build')
+	assert.equal(plainTitle('feat(ios): iOS build'), 'iOS build')
 	assert.equal(plainTitle('[idea] dark mode'), 'Dark mode')
 	assert.equal(plainTitle('Faster relay (paid)'), 'Faster relay (paid)')
 	const issue = (number: number, labels: string[], pr = false) => ({

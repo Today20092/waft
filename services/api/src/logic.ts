@@ -167,13 +167,6 @@ export function issueFor(f: Feedback, replyToken?: string) {
 	}
 }
 
-export const BOARD = [
-	'heard',
-	'planned',
-	'building',
-	'done',
-	'not-doing',
-] as const
 export type Column = 'heard' | 'planned' | 'building' | 'done' | 'notDoing'
 
 export interface GitHubIssue {
@@ -191,12 +184,13 @@ export interface Card {
 	reason?: string
 }
 
-/** "feat(ios): iOS build" and "[idea] dark mode" read as "IOS build" and "Dark mode" on the board. */
+/** "feat(ios): iOS build" and "[idea] dark mode" read as "iOS build" and "Dark mode" on the board. */
 export function plainTitle(title: string) {
 	const t = title
 		.replace(/^\[\w+\]\s*/, '')
 		.replace(/^\w+(\([^)]*\))?!?:\s*/, '')
-	return t.charAt(0).toUpperCase() + t.slice(1)
+	// "iOS" and "macOS" keep their case.
+	return /^[a-z][A-Z]/.test(t) ? t : t.charAt(0).toUpperCase() + t.slice(1)
 }
 
 /** One card per issue, in its furthest column when it carries several board labels. */
