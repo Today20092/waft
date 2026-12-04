@@ -35,7 +35,6 @@ export const commands = {
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
 	usagePreview: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport>("usage_preview", undefined, options),
-	takeUsageReport: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport | null>("take_usage_report", undefined, options),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
 	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),

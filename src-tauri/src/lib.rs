@@ -245,12 +245,6 @@ fn usage_preview(core: CoreState<'_>) -> UsageReport {
 
 #[tauri::command]
 #[specta::specta]
-fn take_usage_report(core: CoreState<'_>) -> Option<UsageReport> {
-    core.take_usage_report()
-}
-
-#[tauri::command]
-#[specta::specta]
 fn clear_history(core: CoreState<'_>) -> Result<()> {
     core.clear_history()
 }
@@ -415,7 +409,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             clear_history,
             diagnostics,
             usage_preview,
-            take_usage_report,
             respond_to_offer,
             respond_to_pair_request,
             resolve_conflict,

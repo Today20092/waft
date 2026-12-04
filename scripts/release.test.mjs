@@ -99,7 +99,7 @@ describe('release set', () => {
 		expect(run(['check']).status).toBe(0)
 	})
 
-	it.each(['0.10.12', '12.34.567-alpha-1.10', '1.0.0'])('accepts %s', (v) => {
+	it.each(['0.10.12', '12.34.567-rc.10', '1.0.0'])('accepts %s', (v) => {
 		expect(run(['set', v]).stderr).toBe('')
 		expect(read('package.json')).toContain(`"${v}"`)
 	})
@@ -117,6 +117,9 @@ describe('release set', () => {
 		'0.8.0; echo hi',
 		'0.7.9',
 		'0.1000.0',
+		// Only rc pre-releases: api.usewaft.app/ping takes no other.
+		'12.34.567-alpha-1.10',
+		'0.9.0-beta.1',
 	])('rejects %j and writes nothing', (version) => {
 		expect(run(['set', version]).status).toBe(1)
 		expect(read('package.json')).toContain('"0.8.0"')

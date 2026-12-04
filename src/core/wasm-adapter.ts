@@ -61,8 +61,6 @@ export const browserShell = {
 	// Crash notes come from the native shell; the page has none.
 	pendingCrash: async () => null,
 	dismissCrash: async () => {},
-	// The web app never sends the anonymous count (decision 5).
-	takeUsageReport: async () => null,
 } satisfies Partial<WaftClient>
 
 /** The browser client: the same core compiled to wasm, same command names. */

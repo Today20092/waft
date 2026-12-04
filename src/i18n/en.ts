@@ -410,7 +410,7 @@ export const en = {
 	'usage.sheetDescription':
 		'Once a day at most, only while this is on. This is the next one:',
 	'usage.device': 'Your device',
-	'usage.transfers': 'Transfers since the last count',
+	'usage.transfers': 'Files you sent since the last count',
 	'usage.transfersValue': "{ok} finished, {failed} didn't",
 	'usage.connected': 'How they connected',
 	'usage.direct': '{count} direct',

@@ -1,6 +1,8 @@
-//! Sends the anonymous daily count: on startup and every 6 hours it asks the
-//! core for today's report (`None` without consent or once sent today) and
-//! posts it. A failed send is logged and dropped.
+//! Sends the anonymous daily count: on startup and every 15 minutes it asks
+//! the core for today's report (`None` without consent or once taken today)
+//! and posts it. Only this loop may take the report: a UI call would use up the
+//! day's count. A failed send is kept and retried on the next tick while
+//! consent holds.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +11,9 @@ use serde::Serialize;
 use waft_core::{Core, UsageReport};
 
 const URL: &str = "https://api.usewaft.app/ping";
-const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+// Short, because sleep doesn't advance while the device sleeps; `take` caps
+// reports at one per UTC day.
+const EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// The `/ping` body: the core's report plus what only the shell knows.
 #[derive(Serialize)]
@@ -26,9 +30,18 @@ pub fn spawn(core: Arc<Core>) {
             Ok(client) => client,
             Err(err) => return log::warn!("usage count: no HTTP client: {err}"),
         };
+        let mut pending: Option<UsageReport> = None;
         loop {
-            if let Some(report) = core.take_usage_report() {
-                send(&client, &report).await;
+            if core.settings().usage_counts != Some(true) {
+                pending = None;
+            }
+            if pending.is_none() {
+                pending = core.take_usage_report();
+            }
+            if let Some(report) = &pending
+                && send(&client, report).await
+            {
+                pending = None;
             }
             tokio::time::sleep(EVERY).await;
         }
@@ -53,15 +66,22 @@ fn client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
         .build()?)
 }
 
-async fn send(client: &reqwest::Client, report: &UsageReport) {
+/// Whether the API took it.
+async fn send(client: &reqwest::Client, report: &UsageReport) -> bool {
     let ping = Ping {
         platform: std::env::consts::OS,
         version: env!("CARGO_PKG_VERSION"),
         report,
     };
     match client.post(URL).json(&ping).send().await {
-        Ok(response) if response.status().is_success() => {}
-        Ok(response) => log::warn!("usage count: refused with {}", response.status()),
-        Err(err) => log::warn!("usage count: not sent: {err}"),
+        Ok(response) if response.status().is_success() => true,
+        Ok(response) => {
+            log::warn!("usage count: refused with {}", response.status());
+            false
+        }
+        Err(err) => {
+            log::warn!("usage count: not sent: {err}");
+            false
+        }
     }
 }

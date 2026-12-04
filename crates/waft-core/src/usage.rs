@@ -85,12 +85,19 @@ impl Usage {
         let _ = save_json(self.storage.as_ref(), KEY, &*state);
     }
 
-    /// What the next count would contain.
+    /// What the next count would contain. Before counting has started
+    /// (`since_ms == 0`) it starts now, as `take` does: nothing from before Allow.
     pub(crate) fn preview(&self, entries: &[HistoryEntry], now_ms: u64) -> UsageReport {
         let state = lock(&self.state);
+        let since = if state.since_ms == 0 {
+            now_ms
+        } else {
+            state.since_ms
+        };
         report(
             entries,
-            state.since_ms,
+            since,
+            now_ms,
             state.last_week != Some(week(now_ms)),
         )
     }
@@ -103,10 +110,14 @@ impl Usage {
         allowed: bool,
         now_ms: u64,
     ) -> Option<UsageReport> {
+        let mut state = lock(&self.state);
+        // The clock went back: count from now rather than skip a period.
+        if state.since_ms > now_ms {
+            state.since_ms = now_ms;
+        }
         if !allowed {
             return None;
         }
-        let mut state = lock(&self.state);
         if state.last_day == Some(day(now_ms)) {
             return None;
         }
@@ -116,6 +127,7 @@ impl Usage {
         let report = report(
             entries,
             state.since_ms,
+            now_ms,
             state.last_week != Some(week(now_ms)),
         );
         let next = State {
@@ -130,15 +142,16 @@ impl Usage {
     }
 }
 
-fn report(entries: &[HistoryEntry], since_ms: u64, new_week: bool) -> UsageReport {
+/// Counts sends that finished in `(since_ms, now_ms]`.
+fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) -> UsageReport {
     let mut r = UsageReport {
         new_week,
         ..UsageReport::default()
     };
     let (mut direct_bytes, mut relay_bytes) = (0u64, 0u64);
-    let sends = entries
-        .iter()
-        .filter(|e| e.direction == Direction::Send && e.finished_at_ms > since_ms);
+    let sends = entries.iter().filter(|e| {
+        e.direction == Direction::Send && e.finished_at_ms > since_ms && e.finished_at_ms <= now_ms
+    });
     for entry in sends {
         match entry.outcome {
             TransferOutcome::Completed => {}
@@ -248,8 +261,9 @@ mod tests {
                 MONDAY,
             ),
             sent(Route::Direct, MIB, MONDAY - 10), // before the period
+            sent(Route::Direct, MIB, MONDAY + 1),  // after now
         ];
-        let r = report(&entries, MONDAY - 1, true);
+        let r = report(&entries, MONDAY - 1, MONDAY, true);
         assert_eq!(
             r,
             UsageReport {
@@ -295,12 +309,26 @@ mod tests {
     fn earlier_activity_is_never_reported() {
         let u = usage();
         let entries = vec![sent(Route::Direct, MIB, MONDAY - 1)];
+        // Not started yet: the preview starts now, as take does.
+        assert_eq!(u.preview(&entries, MONDAY).ok, 0);
         // Allowed without a start (state lost): the first take only starts counting.
         assert_eq!(u.take(&entries, true, MONDAY), None);
         let u = usage();
         u.start(MONDAY);
         assert_eq!(u.preview(&entries, MONDAY).ok, 0);
         assert_eq!(u.take(&entries, true, MONDAY).map(|r| r.ok), Some(0));
+    }
+
+    #[test]
+    fn a_clock_that_went_back_counts_from_now() {
+        let u = usage();
+        u.start(MONDAY + 7 * DAY_MS);
+        // Not allowed, but the start still moves back to now.
+        assert_eq!(u.take(&[], false, MONDAY), None);
+        assert_eq!(lock(&u.state).since_ms, MONDAY);
+        let entries = vec![sent(Route::Direct, MIB, MONDAY + 1)];
+        let r = u.take(&entries, true, MONDAY + 2).expect("a count");
+        assert_eq!(r.ok, 1);
     }
 
     #[test]

@@ -400,18 +400,19 @@ impl Core {
 
     /// What the next anonymous daily count would contain ("See what's sent").
     pub fn usage_preview(&self) -> UsageReport {
-        self.inner
-            .usage
-            .preview(&self.inner.history.list(), history::now_ms())
+        // Now before History, so a send finishing in between waits for the next count.
+        let now = history::now_ms();
+        self.inner.usage.preview(&self.inner.history.list(), now)
     }
 
     /// Today's anonymous count for the shell to send, or `None`: not allowed,
     /// or already taken this UTC day. Taking it starts the next period.
     pub fn take_usage_report(&self) -> Option<UsageReport> {
         let allowed = self.inner.settings.get().usage_counts == Some(true);
+        let now = history::now_ms();
         self.inner
             .usage
-            .take(&self.inner.history.list(), allowed, history::now_ms())
+            .take(&self.inner.history.list(), allowed, now)
     }
 
     // Settings
@@ -556,5 +557,29 @@ mod tests {
         assert_eq!(again.my_device().id, me.id);
         assert_eq!(again.settings().device_name, "Desk");
         again.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn allowing_counts_once_a_day_even_after_switching_back_on() {
+        let core = Core::start(
+            Arc::new(TestPlatform::default()),
+            Arc::new(MemoryStorage::default()),
+        )
+        .await
+        .unwrap();
+        let set = |on| {
+            core.patch_settings(SettingsPatch {
+                usage_counts: Some(on),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        };
+        assert_eq!(core.take_usage_report(), None, "not asked yet");
+        set(true);
+        assert!(core.take_usage_report().is_some(), "allowed: today's count");
+        set(false);
+        set(true);
+        assert_eq!(core.take_usage_report(), None, "already counted today");
+        core.shutdown().await;
     }
 }
