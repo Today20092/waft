@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use keyring_core::{Entry, Error as KeyringError};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
+use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 use waft_core::{Core, CoreError, DeviceKind, Notification, Platform, TransferId};
 
 use crate::notification_text;
@@ -17,46 +17,51 @@ use crate::notification_text;
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
 /// The action type of an offer's notification: Accept and Decline buttons.
 const OFFER_ACTIONS: &str = "offer";
-/// The notification's extra field holding the offer's [`TransferId`].
-const OFFER_EXTRA: &str = "offer";
 
 /// Lets an offer's notification answer it: its buttons accept or decline, and
 /// a tap opens the window, where the offer's sheet waits.
 pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
-    let notifications = app.notification();
-    let (accept, decline) = notification_text::offer_actions();
-    let offer = ActionType::builder(OFFER_ACTIONS)
-        .actions(vec![
-            Action::builder("accept", accept).build(),
-            Action::builder("decline", decline)
-                .destructive(true)
-                .build(),
-        ])
-        .build();
     let handle = app.clone();
-    let result = notifications
-        .register_action_types(vec![offer])
-        .and_then(|()| {
-            notifications.on_action(move |done| match done.action_id() {
-                "tap" => crate::show_main(&handle),
-                action @ ("accept" | "decline") => {
-                    let Some(id) = offer_id(done) else { return };
-                    // Not found: answered in the app first, or the sender gave up.
-                    if let Err(err) = core.respond_to_offer(&id, action == "accept") {
-                        log::info!("offer from a notification: {err}");
-                    }
-                }
-                _ => {}
-            })
-        });
+    let result = app.notification().on_action(move |done| {
+        if done.action_id() == "tap" {
+            return crate::show_main(&handle);
+        }
+        let Some((id, accept)) = offer_answer(done.action_id()) else {
+            return;
+        };
+        // Not found: answered in the app first, or the sender gave up.
+        if let Err(err) = core.respond_to_offer(&id, accept) {
+            log::info!("offer from a notification: {err}");
+        }
+    });
     if let Err(err) = result {
         log::warn!("notification actions unavailable: {err}");
     }
 }
 
-fn offer_id(done: &ActionPerformed) -> Option<TransferId> {
-    let value = done.notification()?.extra().get(OFFER_EXTRA)?;
-    serde_json::from_value(value.clone()).ok()
+/// The buttons of `id`'s notification. Each names the offer in its own action
+/// id: Android's plugin reports a tapped button without its notification.
+fn offer_actions(id: &TransferId) -> ActionType {
+    let (accept, decline) = notification_text::offer_actions();
+    ActionType::builder(OFFER_ACTIONS)
+        .actions(vec![
+            Action::builder(format!("accept:{}", id.0), accept).build(),
+            Action::builder(format!("decline:{}", id.0), decline)
+                .destructive(true)
+                .build(),
+        ])
+        .build()
+}
+
+/// The offer a button answers, and whether it accepts.
+fn offer_answer(action_id: &str) -> Option<(TransferId, bool)> {
+    let (action, id) = action_id.split_once(':')?;
+    let accept = match action {
+        "accept" => true,
+        "decline" => false,
+        _ => return None,
+    };
+    Some((TransferId(id.to_owned()), accept))
 }
 
 pub struct AppPlatform {
@@ -337,9 +342,15 @@ impl Platform for AppPlatform {
             return;
         }
         let (title, body) = notification_text::text(&notification);
-        let mut builder = self.app.notification().builder().title(title).body(body);
+        let notifications = self.app.notification();
+        let mut builder = notifications.builder().title(title).body(body);
+        // Registered again for each offer: a notification takes its buttons, and
+        // so the offer's id, when it is shown.
         if let Notification::IncomingOffer { id, .. } = &notification {
-            builder = builder.action_type_id(OFFER_ACTIONS).extra(OFFER_EXTRA, id);
+            match notifications.register_action_types(vec![offer_actions(id)]) {
+                Ok(()) => builder = builder.action_type_id(OFFER_ACTIONS),
+                Err(err) => log::warn!("notification actions unavailable: {err}"),
+            }
         }
         let result = builder.show();
         if let Err(err) = result {
@@ -415,16 +426,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_notification_action_names_its_offer() {
-        // The shape both the desktop and Android plugins report.
-        let done: ActionPerformed = serde_json::from_value(serde_json::json!({
-            "actionId": "accept",
-            "notification": { "id": 1, "extra": { "offer": "t1" } },
-        }))
-        .unwrap();
-        assert_eq!(offer_id(&done), Some(TransferId("t1".into())));
-        let tap: ActionPerformed =
-            serde_json::from_value(serde_json::json!({ "actionId": "tap" })).unwrap();
-        assert_eq!(offer_id(&tap), None);
+    fn a_notification_button_names_its_offer() {
+        // Android reports a button with `notification: null`.
+        let done: tauri_plugin_notification::ActionPerformed =
+            serde_json::from_value(serde_json::json!({
+                "actionId": "accept:t1",
+                "inputValue": null,
+                "notification": null,
+            }))
+            .unwrap();
+        let t1 = TransferId("t1".into());
+        assert_eq!(offer_answer(done.action_id()), Some((t1.clone(), true)));
+        assert_eq!(offer_answer("decline:t1"), Some((t1, false)));
+        assert_eq!(offer_answer("tap"), None);
+        assert_eq!(offer_answer("dismiss:t1"), None);
     }
 }
