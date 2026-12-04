@@ -167,6 +167,66 @@ export function issueFor(f: Feedback, replyToken?: string) {
 	}
 }
 
+export const BOARD = [
+	'heard',
+	'planned',
+	'building',
+	'done',
+	'not-doing',
+] as const
+export type Column = 'heard' | 'planned' | 'building' | 'done' | 'notDoing'
+
+export interface GitHubIssue {
+	number: number
+	title: string
+	html_url: string
+	labels: { name: string }[]
+	pull_request?: unknown
+}
+
+export interface Card {
+	number: number
+	title: string
+	url: string
+	reason?: string
+}
+
+/** "feat(ios): iOS build" and "[idea] dark mode" read as "IOS build" and "Dark mode" on the board. */
+export function plainTitle(title: string) {
+	const t = title
+		.replace(/^\[\w+\]\s*/, '')
+		.replace(/^\w+(\([^)]*\))?!?:\s*/, '')
+	return t.charAt(0).toUpperCase() + t.slice(1)
+}
+
+/** One card per issue, in its furthest column when it carries several board labels. */
+export function boardFrom(issues: GitHubIssue[]) {
+	const rank: Column[] = ['notDoing', 'heard', 'planned', 'building', 'done']
+	const board: Record<Column, Card[]> = {
+		heard: [],
+		planned: [],
+		building: [],
+		done: [],
+		notDoing: [],
+	}
+	const seen = new Set<number>()
+	for (const issue of issues) {
+		if (issue.pull_request || seen.has(issue.number)) continue
+		const names = issue.labels.map((l) =>
+			l.name === 'not-doing' ? 'notDoing' : l.name
+		)
+		const column = [...rank].reverse().find((c) => names.includes(c))
+		if (!column) continue
+		seen.add(issue.number)
+		board[column].push({
+			number: issue.number,
+			title: plainTitle(issue.title),
+			url: issue.html_url,
+		})
+	}
+	return board
+}
+
 /** UTC day as YYYY-MM-DD. */
 export const dayOf = (d: Date) => d.toISOString().slice(0, 10)
 

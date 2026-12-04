@@ -10,6 +10,8 @@ export const site = {
 	// services/api; the Turnstile widget only runs on usewaft.app.
 	feedbackApi: 'https://api.usewaft.app/feedback',
 	turnstileSiteKey: '0x4AAAAAAGfHEy8P0kWMy6xW',
+	// services/api: the ideas board and the public numbers come from here.
+	api: 'https://api.usewaft.app',
 	// Planned, with a tracking issue. Remove an item when it ships.
 	comingNext: [
 		{

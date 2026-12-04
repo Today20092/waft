@@ -31,12 +31,13 @@
 	],
 	"vars": {
 		"INBOX_REPO": "Today20092/waft-feedback",
-		"INBOX_AUTHOR": "Today20092",
+		"INBOX_AUTHOR": "Today20092,github-actions[bot]",
 		"PUBLIC_REPO": "Today20092/waft",
 		"ACCOUNT_ID": "de011be818652cd288a0b1d934502de3",
 		// Update by hand from Play Console → Statistics until install reports are automated.
 		"PLAY_INSTALLS": "0",
 		"WEB_ANALYTICS_SITE_TAG": "7e82c8934279446b8b7353fe9f028fbc"
 	}
-	// Secrets (wrangler secret put): GITHUB_TOKEN, WEBHOOK_SECRET, TURNSTILE_SECRET, CF_ANALYTICS_TOKEN.
+	// Secrets (wrangler secret put): WEBHOOK_SECRET, TURNSTILE_SECRET, CF_ANALYTICS_TOKEN, and
+	// either GITHUB_TOKEN (files issues directly) or INBOX_SECRET (queues them for the inbox workflow).
 }

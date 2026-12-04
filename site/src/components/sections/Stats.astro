@@ -1,0 +1,165 @@
+---
+import { site } from '@/data/site'
+
+// Tiles fill in from api.usewaft.app/stats in the browser (refreshed hourly there), so the
+// page never needs a redeploy to show new numbers. Each tile says "—" until it has one.
+const tiles = [
+	['users-daily', 'People using Waft yesterday'],
+	['users-weekly', 'People using Waft last week'],
+	['transfers-week', 'Transfers in the last 7 days'],
+	['transfers-total', 'Transfers so far'],
+	['bytes-week', 'Data moved in the last 7 days'],
+	['bytes-total', 'Data moved so far'],
+	['relay', 'Transfers that needed a relay'],
+	['downloads', 'Downloads'],
+	['visitors', 'Website visitors, last 7 days'],
+	['stars', 'GitHub stars'],
+] as const
+---
+
+<section class="wrap stats" aria-labelledby="stats-title">
+	<h1 id="stats-title">Waft in numbers</h1>
+	<p class="text-muted-foreground lede">
+		Usage numbers come only from people who chose to send Waft's anonymous daily count, so the real numbers are
+		higher. Nothing here can identify anyone. <a href="/privacy">What the count contains</a>.
+	</p>
+	<dl class="tiles" data-stats={`${site.api}/stats`}>
+		{
+			tiles.map(([key, label]) => (
+				<div class="tile">
+					<dt>{label}</dt>
+					<dd data-stat={key}>—</dd>
+					<p class="detail text-muted-foreground" data-detail={key} />
+				</div>
+			))
+		}
+	</dl>
+	<p class="text-muted-foreground updated" data-updated role="status"></p>
+</section>
+
+<script>
+	interface Stats {
+		updated: string
+		users: { daily: Record<string, number>; weekly: Record<string, number> }
+		transfers: { week: number; failedWeek: number; total: number }
+		bytes: { week: number; total: number }
+		relayShare: { transfers: number | null; bytes: number | null }
+		downloads: { github: number | null; play: number | null }
+		websiteVisitorsWeek: number | null
+		stars: number | null
+	}
+
+	const PLATFORMS: Record<string, string> = {
+		windows: 'Windows',
+		macos: 'Mac',
+		linux: 'Linux',
+		android: 'Android',
+		ios: 'iPhone',
+	}
+	const count = new Intl.NumberFormat('en-GB')
+	const percent = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 0 })
+	const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0)
+	const split = (o: Record<string, number>) =>
+		Object.entries(o)
+			.sort((a, b) => b[1] - a[1])
+			.map(([p, n]) => `${PLATFORMS[p] ?? p} ${count.format(n)}`)
+			.join(' · ')
+	const size = (bytes: number) => {
+		const gb = bytes / 1024 ** 3
+		return gb >= 1000 ? `${count.format(Math.round(gb / 1024))} TB` : `${count.format(Math.round(gb))} GB`
+	}
+
+	const root = document.querySelector<HTMLElement>('[data-stats]')
+	const set = (key: string, value: string | null, detail = '') => {
+		const dd = root?.querySelector(`[data-stat="${key}"]`)
+		const p = root?.querySelector(`[data-detail="${key}"]`)
+		if (dd) dd.textContent = value ?? '—'
+		if (p) p.textContent = detail
+	}
+
+	if (root?.dataset.stats)
+		fetch(root.dataset.stats)
+			.then((res) => (res.ok ? (res.json() as Promise<Stats>) : Promise.reject(res.status)))
+			.then((s) => {
+				set('users-daily', count.format(sum(s.users.daily)), split(s.users.daily))
+				set('users-weekly', count.format(sum(s.users.weekly)), split(s.users.weekly))
+				set(
+					'transfers-week',
+					count.format(s.transfers.week),
+					s.transfers.failedWeek ? `${count.format(s.transfers.failedWeek)} didn't finish` : '',
+				)
+				set('transfers-total', count.format(s.transfers.total))
+				set('bytes-week', size(s.bytes.week))
+				set('bytes-total', size(s.bytes.total))
+				set(
+					'relay',
+					s.relayShare.transfers === null ? null : percent.format(s.relayShare.transfers),
+					s.relayShare.bytes === null ? '' : `${percent.format(s.relayShare.bytes)} of the data`,
+				)
+				const downloads = (s.downloads.github ?? 0) + (s.downloads.play ?? 0)
+				set(
+					'downloads',
+					s.downloads.github === null && s.downloads.play === null ? null : count.format(downloads),
+					[
+						s.downloads.github !== null && `GitHub ${count.format(s.downloads.github)}`,
+						s.downloads.play !== null && `Google Play ${count.format(s.downloads.play)}`,
+					]
+						.filter(Boolean)
+						.join(' · '),
+				)
+				set('visitors', s.websiteVisitorsWeek === null ? null : count.format(s.websiteVisitorsWeek))
+				set('stars', s.stars === null ? null : count.format(s.stars))
+				const updated = document.querySelector('[data-updated]')
+				if (updated)
+					updated.textContent = `Updated ${new Date(s.updated).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}.`
+			})
+			.catch(() => {
+				const updated = document.querySelector('[data-updated]')
+				if (updated) updated.textContent = "The numbers couldn't load. Try again in a minute."
+			})
+</script>
+
+<style>
+	.stats {
+		padding-top: 2rem;
+	}
+	h1 {
+		font-size: 2.25rem;
+		margin: 0 0 0.25rem;
+	}
+	.lede {
+		margin: 0 0 2rem;
+		max-width: 40rem;
+	}
+	.tiles {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+		gap: 0.75rem;
+		margin: 0;
+	}
+	.tile {
+		padding: 1.1rem 1.25rem;
+		border-radius: var(--radius-2xl);
+		background: var(--surface-tint);
+	}
+	dt {
+		font-size: 0.875rem;
+		color: var(--muted-foreground);
+	}
+	dd {
+		margin: 0.35rem 0 0;
+		font-size: 2rem;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		line-height: 1.15;
+	}
+	.detail {
+		margin: 0.25rem 0 0;
+		font-size: 0.8125rem;
+		min-height: 1.2em;
+	}
+	.updated {
+		margin: 1.25rem 0 0;
+		font-size: 0.875rem;
+	}
+</style>

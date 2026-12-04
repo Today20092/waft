@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+	boardFrom,
 	countDownloads,
 	findReplyToken,
 	issueFor,
 	lastFullWeek,
 	parseFeedback,
 	parsePing,
+	plainTitle,
 	roundBytes,
 	TEN_MB,
 	verifySignature,
@@ -143,4 +145,34 @@ test('webhook signature', async () => {
 	)
 	assert.equal(await verifySignature('wrong', 'Hello, World!', header), false)
 	assert.equal(await verifySignature('x', 'y', null), false)
+})
+
+test('board: plain titles, furthest column wins, pull requests skipped', () => {
+	assert.equal(plainTitle('feat(ios): iOS build'), 'IOS build')
+	assert.equal(plainTitle('[idea] dark mode'), 'Dark mode')
+	assert.equal(plainTitle('Faster relay (paid)'), 'Faster relay (paid)')
+	const issue = (number: number, labels: string[], pr = false) => ({
+		number,
+		title: `Issue ${number}`,
+		html_url: `https://github.com/x/y/issues/${number}`,
+		labels: labels.map((name) => ({ name })),
+		...(pr ? { pull_request: {} } : {}),
+	})
+	const board = boardFrom([
+		issue(1, ['heard', 'planned']),
+		issue(1, ['heard', 'planned']),
+		issue(2, ['not-doing']),
+		issue(3, ['done'], true),
+		issue(4, ['bug']),
+	])
+	assert.deepEqual(
+		board.planned.map((c) => c.number),
+		[1]
+	)
+	assert.equal(board.heard.length, 0)
+	assert.deepEqual(
+		board.notDoing.map((c) => c.number),
+		[2]
+	)
+	assert.equal(board.done.length, 0)
 })

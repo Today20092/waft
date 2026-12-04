@@ -2,9 +2,12 @@
 // app's anonymous daily count becomes per-day totals, and /stats serves the public numbers.
 // No IP address is stored anywhere; the rate limiter keys on it in memory only.
 import {
+	BOARD,
+	boardFrom,
 	countDownloads,
 	dayOf,
 	findReplyToken,
+	type GitHubIssue,
 	issueFor,
 	lastFullWeek,
 	parseFeedback,
@@ -18,13 +21,16 @@ export interface Env {
 	FEEDBACK_LIMIT: RateLimit
 	PING_LIMIT: RateLimit
 	INBOX_REPO: string
-	/** The GitHub account the Worker files issues as (the owner of GITHUB_TOKEN). */
+	/** Accounts that file inbox issues, comma-separated: GITHUB_TOKEN's owner, and the inbox
+	 * repo's workflow (github-actions[bot]) while the Worker has no token. */
 	INBOX_AUTHOR: string
 	PUBLIC_REPO: string
 	PLAY_INSTALLS: string
 	WEB_ANALYTICS_SITE_TAG: string
 	ACCOUNT_ID: string
-	GITHUB_TOKEN: string
+	GITHUB_TOKEN?: string
+	/** Shared with the inbox repo's workflow that files queued reports. */
+	INBOX_SECRET?: string
 	WEBHOOK_SECRET: string
 	TURNSTILE_SECRET: string
 	CF_ANALYTICS_TOKEN?: string
@@ -106,9 +112,17 @@ async function feedback(request: Request, env: Env) {
 		)
 			.bind(token, f.email, Date.now())
 			.run()
+	const issue = issueFor(f, token)
+	// Without a token of its own, the Worker queues the issue for the inbox repo's workflow.
+	if (!env.GITHUB_TOKEN) {
+		await env.DB.prepare('INSERT INTO pending (issue, created) VALUES (?, ?)')
+			.bind(JSON.stringify(issue), Date.now())
+			.run()
+		return json({ ok: true })
+	}
 	const res = await github(env, `/repos/${env.INBOX_REPO}/issues`, {
 		method: 'POST',
-		body: JSON.stringify(issueFor(f, token)),
+		body: JSON.stringify(issue),
 	}).catch((e) => {
 		console.error('issue create failed', e)
 		return null
@@ -289,6 +303,73 @@ async function stats(request: Request, env: Env, ctx: ExecutionContext) {
 	return res
 }
 
+/** The inbox repo's workflow takes queued issues (GET) and confirms the ones it filed (POST). */
+async function inbox(request: Request, env: Env) {
+	if (
+		!env.INBOX_SECRET ||
+		request.headers.get('authorization') !== `Bearer ${env.INBOX_SECRET}`
+	)
+		return json({ error: 'unauthorized' }, 401)
+	if (request.method === 'GET') {
+		const { results } = await env.DB.prepare(
+			'SELECT id, issue FROM pending ORDER BY id LIMIT 50'
+		).all<{ id: number; issue: string }>()
+		return json(results.map((r) => ({ id: r.id, ...JSON.parse(r.issue) })))
+	}
+	const body = (await readJson(request, 10_000)) as
+		| { ids?: unknown }
+		| undefined
+	const ids = Array.isArray(body?.ids) ? body.ids.filter(Number.isInteger) : []
+	if (ids.length)
+		await env.DB.prepare(
+			`DELETE FROM pending WHERE id IN (${ids.map(() => '?').join(',')})`
+		)
+			.bind(...ids)
+			.run()
+	return json({ ok: true })
+}
+
+async function computeIdeas(env: Env) {
+	const lists = await Promise.all(
+		BOARD.map((label) =>
+			github(
+				env,
+				`/repos/${env.PUBLIC_REPO}/issues?state=all&per_page=100&labels=${label}`
+			).then((res) =>
+				res.ok
+					? (res.json() as Promise<GitHubIssue[]>)
+					: Promise.reject(res.status)
+			)
+		)
+	)
+	const board = boardFrom(lists.flat())
+	// A "not doing" card says why: the first line of the issue's last comment.
+	await Promise.all(
+		board.notDoing.slice(0, 20).map(async (card) => {
+			const res = await github(
+				env,
+				`/repos/${env.PUBLIC_REPO}/issues/${card.number}/comments?per_page=100`
+			)
+			const comments = res.ok ? ((await res.json()) as { body: string }[]) : []
+			const last = comments.at(-1)?.body.split(/\r?\n/)[0].trim()
+			if (last) card.reason = last.slice(0, 200)
+		})
+	)
+	return board
+}
+
+async function ideas(request: Request, env: Env, ctx: ExecutionContext) {
+	const cache = caches.default
+	const key = new Request(new URL('/ideas', request.url).toString())
+	const hit = await cache.match(key)
+	if (hit) return hit
+	const res = json(await computeIdeas(env), 200, {
+		'Cache-Control': 'public, max-age=600',
+	})
+	ctx.waitUntil(cache.put(key, res.clone()))
+	return res
+}
+
 async function webhook(request: Request, env: Env) {
 	const payload = await request.text()
 	if (
@@ -313,7 +394,7 @@ async function webhook(request: Request, env: Env) {
 	if (event.action !== 'closed' || event.issue.state_reason !== 'completed')
 		return new Response('ignored')
 	// Only issues the Worker filed carry a real marker; anyone can open a public issue with a copied one.
-	if (event.issue.user.login !== env.INBOX_AUTHOR)
+	if (!env.INBOX_AUTHOR.split(',').includes(event.issue.user.login))
 		return new Response('not ours')
 	const token = findReplyToken(event.issue.body)
 	if (!token) return new Response('no reply wanted')
@@ -341,6 +422,9 @@ export default {
 			return feedback(request, env)
 		if (request.method === 'POST' && pathname === '/ping')
 			return ping(request, env)
+		if (request.method === 'GET' && pathname === '/ideas')
+			return ideas(request, env, ctx)
+		if (pathname === '/inbox') return inbox(request, env)
 		if (request.method === 'GET' && pathname === '/stats')
 			return stats(request, env, ctx)
 		if (request.method === 'POST' && pathname === '/github')
