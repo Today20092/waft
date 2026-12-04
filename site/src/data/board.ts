@@ -10,9 +10,14 @@ export interface Card {
 	votes: number
 	reason?: string
 }
-export type Board = Record<'heard' | 'planned' | 'building' | 'done' | 'notDoing', Card[]>
+export type Board = Record<
+	'heard' | 'planned' | 'building' | 'done' | 'notDoing',
+	Card[]
+>
 
 export const boardUrl = `${site.api}/ideas`
 
 export const loadBoard = (): Promise<Board> =>
-	fetch(boardUrl).then((res) => (res.ok ? (res.json() as Promise<Board>) : Promise.reject(res.status)))
+	fetch(boardUrl).then((res) =>
+		res.ok ? (res.json() as Promise<Board>) : Promise.reject(res.status)
+	)

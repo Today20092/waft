@@ -232,7 +232,9 @@ export function boardFrom(issues: GitHubIssue[], repo: string) {
 			number: issue.number,
 			title: plainTitle(issue.title),
 			url: `https://github.com/${repo}/issues/${issue.number}`,
-			votes: Number.isSafeInteger(issue.votes) ? Math.max(0, issue.votes ?? 0) : 0,
+			votes: Number.isSafeInteger(issue.votes)
+				? Math.max(0, issue.votes ?? 0)
+				: 0,
 		})
 	}
 	for (const column of ['heard', 'planned', 'building'] as const)

@@ -2,7 +2,8 @@ export const site = {
 	name: 'Waft',
 	url: 'https://usewaft.app',
 	// Positioning, set by the owner on 2026-12-04 (docs/brand/BRAND.md still has the earlier line).
-	tagline: 'Send any file to any device, straight across. Any size, no cloud, no account.',
+	tagline:
+		'Send any file to any device, straight across. Any size, no cloud, no account.',
 	repo: 'https://github.com/Today20092/waft',
 	releases: 'https://github.com/Today20092/waft/releases',
 	contact: 'https://github.com/Today20092/waft/issues',
