@@ -128,6 +128,8 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 			})
 		},
 		notify(note) {
+			// The page on screen already shows it; a system notice would repeat it.
+			if (document.visibilityState === 'visible' && document.hasFocus()) return
 			if ('Notification' in window && Notification.permission === 'granted') {
 				const { title, body } = notificationText(note)
 				new Notification(title, { body, icon: '/icon-192.png' })

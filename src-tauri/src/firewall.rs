@@ -71,9 +71,9 @@ mod defender {
     use windows::Win32::Foundation::{CloseHandle, E_FAIL, VARIANT_TRUE, WAIT_OBJECT_0};
     use windows::Win32::NetworkManagement::WindowsFirewall::{
         INetFwPolicy2, INetFwRule, NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK,
-        NET_FW_IP_PROTOCOL_ANY, NET_FW_IP_PROTOCOL_UDP, NET_FW_PROFILE2_DOMAIN,
-        NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_RULE_DIR_IN, NetFwPolicy2,
-        NetFwRule,
+        NET_FW_IP_PROTOCOL_ANY, NET_FW_IP_PROTOCOL_TCP, NET_FW_IP_PROTOCOL_UDP,
+        NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
+        NET_FW_RULE_DIR_IN, NetFwPolicy2, NetFwRule,
     };
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
@@ -98,7 +98,8 @@ mod defender {
         default_block: bool,
     }
 
-    /// An enabled inbound UDP rule naming this program.
+    /// An enabled inbound UDP or TCP rule naming this program.
+    #[derive(Clone, Copy)]
     struct Rule {
         block: bool,
         profiles: i32,
@@ -149,8 +150,12 @@ mod defender {
                 if rule.ApplicationName()?.to_string().to_lowercase() == program
                     && rule.Direction()? == NET_FW_RULE_DIR_IN
                     && rule.Enabled()?.as_bool()
-                    && [NET_FW_IP_PROTOCOL_UDP.0, NET_FW_IP_PROTOCOL_ANY.0]
-                        .contains(&rule.Protocol()?)
+                    && [
+                        NET_FW_IP_PROTOCOL_UDP.0,
+                        NET_FW_IP_PROTOCOL_TCP.0,
+                        NET_FW_IP_PROTOCOL_ANY.0,
+                    ]
+                    .contains(&rule.Protocol()?)
                 {
                     found.push(rule);
                 }
@@ -159,7 +164,7 @@ mod defender {
     }
 
     /// Whether the firewall keeps other devices from reaching `program` over
-    /// UDP. Reading rules needs no extra rights.
+    /// UDP (iroh) or TCP (LocalSend). Reading rules needs no extra rights.
     pub(super) fn blocks(program: &Path) -> Result<bool> {
         with_policy(|policy| {
             let mut profiles = Vec::new();
@@ -185,13 +190,24 @@ mod defender {
                 .iter()
                 // SAFETY: as above.
                 .map(|rule| unsafe {
-                    Ok(Rule {
+                    let read = Rule {
                         block: rule.Action()? == NET_FW_ACTION_BLOCK,
                         profiles: rule.Profiles()?,
-                    })
+                    };
+                    Ok((rule.Protocol()?, read))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Ok(is_blocked(&profiles, &rules))
+            // Blocked if either protocol is: a UDP-only allow rule leaves TCP shut.
+            Ok([NET_FW_IP_PROTOCOL_UDP.0, NET_FW_IP_PROTOCOL_TCP.0]
+                .into_iter()
+                .any(|protocol| {
+                    let rules: Vec<Rule> = rules
+                        .iter()
+                        .filter(|(p, _)| *p == protocol || *p == NET_FW_IP_PROTOCOL_ANY.0)
+                        .map(|(_, r)| *r)
+                        .collect();
+                    is_blocked(&profiles, &rules)
+                }))
         })
     }
 
@@ -205,7 +221,7 @@ mod defender {
         profiles & NET_FW_PROFILE2_PUBLIC.0 & !OPENED
     }
 
-    /// Allows inbound UDP from the local subnet to `program` on Private and
+    /// Allows inbound UDP and TCP from the local subnet to `program` on Private and
     /// Domain networks. Needs administrator rights.
     fn allow(program: &Path) -> Result<()> {
         with_policy(|policy| {
@@ -232,7 +248,7 @@ mod defender {
                     "Lets devices on your private network send to Waft.",
                 ))?;
                 rule.SetApplicationName(&BSTR::from(program.to_string_lossy().as_ref()))?;
-                rule.SetProtocol(NET_FW_IP_PROTOCOL_UDP.0)?;
+                rule.SetProtocol(NET_FW_IP_PROTOCOL_ANY.0)?;
                 rule.SetDirection(NET_FW_RULE_DIR_IN)?;
                 rule.SetAction(NET_FW_ACTION_ALLOW)?;
                 rule.SetProfiles(OPENED)?;

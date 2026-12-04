@@ -334,7 +334,13 @@ impl WaftCore {
             secrets: Mutex::new(host_secrets(&host)),
         };
         HOST.with(|slot| *slot.borrow_mut() = host);
-        let core = Core::start(Arc::new(platform), Arc::new(LocalStorage))
+        // shortcut: without localStorage (blocked by the browser) nothing survives a
+        // reload; add an IndexedDB adapter if that shows up in reports.
+        let storage: Arc<dyn Storage> = match local_storage() {
+            Ok(_) => Arc::new(LocalStorage),
+            Err(_) => Arc::new(waft_core::MemoryStorage::default()),
+        };
+        let core = Core::start(Arc::new(platform), storage)
             .await
             .map_err(|e| to_js(&e).unwrap_or_else(|e| e))?;
         Ok(WaftCore {

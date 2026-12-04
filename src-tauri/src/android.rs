@@ -418,8 +418,17 @@ pub fn set_share_targets(contacts: &[waft_core::Contact]) {
             photo: c.photo.as_deref(),
         })
         .collect();
-    if let Err(err) = call::<serde_json::Value>("setShareTargets", ShareTargets { targets }) {
-        eprintln!("waft: share targets: {err}");
+    let targets = ShareTargets { targets };
+    // Presence changes fire Contacts on every connect; Android only needs the list when it changes.
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let json = serde_json::to_string(&targets).ok();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if json.is_some() && *last == json {
+        return;
+    }
+    match call::<serde_json::Value>("setShareTargets", targets) {
+        Ok(_) => *last = json,
+        Err(err) => eprintln!("waft: share targets: {err}"),
     }
 }
 
