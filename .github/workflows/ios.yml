@@ -14,7 +14,8 @@ env:
 
 jobs:
   simulator:
-    runs-on: macos-15
+    # macOS 26: idb (the taps below) needs Xcode 26 at runtime.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -33,7 +34,8 @@ jobs:
       - name: Boot a Simulator, and idb to tap in it
         run: |
           scripts/ios-sim.sh boot
-          # Homebrew 6 trusts a third-party formula only by its full name.
+          # Homebrew 6 trusts a third-party formula only by its full name; it
+          # installs Meta's prebuilt companion.
           brew install facebook/fb/idb-companion >/dev/null
           pipx install fb-idb >/dev/null
       - name: Build for the Simulator

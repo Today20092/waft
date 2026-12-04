@@ -4,7 +4,7 @@ Read this before building, running or changing the iOS app. App ID `app.usewaft.
 
 ## Setup (on a Mac)
 
-Needs Xcode (CI uses the runner's default, 16.4 at the time of writing), Node 22 with pnpm, and the Rust targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). Run `pnpm install`. Simulator builds need no Apple account or signing.
+Needs Xcode (CI uses the `macos-26` runner's default, Xcode 26; idb needs 26), Node 22 with pnpm, and the Rust targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). Run `pnpm install`. Simulator builds need no Apple account or signing.
 
 ## Build, run, screenshot in the Simulator
 
