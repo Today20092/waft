@@ -35,6 +35,7 @@ export function DevicesPage({
 	const settings = useSettings().data
 	const outbox = useOutbox().data ?? []
 	const [holding, setHolding] = useState<Holding>()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed setting changes what is held and its badge.
 	useEffect(() => {
 		client.holding().then(setHolding, () => {})
 	}, [client, settings])
