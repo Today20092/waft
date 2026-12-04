@@ -67,8 +67,9 @@ fn offer_answer(action_id: &str) -> Option<(TransferId, bool)> {
 pub struct AppPlatform {
     app: AppHandle,
     data_dir: PathBuf,
-    /// Where secrets lived before the keychain. Read once to migrate, and the
-    /// fallback store on a Linux desktop with no Secret Service running.
+    /// Where secrets lived before the keychain. Read once to migrate, the
+    /// fallback store on a Linux desktop with no Secret Service running, and
+    /// the store on macOS (see `load_secret`).
     legacy_dir: PathBuf,
     keychain: bool,
     /// Asked for by the core while a transfer runs.
@@ -282,6 +283,23 @@ impl Platform for AppPlatform {
         if !self.keychain {
             return self.read_legacy(name);
         }
+        // macOS ties keychain access to the code signature, and an ad-hoc-signed
+        // build has a new one each release, so every update asked for the login
+        // password. Keep the key in the data folder; move a keychain key there once.
+        if cfg!(target_os = "macos") {
+            if let Some(secret) = self.read_legacy(name)? {
+                return Ok(Some(secret));
+            }
+            return match entry(name)?.get_secret() {
+                Ok(secret) => {
+                    self.write_legacy(name, &secret)?;
+                    let _ = entry(name)?.delete_credential();
+                    Ok(Some(secret))
+                }
+                Err(KeyringError::NoEntry) => Ok(None),
+                Err(err) => Err(platform_error(err)),
+            };
+        }
         match entry(name)?.get_secret() {
             Ok(secret) => Ok(Some(secret)),
             Err(KeyringError::NoEntry) => {
@@ -311,7 +329,7 @@ impl Platform for AppPlatform {
     }
 
     fn store_secret(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
-        if !self.keychain {
+        if !self.keychain || cfg!(target_os = "macos") {
             return self.write_legacy(name, secret);
         }
         match entry(name)?.set_secret(secret) {
