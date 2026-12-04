@@ -2,9 +2,9 @@
 
 Peer-to-peer file sending: Tauri 2 shell, React UI, one Rust core on iroh. Terms are defined in `GLOSSARY.md`; decisions live in `docs/adr/`.
 
-## Licence (hard rule)
+## Licence
 
-Waft is MIT OR Apache-2.0 (ADR 0002). `alt-sendme` is AGPL: read it to learn behaviour, then write your own code. Paste only from permissive sources (iroh, iroh-blobs, sendme, LocalSend, shadcn/ui, animate-ui, Base UI/coss) and credit them in a comment. The owner's own UI, already carried over, is the one exception.
+Waft is MIT OR Apache-2.0 (ADR 0002). Copy code only from permissive projects, and credit the source in a comment. From copyleft projects (GPL, AGPL, such as `alt-sendme`), learn the behaviour and write your own code. Prefer open-source dependencies; the allowed licences live in `deny.toml` and `.github/workflows/licences.yml`, which CI checks.
 
 ## Off-limits paths
 
