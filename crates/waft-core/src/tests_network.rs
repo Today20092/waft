@@ -1,6 +1,7 @@
-//! Two (or three) in-process Cores talking over loopback, through the `Core`
-//! interface only. The relay never answers in tests (`net::relay_mode`), so
-//! everything here runs on direct addresses, as on an offline LAN.
+//! Two (or three) in-process Cores talking over loopback, mostly through the
+//! `Core` interface (some reach `core.inner` to arrange or observe). The
+//! relay never answers in tests (`net::relay_mode`), so everything here runs
+//! on direct addresses, as on an offline LAN.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

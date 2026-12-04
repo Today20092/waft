@@ -70,6 +70,26 @@
 	},
 	"overrides": [
 		{
+			"includes": ["src/routes/**", "src/components/**"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": {
+							"level": "error",
+							"options": {
+								"patterns": [
+									{
+										"group": ["@tauri-apps/**"],
+										"message": "Screens reach the shell through @/core (or a helper in @/lib), so the browser build keeps working (AGENTS.md, ADR 0003)."
+									}
+								]
+							}
+						}
+					}
+				}
+			}
+		},
+		{
 			"includes": ["**/*.svg"],
 			"linter": {
 				"rules": {

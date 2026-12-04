@@ -1,4 +1,4 @@
-//! How bytes move: Transfer's private seam (ADR 0005), one adapter per
+//! How bytes move: Transfer's private seam (ADR 0009), one adapter per
 //! protocol. An adapter moves one leg's bytes (one Recipient, or a receive's
 //! sender), says what happens through a [`Reporter`] and ends with an [`End`].
 //! Adapters never write Transfer state, History or events: the state machine

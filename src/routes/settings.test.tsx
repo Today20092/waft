@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import { SettingsPage2 } from './settings-v2'
+import { SettingsPage } from './settings'
 
 // The installed app: desktop unless a test says otherwise.
 const platform = vi.hoisted(() => ({ desktop: true }))
@@ -58,7 +58,7 @@ async function openSettings(
 		<CoreProvider client={client}>
 			<ToastProvider>
 				<MemoryRouter>
-					<SettingsPage2 />
+					<SettingsPage />
 				</MemoryRouter>
 			</ToastProvider>
 		</CoreProvider>

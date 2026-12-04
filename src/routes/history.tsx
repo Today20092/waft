@@ -78,7 +78,7 @@ function peerOf(
 	return { name: record.peerName ?? t('history.row.unknownDevice') }
 }
 
-export function HistoryPage2() {
+export function HistoryPage() {
 	const { t } = useTranslation()
 	const { data: records, error } = useHistory()
 	const devices = useContacts().data ?? []

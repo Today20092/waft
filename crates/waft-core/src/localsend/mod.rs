@@ -1,5 +1,5 @@
 //! LocalSend v2 (<https://github.com/localsend/protocol>): how Waft reaches
-//! LocalSend devices, next to iroh for Waft devices (ADR 0005). Nearby uses its
+//! LocalSend devices, next to iroh for Waft devices (ADR 0009). Nearby uses its
 //! discovery; Transfer uses its upload API as one of its ways to move bytes.
 //! Nothing here crosses the bridge.
 //!

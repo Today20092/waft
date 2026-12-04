@@ -241,7 +241,7 @@ function About() {
 }
 
 /** One settings page, frequent first. Every value lives in the core's Settings, except Open at login, which the OS keeps. */
-export function SettingsPage2() {
+export function SettingsPage() {
 	const { t } = useTranslation()
 	const client = useClient()
 	const { data: settings, error } = useSettings()

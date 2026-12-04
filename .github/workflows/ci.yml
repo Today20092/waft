@@ -55,9 +55,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test -p waft-core
+      - name: Shell tests
+        run: cargo test -p waft
       - name: Browser core
         if: runner.os == 'Linux'
-        run: cargo check -p waft-web --target wasm32-unknown-unknown
+        # clippy, not check: code behind cfg(target_family = "wasm") is linted nowhere else.
+        run: cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings
       - name: Bindings are current
         if: runner.os == 'Linux'
         run: |

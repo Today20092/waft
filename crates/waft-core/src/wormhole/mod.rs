@@ -1,5 +1,5 @@
 //! Magic Wormhole: sending to and receiving from any Wormhole app with a short
-//! code like `7-guitarist-revenge` (ADR 0005). Transfer uses it as one of its
+//! code like `7-guitarist-revenge` (ADR 0009). Transfer uses it as one of its
 //! ways to move bytes; nothing here crosses the bridge.
 //!
 //! Our own code, written from the MIT-licensed protocol docs
