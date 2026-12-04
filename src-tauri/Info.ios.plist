@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- `tauri ios build` merges this, and Info.plist (the local network keys), into the iOS app's Info.plist. -->
+<plist version="1.0">
+<dict>
+	<!-- Received files land in Documents: the Files app shows it as On My iPhone › Waft. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+</dict>
+</plist>

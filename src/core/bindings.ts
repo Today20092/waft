@@ -48,11 +48,16 @@ export const commands = {
 	 *  chosen files as items to send. Empty when the user cancels.
 	 */
 	pickFiles: (media: boolean, options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("pick_files", { media }, options)),
-	/**  Opens the system folder picker. A path on desktop, a SAF tree URI on Android. */
+	/**
+	 *  Opens the system folder picker. A path on desktop, a SAF tree URI on
+	 *  Android, and on iOS a copy in the app's Caches (to send; iOS receives
+	 *  into the app's own folder, so the receive screen doesn't offer this).
+	 */
 	pickFolder: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("pick_folder", undefined, options)),
 	/**
 	 *  Shows a received file or folder selected in the system file manager.
 	 *  Android has no "reveal": it opens the file or folder, or the Downloads app.
+	 *  iOS opens the Files app at it.
 	 */
 	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
 	/**

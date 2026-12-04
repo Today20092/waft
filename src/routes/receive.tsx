@@ -211,7 +211,8 @@ export function ReceivePage() {
 						</Button>
 					)}
 				</div>
-				{(IS_TAURI || CAN_PICK_FOLDER) && (
+				{/* The iOS app always saves into its own folder in the Files app. */}
+				{((IS_TAURI && !IS_IOS) || (IS_WEB && CAN_PICK_FOLDER)) && (
 					<div ref={saveTo} className="flex flex-col gap-2">
 						<SettingsList
 							rows={[
@@ -256,13 +257,15 @@ export function ReceivePage() {
 						<Button size="lg" variant="secondary" onClick={reset}>
 							{t('receiveScreen.done')}
 						</Button>
-						{!IS_WEB && !IS_IOS && savedTo && (
+						{!IS_WEB && savedTo && (
 							<Button size="lg" onClick={() => void open(savedTo)}>
 								{/* Android has no "reveal": it opens the file or its folder. */}
 								{t(
 									IS_ANDROID
 										? 'receiveScreen.open'
-										: 'receiveScreen.showInFolder'
+										: IS_IOS
+											? 'receiveScreen.showInFiles'
+											: 'receiveScreen.showInFolder'
 								)}
 							</Button>
 						)}

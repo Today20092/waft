@@ -31,8 +31,9 @@ import { useTranslation } from '@/i18n'
 import { itemsTitle, percent, routeLabel, toFace } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 
-// Desktop shows a file in its folder; Android opens it (it has no "reveal").
-const CAN_REVEAL = !IS_WEB && !IS_IOS
+// Desktop shows a file in its folder; Android opens it (it has no "reveal");
+// the iOS app opens the Files app at it.
+const CAN_REVEAL = !IS_WEB
 
 const tones = {
 	completed: 'success',
@@ -202,7 +203,11 @@ export function HistoryPage() {
 										onClick={() => act(() => client.revealInFolder(revealPath))}
 									>
 										{t(
-											IS_ANDROID ? 'receiveScreen.open' : 'history.showInFolder'
+											IS_ANDROID
+												? 'receiveScreen.open'
+												: IS_IOS
+													? 'receiveScreen.showInFiles'
+													: 'history.showInFolder'
 										)}
 									</Button>
 								)}

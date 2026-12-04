@@ -17,6 +17,7 @@ Needs Xcode (CI uses the runner's default, 16.4 at the time of writing), Node 22
 | `install`     | installs the built `Waft.app`                                                                |
 | `run`         | relaunches the app and waits `WAFT_SETTLE` seconds (default 15)                              |
 | `shot <name>` | saves `<name>.png`                                                                           |
+| `tap <x> <y>` | taps at a point (screenshot pixels ÷ 3), with [idb](https://fbidb.io)                        |
 | `open <url>`  | opens a URL as a tapped link would (`waft://…`)                                              |
 | `logs`        | the app's own log into `waft.log`, the system log for the app (WebKit, UIKit) into `ios.log` |
 | `data`        | prints the app's data folder (`Documents` holds received files)                              |

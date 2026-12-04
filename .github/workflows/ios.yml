@@ -37,6 +37,24 @@ jobs:
       - name: Launch
         # A freshly booted Simulator takes up to ~25 s to show the first page.
         run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch"
+      - name: The device key stays in the keychain across a relaunch
+        run: |
+          scripts/ios-sim.sh run logs
+          grep "started as device\|OS keychain" "$WAFT_LOGS/waft.log"
+          test "$(grep -c 'started as device' "$WAFT_LOGS/waft.log")" -ge 2
+          test "$(grep -o 'started as device [0-9a-z]*' "$WAFT_LOGS/waft.log" | sort -u | wc -l)" -eq 1
+          grep -q "secrets are in the OS keychain" "$WAFT_LOGS/waft.log"
+          # No fallback key file in the app's data folder.
+          ! ls "$(scripts/ios-sim.sh data)/Library/Application Support/$BUNDLE/secrets" 2>/dev/null
+        env:
+          BUNDLE: app.usewaft.ios
+      - name: Screens (debug builds open WAFT_OPEN first)
+        run: |
+          SIMCTL_CHILD_WAFT_OPEN=/me scripts/ios-sim.sh run "shot me"
+          SIMCTL_CHILD_WAFT_OPEN=/receive scripts/ios-sim.sh run "shot receive"
+          xcrun simctl ui booted appearance dark
+          scripts/ios-sim.sh run "shot send-dark"
+          xcrun simctl ui booted appearance light
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs

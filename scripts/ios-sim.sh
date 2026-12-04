@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Waft for the iOS Simulator, run it and take screenshots. Needs a Mac
 # with Xcode; CI runs it (.github/workflows/ios.yml). Usage:
-#   scripts/ios-sim.sh build|boot|install|run|shot <name>|open <url>|logs|data
+#   scripts/ios-sim.sh build|boot|install|run|shot <name>|tap <x> <y>|open <url>|logs|data
 #   (several steps in a row: scripts/ios-sim.sh boot install run "shot launch")
 # Env: WAFT_SIM=<udid> picks the Simulator (default: the first available iPhone).
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored) gets screenshots and logs.
@@ -58,6 +58,13 @@ shot() {
 	echo "$LOGS/$1.png"
 }
 
+# Taps at x y in points (a screenshot's pixels divided by the screen's scale,
+# 3 on current iPhones). Needs idb: brew install facebook/fb/idb-companion; pipx install fb-idb.
+tap() {
+	idb ui tap --udid "$(sim)" "$1" "$2"
+	sleep "${WAFT_SETTLE:-3}"
+}
+
 # Opens a URL the way a tapped link would (waft://… or a file:// URL).
 open() {
 	xcrun simctl openurl "$(sim)" "$1"
@@ -67,7 +74,8 @@ open() {
 # The app's own log (Rust, via tauri-plugin-log) into waft.log, and the system
 # log for the app (WebKit, UIKit) for the last 10 minutes into ios.log.
 logs() {
-	cat "$(data)/Library/Logs/$BUNDLE/"*.log >"$LOGS/waft.log" 2>/dev/null || true
+	find "$(data)" -name '*.log' -exec cat {} + >"$LOGS/waft.log" 2>/dev/null || true
+	find "$(data)" -name '*.log' >&2 || true
 	xcrun simctl spawn "$(sim)" log show --last 10m --style compact \
 		--predicate 'process == "Waft"' >"$LOGS/ios.log" || true
 	echo "$LOGS/waft.log $LOGS/ios.log"

@@ -109,6 +109,7 @@ export const en = {
 	'receiveScreen.done': 'Done',
 	'receiveScreen.showInFolder': 'Show in folder',
 	'receiveScreen.open': 'Open',
+	'receiveScreen.showInFiles': 'Show in Files',
 	'receiveScreen.openFailed': "Couldn't open that",
 	'receiveScreen.sender': 'Sender',
 	'receiveScreen.saveTo': 'Save to',

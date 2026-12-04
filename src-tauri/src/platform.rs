@@ -1,4 +1,4 @@
-//! Desktop and Android adapters for the core's [`Platform`] seam.
+//! Desktop, Android and iOS adapters for the core's [`Platform`] seam.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -116,8 +116,8 @@ impl AppPlatform {
         }
         // Recorded only once Android accepts, so a refused start is retried
         // on the next change (and by the plugin when the app comes back).
-        #[cfg(target_os = "android")]
-        if !crate::android::set_background_service(want.0, want.1) {
+        #[cfg(mobile)]
+        if !mobile::set_background_service(want.0, want.1) {
             return;
         }
         // Desktop keeps running in the tray, so it needs nothing here.
@@ -180,14 +180,14 @@ fn init_keychain() -> bool {
     // Tauri initialises ndk-context, which this store needs.
     #[cfg(target_os = "android")]
     let store = android_native_keyring_store::Store::new();
+    // iOS has only the data protection keychain, kept per app.
     #[cfg(target_os = "ios")]
-    let store: keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> = Err(
-        KeyringError::BadStoreFormat("TODO(waft): iOS keychain".into()),
-    );
+    let store = apple_native_keyring_store::protected::Store::new();
 
     match store {
         Ok(store) => {
             keyring_core::set_default_store(store);
+            log::info!("secrets are in the OS keychain");
             true
         }
         Err(err) => {
@@ -207,14 +207,17 @@ fn entry(name: &str) -> waft_core::Result<Entry> {
     Entry::new(KEYCHAIN_SERVICE, name).map_err(platform_error)
 }
 
+#[cfg(target_os = "android")]
+use crate::android as mobile;
+#[cfg(target_os = "ios")]
+use crate::ios as mobile;
+
 /// Asked once: the plugin's answer doesn't change while the app runs. A failed
 /// ask (plugin not loaded yet) sticks for the run; the name then falls back.
-#[cfg(target_os = "android")]
-fn android_device() -> Option<&'static crate::android::DeviceInfo> {
-    static INFO: std::sync::OnceLock<Option<crate::android::DeviceInfo>> =
-        std::sync::OnceLock::new();
-    INFO.get_or_init(|| crate::android::device_info().ok())
-        .as_ref()
+#[cfg(mobile)]
+fn mobile_device() -> Option<&'static mobile::DeviceInfo> {
+    static INFO: std::sync::OnceLock<Option<mobile::DeviceInfo>> = std::sync::OnceLock::new();
+    INFO.get_or_init(|| mobile::device_info().ok()).as_ref()
 }
 
 /// The computer's own name, as its owner set it (Windows: the PC name Settings
@@ -242,7 +245,7 @@ fn host_name() -> Option<String> {
 
 /// macOS and Linux: the hostname is fine for now (`HOSTNAME` is rarely set for
 /// a GUI app, so ask `hostname`).
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(mobile)))]
 fn host_name() -> Option<String> {
     std::env::var("HOSTNAME")
         .ok()
@@ -256,26 +259,28 @@ fn host_name() -> Option<String> {
 
 impl Platform for AppPlatform {
     fn default_device_name(&self) -> String {
-        #[cfg(target_os = "android")]
-        if let Some(info) = android_device() {
-            return info.name.clone();
-        }
-        host_name().unwrap_or_else(|| {
-            if cfg!(target_os = "android") {
-                "Android phone".into()
-            } else {
-                "My computer".into()
-            }
-        })
+        #[cfg(mobile)]
+        return mobile_device().map_or_else(
+            || {
+                if cfg!(target_os = "ios") {
+                    "iPhone".into()
+                } else {
+                    "Android phone".into()
+                }
+            },
+            |info| info.name.clone(),
+        );
+        #[cfg(desktop)]
+        host_name().unwrap_or_else(|| "My computer".into())
     }
 
     fn device_kind(&self) -> DeviceKind {
-        #[cfg(target_os = "android")]
-        return match android_device() {
+        #[cfg(mobile)]
+        return match mobile_device() {
             Some(info) if info.tablet => DeviceKind::Tablet,
             _ => DeviceKind::Phone,
         };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(desktop)]
         DeviceKind::Computer
     }
 
@@ -348,9 +353,9 @@ impl Platform for AppPlatform {
 
     fn notify(&self, notification: Notification) {
         // The user is looking at the app; the UI already shows it.
-        #[cfg(target_os = "android")]
-        let focused = crate::android::is_foreground();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(mobile)]
+        let focused = mobile::is_foreground();
+        #[cfg(desktop)]
         let focused = self
             .app
             .get_webview_window("main")
@@ -393,7 +398,10 @@ impl Platform for AppPlatform {
     fn download_dir(&self) -> Option<PathBuf> {
         #[cfg(target_os = "android")]
         return Some(crate::android::DOWNLOADS.into());
-        #[cfg(not(target_os = "android"))]
+        // Documents shows in the Files app as On My iPhone › Waft (Info.ios.plist).
+        #[cfg(target_os = "ios")]
+        return self.app.path().document_dir().ok();
+        #[cfg(desktop)]
         self.app.path().download_dir().ok()
     }
 
