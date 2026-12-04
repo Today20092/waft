@@ -23,7 +23,7 @@ pub(crate) struct Content {
     _lease: Lease,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
-    /// The header of a sealed send (ADR 0011): `root` is then its ciphertext.
+    /// The header of a sealed send (ADR 0012): `root` is then its ciphertext.
     pub(crate) sealed: Option<crate::seal::Sealed>,
 }
 
@@ -139,7 +139,7 @@ impl Inner {
         })
     }
 
-    /// Seals imported `content` for `recipients` (ADR 0011): each file is
+    /// Seals imported `content` for `recipients` (ADR 0012): each file is
     /// encrypted into the store under an opaque name, and the header carries
     /// the real names and the key. Any of `recipients` can open it; a device
     /// that only keeps or serves it can't. The plaintext entries go.

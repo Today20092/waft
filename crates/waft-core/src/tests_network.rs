@@ -3284,7 +3284,7 @@ async fn a_request_from_a_newer_version_leaves_the_link_working() {
     b.core.shutdown().await;
 }
 
-/// A sealed send (ADR 0011) opens in every receive target (the Download
+/// A sealed send (ADR 0012) opens in every receive target (the Download
 /// folder, an Android folder, the browser's page) and only for its recipient:
 /// a third device that fetches and could serve the ciphertext reads neither
 /// names nor bytes, and a device it wasn't sealed for refuses it.

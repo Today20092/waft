@@ -403,7 +403,7 @@ impl Inner {
                 .and_then(|offset| offset.checked_sub(2))
                 .ok_or_else(|| stopped(()))?;
             let (name, hash) = files.get(index).ok_or_else(|| stopped(()))?;
-            // A sealed send decrypts as it streams (ADR 0011).
+            // A sealed send decrypts as it streams (ADR 0012).
             let mut dec = key.map(|k| crate::seal::Decryptor::new(&k, index as u32));
             let (mut content, _size) = child.next(*hash).next().await.map_err(stopped)?;
             out.open(name.clone()).await?;

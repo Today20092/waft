@@ -1,4 +1,4 @@
-//! Sealed sends (ADR 0011): a send encrypted before it goes into the blob
+//! Sealed sends (ADR 0012): a send encrypted before it goes into the blob
 //! store, so any device can keep and serve it (its BLAKE3 hashes cover the
 //! ciphertext) while only the recipient's devices can read it.
 //!

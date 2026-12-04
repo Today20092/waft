@@ -1075,7 +1075,7 @@ impl Inner {
         })
     }
 
-    /// Opens a sealed send's header (ADR 0011) and checks it describes the
+    /// Opens a sealed send's header (ADR 0012) and checks it describes the
     /// collection at `root`, whose `files` are (opaque name, ciphertext size).
     /// The header, signed by the sender, names the files, never the server.
     pub(crate) fn open_sealed(

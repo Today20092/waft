@@ -1,4 +1,4 @@
-# 0011: Sealed sends
+# 0012: Sealed sends
 
 Status: accepted (2026-12-04)
 
