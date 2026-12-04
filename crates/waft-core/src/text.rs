@@ -127,6 +127,27 @@ pub(crate) fn safe_relative_path(name: &str) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// One part of a file name as [`safe_relative_path`] accepts it: characters
+/// some system refuses become `_`, so a sender never offers a name the
+/// receiver must turn down ("Invoice?.pdf" from a Mac lands as "Invoice_.pdf").
+pub(crate) fn safe_name(part: &str) -> String {
+    let mut out: String = part
+        .chars()
+        .map(|c| {
+            if is_hidden(c) || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    out.truncate(out.trim_end_matches(['.', ' ']).len());
+    if out.is_empty() || !safe_component(&out) {
+        out.insert(0, '_');
+    }
+    out
+}
+
 /// Windows reserves these names, with or without an extension.
 const RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
@@ -148,6 +169,25 @@ fn safe_component(part: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_safe_name_is_always_accepted() {
+        for name in [
+            "Invoice?.pdf",
+            "\"draft\".txt",
+            "a:b",
+            "CON.txt",
+            "..",
+            "end. ",
+            "",
+            "\u{202E}x",
+        ] {
+            let safe = safe_name(name);
+            assert!(safe_relative_path(&safe).is_ok(), "{name:?} -> {safe:?}");
+        }
+        assert_eq!(safe_name("Invoice?.pdf"), "Invoice_.pdf");
+        assert_eq!(safe_name("photo.jpg"), "photo.jpg");
+    }
 
     #[test]
     fn names_lose_hidden_characters() {

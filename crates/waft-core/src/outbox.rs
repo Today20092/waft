@@ -171,14 +171,16 @@ impl Outbox {
         });
     }
 
-    /// A delivery finished: drop the entry when done or declined, else queue it again.
+    /// A delivery finished: drop the entry when done, declined or cancelled
+    /// (by the user, from History), else queue it again.
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
         // The outcome says it, so a missed event can't turn a "no" into a retry.
-        let declined = *outcome == TransferOutcome::Failed { error: declined() };
+        let dropped = *outcome == TransferOutcome::Failed { error: declined() }
+            || *outcome == TransferOutcome::Cancelled;
         let _ = self.change(|entries| {
             let delivering =
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
-            if *outcome == TransferOutcome::Completed || declined {
+            if *outcome == TransferOutcome::Completed || dropped {
                 entries.retain(|e| !delivering(e));
             } else if let Some(e) = entries.iter_mut().find(|e| delivering(e)) {
                 e.state = OutboxState::Queued;
@@ -699,18 +701,23 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_delivery_is_dropped_even_if_nobody_saw_the_decline() {
-        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
-        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
-        let t = TransferId("t".into());
-        outbox.set_state(
-            &entry.id,
-            OutboxState::Delivering {
-                transfer: t.clone(),
-            },
-        );
-        outbox.finished(&t, &TransferOutcome::Failed { error: declined() });
-        assert!(outbox.list().is_empty());
+    fn a_declined_or_cancelled_delivery_is_dropped_not_retried() {
+        for outcome in [
+            TransferOutcome::Failed { error: declined() },
+            TransferOutcome::Cancelled,
+        ] {
+            let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+            let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+            let t = TransferId("t".into());
+            outbox.set_state(
+                &entry.id,
+                OutboxState::Delivering {
+                    transfer: t.clone(),
+                },
+            );
+            outbox.finished(&t, &outcome);
+            assert!(outbox.list().is_empty(), "{outcome:?}");
+        }
     }
 
     #[test]

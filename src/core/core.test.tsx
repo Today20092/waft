@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
 import { usePrompts } from './prompts'
 import { CoreProvider, useSettings } from './react'
-import { applyTransferEvent } from './transfers'
+import { applyTransferEvent, KEEP_FINISHED } from './transfers'
 import type { CoreEvent, Settings } from './types'
 
 const settings: Settings = {
@@ -34,6 +34,28 @@ describe('unwrap', () => {
 })
 
 describe('applyTransferEvent', () => {
+	it('keeps only the newest finished transfers', () => {
+		let state = {}
+		for (let i = 0; i <= KEEP_FINISHED; i++) {
+			const id = `t${i}`
+			state = applyTransferEvent(state, {
+				id,
+				change: {
+					kind: 'started',
+					direction: 'send',
+					items: [],
+					recipients: [],
+				},
+			})
+			state = applyTransferEvent(state, {
+				id,
+				change: { kind: 'finished', outcome: { kind: 'completed' } },
+			})
+		}
+		expect(Object.keys(state)).toHaveLength(KEEP_FINISHED)
+		expect(state).not.toHaveProperty('t0')
+	})
+
 	it('folds a transfer from start to finish', () => {
 		let state = applyTransferEvent(
 			{},

@@ -60,13 +60,16 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 const SINK_CHUNK: usize = 1 << 20;
 /// Offers waiting for the user, in all and from one device.
 const MAX_OFFERS_WAITING: usize = 8;
-/// How long a send waits on a person at the other end (to answer an offer, or
-/// a question about a file that is already there) before giving up.
+/// How long a send waits on a person at the other end to answer an offer, or
+/// between progress reports, before giving up.
 const ANSWER_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(5)
 } else {
     Duration::from_secs(10 * 60)
 };
+/// How long a send waits, once every byte arrived, for the receiver to save
+/// and answer any question about a file already there.
+const SAVE_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_OFFERS_PER_DEVICE: usize = 2;
 /// A LocalSend sender that stops sending this long fails the receive.
 #[cfg(not(target_family = "wasm"))]
@@ -627,9 +630,15 @@ impl Inner {
         if to.is_empty() {
             return Err(CoreError::invalid("nobody to send to"));
         }
-        let mut offline = Vec::new();
+        let mut offline: Vec<ContactId> = Vec::new();
         let mut now = Vec::new();
         for recipient in to {
+            // The same device twice would get two offers racing for one folder.
+            if now.contains(&recipient)
+                || matches!(&recipient, Recipient::Contact { id } if offline.contains(id))
+            {
+                continue;
+            }
             match &recipient {
                 Recipient::Contact { id } if !self.usable_contact(id)?.online => {
                     offline.push(id.clone())
@@ -643,13 +652,14 @@ impl Inner {
             self.peers_of(&now)?;
             Some(Arc::new(self.import(&items).await?))
         };
+        // Started first: if it can't start, nothing is queued either.
+        let transfer = content
+            .map(|content| self.send_imported(content, items.clone(), now))
+            .transpose()?;
         let queued = offline
             .into_iter()
             .map(|contact| self.outbox.enqueue(contact, items.clone()))
             .collect::<Result<Vec<_>>>()?;
-        let transfer = content
-            .map(|content| self.send_imported(content, items, now))
-            .transpose()?;
         Ok(crate::Sent { transfer, queued })
     }
 
@@ -735,7 +745,7 @@ impl Inner {
     #[cfg(target_family = "wasm")]
     fn localsend_carrier(&self, _: &str) -> Result<Carrier> {
         // TODO(waft): LocalSend needs a listening port and multicast, which
-        // browsers don't have (ADR 0005).
+        // browsers don't have (ADR 0009).
         Err(CoreError::unimplemented("LocalSend in the browser"))
     }
 
@@ -773,8 +783,7 @@ impl Inner {
         let store = &self.node.store;
         let mut collection = Collection::default();
         let mut lease = self.transfers.leases.lease(store);
-        let mut summaries: Vec<ItemSummary> = Vec::new();
-        let mut total = 0;
+        let mut sizes: Vec<(String, u64)> = Vec::new();
         let mut referenced = Vec::new();
         let mut chunked = 0;
         // Two items with one name (two picked "a.jpg"s, a provider folder with
@@ -785,6 +794,11 @@ impl Inner {
             if name.is_empty() || name.contains('\\') {
                 return Err(CoreError::invalid("an item needs a plain name"));
             }
+            let name = &name
+                .split('/')
+                .map(crate::text::safe_name)
+                .collect::<Vec<_>>()
+                .join("/");
             let mut unique = name.to_owned();
             let mut n = 2;
             while !seen.insert(unique.clone()) {
@@ -860,15 +874,10 @@ impl Inner {
                     }
                 }
             }
-            total += size;
-            match summaries.iter_mut().find(|i| i.name == top) {
-                Some(folder) => folder.size += size,
-                None => summaries.push(ItemSummary {
-                    name: top.to_owned(),
-                    size,
-                }),
-            }
+            sizes.push((top.to_owned(), size));
         }
+        let (summaries, total) = top_level(sizes.iter().map(|(n, s)| (n.as_str(), *s)))
+            .ok_or_else(|| CoreError::invalid("the files are too big to add up"))?;
         let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
         Ok(Content {
             root,
@@ -935,7 +944,7 @@ impl Inner {
             return self.receive_wormhole(code?, sink).await;
         }
         // TODO(waft): Wormhole in the browser needs the mailbox and the transit
-        // relay over WebSocket (ADR 0005).
+        // relay over WebSocket (ADR 0009).
         #[cfg(target_family = "wasm")]
         if ticket.starts_with("wormhole-transfer:")
             || ticket
@@ -1694,7 +1703,7 @@ fn wormhole_carrier() -> Result<Carrier> {
 #[cfg(target_family = "wasm")]
 fn wormhole_carrier() -> Result<Carrier> {
     // TODO(waft): Wormhole in the browser needs the mailbox and the transit
-    // relay over WebSocket (ADR 0005).
+    // relay over WebSocket (ADR 0009).
     Err(CoreError::unimplemented("Wormhole codes in the browser"))
 }
 
@@ -1718,17 +1727,22 @@ fn top_level<'a>(
     files: impl IntoIterator<Item = (&'a str, u64)>,
 ) -> Option<(Vec<ItemSummary>, u64)> {
     let mut items: Vec<ItemSummary> = Vec::new();
+    // By name, so a peer's 32k-file list costs one pass, not one per file.
+    let mut index: HashMap<&str, usize> = HashMap::new();
     let mut total = 0u64;
     for (name, size) in files {
         total = total.checked_add(size)?;
         let top = name.split('/').next().unwrap_or(name);
-        match items.iter_mut().find(|i| i.name == top) {
+        match index.get(top) {
             // Can't overflow: no item is bigger than the total.
-            Some(item) => item.size += size,
-            None => items.push(ItemSummary {
-                name: top.to_owned(),
-                size,
-            }),
+            Some(&i) => items[i].size += size,
+            None => {
+                index.insert(top, items.len());
+                items.push(ItemSummary {
+                    name: top.to_owned(),
+                    size,
+                });
+            }
         }
     }
     Some((items, total))
@@ -1810,7 +1824,10 @@ fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<(String, std::path
         if entry.file_type().map_err(CoreError::platform)?.is_symlink() {
             continue;
         }
-        let child = format!("{name}/{}", entry.file_name().to_string_lossy());
+        let child = format!(
+            "{name}/{}",
+            crate::text::safe_name(&entry.file_name().to_string_lossy())
+        );
         out.extend(files_in(&child, &entry.path())?);
     }
     Ok(out)
