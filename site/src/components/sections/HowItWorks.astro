@@ -14,11 +14,23 @@ const rows: { who: string; cells: Cell[] }[] = [
 	{ who: 'Your network', cells: ['no', { text: 'Same Wi‑Fi', sr: 'People on the same Wi-Fi, in Nearby' }, 'yes'] },
 ]
 
+// Each way gets a small route drawing in the same language as the big diagram above.
 const ways = [
-	{ icon: 'ArrowsLeftRight', title: 'Waft to Waft', line: 'Direct, with a relay as backup' },
-	{ code: '7-guitarist-revenge', title: 'Wormhole code', line: 'Any Wormhole app, still encrypted' },
-	{ icon: 'WifiHigh', title: 'LocalSend', line: 'Never leaves your network' },
+	{ route: 'direct', title: 'Waft to Waft', line: 'Direct, with a relay as backup' },
+	{ route: 'code', title: 'Wormhole code', line: 'Any Wormhole app, still encrypted' },
+	{ route: 'local', title: 'LocalSend', line: 'Never leaves your network' },
 ] as const
+
+// The anonymous daily count, word for word from the privacy policy (pages/privacy.md).
+const counted = [
+	'Platform',
+	'App version',
+	'First count this week',
+	'Transfers finished and failed',
+	'Data sent, rounded to 10 MB',
+	'How they connected',
+]
+const neverCounted = ['An ID', 'Your IP address', 'File names', 'Device or contact names']
 ---
 
 <section class="section" aria-labelledby="route-heading">
@@ -62,6 +74,13 @@ const ways = [
 									<td class="no">
 										<Icon name="X" label="No" />
 									</td>
+								) : row.who === 'Waft (us)' ? (
+									<td class="some">
+										<a href="#numbers-heading">
+											<span aria-hidden="true">{cell.text}</span>
+											<span class="sr-only">{cell.sr}: what is counted</span>
+										</a>
+									</td>
 								) : (
 									<td class="some">
 										<span aria-hidden="true">{cell.text}</span>
@@ -86,15 +105,102 @@ const ways = [
 		{
 			ways.map((w) => (
 				<li>
-					<span class="badge" aria-hidden="true">
-						{'code' in w ? <code>{w.code}</code> : <Icon name={w.icon} weight="duotone" />}
-					</span>
+					<svg class="route" viewBox="0 0 168 64" aria-hidden="true">
+						{w.route === 'direct' && (
+							<>
+								<path class="relay" d="M16 31 V54 H152 V31" />
+								<line class="wire" x1="28" y1="22" x2="140" y2="22" />
+							</>
+						)}
+						{w.route === 'code' && (
+							<>
+								<line class="wire" x1="28" y1="22" x2="140" y2="22" />
+								<rect class="pill" x="40" y="10" width="88" height="24" rx="12" />
+								<text class="code" x="84" y="26.5">
+									7-guitarist
+								</text>
+							</>
+						)}
+						{w.route === 'local' && (
+							<>
+								<rect class="net" x="2" y="2" width="164" height="42" rx="12" />
+								<line class="wire" x1="28" y1="22" x2="140" y2="22" />
+								<text class="net-label" x="84" y="60">
+									Your Wi‑Fi
+								</text>
+							</>
+						)}
+						<circle class="from" cx="16" cy="22" r="9" />
+						<circle class="to" cx="152" cy="22" r="8" />
+					</svg>
 					<h3>{w.title}</h3>
 					<p class="text-muted-foreground">{w.line}</p>
 				</li>
 			))
 		}
 	</ul>
+</section>
+
+<section class="section" aria-labelledby="numbers-heading">
+	<div class="section-head">
+		<h2 id="numbers-heading">Where the numbers come from</h2>
+		<p class="text-muted-foreground">
+			The <a href="/stats">stats page</a> is built from a tiny count you can say no to. Nothing in it points back to
+			you.
+		</p>
+	</div>
+	<div class="surface block numbers">
+		<ol class="flow">
+			<li class="step">
+				<span class="node"><Icon name="DeviceMobile" weight="duotone" /></span>
+				<h3>Your app</h3>
+				<p class="text-muted-foreground">Sends one count a day, only if you tap Allow. Turn it off in Settings.</p>
+			</li>
+			<li class="step">
+				<span class="node"><Icon name="Database" weight="duotone" /></span>
+				<h3>Our server</h3>
+				<p class="text-muted-foreground">Adds it to that day's totals. It keeps no ID and not your IP address.</p>
+			</li>
+			<li class="step">
+				<span class="node landed"><Icon name="ChartLineUp" weight="duotone" /></span>
+				<h3><a class="step-link" href="/stats">usewaft.app/stats</a></h3>
+				<p class="text-muted-foreground">Public charts of the totals, for anyone to see.</p>
+			</li>
+		</ol>
+		<div class="contents">
+			<div>
+				<h3 class="list-title">In the count</h3>
+				<ul class="chips">
+					{
+						counted.map((item) => (
+							<li class="chip">
+								<Icon name="Check" />
+								{item}
+							</li>
+						))
+					}
+				</ul>
+			</div>
+			<div>
+				<h3 class="list-title">Never in it</h3>
+				<ul class="chips">
+					{
+						neverCounted.map((item) => (
+							<li class="chip chip-never">
+								<Icon name="X" />
+								{item}
+							</li>
+						))
+					}
+				</ul>
+			</div>
+		</div>
+		<p class="also text-muted-foreground">
+			Website visits come from Cloudflare Web Analytics, which sets no cookies. Downloads are GitHub's own counts. The web
+			version sends nothing.
+			<a href="/privacy#anonymous-daily-count">Read the privacy policy</a>.
+		</p>
+	</div>
 </section>
 
 <style>
@@ -158,6 +264,10 @@ const ways = [
 			margin: 0 auto 0.2rem;
 		}
 	}
+	tbody td.some a {
+		color: var(--primary);
+		text-underline-offset: 0.2em;
+	}
 	.key {
 		margin: 0.75rem 0.5rem 0;
 		font-size: 0.875rem;
@@ -194,18 +304,157 @@ const ways = [
 			padding-top: 0.5rem;
 		}
 	}
-	.badge {
-		display: inline-flex;
-		align-items: center;
-		min-height: 2.75rem;
-		color: var(--primary);
-		font-size: 2.5rem;
-		code {
-			padding: 0.35rem 0.7rem;
-			border-radius: var(--radius-md);
-			background: var(--primary-tint);
-			font-size: 0.9375rem;
-			font-weight: 700;
+	/* The small route drawings: the same marks as the big diagram (filled sender, mint receiver). */
+	.route {
+		display: block;
+		width: 100%;
+		max-width: 12rem;
+		height: auto;
+		overflow: visible;
+		.wire {
+			stroke: var(--primary);
+			stroke-width: 3;
+			stroke-linecap: round;
 		}
+		.relay,
+		.net {
+			fill: none;
+			stroke: var(--muted-foreground);
+			stroke-width: 1.5;
+			stroke-dasharray: 4 4;
+		}
+		.from {
+			fill: var(--primary);
+		}
+		.to {
+			fill: var(--card);
+			stroke: var(--fresh);
+			stroke-width: 3;
+		}
+		.pill {
+			fill: var(--primary-tint);
+			stroke: var(--primary);
+			stroke-width: 1.5;
+		}
+		.code {
+			fill: var(--on-primary-tint);
+			font: 700 12px var(--font-sans);
+			text-anchor: middle;
+		}
+		.net-label {
+			fill: var(--muted-foreground);
+			font: 600 11px var(--font-sans);
+			text-anchor: middle;
+		}
+	}
+
+	/* Where the numbers come from: three steps joined by a line that ends in mint, like a send. */
+	.flow {
+		display: grid;
+		gap: 1.5rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		.step {
+			position: relative;
+			display: grid;
+			grid-template-columns: auto 1fr;
+			column-gap: 1rem;
+			align-items: start;
+		}
+		h3 {
+			margin: 0.35rem 0 0.15rem;
+			font-size: 1.125rem;
+			font-weight: 800;
+		}
+		.step-link {
+			color: inherit;
+		}
+		p {
+			grid-column: 2;
+			margin: 0;
+			font-size: 0.9375rem;
+		}
+	}
+	.node {
+		grid-row: span 2;
+		display: grid;
+		place-items: center;
+		width: 3.25rem;
+		height: 3.25rem;
+		border-radius: 50%;
+		background: var(--primary-tint);
+		color: var(--primary);
+		font-size: 1.6rem;
+		&.landed {
+			background: var(--card);
+			box-shadow: inset 0 0 0 3px var(--fresh);
+			color: var(--on-fresh-tint);
+		}
+	}
+	@media (width >= 48rem) {
+		.flow {
+			grid-template-columns: repeat(3, 1fr);
+			gap: 2rem;
+			.step {
+				grid-template-columns: 1fr;
+				justify-items: start;
+			}
+			p {
+				grid-column: 1;
+			}
+			/* The joining line runs from each node to the next. */
+			.step:not(:last-child)::after {
+				content: '';
+				position: absolute;
+				top: 1.625rem;
+				left: 4rem;
+				right: -1.25rem;
+				height: 3px;
+				border-radius: 2px;
+				background: linear-gradient(90deg, var(--primary), var(--fresh));
+				opacity: 0.6;
+			}
+		}
+		.node {
+			grid-row: auto;
+		}
+	}
+	.contents {
+		display: grid;
+		gap: 1.25rem 2rem;
+		margin-top: clamp(1.75rem, 4vw, 2.5rem);
+		padding-top: clamp(1.25rem, 3vw, 2rem);
+		border-top: 1px solid var(--border);
+		@media (width >= 48rem) {
+			grid-template-columns: 3fr 2fr;
+		}
+	}
+	.list-title {
+		margin: 0 0 0.6rem;
+		font-size: 0.9375rem;
+		font-weight: 800;
+	}
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		.chip {
+			font-size: 0.875rem;
+			padding: 0.2rem 0.7rem;
+			background: var(--fresh-tint);
+			color: var(--on-fresh-tint);
+		}
+		.chip-never {
+			background: color-mix(in oklab, var(--foreground) 6%, var(--card));
+			color: var(--muted-foreground);
+		}
+	}
+	.also {
+		margin: 1.5rem 0 0;
+		font-size: 0.9375rem;
 	}
 </style>
