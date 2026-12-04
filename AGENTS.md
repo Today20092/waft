@@ -8,7 +8,7 @@ Waft is MIT OR Apache-2.0 (ADR 0002). Copy code only from permissive projects, a
 
 ## Off-limits paths
 
-The brand thread owns `docs/brand/`, `README.md` and `src-tauri/icons/`: read them, leave them unedited and unstaged. Stage explicit paths (`git add <path>`); `git add -A` and `git add .` would sweep in another thread's files.
+The brand thread owns `docs/brand/` and `src-tauri/icons/`: read them, leave them unedited and unstaged. Stage explicit paths (`git add <path>`); `git add -A` and `git add .` would sweep in another thread's files.
 
 ## Module map
 

@@ -8,6 +8,8 @@ Cutting a release is the owner's call. Read this before you change the version, 
 
 ## Cut a release
 
+Another thread may be releasing already. First run `gh release list --limit 5` and `gh run list --workflow release.yml --limit 3`: a draft release or a running **Cut release** belongs to that thread, so wait for it or finish it instead of starting another.
+
 1. Merge a PR that runs `node scripts/release.mjs set <version>`. `main` requires CI and the workflow can't push a bump commit, so it stops early if `main` isn't at the version.
 2. Run Actions → **Cut release** on `main` with the version, without `v`: `gh workflow run release.yml -f version=0.8.0-rc.1`. Add `-f dry_run=true` to build without pushing or releasing. The workflow:
    - builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions), the Android APK and AAB, and the macOS and Linux packages (`package.yml`, which CI runs too: a universal .dmg, an AppImage and a .deb, each launched by `scripts/smoke-*.sh`);
