@@ -45,6 +45,7 @@ log = "0.4"
 tracing = { version = "0.1", features = ["log"] }
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 

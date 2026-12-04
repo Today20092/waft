@@ -3,6 +3,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod autostart;
 mod external;
 mod firewall;
 mod notification_text;
@@ -408,6 +409,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::open_firewall_settings,
             updater::check_for_update,
             updater::install_update,
+            autostart::open_at_login,
+            autostart::set_open_at_login,
         ])
         .events(collect_events![
             CoreUpdate,
@@ -519,11 +522,20 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
     #[cfg(desktop)]
-    let app = app.plugin(tauri_plugin_updater::Builder::new().build());
+    let app = app
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(autostart::plugin());
     #[cfg(target_os = "android")]
     let app = app.plugin(android::init());
     app.invoke_handler(builder.invoke_handler())
         .setup(move |app| {
+            // The window starts hidden (tauri.conf.json) so a login launch stays in the tray.
+            #[cfg(desktop)]
+            if let Some(window) = app.get_webview_window("main")
+                && !autostart::started_hidden()
+            {
+                let _ = window.show();
+            }
             builder.mount_events(app);
             let separate = separate_dir.is_some();
             let data_dir = match separate_dir {

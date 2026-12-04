@@ -55,6 +55,9 @@ export const browserShell = {
 	// The page is always the latest version.
 	checkForUpdate: async () => null,
 	installUpdate: () => unavailable('updating'),
+	// A tab can't open itself when the computer starts.
+	openAtLogin: async () => false,
+	setOpenAtLogin: () => unavailable('opening at login'),
 } satisfies Partial<WaftClient>
 
 /** The browser client: the same core compiled to wasm, same command names. */

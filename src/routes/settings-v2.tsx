@@ -110,6 +110,47 @@ function UpdateRow() {
 	)
 }
 
+/**
+ * Open at login, desktop only. The OS holds the value, so it is read on open
+ * and the switch shows whatever the OS reports after a change.
+ */
+function useOpenAtLogin(): Setting | null {
+	const { t } = useTranslation()
+	const client = useClient()
+	const [on, setOn] = useState<boolean | null>(null)
+
+	useEffect(() => {
+		if (!IS_TAURI || IS_MOBILE) return
+		let current = true
+		client.openAtLogin().then(
+			(value) => current && setOn(value),
+			() => {}
+		)
+		return () => {
+			current = false
+		}
+	}, [client])
+
+	if (on === null) return null
+	return {
+		kind: 'toggle',
+		label: t('settingsScreen.openAtLogin'),
+		description: t('settingsScreen.openAtLoginHint'),
+		on,
+		onChange: (next) => {
+			setOn(next)
+			client.setOpenAtLogin(next).then(setOn, (e) => {
+				setOn(!next)
+				toastManager.add({
+					title: t('contacts.failed'),
+					description: errorMessage(e),
+					type: 'error',
+				})
+			})
+		},
+	}
+}
+
 /** Six accent circles, each in the shade it takes in the current theme. */
 function AccentPicker({
 	value,
@@ -203,11 +244,12 @@ function About() {
 	)
 }
 
-/** One settings page, frequent first. Every value lives in the core's Settings. */
+/** One settings page, frequent first. Every value lives in the core's Settings, except Open at login, which the OS keeps. */
 export function SettingsPage2() {
 	const { t } = useTranslation()
 	const client = useClient()
 	const { data: settings, error } = useSettings()
+	const openAtLogin = useOpenAtLogin()
 
 	const patch = (value: SettingsPatch) =>
 		void client.patchSettings(value).catch((e) =>
@@ -301,6 +343,7 @@ export function SettingsPage2() {
 				/>
 			</Group>
 			<Group label={t('settingsScreen.app')}>
+				{openAtLogin && <SettingsList rows={[openAtLogin]} />}
 				<Button
 					variant="ghost"
 					className="self-start rounded-full text-destructive-foreground"

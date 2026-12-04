@@ -29,3 +29,5 @@
 **Link/QR share**: a send to `Recipient::Link`: anyone with the URL (or its QR code) can receive, including in a browser. The URL arrives in a `linkReady` event.
 
 **Wormhole code**: a short, single-use code like `7-guitarist-revenge` that lets any Magic Wormhole app receive a send (or send to Waft). A send to `Recipient::Wormhole` gets its code in a `wormholeCodeReady` event; the Receive box takes a code like a link. A wrong code fails with `wrongCode`. In code: `wormhole`.
+
+**Open at login**: desktop only. Waft starts when the user signs in, hidden in the tray, so Contacts can reach it. The OS keeps this switch (it is not in Settings), so turning it off in Task Manager or System Settings shows in Waft too. In code: `autostart`.
