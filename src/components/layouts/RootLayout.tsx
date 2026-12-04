@@ -5,6 +5,7 @@ import { CorePrompts } from '@/components/sections/CorePrompts'
 import { CrashPrompt } from '@/components/sections/CrashPrompt'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { FeedbackProvider } from '@/components/sections/FeedbackSheet'
+import { SetupSheet } from '@/components/sections/SetupSheet'
 import { UpdateNotice } from '@/components/sections/UpdateNotice'
 import { UsageConsent } from '@/components/sections/UsageCount'
 import { SenderProvider } from '@/components/sender/SenderProvider'
@@ -65,6 +66,7 @@ export function RootLayout() {
 								<UsageConsent />
 								<ExternalLinks />
 								<UpdateNotice />
+								<SetupSheet />
 								<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
 									<Outlet />
 								</div>

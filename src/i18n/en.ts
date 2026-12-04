@@ -319,6 +319,21 @@ export const en = {
 	'settingsScreen.autoAcceptHint':
 		'Files from your own devices arrive without asking.',
 	'settingsScreen.notifications': 'Notifications',
+	'settingsScreen.permissions': 'Permissions',
+	'setup.title': 'Let Waft reach you',
+	'setup.description':
+		'Waft works without these, but you could miss files or send slower.',
+	'setup.later': 'Not now',
+	'setup.done': 'Done',
+	'permissions.notifications': 'Notifications',
+	'permissions.notificationsWhy':
+		'Hear when someone sends you files, and accept them from the notification.',
+	'permissions.localNetwork': 'Devices on your Wi-Fi',
+	'permissions.localNetworkWhy':
+		'Find nearby devices and send at full speed, not through a relay.',
+	'permissions.allow': 'Allow',
+	'permissions.openSettings': 'Open settings',
+	'permissions.allowed': 'Allowed',
 	'settingsScreen.appearance': 'Appearance',
 	'settingsScreen.theme': 'Theme',
 	'settingsScreen.accent': 'Accent colour',

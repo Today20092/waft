@@ -49,6 +49,7 @@ async function openSettings(
 			theme: 'system',
 			accent: 'periwinkle',
 		}),
+		permissions: async () => ({ notifications: 'granted', localNetwork: null }),
 		checkForUpdate,
 		installUpdate,
 		openAtLogin: async () => false,

@@ -2,6 +2,7 @@
 // shape (what Rust accepts), outputs the `_Serialize` shape (what Rust sends).
 export type {
 	Accent,
+	Access,
 	ContactId,
 	ContactKind,
 	CoreError,
@@ -21,6 +22,7 @@ export type {
 	OutboxState,
 	PairRequestId,
 	PairWaiting,
+	Permission,
 	ReceiveConflict,
 	ReceiveSink,
 	Recipient,
@@ -43,6 +45,7 @@ import type {
 	NearbyDevice_Serialize,
 	OutboxEntry_Serialize,
 	PairRequest_Serialize,
+	Permissions_Serialize,
 	Questions_Serialize,
 	SendItem_Serialize,
 	Settings_Serialize,
@@ -57,6 +60,7 @@ export type HistoryEntry = HistoryEntry_Serialize
 export type NearbyDevice = NearbyDevice_Serialize
 export type OutboxEntry = OutboxEntry_Serialize
 export type PairRequest = PairRequest_Serialize
+export type Permissions = Permissions_Serialize
 export type Questions = Questions_Serialize
 export type SendItem = SendItem_Serialize
 export type Settings = Settings_Serialize
