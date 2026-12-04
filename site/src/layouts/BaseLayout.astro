@@ -116,7 +116,7 @@ const current = (href: string) => (href === path ? 'page' : undefined)
 							<ul>
 								{group.links.map((link) => (
 									<li>
-										<a href={link.href} aria-current={current(link.href)}>
+										<a class="foot-link" href={link.href} aria-current={current(link.href)}>
 											{link.label}
 										</a>
 									</li>
@@ -252,7 +252,7 @@ const current = (href: string) => (href === path ? 'page' : undefined)
 		display: grid;
 		gap: 0.25rem;
 	}
-	.foot ul a {
+	.foot-link {
 		display: inline-flex;
 		align-items: center;
 		min-height: 2rem;

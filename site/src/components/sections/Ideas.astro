@@ -224,9 +224,6 @@ const columns: { key: string; title: string; hint: string; icon: IconName }[] = 
 		padding: 1rem 1.25rem;
 		border-radius: var(--radius-3xl);
 		border: 1px solid var(--border);
-		&[open] summary {
-			margin-bottom: 0.25rem;
-		}
 	}
 	summary {
 		cursor: pointer;
@@ -246,6 +243,9 @@ const columns: { key: string; title: string; hint: string; icon: IconName }[] = 
 			rotate: -45deg;
 			transition: rotate var(--dur-snappy) var(--spring-snappy);
 		}
+	}
+	.not-doing[open] summary {
+		margin-bottom: 0.25rem;
 	}
 	.not-doing[open] summary::after {
 		rotate: 45deg;
