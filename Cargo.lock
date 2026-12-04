@@ -7540,6 +7540,7 @@ dependencies = [
  "jni 0.21.1",
  "keyring-core",
  "log",
+ "semver",
  "serde",
  "serde_json",
  "specta",

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Chocolatey package. .github/workflows/distribute.yml fills in the version and pushes it. -->
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>waft</id>
+    <version>@VERSION@</version>
+    <title>Waft</title>
+    <authors>Waft contributors</authors>
+    <owners>Today20092</owners>
+    <projectUrl>https://usewaft.app</projectUrl>
+    <projectSourceUrl>https://github.com/Today20092/waft</projectSourceUrl>
+    <packageSourceUrl>https://github.com/Today20092/waft/tree/main/packaging/chocolatey</packageSourceUrl>
+    <bugTrackerUrl>https://github.com/Today20092/waft/issues</bugTrackerUrl>
+    <releaseNotes>https://github.com/Today20092/waft/releases/tag/v@VERSION@</releaseNotes>
+    <licenseUrl>https://github.com/Today20092/waft/blob/main/LICENSE-MIT</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <iconUrl>https://raw.githubusercontent.com/Today20092/waft/main/src-tauri/icons/128x128.png</iconUrl>
+    <tags>file-transfer file-sharing p2p airdrop localsend send-files foss cross-platform</tags>
+    <summary>Send files between your devices and to anyone, directly and encrypted.</summary>
+    <description>Waft sends files peer to peer. Devices on the same Wi-Fi find each other on their own; anyone else gets a link or QR code and can receive in a browser. Encrypted end to end, no accounts. Waft updates itself from inside the app.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

@@ -17,6 +17,7 @@ export {
 	useNearbyUnavailable,
 	useOutbox,
 	useSettings,
+	useUpdate,
 } from './react'
 export {
 	applyTransferEvent,

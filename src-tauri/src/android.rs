@@ -121,6 +121,17 @@ struct PickedDirectory {
 }
 
 /// A SAF tree URI the app may write into, with a persisted grant.
+#[derive(Deserialize)]
+struct Latest {
+    version: Option<String>,
+}
+
+/// The newest released version, or `None` when Play installed this app and
+/// updates it. Blocks on the network: call it off the async runtime.
+pub fn latest_version() -> waft_core::Result<Option<String>> {
+    Ok(call::<Latest>("latestVersion", ())?.version)
+}
+
 pub fn pick_directory() -> waft_core::Result<Option<String>> {
     Ok(call::<PickedDirectory>("pickDirectory", ())?.uri)
 }
