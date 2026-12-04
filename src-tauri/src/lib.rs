@@ -370,7 +370,9 @@ fn take_external_items() -> external::ExternalItems {
 #[tauri::command]
 #[specta::specta]
 fn take_external_link() -> Option<String> {
-    external::take_link()
+    let link = external::take_link();
+    log::info!("the UI took the launch link: {}", link.is_some());
+    link
 }
 
 /// Android keeps a foreground service while this device should stay reachable.
@@ -685,6 +687,8 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             if let tauri::RunEvent::Opened { urls } = &event {
                 for url in urls.iter().filter(|url| url.scheme() == "waft") {
+                    // The host only: the fragment is an invite.
+                    log::info!("opened a waft://{} link", url.host_str().unwrap_or(""));
                     external::offer_link(Some(_app), url.to_string());
                 }
             }
