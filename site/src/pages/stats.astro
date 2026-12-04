@@ -1,8 +1,12 @@
 ---
 import Stats from '@/components/sections/Stats.astro'
-import BaseLayout from '@/layouts/BaseLayout.astro'
+import PageLayout from '@/layouts/PageLayout.astro'
 ---
 
-<BaseLayout title="Waft in numbers" description="How many people use Waft and how much it sends, from anonymous counts.">
+<PageLayout title="Stats" heading="Waft in numbers" description="How many people use Waft and how much it sends, from anonymous counts.">
+	<Fragment slot="lede">
+		Usage numbers come only from people who chose to send Waft's anonymous daily count, so the real numbers are higher.
+		Nothing here can identify anyone. <a href="/privacy#anonymous-daily-count">What the count contains</a>.
+	</Fragment>
 	<Stats />
-</BaseLayout>
+</PageLayout>

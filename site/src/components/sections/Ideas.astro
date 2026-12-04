@@ -1,29 +1,25 @@
 ---
 import Icon from '@/components/ui/Icon.astro'
+import type { IconName } from '@/data/icons'
 import { site } from '@/data/site'
 
 // The board fills in from api.usewaft.app/ideas, which reads the public repo's issues by
 // label (docs/feedback.md), so moving a card on GitHub shows here without a redeploy.
-const columns = [
-	['heard', 'Heard', 'Ideas and problems people have told us about.'],
-	['planned', 'Planned', "We're going to do these."],
-	['building', 'Building', 'Being worked on now.'],
-	['done', 'Done', 'In Waft today. Newest first.'],
-] as const
+const columns: [key: string, title: string, hint: string, icon: IconName][] = [
+	['heard', 'Heard', 'Ideas and problems people have told us about.', 'ChatCircleDots'],
+	['planned', 'Planned', "We're going to do these.", 'CalendarCheck'],
+	['building', 'Building', 'Being worked on now.', 'Hammer'],
+	['done', 'Done', 'In Waft today. Newest first.', 'CheckCircle'],
+]
 ---
 
-<section class="wide ideas" aria-labelledby="ideas-title">
-	<h1 id="ideas-title">Ideas and fixes</h1>
-	<p class="text-muted-foreground lede">
-		What people have asked for, and where each one stands. Look for yours here first. If it isn't on the board, <a
-			href="/feedback">tell us</a
-		>.
-	</p>
+<div class="ideas">
 	<div class="board" data-ideas={`${site.api}/ideas`}>
 		{
-			columns.map(([key, title, hint]) => (
+			columns.map(([key, title, hint, icon]) => (
 				<section class:list={['column', key]} aria-labelledby={`col-${key}`}>
 					<h2 id={`col-${key}`}>
+						<Icon name={icon} weight="duotone" class="status" />
 						{title} <span class="count" data-count={key} />
 					</h2>
 					<p class="hint">{hint}</p>
@@ -62,7 +58,7 @@ const columns = [
 		GitHub.
 	</p>
 	<template id="idea-link-icon"><Icon name="ArrowUpRight" /></template>
-</section>
+</div>
 
 <script>
 	interface Card {
@@ -159,17 +155,6 @@ const columns = [
 </script>
 
 <style>
-	.ideas {
-		padding-top: 2rem;
-	}
-	h1 {
-		font-size: 2.25rem;
-		margin: 0 0 0.25rem;
-	}
-	.lede {
-		margin: 0 0 2rem;
-		max-width: 40rem;
-	}
 	.board {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
@@ -182,15 +167,33 @@ const columns = [
 			grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 0.85fr);
 		}
 	}
+	/* Each column has a tone, named in its heading and icon too, so colour is never the only cue:
+	   heard is neutral, planned periwinkle, building amber, done mint. */
 	.column {
 		padding: 1rem;
 		border-radius: var(--radius-2xl);
-		background: var(--surface-tint);
+		background: var(--tone-surface);
 		border: 1px solid transparent;
+		--tone-surface: var(--surface-tint);
+		--tone-text: var(--muted-foreground);
 	}
+	.planned {
+		--tone-surface: var(--primary-tint);
+		--tone-text: var(--on-primary-tint);
+	}
+	.building {
+		--tone-surface: var(--caution-tint);
+		--tone-text: var(--on-caution);
+	}
+	/* Done stays a quiet record: no fill, only its icon and count in mint. */
 	.column.done {
-		background: none;
+		--tone-surface: none;
+		--tone-text: var(--on-fresh-tint);
 		border-color: var(--border);
+	}
+	.status {
+		font-size: 1.3rem;
+		color: var(--tone-text);
 	}
 	summary {
 		cursor: pointer;
@@ -214,9 +217,9 @@ const columns = [
 		border-radius: 999px;
 		background: var(--background);
 		border: 1px solid var(--border);
-		color: var(--foreground);
+		color: var(--tone-text, var(--foreground));
 		font-size: 0.8125rem;
-		font-weight: 600;
+		font-weight: 700;
 		text-align: center;
 		font-variant-numeric: tabular-nums;
 		&:empty {

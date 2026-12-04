@@ -89,9 +89,9 @@ panel: "2rem"
 pill: "999px"
 circle: "50%"
 spacing:
-gutter: "1rem"
+gutter: "clamp(1rem, 4vw, 2rem)"
 grid-gap: "1rem"
-reading-width: "44rem"
+reading-width: "42rem"
 page-width: "72rem"
 section-top: "clamp(4rem, 10vw, 7.5rem)"
 section-head-bottom: "clamp(2rem, 5vw, 3.5rem)"
@@ -205,7 +205,7 @@ A cool, near-monochrome periwinkle world with one mint accent for success, and a
 
 ## Typography
 
-**Display Font:** Plus Jakarta Sans (variable 200–800, self-hosted at `/fonts/PlusJakartaSans.ttf`, `font-display: swap`, preloaded), with `ui-sans-serif, system-ui, sans-serif`
+**Display Font:** Plus Jakarta Sans (variable 200–800, served by Astro's Fonts API with a metric-matched fallback, `font-display: swap`, preloaded), with `ui-sans-serif, system-ui, sans-serif`
 **Body Font:** the same family.
 
 **Character:** One geometric-humanist family doing everything. Weight carries the hierarchy: 800 headlines with tight negative tracking feel sturdy and friendly; 400 body at a generous 1.6 line height feels airy.
@@ -232,7 +232,7 @@ All headings `text-wrap: balance`; paragraphs `text-wrap: pretty`.
 
 ## Layout
 
-Two containers: a reading width (`reading-width`, 44rem) for text pages and a page width (`page-width`, 72rem) for the home page, both `min(100% - 2rem, …)` so the side gutter is always 1rem. Section rhythm puts more air above a heading than below it (`section-top`, then `section-head-bottom`); the last section adds `clamp(2.5rem, 6vw, 4rem)` below.
+One container: the page width (`page-width`, 72rem, `min(100% - 2 × gutter, 72rem)`) for every page, the header and the footer, so nothing jumps between pages. Reading text keeps a measure (`reading-width`, 42rem) inside it, left-aligned with the logo; inner pages open with the same page head (h1 `clamp(2.25rem, 5vw, 3.5rem)` 800, muted lede) and use the right-hand column for a contents list, a release index or an aside when there's room (60rem and up). Section rhythm puts more air above a heading than below it (`section-top`, then `section-head-bottom`); the last section adds `clamp(2.5rem, 6vw, 4rem)` below.
 
 The hero is a two-column grid (copy `1fr`, scene `1.2fr`) that stacks at 52rem. Recipients pairs a route map (`1.25fr`) with three labelled rows (`1fr`) whose rows align with the map's nodes; under 52rem the map hides and each row carries its own node on a dotted trunk. Direct sits in a tinted panel; its promises go three-up when the panel's container passes 40rem. Downloads is an `auto-fit` grid (`minmax(14.5rem, 1fr)`, 1rem gap) with the browser option spanning the full width beneath.
 
@@ -281,7 +281,7 @@ Tactile and confident: one shape, one colour, a press you can feel.
 
 ### Navigation
 
-Header: wordmark left (mark 32px + `waft` 800), links right as pills (600, 0.9375rem, min 2.75rem tall) that take `surface-tint` on hover. GitHub is an icon-only link with an accessible name. Footer: a `border` hairline above, muted 0.9375rem links, the wordmark pushed left. Focus everywhere is a 2px `ring` outline, 3px offset, 4px radius.
+Header: wordmark left (mark 32px + `waft` 800), links right as pills (600, 0.9375rem, min 2.75rem tall) that take `surface-tint` on hover. GitHub is an icon-only link with an accessible name. The current page's link is tinted (`surface-tint`, `primary` text, `aria-current`). A skip link appears on focus. Footer: a `border` hairline above, the wordmark and tagline, then three link groups (Get Waft, Help, Project) under 800-weight labels, and a licence line. Focus everywhere is a 2px `ring` outline, 3px offset, 4px radius.
 
 ### App Sheet (signature)
 

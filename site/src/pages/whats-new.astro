@@ -1,10 +1,12 @@
 ---
 import ComingNext from '@/components/sections/ComingNext.astro'
 import Releases from '@/components/sections/Releases.astro'
-import BaseLayout from '@/layouts/BaseLayout.astro'
+import PageLayout from '@/layouts/PageLayout.astro'
 ---
 
-<BaseLayout title="What's new" description="Every Waft release, newest first, and what comes next.">
-	<Releases />
-	<ComingNext />
-</BaseLayout>
+<PageLayout title="What's new" description="Every Waft release, newest first, and what comes next.">
+	<span slot="lede">Every Waft release, newest first, and what we're building next.</span>
+	<Releases>
+		<ComingNext slot="aside" />
+	</Releases>
+</PageLayout>

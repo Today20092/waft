@@ -4,6 +4,8 @@ import {
 	authorized,
 	boardFrom,
 	countDownloads,
+	downloadsByRelease,
+	fillDays,
 	findReplyToken,
 	issueFor,
 	lastFullWeek,
@@ -205,4 +207,43 @@ test('bearer secrets: none set, wrong or missing header never pass', () => {
 	assert.equal(authorized('Bearer ', ''), false)
 	assert.equal(authorized('Bearer nope!!', 's3cret'), false)
 	assert.equal(authorized(null, 's3cret'), false)
+})
+
+test('fillDays keeps every day and zero-fills the gaps', () => {
+	const days = fillDays(
+		[{ day: '2026-12-02', n: 3 }],
+		'2026-11-30',
+		'2026-12-03',
+		{ n: 0 }
+	)
+	assert.deepEqual(
+		days.map((d) => `${d.day}:${d.n}`),
+		['2026-11-30:0', '2026-12-01:0', '2026-12-02:3', '2026-12-03:0']
+	)
+})
+
+test('downloads by release: oldest first, skips releases without a version', () => {
+	const asset = (name: string, download_count: number) => ({
+		name,
+		download_count,
+	})
+	assert.deepEqual(
+		downloadsByRelease([
+			{
+				version: '0.2.0',
+				published: '2026-12-03T00:00:00Z',
+				assets: [asset('a.dmg', 5), asset('a.sig', 9)],
+			},
+			{ assets: [asset('b.exe', 1)] },
+			{
+				version: '0.1.0',
+				published: '2026-12-01T00:00:00Z',
+				assets: [asset('a.exe', 2)],
+			},
+		]),
+		[
+			{ version: '0.1.0', published: '2026-12-01T00:00:00Z', downloads: 2 },
+			{ version: '0.2.0', published: '2026-12-03T00:00:00Z', downloads: 5 },
+		]
+	)
 })

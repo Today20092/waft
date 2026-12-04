@@ -1,0 +1,55 @@
+---
+import BaseLayout from './BaseLayout.astro'
+
+// Every page but the home page: one heading and an optional line under it, on the page width,
+// left-aligned with the logo. Sections follow in the default slot and sit on the same edge.
+interface Props {
+	title: string
+	/** The h1, when it should differ from the <title>. */
+	heading?: string
+	description?: string
+}
+
+const { title, heading = title, description } = Astro.props
+---
+
+<BaseLayout title={title} description={description}>
+	<div class="wide page">
+		<header class="page-head">
+			<h1>{heading}</h1>
+			{Astro.slots.has('lede') && <p class="lede text-muted-foreground"><slot name="lede" /></p>}
+		</header>
+		<slot />
+	</div>
+</BaseLayout>
+
+<style>
+	.page-head {
+		max-width: var(--measure);
+		padding-block: clamp(2rem, 6vw, 4.5rem) clamp(2rem, 5vw, 3.5rem);
+	}
+	h1 {
+		margin: 0;
+		font-size: clamp(2.25rem, 5vw, 3.5rem);
+		font-weight: 800;
+		line-height: 1.06;
+		letter-spacing: -0.035em;
+	}
+	.lede {
+		margin: 1rem 0 0;
+		font-size: clamp(1.0625rem, 1.6vw, 1.25rem);
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.page-head > * {
+			animation: rise var(--dur-smooth) var(--spring-smooth) both;
+		}
+		.lede {
+			animation-delay: 60ms;
+		}
+	}
+	@keyframes rise {
+		from {
+			translate: 0 0.5rem;
+		}
+	}
+</style>

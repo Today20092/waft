@@ -1,0 +1,17 @@
+---
+import BuiltOn from '@/components/sections/BuiltOn.astro'
+import HowItWorks from '@/components/sections/HowItWorks.astro'
+import PageLayout from '@/layouts/PageLayout.astro'
+---
+
+<PageLayout
+	title="How it works"
+	heading="How Waft works"
+	description="How Waft sends files straight between devices, who can see what, and what it is built on."
+>
+	<Fragment slot="lede">
+		Files go straight from your device to theirs, encrypted end to end, and no server keeps a copy.
+	</Fragment>
+	<HowItWorks />
+	<BuiltOn />
+</PageLayout>

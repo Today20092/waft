@@ -8,15 +8,37 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "../../../src/styles/tokens.css";
 
-@font-face {
-	font-family: "Plus Jakarta Sans";
-	/* Latin subset of docs/brand/fonts (SIL OFL), made with fonttools pyftsubset --flavor=woff2. */
-	src: url("/fonts/PlusJakartaSans.woff2") format("woff2");
-	font-weight: 200 800;
-	font-display: swap;
+/* Cross-document view transitions: the header and footer stay put, the page cross-fades. */
+@media (prefers-reduced-motion: no-preference) {
+	@view-transition {
+		navigation: auto;
+	}
 }
 
 :root {
+	/* The same family as tokens.css, served by Astro's Fonts API (astro.config.mjs) with a
+	   metric-matched fallback, so the swap doesn't move text. */
+	--font-sans: var(--font-jakarta);
+	/* Layout: one page width for every page, so the header never jumps. Reading text keeps its
+	   own measure inside it, left-aligned with the logo. */
+	--gutter: clamp(1rem, 4vw, 2rem);
+	--page-width: 72rem;
+	--measure: 42rem;
+	--section-top: clamp(4rem, 10vw, 7.5rem);
+	/* Status colours on the site. Periwinkle (primary) is for actions and links; mint marks what
+	   is new or landed, amber what is unfinished. Each is a surface with its own text colour. */
+	--fresh: var(--brand-mint);
+	--on-fresh: var(--brand-ink);
+	--fresh-tint: color-mix(in oklab, var(--brand-mint) 16%, var(--background));
+	--on-fresh-tint: var(--success-surface-foreground);
+	--caution-tint: color-mix(in oklab, var(--warning) 24%, var(--background));
+	--on-caution: color-mix(
+		in oklab,
+		var(--warning-foreground) 70%,
+		var(--foreground)
+	);
+	--primary-tint: color-mix(in oklab, var(--primary) 14%, var(--background));
+	--on-primary-tint: color-mix(in oklab, var(--primary) 75%, var(--foreground));
 	/* Card edges: invisible on the light ground, needed on the dark one. */
 	--card-edge: transparent;
 	/* Device bezels in the illustrations. */
@@ -142,6 +164,12 @@
 @media (prefers-color-scheme: dark) {
 	:root:not([data-theme="light"]) {
 		--card-edge: var(--border);
+		--fresh-tint: color-mix(in oklab, var(--brand-mint) 14%, var(--background));
+		--on-fresh-tint: var(--success-foreground);
+		--caution-tint: color-mix(in oklab, var(--warning) 16%, var(--background));
+		--on-caution: var(--warning-foreground);
+		--primary-tint: color-mix(in oklab, var(--primary) 18%, var(--background));
+		--on-primary-tint: var(--primary);
 		--device: color-mix(
 			in oklab,
 			var(--muted-foreground) 35%,
@@ -192,6 +220,13 @@
 		-webkit-font-smoothing: antialiased;
 		accent-color: var(--primary);
 		caret-color: var(--primary);
+		/* Short pages still put the footer at the bottom of the window. */
+		min-height: 100dvh;
+		display: flex;
+		flex-direction: column;
+		> main {
+			flex: 1;
+		}
 	}
 
 	::selection {
@@ -211,14 +246,14 @@
 		border-radius: 4px;
 	}
 
-	.wrap {
-		width: min(100% - 2rem, 44rem);
+	/* The page width. Every page, the header and the footer use it. */
+	.wide {
+		width: min(100% - 2 * var(--gutter), var(--page-width));
 		margin-inline: auto;
 	}
 
-	.wide {
-		width: min(100% - 2rem, 72rem);
-		margin-inline: auto;
+	.measure {
+		max-width: var(--measure);
 	}
 
 	h1,
@@ -287,7 +322,7 @@
 
 	/* Shared section rhythm: more air above a heading than below it. */
 	.section {
-		padding-block: clamp(4rem, 10vw, 7.5rem) 0;
+		padding-block: var(--section-top) 0;
 	}
 	.section-head {
 		max-width: 40rem;
@@ -300,6 +335,76 @@
 		p {
 			margin: 0;
 			font-size: 1.125rem;
+		}
+	}
+
+	/* A white sheet on the ground: a shadow in light mode, an edge in dark (one elevation). */
+	.surface {
+		background: var(--card);
+		border: 1px solid var(--card-edge);
+		border-radius: var(--radius-2xl);
+		box-shadow: var(--card-shadow);
+	}
+
+	/* A tinted area that groups things without lifting them. */
+	.panel {
+		background: var(--surface-tint);
+		border-radius: var(--radius-3xl);
+	}
+
+	/* A small status pill: "Pre-release", "Latest", "This device". */
+	.chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35em;
+		padding: 0.1rem 0.6rem;
+		border-radius: 999px;
+		background: var(--surface-tint);
+		color: var(--muted-foreground);
+		font-size: 0.8125rem;
+		font-weight: 700;
+		letter-spacing: 0;
+		line-height: 1.6;
+		white-space: nowrap;
+	}
+	/* New: the one solid chip, so it is the first thing seen. */
+	.chip-fresh {
+		background: var(--fresh);
+		color: var(--on-fresh);
+	}
+	.chip-caution {
+		background: var(--caution-tint);
+		color: var(--on-caution);
+	}
+
+	/* Long-form text: the privacy policy, release notes. Works on Markdown output too. */
+	.prose {
+		max-width: var(--measure);
+		> :first-child {
+			margin-top: 0;
+		}
+		h2 {
+			font-size: clamp(1.25rem, 2vw, 1.5rem);
+			font-weight: 800;
+			margin: 2.5em 0 0.5em;
+			scroll-margin-top: 1.5rem;
+		}
+		p,
+		ul {
+			margin: 0 0 1em;
+		}
+		ul {
+			padding-left: 1.25rem;
+		}
+		li + li {
+			margin-top: 0.5em;
+		}
+		li::marker {
+			color: var(--brand-periwinkle);
+		}
+		/* Long URLs wrap instead of widening the page on phones. */
+		a {
+			overflow-wrap: anywhere;
 		}
 	}
 }

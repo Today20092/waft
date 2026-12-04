@@ -1,0 +1,211 @@
+---
+// The route a send takes, who can see what along it, and the three ways Waft connects.
+// Facts follow the privacy policy (pages/privacy.md); change both together.
+import ConnectionDiagram from '@/components/ConnectionDiagram.astro'
+import Icon from '@/components/ui/Icon.astro'
+
+// A security matrix (diagram-design): parties × what they can see. One focal cell: the relay can't read files.
+type Cell = 'yes' | 'no' | { text: string; sr: string }
+const columns = ['Your files', 'Device name', 'Traffic']
+const rows: { who: string; cells: Cell[] }[] = [
+	{ who: 'Their device', cells: ['yes', 'yes', 'yes'] },
+	{ who: 'Relay (n0)', cells: ['no', 'no', 'yes'] },
+	{ who: 'Waft (us)', cells: ['no', 'no', { text: 'If you allow', sr: 'Only anonymous daily totals, if you allow them' }] },
+	{ who: 'Your network', cells: ['no', { text: 'Same Wi‑Fi', sr: 'People on the same Wi-Fi, in Nearby' }, 'yes'] },
+]
+
+const ways = [
+	{ icon: 'ArrowsLeftRight', title: 'Waft to Waft', line: 'Direct, with a relay as backup' },
+	{ code: '7-guitarist-revenge', title: 'Wormhole code', line: 'Any Wormhole app, still encrypted' },
+	{ icon: 'WifiHigh', title: 'LocalSend', line: 'Never leaves your network' },
+] as const
+---
+
+<section class="section" aria-labelledby="route-heading">
+	<div class="section-head">
+		<h2 id="route-heading">Straight across</h2>
+		<p class="text-muted-foreground">If a network blocks the way, a relay passes the sealed data on and keeps nothing.</p>
+	</div>
+	<div class="surface block stage"><ConnectionDiagram /></div>
+</section>
+
+<section class="section" aria-labelledby="sees-heading">
+	<div class="section-head">
+		<h2 id="sees-heading">Who sees what</h2>
+		<p class="text-muted-foreground">The full list is in the <a href="/privacy">privacy policy</a>.</p>
+	</div>
+	<div class="surface block matrix">
+		<table>
+			<caption class="sr-only">What each party can see when you send a file</caption>
+			<thead>
+				<tr>
+					<td></td>
+					{columns.map((c) => <th scope="col">{c}</th>)}
+				</tr>
+			</thead>
+			<tbody>
+				{
+					rows.map((row) => (
+						<tr>
+							<th scope="row">{row.who}</th>
+							{row.cells.map((cell, i) =>
+								row.who === 'Relay (n0)' && i === 0 ? (
+									<td class="focal">
+										<Icon name="LockSimple" weight="duotone" />
+										<span>Can’t read</span>
+									</td>
+								) : cell === 'yes' ? (
+									<td class="yes">
+										<Icon name="Check" label="Yes" />
+									</td>
+								) : cell === 'no' ? (
+									<td class="no">
+										<Icon name="X" label="No" />
+									</td>
+								) : (
+									<td class="some">
+										<span aria-hidden="true">{cell.text}</span>
+										<span class="sr-only">{cell.sr}</span>
+									</td>
+								),
+							)}
+						</tr>
+					))
+				}
+			</tbody>
+		</table>
+		<p class="key text-muted-foreground">Traffic: IP addresses and how much data moves.</p>
+	</div>
+</section>
+
+<section class="section" aria-labelledby="ways-heading">
+	<div class="section-head">
+		<h2 id="ways-heading">Three ways to connect</h2>
+	</div>
+	<ul class="surface block ways">
+		{
+			ways.map((w) => (
+				<li>
+					<span class="badge" aria-hidden="true">
+						{'code' in w ? <code>{w.code}</code> : <Icon name={w.icon} weight="duotone" />}
+					</span>
+					<h3>{w.title}</h3>
+					<p class="text-muted-foreground">{w.line}</p>
+				</li>
+			))
+		}
+	</ul>
+</section>
+
+<style>
+	/* One treatment for every visual block on the page: full page width, same padding. */
+	.block {
+		padding: clamp(1rem, 4vw, 2.5rem);
+	}
+
+	/* The drawing keeps its own max size, centred in the full-width card. */
+	.stage {
+		padding-block: clamp(1.5rem, 5vw, 3.5rem);
+	}
+
+	table {
+		width: 100%;
+		border-collapse: separate;
+		border-spacing: clamp(0.25rem, 1vw, 0.5rem);
+		table-layout: fixed;
+	}
+	th,
+	td {
+		padding: 0.75rem 0.25rem;
+		text-align: center;
+		vertical-align: middle;
+	}
+	thead th {
+		font-size: 0.875rem;
+		font-weight: 700;
+		color: var(--muted-foreground);
+	}
+	tbody th {
+		width: 28%;
+		text-align: left;
+		padding-left: 0.5rem;
+		font-weight: 700;
+	}
+	/* Every cell is a tile of the same height and weight; only the fill says yes or no. */
+	tbody td {
+		height: 3.5rem;
+		border-radius: var(--radius-md);
+		background: color-mix(in oklab, var(--foreground) 5%, var(--card));
+		color: var(--muted-foreground);
+		font-size: 0.8125rem;
+		font-weight: 600;
+		line-height: 1.2;
+		.icon {
+			font-size: 1.5rem;
+		}
+	}
+	tbody td.yes {
+		background: color-mix(in oklab, var(--primary) 26%, var(--card));
+		color: var(--primary);
+	}
+	/* The one focal cell: the relay carries your files but can't read them. */
+	tbody td.focal {
+		background: var(--card);
+		box-shadow: inset 0 0 0 2px var(--primary);
+		color: var(--primary);
+		.icon {
+			display: block;
+			margin: 0 auto 0.2rem;
+		}
+	}
+	.key {
+		margin: 0.75rem 0.5rem 0;
+		font-size: 0.875rem;
+	}
+
+	/* Three ways in one panel, split by hairlines rather than three cards. */
+	.ways {
+		display: grid;
+		margin: 0;
+		list-style: none;
+		li {
+			padding: 0.5rem clamp(0rem, 2vw, 1.5rem) 1rem;
+		}
+		li + li {
+			border-top: 1px solid var(--border);
+			padding-top: 1.25rem;
+		}
+		h3 {
+			margin: 0.75rem 0 0.25rem;
+			font-size: 1.25rem;
+			font-weight: 800;
+		}
+		p {
+			margin: 0;
+		}
+	}
+	@media (width >= 48rem) {
+		.ways {
+			grid-template-columns: repeat(3, 1fr);
+		}
+		.ways li + li {
+			border-top: 0;
+			border-left: 1px solid var(--border);
+			padding-top: 0.5rem;
+		}
+	}
+	.badge {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		color: var(--primary);
+		font-size: 2.5rem;
+		code {
+			padding: 0.35rem 0.7rem;
+			border-radius: var(--radius-md);
+			background: var(--primary-tint);
+			font-size: 0.9375rem;
+			font-weight: 700;
+		}
+	}
+</style>
