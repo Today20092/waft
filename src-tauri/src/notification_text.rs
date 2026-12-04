@@ -18,6 +18,14 @@ fn t(key: &str) -> String {
     en()[key].as_str().unwrap_or(key).to_owned()
 }
 
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// The labels of an offer notification's buttons: accept, decline.
 pub fn offer_actions() -> (String, String) {
     (t("notify.accept"), t("notify.decline"))
@@ -62,12 +70,13 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::Busy => ("busy", none),
                 CoreError::WrongCode => ("wrongCode", none),
             };
-            let body = t(&format!("notify.error.{key}"));
+            // The same sentence as the app's toasts (`describeError`).
+            let body = t(&format!("error.{key}"));
             let body = match var {
                 Some(var) => body.replace(var, value),
                 None => body,
             };
-            (t("notify.transferFailed.title"), body)
+            (t("notify.transferFailed.title"), capitalize(&body))
         }
     }
 }
@@ -115,32 +124,32 @@ mod tests {
             (
                 failed(CoreError::NotFound { what: reason() }),
                 "Transfer failed",
-                "why not found",
+                "The why no longer exists.",
             ),
             (
                 failed(CoreError::InvalidInput { reason: reason() }),
                 "Transfer failed",
-                "invalid input: why",
+                "Why",
             ),
             (
                 failed(CoreError::Unimplemented { feature: reason() }),
                 "Transfer failed",
-                "why is not implemented yet",
+                "Why isn't available yet.",
             ),
             (
                 failed(CoreError::Storage { reason: reason() }),
                 "Transfer failed",
-                "storage failed: why",
+                "Couldn't save: why",
             ),
             (
                 failed(CoreError::Network { reason: reason() }),
                 "Transfer failed",
-                "network failed: why",
+                "Network problem: why",
             ),
             (
                 failed(CoreError::Platform { reason: reason() }),
                 "Transfer failed",
-                "platform failed: why",
+                "Device problem: why",
             ),
         ] {
             assert_eq!(text(&note), (title.to_owned(), body.to_owned()), "{note:?}");

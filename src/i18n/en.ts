@@ -1,5 +1,5 @@
 // English UI strings. Keys group by screen; `{name}` placeholders are filled by t().
-// `notify.*` lives in JSON so the desktop and Android shell can read it too.
+// `notify.*` and `error.*` live in JSON so the desktop and Android shell can read them too.
 import notify from './notify.en.json'
 
 export const en = {
