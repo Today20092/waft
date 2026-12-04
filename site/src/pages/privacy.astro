@@ -2,7 +2,7 @@
 import { site } from '@/data/site'
 import BaseLayout from '@/layouts/BaseLayout.astro'
 
-const updated = '2 December 2026'
+const updated = '3 December 2026'
 ---
 
 <BaseLayout title="Privacy policy" description="What Waft collects and where your files go.">
@@ -11,8 +11,9 @@ const updated = '2 December 2026'
 		<p class="text-muted-foreground">Last updated {updated}.</p>
 
 		<p>
-			Waft sends files from one device to another. It has no accounts, no analytics and no advertising, and
-			its developer never receives your files or your contacts. This page covers the Waft apps for Windows,
+			Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one,
+			and its developer never receives your files or your contacts. It sends us something only when you choose
+			to: a report you write, a crash report you agree to send, or an anonymous daily count you allow. This page covers the Waft apps for Windows,
 			macOS, Linux and Android, the web version and this website.
 		</p>
 
@@ -49,6 +50,36 @@ const updated = '2 December 2026'
 			<li>Anyone with a share link you made can download what it shares until it expires.</li>
 		</ul>
 
+		<h2>Feedback and crash reports</h2>
+		<p>
+			When you send feedback from the app or this website, we receive what you write, the kind of report, and
+			the diagnostics shown in the form: app version, platform and system version, how your transfers
+			connected (directly, through a relay, LocalSend or Magic Wormhole) and recent error codes. You can remove
+			any of them before sending. Reports never include file names, contact names, device keys or your IP
+			address.
+		</p>
+		<p>
+			If Waft closes unexpectedly, it saves a short crash note on your device. The next time it opens, it asks
+			whether to send it and shows exactly what would be sent. Nothing is sent unless you say yes.
+		</p>
+		<p>
+			Reports are stored as issues in a private GitHub repository that only the developer can read. Some are
+			later made public on usewaft.app/ideas, after anything personal is removed. If you leave an email
+			address, it's stored separately from your report, used once to tell you when your request is done, and
+			then deleted. Addresses that are never used are deleted after a year.
+		</p>
+
+		<h2>Anonymous daily count</h2>
+		<p>
+			After your first transfer, Waft asks once whether it may send a tiny anonymous count each day. It sends
+			nothing unless you tap Allow, and you can turn it off any time in Settings, which also shows exactly what
+			is sent. The count holds your platform, the app version, whether it's the first count this week, and
+			yesterday's number of finished and failed transfers and total data sent (rounded to 10 MB), split by how
+			they connected. It has no ID, so counts can't be linked to each other or to you. We store only daily
+			totals, never your IP address, and use them to see whether Waft works and to publish the numbers on
+			usewaft.app/stats. The web version sends no count.
+		</p>
+
 		<h2>Permissions on Android</h2>
 		<p>
 			Waft asks for access to the local network (to find nearby devices), notifications (to tell you about
@@ -64,13 +95,17 @@ const updated = '2 December 2026'
 
 		<h2>This website</h2>
 		<p>
-			usewaft.app is hosted on Cloudflare and sets no cookies. The download buttons ask GitHub for the latest
-			release. Cloudflare and GitHub may keep standard server logs, such as IP addresses, under their own
+			usewaft.app is hosted on Cloudflare and sets no cookies. It counts visits with Cloudflare Web Analytics,
+			which uses no cookies and doesn't follow you across sites. The feedback form uses Cloudflare Turnstile to
+			tell people from bots. The download buttons ask GitHub for the latest release. Cloudflare and GitHub may keep standard server logs, such as IP addresses, under their own
 			privacy policies.
 		</p>
 
 		<h2>Children</h2>
-		<p>Waft collects no personal data from anyone, including children.</p>
+		<p>
+			Waft collects no personal data from anyone, including children. An email address you choose to leave with
+			feedback is the only exception, and it's deleted as described above.
+		</p>
 
 		<h2>Changes and contact</h2>
 		<p>

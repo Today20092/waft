@@ -1,0 +1,335 @@
+// api.usewaft.app: feedback and crash reports become issues in the private inbox repo, the
+// app's anonymous daily count becomes per-day totals, and /stats serves the public numbers.
+// No IP address is stored anywhere; the rate limiter keys on it in memory only.
+import {
+	countDownloads,
+	dayOf,
+	findReplyToken,
+	issueFor,
+	lastFullWeek,
+	parseFeedback,
+	parsePing,
+	verifySignature,
+} from './logic.ts'
+
+export interface Env {
+	DB: D1Database
+	EMAIL: SendEmail
+	FEEDBACK_LIMIT: RateLimit
+	PING_LIMIT: RateLimit
+	INBOX_REPO: string
+	PUBLIC_REPO: string
+	PLAY_INSTALLS: string
+	WEB_ANALYTICS_SITE_TAG: string
+	ACCOUNT_ID: string
+	GITHUB_TOKEN: string
+	WEBHOOK_SECRET: string
+	TURNSTILE_SECRET: string
+	CF_ANALYTICS_TOKEN?: string
+}
+
+const CORS = {
+	'Access-Control-Allow-Origin': '*',
+	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+	'Access-Control-Allow-Headers': 'Content-Type',
+}
+
+const json = (
+	data: unknown,
+	status = 200,
+	extra: Record<string, string> = {}
+) =>
+	new Response(JSON.stringify(data), {
+		status,
+		headers: { 'Content-Type': 'application/json', ...CORS, ...extra },
+	})
+
+const github = (env: Env, path: string, init: RequestInit = {}) =>
+	fetch(`https://api.github.com${path}`, {
+		...init,
+		headers: {
+			Accept: 'application/vnd.github+json',
+			'User-Agent': 'waft-api',
+			'X-GitHub-Api-Version': '2022-11-28',
+			...(env.GITHUB_TOKEN
+				? { Authorization: `Bearer ${env.GITHUB_TOKEN}` }
+				: {}),
+			...init.headers,
+		},
+	})
+
+async function readJson(request: Request, limit: number): Promise<unknown> {
+	const text = await request.text()
+	if (text.length > limit) return undefined
+	try {
+		return JSON.parse(text)
+	} catch {
+		return undefined
+	}
+}
+
+async function turnstileOk(env: Env, token: string | undefined, ip: string) {
+	if (!token) return false
+	const form = new FormData()
+	form.append('secret', env.TURNSTILE_SECRET)
+	form.append('response', token)
+	form.append('remoteip', ip)
+	const res = await fetch(
+		'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+		{
+			method: 'POST',
+			body: form,
+		}
+	)
+	return ((await res.json()) as { success?: boolean }).success === true
+}
+
+async function feedback(request: Request, env: Env) {
+	const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
+	if (!(await env.FEEDBACK_LIMIT.limit({ key: ip })).success)
+		return json({ error: 'slow_down' }, 429)
+	const parsed = parseFeedback(await readJson(request, 64_000))
+	if (!parsed.ok) return json({ error: parsed.error }, 400)
+	const f = parsed.value
+	// The website and the web app prove they're a person; the app is covered by the rate limit.
+	if (f.source !== 'app' && !(await turnstileOk(env, f.turnstile, ip)))
+		return json({ error: 'turnstile' }, 403)
+
+	const token = f.email ? crypto.randomUUID() : undefined
+	const res = await github(env, `/repos/${env.INBOX_REPO}/issues`, {
+		method: 'POST',
+		body: JSON.stringify(issueFor(f, token)),
+	})
+	if (!res.ok) {
+		console.error('issue create failed', res.status, await res.text())
+		return json({ error: 'unavailable' }, 502)
+	}
+	if (token && f.email)
+		await env.DB.prepare(
+			'INSERT INTO replies (token, email, created) VALUES (?, ?, ?)'
+		)
+			.bind(token, f.email, Date.now())
+			.run()
+	return json({ ok: true })
+}
+
+async function ping(request: Request, env: Env) {
+	const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
+	if (!(await env.PING_LIMIT.limit({ key: ip })).success)
+		return json({ error: 'slow_down' }, 429)
+	const parsed = parsePing(await readJson(request, 2_000))
+	if (!parsed.ok) return json({ error: parsed.error }, 400)
+	const p = parsed.value
+	await env.DB.prepare(
+		`INSERT INTO daily (day, platform, version, devices, new_week, ok, failed, direct, relay, localsend, wormhole, bytes_direct, bytes_relay)
+		 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+		 ON CONFLICT (day, platform, version) DO UPDATE SET
+		   devices = devices + 1, new_week = new_week + ?4, ok = ok + ?5, failed = failed + ?6,
+		   direct = direct + ?7, relay = relay + ?8, localsend = localsend + ?9, wormhole = wormhole + ?10,
+		   bytes_direct = bytes_direct + ?11, bytes_relay = bytes_relay + ?12`
+	)
+		.bind(
+			dayOf(new Date()),
+			p.platform,
+			p.version,
+			p.newWeek ? 1 : 0,
+			p.ok,
+			p.failed,
+			p.direct,
+			p.relay,
+			p.localsend,
+			p.wormhole,
+			p.bytesDirect,
+			p.bytesRelay
+		)
+		.run()
+	return json({ ok: true })
+}
+
+async function websiteVisitors(env: Env, from: string, to: string) {
+	if (!env.CF_ANALYTICS_TOKEN || !env.WEB_ANALYTICS_SITE_TAG) return null
+	const query = `query($account: String!, $tag: String!, $from: Date!, $to: Date!) {
+		viewer { accounts(filter: { accountTag: $account }) {
+			rumPageloadEventsAdaptiveGroups(limit: 1, filter: { siteTag: $tag, date_geq: $from, date_leq: $to }) { sum { visits } }
+		} } }`
+	const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`,
+			'Content-Type': 'application/json',
+		},
+		body: JSON.stringify({
+			query,
+			variables: {
+				account: env.ACCOUNT_ID,
+				tag: env.WEB_ANALYTICS_SITE_TAG,
+				from,
+				to,
+			},
+		}),
+	})
+	if (!res.ok) {
+		console.error('web analytics failed', res.status, await res.text())
+		return null
+	}
+	const data = (await res.json()) as {
+		data?: {
+			viewer?: {
+				accounts?: {
+					rumPageloadEventsAdaptiveGroups?: { sum: { visits: number } }[]
+				}[]
+			}
+		}
+	}
+	return (
+		data.data?.viewer?.accounts?.[0]?.rumPageloadEventsAdaptiveGroups?.[0]?.sum
+			.visits ?? 0
+	)
+}
+
+async function computeStats(env: Env) {
+	const now = new Date()
+	const yesterday = dayOf(new Date(now.getTime() - 86_400_000))
+	const week = lastFullWeek(now)
+	const sevenDaysAgo = dayOf(new Date(now.getTime() - 7 * 86_400_000))
+
+	const [daily, weekly, recent, total] = await env.DB.batch([
+		env.DB.prepare(
+			'SELECT platform, SUM(devices) AS n FROM daily WHERE day = ? GROUP BY platform'
+		).bind(yesterday),
+		env.DB.prepare(
+			'SELECT platform, SUM(new_week) AS n FROM daily WHERE day BETWEEN ? AND ? GROUP BY platform'
+		).bind(week.from, week.to),
+		env.DB.prepare(
+			`SELECT SUM(ok) AS ok, SUM(failed) AS failed, SUM(direct) AS direct, SUM(relay) AS relay,
+			        SUM(bytes_direct) AS bd, SUM(bytes_relay) AS br FROM daily WHERE day > ?`
+		).bind(sevenDaysAgo),
+		env.DB.prepare(
+			'SELECT SUM(ok) AS ok, SUM(bytes_direct) + SUM(bytes_relay) AS bytes FROM daily'
+		),
+	])
+	const byPlatform = (rows: unknown[]) =>
+		Object.fromEntries(
+			(rows as { platform: string; n: number }[]).map((r) => [r.platform, r.n])
+		)
+	const r = (recent.results[0] ?? {}) as Record<string, number | null>
+	const t = (total.results[0] ?? {}) as Record<string, number | null>
+	const share = (part: number | null, whole: number) =>
+		whole ? (part ?? 0) / whole : null
+	const viaIroh = (r.direct ?? 0) + (r.relay ?? 0)
+	const bytesWeek = (r.bd ?? 0) + (r.br ?? 0)
+
+	const [repo, releases, visitors] = await Promise.all([
+		github(env, `/repos/${env.PUBLIC_REPO}`).then((res) =>
+			res.ok ? (res.json() as Promise<{ stargazers_count: number }>) : null
+		),
+		github(env, `/repos/${env.PUBLIC_REPO}/releases?per_page=100`).then(
+			(res) =>
+				res.ok
+					? (res.json() as Promise<
+							{ assets: { name: string; download_count: number }[] }[]
+						>)
+					: null
+		),
+		websiteVisitors(env, sevenDaysAgo, yesterday).catch((e) => {
+			console.error('web analytics failed', e)
+			return null
+		}),
+	])
+
+	return {
+		updated: now.toISOString(),
+		users: {
+			daily: byPlatform(daily.results),
+			weekly: byPlatform(weekly.results),
+			week,
+		},
+		transfers: {
+			week: r.ok ?? 0,
+			failedWeek: r.failed ?? 0,
+			total: t.ok ?? 0,
+		},
+		bytes: { week: bytesWeek, total: t.bytes ?? 0 },
+		relayShare: {
+			transfers: share(r.relay, viaIroh),
+			bytes: share(r.br, bytesWeek),
+		},
+		downloads: {
+			github: releases ? countDownloads(releases) : null,
+			// Hand-maintained until Play's install reports are wired up (docs/feedback.md).
+			play: Number(env.PLAY_INSTALLS) || null,
+		},
+		websiteVisitorsWeek: visitors,
+		stars: repo?.stargazers_count ?? null,
+	}
+}
+
+async function stats(request: Request, env: Env, ctx: ExecutionContext) {
+	const cache = caches.default
+	const key = new Request(new URL('/stats', request.url).toString())
+	const hit = await cache.match(key)
+	if (hit) return hit
+	const res = json(await computeStats(env), 200, {
+		'Cache-Control': 'public, max-age=3600',
+	})
+	ctx.waitUntil(cache.put(key, res.clone()))
+	return res
+}
+
+async function webhook(request: Request, env: Env) {
+	const payload = await request.text()
+	if (
+		!(await verifySignature(
+			env.WEBHOOK_SECRET,
+			payload,
+			request.headers.get('x-hub-signature-256')
+		))
+	)
+		return new Response('bad signature', { status: 401 })
+	if (request.headers.get('x-github-event') !== 'issues')
+		return new Response('ignored')
+	const event = JSON.parse(payload) as {
+		action: string
+		issue: { title: string; body: string | null; state_reason?: string | null }
+	}
+	if (event.action !== 'closed' || event.issue.state_reason !== 'completed')
+		return new Response('ignored')
+	const token = findReplyToken(event.issue.body)
+	if (!token) return new Response('no reply wanted')
+	const row = await env.DB.prepare('SELECT email FROM replies WHERE token = ?')
+		.bind(token)
+		.first<{ email: string }>()
+	if (!row) return new Response('already sent')
+	const what = event.issue.title.replace(/^\[\w+\]\s*/, '')
+	await env.EMAIL.send({
+		from: { email: 'feedback@usewaft.app', name: 'Waft' },
+		to: row.email,
+		subject: 'Done: what you sent us is in Waft',
+		text: `Hi,\n\nYou wrote to us about: "${what}"\n\nThat's now done, and it's in the latest version of Waft (or the next one, coming soon). See what's changed: https://usewaft.app/whats-new\n\nThanks for taking the time to tell us. We've now deleted your email address.\n\nWaft`,
+	})
+	await env.DB.prepare('DELETE FROM replies WHERE token = ?').bind(token).run()
+	return new Response('sent')
+}
+
+export default {
+	async fetch(request, env, ctx) {
+		const { pathname } = new URL(request.url)
+		if (request.method === 'OPTIONS')
+			return new Response(null, { headers: CORS })
+		if (request.method === 'POST' && pathname === '/feedback')
+			return feedback(request, env)
+		if (request.method === 'POST' && pathname === '/ping')
+			return ping(request, env)
+		if (request.method === 'GET' && pathname === '/stats')
+			return stats(request, env, ctx)
+		if (request.method === 'POST' && pathname === '/github')
+			return webhook(request, env)
+		return json({ error: 'not_found' }, 404)
+	},
+	// Reply addresses nobody closed an issue for are deleted after a year (privacy policy).
+	async scheduled(_event, env) {
+		await env.DB.prepare('DELETE FROM replies WHERE created < ?')
+			.bind(Date.now() - 365 * 86_400_000)
+			.run()
+	},
+} satisfies ExportedHandler<Env>

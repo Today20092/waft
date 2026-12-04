@@ -30,6 +30,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
+      - name: API (api.usewaft.app)
+        working-directory: services/api
+        run: pnpm install --frozen-lockfile && pnpm check && pnpm test
 
   rust:
     strategy:

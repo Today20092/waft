@@ -5,7 +5,13 @@
 // shortcut: the web app's other routes (/history, /settings…) work only by
 // in-app navigation; a reload there gets the site's 404. Give it its own
 // path prefix if people start bookmarking them.
-import { cpSync, existsSync, readdirSync } from 'node:fs'
+import {
+	cpSync,
+	existsSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 
 const app = '../dist'
@@ -22,4 +28,14 @@ for (const name of readdirSync(app)) {
 	cpSync(join(app, name), to, { recursive: true })
 }
 cpSync(join(app, 'index.html'), join(out, 'pair.html'))
+// Cloudflare Web Analytics (cookieless page counts), only on the website copy: the same
+// index.html is the desktop app's page, which must not load it. Token as in BaseLayout.astro.
+const beacon = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "3fb77db297824df5b670d264c36a7edd"}'></script>`
+for (const page of ['receive.html', 'pair.html']) {
+	const file = join(out, page)
+	writeFileSync(
+		file,
+		readFileSync(file, 'utf8').replace('</head>', `${beacon}</head>`)
+	)
+}
 console.log('Added the web app at /receive and /pair.')

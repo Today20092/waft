@@ -37,6 +37,13 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<meta property="og:url" content={canonical} />
 		<meta property="og:image" content={new URL('/social.png', site.url)} />
 		<meta name="twitter:card" content="summary_large_image" />
+		<!-- Cloudflare Web Analytics: cookieless page counts (privacy policy, "This website"). -->
+		<script
+			is:inline
+			defer
+			src="https://static.cloudflareinsights.com/beacon.min.js"
+			data-cf-beacon='{"token": "3fb77db297824df5b670d264c36a7edd"}'
+		></script>
 	</head>
 	<body>
 		<header class:list={[width, 'top']}>
