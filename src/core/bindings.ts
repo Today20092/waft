@@ -158,6 +158,12 @@ export type Contact_Deserialize = {
 	devices?: SharedDevice_Deserialize[],
 	/**  How the live link to the contact travels; `None` while offline. */
 	route?: Route | null,
+	/**  Runs a version that opens sealed and held sends (ADR 0012, ADR 0013). */
+	seals?: boolean,
+	/**  A desktop that holds sends for its owner's devices while they're off. */
+	holds?: boolean,
+	/**  A desktop that holds sends from its contacts, to anyone. */
+	holdsForContacts?: boolean,
 };
 
 export type Contact_Serialize = {
@@ -191,6 +197,12 @@ export type Contact_Serialize = {
 	devices: SharedDevice_Serialize[],
 	/**  How the live link to the contact travels; `None` while offline. */
 	route: Route | null,
+	/**  Runs a version that opens sealed and held sends (ADR 0012, ADR 0013). */
+	seals: boolean,
+	/**  A desktop that holds sends for its owner's devices while they're off. */
+	holds: boolean,
+	/**  A desktop that holds sends from its contacts, to anyone. */
+	holdsForContacts: boolean,
 };
 
 /**
@@ -629,6 +641,11 @@ export type OutboxEntry_Deserialize = {
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
 	waitingSinceMs?: number,
+	/**
+	 *  Why it isn't held, when a holder refused: "Desktop is full, kept on
+	 *  this device instead".
+	 */
+	note?: string | null,
 };
 
 export type OutboxEntry_Serialize = {
@@ -639,6 +656,11 @@ export type OutboxEntry_Serialize = {
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
 	waitingSinceMs: number,
+	/**
+	 *  Why it isn't held, when a holder refused: "Desktop is full, kept on
+	 *  this device instead".
+	 */
+	note: string | null,
 };
 
 export type OutboxId = string;
@@ -649,7 +671,14 @@ export type OutboxState =
 /**  A transfer is running for this entry. */
 { kind: "delivering"; transfer: TransferId } | 
 /**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
-{ kind: "stale" };
+{ kind: "stale" } | 
+/**
+ *  A holder keeps it until the contact is online (ADR 0013): "Held on
+ *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
+ */
+{ kind: "held"; holder: ContactId; holderName: string; 
+/**  The sealed send's root, as the holder knows it. */
+root: string };
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
@@ -940,10 +969,7 @@ export type SharedDevice_Deserialize = {
 	id: ContactId,
 	name: string,
 	deviceKind: DeviceKind_Deserialize,
-	/**
-	 *  The device keeps sends for its owner while their other devices are off.
-	 *  TODO(waft): set once holding exists (issue #128, stage 3).
-	 */
+	/**  The device keeps sends for its owner while their other devices are off. */
 	holds: boolean,
 };
 
@@ -952,10 +978,7 @@ export type SharedDevice_Serialize = {
 	id: ContactId,
 	name: string,
 	deviceKind: DeviceKind_Serialize,
-	/**
-	 *  The device keeps sends for its owner while their other devices are off.
-	 *  TODO(waft): set once holding exists (issue #128, stage 3).
-	 */
+	/**  The device keeps sends for its owner while their other devices are off. */
 	holds: boolean,
 };
 

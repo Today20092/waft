@@ -9,6 +9,9 @@ const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
+	seals: true,
+	holds: false,
+	holdsForContacts: false,
 	online: true,
 	lastSeenMs: null,
 	photo: null,
@@ -115,5 +118,23 @@ describe('devices map layout', () => {
 			['other'],
 		])
 		expect(people[0]?.others).toEqual([])
+	})
+
+	it('marks holders and where a held send waits', () => {
+		const layout = layoutMap({
+			me: { ...me, holds: true },
+			contacts: [
+				contact('laptop', { kind: 'myDevice' }),
+				contact('desk', { holdsForContacts: true }),
+			],
+			open: new Set(),
+			width: 800,
+			labels,
+			waiting: new Set(['laptop']),
+		})
+		const card = (key: string) => layout.cards.find((c) => c.key === key)
+		expect(card(me.id)?.holds).toBe(true)
+		expect(card('laptop')?.waiting).toBe(true)
+		expect(layout.cards.find((c) => c.kind === 'person')?.holds).toBe(true)
 	})
 })

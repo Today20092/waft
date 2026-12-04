@@ -36,6 +36,10 @@
 
 **Sealed send**: a send encrypted before it goes into the blob store, so a device can keep and serve it without reading it (ADR 0012). A signed header, sealed to each of the recipient's devices, carries the key and the real names; the recipient checks the sender's signature, never whoever served the bytes. In code: `seal`, `Content::sealed`.
 
+**Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; never for strangers. In code: `holding`, `HeldStore`.
+
+**Held send**: a sealed send a holder keeps for one device until it is delivered, expires, or is removed; the sender's Outbox shows it as held. In code: `HeldSend`, `OutboxState::Held`.
+
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 
 **History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.

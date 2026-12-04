@@ -51,6 +51,7 @@ pub enum OutboxState {
     Stale,
     /// A holder keeps it until the contact is online (ADR 0013): "Held on
     /// `holder_name`: delivers when … is online". Cancelling deletes the copy.
+    #[serde(rename_all = "camelCase")]
     Held {
         holder: ContactId,
         holder_name: String,

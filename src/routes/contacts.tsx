@@ -375,7 +375,11 @@ export function ContactDetailPage({
 					},
 				]}
 			/>
-			{/* TODO(waft): what this device holds, and holding on or off (issue 128, stage 3). */}
+			{(device.holds || device.holdsForContacts) && (
+				<p className="m-0 text-center text-muted-foreground text-sm">
+					{t('devices.holdsSends')}
+				</p>
+			)}
 			<div className="flex flex-wrap justify-center gap-2">
 				{device.blocked ? (
 					<Button
