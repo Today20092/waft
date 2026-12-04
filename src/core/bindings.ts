@@ -74,6 +74,10 @@ export const commands = {
 	 *  restarts. The installer needs the same key as the one in `tauri.conf.json`.
 	 */
 	installUpdate: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("install_update", undefined, options)),
+	/**  Whether Waft opens when the user signs in. Always false on phones. */
+	openAtLogin: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("open_at_login", undefined, options)),
+	/**  Turns opening at login on or off, and returns the state the OS now reports. */
+	setOpenAtLogin: (on: boolean, options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("set_open_at_login", { on }, options)),
 };
 
 /** Events */

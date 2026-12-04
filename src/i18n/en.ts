@@ -331,6 +331,9 @@ export const en = {
 	'settingsScreen.themeLight': 'Light',
 	'settingsScreen.themeDark': 'Dark',
 	'settingsScreen.app': 'App',
+	'settingsScreen.openAtLogin': 'Open at login',
+	'settingsScreen.openAtLoginHint':
+		'Starts in the background when you sign in, ready to receive.',
 	'settingsScreen.clearHistory': 'Clear history',
 	'settingsScreen.historyCleared': 'History cleared',
 	'settingsScreen.about': 'About',

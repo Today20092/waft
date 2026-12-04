@@ -21,9 +21,13 @@ vi.mock('@/lib/platform', async (original) => ({
 
 const settle = () => act(async () => {})
 
+// jsdom has no PointerEvent; Base UI's Switch builds one on click.
+globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
+
 async function openSettings(
 	update: { version: string } | null,
-	installUpdate = vi.fn(async () => null)
+	installUpdate = vi.fn(async () => null),
+	setOpenAtLogin = vi.fn(async (on: boolean) => on)
 ) {
 	const checkForUpdate = vi.fn(async () => update)
 	const client = {
@@ -37,6 +41,8 @@ async function openSettings(
 		}),
 		checkForUpdate,
 		installUpdate,
+		openAtLogin: async () => false,
+		setOpenAtLogin,
 	} as unknown as WaftClient
 	render(
 		<CoreProvider client={client}>
@@ -48,7 +54,7 @@ async function openSettings(
 		</CoreProvider>
 	)
 	await settle()
-	return { checkForUpdate, installUpdate }
+	return { checkForUpdate, installUpdate, setOpenAtLogin }
 }
 
 describe('Settings updates', () => {
@@ -81,5 +87,46 @@ describe('Settings updates', () => {
 
 		expect(checkForUpdate).not.toHaveBeenCalled()
 		expect(screen.queryByText(/Update available/)).toBeNull()
+	})
+})
+
+describe('Open at login', () => {
+	afterEach(() => {
+		cleanup()
+		platform.desktop = true
+	})
+
+	const toggle = () => screen.getByRole('switch', { name: /Open at login/ })
+
+	it('turns opening at login on through the OS', async () => {
+		const { setOpenAtLogin } = await openSettings(null)
+
+		expect(toggle().getAttribute('aria-checked')).toBe('false')
+		fireEvent.click(toggle())
+		await settle()
+		expect(setOpenAtLogin).toHaveBeenCalledWith(true)
+		expect(toggle().getAttribute('aria-checked')).toBe('true')
+	})
+
+	it('switches back and says so when the OS refuses', async () => {
+		await openSettings(
+			null,
+			undefined,
+			vi.fn(async () => {
+				throw { kind: 'platform', reason: 'denied' }
+			})
+		)
+
+		fireEvent.click(toggle())
+		await settle()
+		expect(toggle().getAttribute('aria-checked')).toBe('false')
+		expect(screen.getByText("That didn't work")).not.toBeNull()
+	})
+
+	it('is not offered in a browser tab', async () => {
+		platform.desktop = false
+		await openSettings(null)
+
+		expect(screen.queryByRole('switch', { name: /Open at login/ })).toBeNull()
 	})
 })
