@@ -73,7 +73,10 @@ jobs:
           scripts/ios-sim.sh run "open waft://pair#ci-test" "tap 275 474" "shot link-pair"
           scripts/ios-sim.sh run "open waft://receive#ci-test" "tap 275 474" "shot link-receive"
           # A link that launches the app (the UI takes it at startup).
-          WAFT_SETTLE=20 scripts/ios-sim.sh stop "open waft://pair#ci-cold" "tap 275 474" "shot link-cold"
+          WAFT_SETTLE=20 scripts/ios-sim.sh stop "open waft://pair#ci-cold"
+          WAFT_SETTLE=3 scripts/ios-sim.sh "tap 275 474" "shot link-cold-3s"
+          sleep 17
+          scripts/ios-sim.sh "shot link-cold"
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs
