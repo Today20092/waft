@@ -1,0 +1,111 @@
+//! The iOS half of the shell: registers `WaftPlugin.swift` (in `ios/`, linked
+//! by `build.rs`) and receives its callbacks as exported C functions.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+use tauri::Wry;
+use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
+use waft_core::CoreError;
+
+tauri::ios_plugin_binding!(init_plugin_waft);
+
+static PLUGIN: OnceLock<PluginHandle<Wry>> = OnceLock::new();
+
+pub fn init() -> TauriPlugin<Wry> {
+    Builder::new("waft")
+        .setup(|_app, api| {
+            let handle = api.register_ios_plugin(init_plugin_waft)?;
+            let _ = PLUGIN.set(handle);
+            Ok(())
+        })
+        .build()
+}
+
+fn call<T: serde::de::DeserializeOwned>(
+    command: &str,
+    args: impl Serialize,
+) -> waft_core::Result<T> {
+    PLUGIN
+        .get()
+        .ok_or_else(|| CoreError::Platform {
+            reason: "the iOS plugin is not loaded".into(),
+        })?
+        .run_mobile_plugin(command, args)
+        .map_err(|err| CoreError::Platform {
+            reason: err.to_string(),
+        })
+}
+
+#[derive(Deserialize)]
+pub struct DeviceInfo {
+    pub name: String,
+    pub tablet: bool,
+}
+
+/// The device's name ("iPhone" on iOS 16 and later) and whether it is an iPad.
+pub fn device_info() -> waft_core::Result<DeviceInfo> {
+    call("deviceInfo", ())
+}
+
+#[derive(Serialize)]
+struct ThemeArgs {
+    theme: &'static str,
+}
+
+/// Light or dark status bar and system controls, to match the app's theme.
+pub fn set_theme(theme: waft_core::Theme) {
+    let theme = match theme {
+        waft_core::Theme::Light => "light",
+        waft_core::Theme::Dark => "dark",
+        waft_core::Theme::System => "system",
+    };
+    if let Err(err) = call::<serde_json::Value>("setTheme", ThemeArgs { theme }) {
+        eprintln!("waft: theme: {err}");
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Active {
+    active: bool,
+    transfer: bool,
+}
+
+/// iOS has no foreground service: while `transfer` is set, a background task
+/// gives a transfer about 30 seconds to finish after the person leaves Waft.
+pub fn set_background_service(active: bool, transfer: bool) -> bool {
+    match call::<serde_json::Value>("setBackgroundService", Active { active, transfer }) {
+        Ok(_) => true,
+        Err(err) => {
+            eprintln!("waft: background task: {err}");
+            false
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PickedFolder {
+    path: Option<String>,
+}
+
+/// A folder to send, copied into the app's Caches (iOS grants access to a
+/// picked folder only while the picker's URL is held).
+pub fn pick_folder() -> waft_core::Result<Option<String>> {
+    Ok(call::<PickedFolder>("pickFolder", ())?.path)
+}
+
+/// Whether the app is on screen, from `WaftPlugin`'s active and background
+/// notifications.
+static FOREGROUND: AtomicBool = AtomicBool::new(true);
+
+pub fn is_foreground() -> bool {
+    FOREGROUND.load(Ordering::Relaxed)
+}
+
+/// Called by `WaftPlugin` when the app comes on screen or leaves it.
+#[unsafe(no_mangle)]
+pub extern "C" fn waft_ios_foreground(active: bool) {
+    FOREGROUND.store(active, Ordering::Relaxed);
+}

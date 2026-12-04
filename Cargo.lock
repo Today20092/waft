@@ -7558,6 +7558,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-specta",
+ "tauri-utils",
  "tokio",
  "tracing",
  "waft-core",

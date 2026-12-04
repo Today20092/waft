@@ -7,6 +7,8 @@ mod autostart;
 mod crash;
 mod external;
 mod firewall;
+#[cfg(target_os = "ios")]
+mod ios;
 mod notification_text;
 mod platform;
 #[cfg(desktop)]
@@ -257,7 +259,9 @@ fn shell_error(err: impl ToString) -> CoreError {
 #[tauri::command]
 #[specta::specta]
 async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<Vec<SendItem>> {
-    #[cfg(desktop)]
+    // iOS too: the dialog plugin shows the photo picker for media and copies
+    // what is picked into the app's Caches, so a later Outbox retry can read it.
+    #[cfg(not(target_os = "android"))]
     {
         use tauri_plugin_dialog::DialogExt;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -288,16 +292,11 @@ async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<
             .await
             .map_err(shell_error)?
     }
-    #[cfg(target_os = "ios")]
-    {
-        let _ = (app, core, media);
-        Err(CoreError::Unimplemented {
-            feature: "iOS file picker".into(),
-        })
-    }
 }
 
-/// Opens the system folder picker. A path on desktop, a SAF tree URI on Android.
+/// Opens the system folder picker. A path on desktop, a SAF tree URI on
+/// Android, and on iOS a copy in the app's Caches (to send; iOS receives
+/// into the app's own folder, so the receive screen doesn't offer this).
 #[tauri::command]
 #[specta::specta]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
@@ -320,14 +319,15 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
     #[cfg(target_os = "ios")]
     {
         let _ = app;
-        Err(CoreError::Unimplemented {
-            feature: "iOS folder picker".into(),
-        })
+        tauri::async_runtime::spawn_blocking(ios::pick_folder)
+            .await
+            .map_err(shell_error)?
     }
 }
 
 /// Shows a received file or folder selected in the system file manager.
 /// Android has no "reveal": it opens the file or folder, or the Downloads app.
+/// iOS opens the Files app at it.
 #[tauri::command]
 #[specta::specta]
 async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
@@ -345,10 +345,16 @@ async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
     }
     #[cfg(target_os = "ios")]
     {
-        let _ = (app, path);
-        Err(CoreError::Unimplemented {
-            feature: "reveal in folder".into(),
-        })
+        use tauri_plugin_opener::OpenerExt;
+        // Files opens `shareddocuments://` URLs; the path must be in the app's
+        // Documents, which Info.ios.plist shares.
+        let url = tauri::Url::from_file_path(&path)
+            .map_err(|()| shell_error(format!("not a path: {path}")))?
+            .as_str()
+            .replacen("file://", "shareddocuments://", 1);
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(shell_error)
     }
 }
 
@@ -548,6 +554,8 @@ pub fn run() {
         .plugin(autostart::plugin());
     #[cfg(target_os = "android")]
     let app = app.plugin(android::init());
+    #[cfg(target_os = "ios")]
+    let app = app.plugin(ios::init());
     app.invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             // The window starts hidden (tauri.conf.json) so a login launch stays in the tray.
@@ -576,6 +584,18 @@ pub fn run() {
             ))?);
             platform.set_presence(wants_presence(&core));
             usage::spawn(core.clone());
+            // CI's iOS job compares this across a relaunch (the key must persist).
+            log::info!("started as device {}", core.my_device().id);
+            // Debug builds: WAFT_OPEN=/me opens that screen first, so CI can
+            // screenshot screens it can't tap its way to.
+            #[cfg(debug_assertions)]
+            if let (Ok(route), Some(window)) =
+                (std::env::var("WAFT_OPEN"), app.get_webview_window("main"))
+                && let Ok(url) = window.url().map(|base| base.join(&route))
+                && let Ok(url) = url
+            {
+                let _ = window.navigate(url);
+            }
             platform::answer_from_notifications(app.handle(), core.clone());
 
             #[cfg(target_os = "android")]
@@ -594,6 +614,10 @@ pub fn run() {
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Settings(settings) = &event {
                                 android::set_theme(settings.theme);
+                            }
+                            #[cfg(target_os = "ios")]
+                            if let CoreEvent::Settings(settings) = &event {
+                                ios::set_theme(settings.theme);
                             }
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Contacts(contacts) = &event {
@@ -637,6 +661,8 @@ pub fn run() {
                 // WaftPlugin asks for notifications and the local network in one
                 // dialog when it loads (Android shows one permission dialog at a time).
             }
+            #[cfg(target_os = "ios")]
+            ios::set_theme(core.settings().theme);
             app.manage(core);
             Ok(())
         })

@@ -9,8 +9,9 @@ default-run = "waft"
 
 [lib]
 name = "waft_lib"
-# cdylib for Android, rlib for desktop. iOS needs "staticlib" too: add it back with
-# the iOS build (#30), since it makes every desktop build write a ~535 MB .lib.
+# cdylib for Android, rlib for desktop. iOS needs "staticlib" too: `pnpm ios`
+# (scripts/ios.mjs) adds it for iOS builds only, since it makes every desktop
+# build write a ~535 MB .lib.
 crate-type = ["cdylib", "rlib"]
 
 # A dev tool. The bundler packages every binary it is not told to skip.
@@ -24,6 +25,8 @@ bindings = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Links the iOS Swift plugin (build.rs).
+tauri-utils = { version = "2", features = ["build-2"] }
 
 [dependencies]
 waft-core = { path = "../crates/waft-core" }
@@ -70,6 +73,9 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
