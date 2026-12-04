@@ -1,0 +1,216 @@
+// Pure rules for api.usewaft.app: what a request may contain and how it becomes an issue or a
+// stats row. No I/O here, so `node --test` covers it without a Worker runtime.
+
+export const KINDS = ['bug', 'idea', 'other', 'crash'] as const
+export const SOURCES = ['app', 'web', 'site'] as const
+export const PLATFORMS = [
+	'windows',
+	'macos',
+	'linux',
+	'android',
+	'ios',
+] as const
+export const METHODS = ['direct', 'relay', 'localsend', 'wormhole'] as const
+export const TEN_MB = 10 * 1024 * 1024
+
+export type Kind = (typeof KINDS)[number]
+export type Source = (typeof SOURCES)[number]
+export type Platform = (typeof PLATFORMS)[number]
+
+export interface Feedback {
+	kind: Kind
+	source: Source
+	message: string
+	email?: string
+	diagnostics: Record<string, string>
+	turnstile?: string
+}
+
+export interface Ping {
+	platform: Platform
+	version: string
+	newWeek: boolean
+	ok: number
+	failed: number
+	direct: number
+	relay: number
+	localsend: number
+	wormhole: number
+	bytesDirect: number
+	bytesRelay: number
+}
+
+type Result<T> = { ok: true; value: T } | { ok: false; error: string }
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+	typeof v === 'object' && v !== null && !Array.isArray(v)
+
+const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T =>
+	typeof v === 'string' && (list as readonly string[]).includes(v)
+
+export function parseFeedback(body: unknown): Result<Feedback> {
+	if (!isObject(body)) return { ok: false, error: 'body' }
+	const { kind, source, message, email, diagnostics, turnstile } = body
+	if (!oneOf(KINDS, kind)) return { ok: false, error: 'kind' }
+	if (!oneOf(SOURCES, source)) return { ok: false, error: 'source' }
+	const max = kind === 'crash' ? 20_000 : 5_000
+	if (typeof message !== 'string' || !message.trim() || message.length > max)
+		return { ok: false, error: 'message' }
+	if (
+		email !== undefined &&
+		email !== '' &&
+		(typeof email !== 'string' ||
+			email.length > 254 ||
+			!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+	)
+		return { ok: false, error: 'email' }
+	const diag: Record<string, string> = {}
+	if (diagnostics !== undefined) {
+		if (!isObject(diagnostics)) return { ok: false, error: 'diagnostics' }
+		const entries = Object.entries(diagnostics)
+		if (entries.length > 20) return { ok: false, error: 'diagnostics' }
+		for (const [k, v] of entries) {
+			if (k.length > 40 || typeof v !== 'string' || v.length > 2_000)
+				return { ok: false, error: 'diagnostics' }
+			diag[k] = v
+		}
+	}
+	return {
+		ok: true,
+		value: {
+			kind,
+			source,
+			message: message.trim(),
+			email: typeof email === 'string' && email ? email : undefined,
+			diagnostics: diag,
+			turnstile: typeof turnstile === 'string' ? turnstile : undefined,
+		},
+	}
+}
+
+const count = (v: unknown) =>
+	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100_000
+const bytes = (v: unknown) =>
+	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 2 ** 42 // 4 TB per device per day
+
+/** Rounds to the nearest 10 MB; the app already does, but the server doesn't trust it. */
+export const roundBytes = (n: number) => Math.round(n / TEN_MB) * TEN_MB
+
+export function parsePing(body: unknown): Result<Ping> {
+	if (!isObject(body)) return { ok: false, error: 'body' }
+	const b = body
+	if (!oneOf(PLATFORMS, b.platform)) return { ok: false, error: 'platform' }
+	if (
+		typeof b.version !== 'string' ||
+		!/^\d{1,3}\.\d{1,3}\.\d{1,3}(-rc\.\d{1,3})?$/.test(b.version)
+	)
+		return { ok: false, error: 'version' }
+	if (typeof b.new_week !== 'boolean') return { ok: false, error: 'new_week' }
+	for (const k of ['ok', 'failed', ...METHODS])
+		if (!count(b[k])) return { ok: false, error: k }
+	for (const k of ['bytes_direct', 'bytes_relay'])
+		if (!bytes(b[k])) return { ok: false, error: k }
+	return {
+		ok: true,
+		value: {
+			platform: b.platform,
+			version: b.version,
+			newWeek: b.new_week,
+			ok: b.ok as number,
+			failed: b.failed as number,
+			direct: b.direct as number,
+			relay: b.relay as number,
+			localsend: b.localsend as number,
+			wormhole: b.wormhole as number,
+			bytesDirect: roundBytes(b.bytes_direct as number),
+			bytesRelay: roundBytes(b.bytes_relay as number),
+		},
+	}
+}
+
+const LABEL: Record<Kind, string> = {
+	bug: 'Something is broken',
+	idea: 'Idea',
+	other: 'Other',
+	crash: 'Crash report',
+}
+
+// User text goes inside a ~~~ fence so it can't @mention people or inject markdown.
+const fence = (text: string) =>
+	`~~~text\n${text.replaceAll('~~~', '~ ~ ~')}\n~~~`
+
+/** The marker the done-email webhook looks for; it survives a transfer to the public repo.
+ * The last one counts: `issueFor` adds it after the user's text, which could hold a copied one. */
+export const replyMarker = (token: string) => `<!-- waft-reply:${token} -->`
+export const findReplyToken = (body: string | null | undefined) =>
+	[...(body ?? '').matchAll(/<!-- waft-reply:([0-9a-f-]{36}) -->/g)].at(-1)?.[1]
+
+export function issueFor(f: Feedback, replyToken?: string) {
+	const firstLine = f.message.split('\n')[0].slice(0, 70)
+	const diag = Object.entries(f.diagnostics)
+		.map(([k, v]) => `${k}: ${v}`)
+		.join('\n')
+	const body = [
+		`**${LABEL[f.kind]}**, sent from the ${f.source === 'app' ? 'app' : f.source === 'web' ? 'web app' : 'website'}.`,
+		fence(f.message),
+		diag ? `**Diagnostics**\n${fence(diag)}` : '',
+		replyToken
+			? `The sender asked for a reply when this is done.\n${replyMarker(replyToken)}`
+			: '',
+	]
+		.filter(Boolean)
+		.join('\n\n')
+	return {
+		title: `[${f.kind}] ${firstLine}`,
+		body,
+		labels: [f.kind, `from-${f.source}`],
+	}
+}
+
+/** UTC day as YYYY-MM-DD. */
+export const dayOf = (d: Date) => d.toISOString().slice(0, 10)
+
+/** The Monday-to-Sunday UTC week before the one containing `d`. */
+export function lastFullWeek(d: Date): { from: string; to: string } {
+	const dow = (d.getUTCDay() + 6) % 7 // Monday = 0
+	const monday = new Date(
+		Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - dow)
+	)
+	const prevMonday = new Date(monday.getTime() - 7 * 86_400_000)
+	const prevSunday = new Date(monday.getTime() - 86_400_000)
+	return { from: dayOf(prevMonday), to: dayOf(prevSunday) }
+}
+
+/** Installer downloads across releases; signatures and updater manifests aren't downloads. */
+export function countDownloads(
+	releases: { assets: { name: string; download_count: number }[] }[]
+) {
+	return releases
+		.flatMap((r) => r.assets)
+		.filter((a) => !/\.(sig|json|txt)$/i.test(a.name))
+		.reduce((sum, a) => sum + a.download_count, 0)
+}
+
+export async function verifySignature(
+	secret: string,
+	payload: string,
+	header: string | null
+) {
+	if (!header?.startsWith('sha256=')) return false
+	const key = await crypto.subtle.importKey(
+		'raw',
+		new TextEncoder().encode(secret),
+		{ name: 'HMAC', hash: 'SHA-256' },
+		false,
+		['sign']
+	)
+	const mac = new Uint8Array(
+		await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))
+	)
+	const expected = `sha256=${[...mac].map((b) => b.toString(16).padStart(2, '0')).join('')}`
+	if (expected.length !== header.length) return false
+	let diff = 0
+	for (let i = 0; i < expected.length; i++)
+		diff |= expected.charCodeAt(i) ^ header.charCodeAt(i)
+	return diff === 0
+}
