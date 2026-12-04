@@ -1,0 +1,46 @@
+name: iOS
+
+# Builds the iOS app for the Simulator, runs it and screenshots it. No Apple
+# account or signing: Simulator builds need neither. See docs/ios.md.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  WAFT_LOGS: ios-simulator
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The first Rust build takes ~13 minutes; keep it even when a later step fails.
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - name: Boot a Simulator
+        run: scripts/ios-sim.sh boot
+      - name: Build for the Simulator
+        run: scripts/ios-sim.sh build
+      - name: Launch
+        run: WAFT_SETTLE=10 scripts/ios-sim.sh install run "shot early" "sleep 40" "shot launch"
+      - name: Logs
+        if: always()
+        run: scripts/ios-sim.sh logs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: ios-simulator

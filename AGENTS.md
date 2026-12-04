@@ -56,7 +56,8 @@ Cargo never deletes old builds, and each worktree builds its own copy of the wor
 - Browser build: `pnpm build:wasm` (or `pnpm build:web`) needs `wasm-bindgen` CLI **0.2.130**, matching the crate: `export WASM_BINDGEN=C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`. Delete `public/wasm` afterwards; it is build output.
 - App: `pnpm tauri dev`. A second instance on the same PC (two-device tests): a debug build with `WAFT_DATA_DIR=<empty folder>` gets its own state and device key and skips the single-instance guard.
 
-## Android and releases
+## Android, iOS and releases
 
 - Building, installing, signing or testing on a phone: read `docs/android.md`, and use `scripts/android-debug.sh` (its `shot` step takes small screenshots).
+- Building or testing the iOS app: read `docs/ios.md`. There is no Mac: CI's `iOS` workflow builds for the Simulator with `scripts/ios-sim.sh` and uploads screenshots.
 - Changing the version, the release workflow or the desktop updater: read `docs/releasing.md`. The version changes only through `node scripts/release.mjs set <version>`.

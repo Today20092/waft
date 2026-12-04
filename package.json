@@ -12,6 +12,7 @@
 		"build": "tsc --noEmit -p . && vite build",
 		"preview": "vite preview",
 		"tauri": "tauri",
+		"ios": "node scripts/ios.mjs",
 		"lint": "biome check && node scripts/check-tauri-plugin.mjs",
 		"check:changed": "biome check --changed --since=origin/main --no-errors-on-unmatched && node scripts/check-tauri-plugin.mjs && tsc --noEmit -p . && vitest run --changed origin/main",
 		"lint:fix": "biome check --write",
