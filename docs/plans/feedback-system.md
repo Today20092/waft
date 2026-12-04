@@ -3,6 +3,7 @@
 Spec settled with the owner on 2026-12-03. Decisions are final.
 
 ## Rules
+
 - Never ask the user anything. Do every setup step yourself: `gh`, `wrangler`/Cloudflare MCP, and the `browse` MCP (the user's logged-in Helium browser) for dashboards (Cloudflare, GitHub, Google Play Console, Google Cloud). If a step is truly impossible, record it in the final report with exactly what is missing and carry on with everything else.
 - Follow AGENTS.md: licence rule, off-limits paths (`docs/brand/`, `README.md`, `src-tauri/icons/`), stage explicit paths only, typed bridge (`pnpm bindings`), build env vars, pre-push hook green before every push.
 - main has another thread's uncommitted work. Do all work in your own git worktree off origin/main; never touch the main checkout's working tree.
@@ -10,6 +11,7 @@ Spec settled with the owner on 2026-12-03. Decisions are final.
 - Load the website skills AGENTS-global rules require for UI work (modern-web-guidance, ux-intent, refactoring-ui, web-ui-accessibility; site-structure for site pages).
 
 ## Decisions (settled with the owner — don't relitigate)
+
 1. No CLI / AI-agent version.
 2. Feedback: one form, no account. In app at Settings → Help & feedback, on usewaft.app (incl. /receive). Choices: "Something's broken" / "I have an idea" / "Other", free text, optional email for a reply. Failed-transfer error notices get a "Report this" action that opens the form prefilled with the error. No shake-to-report.
 3. Diagnostics attached and shown in the form, each removable: app version, platform + OS version, connection method (direct / relay / LocalSend / Wormhole), recent error codes. Never file names, contact names, device keys, node IDs or IPs.
@@ -24,14 +26,17 @@ Spec settled with the owner on 2026-12-03. Decisions are final.
 12. Defaults: core records recent error codes and daily counts and persists them itself; the Tauri shell does the HTTP send (add the smallest client needed); English strings in the existing i18n files.
 
 ## Ship order (one PR each, merge when CI is green)
+
 1. `services/api` Worker + deployed + all services wired (repo, token, D1, Turnstile, email, webhook) + ADR "anonymous counts and feedback" + privacy policy rewrite (site/src/pages/privacy.astro: what the count and reports contain, consent, retention). Also commit the already-written `docs/research/sponsorship.md` from the main checkout (copy it into your worktree) and add `.github/FUNDING.yml` only if GitHub Sponsors is already enabled.
 2. In-app feedback form, diagnostics, "Report this" on errors, ask-first crash reports (desktop + Android).
 3. Daily count + consent card + Settings switch.
 4. Site /ideas board and /stats page.
-Then: release per docs/releasing.md (version only via `node scripts/release.mjs set`), verify on PC and S25 (docs/android.md, scripts/android-debug.sh): submit a test report from each platform and the website and see the issue arrive; allow the count and see it on /stats; force a crash and see the prompt; close a test issue as completed and get the email. Update the Play Console Data safety form to match. Delete test issues afterwards.
+   Then: release per docs/releasing.md (version only via `node scripts/release.mjs set`), verify on PC and S25 (docs/android.md, scripts/android-debug.sh): submit a test report from each platform and the website and see the issue arrive; allow the count and see it on /stats; force a crash and see the prompt; close a test issue as completed and get the email. Update the Play Console Data safety form to match. Delete test issues afterwards.
 
 ## Final report
+
 Links to the four PRs and the release; every service created and where its secret lives; what was verified on which device; anything that couldn't be done and why; build output size and what was cleaned up.
 
 ## Quality gate
+
 Before merging each PR, run the `ponytail:ponytail-audit` skill (and `ponytail:ponytail-review` on the PR diff), fix every real finding, and re-run checks.
