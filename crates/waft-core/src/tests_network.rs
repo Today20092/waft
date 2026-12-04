@@ -778,6 +778,7 @@ async fn raw_offer_stream(
         root: content.root.to_string(),
         addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
         profile,
+        sealed: None,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -3087,7 +3088,7 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     let target = inner.target(&sink, 1).await.unwrap();
     let files = vec![("photo.jpg".into(), missing)];
     let saved = target
-        .save(&inner.node.store, &inner.transfers.leases, files)
+        .save(&inner.node.store, &inner.transfers.leases, files, None)
         .await;
     assert!(saved.is_err(), "a failed write reported success");
     let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
@@ -3281,4 +3282,101 @@ async fn a_request_from_a_newer_version_leaves_the_link_working() {
     assert!(contact_of(&b.core, &a_id).unwrap().online);
     a.core.shutdown().await;
     b.core.shutdown().await;
+
+/// A sealed send (ADR 0011) opens in every receive target (the Download
+/// folder, an Android folder, the browser's page) and only for its recipient:
+/// a third device that fetches and could serve the ciphertext reads neither
+/// names nor bytes, and a device it wasn't sealed for refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_send_opens_only_for_its_recipient() {
+    let (mut a, mut b) = paired().await;
+    let c = Device::start("Charlie").await;
+    let a_key = net::parse_id(&a.id().0).unwrap();
+    let big: Vec<u8> = (0..3 * crate::seal::CHUNK + 5)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let sinks = [
+        ReceiveSink::Browser,
+        ReceiveSink::Directory {
+            path: "content://tree/Waft".into(),
+        },
+        ReceiveSink::DownloadDir,
+    ];
+    for (round, sink) in sinks.into_iter().enumerate() {
+        let (big_name, note_name) = (format!("big-{round}.bin"), format!("note-{round}.txt"));
+        let items = vec![b.file(&big_name, &big), b.file(&note_name, b"")];
+        let inner = &b.core.inner;
+        let content = inner.import(&items).await.unwrap();
+        let content = inner.seal_content(content, &[a_key]).await.unwrap();
+        let (root, sealed) = (content.root, content.sealed.clone().unwrap());
+
+        if round == 0 {
+            // Charlie fetches the ciphertext, as a holder would, and learns nothing.
+            let c_key = net::parse_id(&c.id().0).unwrap();
+            inner.node.guests.invite(root, c_key);
+            let ci = &c.core.inner;
+            let conn = ci
+                .blob_conn(Some((inner.node.endpoint.id(), inner.node.endpoint.addr())))
+                .await
+                .unwrap();
+            let files = ci.fetch_files(&conn, root).await.unwrap();
+            let names: Vec<_> = files.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["0", "1"], "names stay sealed");
+            ci.node
+                .store
+                .remote()
+                .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
+                .complete()
+                .await
+                .unwrap();
+            assert!(ci.open_sealed(&sealed, root, &files).is_err());
+            let plain = ci.node.store.blobs().has(iroh_blobs::Hash::new(&big)).await;
+            assert!(!plain.unwrap(), "the holder has the plaintext");
+        }
+
+        let sent = inner
+            .send_imported(
+                Arc::new(content),
+                items,
+                vec![Recipient::Contact { id: a.id() }],
+            )
+            .unwrap();
+        let offer = a
+            .wait(|e| match e {
+                CoreEvent::IncomingOffer(o) => Some(o.clone()),
+                _ => None,
+            })
+            .await;
+        // The prompt shows the real names and sizes, from the signed header.
+        assert_eq!(offer.items[0].name, big_name);
+        assert_eq!(offer.items[0].size, big.len() as u64);
+        a.core
+            .inner
+            .transfers
+            .respond_into(&offer.id, sink)
+            .unwrap();
+        assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+        if round == 0 {
+            let sunk = a.platform.sunk.lock().unwrap();
+            assert_eq!(sunk.files[&big_name], big);
+            assert_eq!(sunk.files[&note_name], b"");
+        } else {
+            assert_eq!(a.downloaded(&big_name), big);
+            assert_eq!(a.downloaded(&note_name), b"");
+        }
+    }
+
+    // Sealed for Charlie only: Bravo's offer to Alpha is refused.
+    let c_key = net::parse_id(&c.id().0).unwrap();
+    let inner = &b.core.inner;
+    let content = inner.import(&[b.file("x.txt", b"x")]).await.unwrap();
+    let content = inner.seal_content(content, &[c_key]).await.unwrap();
+    let to = vec![Recipient::Contact { id: a.id() }];
+    let sent = inner.send_imported(Arc::new(content), vec![], to).unwrap();
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+    c.core.shutdown().await;
 }

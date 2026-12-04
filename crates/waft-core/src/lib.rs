@@ -20,6 +20,7 @@ mod notify;
 mod outbox;
 mod pairing;
 mod platform;
+mod seal;
 mod settings;
 #[cfg(test)]
 mod tests_network;

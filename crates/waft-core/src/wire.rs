@@ -122,6 +122,10 @@ pub(crate) struct OfferMsg {
     /// never taken as proof of who the sender is.
     #[serde(default)]
     pub profile: Option<Profile>,
+    /// A sealed send's header (ADR 0011): the collection is then ciphertext
+    /// under opaque names. Left out of plain offers, so older peers see none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<Box<crate::seal::Sealed>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

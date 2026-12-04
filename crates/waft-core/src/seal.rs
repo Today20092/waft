@@ -1,0 +1,451 @@
+//! Sealed sends (ADR 0011): a send encrypted before it goes into the blob
+//! store, so any device can keep and serve it (its BLAKE3 hashes cover the
+//! ciphertext) while only the recipient's devices can read it.
+//!
+//! - **Content key**: 32 random bytes per send. Each file gets its own key,
+//!   HKDF-SHA256 of the content key with the file's index.
+//! - **Files**: ChaCha20-Poly1305 in fixed 64 KiB chunks, STREAM style: the
+//!   nonce is the chunk's number plus a last-chunk flag, so chunks can't be
+//!   reordered, dropped or cut off, and any chunk decrypts on its own (a
+//!   resumed or ranged fetch needs nothing before it).
+//! - **Header**: the content key, the real names and sizes and the ciphertext
+//!   root, signed by the sender's device key (Ed25519) and sealed to each
+//!   recipient device: one X25519 exchange per device with a fresh ephemeral
+//!   key, using the device's Ed25519 key in Montgomery form (as age does for
+//!   ssh-ed25519). The recipient checks the sender's signature, not whoever
+//!   served the bytes.
+
+use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
+use curve25519_dalek::montgomery::MontgomeryPoint;
+use hkdf::Hkdf;
+use iroh::{EndpointId, SecretKey, Signature};
+use iroh_blobs::Hash;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use crate::error::{CoreError, Result};
+
+/// Plaintext bytes per chunk.
+pub(crate) const CHUNK: usize = 64 * 1024;
+/// Poly1305's tag, added to every chunk.
+const TAG: usize = 16;
+const SIGNED: &[u8] = b"waft/seal/1 header\0";
+
+/// One send's content key.
+pub(crate) type ContentKey = [u8; 32];
+
+/// What the recipient gets beside the ciphertext: the header, sealed to
+/// each recipient device. The sender is in the clear (a holder sees it anyway).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Sealed {
+    sender: EndpointId,
+    /// The ephemeral X25519 key.
+    eph: [u8; 32],
+    /// The header key, wrapped once per recipient device.
+    slots: Vec<Vec<u8>>,
+    /// The header and its signature, under the header key.
+    body: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Body {
+    sender: EndpointId,
+    root: Hash,
+    key: ContentKey,
+    files: Vec<(String, u64)>,
+}
+
+/// An opened header, its signature checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Opened {
+    pub(crate) sender: EndpointId,
+    /// The root of the ciphertext collection.
+    pub(crate) root: Hash,
+    pub(crate) key: ContentKey,
+    /// The real names and plaintext sizes, in collection order.
+    pub(crate) files: Vec<(String, u64)>,
+}
+
+pub(crate) fn new_key() -> ContentKey {
+    random()
+}
+
+fn random() -> [u8; 32] {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).expect("the OS gives random bytes");
+    bytes
+}
+
+/// The ciphertext size of a `plain`-byte file: a tag per chunk, and one
+/// chunk even when empty.
+pub(crate) fn sealed_len(plain: u64) -> u64 {
+    plain + TAG as u64 * plain.div_ceil(CHUNK as u64).max(1)
+}
+
+fn kdf(ikm: &[u8], salt: &[u8], info: &[u8]) -> ChaCha20Poly1305 {
+    let mut key = [0; 32];
+    Hkdf::<Sha256>::new(Some(salt), ikm)
+        .expand(info, &mut key)
+        .expect("32 bytes is a valid length");
+    ChaCha20Poly1305::new(&key.into())
+}
+
+fn file_cipher(key: &ContentKey, index: u32) -> ChaCha20Poly1305 {
+    kdf(
+        key,
+        &[],
+        &[b"waft/seal/1 file".as_slice(), &index.to_be_bytes()].concat(),
+    )
+}
+
+fn chunk_nonce(counter: u64, last: bool) -> chacha20poly1305::Nonce {
+    let mut nonce = [0; 12];
+    nonce[..8].copy_from_slice(&counter.to_be_bytes());
+    nonce[8] = last.into();
+    nonce.into()
+}
+
+fn sealed_wrong() -> CoreError {
+    CoreError::invalid("this send can't be opened: it isn't for this device or was changed")
+}
+
+/// Seals the header of a send whose ciphertext collection is `root`, for
+/// each of `recipients`.
+pub(crate) fn seal(
+    sender: &SecretKey,
+    recipients: &[EndpointId],
+    root: Hash,
+    key: &ContentKey,
+    files: Vec<(String, u64)>,
+) -> Result<Sealed> {
+    if recipients.is_empty() {
+        return Err(CoreError::invalid("nobody to seal the send for"));
+    }
+    let me = sender.public();
+    let body = serde_json::to_vec(&Body {
+        sender: me,
+        root,
+        key: *key,
+        files,
+    })
+    .map_err(|e| CoreError::invalid(e.to_string()))?;
+    let sig = sender.sign(&[SIGNED, &body].concat());
+    let header_key = random();
+    let e = random();
+    let eph = MontgomeryPoint::mul_base_clamped(e).to_bytes();
+    let mut slots = Vec::with_capacity(recipients.len());
+    for r in recipients {
+        let theirs = r.as_verifying_key().to_montgomery();
+        slots.push(
+            wrap(theirs.mul_clamped(e), &eph, &theirs.to_bytes())?
+                .encrypt(&chunk_nonce(0, true), header_key.as_slice())
+                .map_err(|_| sealed_wrong())?,
+        );
+    }
+    let body = ChaCha20Poly1305::new(&header_key.into())
+        .encrypt(
+            &chunk_nonce(0, true),
+            Payload {
+                msg: &[body.as_slice(), &sig.to_bytes()].concat(),
+                aad: &[me.as_bytes().as_slice(), &eph].concat(),
+            },
+        )
+        .map_err(|_| sealed_wrong())?;
+    Ok(Sealed {
+        sender: me,
+        eph,
+        slots,
+        body,
+    })
+}
+
+/// The key that wraps the header key for one recipient.
+fn wrap(shared: MontgomeryPoint, eph: &[u8; 32], recipient: &[u8; 32]) -> Result<ChaCha20Poly1305> {
+    // A low-order point gives all zeros: no secret at all.
+    if shared.to_bytes() == [0; 32] {
+        return Err(sealed_wrong());
+    }
+    Ok(kdf(
+        &shared.to_bytes(),
+        &[eph.as_slice(), recipient].concat(),
+        b"waft/seal/1 wrap",
+    ))
+}
+
+/// Opens a header sealed to `me`, checking the sender's signature.
+pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
+    let mine = me.public().as_verifying_key().to_montgomery();
+    let shared = MontgomeryPoint(sealed.eph).mul_clamped(me.as_signing_key().to_scalar_bytes());
+    let wrap = wrap(shared, &sealed.eph, &mine.to_bytes())?;
+    let header_key = sealed
+        .slots
+        .iter()
+        .find_map(|slot| wrap.decrypt(&chunk_nonce(0, true), slot.as_slice()).ok())
+        .ok_or_else(sealed_wrong)?;
+    let header_key: [u8; 32] = header_key.try_into().map_err(|_| sealed_wrong())?;
+    let plain = ChaCha20Poly1305::new(&header_key.into())
+        .decrypt(
+            &chunk_nonce(0, true),
+            Payload {
+                msg: &sealed.body,
+                aad: &[sealed.sender.as_bytes().as_slice(), &sealed.eph].concat(),
+            },
+        )
+        .map_err(|_| sealed_wrong())?;
+    let split = plain
+        .len()
+        .checked_sub(Signature::LENGTH)
+        .ok_or_else(sealed_wrong)?;
+    let (body, sig) = plain.split_at(split);
+    let sig = Signature::from_bytes(sig.try_into().map_err(|_| sealed_wrong())?);
+    sealed
+        .sender
+        .verify(&[SIGNED, body].concat(), &sig)
+        .map_err(|_| sealed_wrong())?;
+    let body: Body = serde_json::from_slice(body).map_err(|_| sealed_wrong())?;
+    if body.sender != sealed.sender {
+        return Err(sealed_wrong());
+    }
+    Ok(Opened {
+        sender: body.sender,
+        root: body.root,
+        key: body.key,
+        files: body.files,
+    })
+}
+
+/// Encrypts one file as it streams. A full chunk waits until more follows,
+/// so the last one, even when full, carries the last-chunk flag.
+pub(crate) struct Encryptor {
+    cipher: ChaCha20Poly1305,
+    counter: u64,
+    buf: Vec<u8>,
+}
+
+impl Encryptor {
+    pub(crate) fn new(key: &ContentKey, index: u32) -> Self {
+        Self {
+            cipher: file_cipher(key, index),
+            counter: 0,
+            buf: Vec::new(),
+        }
+    }
+
+    /// The ciphertext ready so far.
+    pub(crate) fn update(&mut self, data: &[u8]) -> Vec<u8> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        while self.buf.len() > CHUNK {
+            let rest = self.buf.split_off(CHUNK);
+            let chunk = std::mem::replace(&mut self.buf, rest);
+            out.extend(self.seal_chunk(&chunk, false));
+        }
+        out
+    }
+
+    /// The last chunk.
+    pub(crate) fn finish(mut self) -> Vec<u8> {
+        let chunk = std::mem::take(&mut self.buf);
+        self.seal_chunk(&chunk, true)
+    }
+
+    fn seal_chunk(&mut self, chunk: &[u8], last: bool) -> Vec<u8> {
+        let sealed = self
+            .cipher
+            .encrypt(&chunk_nonce(self.counter, last), chunk)
+            .expect("ChaCha20-Poly1305 encrypts any chunk this size");
+        self.counter += 1;
+        sealed
+    }
+}
+
+/// Decrypts one file as it streams, refusing any change, reordering or
+/// cut. [`Decryptor::at`] starts mid-file, at a chunk boundary.
+pub(crate) struct Decryptor {
+    cipher: ChaCha20Poly1305,
+    counter: u64,
+    buf: Vec<u8>,
+}
+
+impl Decryptor {
+    pub(crate) fn new(key: &ContentKey, index: u32) -> Self {
+        Self::at(key, index, 0)
+    }
+
+    pub(crate) fn at(key: &ContentKey, index: u32, chunk: u64) -> Self {
+        Self {
+            cipher: file_cipher(key, index),
+            counter: chunk,
+            buf: Vec::new(),
+        }
+    }
+
+    /// The plaintext ready so far.
+    pub(crate) fn update(&mut self, data: &[u8]) -> Result<Vec<u8>> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        while self.buf.len() > CHUNK + TAG {
+            let rest = self.buf.split_off(CHUNK + TAG);
+            let chunk = std::mem::replace(&mut self.buf, rest);
+            out.extend(self.open_chunk(&chunk, false)?);
+        }
+        Ok(out)
+    }
+
+    /// The last chunk; fails if the file was cut short.
+    pub(crate) fn finish(mut self) -> Result<Vec<u8>> {
+        let chunk = std::mem::take(&mut self.buf);
+        self.open_chunk(&chunk, true)
+    }
+
+    fn open_chunk(&mut self, chunk: &[u8], last: bool) -> Result<Vec<u8>> {
+        let plain = self
+            .cipher
+            .decrypt(&chunk_nonce(self.counter, last), chunk)
+            .map_err(|_| CoreError::invalid("a received file was changed on the way"))?;
+        self.counter += 1;
+        Ok(plain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encrypt(key: &ContentKey, index: u32, data: &[u8], piece: usize) -> Vec<u8> {
+        let mut enc = Encryptor::new(key, index);
+        let mut out = Vec::new();
+        for part in data.chunks(piece.max(1)) {
+            out.extend(enc.update(part));
+        }
+        out.extend(enc.finish());
+        out
+    }
+
+    fn decrypt(key: &ContentKey, index: u32, data: &[u8], piece: usize) -> Result<Vec<u8>> {
+        let mut dec = Decryptor::new(key, index);
+        let mut out = Vec::new();
+        for part in data.chunks(piece.max(1)) {
+            out.extend(dec.update(part)?);
+        }
+        out.extend(dec.finish()?);
+        Ok(out)
+    }
+
+    #[test]
+    fn files_round_trip_at_every_chunk_boundary() {
+        let key = new_key();
+        for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 3 * CHUNK + 7] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            // Pieces that cut chunks anywhere, as a stream arrives.
+            for piece in [1000, CHUNK, CHUNK + TAG + 3] {
+                let sealed = encrypt(&key, 3, &data, piece);
+                assert_eq!(sealed.len() as u64, sealed_len(len as u64), "len {len}");
+                assert_eq!(decrypt(&key, 3, &sealed, piece + 5).unwrap(), data);
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_cut_or_misplaced_file_is_refused() {
+        let key = new_key();
+        let data = vec![7u8; 2 * CHUNK];
+        let sealed = encrypt(&key, 0, &data, CHUNK);
+        let mut flipped = sealed.clone();
+        flipped[10] ^= 1;
+        assert!(decrypt(&key, 0, &flipped, 4096).is_err(), "a flipped bit");
+        let cut = &sealed[..CHUNK + TAG];
+        assert!(
+            decrypt(&key, 0, cut, 4096).is_err(),
+            "cut at a chunk boundary"
+        );
+        assert!(decrypt(&key, 0, &sealed[..sealed.len() - 1], 4096).is_err());
+        let swapped = [&sealed[CHUNK + TAG..], &sealed[..CHUNK + TAG]].concat();
+        assert!(
+            decrypt(&key, 0, &swapped, 4096).is_err(),
+            "chunks reordered"
+        );
+        assert!(
+            decrypt(&key, 1, &sealed, 4096).is_err(),
+            "another file's place"
+        );
+        assert!(
+            decrypt(&new_key(), 0, &sealed, 4096).is_err(),
+            "another key"
+        );
+    }
+
+    #[test]
+    fn a_resumed_fetch_decrypts_from_any_chunk() {
+        let key = new_key();
+        let data: Vec<u8> = (0..3 * CHUNK + 100).map(|i| i as u8).collect();
+        let sealed = encrypt(&key, 2, &data, 9999);
+        let mut dec = Decryptor::at(&key, 2, 2);
+        let mut tail = dec.update(&sealed[2 * (CHUNK + TAG)..]).unwrap();
+        tail.extend(dec.finish().unwrap());
+        assert_eq!(tail, data[2 * CHUNK..]);
+    }
+
+    fn files() -> Vec<(String, u64)> {
+        vec![("Trip/a.jpg".into(), 5), ("note.txt".into(), 0)]
+    }
+
+    #[test]
+    fn a_header_opens_for_each_recipient_and_names_the_signer() {
+        let (sender, phone, laptop) = (
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        );
+        let key = new_key();
+        let root = Hash::new(b"ciphertext");
+        let sealed = seal(
+            &sender,
+            &[phone.public(), laptop.public()],
+            root,
+            &key,
+            files(),
+        )
+        .unwrap();
+        for me in [&phone, &laptop] {
+            let opened = open(me, &sealed).unwrap();
+            assert_eq!(opened.sender, sender.public());
+            assert_eq!(
+                (opened.root, opened.key, opened.files),
+                (root, key, files())
+            );
+        }
+        let json = serde_json::to_string(&sealed).unwrap();
+        assert!(!json.contains("Trip"), "names stay sealed");
+        assert!(
+            open(&SecretKey::generate(), &sealed).is_err(),
+            "not a recipient"
+        );
+    }
+
+    #[test]
+    fn a_tampered_or_resigned_header_is_refused() {
+        let (sender, phone) = (SecretKey::generate(), SecretKey::generate());
+        let sealed = seal(
+            &sender,
+            &[phone.public()],
+            Hash::new(b"x"),
+            &new_key(),
+            files(),
+        )
+        .unwrap();
+        let mut changed = sealed.clone();
+        let last = changed.body.len() - 1;
+        changed.body[last] ^= 1;
+        assert!(open(&phone, &changed).is_err(), "a changed body");
+        // Someone else claims to be the sender: the signature doesn't verify.
+        let mut claimed = sealed.clone();
+        claimed.sender = SecretKey::generate().public();
+        assert!(open(&phone, &claimed).is_err(), "another sender");
+        // A low-order ephemeral key gives no shared secret.
+        let mut zero = sealed;
+        zero.eph = [0; 32];
+        assert!(open(&phone, &zero).is_err());
+    }
+}

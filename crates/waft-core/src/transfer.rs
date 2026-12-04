@@ -412,6 +412,17 @@ impl Transfers {
         Ok(())
     }
 
+    /// Accepts an offer into `sink` (tests: the browser's sink on desktop).
+    #[cfg(test)]
+    pub(crate) fn respond_into(&self, id: &TransferId, sink: ReceiveSink) -> Result<()> {
+        let answer = lock(&self.running)
+            .get_mut(id)
+            .and_then(|r| r.answer.take())
+            .ok_or_else(|| CoreError::not_found("offer"))?;
+        let _ = answer.send(Some(sink));
+        Ok(())
+    }
+
     pub(crate) fn statuses(&self) -> Vec<TransferStatus> {
         lock(&self.statuses).clone()
     }
@@ -823,6 +834,12 @@ impl Inner {
         report: Reporter,
     ) -> Ended {
         let report = &report;
+        // Only a Waft device can open a sealed send.
+        if content.sealed.is_some()
+            && !matches!(self.carrier(&recipient), Ok(Some((_, Carrier::Iroh(_)))))
+        {
+            return Err(CoreError::invalid("a sealed send goes only to Waft devices").into());
+        }
         if recipient == Recipient::Link {
             // A link share stops itself on cancel and reports whether it was used.
             let lifetime = self.transfers.link_lifetime();
@@ -904,6 +921,7 @@ impl Inner {
                     total,
                     conn: Some(conn),
                     fallback: None,
+                    opened: None,
                 };
                 let end = inner.receive_blobs(fetch, sink, &cancel, None).await;
                 endpoint.close().await;
@@ -1009,12 +1027,26 @@ impl Inner {
         }
         let listed = async {
             let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
-            self.fetch_listing(&conn, root).await
+            let files = self.fetch_files(&conn, root).await?;
+            let opened = match &offer.sealed {
+                Some(sealed) => Some(self.open_sealed(sealed, root, &files)?),
+                None => None,
+            };
+            Ok::<_, CoreError>((files, opened))
         };
-        let (items, total) = listed
+        let (files, opened) = listed
             .await
             .inspect_err(|e| log::warn!("offer refused: couldn't read its list of files: {e}"))
             .ok()?;
+        // Sent directly, a sealed send must be the sender's own.
+        if opened.as_ref().is_some_and(|o| o.sender != peer) {
+            log::warn!("offer refused: sealed by another device");
+            return None;
+        }
+        // What arrives (ciphertext, when sealed) and what the person sees.
+        let (_, total) = top_level(files.iter().map(|(n, s)| (n.as_str(), *s)))?;
+        let shown = opened.as_ref().map_or(&files, |o| &o.files);
+        let (items, _) = top_level(shown.iter().map(|(n, s)| (n.as_str(), *s)))?;
         if items != offer.items {
             log::warn!("offer refused: its list of files doesn't match what it holds");
             return None;
@@ -1039,7 +1071,35 @@ impl Inner {
             items,
             total,
             addr: offer.addr,
+            opened,
         })
+    }
+
+    /// Opens a sealed send's header (ADR 0011) and checks it describes the
+    /// collection at `root`, whose `files` are (opaque name, ciphertext size).
+    /// The header, signed by the sender, names the files, never the server.
+    pub(crate) fn open_sealed(
+        &self,
+        sealed: &crate::seal::Sealed,
+        root: Hash,
+        files: &[(String, u64)],
+    ) -> Result<crate::seal::Opened> {
+        let opened = crate::seal::open(self.node.endpoint.secret_key(), sealed)?;
+        let fits = opened.root == root
+            && opened.files.len() == files.len()
+            && opened
+                .files
+                .iter()
+                .zip(files)
+                .all(|((name, plain), (_, sent))| {
+                    crate::seal::sealed_len(*plain) == *sent && safe_relative_path(name).is_ok()
+                });
+        if !fits {
+            return Err(CoreError::invalid(
+                "this sealed send doesn't match its files",
+            ));
+        }
+        Ok(opened)
     }
 
     /// Handles an `Offer` from `conn`'s device.
@@ -1064,6 +1124,7 @@ impl Inner {
             items,
             total,
             addr,
+            opened,
         }) = self.check_offer(peer, offer).await
         else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
@@ -1100,6 +1161,7 @@ impl Inner {
                         total,
                         conn: None,
                         fallback: Some((peer, addr)),
+                        opened,
                     };
                     self.receive_blobs(fetch, sink, &cancel, Some(&mut send))
                         .await
@@ -1288,7 +1350,7 @@ impl Inner {
             let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
             let files = self.collection_files(root).await?;
             let target = self.target(&sink, files.len()).await?;
-            let saved = self.save(id, &target, files, cancel.clone()).await?;
+            let saved = self.save(id, &target, files, None, cancel.clone()).await?;
             drop(lease);
             report.report(Step::Saved(saved));
             Ok(End::Done)
@@ -1316,7 +1378,20 @@ impl Inner {
             .run_leg(id, &from, |report| async move {
                 let work = async {
                     partial.keep(store).await?;
-                    let files = self.collection_files(fetch.root).await?;
+                    let mut files = self.collection_files(fetch.root).await?;
+                    let key = fetch.opened.as_ref().map(|o| o.key);
+                    if let Some(opened) = &fetch.opened {
+                        // Opaque names give way to the real ones the header carries.
+                        if opened.files.len() != files.len() {
+                            return Err(CoreError::invalid(
+                                "this sealed send doesn't match its files",
+                            )
+                            .into());
+                        }
+                        for ((name, _), (real, _)) in files.iter_mut().zip(&opened.files) {
+                            name.clone_from(real);
+                        }
+                    }
                     let target = self.target(&sink, files.len()).await?;
                     // Kept outside the leg so a failure can abort it.
                     *lock(opened) = target.sink().cloned();
@@ -1326,13 +1401,13 @@ impl Inner {
                         (ReceiveSink::Browser, Some(out)) => {
                             let ask = |taken| self.ask_conflict(id, taken, flag.clone());
                             let files = target::names(&target, files, ask).await?;
-                            self.stream_blobs(&fetch, &files, &**out, &report, sender)
+                            self.stream_blobs(&fetch, &files, key, &**out, &report, sender)
                                 .await?;
                             None
                         }
                         _ => {
                             self.fetch_blobs(&fetch, &sink, &report, sender).await?;
-                            self.save(id, &target, files, flag.clone()).await?
+                            self.save(id, &target, files, key, flag.clone()).await?
                         }
                     };
                     partial.release(store).await;
@@ -1428,12 +1503,13 @@ impl Inner {
         id: &TransferId,
         target: &Target,
         files: Vec<(String, Hash)>,
+        key: Option<crate::seal::ContentKey>,
         cancel: watch::Receiver<bool>,
     ) -> Ended<Option<String>> {
         let ask = |taken| self.ask_conflict(id, taken, cancel);
         let files = target::names(target, files, ask).await?;
         Ok(target
-            .save(&self.node.store, &self.transfers.leases, files)
+            .save(&self.node.store, &self.transfers.leases, files, key)
             .await?)
     }
 
@@ -1688,6 +1764,7 @@ struct CheckedOffer {
     items: Vec<ItemSummary>,
     total: u64,
     addr: EndpointAddr,
+    opened: Option<crate::seal::Opened>,
 }
 
 /// Where a receive fetches from.
@@ -1700,6 +1777,8 @@ struct Fetch<'a> {
     conn: Option<Connection>,
     /// Who to dial otherwise, and the addresses to fall back on.
     fallback: Option<(EndpointId, EndpointAddr)>,
+    /// A sealed send's opened header: `total` then counts ciphertext.
+    opened: Option<crate::seal::Opened>,
 }
 
 /// What a link share's recipient reports when its time limit ends it.

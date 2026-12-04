@@ -18,6 +18,7 @@ use super::carrier::Ended;
 use super::numbered;
 use crate::error::{CoreError, Result};
 use crate::platform::FileSink;
+use crate::seal::ContentKey;
 use crate::text::safe_relative_path;
 
 /// One receive's destination.
@@ -72,14 +73,16 @@ impl Target {
         store: &iroh_blobs::api::Store,
         leases: &super::store::Leases,
         files: Vec<(String, Hash)>,
+        key: Option<ContentKey>,
     ) -> Result<Option<String>> {
         match self {
-            Self::Folder(dir) => save_in_folder(dir, store, leases, files).await,
+            Self::Folder(dir) => save_in_folder(dir, store, leases, files, key).await,
             Self::Host { sink, folder } => {
                 let mut saved = Vec::new();
-                for (name, hash) in files {
+                for (index, (name, hash)) in files.into_iter().enumerate() {
                     sink.open(name).await?;
-                    let written = match copy(store, hash, &**sink).await {
+                    let mut pieces = Pieces::new(store, hash, key, index);
+                    let written = match copy(&mut pieces, &**sink).await {
                         Ok(()) => sink.close().await,
                         Err(e) => Err(e),
                     };
@@ -107,6 +110,7 @@ impl Target {
         _: &iroh_blobs::api::Store,
         _: &super::store::Leases,
         _: Vec<(String, Hash)>,
+        _: Option<ContentKey>,
     ) -> Result<Option<String>> {
         Err(CoreError::unimplemented(
             "saving a stored receive in the browser",
@@ -180,13 +184,14 @@ async fn save_in_folder(
     store: &iroh_blobs::api::Store,
     leases: &super::store::Leases,
     files: Vec<(String, Hash)>,
+    key: Option<ContentKey>,
 ) -> Result<Option<String>> {
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
     let mut saved: Vec<PathBuf> = Vec::new();
     // Files with the same content share one blob, which the first save moves
     // out of the store: later ones copy that saved file.
     let mut first: std::collections::HashMap<Hash, usize> = std::collections::HashMap::new();
-    for (name, hash) in &files {
+    for (index, (name, hash)) in files.iter().enumerate() {
         let target = in_folder(&dir, name)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
@@ -197,11 +202,13 @@ async fn save_in_folder(
             ".{}.waft-part",
             target.file_name().unwrap_or_default().to_string_lossy()
         ));
-        let written = match first.get(hash) {
-            Some(&i) => std::fs::copy(&saved[i], &part)
+        let written = match (key, first.get(hash)) {
+            // Sealed: decrypted on the way out; the ciphertext waits for GC.
+            (Some(_), _) => decrypt_to(Pieces::new(store, *hash, key, index), &part).await,
+            (None, Some(&i)) => std::fs::copy(&saved[i], &part)
                 .map(drop)
                 .map_err(CoreError::storage),
-            None => leases.move_out(store, *hash, &part).await,
+            (None, None) => leases.move_out(store, *hash, &part).await,
         };
         if let Err(error) =
             written.and_then(|()| std::fs::rename(&part, &target).map_err(CoreError::storage))
@@ -222,16 +229,69 @@ async fn save_in_folder(
 
 /// Copies a stored blob into the open file of `sink`, a piece at a time.
 #[cfg(not(target_family = "wasm"))]
-async fn copy(store: &iroh_blobs::api::Store, hash: Hash, sink: &dyn FileSink) -> Result<()> {
-    use tokio::io::AsyncReadExt;
-    let mut reader = store.reader(hash);
-    let mut buf = vec![0; super::SINK_CHUNK];
-    loop {
-        let n = reader.read(&mut buf).await.map_err(CoreError::storage)?;
-        if n == 0 {
-            return Ok(());
+async fn copy(pieces: &mut Pieces, sink: &dyn FileSink) -> Result<()> {
+    while let Some(piece) = pieces.next().await? {
+        sink.write_chunk(piece).await?;
+    }
+    Ok(())
+}
+
+/// Writes a sealed blob's plaintext to `path`.
+#[cfg(not(target_family = "wasm"))]
+async fn decrypt_to(mut pieces: Pieces, path: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).map_err(CoreError::storage)?;
+    while let Some(piece) = pieces.next().await? {
+        file.write_all(&piece).map_err(CoreError::storage)?;
+    }
+    file.sync_all().map_err(CoreError::storage)
+}
+
+/// A stored blob read a piece at a time, decrypted when the send is sealed.
+#[cfg(not(target_family = "wasm"))]
+struct Pieces {
+    reader: iroh_blobs::api::blobs::BlobReader,
+    buf: Vec<u8>,
+    dec: Option<crate::seal::Decryptor>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Pieces {
+    fn new(
+        store: &iroh_blobs::api::Store,
+        hash: Hash,
+        key: Option<ContentKey>,
+        index: usize,
+    ) -> Self {
+        Self {
+            reader: store.reader(hash),
+            buf: vec![0; super::SINK_CHUNK],
+            dec: key.map(|k| crate::seal::Decryptor::new(&k, index as u32)),
         }
-        sink.write_chunk(buf[..n].to_vec()).await?;
+    }
+
+    /// The next piece, `None` at the end. Empty pieces are skipped.
+    async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        use tokio::io::AsyncReadExt;
+        loop {
+            let n = self
+                .reader
+                .read(&mut self.buf)
+                .await
+                .map_err(CoreError::storage)?;
+            let piece = match (n, &mut self.dec) {
+                (0, None) => return Ok(None),
+                (0, Some(_)) => {
+                    let last = self.dec.take().expect("matched Some").finish()?;
+                    return Ok((!last.is_empty()).then_some(last));
+                }
+                (n, None) => self.buf[..n].to_vec(),
+                (n, Some(dec)) => dec.update(&self.buf[..n])?,
+            };
+            if !piece.is_empty() {
+                return Ok(Some(piece));
+            }
+        }
     }
 }
 
