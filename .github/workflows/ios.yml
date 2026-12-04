@@ -35,7 +35,8 @@ jobs:
       - name: Build for the Simulator
         run: scripts/ios-sim.sh build
       - name: Launch
-        run: WAFT_SETTLE=10 scripts/ios-sim.sh install run "shot early" "sleep 40" "shot launch"
+        # A freshly booted Simulator takes up to ~25 s to show the first page.
+        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch"
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs

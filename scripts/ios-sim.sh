@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Waft for the iOS Simulator, run it and take screenshots. Needs a Mac
 # with Xcode; CI runs it (.github/workflows/ios.yml). Usage:
-#   scripts/ios-sim.sh build|boot|install|run|shot <name>|open <url>|wait_for <regex>|logs|data
+#   scripts/ios-sim.sh build|boot|install|run|shot <name>|open <url>|logs|data
 #   (several steps in a row: scripts/ios-sim.sh boot install run "shot launch")
 # Env: WAFT_SIM=<udid> picks the Simulator (default: the first available iPhone).
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored) gets screenshots and logs.
@@ -47,22 +47,10 @@ install() {
 	xcrun simctl install "$(sim)" "$path"
 }
 
-# Relaunches and waits for the UI to settle. The app's own log (stdout, where
-# tauri-plugin-log writes) goes to stdout.log.
+# Relaunches and waits for the UI to settle.
 run() {
-	xcrun simctl launch --terminate-running-process --stdout="$PWD/$LOGS/stdout.log" \
-		--stderr="$PWD/$LOGS/stdout.log" "$(sim)" "$BUNDLE"
+	xcrun simctl launch --terminate-running-process "$(sim)" "$BUNDLE"
 	sleep "${WAFT_SETTLE:-15}"
-}
-
-# Waits until the app's log shows a line matching $1 (60 s at most).
-wait_for() {
-	for _ in $(seq 60); do
-		grep -q "$1" "$LOGS/stdout.log" 2>/dev/null && return
-		sleep 1
-	done
-	echo "timed out waiting for '$1' in $LOGS/stdout.log" >&2
-	return 1
 }
 
 shot() {
@@ -76,11 +64,13 @@ open() {
 	sleep "${WAFT_SETTLE:-5}"
 }
 
-# The system log for the app (WebKit, UIKit) for the last 10 minutes.
+# The app's own log (Rust, via tauri-plugin-log) into waft.log, and the system
+# log for the app (WebKit, UIKit) for the last 10 minutes into ios.log.
 logs() {
+	cat "$(data)/Library/Logs/$BUNDLE/"*.log >"$LOGS/waft.log" 2>/dev/null || true
 	xcrun simctl spawn "$(sim)" log show --last 10m --style compact \
 		--predicate 'process == "Waft"' >"$LOGS/ios.log" || true
-	echo "$LOGS/ios.log"
+	echo "$LOGS/waft.log $LOGS/ios.log"
 }
 
 # The app's data folder (Documents holds received files).

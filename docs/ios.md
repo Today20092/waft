@@ -10,17 +10,16 @@ Needs Xcode (CI uses the runner's default, 16.4 at the time of writing), Node 22
 
 `scripts/ios-sim.sh` does each step; CI runs the same script. With no step it runs `build boot install run "shot launch"`. `WAFT_SIM=<udid>` picks the Simulator (default: the newest iPhone); screenshots and logs go to `WAFT_LOGS` (default `.waft-logs`).
 
-| Step               | Does                                                                                            |
-| ------------------ | ----------------------------------------------------------------------------------------------- |
-| `build`            | debug build for the Simulator (`pnpm ios build --target aarch64-sim --debug`)                   |
-| `boot`             | boots the Simulator and waits until it is ready                                                 |
-| `install`          | installs the built `Waft.app`                                                                   |
-| `run`              | relaunches the app, its own log into `stdout.log`, and waits `WAFT_SETTLE` seconds (default 15) |
-| `shot <name>`      | saves `<name>.png`                                                                              |
-| `open <url>`       | opens a URL as a tapped link would (`waft://…`)                                                 |
-| `wait_for <regex>` | waits (60 s at most) for a line in the app's own log, `stdout.log`                              |
-| `logs`             | the system log for the app (WebKit, UIKit), last 10 minutes, into `ios.log`                     |
-| `data`             | prints the app's data folder (`Documents` holds received files)                                 |
+| Step          | Does                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------- |
+| `build`       | debug build for the Simulator (`pnpm ios build --target aarch64-sim --debug`)                |
+| `boot`        | boots the Simulator and waits until it is ready                                              |
+| `install`     | installs the built `Waft.app`                                                                |
+| `run`         | relaunches the app and waits `WAFT_SETTLE` seconds (default 15)                              |
+| `shot <name>` | saves `<name>.png`                                                                           |
+| `open <url>`  | opens a URL as a tapped link would (`waft://…`)                                              |
+| `logs`        | the app's own log into `waft.log`, the system log for the app (WebKit, UIKit) into `ios.log` |
+| `data`        | prints the app's data folder (`Documents` holds received files)                              |
 
 Steps run in order and take their argument in the same quotes: `scripts/ios-sim.sh install run "shot home" "open waft://…" "shot link"`.
 
