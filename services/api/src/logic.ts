@@ -167,6 +167,67 @@ export function issueFor(f: Feedback, replyToken?: string) {
 	}
 }
 
+export type Column = 'heard' | 'planned' | 'building' | 'done' | 'notDoing'
+
+export interface GitHubIssue {
+	number: number
+	title: string
+	state?: string
+	labels: { name: string }[]
+	pull_request?: unknown
+}
+
+export interface Card {
+	number: number
+	title: string
+	url: string
+	reason?: string
+}
+
+/** "feat(ios): iOS build" and "[idea] dark mode" read as "iOS build" and "Dark mode" on the board. */
+export function plainTitle(title: string) {
+	const t = title
+		.replace(/^\[\w+\]\s*/, '')
+		.replace(
+			/^(feat|fix|chore|docs|refactor|perf|build|ci|test|release|security)(\([^)]*\))?!?:\s*/i,
+			''
+		)
+	// "iOS" and "macOS" keep their case.
+	return /^[a-z][A-Z]/.test(t) ? t : t.charAt(0).toUpperCase() + t.slice(1)
+}
+
+/** One card per issue, in its furthest column when it carries several board labels. A closed
+ * issue still labelled heard, planned or building (a duplicate, say) is left off. Links are built
+ * here, not taken from the snapshot, so they can only point at the repo's issues. */
+export function boardFrom(issues: GitHubIssue[], repo: string) {
+	const rank: Column[] = ['notDoing', 'heard', 'planned', 'building', 'done']
+	const board: Record<Column, Card[]> = {
+		heard: [],
+		planned: [],
+		building: [],
+		done: [],
+		notDoing: [],
+	}
+	const seen = new Set<number>()
+	for (const issue of issues) {
+		if (issue.pull_request || seen.has(issue.number)) continue
+		const names = issue.labels.map((l) =>
+			l.name === 'not-doing' ? 'notDoing' : l.name
+		)
+		const column = [...rank].reverse().find((c) => names.includes(c))
+		if (!column) continue
+		if (issue.state === 'closed' && column !== 'done' && column !== 'notDoing')
+			continue
+		seen.add(issue.number)
+		board[column].push({
+			number: issue.number,
+			title: plainTitle(issue.title),
+			url: `https://github.com/${repo}/issues/${issue.number}`,
+		})
+	}
+	return board
+}
+
 /** UTC day as YYYY-MM-DD. */
 export const dayOf = (d: Date) => d.toISOString().slice(0, 10)
 
@@ -191,6 +252,18 @@ export function countDownloads(
 		.reduce((sum, a) => sum + a.download_count, 0)
 }
 
+/** Compares two strings in time that doesn't depend on where they differ. */
+export function sameText(a: string, b: string) {
+	if (a.length !== b.length) return false
+	let diff = 0
+	for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+	return diff === 0
+}
+
+/** A `Bearer <secret>` header; never true when the secret isn't set. */
+export const authorized = (header: string | null, secret: string | undefined) =>
+	!!secret && !!header && sameText(header, `Bearer ${secret}`)
+
 export async function verifySignature(
 	secret: string,
 	payload: string,
@@ -208,9 +281,5 @@ export async function verifySignature(
 		await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))
 	)
 	const expected = `sha256=${[...mac].map((b) => b.toString(16).padStart(2, '0')).join('')}`
-	if (expected.length !== header.length) return false
-	let diff = 0
-	for (let i = 0; i < expected.length; i++)
-		diff |= expected.charCodeAt(i) ^ header.charCodeAt(i)
-	return diff === 0
+	return sameText(expected, header)
 }

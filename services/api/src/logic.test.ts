@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+	authorized,
+	boardFrom,
 	countDownloads,
 	findReplyToken,
 	issueFor,
 	lastFullWeek,
 	parseFeedback,
 	parsePing,
+	plainTitle,
 	roundBytes,
 	TEN_MB,
 	verifySignature,
@@ -143,4 +146,49 @@ test('webhook signature', async () => {
 	)
 	assert.equal(await verifySignature('wrong', 'Hello, World!', header), false)
 	assert.equal(await verifySignature('x', 'y', null), false)
+})
+
+test('board: plain titles, furthest column wins, closed and pull requests skipped', () => {
+	assert.equal(plainTitle('feat(ios): iOS build'), 'iOS build')
+	assert.equal(plainTitle('[idea] dark mode'), 'Dark mode')
+	assert.equal(
+		plainTitle('Windows: tray icon missing'),
+		'Windows: tray icon missing'
+	)
+	const issue = (number: number, labels: string[], extra = {}) => ({
+		number,
+		title: `Issue ${number}`,
+		labels: labels.map((name) => ({ name })),
+		...extra,
+	})
+	const board = boardFrom(
+		[
+			issue(1, ['heard', 'planned']),
+			issue(1, ['heard', 'planned']),
+			issue(2, ['not-doing'], { state: 'closed' }),
+			issue(3, ['done'], { pull_request: {} }),
+			issue(4, ['bug']),
+			issue(5, ['heard'], { state: 'closed' }),
+		],
+		'x/y'
+	)
+	assert.deepEqual(
+		board.planned.map((c) => [c.number, c.url]),
+		[[1, 'https://github.com/x/y/issues/1']]
+	)
+	assert.equal(board.heard.length, 0)
+	assert.deepEqual(
+		board.notDoing.map((c) => c.number),
+		[2]
+	)
+	assert.equal(board.done.length, 0)
+})
+
+test('bearer secrets: none set, wrong or missing header never pass', () => {
+	assert.equal(authorized('Bearer s3cret', 's3cret'), true)
+	assert.equal(authorized('Bearer s3cret', undefined), false)
+	assert.equal(authorized('Bearer undefined', undefined), false)
+	assert.equal(authorized('Bearer ', ''), false)
+	assert.equal(authorized('Bearer nope!!', 's3cret'), false)
+	assert.equal(authorized(null, 's3cret'), false)
 })

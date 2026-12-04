@@ -2,9 +2,12 @@
 // app's anonymous daily count becomes per-day totals, and /stats serves the public numbers.
 // No IP address is stored anywhere; the rate limiter keys on it in memory only.
 import {
+	authorized,
+	boardFrom,
 	countDownloads,
 	dayOf,
 	findReplyToken,
+	type GitHubIssue,
 	issueFor,
 	lastFullWeek,
 	parseFeedback,
@@ -18,13 +21,18 @@ export interface Env {
 	FEEDBACK_LIMIT: RateLimit
 	PING_LIMIT: RateLimit
 	INBOX_REPO: string
-	/** The GitHub account the Worker files issues as (the owner of GITHUB_TOKEN). */
+	/** Accounts that file inbox issues, comma-separated: GITHUB_TOKEN's owner, and the inbox
+	 * repo's workflow (github-actions[bot]) while the Worker has no token. */
 	INBOX_AUTHOR: string
 	PUBLIC_REPO: string
 	PLAY_INSTALLS: string
 	WEB_ANALYTICS_SITE_TAG: string
 	ACCOUNT_ID: string
-	GITHUB_TOKEN: string
+	GITHUB_TOKEN?: string
+	/** Shared with the inbox repo's workflow that files queued reports. */
+	INBOX_SECRET?: string
+	/** Shared with the public repo's `board` workflow that sends issues and numbers. */
+	SYNC_SECRET?: string
 	WEBHOOK_SECRET: string
 	TURNSTILE_SECRET: string
 	CF_ANALYTICS_TOKEN?: string
@@ -106,9 +114,17 @@ async function feedback(request: Request, env: Env) {
 		)
 			.bind(token, f.email, Date.now())
 			.run()
+	const issue = issueFor(f, token)
+	// Without a token of its own, the Worker queues the issue for the inbox repo's workflow.
+	if (!env.GITHUB_TOKEN) {
+		await env.DB.prepare('INSERT INTO pending (issue, created) VALUES (?, ?)')
+			.bind(JSON.stringify(issue), Date.now())
+			.run()
+		return json({ ok: true })
+	}
 	const res = await github(env, `/repos/${env.INBOX_REPO}/issues`, {
 		method: 'POST',
-		body: JSON.stringify(issueFor(f, token)),
+		body: JSON.stringify(issue),
 	}).catch((e) => {
 		console.error('issue create failed', e)
 		return null
@@ -232,18 +248,8 @@ async function computeStats(env: Env) {
 	const viaIroh = (r.direct ?? 0) + (r.relay ?? 0)
 	const bytesWeek = (r.bd ?? 0) + (r.br ?? 0)
 
-	const [repo, releases, visitors] = await Promise.all([
-		github(env, `/repos/${env.PUBLIC_REPO}`).then((res) =>
-			res.ok ? (res.json() as Promise<{ stargazers_count: number }>) : null
-		),
-		github(env, `/repos/${env.PUBLIC_REPO}/releases?per_page=100`).then(
-			(res) =>
-				res.ok
-					? (res.json() as Promise<
-							{ assets: { name: string; download_count: number }[] }[]
-						>)
-					: null
-		),
+	const [snapshot, visitors] = await Promise.all([
+		githubSnapshot(env),
 		websiteVisitors(env, sevenDaysAgo, yesterday).catch((e) => {
 			console.error('web analytics failed', e)
 			return null
@@ -268,12 +274,12 @@ async function computeStats(env: Env) {
 			bytes: share(r.br, bytesWeek),
 		},
 		downloads: {
-			github: releases ? countDownloads(releases) : null,
+			github: snapshot ? countDownloads(snapshot.releases) : null,
 			// Hand-maintained until Play's install reports are wired up (docs/feedback.md).
 			play: Number(env.PLAY_INSTALLS) || null,
 		},
 		websiteVisitorsWeek: visitors,
-		stars: repo?.stargazers_count ?? null,
+		stars: snapshot?.stars ?? null,
 	}
 }
 
@@ -284,6 +290,92 @@ async function stats(request: Request, env: Env, ctx: ExecutionContext) {
 	if (hit) return hit
 	const res = json(await computeStats(env), 200, {
 		'Cache-Control': 'public, max-age=3600',
+	})
+	ctx.waitUntil(cache.put(key, res.clone()))
+	return res
+}
+
+/** The inbox repo's workflow takes queued issues (GET) and confirms the ones it filed (POST). */
+async function inbox(request: Request, env: Env) {
+	if (!authorized(request.headers.get('authorization'), env.INBOX_SECRET))
+		return json({ error: 'unauthorized' }, 401)
+	if (request.method === 'GET') {
+		const { results } = await env.DB.prepare(
+			'SELECT id, issue FROM pending ORDER BY id LIMIT 50'
+		).all<{ id: number; issue: string }>()
+		return json(results.map((r) => ({ id: r.id, ...JSON.parse(r.issue) })))
+	}
+	if (request.method !== 'POST') return json({ error: 'not_found' }, 404)
+	const body = (await readJson(request, 10_000)) as
+		| { ids?: unknown }
+		| undefined
+	// D1 binds at most 100 parameters per query.
+	const ids = Array.isArray(body?.ids)
+		? body.ids.filter(Number.isInteger).slice(0, 100)
+		: []
+	if (ids.length)
+		await env.DB.prepare(
+			`DELETE FROM pending WHERE id IN (${ids.map(() => '?').join(',')})`
+		)
+			.bind(...ids)
+			.run()
+	return json({ ok: true })
+}
+
+/** What the public repo's `board` workflow last sent: issues with board labels, stars and
+ * release downloads. Cloudflare's shared addresses are rate-limited by GitHub's API, so the
+ * Worker doesn't read GitHub itself. */
+interface GitHubSnapshot {
+	issues: (GitHubIssue & { reason?: string })[]
+	stars: number
+	releases: { assets: { name: string; download_count: number }[] }[]
+}
+
+async function githubSnapshot(env: Env) {
+	const row = await env.DB.prepare(
+		"SELECT value FROM snapshot WHERE key = 'github'"
+	).first<{
+		value: string
+	}>()
+	return row ? (JSON.parse(row.value) as GitHubSnapshot) : null
+}
+
+async function saveSnapshot(request: Request, env: Env) {
+	if (!authorized(request.headers.get('authorization'), env.SYNC_SECRET))
+		return json({ error: 'unauthorized' }, 401)
+	const body = (await readJson(request, 2_000_000)) as
+		| Partial<GitHubSnapshot>
+		| undefined
+	if (
+		!Array.isArray(body?.issues) ||
+		!Array.isArray(body.releases) ||
+		typeof body.stars !== 'number'
+	)
+		return json({ error: 'body' }, 400)
+	await env.DB.prepare(
+		"INSERT INTO snapshot (key, value, updated) VALUES ('github', ?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?1, updated = ?2"
+	)
+		.bind(JSON.stringify(body), Date.now())
+		.run()
+	return json({ ok: true })
+}
+
+async function computeIdeas(env: Env) {
+	const snapshot = await githubSnapshot(env)
+	const board = boardFrom(snapshot?.issues ?? [], env.PUBLIC_REPO)
+	const reasons = new Map(snapshot?.issues.map((i) => [i.number, i.reason]))
+	for (const card of board.notDoing)
+		card.reason = reasons.get(card.number)?.slice(0, 200)
+	return board
+}
+
+async function ideas(request: Request, env: Env, ctx: ExecutionContext) {
+	const cache = caches.default
+	const key = new Request(new URL('/ideas', request.url).toString())
+	const hit = await cache.match(key)
+	if (hit) return hit
+	const res = json(await computeIdeas(env), 200, {
+		'Cache-Control': 'public, max-age=60',
 	})
 	ctx.waitUntil(cache.put(key, res.clone()))
 	return res
@@ -313,7 +405,7 @@ async function webhook(request: Request, env: Env) {
 	if (event.action !== 'closed' || event.issue.state_reason !== 'completed')
 		return new Response('ignored')
 	// Only issues the Worker filed carry a real marker; anyone can open a public issue with a copied one.
-	if (event.issue.user.login !== env.INBOX_AUTHOR)
+	if (!env.INBOX_AUTHOR.split(',').includes(event.issue.user.login))
 		return new Response('not ours')
 	const token = findReplyToken(event.issue.body)
 	if (!token) return new Response('no reply wanted')
@@ -341,6 +433,11 @@ export default {
 			return feedback(request, env)
 		if (request.method === 'POST' && pathname === '/ping')
 			return ping(request, env)
+		if (request.method === 'GET' && pathname === '/ideas')
+			return ideas(request, env, ctx)
+		if (pathname === '/inbox') return inbox(request, env)
+		if (request.method === 'POST' && pathname === '/github-data')
+			return saveSnapshot(request, env)
 		if (request.method === 'GET' && pathname === '/stats')
 			return stats(request, env, ctx)
 		if (request.method === 'POST' && pathname === '/github')
