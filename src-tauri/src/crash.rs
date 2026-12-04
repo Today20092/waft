@@ -1,0 +1,145 @@
+//! Ask-first crash reports: a panic leaves a short, redacted note in the app
+//! data dir; on the next launch the UI shows it and sends it only on a tap.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const FILE: &str = "crash-note.txt";
+
+static NOTE: OnceLock<PathBuf> = OnceLock::new();
+static WROTE: AtomicBool = AtomicBool::new(false);
+
+/// Chains a hook that writes the first panic of this run to the note, once
+/// [`set_dir`] has said where. A panic before that leaves no note.
+pub fn install() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(path) = NOTE.get()
+            && !WROTE.swap(true, Ordering::SeqCst)
+        {
+            let message = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "(no message)".into());
+            let at = info.location().map_or_else(
+                || "unknown".into(),
+                |l| format!("{}:{}", l.file(), l.line()),
+            );
+            let _ = std::fs::write(path, note(&message, &at));
+        }
+        previous(info);
+    }));
+}
+
+pub fn set_dir(data_dir: &std::path::Path) {
+    let _ = NOTE.set(data_dir.join(FILE));
+}
+
+fn note(message: &str, at: &str) -> String {
+    let home = std::env::home_dir();
+    let home = home.as_deref().and_then(|h| h.to_str());
+    let text = format!(
+        "Waft {} on {} ({})\nPanic: {message}\nAt: {at}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    redact(&text, home)
+}
+
+/// Replaces the home folder with `~`, the user's name with `<user>`, and
+/// addresses or long keys (node ids, device keys) with placeholders.
+fn redact(text: &str, home: Option<&str>) -> String {
+    let mut text = text.to_owned();
+    let home = home.filter(|h| h.len() > 1);
+    if let Some(home) = home {
+        for form in [home.to_owned(), home.replace('\\', "/")] {
+            text = text.replace(&form, "~");
+        }
+    }
+    let user = home.and_then(|h| h.rsplit(['/', '\\']).next());
+    let mut out = String::with_capacity(text.len());
+    let mut token = String::new();
+    for c in text.chars().chain(std::iter::once('\n')) {
+        if c.is_ascii_alphanumeric() || c == '.' || c == ':' {
+            token.push(c);
+            continue;
+        }
+        out.push_str(&redact_token(&token, user));
+        token.clear();
+        out.push(c);
+    }
+    out.pop();
+    out
+}
+
+fn redact_token(token: &str, user: Option<&str>) -> String {
+    let ipv4 = |s: &str| {
+        let parts: Vec<_> = s.split('.').collect();
+        parts.len() == 4
+            && parts
+                .iter()
+                .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let host = token.split(':').next().unwrap_or_default();
+    let ipv6 = token.matches(':').count() >= 2
+        && token.bytes().any(|b| b.is_ascii_hexdigit())
+        && token.bytes().all(|b| b.is_ascii_hexdigit() || b == b':');
+    let long_key = token
+        .split(['.', ':'])
+        .any(|part| part.len() >= 32 && part.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if user.is_some_and(|u| token.eq_ignore_ascii_case(u)) {
+        "<user>".into()
+    } else if ipv4(host) || ipv6 {
+        "<address>".into()
+    } else if long_key {
+        "<key>".into()
+    } else {
+        token.to_owned()
+    }
+}
+
+/// The crash note from the last run, exactly as it would be sent; `None` if
+/// the last run didn't crash.
+#[tauri::command]
+#[specta::specta]
+pub fn pending_crash() -> Option<String> {
+    std::fs::read_to_string(NOTE.get()?).ok()
+}
+
+/// Deletes the crash note, sent or not.
+#[tauri::command]
+#[specta::specta]
+pub fn dismiss_crash() {
+    if let Some(path) = NOTE.get() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn redacts_home_user_addresses_and_keys() {
+        let text = "Panic: can't open C:\\Users\\sam\\Downloads\\x.txt or \
+                    C:/Users/sam/a, same user Sam, peer 192.168.1.20:4433 [fe80::1:2] \
+                    node 5d1f0c3a9b7e4f2a8c6d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d\n\
+                    At: crates/waft-core/src/transfer.rs:120\n";
+        let out = redact(text, Some("C:\\Users\\sam"));
+        assert_eq!(
+            out,
+            "Panic: can't open ~\\Downloads\\x.txt or ~/a, same user <user>, peer <address> \
+             [<address>] node <key>\nAt: crates/waft-core/src/transfer.rs:120\n"
+        );
+    }
+
+    #[test]
+    fn leaves_ordinary_text_alone() {
+        let text = "Waft 0.8.0 on windows (x86_64)\nPanic: index out of bounds: 3\n";
+        assert_eq!(redact(text, None), text);
+    }
+}

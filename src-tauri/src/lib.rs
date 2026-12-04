@@ -4,6 +4,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod autostart;
+mod crash;
 mod external;
 mod firewall;
 mod notification_text;
@@ -19,10 +20,10 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
-    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Discoverability, FileStorage,
-    HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer, OutboxEntry,
-    OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Sent, Settings, SettingsPatch,
-    TransferId,
+    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
+    FileStorage, HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer,
+    OutboxEntry, OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Sent, Settings,
+    SettingsPatch, TransferId,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -231,6 +232,12 @@ fn list_history(core: CoreState<'_>) -> Vec<HistoryEntry> {
 
 #[tauri::command]
 #[specta::specta]
+fn diagnostics(core: CoreState<'_>) -> Diagnostics {
+    core.diagnostics()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn clear_history(core: CoreState<'_>) -> Result<()> {
     core.clear_history()
 }
@@ -393,6 +400,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             cancel_outbox,
             list_history,
             clear_history,
+            diagnostics,
             respond_to_offer,
             respond_to_pair_request,
             resolve_conflict,
@@ -411,6 +419,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             updater::install_update,
             autostart::open_at_login,
             autostart::set_open_at_login,
+            crash::pending_crash,
+            crash::dismiss_crash,
         ])
         .events(collect_events![
             CoreUpdate,
@@ -489,6 +499,7 @@ pub fn run() {
     firewall::exit_if_helper();
 
     log_panics();
+    crash::install();
     let builder = specta_builder();
 
     // Desktop only: on Android the relative path is read-only and the export panics.
@@ -538,6 +549,7 @@ pub fn run() {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,
             };
+            crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
             let platform = Arc::new(platform::AppPlatform::new(
                 app.handle().clone(),

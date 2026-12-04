@@ -27,7 +27,7 @@
 				"script-src": "'self'",
 				"style-src": "'self' 'unsafe-inline'",
 				"img-src": "'self' data: blob:",
-				"connect-src": "'self' ipc: http://ipc.localhost",
+				"connect-src": "'self' ipc: http://ipc.localhost https://api.usewaft.app",
 				"object-src": "'none'",
 				"base-uri": "'none'",
 				"form-action": "'none'",

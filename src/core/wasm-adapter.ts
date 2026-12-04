@@ -58,6 +58,9 @@ export const browserShell = {
 	// A tab can't open itself when the computer starts.
 	openAtLogin: async () => false,
 	setOpenAtLogin: () => unavailable('opening at login'),
+	// Crash notes come from the native shell; the page has none.
+	pendingCrash: async () => null,
+	dismissCrash: async () => {},
 } satisfies Partial<WaftClient>
 
 /** The browser client: the same core compiled to wasm, same command names. */

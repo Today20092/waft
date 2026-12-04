@@ -2,7 +2,9 @@ import { MotionConfig } from 'motion/react'
 import { useEffect } from 'react'
 import { Outlet } from 'react-router-dom'
 import { CorePrompts } from '@/components/sections/CorePrompts'
+import { CrashPrompt } from '@/components/sections/CrashPrompt'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
+import { FeedbackProvider } from '@/components/sections/FeedbackSheet'
 import { UpdateNotice } from '@/components/sections/UpdateNotice'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
@@ -44,7 +46,7 @@ function KeepFocusInView() {
 	return null
 }
 
-/** Every screen: the core client, live transfers, the app-wide sender, toasts. */
+/** Every screen: the core client, live transfers, the app-wide sender, toasts, feedback. */
 export function RootLayout() {
 	return (
 		<CoreProvider>
@@ -56,12 +58,15 @@ export function RootLayout() {
 						<KeepFocusInView />
 						{/* One default spring for every motion component; reduced motion keeps fades, drops movement. */}
 						<MotionConfig transition={spring.snappy} reducedMotion="user">
-							<CorePrompts />
-							<ExternalLinks />
-							<UpdateNotice />
-							<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
-								<Outlet />
-							</div>
+							<FeedbackProvider>
+								<CorePrompts />
+								<CrashPrompt />
+								<ExternalLinks />
+								<UpdateNotice />
+								<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
+									<Outlet />
+								</div>
+							</FeedbackProvider>
 						</MotionConfig>
 					</ToastProvider>
 				</SenderProvider>

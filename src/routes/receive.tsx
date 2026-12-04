@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
+import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { SettingsList } from '@/components/sections/SettingsList'
@@ -137,6 +138,7 @@ export function ReceivePage() {
 					<Button size="lg" onClick={() => setError(null)}>
 						{t('ok')}
 					</Button>
+					{error && <ReportThis what="receive" error={error} />}
 				</DrawerFooter>
 			</DrawerPopup>
 		</Drawer>
@@ -267,6 +269,11 @@ export function ReceivePage() {
 				<p className="text-center text-sm">
 					{itemsTitle(transfer.items)} · {formatFileSize(transfer.total)}
 				</p>
+				{transfer.outcome.kind === 'failed' && (
+					<div className="flex justify-center">
+						<ReportThis what="receive" error={transfer.outcome.error} />
+					</div>
+				)}
 				{notice}
 			</ScreenShell>
 		)

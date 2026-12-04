@@ -18,6 +18,7 @@ import {
 } from '@/components/sections/ContactFace'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
+import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
 	type Recipient as ProgressRow,
 	RecipientProgress,
@@ -38,6 +39,7 @@ import {
 import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
+	type CoreError,
 	describeError,
 	type SendItem,
 	type TransferView,
@@ -266,7 +268,11 @@ export function SendPage() {
 
 	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
 	const linkError = link?.error && (
-		<StatusNotice tone="error" title={t('sendScreen.failed')}>
+		<StatusNotice
+			tone="error"
+			title={t('sendScreen.failed')}
+			action={<ReportThis what="send" error={link.error} />}
+		>
 			{link.error}
 		</StatusNotice>
 	)
@@ -279,6 +285,9 @@ export function SendPage() {
 				? t('sendScreen.codeWrong')
 				: describeError(codeOutcome.error)
 			: undefined)
+	const codeFailure =
+		code?.error ??
+		(codeOutcome?.kind === 'failed' ? codeOutcome.error : undefined)
 	// Someone typed the code and bytes move: follow it like a link download.
 	const shared =
 		codeTransfer && (codeTransfer.done > 0 || codeOutcome?.kind === 'completed')
@@ -357,6 +366,17 @@ export function SendPage() {
 		const done = attempts.every((a) =>
 			isSettled(a, a.transfer ? transfers[a.transfer] : undefined)
 		)
+		// The first failure, for "Report this" once every row has settled.
+		const failure = attempts
+			.map((a): CoreError | string | undefined => {
+				if (a.error) return a.error
+				const transfer = a.transfer ? transfers[a.transfer] : undefined
+				const state = transfer?.states[sender.keyOf(a.recipient)]
+				if (state?.kind === 'failed') return state.error
+				if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
+				return undefined
+			})
+			.find((f) => f !== undefined)
 		// A browser always goes through the relay, so only the app has advice.
 		const relayed =
 			IS_TAURI &&
@@ -389,6 +409,11 @@ export function SendPage() {
 				}
 			>
 				<RecipientProgress recipients={rows} />
+				{done && failure && (
+					<div className="flex justify-center">
+						<ReportThis what="send" error={failure} />
+					</div>
+				)}
 				{relayed && <RelayHint />}
 				{!done && (
 					<p className="text-center text-muted-foreground text-xs">
@@ -614,7 +639,15 @@ export function SendPage() {
 						<ShareTabs tab={shareTab} onChange={(tab) => void showShare(tab)} />
 						{shareTab === 'code' ? (
 							codeError ? (
-								<StatusNotice tone="error" title={t('sendScreen.failed')}>
+								<StatusNotice
+									tone="error"
+									title={t('sendScreen.failed')}
+									action={
+										codeFailure && (
+											<ReportThis what="send" error={codeFailure} />
+										)
+									}
+								>
 									{codeError}
 								</StatusNotice>
 							) : (

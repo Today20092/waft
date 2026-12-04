@@ -33,6 +33,7 @@ export const commands = {
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
+	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
 	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
@@ -79,6 +80,13 @@ export const commands = {
 	openAtLogin: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("open_at_login", undefined, options)),
 	/**  Turns opening at login on or off, and returns the state the OS now reports. */
 	setOpenAtLogin: (on: boolean, options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("set_open_at_login", { on }, options)),
+	/**
+	 *  The crash note from the last run, exactly as it would be sent; `None` if
+	 *  the last run didn't crash.
+	 */
+	pendingCrash: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pending_crash", undefined, options),
+	/**  Deletes the crash note, sent or not. */
+	dismissCrash: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_crash", undefined, options),
 };
 
 /** Events */
@@ -268,6 +276,13 @@ export type DeviceKind_Deserialize = "phone" | "tablet" | "browser" | string;
  */
 export type DeviceKind_Serialize = "phone" | "tablet" | "browser" | "computer";
 
+export type Diagnostics = {
+	/**  The last failed transfers, newest first. */
+	recentErrors: RecentError[],
+	/**  How the last transfers connected, newest first. */
+	recentMethods: Method[],
+};
+
 export type Direction = "send" | "receive";
 
 /**  Who can see this device in Nearby. */
@@ -418,6 +433,9 @@ export type ItemSummary = {
 	name: string,
 	size: number,
 };
+
+/**  How a transfer connected, in the words a report uses. */
+export type Method = "direct" | "relay" | "localSend" | "wormhole";
 
 /**  This device as others see it. */
 export type MyDevice = {
@@ -614,6 +632,15 @@ export type ReceiveSink =
 { kind: "downloadDir" } | { kind: "directory"; path: string } | 
 /**  The browser's download mechanism. */
 { kind: "browser" };
+
+/**
+ *  One failed transfer: the error's kind (the `CoreError` tag, never its
+ *  reason text) and how it connected.
+ */
+export type RecentError = {
+	kind: string,
+	method: Method,
+};
 
 /**  Who a send goes to. */
 export type Recipient = 
