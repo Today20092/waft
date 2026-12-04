@@ -1,5 +1,7 @@
 //! Ask-first crash reports: a panic leaves a short, redacted note in the app
 //! data dir; on the next launch the UI shows it and sends it only on a tap.
+//! A clean exit deletes this run's note: a panic in a background task that
+//! didn't close the app is not a crash.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -99,6 +101,14 @@ fn redact_token(token: &str, user: Option<&str>) -> String {
         "<key>".into()
     } else {
         token.to_owned()
+    }
+}
+
+/// On a clean exit (`RunEvent::Exit`, which the tray's Quit also reaches),
+/// deletes the note this run wrote. A note from an earlier run stays for the prompt.
+pub fn clean_exit() {
+    if WROTE.load(Ordering::SeqCst) {
+        dismiss_crash();
     }
 }
 

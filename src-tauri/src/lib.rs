@@ -626,13 +626,16 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building Waft")
-        .run(|_app, _event| {
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                crash::clean_exit();
+            }
             // macOS: the Dock icon opens the window after a login launch or a close to the tray.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } = _event
+            } = event
             {
                 tray::show_window(_app);
             }
