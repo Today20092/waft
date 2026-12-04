@@ -34,7 +34,7 @@ Keep each module's interface small and its behaviour inside (ADR 0003). The core
 
 Rust types are the source of truth: events are `CoreUpdate` variants and errors are `CoreError`. After changing a `Core` method, a command or any type crossing the bridge:
 
-1. Add or update the command in `src-tauri/src/lib.rs` (`specta_builder`) and the same name in `crates/waft-web/src/lib.rs` (`call`).
+1. Add or update the command in `src-tauri/src/lib.rs` (`specta_builder`) and the same snake_case name in `crates/waft-web/src/lib.rs` (`call`), reading each argument by its Tauri name (`arg("deviceId")`); `src/core/wasm-adapter.test.ts` checks both.
 2. Run `pnpm bindings` to regenerate `src/core/bindings.ts`, and commit it.
 
 ## Build and test
