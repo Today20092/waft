@@ -7,6 +7,9 @@ export const site = {
 	repo: 'https://github.com/Today20092/waft',
 	releases: 'https://github.com/Today20092/waft/releases',
 	contact: 'https://github.com/Today20092/waft/issues',
+	// services/api; the Turnstile widget only runs on usewaft.app.
+	feedbackApi: 'https://api.usewaft.app/feedback',
+	turnstileSiteKey: '0x4AAAAAAGfHEy8P0kWMy6xW',
 	// Planned, with a tracking issue. Remove an item when it ships.
 	comingNext: [
 		{

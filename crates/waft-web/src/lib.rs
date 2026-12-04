@@ -434,6 +434,7 @@ impl WaftCore {
                 "keepOutbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg(0))?)),
                 "listHistory" => settle(Ok(core.history())),
                 "clearHistory" => settle(core.clear_history()),
+                "diagnostics" => settle(Ok(core.diagnostics())),
                 "resend" => settle(core.resend(&from_js::<TransferId>(arg(0))?).await),
                 "respondToOffer" => {
                     settle(core.respond_to_offer(

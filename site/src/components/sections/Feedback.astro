@@ -1,0 +1,207 @@
+---
+import { site } from '@/data/site'
+---
+
+<section class="wrap feedback">
+	<h1 id="feedback-title">Feedback</h1>
+	<p class="text-muted-foreground lede">
+		Something broken, or an idea? Tell us. No account needed, and we read every message.
+	</p>
+
+	<form id="feedback-form" aria-labelledby="feedback-title" data-api={site.feedbackApi} novalidate>
+		<fieldset>
+			<legend>What's it about?</legend>
+			<div class="kinds">
+				<label><input type="radio" name="kind" value="bug" checked /> Something's broken</label>
+				<label><input type="radio" name="kind" value="idea" /> I have an idea</label>
+				<label><input type="radio" name="kind" value="other" /> Other</label>
+			</div>
+		</fieldset>
+
+		<div class="field">
+			<label for="feedback-message">Your message</label>
+			<textarea id="feedback-message" name="message" rows="6" maxlength="5000" required></textarea>
+		</div>
+
+		<div class="field">
+			<label for="feedback-email">Email (optional)</label>
+			<input
+				id="feedback-email"
+				name="email"
+				type="email"
+				autocomplete="email"
+				autocapitalize="none"
+				spellcheck="false"
+				aria-describedby="feedback-email-hint"
+			/>
+			<span id="feedback-email-hint" class="text-muted-foreground hint">If you'd like to hear back</span>
+		</div>
+
+		<div class="cf-turnstile" data-sitekey={site.turnstileSiteKey}></div>
+
+		<p class="text-muted-foreground hint">
+			We only get what you type here. <a href="/privacy">What we receive</a>
+		</p>
+
+		<button type="submit" class="button">Send</button>
+		<p id="feedback-status" role="status" class="status"></p>
+	</form>
+</section>
+
+<script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+
+<script>
+	const form = document.getElementById('feedback-form') as HTMLFormElement
+	const status = document.getElementById('feedback-status') as HTMLElement
+	const button = form.querySelector('button[type="submit"]') as HTMLButtonElement
+
+	const BAD_EMAIL = 'Check the email address. It should look like name@example.com.'
+	const say = (text: string, failed = false) => {
+		status.textContent = text
+		status.classList.toggle('failed', failed)
+	}
+
+	form.addEventListener('submit', async (event) => {
+		event.preventDefault()
+		const data = new FormData(form)
+		const message = String(data.get('message') ?? '').trim()
+		const email = String(data.get('email') ?? '').trim()
+		const turnstile = String(data.get('cf-turnstile-response') ?? '')
+		if (!message) return say('Please write a message first.', true)
+		// The same check the API makes.
+		if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+			return say(BAD_EMAIL, true)
+		if (!turnstile) return say('Wait for the check above to finish, then send again.', true)
+
+		button.disabled = true
+		say('Sending…')
+		let response: Response | undefined
+		try {
+			response = await fetch(form.dataset.api ?? '', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					kind: data.get('kind') ?? 'other',
+					source: 'site',
+					message,
+					email: email || undefined,
+					turnstile,
+				}),
+			})
+		} catch {}
+		button.disabled = false
+		if (response?.ok) {
+			form.reset()
+			say('Thanks! Your message is on its way to us.')
+		} else if (response?.status === 400 && (await response.json().catch(() => null))?.error === 'email') {
+			say(BAD_EMAIL, true)
+		} else if (response?.status === 429) {
+			say('Too many messages just now. Try again in a minute.', true)
+		} else {
+			say("Couldn't send. Check your connection and try again.", true)
+		}
+		// A token works once.
+		;(window as Window & { turnstile?: { reset(): void } }).turnstile?.reset()
+	})
+</script>
+
+<style>
+	.feedback {
+		padding-block: 2rem 4rem;
+	}
+	h1 {
+		font-size: 2.25rem;
+		margin: 0 0 0.25rem;
+	}
+	.lede {
+		margin: 0 0 2rem;
+	}
+	form {
+		display: flex;
+		flex-direction: column;
+		gap: 1.5rem;
+		max-width: 36rem;
+	}
+	fieldset {
+		border: 0;
+		margin: 0;
+		padding: 0;
+	}
+	legend,
+	.field label {
+		font-weight: 600;
+		margin-bottom: 0.4rem;
+	}
+	.kinds {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		label {
+			display: inline-flex;
+			align-items: center;
+			gap: 0.5rem;
+			min-height: 2.75rem;
+			padding-inline: 1rem;
+			border-radius: 999px;
+			background: var(--muted);
+			cursor: pointer;
+			&:has(:checked) {
+				font-weight: 600;
+				box-shadow: inset 0 0 0 2px var(--primary);
+			}
+			&:has(:focus-visible) {
+				outline: 2px solid var(--ring);
+				outline-offset: 2px;
+			}
+		}
+		input {
+			accent-color: var(--primary);
+		}
+	}
+	.field {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+	}
+	textarea,
+	input[type='email'] {
+		font: inherit;
+		color: var(--foreground);
+		background: var(--background);
+		border: 1px solid var(--input);
+		border-radius: 0.75rem;
+		padding: 0.6rem 0.75rem;
+		resize: vertical;
+		&:focus-visible {
+			outline: 2px solid var(--ring);
+			outline-offset: 1px;
+		}
+	}
+	.hint {
+		font-size: 0.875rem;
+		margin: 0;
+	}
+	.hint a {
+		color: inherit;
+	}
+	button {
+		align-self: flex-start;
+		border: 0;
+		font: inherit;
+		font-weight: 700;
+		cursor: pointer;
+		&:disabled {
+			opacity: 0.6;
+			cursor: progress;
+		}
+	}
+	.status {
+		margin: 0;
+		&:empty {
+			display: none;
+		}
+		&.failed {
+			color: var(--destructive-foreground);
+		}
+	}
+</style>

@@ -6,6 +6,7 @@
 
 mod contacts;
 mod control;
+mod diagnostics;
 mod error;
 mod event;
 mod history;
@@ -33,6 +34,7 @@ use specta::Type;
 use tokio::sync::broadcast;
 
 pub use contacts::{Contact, ContactId, ContactKind};
+pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use error::{CoreError, Result};
 pub use event::CoreEvent;
 pub use history::HistoryEntry;
@@ -362,6 +364,12 @@ impl Core {
 
     pub fn history(&self) -> Vec<HistoryEntry> {
         self.inner.history.list()
+    }
+
+    /// What a feedback report may attach: recent error kinds and how recent
+    /// transfers connected, derived from History.
+    pub fn diagnostics(&self) -> Diagnostics {
+        diagnostics::derive(&self.inner.history.list())
     }
 
     pub fn clear_history(&self) -> Result<()> {

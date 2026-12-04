@@ -1,6 +1,7 @@
 import { CheckIcon } from '@phosphor-icons/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { useFeedback } from '@/components/sections/FeedbackSheet'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
 	applyUpdate,
@@ -244,6 +245,7 @@ export function SettingsPage2() {
 	const client = useClient()
 	const { data: settings, error } = useSettings()
 	const openAtLogin = useOpenAtLogin()
+	const openFeedback = useFeedback()
 
 	const patch = (value: SettingsPatch) =>
 		void client.patchSettings(value).catch((e) =>
@@ -345,6 +347,19 @@ export function SettingsPage2() {
 				>
 					{t('settingsScreen.clearHistory')}
 				</Button>
+			</Group>
+			<Group label={t('settingsScreen.help')}>
+				<SettingsList
+					rows={[
+						{
+							kind: 'value',
+							label: t('settingsScreen.sendFeedback'),
+							description: t('settingsScreen.sendFeedbackHint'),
+							value: '',
+							onClick: () => openFeedback(),
+						},
+					]}
+				/>
 			</Group>
 			<Group label={t('settingsScreen.about')}>
 				<About />
