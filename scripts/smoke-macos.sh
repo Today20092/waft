@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks a built .dmg: both architectures, the ad-hoc signature, the local
-# network strings, and that the app starts and keeps its key in the keychain.
+# network strings, and that the app starts and moves a device key from the
+# keychain (where 0.8.0 kept it) into its data folder.
 #   bash scripts/smoke-macos.sh <Waft.dmg>
 set -euo pipefail
 
@@ -27,12 +28,24 @@ plutil -extract NSLocalNetworkUsageDescription raw "$plist"
 plutil -extract NSBonjourServices json -o - "$plist" | grep -q '"_waft._udp"' ||
   fail "NSBonjourServices does not list _waft._udp"
 
+# A key as 0.8.0 left it. -A lets any app read it, so CI gets no password prompt.
+key=$(openssl rand -hex 32)
+security add-generic-password -U -A -s app.usewaft -a device-key -X "$key"
+file="$HOME/Library/Application Support/app.usewaft.desktop/secrets/device-key.key"
+rm -f "$file"
+
 "$app/Contents/MacOS/waft" >"$work/log" 2>&1 &
 pid=$!
 sleep 20
 cat "$work/log"
 kill -0 "$pid" || fail "the app stopped"
 kill "$pid"
-security find-generic-password -s app.usewaft -a device-key || fail "no device key in the keychain"
+
+[ -f "$file" ] || fail "no device key in the data folder"
+[ "$(xxd -p -c 256 "$file")" = "$key" ] || fail "the moved key changed"
+[ "$(stat -f %Lp "$file")" = 600 ] || fail "the key file is readable by others"
+if security find-generic-password -s app.usewaft -a device-key >/dev/null 2>&1; then
+  fail "the key is still in the keychain"
+fi
 
 echo "macOS checks passed"
