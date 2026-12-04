@@ -26,7 +26,9 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         let Some(this) = inner.upgrade() else { return };
         let note = match event {
             CoreEvent::IncomingOffer(offer) => Some(Notification::IncomingOffer {
-                name: this.contacts.get(&offer.from).map(|c| c.name),
+                // A stranger is named as the offer sheet names it, not "a nearby device".
+                name: (this.contacts.get(&offer.from).map(|c| c.name))
+                    .or_else(|| offer.sender.map(|s| s.name)),
                 count: offer.items.len() as u32,
             }),
             // Not for a pairing this device started: its user is looking at it.

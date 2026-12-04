@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyTransferEvent, type Contact, type Route } from '@/core'
-import { routeStatus, timeAgo, toFace } from './format'
+import { percent, routeStatus, timeAgo, toFace } from './format'
 
 function running(route: Route) {
 	let state = applyTransferEvent(
@@ -37,6 +37,14 @@ function running(route: Route) {
 	)
 	return state.t as NonNullable<typeof state.t>
 }
+
+describe('percent', () => {
+	it('rounds down, and says 0 with nothing to move', () => {
+		expect(percent(996, 1000)).toBe(99)
+		expect(percent(1000, 1000)).toBe(100)
+		expect(percent(5, 0)).toBe(0)
+	})
+})
 
 describe('routeStatus', () => {
 	it('names the route with the speed', () => {

@@ -33,6 +33,7 @@ import {
 	DrawerTitle,
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
+import { toastManager } from '@/components/ui/toast'
 import { useTranslation } from '@/i18n'
 import {
 	BACKGROUNDS,
@@ -138,13 +139,20 @@ export function FacePicker({
 	// The library (about 1,000 emoji) loads only once the picker opens.
 	useEffect(() => {
 		if (!open || index) return
-		void import('@/assets/emoji.json').then((m) => setIndex(m.default as Index))
+		// A failed load leaves the picker closed rather than stuck on Loading.
+		void import('@/assets/emoji.json').then(
+			(m) => setIndex(m.default as Index),
+			() => onOpenChange(false)
+		)
 		void swatchImages().then(setSwatchUrls)
-	}, [open, index])
+	}, [open, index, onOpenChange])
 
 	useEffect(() => {
 		let live = true
-		renderFace(content, bg).then((url) => live && setPreview(url))
+		renderFace(content, bg).then(
+			(url) => live && setPreview(url),
+			() => {}
+		)
 		return () => {
 			live = false
 		}
@@ -193,8 +201,12 @@ export function FacePicker({
 	const isPicked = (url: string) =>
 		content.kind === 'emoji' && content.url === url
 	const save = async () => {
-		onPick(await renderFace(content, bg))
-		onOpenChange(false)
+		try {
+			onPick(await renderFace(content, bg))
+			onOpenChange(false)
+		} catch {
+			toastManager.add({ title: t('contacts.failed'), type: 'error' })
+		}
 	}
 
 	return (

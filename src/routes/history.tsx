@@ -21,15 +21,14 @@ import {
 	errorMessage,
 	type HistoryEntry as HistoryRecord,
 	type Recipient,
-	type Route,
 	type TransferOutcome,
 	useClient,
 	useContacts,
 	useHistory,
 	useTransfers,
 } from '@/core'
-import { type MessageKey, useTranslation } from '@/i18n'
-import { itemsTitle, toFace } from '@/lib/format'
+import { useTranslation } from '@/i18n'
+import { itemsTitle, percent, routeLabel, toFace } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal").
@@ -49,19 +48,13 @@ const statusKeys = {
 	expired: 'history.status.expired',
 } as const
 
-const routeKeys = {
-	local: 'sendScreen.routeLocal',
-	direct: 'sendScreen.routeDirect',
-	relay: 'sendScreen.routeRelay',
-} as const satisfies Record<Route, MessageKey>
-
 /** Outcome, plus the route that carried most of it when one is known. */
 function statusOf(
 	rec: HistoryRecord,
 	t: ReturnType<typeof useTranslation>['t']
 ) {
 	const status = t(statusKeys[rec.outcome.kind])
-	return rec.route ? `${status} · ${t(routeKeys[rec.route])}` : status
+	return rec.route ? `${status} · ${routeLabel(rec.route)}` : status
 }
 
 /** Who a transfer was with, as a face. */
@@ -85,7 +78,7 @@ function peerOf(
 	return { name: record.peerName ?? t('history.row.unknownDevice') }
 }
 
-export function HistoryPage2() {
+export function HistoryPage() {
 	const { t } = useTranslation()
 	const { data: records, error } = useHistory()
 	const devices = useContacts().data ?? []
@@ -154,7 +147,7 @@ export function HistoryPage2() {
 									recipients={[
 										{
 											contact: peerOf(v, devices, t),
-											value: v.total ? Math.floor((v.done / v.total) * 100) : 0,
+											value: percent(v.done, v.total),
 											status: itemsTitle(v.items),
 										},
 									]}

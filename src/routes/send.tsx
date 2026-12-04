@@ -50,7 +50,7 @@ import {
 import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
-import { formatFileSize, routeStatus, toFace } from '@/lib/format'
+import { formatFileSize, percent, routeStatus, toFace } from '@/lib/format'
 import { spring } from '@/lib/motion'
 import { IS_TAURI } from '@/lib/platform'
 
@@ -165,6 +165,7 @@ export function SendPage() {
 					id: d.id,
 					name: d.name,
 					face: {
+						id: d.id,
 						name: d.name,
 						device: t('nearby.localSend'),
 						presence: 'online' as const,
@@ -261,10 +262,6 @@ export function SendPage() {
 	}
 
 	const faces = targets.map((d) => d.face)
-	const selectedKeys = picked
-		.map(byId)
-		.filter((d): d is Target => !!d)
-		.map(({ face }) => face.name + (face.device ?? ''))
 
 	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
 	const linkError = link?.error && (
@@ -331,10 +328,7 @@ export function SendPage() {
 			const key = sender.keyOf(recipient)
 			const state = transfer.states[key]
 			const moved = transfer.progress[key]
-			const value =
-				moved && moved.total > 0
-					? Math.round((moved.done / moved.total) * 100)
-					: 0
+			const value = moved ? percent(moved.done, moved.total) : 0
 			if (state?.kind === 'declined')
 				return {
 					contact,
@@ -433,13 +427,11 @@ export function SendPage() {
 	// ---------- someone is downloading from the link or code ----------
 	if (shared) {
 		const { transfer } = shared
-		const done =
-			transfer.outcome?.kind === 'completed' ||
-			transfer.outcome?.kind === 'expired'
-		const pct =
-			transfer.total > 0
-				? Math.round((transfer.done / transfer.total) * 100)
-				: 0
+		const outcome = transfer.outcome
+		// Any outcome ends the screen; only these two mean it went well.
+		const done = outcome !== undefined
+		const ok = outcome?.kind === 'completed' || outcome?.kind === 'expired'
+		const pct = percent(transfer.done, transfer.total)
 		return (
 			<ScreenShell
 				title={shared.title}
@@ -457,14 +449,23 @@ export function SendPage() {
 					recipients={[
 						{
 							contact: { name: shared.who },
-							value: done ? 100 : pct,
-							status: done
-								? t('sendScreen.delivered')
-								: t('sendScreen.sending'),
-							tone: done ? 'success' : 'default',
+							value: ok ? 100 : pct,
+							status: t(
+								ok
+									? 'sendScreen.delivered'
+									: done
+										? 'sendScreen.failed'
+										: 'sendScreen.sending'
+							),
+							tone: ok ? 'success' : done ? 'error' : 'default',
 						},
 					]}
 				/>
+				{outcome?.kind === 'failed' && (
+					<div className="flex justify-center">
+						<ReportThis what="send" error={outcome.error} />
+					</div>
+				)}
 			</ScreenShell>
 		)
 	}
@@ -525,7 +526,7 @@ export function SendPage() {
 					<FaceRow
 						label={t('sendScreen.sendTo')}
 						contacts={faces}
-						selected={selectedKeys}
+						selected={picked}
 						add={t('sendScreen.add')}
 						onSelect={onFace}
 						onAdd={() => navigate('/contacts')}

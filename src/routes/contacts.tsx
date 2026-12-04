@@ -1,18 +1,11 @@
 import { useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
-import {
-	Drawer,
-	DrawerDescription,
-	DrawerFooter,
-	DrawerHeader,
-	DrawerPopup,
-	DrawerTitle,
-} from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -239,9 +232,9 @@ export function ContactDetailPage({
 	const [name, setName] = useState(device.name)
 	const [removing, setRemoving] = useState(false)
 	const [confirmBlock, setConfirmBlock] = useState(false)
+	const [confirmRemove, setConfirmRemove] = useState(false)
 
 	const setBlocked = async (blocked: boolean) => {
-		setConfirmBlock(false)
 		try {
 			await client.setContactBlocked(device.id, blocked)
 			toastManager.add({
@@ -396,37 +389,27 @@ export function ContactDetailPage({
 					variant="ghost"
 					className="rounded-full text-destructive-foreground"
 					disabled={removing}
-					onClick={() => void remove()}
+					onClick={() => setConfirmRemove(true)}
 				>
 					{t('contacts.remove')}
 				</Button>
 			</div>
-			<Drawer open={confirmBlock} onOpenChange={setConfirmBlock}>
-				<DrawerPopup showBar>
-					<DrawerHeader>
-						<DrawerTitle>
-							{t('contacts.blockTitle', { name: device.name })}
-						</DrawerTitle>
-						<DrawerDescription>{t('contacts.blockBody')}</DrawerDescription>
-					</DrawerHeader>
-					<DrawerFooter className="*:rounded-full">
-						<Button
-							size="lg"
-							variant="destructive"
-							onClick={() => void setBlocked(true)}
-						>
-							{t('contacts.block')}
-						</Button>
-						<Button
-							size="lg"
-							variant="secondary"
-							onClick={() => setConfirmBlock(false)}
-						>
-							{t('cancel')}
-						</Button>
-					</DrawerFooter>
-				</DrawerPopup>
-			</Drawer>
+			<ConfirmSheet
+				open={confirmBlock}
+				onOpenChange={setConfirmBlock}
+				title={t('contacts.blockTitle', { name: device.name })}
+				body={t('contacts.blockBody')}
+				action={t('contacts.block')}
+				onConfirm={() => void setBlocked(true)}
+			/>
+			<ConfirmSheet
+				open={confirmRemove}
+				onOpenChange={setConfirmRemove}
+				title={t('contacts.removeTitle', { name: device.name })}
+				body={t('contacts.removeBody')}
+				action={t('contacts.remove')}
+				onConfirm={() => void remove()}
+			/>
 		</ScreenShell>
 	)
 }

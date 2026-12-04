@@ -4,7 +4,7 @@
 
 **My device**: a Contact of kind `myDevice`: another device the same person owns. Listed first; files from it can arrive without asking.
 
-**Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
+**Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005, `0005-pake-pairing.md`). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
 
 **Invite link**: a one-time, expiring link that starts Pairing with this device. Not the same as a Link share, which sends files.
 
@@ -18,7 +18,11 @@
 
 **Recipient**: who a send goes to: a Contact, a Nearby device, a Link, or a Wormhole code.
 
-**Receive target**: where one receive's files land: a folder the core writes (desktop), or a `FileSink` the host writes (the page in the browser, Downloads or a picked folder on Android). The core asks it which names exist and decides, once for every host, what a taken name becomes: it asks keep both or replace (`receiveConflict`), and keep both saves "name (1).ext". In code: `transfer::Target`.
+**Receive target**: where one receive's files land: a folder the core writes (desktop), or a `FileSink` the host writes (the page in the browser, Downloads or a picked folder on Android). The core asks it which names exist and decides, once for every host, what a taken name becomes: it asks keep both or replace (`receiveConflict`), and keep both saves "name (1).ext". The UI names it with `ReceiveSink` (`downloadDir`, `directory`, `browser`); the core turns that into a `transfer::Target`. Names that differ only in case count as the same name.
+
+**Leg**: one Recipient's part of a send (or a receive's one sender). A Transfer to three Contacts runs three legs at once; their ends decide its outcome.
+
+**Carrier**: the protocol that moves one leg's bytes: iroh (Contacts, Nearby Waft devices, Links), LocalSend or Magic Wormhole (ADR 0009). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 

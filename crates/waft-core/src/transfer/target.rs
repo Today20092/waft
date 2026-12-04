@@ -44,6 +44,17 @@ impl Target {
         }
     }
 
+    /// Whether a folder stands at `name`: no file can replace it, so the file
+    /// is numbered instead of failing after the download.
+    fn is_folder(&self, name: &str) -> bool {
+        // shortcut: a *file* where an incoming folder goes ("Trip" vs "Trip/a.jpg")
+        // still fails at save; number the folder too if that comes up.
+        match self {
+            Self::Folder(dir) => in_folder(dir, name).is_ok_and(|path| path.is_dir()),
+            Self::Host { .. } => false,
+        }
+    }
+
     /// The host's sink, which a browser receive streams into.
     pub(crate) fn sink(&self) -> Option<&Arc<dyn FileSink>> {
         match self {
@@ -123,22 +134,28 @@ where
         }
     }
     let replace = taken.is_empty() || ask(taken.clone()).await?;
-    let mut used: HashSet<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    // Compared without case: on Windows and macOS disks "A.txt" and "a.txt" are
+    // one file, and saving the second would replace the first.
+    let mut used: HashSet<String> = files.iter().map(|(name, _)| name.to_lowercase()).collect();
+    let mut claimed = HashSet::new();
     let mut named = Vec::with_capacity(files.len());
     for (name, hash) in files {
-        if replace || !taken.contains(&name) {
+        // A name an earlier file of this receive already has is numbered without asking.
+        let repeat = !claimed.insert(name.to_lowercase()) || target.is_folder(&name);
+        if !repeat && (replace || !taken.contains(&name)) {
             named.push((name, hash));
             continue;
         }
         let mut n = 1;
         let free = loop {
             let candidate = numbered(&name, n);
-            if !used.contains(&candidate) && !target.exists(&candidate).await? {
+            if !used.contains(&candidate.to_lowercase()) && !target.exists(&candidate).await? {
                 break candidate;
             }
             n += 1;
         };
-        used.insert(free.clone());
+        used.insert(free.to_lowercase());
+        claimed.insert(free.to_lowercase());
         named.push((free, hash));
     }
     Ok(named)
@@ -171,22 +188,28 @@ async fn save_in_folder(
     let mut first: std::collections::HashMap<Hash, usize> = std::collections::HashMap::new();
     for (name, hash) in &files {
         let target = in_folder(&dir, name)?;
-        // Still there only when the answer was replace.
-        if target.exists() {
-            std::fs::remove_file(&target).map_err(CoreError::storage)?;
-        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
         }
-        match first.get(hash) {
-            Some(&i) => {
-                std::fs::copy(&saved[i], &target).map_err(CoreError::storage)?;
-            }
-            None => {
-                leases.move_out(store, *hash, &target).await?;
-                first.insert(*hash, saved.len());
-            }
+        // Written beside the target, then renamed over it: a replaced file stays
+        // until its new content is whole.
+        let part = target.with_file_name(format!(
+            ".{}.waft-part",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let written = match first.get(hash) {
+            Some(&i) => std::fs::copy(&saved[i], &part)
+                .map(drop)
+                .map_err(CoreError::storage),
+            None => leases.move_out(store, *hash, &part).await,
+        };
+        if let Err(error) =
+            written.and_then(|()| std::fs::rename(&part, &target).map_err(CoreError::storage))
+        {
+            let _ = std::fs::remove_file(&part);
+            return Err(error);
         }
+        first.entry(*hash).or_insert(saved.len());
         saved.push(target);
     }
     // One file: reveal the file itself; several: the folder they went to.
@@ -328,12 +351,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn names_alike_but_for_case_get_their_own_file() {
+        // On a case-blind disk the second would overwrite the first.
+        let (named, asked) = run(&[], &["A.txt", "a.txt", "A.txt"], true).await;
+        assert!(asked.is_empty());
+        assert_eq!(named, ["A.txt", "a (1).txt", "A (2).txt"]);
+    }
+
+    #[tokio::test]
     async fn an_unanswered_question_ends_the_receive() {
         let ended = names(&target(&["a.txt"]), files(&["a.txt"]), |_| async {
             Err(super::super::End::Cancelled)
         })
         .await;
         assert!(matches!(ended, Err(super::super::End::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn a_file_arriving_where_a_folder_stands_is_numbered_even_on_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Trip")).unwrap();
+        let folder = Target::Folder(dir.path().to_owned());
+        let named = names(&folder, files(&["Trip"]), |_| async { Ok(true) })
+            .await
+            .unwrap_or_else(|_| panic!("names failed"));
+        assert_eq!(named[0].0, "Trip (1)");
     }
 
     #[tokio::test]

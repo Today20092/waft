@@ -12,18 +12,23 @@ The brand thread owns `docs/brand/`, `README.md` and `src-tauri/icons/`: read th
 
 ## Module map
 
-- `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. Modules: `transfer`, `contacts`, `nearby`, `outbox`, `history`, `settings`, `usage`; `net` holds the iroh endpoint; `platform` holds the `Platform` and `Storage` seams. No Tauri.
+- `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. No Tauri.
+  - `transfer` is the state machine; `transfer/content` imports what a send offers, `transfer/carrier` holds one adapter per protocol (iroh, `localsend`, `wormhole`; ADR 0009) and `transfer/target` decides where received files land.
+  - `net` holds the iroh endpoint, `wire` and `control` the `waft/control/1` protocol, `platform` the `Platform` and `Storage` seams, `text` the cleaning of names that come from peers.
+  - Behaviour tests live mostly in `tests_network.rs`: two or three Cores over loopback.
 - `crates/waft-web`: wasm-bindgen wrapper of the core for the browser, plus the browser adapters.
 - `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters.
-- `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`.
-- `src/routes`, `src/components/sections`: screens and their sections (the owner's UI).
+- `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`, never `@tauri-apps/*` (`pnpm lint` enforces it in `src/routes` and `src/components`).
+- `src/routes`, `src/components/sections`: screens and their sections (the owner's UI). `src/ux-prototype` is a dev-only gallery at `/__ux`; it ships in no build.
 - `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor.
 - `src/styles/tokens.css`: the only place colours, radius and the font family change; the app and the site both import it, and `pnpm test` fails on colour literals anywhere else.
+- `services/api`: api.usewaft.app, a Cloudflare Worker with D1, for feedback, crash reports and the anonymous daily count (ADR 0008). Its own package: `pnpm check && pnpm test` there.
+- `vendor/`: patched forks of `iroh-blobs` and `swarm-discovery` (see the root `Cargo.toml`). Change them only to carry an upstream fix, and say why beside the `[patch]` line.
 - `site`: usewaft.app, its own Astro package. Adding or moving its components: read `docs/site-structure.md`. `pnpm deploy` there adds the web app (`pnpm build:web` output) at `/receive`, where share links open, and deploys to Cloudflare.
 
 ## Deep modules
 
-Keep each module's interface small and its behaviour inside (ADR 0003). The core owns state: Outbox retries, History records itself from Transfer events, Settings persists itself; the UI only displays and asks. A new seam needs a second real adapter; otherwise call the code directly. Mark unbuilt paths `// TODO(waft): …` and return `CoreError::Unimplemented`.
+Keep each module's interface small and its behaviour inside (ADR 0003). The core owns state: Outbox retries, History records itself from Transfer events, Settings persists itself; the UI only displays and asks. A new seam needs a second real adapter; otherwise call the code directly. Mark unbuilt paths `// TODO(waft): …` and return `CoreError::Unimplemented`. Planning a refactor across modules: read `docs/architecture-backlog.md`.
 
 ## Typed bridge
 
@@ -44,12 +49,10 @@ Cargo never deletes old builds, and each worktree builds its own copy of the wor
 
 `pnpm install` turns on `.githooks/pre-push`, which runs `pnpm lint`, `pnpm typecheck`, `pnpm test` and `cargo fmt --all --check`. A red hook is a red CI run caught early: fix it, then push.
 
-- Rust: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo check -p waft` for the shell.
+- Rust: `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Browser core: `cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings` (test dependencies don't build for wasm, so no `--all-targets`). ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/llvm-ar.exe"`.
 - Browser build: `pnpm build:wasm` (or `pnpm build:web`) needs `wasm-bindgen` CLI **0.2.130**, matching the crate: `export WASM_BINDGEN=C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`. Delete `public/wasm` afterwards; it is build output.
 - App: `pnpm tauri dev`. A second instance on the same PC (two-device tests): a debug build with `WAFT_DATA_DIR=<empty folder>` gets its own state and device key and skips the single-instance guard.
-
-Tauri test binaries can't start on Windows (no app manifest), which is why bindings export from a bin, not a test.
 
 ## Android and releases
 

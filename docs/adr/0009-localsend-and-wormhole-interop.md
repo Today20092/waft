@@ -1,6 +1,8 @@
-# 0005: Talk to LocalSend and Magic Wormhole behind Nearby and Transfer
+# 0009: Talk to LocalSend and Magic Wormhole behind Nearby and Transfer
 
 Status: accepted (2026-12-01)
+
+Renumbered from 0005, which the pairing ADR also used.
 
 ## Context
 

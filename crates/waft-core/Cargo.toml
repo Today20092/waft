@@ -32,7 +32,7 @@ iroh-blobs = { version = "0.104.1", default-features = false, features = ["fs-st
 iroh-mdns-address-lookup = "0.4"
 getrandom = "0.3"
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
-# LocalSend (ADR 0005): HTTPS server and client, multicast discovery.
+# LocalSend (ADR 0009): HTTPS server and client, multicast discovery.
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -41,7 +41,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 sha2 = "0.10"
 socket2 = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-# Magic Wormhole (ADR 0005): the mailbox over WebSocket, transit records
+# Magic Wormhole (ADR 0009): the mailbox over WebSocket, transit records
 # (XSalsa20-Poly1305 with HKDF keys) and folder zips.
 crc32fast = "1"
 crypto_secretbox = "0.1"

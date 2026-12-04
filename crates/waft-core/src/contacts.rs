@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use iroh::EndpointId;
 use iroh::endpoint::{Connection, SendStream};
-use n0_future::time::{sleep, timeout};
+use n0_future::time::{Instant, sleep, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::Notify;
@@ -25,6 +25,16 @@ use crate::{DeviceKind, Inner};
 
 const KEY: &str = "contacts";
 const PRESENCE_EVERY: Duration = Duration::from_secs(30);
+/// The longest wait between dials to a contact that stays unreachable.
+const MAX_REDIAL: Duration = Duration::from_secs(600);
+
+/// The wait before redialling a contact after `fails` failed dials in a row:
+/// [`PRESENCE_EVERY`], doubling up to [`MAX_REDIAL`].
+fn redial_after(fails: u32) -> Duration {
+    PRESENCE_EVERY
+        .saturating_mul(1 << fails.saturating_sub(1).min(5))
+        .min(MAX_REDIAL)
+}
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A contact's device key (its iroh endpoint id).
@@ -360,6 +370,8 @@ impl Inner {
             contact.name = valid_name(&profile.name).unwrap_or_else(|_| "Device".into());
         }
         self.contacts.upsert(contact)?;
+        // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
+        self.nearby.forget(&id.0);
         self.keep_link(peer, conn, profile, dialed);
         self.contacts
             .get(&id)
@@ -506,32 +518,50 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
         return;
     };
     let dialing = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    // Per peer: failed dials in a row and when the next one may go out.
+    let backoff = Arc::new(Mutex::new(HashMap::<EndpointId, (u32, Instant)>::new()));
     loop {
         {
             let Some(this) = inner.upgrade() else { return };
             if this.node.endpoint.is_closed() {
                 return;
             }
+            // Waits count from this tick, so the first retry rides the next one.
+            let started = Instant::now();
             for contact in this.contacts.list() {
                 let Ok(peer) = net::parse_id(&contact.id.0) else {
                     continue;
                 };
-                if contact.blocked
-                    || this.contacts.link(peer).is_some()
-                    || !lock(&dialing).insert(peer)
-                {
+                if this.contacts.link(peer).is_some() {
+                    lock(&backoff).remove(&peer);
                     continue;
                 }
-                let (this, dialing) = (this.clone(), dialing.clone());
+                let waiting = lock(&backoff)
+                    .get(&peer)
+                    .is_some_and(|(_, next)| Instant::now() < *next);
+                if contact.blocked || waiting || !lock(&dialing).insert(peer) {
+                    continue;
+                }
+                let (this, dialing, backoff) = (this.clone(), dialing.clone(), backoff.clone());
                 n0_future::task::spawn(async move {
-                    let _ = this.dial(peer).await;
+                    let dialed = this.dial(peer).await;
+                    let mut backoff = lock(&backoff);
+                    if dialed.is_ok() {
+                        backoff.remove(&peer);
+                    } else {
+                        let (fails, next) = backoff.entry(peer).or_insert((0, started));
+                        *fails += 1;
+                        *next = started + redial_after(*fails);
+                    }
+                    drop(backoff);
                     lock(&dialing).remove(&peer);
                 });
             }
         }
         tokio::select! {
             () = sleep(PRESENCE_EVERY) => {}
-            () = wake.notified() => {}
+            // A network change or unblock: everyone may be reachable again.
+            () = wake.notified() => lock(&backoff).clear(),
         }
     }
 }
@@ -540,6 +570,13 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
 mod tests {
     use super::*;
     use crate::platform::MemoryStorage;
+
+    #[test]
+    fn unreachable_contacts_are_redialled_less_and_less_often() {
+        let waits: Vec<u64> = (1..=8).map(|f| redial_after(f).as_secs()).collect();
+        assert_eq!(waits, [30, 60, 120, 240, 480, 600, 600, 600]);
+        assert_eq!(redial_after(u32::MAX), MAX_REDIAL);
+    }
 
     fn contact(id: &str) -> Contact {
         Contact {

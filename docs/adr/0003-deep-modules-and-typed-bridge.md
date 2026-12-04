@@ -16,4 +16,4 @@ In the earlier app Waft replaces, behaviour leaked into the UI (the UI ran the O
 ## Consequences
 
 - The UI is a view: hooks load once and follow events.
-- Adding a command means touching three places (Core, the Tauri command list, the wasm `call` match) and regenerating `bindings.ts`. The wasm match is checked by hand today.
+- Adding a command means touching three places (Core, the Tauri command list, the wasm `call` match) and regenerating `bindings.ts`. `src/core/wasm-adapter.test.ts` checks that the wasm match has every command name (not its argument order), and CI fails when `bindings.ts` is stale.

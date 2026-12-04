@@ -138,8 +138,16 @@ export function applyTransferEvent(
 			next = { ...current, outcome: change.outcome }
 			break
 	}
-	return { ...transfers, [id]: next }
+	const all = { ...transfers, [id]: next }
+	if (change.kind !== 'finished') return all
+	// An app left open for weeks would otherwise keep every transfer; History has the rest.
+	const finished = Object.keys(all).filter((key) => all[key]?.outcome)
+	for (const key of finished.slice(0, -KEEP_FINISHED)) delete all[key]
+	return all
 }
+
+/** Finished transfers kept in memory, newest first to stay. */
+export const KEEP_FINISHED = 100
 
 const TransfersContext = createContext<Transfers>({})
 

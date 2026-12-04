@@ -21,6 +21,9 @@ if (IS_TAURI) {
 	})
 }
 
+// After a deploy, an open tab asks for lazy files that are gone: reload to get the new ones.
+window.addEventListener('vite:preloadError', () => window.location.reload())
+
 const root = document.getElementById('root')
 if (!root) throw new Error('index.html has no #root')
 

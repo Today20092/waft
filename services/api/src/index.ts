@@ -103,6 +103,8 @@ async function feedback(request: Request, env: Env) {
 	if (!parsed.ok) return json({ error: parsed.error }, 400)
 	const f = parsed.value
 	// The website and the web app prove they're a person; the app is covered by the rate limit.
+	// shortcut: anyone can claim source 'app' and skip Turnstile, so the only cap is
+	// FEEDBACK_LIMIT per IP; add a global daily cap if the inbox ever floods.
 	if (f.source !== 'app' && !(await turnstileOk(env, f.turnstile, ip)))
 		return json({ error: 'turnstile' }, 403)
 

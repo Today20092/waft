@@ -2,16 +2,14 @@ import { useEffect } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import { type UpdateInfo, useClient, useUpdate, type WaftClient } from '@/core'
 import { useTranslation } from '@/i18n'
+import { openInBrowser } from '@/lib/platform'
 
 /**
  * Installs a desktop update in place and restarts, or opens the download page
  * for one installed by hand (Android outside Play).
  */
 export async function applyUpdate(client: WaftClient, update: UpdateInfo) {
-	if (update.downloadUrl) {
-		const { openUrl } = await import('@tauri-apps/plugin-opener')
-		return openUrl(update.downloadUrl)
-	}
+	if (update.downloadUrl) return openInBrowser(update.downloadUrl)
 	return client.installUpdate()
 }
 

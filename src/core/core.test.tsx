@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
 import { usePrompts } from './prompts'
 import { CoreProvider, useSettings } from './react'
-import { applyTransferEvent } from './transfers'
+import { applyTransferEvent, KEEP_FINISHED } from './transfers'
 import type { CoreEvent, Settings } from './types'
 
 const settings: Settings = {
@@ -34,6 +34,28 @@ describe('unwrap', () => {
 })
 
 describe('applyTransferEvent', () => {
+	it('keeps only the newest finished transfers', () => {
+		let state = {}
+		for (let i = 0; i <= KEEP_FINISHED; i++) {
+			const id = `t${i}`
+			state = applyTransferEvent(state, {
+				id,
+				change: {
+					kind: 'started',
+					direction: 'send',
+					items: [],
+					recipients: [],
+				},
+			})
+			state = applyTransferEvent(state, {
+				id,
+				change: { kind: 'finished', outcome: { kind: 'completed' } },
+			})
+		}
+		expect(Object.keys(state)).toHaveLength(KEEP_FINISHED)
+		expect(state).not.toHaveProperty('t0')
+	})
+
 	it('folds a transfer from start to finish', () => {
 		let state = applyTransferEvent(
 			{},
@@ -152,6 +174,26 @@ describe('usePrompts', () => {
 		expect(result.current.pair?.id).toBe('a')
 		await act(() => result.current.respondToPair(true))
 		expect(respond).toHaveBeenCalledWith('a', true)
+		expect(result.current.pair?.id).toBe('b')
+	})
+
+	it('keeps the next request when one is answered twice', async () => {
+		const { client, emit } = fakeClient()
+		Object.assign(client, { respondToPairRequest: vi.fn(async () => null) })
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		act(() => {
+			for (const id of ['a', 'b'])
+				emit({ kind: 'pairRequest', data: { id } } as unknown as CoreEvent)
+		})
+		// A double tap: both answers come from the same render.
+		const { respondToPair } = result.current
+		await act(async () => {
+			await respondToPair(true)
+			await respondToPair(true)
+		})
 		expect(result.current.pair?.id).toBe('b')
 	})
 

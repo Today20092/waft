@@ -96,7 +96,10 @@ export function createWakeLock() {
 	async function acquire() {
 		if (!wanted || lock || document.visibilityState !== 'visible') return
 		try {
-			lock = await navigator.wakeLock.request('screen')
+			const taken = await navigator.wakeLock.request('screen')
+			// keepAlive(false), or a second request, may have won while this one was pending.
+			if (!wanted || lock) return void taken.release()
+			lock = taken
 			lock.addEventListener('release', () => {
 				lock = null
 			})
@@ -125,6 +128,8 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 			})
 		},
 		notify(note) {
+			// The page on screen already shows it; a system notice would repeat it.
+			if (document.visibilityState === 'visible' && document.hasFocus()) return
 			if ('Notification' in window && Notification.permission === 'granted') {
 				const { title, body } = notificationText(note)
 				new Notification(title, { body, icon: '/icon-192.png' })

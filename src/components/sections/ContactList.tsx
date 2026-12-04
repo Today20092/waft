@@ -84,7 +84,7 @@ export function ContactList({
 							// A trailing action sits beside the row button, never inside it.
 							return (
 								<motion.li
-									key={id ?? contact.name + contact.device}
+									key={id ?? contact.id ?? contact.name + contact.device}
 									layout
 									initial={{ opacity: 0, y: 8 }}
 									animate={{

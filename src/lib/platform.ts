@@ -11,3 +11,9 @@ export const IS_MOBILE = IS_ANDROID || IS_IOS
 export const IS_WINDOWS = /Windows/i.test(ua)
 /** Browsers can't see the local network, so Nearby needs the app. */
 export const IS_NEARBY_CAPABLE = IS_TAURI
+
+/** Opens `url` in the system browser from the app (screens never import Tauri). */
+export async function openInBrowser(url: string) {
+	const { openUrl } = await import('@tauri-apps/plugin-opener')
+	return openUrl(url)
+}

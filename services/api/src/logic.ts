@@ -145,21 +145,26 @@ export const replyMarker = (token: string) => `<!-- waft-reply:${token} -->`
 export const findReplyToken = (body: string | null | undefined) =>
 	[...(body ?? '').matchAll(/<!-- waft-reply:([0-9a-f-]{36}) -->/g)].at(-1)?.[1]
 
+const MAX_BODY = 60_000
+
 export function issueFor(f: Feedback, replyToken?: string) {
 	const firstLine = f.message.split('\n')[0].slice(0, 70)
 	const diag = Object.entries(f.diagnostics)
 		.map(([k, v]) => `${k}: ${v}`)
 		.join('\n')
-	const body = [
+	let text = [
 		`**${LABEL[f.kind]}**, sent from the ${f.source === 'app' ? 'app' : f.source === 'web' ? 'web app' : 'website'}.`,
 		fence(f.message),
 		diag ? `**Diagnostics**\n${fence(diag)}` : '',
-		replyToken
-			? `The sender asked for a reply when this is done.\n${replyMarker(replyToken)}`
-			: '',
 	]
 		.filter(Boolean)
 		.join('\n\n')
+	// GitHub refuses bodies over 65,536 characters, and fencing can grow the text by 5/3.
+	if (text.length > MAX_BODY)
+		text = `${text.slice(0, MAX_BODY)}\n~~~\n\n(Cut to fit GitHub's limit.)`
+	const body = replyToken
+		? `${text}\n\nThe sender asked for a reply when this is done.\n${replyMarker(replyToken)}`
+		: text
 	return {
 		title: `[${f.kind}] ${firstLine}`,
 		body,

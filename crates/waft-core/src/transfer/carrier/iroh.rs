@@ -31,7 +31,7 @@ use crate::platform::FileSink;
 use crate::text::safe_relative_path;
 use crate::transfer::{
     ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, MAX_LISTING, MAX_META,
-    PROGRESS_EVERY, ReceiveSink, Recipient, SINK_CHUNK, TransferId, top_level,
+    PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, SINK_CHUNK, TransferId, top_level,
 };
 use crate::wire::{self, OfferMsg, Reply, Request};
 
@@ -75,15 +75,24 @@ impl Inner {
         }
         report.report(Step::Transferring);
         let _route = self.follow_route(conn, report.clone());
+        let mut wait = ANSWER_WAIT;
         loop {
-            match wire::read_within(&mut recv, ANSWER_WAIT)
+            match wire::read_within(&mut recv, wait)
                 .await
                 .map_err(receiver_stopped)?
             {
-                Reply::Progress { done } => report.report(Step::Progress {
-                    done,
-                    total: content.total,
-                }),
+                Reply::Progress { done } => {
+                    // Everything arrived: saving a big file, or a name-clash question
+                    // nobody answers yet, may outlast ANSWER_WAIT. A receiver that
+                    // dies still ends the read through the connection's idle timeout.
+                    if done >= content.total {
+                        wait = SAVE_WAIT;
+                    }
+                    report.report(Step::Progress {
+                        done,
+                        total: content.total,
+                    })
+                }
                 Reply::Done => return Ok(End::Done),
                 // They stopped it on purpose: a "no", which the Outbox doesn't retry.
                 Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
@@ -259,6 +268,10 @@ impl Inner {
         let collection = Collection::load(root, store)
             .await
             .map_err(CoreError::network)?;
+        // No files, or names and sizes that don't pair up, is a crafted share.
+        if collection.is_empty() || collection.len() + 1 != sizes.len() {
+            return Err(CoreError::invalid("this share's list of files is unusable"));
+        }
         let mut files = Vec::new();
         for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
             safe_relative_path(name)?;

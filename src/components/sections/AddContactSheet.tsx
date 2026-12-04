@@ -52,7 +52,8 @@ export function AddContactSheet({
 	const [added, setAdded] = useState<string | null>(null)
 	const known = useRef<Set<string> | null>(null)
 	const client = useClient()
-	const devices = useContacts().data ?? []
+	const contacts = useContacts().data
+	const devices = contacts ?? []
 	const [invite, setInvite] = useState<InviteLink | null>(null)
 	// Set when a fallback button opened a tab, so its focus doesn't vanish.
 	const [focusTab, setFocusTab] = useState(false)
@@ -60,17 +61,15 @@ export function AddContactSheet({
 		client.setContactTrusted(id, on)
 
 	// Joining needs the host window open; open it while the sheet is up.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: snapshot only when the sheet opens
 	useEffect(() => {
 		if (!open) {
 			known.current = null
 			setAdded(null)
 			return
 		}
-		known.current = new Set(devices.map((d) => d.id))
 		// The invite link is the QR code; its short code is for typing in person.
 		client.createInviteLink().then(setInvite, () => setInvite(null))
-	}, [open])
+	}, [open, client])
 
 	// A code works for 10 minutes; swap in a fresh one before the shown one stops working.
 	useEffect(() => {
@@ -82,10 +81,16 @@ export function AddContactSheet({
 		return () => clearTimeout(timer)
 	}, [open, invite, client])
 
-	// A device that appears while the sheet is open is the one just added.
+	// A device that appears while the sheet is open is the one just added. The
+	// snapshot waits for the list to load, or every loaded contact would look new
+	// (and, with `mine`, be trusted).
 	useEffect(() => {
-		if (!known.current) return
-		const fresh = devices.find((d) => !known.current?.has(d.id))
+		if (!open || !contacts) return
+		if (!known.current) {
+			known.current = new Set(contacts.map((d) => d.id))
+			return
+		}
+		const fresh = contacts.find((d) => !known.current?.has(d.id))
 		if (!fresh) return
 		known.current.add(fresh.id)
 		setAdded(fresh.id)
@@ -93,7 +98,7 @@ export function AddContactSheet({
 			void client.setContactKind(fresh.id, 'myDevice').catch(() => {})
 			void client.setContactTrusted(fresh.id, true).catch(() => {})
 		}
-	}, [devices, mine, client])
+	}, [open, contacts, mine, client])
 
 	const addedDevice = devices.find((d) => d.id === added)
 

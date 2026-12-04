@@ -12,7 +12,12 @@ export function formatFileSize(bytes: number): string {
 		value /= 1024
 		unit++
 	}
-	return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
+	return `${unit === 0 ? Math.round(value) : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
+}
+
+/** Whole percent done, rounded down: 99.6% still reads 99 until it is done. */
+export function percent(done: number, total: number): number {
+	return total > 0 ? Math.floor((done / total) * 100) : 0
 }
 
 const KINDS = ['phone', 'tablet', 'browser'] as const
@@ -30,6 +35,7 @@ export function deviceLabel(kind: string | undefined) {
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
 	return {
+		id: contact.id,
 		name: contact.name,
 		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
@@ -94,8 +100,4 @@ export function routeStatus(
 			? `${formatFileSize(transfer.bytesPerSecond)}/s`
 			: '…'
 	return `${routeLabel(route)} · ${speed}`
-}
-
-export async function copyText(text: string): Promise<void> {
-	await navigator.clipboard.writeText(text)
 }
