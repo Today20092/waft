@@ -688,7 +688,12 @@ pub fn run() {
             if let tauri::RunEvent::Opened { urls } = &event {
                 for url in urls.iter().filter(|url| url.scheme() == "waft") {
                     // The host only: the fragment is an invite.
-                    log::info!("opened a waft://{} link", url.host_str().unwrap_or(""));
+                    log::info!(
+                        "opened a waft://{} link (path {:?}, fragment {})",
+                        url.host_str().unwrap_or(""),
+                        url.path(),
+                        url.fragment().is_some()
+                    );
                     external::offer_link(Some(_app), url.to_string());
                 }
             }
