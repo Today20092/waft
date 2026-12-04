@@ -1,4 +1,5 @@
-// Sends the ideas board (issues with board labels; a "not doing" card carries the first line
+// Sends the ideas board (issues with board labels and their 👍 count as votes; a "not doing"
+// card carries the first line
 // of its last comment as `reason`), stars and release downloads to api.usewaft.app, which
 // serves usewaft.app/ideas and /stats. GitHub rate-limits its API from Cloudflare's shared
 // addresses, so the Worker doesn't read GitHub itself (docs/feedback.md).
@@ -40,6 +41,7 @@ for (const label of LABELS)
 				number: i.number,
 				title: i.title,
 				state: i.state,
+				votes: i.reactions?.['+1'] ?? 0,
 				labels: i.labels.map((l) => ({ name: l.name })),
 			})
 const issues = [...byNumber.values()]

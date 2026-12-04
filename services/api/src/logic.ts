@@ -180,12 +180,15 @@ export interface GitHubIssue {
 	state?: string
 	labels: { name: string }[]
 	pull_request?: unknown
+	/** 👍 reactions on the issue. */
+	votes?: number
 }
 
 export interface Card {
 	number: number
 	title: string
 	url: string
+	votes: number
 	reason?: string
 }
 
@@ -203,7 +206,8 @@ export function plainTitle(title: string) {
 
 /** One card per issue, in its furthest column when it carries several board labels. A closed
  * issue still labelled heard, planned or building (a duplicate, say) is left off. Links are built
- * here, not taken from the snapshot, so they can only point at the repo's issues. */
+ * here, not taken from the snapshot, so they can only point at the repo's issues. Open columns
+ * are sorted by votes (👍 on the issue), most first; ties and Done keep the snapshot's order. */
 export function boardFrom(issues: GitHubIssue[], repo: string) {
 	const rank: Column[] = ['notDoing', 'heard', 'planned', 'building', 'done']
 	const board: Record<Column, Card[]> = {
@@ -228,8 +232,11 @@ export function boardFrom(issues: GitHubIssue[], repo: string) {
 			number: issue.number,
 			title: plainTitle(issue.title),
 			url: `https://github.com/${repo}/issues/${issue.number}`,
+			votes: Number.isSafeInteger(issue.votes) ? Math.max(0, issue.votes ?? 0) : 0,
 		})
 	}
+	for (const column of ['heard', 'planned', 'building'] as const)
+		board[column].sort((a, b) => b.votes - a.votes)
 	return board
 }
 

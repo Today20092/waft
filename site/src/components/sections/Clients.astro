@@ -1,0 +1,71 @@
+---
+// For people who send work to clients (photographers, videographers, marketers): what a
+// link share does today, and the longer-lived client links on the roadmap.
+import Icon from '@/components/ui/Icon.astro'
+import type { IconName } from '@/data/icons'
+import { site } from '@/data/site'
+
+const points: { icon: IconName; title: string; body: string }[] = [
+	{ icon: 'FileImage', title: 'Any size', body: 'Whole shoots and long edits from the app on your computer. No storage plan.' },
+	{ icon: 'Browser', title: 'Nothing to install', body: 'Your client opens the link in a browser and downloads. No account.' },
+	{ icon: 'ShieldCheck', title: 'Only you and them', body: "The files come from your device. They don't sit on someone else's server." },
+]
+---
+
+<section class="wide section" aria-labelledby="clients-title">
+	<div class="section-head">
+		<h2 id="clients-title">Sending work to clients?</h2>
+		<p class="text-muted-foreground">Hand over a shoot or a folder of edits with a link, without uploading it first.</p>
+	</div>
+	<ul class="surface points">
+		{
+			points.map((p) => (
+				<li>
+					<Icon name={p.icon} weight="duotone" class="point-icon" />
+					<h3>{p.title}</h3>
+					<p class="text-muted-foreground">{p.body}</p>
+				</li>
+			))
+		}
+	</ul>
+	<p class="note text-muted-foreground">
+		Today a link works for a day, while Waft is open on your computer. Links your home computer keeps serving for up to
+		30 days are <a href={`${site.repo}/issues/137`}>on the board</a>.
+	</p>
+</section>
+
+<style>
+	.points {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+		gap: 2rem;
+		margin: 0;
+		padding: clamp(1.25rem, 4vw, 2.5rem);
+		list-style: none;
+	}
+	li {
+		display: grid;
+		gap: 0.35rem;
+		align-content: start;
+	}
+	.points :global(.point-icon) {
+		font-size: 2rem;
+		color: var(--primary);
+		margin-bottom: 0.25rem;
+	}
+	h3 {
+		margin: 0;
+		font-size: 1.125rem;
+		font-weight: 800;
+	}
+	li p {
+		margin: 0;
+		line-height: 1.5;
+	}
+	.note {
+		max-width: 40rem;
+		margin: 1.25rem 0 0;
+		font-size: 0.9375rem;
+		line-height: 1.5;
+	}
+</style>
