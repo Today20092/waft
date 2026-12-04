@@ -40,8 +40,12 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 semver = "1"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 log = "0.4"
+# The anonymous daily count's one POST (src/usage.rs), on the TLS stack iroh already brings.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 # Only for its `log` feature, so the core's tracing reaches tauri-plugin-log.
 tracing = { version = "0.1", features = ["log"] }
 

@@ -12,6 +12,7 @@ mod platform;
 #[cfg(desktop)]
 mod tray;
 mod updater;
+mod usage;
 
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
     FileStorage, HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer,
     OutboxEntry, OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Sent, Settings,
-    SettingsPatch, TransferId,
+    SettingsPatch, TransferId, UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -238,6 +239,12 @@ fn diagnostics(core: CoreState<'_>) -> Diagnostics {
 
 #[tauri::command]
 #[specta::specta]
+fn usage_preview(core: CoreState<'_>) -> UsageReport {
+    core.usage_preview()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn clear_history(core: CoreState<'_>) -> Result<()> {
     core.clear_history()
 }
@@ -401,6 +408,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_history,
             clear_history,
             diagnostics,
+            usage_preview,
             respond_to_offer,
             respond_to_pair_request,
             resolve_conflict,
@@ -561,6 +569,7 @@ pub fn run() {
                 storage,
             ))?);
             platform.set_presence(wants_presence(&core));
+            usage::spawn(core.clone());
 
             #[cfg(target_os = "android")]
             android::set_share_targets(&core.contacts());

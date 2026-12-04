@@ -16,6 +16,7 @@ const settings: Settings = {
 	notifications: true,
 	autoAcceptFromMyDevices: true,
 	photo: null,
+	usageCounts: null,
 }
 
 describe('unwrap', () => {

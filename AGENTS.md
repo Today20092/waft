@@ -12,7 +12,7 @@ The brand thread owns `docs/brand/`, `README.md` and `src-tauri/icons/`: read th
 
 ## Module map
 
-- `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. Modules: `transfer`, `contacts`, `nearby`, `outbox`, `history`, `settings`; `net` holds the iroh endpoint; `platform` holds the `Platform` and `Storage` seams. No Tauri.
+- `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. Modules: `transfer`, `contacts`, `nearby`, `outbox`, `history`, `settings`, `usage`; `net` holds the iroh endpoint; `platform` holds the `Platform` and `Storage` seams. No Tauri.
 - `crates/waft-web`: wasm-bindgen wrapper of the core for the browser, plus the browser adapters.
 - `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters.
 - `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`.

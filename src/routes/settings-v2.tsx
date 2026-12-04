@@ -7,6 +7,7 @@ import {
 	applyUpdate,
 	updateActionKey,
 } from '@/components/sections/UpdateNotice'
+import { UsageSheet } from '@/components/sections/UsageCount'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -246,6 +247,7 @@ export function SettingsPage2() {
 	const { data: settings, error } = useSettings()
 	const openAtLogin = useOpenAtLogin()
 	const openFeedback = useFeedback()
+	const [seeingUsage, setSeeingUsage] = useState(false)
 
 	const patch = (value: SettingsPatch) =>
 		void client.patchSettings(value).catch((e) =>
@@ -358,8 +360,27 @@ export function SettingsPage2() {
 							value: '',
 							onClick: () => openFeedback(),
 						},
+						// The web app never sends the count.
+						...(IS_TAURI
+							? ([
+									{
+										kind: 'toggle',
+										label: t('usage.setting'),
+										description: t('usage.settingHint'),
+										on: settings.usageCounts === true,
+										onChange: (on) => patch({ usageCounts: on }),
+									},
+									{
+										kind: 'value',
+										label: t('usage.seeWhat'),
+										value: '',
+										onClick: () => setSeeingUsage(true),
+									},
+								] satisfies Setting[])
+							: []),
 					]}
 				/>
+				<UsageSheet open={seeingUsage} onClose={() => setSeeingUsage(false)} />
 			</Group>
 			<Group label={t('settingsScreen.about')}>
 				<About />
