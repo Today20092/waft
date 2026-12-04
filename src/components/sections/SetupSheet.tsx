@@ -106,7 +106,12 @@ function wasDismissed() {
  * asks for any. Shows once, while one has never been asked; Settings keeps the
  * same list for later.
  */
-export function SetupSheet() {
+export function SetupSheet({
+	onShowingChange,
+}: {
+	/** Lets other first-launch sheets wait until this one closes. */
+	onShowingChange?: (showing: boolean) => void
+}) {
 	const { t } = useTranslation()
 	const { permissions, ask } = usePermissions()
 	const [open, setOpen] = useState(false)
@@ -117,6 +122,8 @@ export function SetupSheet() {
 	useEffect(() => {
 		if (IS_TAURI && neverAsked && !wasDismissed()) setOpen(true)
 	}, [neverAsked])
+
+	useEffect(() => onShowingChange?.(open), [open, onShowingChange])
 
 	const close = () => {
 		setOpen(false)

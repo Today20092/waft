@@ -1,5 +1,5 @@
 import { MotionConfig } from 'motion/react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { CorePrompts } from '@/components/sections/CorePrompts'
 import { CrashPrompt } from '@/components/sections/CrashPrompt'
@@ -50,6 +50,8 @@ function KeepFocusInView() {
 
 /** Every screen: the core client, live transfers, the app-wide sender, toasts, feedback. */
 export function RootLayout() {
+	// First-launch sheets come one after another: setup, then a crash report, then usage consent.
+	const [setupShowing, setSetupShowing] = useState(false)
 	return (
 		<CoreProvider>
 			<TransfersProvider>
@@ -62,11 +64,11 @@ export function RootLayout() {
 						<MotionConfig transition={spring.snappy} reducedMotion="user">
 							<FeedbackProvider>
 								<CorePrompts />
-								<CrashPrompt />
-								<UsageConsent />
+								{!setupShowing && <CrashPrompt />}
+								{!setupShowing && <UsageConsent />}
 								<ExternalLinks />
 								<UpdateNotice />
-								<SetupSheet />
+								<SetupSheet onShowingChange={setSetupShowing} />
 								<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
 									<Outlet />
 								</div>
