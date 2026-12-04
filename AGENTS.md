@@ -10,6 +10,8 @@ Waft is MIT OR Apache-2.0 (ADR 0002). Copy code only from permissive projects, a
 
 The brand thread owns `docs/brand/` and `src-tauri/icons/`: read them, leave them unedited and unstaged. Stage explicit paths (`git add <path>`); `git add -A` and `git add .` would sweep in another thread's files.
 
+Other threads share this checkout: leave `main` to them (no stash, pull, reset or checkout there) and work in your own worktree.
+
 ## Module map
 
 - `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. No Tauri.
@@ -47,7 +49,7 @@ export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target RUST_TEST_THREADS=8
 
 Cargo never deletes old builds, and each worktree builds its own copy of the workspace crates (dependencies are shared). A daily Windows task, `Waft prune cargo target`, runs `C:/Users/User/.cache/waft-tools/prune-target.py`, which deletes build units untouched for 24 h. To free space sooner, run it with a shorter age: `python C:/Users/User/.cache/waft-tools/prune-target.py 6`.
 
-`pnpm install` turns on `.githooks/pre-push`, which runs `pnpm lint`, `pnpm typecheck`, `pnpm test` and `cargo fmt --all --check`. A red hook is a red CI run caught early: fix it, then push.
+`pnpm install` turns on `.githooks/pre-push`, which runs `pnpm check:changed` (lint, typecheck and tests for what your branch changed) and `cargo fmt --all --check`; run it yourself before pushing. A red hook is a red CI run caught early: fix it, then push.
 
 - Rust: `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Browser core: `cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings` (test dependencies don't build for wasm, so no `--all-targets`). ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/llvm-ar.exe"`.
