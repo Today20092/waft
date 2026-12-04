@@ -55,12 +55,6 @@ jobs:
           xcrun simctl ui booted appearance dark
           scripts/ios-sim.sh run "shot send-dark"
           xcrun simctl ui booted appearance light
-      - name: Pickers (idb taps the Send screen's buttons)
-        run: |
-          brew tap facebook/fb >/dev/null && brew install idb-companion >/dev/null
-          pipx install fb-idb >/dev/null
-          scripts/ios-sim.sh run "tap 162 503" "shot picker-files"
-          scripts/ios-sim.sh run "tap 232 503" "shot picker-folder"
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs
