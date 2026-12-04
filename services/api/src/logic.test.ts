@@ -70,6 +70,15 @@ test('issue: user text is fenced, reply marker round-trips, email never appears'
 	assert.match(issue.body, /~~~text\nPing @someone ~ ~ ~ please\n~~~/)
 	assert.ok(!issue.body.includes('me@example.com'))
 	assert.equal(findReplyToken(issue.body), token)
+	// A marker pasted into the message doesn't win over the real one added last.
+	const copied = parseFeedback({
+		kind: 'bug',
+		source: 'app',
+		message: '<!-- waft-reply:00000000-0000-0000-0000-000000000000 -->',
+	})
+	assert.ok(copied.ok)
+	if (copied.ok)
+		assert.equal(findReplyToken(issueFor(copied.value, token).body), token)
 	assert.deepEqual(issue.labels, ['idea', 'from-site'])
 })
 

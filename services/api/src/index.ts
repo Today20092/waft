@@ -18,6 +18,8 @@ export interface Env {
 	FEEDBACK_LIMIT: RateLimit
 	PING_LIMIT: RateLimit
 	INBOX_REPO: string
+	/** The GitHub account the Worker files issues as (the owner of GITHUB_TOKEN). */
+	INBOX_AUTHOR: string
 	PUBLIC_REPO: string
 	PLAY_INSTALLS: string
 	WEB_ANALYTICS_SITE_TAG: string
@@ -59,6 +61,7 @@ const github = (env: Env, path: string, init: RequestInit = {}) =>
 	})
 
 async function readJson(request: Request, limit: number): Promise<unknown> {
+	if (Number(request.headers.get('content-length')) > limit) return undefined
 	const text = await request.text()
 	if (text.length > limit) return undefined
 	try {
@@ -95,24 +98,34 @@ async function feedback(request: Request, env: Env) {
 	if (f.source !== 'app' && !(await turnstileOk(env, f.turnstile, ip)))
 		return json({ error: 'turnstile' }, 403)
 
+	// The address is saved before the issue promises a reply, and removed if the issue fails.
 	const token = f.email ? crypto.randomUUID() : undefined
-	const res = await github(env, `/repos/${env.INBOX_REPO}/issues`, {
-		method: 'POST',
-		body: JSON.stringify(issueFor(f, token)),
-	})
-	if (!res.ok) {
-		console.error('issue create failed', res.status, await res.text())
-		return json({ error: 'unavailable' }, 502)
-	}
-	if (token && f.email)
+	if (token)
 		await env.DB.prepare(
 			'INSERT INTO replies (token, email, created) VALUES (?, ?, ?)'
 		)
 			.bind(token, f.email, Date.now())
 			.run()
+	const res = await github(env, `/repos/${env.INBOX_REPO}/issues`, {
+		method: 'POST',
+		body: JSON.stringify(issueFor(f, token)),
+	}).catch((e) => {
+		console.error('issue create failed', e)
+		return null
+	})
+	if (!res?.ok) {
+		if (res) console.error('issue create failed', res.status, await res.text())
+		if (token)
+			await env.DB.prepare('DELETE FROM replies WHERE token = ?')
+				.bind(token)
+				.run()
+		return json({ error: 'unavailable' }, 502)
+	}
 	return json({ ok: true })
 }
 
+// shortcut: counts carry no ID, so a script on many networks can inflate /stats past the
+// per-network limit; add a signed app token if the numbers ever look off.
 async function ping(request: Request, env: Env) {
 	const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
 	if (!(await env.PING_LIMIT.limit({ key: ip })).success)
@@ -202,10 +215,10 @@ async function computeStats(env: Env) {
 		).bind(week.from, week.to),
 		env.DB.prepare(
 			`SELECT SUM(ok) AS ok, SUM(failed) AS failed, SUM(direct) AS direct, SUM(relay) AS relay,
-			        SUM(bytes_direct) AS bd, SUM(bytes_relay) AS br FROM daily WHERE day > ?`
-		).bind(sevenDaysAgo),
+			        TOTAL(bytes_direct) AS bd, TOTAL(bytes_relay) AS br FROM daily WHERE day BETWEEN ? AND ?`
+		).bind(sevenDaysAgo, yesterday),
 		env.DB.prepare(
-			'SELECT SUM(ok) AS ok, SUM(bytes_direct) + SUM(bytes_relay) AS bytes FROM daily'
+			'SELECT SUM(ok) AS ok, TOTAL(bytes_direct) + TOTAL(bytes_relay) AS bytes FROM daily'
 		),
 	])
 	const byPlatform = (rows: unknown[]) =>
@@ -290,10 +303,18 @@ async function webhook(request: Request, env: Env) {
 		return new Response('ignored')
 	const event = JSON.parse(payload) as {
 		action: string
-		issue: { title: string; body: string | null; state_reason?: string | null }
+		issue: {
+			title: string
+			body: string | null
+			state_reason?: string | null
+			user: { login: string }
+		}
 	}
 	if (event.action !== 'closed' || event.issue.state_reason !== 'completed')
 		return new Response('ignored')
+	// Only issues the Worker filed carry a real marker; anyone can open a public issue with a copied one.
+	if (event.issue.user.login !== env.INBOX_AUTHOR)
+		return new Response('not ours')
 	const token = findReplyToken(event.issue.body)
 	if (!token) return new Response('no reply wanted')
 	const row = await env.DB.prepare('SELECT email FROM replies WHERE token = ?')

@@ -14,11 +14,12 @@ Waft's users aren't developers. A GitHub issue needs an account, so they had no 
 - **Diagnostics are shown and can be removed:** app version, platform and OS, how transfers connected, recent error codes. No file names, contact names, device keys, node IDs or IPs.
 - **Crash reports ask first.** A crash leaves a note on the device; the next launch asks whether to send it and shows what would be sent.
 - **The anonymous daily count is opt-in for everyone.** We considered splitting by region (asking first only in the EU and UK) and rejected it: region settings are often wrong, it would need two code paths, and asking everyone fits the brand. The card appears once, after the first successful transfer; nothing is sent before Allow. The count has no install ID. It holds the platform, app version, a "first count this week" flag (so weekly users can be counted without an ID), and yesterday's transfer counts and bytes, rounded to 10 MB and split by method. Data volume and the relay share are the evidence for or against a paid relay.
-- **The web app sends no count.** Cloudflare Web Analytics (cookieless) counts website and /receive visits.
+- **The web app sends no count, and isn't measured.** Cloudflare Web Analytics (cookieless) counts the website's pages only. /receive and /pair are left out because their URLs carry share and pairing tickets, which the analytics script could report.
 - **No voting on ideas yet**, because voting without accounts invites spam.
 
 ## Consequences
 
 - The privacy policy now describes the count, reports and retention, and the Play Data safety answers match it.
 - Without an ID we can't measure retention, only daily and weekly totals. "Weekly users" is the number of devices whose first count in a Monday-to-Sunday week arrived that week.
+- Anyone can send a count, so a script on many networks could inflate /stats past the per-network rate limit. If the numbers look off, the app can sign its counts.
 - Play install numbers are entered by hand (`PLAY_INSTALLS` in `services/api/wrangler.jsonc`) until reading Play's install reports is worth the setup.

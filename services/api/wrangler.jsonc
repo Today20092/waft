@@ -31,6 +31,7 @@
 	],
 	"vars": {
 		"INBOX_REPO": "Today20092/waft-feedback",
+		"INBOX_AUTHOR": "Today20092",
 		"PUBLIC_REPO": "Today20092/waft",
 		"ACCOUNT_ID": "de011be818652cd288a0b1d934502de3",
 		// Update by hand from Play Console → Statistics until install reports are automated.

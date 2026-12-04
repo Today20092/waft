@@ -91,7 +91,7 @@ export function parseFeedback(body: unknown): Result<Feedback> {
 const count = (v: unknown) =>
 	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100_000
 const bytes = (v: unknown) =>
-	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 2 ** 50
+	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 2 ** 42 // 4 TB per device per day
 
 /** Rounds to the nearest 10 MB; the app already does, but the server doesn't trust it. */
 export const roundBytes = (n: number) => Math.round(n / TEN_MB) * TEN_MB
@@ -102,7 +102,7 @@ export function parsePing(body: unknown): Result<Ping> {
 	if (!oneOf(PLATFORMS, b.platform)) return { ok: false, error: 'platform' }
 	if (
 		typeof b.version !== 'string' ||
-		!/^\d+\.\d+\.\d+[\w.-]{0,20}$/.test(b.version)
+		!/^\d{1,3}\.\d{1,3}\.\d{1,3}(-rc\.\d{1,3})?$/.test(b.version)
 	)
 		return { ok: false, error: 'version' }
 	if (typeof b.new_week !== 'boolean') return { ok: false, error: 'new_week' }
@@ -139,10 +139,11 @@ const LABEL: Record<Kind, string> = {
 const fence = (text: string) =>
 	`~~~text\n${text.replaceAll('~~~', '~ ~ ~')}\n~~~`
 
-/** The marker the done-email webhook looks for; it survives a transfer to the public repo. */
+/** The marker the done-email webhook looks for; it survives a transfer to the public repo.
+ * The last one counts: `issueFor` adds it after the user's text, which could hold a copied one. */
 export const replyMarker = (token: string) => `<!-- waft-reply:${token} -->`
 export const findReplyToken = (body: string | null | undefined) =>
-	body?.match(/<!-- waft-reply:([0-9a-f-]{36}) -->/)?.[1]
+	[...(body ?? '').matchAll(/<!-- waft-reply:([0-9a-f-]{36}) -->/g)].at(-1)?.[1]
 
 export function issueFor(f: Feedback, replyToken?: string) {
 	const firstLine = f.message.split('\n')[0].slice(0, 70)
