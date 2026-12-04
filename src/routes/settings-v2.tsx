@@ -1,5 +1,5 @@
 import { CheckIcon } from '@phosphor-icons/react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
@@ -21,7 +21,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
-import { IS_WEB } from '@/lib/platform'
+import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
 
