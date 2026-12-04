@@ -1,0 +1,120 @@
+---
+// The two routes a send can take: straight across (the accent) or, when a network blocks that,
+// through n0's relay (dashed). Drawn on a 400-wide grid so labels stay readable at phone width.
+import Icon from '@/components/ui/Icon.astro'
+---
+
+<svg class="diagram" viewBox="0 0 400 290" role="img" aria-labelledby="route-title route-desc">
+	<title id="route-title">How a file travels from your device to theirs</title>
+	<desc id="route-desc">
+		Your device sends straight to their device over an encrypted connection. If a network blocks the direct way, the
+		encrypted data goes through a relay run by n0 instead. The relay passes it on but can't read it.
+	</desc>
+	<defs>
+		<marker id="route-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+			<path class="head-direct" d="M0 0 10 5 0 10z"></path>
+		</marker>
+		<marker id="relay-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+			<path class="head-relay" d="M0 0 10 5 0 10z"></path>
+		</marker>
+	</defs>
+
+	<!-- Fallback first, so the direct route and the boxes sit on top of it. -->
+	<path class="relay-path" d="M62 124V236H120M280 236H338V128" marker-end="url(#relay-head)"></path>
+	<rect class="mask" x="22" y="168" width="80" height="22" rx="4"></rect>
+	<text class="note" x="62" y="184">If blocked</text>
+
+	<path class="direct-path" d="M120 72H276" marker-end="url(#route-head)"></path>
+
+	<rect class="device" x="4" y="20" width="116" height="104" rx="16"></rect>
+	<g transform="translate(44 34)"><Icon name="DeviceMobile" weight="duotone" size={36} class="device-icon" /></g>
+	<text class="label" x="62" y="104">Your device</text>
+
+	<rect class="device" x="280" y="20" width="116" height="104" rx="16"></rect>
+	<g transform="translate(320 34)"><Icon name="Laptop" weight="duotone" size={36} class="device-icon" /></g>
+	<text class="label" x="338" y="104">Their device</text>
+
+	<circle class="lock" cx="200" cy="72" r="17"></circle>
+	<g transform="translate(190 62)"><Icon name="LockSimple" weight="duotone" size={20} class="lock-icon" /></g>
+	<text class="label accent" x="200" y="116">Direct, encrypted</text>
+
+	<rect class="relay" x="120" y="196" width="160" height="80" rx="16"></rect>
+	<g transform="translate(188 204)"><Icon name="CloudSlash" weight="duotone" size={24} class="device-icon" /></g>
+	<text class="label" x="200" y="250">Relay, run by n0</text>
+	<text class="note caps" x="200" y="268">Can't read it</text>
+</svg>
+
+<style>
+	.diagram {
+		display: block;
+		width: 100%;
+		max-width: 34rem;
+		height: auto;
+		margin-inline: auto;
+		font-family: inherit;
+		overflow: visible;
+	}
+	text {
+		text-anchor: middle;
+		fill: var(--foreground);
+	}
+	.label {
+		font-size: 17px;
+		font-weight: 700;
+	}
+	.accent {
+		fill: var(--primary);
+	}
+	.note {
+		font-size: 14px;
+		font-weight: 600;
+		fill: var(--muted-foreground);
+	}
+	.caps {
+		font-size: 13px;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+	.device {
+		fill: var(--background);
+		stroke: var(--border);
+		stroke-width: 1.5;
+	}
+	.relay {
+		fill: var(--card);
+		stroke: var(--muted-foreground);
+		stroke-width: 1.5;
+		stroke-dasharray: 5 4;
+	}
+	.mask {
+		fill: var(--card);
+	}
+	.direct-path {
+		fill: none;
+		stroke: var(--primary);
+		stroke-width: 3;
+	}
+	.relay-path {
+		fill: none;
+		stroke: var(--muted-foreground);
+		stroke-width: 2;
+		stroke-dasharray: 6 5;
+	}
+	.head-direct {
+		fill: var(--primary);
+	}
+	.head-relay {
+		fill: var(--muted-foreground);
+	}
+	.lock {
+		fill: var(--card);
+		stroke: var(--primary);
+		stroke-width: 2;
+	}
+	.lock-icon {
+		color: var(--primary);
+	}
+	.device-icon {
+		color: var(--muted-foreground);
+	}
+</style>

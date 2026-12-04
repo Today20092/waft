@@ -1,0 +1,62 @@
+---
+// Credits: the open-source work Waft is built on, each with what it does here.
+import Icon from '@/components/ui/Icon.astro'
+
+const credits = [
+	{ name: 'iroh', by: 'n0', href: 'https://www.iroh.computer', does: 'Connects devices directly, and runs the relays.' },
+	{ name: 'Magic Wormhole', href: 'https://magic-wormhole.readthedocs.io', does: 'The protocol behind Wormhole codes.' },
+	{ name: 'LocalSend', href: 'https://localsend.org', does: 'Waft speaks its protocol, to send to LocalSend apps nearby.' },
+	{ name: 'Tauri', href: 'https://tauri.app', does: 'Turns Waft into apps for Windows, macOS, Linux and Android.' },
+	{ name: 'Astro', href: 'https://astro.build', does: 'Builds this website.' },
+	{ name: 'Phosphor Icons', href: 'https://phosphoricons.com', does: 'The icons in the app and on this site.' },
+	{
+		name: 'Plus Jakarta Sans',
+		href: 'https://github.com/tokotype/PlusJakartaSans',
+		does: 'The typeface in the app and on this site.',
+	},
+]
+---
+
+<section class="section" aria-labelledby="built-heading">
+	<div class="section-head">
+		<h2 id="built-heading">Built on</h2>
+		<p class="text-muted-foreground">Waft stands on open-source work by other people. Thank you.</p>
+	</div>
+	<ul class="credits">
+		{
+			credits.map((c) => (
+				<li class="surface">
+					<a class="text-link" href={c.href}>
+						{c.name}
+						<Icon name="ArrowUpRight" />
+					</a>
+					{c.by && <span class="chip">by {c.by}</span>}
+					<p class="text-muted-foreground">{c.does}</p>
+				</li>
+			))
+		}
+	</ul>
+</section>
+
+<style>
+	.credits {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+		gap: 1rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		li {
+			padding: 1.25rem 1.5rem;
+		}
+		.text-link {
+			font-size: 1.125rem;
+		}
+		.chip {
+			margin-left: 0.5rem;
+		}
+		p {
+			margin: 0.4rem 0 0;
+		}
+	}
+</style>

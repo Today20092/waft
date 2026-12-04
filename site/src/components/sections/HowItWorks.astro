@@ -1,0 +1,122 @@
+---
+// The route a send takes, who can see what along it, and the other two ways Waft connects.
+// Facts follow the privacy policy (pages/privacy.md); change both together.
+import ConnectionDiagram from '@/components/ConnectionDiagram.astro'
+
+const sees = [
+	{ who: 'You', what: 'Everything you send and receive. Your history, contacts and settings stay on your device.' },
+	{ who: 'The other device', what: 'The files you send it and your device name. Contacts also see your photo and when you’re online.',
+	},
+	{
+		who: 'A relay, run by n0',
+		what: 'Encrypted data it can’t read, the IP addresses of the devices that connect to it, and how much data passes. It stores nothing.',
+	},
+	{
+		who: 'Waft (us)',
+		what: 'Nothing about your files. We only get a report you choose to send, or an anonymous daily count if you allow it.',
+	},
+	{
+		who: 'Your network',
+		what: 'That your device is talking to another device or a relay, and how much data moves, but not what’s in it. People on the same Wi-Fi can see your device name in Nearby, unless you turn that off.',
+	},
+]
+---
+
+<section class="section" aria-labelledby="route-heading">
+	<div class="section-head">
+		<h2 id="route-heading">The path your files take</h2>
+		<p class="text-muted-foreground">
+			Waft first tries to connect the two devices straight to each other. When a network blocks that, the encrypted
+			data goes through a relay instead.
+		</p>
+	</div>
+	<figure class="surface figure">
+		<ConnectionDiagram />
+		<figcaption class="text-muted-foreground">
+			The relays are run by n0, the makers of iroh, the networking library Waft uses. A relay forwards data and
+			doesn’t keep it.
+		</figcaption>
+	</figure>
+</section>
+
+<section class="section" aria-labelledby="sees-heading">
+	<div class="section-head">
+		<h2 id="sees-heading">Who can see what</h2>
+		<p class="text-muted-foreground">
+			Every send is encrypted end to end. The details are in the <a href="/privacy">privacy policy</a>.
+		</p>
+	</div>
+	<div class="surface table-card">
+		<table>
+			<caption class="sr-only">What each party can see when you send a file</caption>
+			<thead>
+				<tr><th scope="col">Who</th><th scope="col">What they can see</th></tr>
+			</thead>
+			<tbody>
+				{
+					sees.map((row) => (
+						<tr>
+							<th scope="row">{row.who}</th>
+							<td>{row.what}</td>
+						</tr>
+					))
+				}
+			</tbody>
+		</table>
+	</div>
+</section>
+
+<section class="section" aria-labelledby="other-heading">
+	<div class="section-head">
+		<h2 id="other-heading">Other ways to connect</h2>
+		<p class="text-muted-foreground">Waft also speaks two other apps’ protocols, so you can send to people who don’t have it.</p>
+	</div>
+	<ul class="prose ways">
+		<li>
+			<strong>Magic Wormhole code.</strong> The two sides meet through the public Magic Wormhole servers, which also
+			see only encrypted data.
+		</li>
+		<li><strong>LocalSend.</strong> Sending to a LocalSend device on the same network stays on that network.</li>
+	</ul>
+</section>
+
+<style>
+	.figure {
+		margin: 0;
+		padding: clamp(1rem, 4vw, 2.5rem);
+		figcaption {
+			max-width: var(--measure);
+			margin: 1.5rem auto 0;
+			text-align: center;
+		}
+	}
+	.table-card {
+		max-width: 52rem;
+		overflow: hidden;
+	}
+	table {
+		width: 100%;
+		border-collapse: collapse;
+	}
+	th,
+	td {
+		padding: 1rem clamp(1rem, 3vw, 1.5rem);
+		text-align: left;
+		vertical-align: top;
+	}
+	thead th {
+		font-size: 0.875rem;
+		color: var(--muted-foreground);
+		border-bottom: 1px solid var(--border);
+	}
+	tbody tr + tr > * {
+		border-top: 1px solid var(--border);
+	}
+	tbody th {
+		width: 32%;
+		font-weight: 700;
+	}
+	.ways {
+		font-size: 1.0625rem;
+	}
+</style>
