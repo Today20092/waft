@@ -9,6 +9,7 @@ mod control;
 mod diagnostics;
 mod error;
 mod event;
+mod held;
 mod history;
 #[cfg(not(target_family = "wasm"))]
 mod localsend;
@@ -39,6 +40,7 @@ pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
+pub use held::{HeldFor, HeldSend, Holding};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
@@ -90,6 +92,7 @@ pub(crate) struct Inner {
     events: event::EventBus,
     node: net::Node,
     settings: settings::SettingsStore,
+    held: held::HeldStore,
     history: Arc<history::History>,
     transfers: transfer::Transfers,
     contacts: contacts::Contacts,
@@ -116,6 +119,7 @@ impl Core {
             group: my_devices::Group::load(storage.clone(), &contacts),
             contacts,
             settings: settings::SettingsStore::load(storage.clone(), events.clone()),
+            held: held::HeldStore::load(storage.clone()),
             transfers: transfer::Transfers::new(events.clone(), history.clone(), platform.clone()),
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
@@ -134,7 +138,10 @@ impl Core {
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         let sweeper = inner.clone();
-        n0_future::task::spawn(async move { sweeper.sweep_partials().await });
+        n0_future::task::spawn(async move {
+            sweeper.sweep_partials().await;
+            sweeper.sweep_held().await;
+        });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
@@ -437,10 +444,32 @@ impl Core {
         self.inner.settings.get()
     }
 
+    // Holding (issue #128)
+
+    /// What this device holds for others, and the storage limit's ceiling.
+    pub async fn holding(&self) -> Holding {
+        // shortcut: expiry is swept at start and on each look, not on a timer; add one when hand-off lands.
+        self.inner.sweep_held().await;
+        let max = self.inner.holder_max();
+        Holding {
+            available: max.is_some(),
+            items: self.inner.held.list(),
+            used_bytes: self.inner.held.used(),
+            max_limit_bytes: max.filter(|m| *m != u64::MAX),
+        }
+    }
+
+    /// Drops one held send; its data goes with it.
+    pub async fn drop_held(&self, id: String) -> Result<()> {
+        let removed = self.inner.held.drop_one(&id)?;
+        held::release(&self.inner.node.store, &removed).await;
+        Ok(())
+    }
+
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let _rt = self.rt();
         let before = self.inner.settings.get();
-        let settings = self.inner.settings.patch(patch)?;
+        let settings = self.inner.settings.patch(patch, self.inner.holder_max())?;
         if settings.usage_counts == Some(true) && before.usage_counts != Some(true) {
             self.inner.usage.start(history::now_ms());
         }
@@ -460,6 +489,19 @@ impl Core {
 }
 
 impl Inner {
+    /// `None` unless this is a desktop; else the storage limit's ceiling.
+    fn holder_max(&self) -> Option<u64> {
+        (self.platform.device_kind() == DeviceKind::Computer)
+            .then(|| self.platform.free_space().unwrap_or(u64::MAX))
+    }
+
+    async fn sweep_held(&self) {
+        match self.held.sweep(history::now_ms()) {
+            Ok(removed) => held::release(&self.node.store, &removed).await,
+            Err(e) => tracing::warn!("held sweep: {e}"),
+        }
+    }
+
     fn device_name(&self) -> String {
         let name = self.settings.get().device_name;
         if name.is_empty() {

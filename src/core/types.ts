@@ -9,6 +9,8 @@ export type {
 	Direction,
 	Discoverability,
 	DownloadDir,
+	HeldFor,
+	HeldSend,
 	IncomingOffer,
 	InviteLink,
 	ItemSource,
@@ -42,6 +44,7 @@ import type {
 	DeviceKind_Serialize,
 	ExternalItems_Serialize,
 	HistoryEntry_Serialize,
+	Holding_Serialize,
 	NearbyDevice_Serialize,
 	OutboxEntry_Serialize,
 	PairRequest_Serialize,
@@ -59,6 +62,7 @@ export type DeviceKind = DeviceKind_Serialize
 export type SharedDevice = SharedDevice_Serialize
 export type ExternalItems = ExternalItems_Serialize
 export type HistoryEntry = HistoryEntry_Serialize
+export type Holding = Holding_Serialize
 export type NearbyDevice = NearbyDevice_Serialize
 export type OutboxEntry = OutboxEntry_Serialize
 export type PairRequest = PairRequest_Serialize

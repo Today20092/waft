@@ -24,8 +24,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
-    FileStorage, HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer,
-    OutboxEntry, OutboxId, PairRequestId, Questions, ReceiveSink, Recipient, SendItem, Sent,
+    FileStorage, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable,
+    Offer, OutboxEntry, OutboxId, PairRequestId, Questions, ReceiveSink, Recipient, SendItem, Sent,
     Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
 };
 
@@ -136,6 +136,18 @@ fn set_discoverability(core: CoreState<'_>, value: Discoverability) -> Result<Se
 #[specta::specta]
 async fn request_nearby_pair(core: CoreState<'_>, device_id: String) -> Result<()> {
     core.request_nearby_pair(&device_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn holding(core: CoreState<'_>) -> Result<Holding> {
+    Ok(core.holding().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn drop_held(core: CoreState<'_>, id: String) -> Result<()> {
+    core.drop_held(id).await
 }
 
 #[tauri::command]
@@ -401,6 +413,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             set_discoverability,
             request_nearby_pair,
             describe_paths,
+            holding,
+            drop_held,
             send,
             receive,
             cancel_transfer,

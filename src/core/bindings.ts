@@ -26,6 +26,8 @@ export const commands = {
 	setDiscoverability: (value: Discoverability, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("set_discoverability", { value }, options)),
 	requestNearbyPair: (deviceId: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("request_nearby_pair", { deviceId }, options)),
 	describePaths: (paths: string[], options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("describe_paths", { paths }, options)),
+	holding: (options?: InvokeOptions) => typedError<Holding_Serialize, CoreError>(__TAURI_INVOKE("holding", undefined, options)),
+	dropHeld: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("drop_held", { id }, options)),
 	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),
 	cancelTransfer: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_transfer", { id }, options)),
@@ -365,6 +367,21 @@ export type ExternalItems_Serialize = {
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
 export type ExternalLink = string;
 
+/**  Whose send it is: one of the user's own devices, or a contact's. */
+export type HeldFor = "myDevices" | "contacts";
+
+/**  One send this device holds. It never knows file names or contents. */
+export type HeldSend = {
+	/**  The send's root hash. */
+	id: string,
+	/**  Device ids. */
+	fromDevice: string,
+	forDevice: string,
+	size: number,
+	expiresAtMs: number,
+	group: HeldFor,
+};
+
 export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
 
 export type HistoryEntry_Deserialize = {
@@ -413,6 +430,29 @@ export type HistoryEntry_Serialize = {
 	 *  device: names a Nearby device that has since gone, or a removed contact.
 	 */
 	peerName: string | null,
+};
+
+/**  What the holder settings show. */
+export type Holding = Holding_Serialize | Holding_Deserialize;
+
+/**  What the holder settings show. */
+export type Holding_Deserialize = {
+	/**  `false` on phones, tablets and the browser: only desktops hold. */
+	available: boolean,
+	items: HeldSend[],
+	usedBytes: number,
+	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
+	maxLimitBytes?: number | null,
+};
+
+/**  What the holder settings show. */
+export type Holding_Serialize = {
+	/**  `false` on phones, tablets and the browser: only desktops hold. */
+	available: boolean,
+	items: HeldSend[],
+	usedBytes: number,
+	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
+	maxLimitBytes: number | null,
 };
 
 /**
@@ -812,6 +852,12 @@ export type SettingsPatch_Deserialize = {
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo?: string | null,
 	usageCounts?: boolean | null,
+	holdForMyDevices?: boolean | null,
+	holdForContacts?: boolean | null,
+	/**  1 GB up to free disk space. */
+	holdLimitBytes?: number | null,
+	/**  1 to 30. */
+	holdKeepDays?: number | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -826,6 +872,12 @@ export type SettingsPatch_Serialize = {
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo: string | null,
 	usageCounts: boolean | null,
+	holdForMyDevices: boolean | null,
+	holdForContacts: boolean | null,
+	/**  1 GB up to free disk space. */
+	holdLimitBytes: number | null,
+	/**  1 to 30. */
+	holdKeepDays: number | null,
 };
 
 export type Settings_Deserialize = {
@@ -845,6 +897,13 @@ export type Settings_Deserialize = {
 	 *  No thanks / off (`false`).
 	 */
 	usageCounts?: boolean | null,
+	/**  Desktops only: hold sends for the user's own devices while they're off. */
+	holdForMyDevices?: boolean,
+	/**  Desktops only: let contacts leave sends here for anyone. */
+	holdForContacts?: boolean,
+	/**  The storage limit shared by everyone this device holds for. */
+	holdLimitBytes?: number,
+	holdKeepDays?: number,
 };
 
 export type Settings_Serialize = {
@@ -864,6 +923,13 @@ export type Settings_Serialize = {
 	 *  No thanks / off (`false`).
 	 */
 	usageCounts: boolean | null,
+	/**  Desktops only: hold sends for the user's own devices while they're off. */
+	holdForMyDevices: boolean,
+	/**  Desktops only: let contacts leave sends here for anyone. */
+	holdForContacts: boolean,
+	/**  The storage limit shared by everyone this device holds for. */
+	holdLimitBytes: number,
+	holdKeepDays: number,
 };
 
 /**  One device in a contact's My devices, as they shared it. */

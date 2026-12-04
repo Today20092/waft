@@ -91,6 +91,12 @@ pub trait Platform: Send + Sync {
         None
     }
 
+    /// Free disk space where `data_dir` is, in bytes; `None` when unknown.
+    /// Caps the holder's storage limit.
+    fn free_space(&self) -> Option<u64> {
+        None
+    }
+
     /// Where `DownloadDir::Default` points.
     fn download_dir(&self) -> Option<PathBuf> {
         None

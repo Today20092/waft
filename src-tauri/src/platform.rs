@@ -390,6 +390,11 @@ impl Platform for AppPlatform {
         self.update_background();
     }
 
+    #[cfg(desktop)]
+    fn free_space(&self) -> Option<u64> {
+        fs4::available_space(&self.data_dir).ok()
+    }
+
     fn data_dir(&self) -> Option<PathBuf> {
         Some(self.data_dir.clone())
     }

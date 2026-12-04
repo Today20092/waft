@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { useFeedback } from '@/components/sections/FeedbackSheet'
+import { HoldingSettings } from '@/components/sections/HoldingSettings'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
 	applyUpdate,
@@ -324,6 +325,10 @@ export function SettingsPage() {
 		<ScreenShell title={t('settingsScreen.title')} nav="settings">
 			<Group label={t('settingsScreen.receiving')}>
 				<SettingsList rows={receiving} />
+			</Group>
+			{/* Temporary home until the Devices screen (store and forward, stage 1). */}
+			<Group label={t('holding.title')}>
+				<HoldingSettings settings={settings} />
 			</Group>
 			<Group label={t('settingsScreen.appearance')}>
 				<SettingsList

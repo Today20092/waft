@@ -17,6 +17,10 @@ const settings: Settings = {
 	autoAcceptFromMyDevices: true,
 	photo: null,
 	usageCounts: null,
+	holdForMyDevices: false,
+	holdForContacts: false,
+	holdLimitBytes: 10 * 2 ** 30,
+	holdKeepDays: 7,
 }
 
 describe('unwrap', () => {
