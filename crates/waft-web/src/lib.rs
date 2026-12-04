@@ -428,6 +428,8 @@ impl WaftCore {
                         .await,
                 ),
                 // The page describes its own `File`s; paths error here.
+                "holding" => settle(Ok(core.holding().await)),
+                "drop_held" => settle(core.drop_held(from_js::<String>(arg("id"))?).await),
                 "describe_paths" => settle(
                     core.describe_paths(from_js::<Vec<String>>(arg("paths"))?)
                         .await,

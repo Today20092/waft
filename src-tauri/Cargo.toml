@@ -54,6 +54,8 @@ tracing = { version = "0.1", features = ["log"] }
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 tauri-plugin-autostart = "2"
+# Free disk space, which caps the holder's storage limit.
+fs4 = "0.13"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 

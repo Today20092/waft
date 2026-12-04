@@ -52,6 +52,12 @@ async function openSettings(
 		checkForUpdate,
 		installUpdate,
 		openAtLogin: async () => false,
+		holding: async () => ({
+			available: false,
+			items: [],
+			usedBytes: 0,
+			maxLimitBytes: null,
+		}),
 		setOpenAtLogin,
 	} as unknown as WaftClient
 	render(

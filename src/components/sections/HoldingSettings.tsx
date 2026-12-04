@@ -1,0 +1,297 @@
+import { ArrowRightIcon } from '@phosphor-icons/react'
+import { useCallback, useEffect, useId, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { toastManager } from '@/components/ui/toast'
+import {
+	errorMessage,
+	type Holding,
+	type Settings,
+	type SettingsPatch,
+	useClient,
+	useContacts,
+} from '@/core'
+import { type MessageKey, useTranslation } from '@/i18n'
+import { formatFileSize } from '@/lib/format'
+
+const GB = 2 ** 30
+
+/** The three steps the picture shows for the switches that are on; `null` when both are off. */
+export function holdingPicture(
+	myDevices: boolean,
+	contacts: boolean
+): [MessageKey, MessageKey, MessageKey] | null {
+	if (!myDevices && !contacts) return null
+	return contacts && !myDevices
+		? [
+				'holding.pictureFromContact',
+				'holding.pictureHolds',
+				'holding.pictureToAnyone',
+			]
+		: [
+				'holding.pictureFromMine',
+				'holding.pictureHolds',
+				'holding.pictureToMine',
+			]
+}
+
+/** Whole GB, to one decimal under 10. */
+export const toGb = (bytes: number) => {
+	const gb = bytes / GB
+	return gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb)
+}
+
+/**
+ * Holder settings (store and forward): desktops keep sends for devices that are off.
+ * Shows nothing where holding is unavailable (phones, tablets, the browser).
+ */
+export function HoldingSettings({ settings }: { settings: Settings }) {
+	const { t } = useTranslation()
+	const client = useClient()
+	const [holding, setHolding] = useState<Holding>()
+
+	const reload = useCallback(
+		() => client.holding().then(setHolding, () => {}),
+		[client]
+	)
+	useEffect(() => {
+		reload()
+	}, [reload])
+
+	const fail = (e: unknown) =>
+		toastManager.add({
+			title: t('contacts.failed'),
+			description: errorMessage(e),
+			type: 'error',
+		})
+	const patch = (value: SettingsPatch) =>
+		void client.patchSettings(value).catch(fail)
+
+	if (!holding?.available) return null
+	const picture = holdingPicture(
+		settings.holdForMyDevices,
+		settings.holdForContacts
+	)
+	const maxGb = Math.floor((holding.maxLimitBytes ?? 1000 * GB) / GB)
+
+	return (
+		<div className="flex flex-col gap-3">
+			<figure className="m-0 rounded-3xl bg-muted/60 px-4 py-3.5">
+				{picture ? (
+					<ol className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-sm">
+						{picture.map((key, i) => (
+							<li key={key} className="flex items-center gap-2">
+								{i > 0 && (
+									<ArrowRightIcon
+										aria-hidden
+										className="size-4 text-muted-foreground"
+									/>
+								)}
+								{t(key)}
+							</li>
+						))}
+					</ol>
+				) : (
+					<p className="m-0 text-muted-foreground text-sm">
+						{t('holding.pictureOff')}
+					</p>
+				)}
+			</figure>
+
+			<div className="grid gap-3 sm:grid-cols-2">
+				<SwitchCard
+					label={t('holding.myDevices')}
+					hint={t('holding.myDevicesHint')}
+					on={settings.holdForMyDevices}
+					onChange={(on) => patch({ holdForMyDevices: on })}
+				/>
+				<SwitchCard
+					label={t('holding.contacts')}
+					hint={t('holding.contactsHint')}
+					on={settings.holdForContacts}
+					onChange={(on) => patch({ holdForContacts: on })}
+				/>
+			</div>
+			<p className="m-0 px-1 text-muted-foreground text-xs">
+				{t('holding.strangers')}
+			</p>
+
+			<div className="flex flex-col divide-y divide-border/60 rounded-3xl bg-muted/60">
+				<NumberRow
+					label={t('holding.limit')}
+					hint={t('holding.limitHint', { max: maxGb })}
+					unit="GB"
+					value={toGb(settings.holdLimitBytes)}
+					min={1}
+					max={maxGb}
+					onCommit={(gb) => patch({ holdLimitBytes: gb * GB })}
+				/>
+				<NumberRow
+					label={t('holding.keepFor')}
+					hint={t('holding.keepForHint')}
+					unit={t('holding.days')}
+					value={settings.holdKeepDays}
+					min={1}
+					max={30}
+					onCommit={(days) => patch({ holdKeepDays: days })}
+				/>
+				<div className="px-4 py-3.5">
+					<p className="m-0 text-sm">
+						{t('holding.usage', {
+							used: toGb(holding.usedBytes),
+							limit: toGb(settings.holdLimitBytes),
+						})}
+					</p>
+					<progress
+						className="mt-2 h-1.5 w-full accent-primary"
+						value={holding.usedBytes}
+						max={settings.holdLimitBytes}
+						aria-label={t('holding.limit')}
+					/>
+				</div>
+			</div>
+
+			<HeldList
+				holding={holding}
+				onDrop={(id) => client.dropHeld(id).then(reload, fail)}
+			/>
+		</div>
+	)
+}
+
+/** What this desktop holds: who, size and expiry, each droppable. */
+function HeldList({
+	holding,
+	onDrop,
+}: {
+	holding: Holding
+	onDrop: (id: string) => void
+}) {
+	const { t } = useTranslation()
+	const { data: contacts } = useContacts()
+	const name = (id: string) =>
+		contacts?.find((c) => c.id === id)?.name ?? t('holding.unknownDevice')
+	return (
+		<section className="flex flex-col gap-2">
+			<h3 className="m-0 px-1 font-medium text-sm">{t('holding.held')}</h3>
+			{holding.items.length === 0 ? (
+				<p className="m-0 px-1 text-muted-foreground text-sm">
+					{t('holding.empty')}
+				</p>
+			) : (
+				<ul className="m-0 flex list-none flex-col divide-y divide-border/60 rounded-3xl bg-muted/60 p-0">
+					{holding.items.map((h) => {
+						const who = { from: name(h.fromDevice), to: name(h.forDevice) }
+						return (
+							<li
+								key={`${h.id}-${h.forDevice}`}
+								className="flex items-center justify-between gap-3 px-4 py-3"
+							>
+								<span className="min-w-0">
+									<span className="block truncate text-sm">
+										{t('holding.entry', who)}
+									</span>
+									<span className="block text-muted-foreground text-xs">
+										{t('holding.expires', {
+											size: formatFileSize(h.size),
+											date: new Date(h.expiresAtMs).toLocaleDateString(),
+										})}
+									</span>
+								</span>
+								<Button
+									size="sm"
+									variant="outline"
+									className="rounded-full"
+									aria-label={t('holding.dropLabel', who)}
+									onClick={() => onDrop(h.id)}
+								>
+									{t('holding.drop')}
+								</Button>
+							</li>
+						)
+					})}
+				</ul>
+			)}
+		</section>
+	)
+}
+
+function SwitchCard({
+	label,
+	hint,
+	on,
+	onChange,
+}: {
+	label: string
+	hint: string
+	on: boolean
+	onChange: (on: boolean) => void
+}) {
+	const id = useId()
+	return (
+		<label
+			htmlFor={id}
+			className="flex cursor-pointer items-start justify-between gap-4 rounded-3xl border border-border/60 bg-muted/60 p-4 has-data-checked:border-primary"
+		>
+			<span className="min-w-0">
+				<span className="block font-medium">{label}</span>
+				<span className="block text-muted-foreground text-sm">{hint}</span>
+			</span>
+			<Switch id={id} checked={on} onCheckedChange={onChange} />
+		</label>
+	)
+}
+
+/** A number saved on blur or Enter; an out-of-range value snaps back. */
+function NumberRow({
+	label,
+	hint,
+	unit,
+	value,
+	min,
+	max,
+	onCommit,
+}: {
+	label: string
+	hint: string
+	unit: string
+	value: number
+	min: number
+	max: number
+	onCommit: (value: number) => void
+}) {
+	const id = useId()
+	const [draft, setDraft] = useState(String(value))
+	useEffect(() => setDraft(String(value)), [value])
+	const commit = () => {
+		const n = Number(draft)
+		if (Number.isInteger(n) && n >= min && n <= max) {
+			if (n !== value) onCommit(n)
+		} else setDraft(String(value))
+	}
+	return (
+		<div className="flex items-center justify-between gap-3 px-4 py-3.5">
+			<label htmlFor={id} className="min-w-0">
+				<span className="block font-medium text-sm">{label}</span>
+				<span className="block text-muted-foreground text-xs">{hint}</span>
+			</label>
+			<span className="flex shrink-0 items-center gap-2 text-sm">
+				<Input
+					id={id}
+					type="number"
+					inputMode="numeric"
+					min={min}
+					max={max}
+					step={1}
+					value={draft}
+					onChange={(e) => setDraft(e.currentTarget.value)}
+					onBlur={commit}
+					onKeyDown={(e) => e.key === 'Enter' && commit()}
+					className="w-20 rounded-xl"
+				/>
+				{unit}
+			</span>
+		</div>
+	)
+}
