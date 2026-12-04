@@ -2,11 +2,17 @@
 import FileGlyph from '@/components/ui/FileGlyph.astro'
 import Icon from '@/components/ui/Icon.astro'
 import type { IconName } from '@/data/icons'
+import { getLatestRelease } from '@/data/releaseCollection'
+import type { Platform } from '@/data/releases'
 import { site } from '@/data/site'
 
-// Each link starts at the releases page; the script below points it at the
-// newest release's file once GitHub answers. The ids match the script and the hero.
-const platforms: { id: string; name: string; note: string; icon: IconName }[] = [
+// Each link points at the newest release's file as of this build; the script below
+// re-checks GitHub so a newer release wins before the next deploy. The ids match the hero.
+const latest = await getLatestRelease()
+const releaseNote = latest
+	? `Free and open source. ${latest.prerelease ? 'Latest preview' : 'Latest version'}: v${latest.version}.`
+	: 'Free and open source. Pick your device.'
+const platforms: { id: Platform; name: string; note: string; icon: IconName }[] = [
 	{ id: 'windows', name: 'Windows', note: 'Installer (.exe)', icon: 'WindowsLogo' },
 	{ id: 'macos', name: 'macOS', note: 'Universal (.dmg)', icon: 'AppleLogo' },
 	{ id: 'linux', name: 'Linux', note: 'AppImage or .deb', icon: 'LinuxLogo' },
@@ -14,16 +20,16 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 ]
 ---
 
-<section class="wide section last" id="download" aria-labelledby="download-title">
+<section class="wide section" id="download" aria-labelledby="download-title">
 	<div class="section-head">
 		<h2 id="download-title">Get Waft</h2>
-		<p class="text-muted-foreground" data-release>Free and open source. Pick your device.</p>
+		<p class="text-muted-foreground" data-release>{releaseNote}</p>
 	</div>
 	<ul class="grid">
 		{
 			platforms.map((p) => (
 				<li>
-					<a class="card" href={site.releases} data-platform={p.id}>
+					<a class="card" href={latest?.downloads[p.id] ?? site.releases} data-platform={p.id}>
 						<Icon name={p.icon} class="os" />
 						<span class="name">{p.name}</span>
 						<span class="note text-muted-foreground">{p.note}</span>
@@ -54,33 +60,21 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 </section>
 
 <script>
-	import { site } from '@/data/site'
-
-	type Asset = { name: string; browser_download_url: string }
-	type Release = { tag_name: string; draft: boolean; prerelease: boolean; assets: Asset[] }
-
-	const pick: Record<string, (name: string) => boolean> = {
-		windows: (n) => n.endsWith('-setup.exe'),
-		android: (n) => n.endsWith('.apk'),
-		macos: (n) => n.endsWith('.dmg'),
-		linux: (n) => n.endsWith('.AppImage'),
-	}
+	import { downloadsOf, type GitHubRelease, type Platform, releasesApi } from '@/data/releases'
 
 	// Mark this device's card (the hero's script set data-os on <html>).
 	const os = document.documentElement.dataset.os
 	document.querySelector(`.card[data-platform="${os}"]`)?.classList.add('mine')
 
-	// The list, not /latest: /latest skips pre-releases, and the first builds are release candidates.
-	const api = site.releases.replace('github.com/', 'api.github.com/repos/')
-	fetch(`${api}?per_page=10`)
-		.then((r) => (r.ok ? (r.json() as Promise<Release[]>) : []))
+	fetch(`${releasesApi}?per_page=10`)
+		.then((r) => (r.ok ? (r.json() as Promise<GitHubRelease[]>) : []))
 		.then((releases) => {
 			const release = releases.find((r) => !r.draft && r.assets.length > 0)
 			if (!release) return
+			const downloads = downloadsOf(release.assets)
 			for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-platform]')) {
-				const match = pick[link.dataset.platform ?? '']
-				const asset = release.assets.find((a) => match?.(a.name))
-				if (asset) link.href = asset.browser_download_url
+				const url = downloads[link.dataset.platform as Platform]
+				if (url) link.href = url
 			}
 			const label = document.querySelector('[data-release]')
 			if (label)
@@ -90,9 +84,6 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 </script>
 
 <style>
-	.last {
-		padding-bottom: clamp(2.5rem, 6vw, 4rem);
-	}
 	.grid {
 		list-style: none;
 		padding: 0;

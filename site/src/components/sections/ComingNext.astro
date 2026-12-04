@@ -1,15 +1,20 @@
 ---
+import Icon from '@/components/ui/Icon.astro'
 import { site } from '@/data/site'
 ---
 
-<section class="wrap next" aria-labelledby="coming-next">
+<section class="panel next" aria-labelledby="coming-next">
 	<h2 id="coming-next">Coming next</h2>
 	<ul>
 		{
 			site.comingNext.map((item) => (
 				<li>
-					<strong>{item.title}.</strong> {item.detail}{' '}
-					<a href={`${site.repo}/issues/${item.issue}`}>Follow progress</a>
+					<h3>{item.title}</h3>
+					<p class="text-muted-foreground">{item.detail}</p>
+					<a class="text-link" href={`${site.repo}/issues/${item.issue}`}>
+						Follow progress
+						<Icon name="ArrowUpRight" />
+					</a>
 				</li>
 			))
 		}
@@ -18,21 +23,31 @@ import { site } from '@/data/site'
 
 <style>
 	.next {
-		margin-block: 3.5rem 1rem;
-		padding: 1.5rem 1.75rem;
-		box-sizing: border-box;
-		border-radius: var(--radius-2xl);
-		background: var(--surface-tint);
+		padding: 1.25rem 1.5rem 1.5rem;
 	}
 	h2 {
-		font-size: 1.375rem;
-		margin: 0 0 0.75rem;
+		font-size: 1.125rem;
+		font-weight: 800;
+		margin: 0 0 1rem;
 	}
 	ul {
+		list-style: none;
 		margin: 0;
-		padding-left: 1.2rem;
+		padding: 0;
+		display: grid;
+		gap: 1.25rem;
 	}
-	li + li {
-		margin-top: 0.5rem;
+	h3 {
+		margin: 0;
+		font-size: 1rem;
+		font-weight: 800;
+	}
+	p {
+		margin: 0.15rem 0 0.35rem;
+		font-size: 0.9375rem;
+		line-height: 1.45;
+	}
+	.text-link {
+		font-size: 0.9375rem;
 	}
 </style>

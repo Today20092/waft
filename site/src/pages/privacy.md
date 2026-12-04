@@ -1,0 +1,57 @@
+---
+
+layout: ../layouts/ProseLayout.astro
+title: Privacy policy
+description: What Waft collects and where your files go.
+updated: 3 December 2026
+---
+
+Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one, and its developer never receives your files or your contacts. It sends us something only when you choose to: a report you write, a crash report you agree to send, or an anonymous daily count you allow. This page covers the Waft apps for Windows, macOS, Linux and Android, the web version and this website.
+
+## Your files
+
+Files travel directly between the sending and receiving device, encrypted end to end. When the two devices can't reach each other directly, the encrypted traffic passes through a public relay server run by n0, the makers of the iroh networking library Waft uses. A relay forwards data it can't read and doesn't store it.
+
+If you send or receive with a Magic Wormhole code, the two sides meet through the public Magic Wormhole servers (relay.magic-wormhole.io and transit.magic-wormhole.io), which also see only encrypted data. Sending to a LocalSend device stays on your local network.
+
+## What stays on your device
+
+Your device name, profile photo, contacts, transfer history and settings are stored only on your device. Waft creates a device key so your contacts can recognise you; it's kept in your system's secure storage where one exists.
+
+## What other people see
+
+- People you've paired with see your name, your photo and when your device is online, so they can send to you.
+- If you're visible in Nearby, devices on the same local network can see your device name. You can limit this to contacts or turn it off in Settings.
+- Anyone with a share link you made can download what it shares until it expires.
+
+## Feedback and crash reports
+
+When you send feedback from the app or this website, we receive what you write, the kind of report, and the diagnostics shown in the form: app version, platform and system version, how your transfers connected (directly, through a relay, LocalSend or Magic Wormhole) and recent error codes. You can remove any of them before sending. Reports never include file names, contact names, device keys or your IP address.
+
+If Waft closes unexpectedly, it saves a short crash note on your device. The next time it opens, it asks whether to send it and shows exactly what would be sent. Nothing is sent unless you say yes.
+
+Reports are stored as issues in a private GitHub repository that only the developer can read. Some are later made public on usewaft.app/ideas, after anything personal is removed. If you leave an email address, it's stored separately from your report, used once to tell you when your request is done, and then deleted. Addresses that are never used are deleted after a year.
+
+## Anonymous daily count
+
+After your first transfer, Waft asks once whether it may send a tiny anonymous count each day. It sends nothing unless you tap Allow, and you can turn it off any time in Settings, which also shows exactly what is sent. The count holds your platform, the app version, whether it's the first count this week, and yesterday's number of finished and failed transfers and total data sent (rounded to 10 MB), split by how they connected. It has no ID, so counts can't be linked to each other or to you. We store only daily totals, never your IP address, and use them to see whether Waft works and to publish the numbers on usewaft.app/stats. The web version sends no count.
+
+## Permissions on Android
+
+Waft asks for access to the local network (to find nearby devices), notifications (to tell you about incoming files) and, when you choose to, files and photos you pick to send. It runs a background service only while it's set to stay reachable.
+
+## Updates
+
+The desktop app checks GitHub for a newer version when you open Settings. GitHub sees that request as it would any download.
+
+## This website
+
+usewaft.app is hosted on Cloudflare and sets no cookies. It counts visits to its pages with Cloudflare Web Analytics, which uses no cookies and doesn't follow you across sites. The web version's pages, where share links open, aren't counted. The feedback form uses Cloudflare Turnstile to tell people from bots. The download buttons ask GitHub for the latest release. Cloudflare and GitHub may keep standard server logs, such as IP addresses, under their own privacy policies.
+
+## Children
+
+Waft collects no personal data from anyone, including children. An email address you choose to leave with feedback is the only exception, and it's deleted as described above.
+
+## Changes and contact
+
+If this policy changes, the new version appears on this page with a new date. Questions: open an issue at [github.com/Today20092/waft/issues](https://github.com/Today20092/waft/issues).

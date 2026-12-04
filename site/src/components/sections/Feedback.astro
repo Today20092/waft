@@ -1,14 +1,10 @@
 ---
+import Icon from '@/components/ui/Icon.astro'
 import { site } from '@/data/site'
 ---
 
-<section class="wrap feedback">
-	<h1 id="feedback-title">Feedback</h1>
-	<p class="text-muted-foreground lede">
-		Something broken, or an idea? Tell us. No account needed, and we read every message.
-	</p>
-
-	<form id="feedback-form" aria-labelledby="feedback-title" data-api={site.feedbackApi} novalidate>
+<div class="feedback">
+	<form id="feedback-form" class="surface" aria-label="Feedback" data-api={site.feedbackApi} novalidate>
 		<fieldset>
 			<legend>What's it about?</legend>
 			<div class="kinds">
@@ -40,13 +36,43 @@ import { site } from '@/data/site'
 		<div class="cf-turnstile" data-sitekey={site.turnstileSiteKey}></div>
 
 		<p class="text-muted-foreground hint">
-			We only get what you type here. <a href="/privacy">What we receive</a>
+			We only get what you type here. <a href="/privacy#feedback-and-crash-reports">What we receive</a>
 		</p>
 
 		<button type="submit" class="button">Send</button>
 		<p id="feedback-status" role="status" class="status"></p>
 	</form>
-</section>
+
+	<aside class="other" aria-labelledby="other-title">
+		<h2 id="other-title">Other ways</h2>
+		<ul>
+			<li>
+				<Icon name="ChatCircleDots" weight="duotone" />
+				<div>
+					<h3>From the app</h3>
+					<p class="text-muted-foreground">
+						Settings → Help &amp; feedback, or tap “Report this” on a failed transfer. It adds the details we need to
+						fix it, and you can remove any of them.
+					</p>
+				</div>
+			</li>
+			<li>
+				<Icon name="ListBullets" weight="duotone" />
+				<div>
+					<h3><a href="/ideas">Ideas and fixes</a></h3>
+					<p class="text-muted-foreground">See what others have asked for, and where each one stands.</p>
+				</div>
+			</li>
+			<li>
+				<Icon name="GithubLogo" weight="duotone" />
+				<div>
+					<h3><a href={`${site.repo}/issues`}>GitHub issues</a></h3>
+					<p class="text-muted-foreground">Public, if you'd like to follow along or add details.</p>
+				</div>
+			</li>
+		</ul>
+	</aside>
+</div>
 
 <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 
@@ -107,20 +133,54 @@ import { site } from '@/data/site'
 
 <style>
 	.feedback {
-		padding-block: 2rem 4rem;
-	}
-	h1 {
-		font-size: 2.25rem;
-		margin: 0 0 0.25rem;
-	}
-	.lede {
-		margin: 0 0 2rem;
+		display: grid;
+		gap: 2.5rem;
+		align-items: start;
+		@media (min-width: 60rem) {
+			grid-template-columns: minmax(0, var(--measure)) 19rem;
+			justify-content: space-between;
+		}
 	}
 	form {
 		display: flex;
 		flex-direction: column;
 		gap: 1.5rem;
-		max-width: 36rem;
+		padding: clamp(1.25rem, 4vw, 2rem);
+		border-radius: var(--radius-3xl);
+	}
+	.other {
+		h2 {
+			margin: 0 0 1rem;
+			font-size: 1.125rem;
+			font-weight: 800;
+		}
+		ul {
+			list-style: none;
+			margin: 0;
+			padding: 0;
+			display: grid;
+			gap: 1.25rem;
+		}
+		li {
+			display: grid;
+			grid-template-columns: auto 1fr;
+			gap: 0.85rem;
+		}
+		.icon {
+			font-size: 1.5rem;
+			color: var(--primary);
+			margin-top: 0.1rem;
+		}
+		h3 {
+			margin: 0;
+			font-size: 1rem;
+			font-weight: 800;
+		}
+		p {
+			margin: 0.15rem 0 0;
+			font-size: 0.9375rem;
+			line-height: 1.5;
+		}
 	}
 	fieldset {
 		border: 0;

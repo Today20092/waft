@@ -3,39 +3,59 @@ import { site } from '@/data/site'
 
 // Tiles fill in from api.usewaft.app/stats in the browser (refreshed hourly there), so the
 // page never needs a redeploy to show new numbers. Each tile says "—" until it has one.
-const tiles = [
-	['users-daily', 'People using Waft yesterday'],
-	['users-weekly', 'People using Waft last week'],
-	['transfers-week', 'Transfers in the last 7 days'],
-	['transfers-total', 'Transfers so far'],
-	['bytes-week', 'Data moved in the last 7 days'],
-	['bytes-total', 'Data moved so far'],
-	['relay', 'Transfers that needed a relay'],
-	['downloads', 'Downloads'],
-	['visitors', 'Website visitors, last 7 days'],
-	['stars', 'GitHub stars'],
+const groups = [
+	{
+		title: 'People',
+		tiles: [
+			['users-daily', 'Using Waft yesterday'],
+			['users-weekly', 'Using Waft last week'],
+		],
+	},
+	{
+		title: 'Transfers',
+		tiles: [
+			['transfers-week', 'In the last 7 days'],
+			['transfers-total', 'So far'],
+			['relay', 'Needed a relay'],
+		],
+	},
+	{
+		title: 'Data moved',
+		tiles: [
+			['bytes-week', 'In the last 7 days'],
+			['bytes-total', 'So far'],
+		],
+	},
+	{
+		title: 'Around Waft',
+		tiles: [
+			['downloads', 'Downloads'],
+			['visitors', 'Website visitors, last 7 days'],
+			['stars', 'GitHub stars'],
+		],
+	},
 ] as const
 ---
 
-<section class="wrap stats" aria-labelledby="stats-title">
-	<h1 id="stats-title">Waft in numbers</h1>
-	<p class="text-muted-foreground lede">
-		Usage numbers come only from people who chose to send Waft's anonymous daily count, so the real numbers are
-		higher. Nothing here can identify anyone. <a href="/privacy">What the count contains</a>.
-	</p>
-	<dl class="tiles" data-stats={`${site.api}/stats`}>
-		{
-			tiles.map(([key, label]) => (
-				<div class="tile">
-					<dt>{label}</dt>
-					<dd data-stat={key}>—</dd>
-					<dd class="detail text-muted-foreground" data-detail={key} />
-				</div>
-			))
-		}
-	</dl>
-	<p class="text-muted-foreground updated" data-updated role="status"></p>
-</section>
+<div class="stats" data-stats={`${site.api}/stats`}>
+	{
+		groups.map((g, i) => (
+			<section class="group" aria-labelledby={`stats-${i}`}>
+				<h2 id={`stats-${i}`}>{g.title}</h2>
+				<dl class="tiles">
+					{g.tiles.map(([key, label]) => (
+						<div class="tile surface">
+							<dt>{label}</dt>
+							<dd data-stat={key}>—</dd>
+							<dd class="detail text-muted-foreground" data-detail={key} />
+						</div>
+					))}
+				</dl>
+			</section>
+		))
+	}
+</div>
+<p class="updated text-muted-foreground" data-updated role="status"></p>
 
 <script>
 	interface Stats {
@@ -122,45 +142,46 @@ const tiles = [
 
 <style>
 	.stats {
-		padding-top: 2rem;
+		display: grid;
+		gap: clamp(2rem, 4vw, 3rem);
 	}
-	h1 {
-		font-size: 2.25rem;
-		margin: 0 0 0.25rem;
-	}
-	.lede {
-		margin: 0 0 2rem;
-		max-width: 40rem;
+	h2 {
+		margin: 0 0 1rem;
+		font-size: 1.125rem;
+		font-weight: 800;
+		letter-spacing: -0.01em;
 	}
 	.tiles {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
-		gap: 0.75rem;
+		grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+		gap: 1rem;
 		margin: 0;
 	}
 	.tile {
-		padding: 1.1rem 1.25rem;
-		border-radius: var(--radius-2xl);
-		background: var(--surface-tint);
+		padding: 1.25rem 1.5rem 1.35rem;
 	}
 	dt {
-		font-size: 0.875rem;
+		font-size: 0.9375rem;
 		color: var(--muted-foreground);
 	}
 	dd:not(.detail) {
 		margin: 0.35rem 0 0;
-		font-size: 2rem;
-		font-weight: 700;
+		font-size: clamp(2rem, 3.5vw, 2.5rem);
+		font-weight: 800;
+		letter-spacing: -0.03em;
 		font-variant-numeric: tabular-nums;
-		line-height: 1.15;
+		line-height: 1.1;
 	}
 	.detail {
-		margin: 0.25rem 0 0;
-		font-size: 0.8125rem;
-		min-height: 1.2em;
+		margin: 0.35rem 0 0;
+		font-size: 0.875rem;
+		min-height: 1.4em;
 	}
 	.updated {
-		margin: 1.25rem 0 0;
+		margin: 2rem 0 0;
 		font-size: 0.875rem;
+		&:empty {
+			display: none;
+		}
 	}
 </style>

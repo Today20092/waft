@@ -1,8 +1,12 @@
 ---
 import Ideas from '@/components/sections/Ideas.astro'
-import BaseLayout from '@/layouts/BaseLayout.astro'
+import PageLayout from '@/layouts/PageLayout.astro'
 ---
 
-<BaseLayout title="Ideas and fixes" description="What people have asked Waft for, and where each one stands." wide>
+<PageLayout title="Ideas and fixes" description="What people have asked Waft for, and where each one stands.">
+	<Fragment slot="lede">
+		What people have asked for, and where each one stands. Something missing or broken? <a href="/feedback">Tell us</a>,
+		or use Settings → Help &amp; feedback in the app.
+	</Fragment>
 	<Ideas />
-</BaseLayout>
+</PageLayout>
