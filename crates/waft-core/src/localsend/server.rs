@@ -16,7 +16,7 @@ use iroh_blobs::api::TempTag;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc};
 
 use super::{API, Info, PORT, is_local, query, tls};
 use crate::Inner;
@@ -310,9 +310,9 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
     }
     // Listed first, so the question can name the sender.
     let device = inner.nearby.saw_localsend(&info, ip, proven);
-    let (answer, accepted) = oneshot::channel();
+    let (answer, mut accepted) = mpsc::channel(1);
     inner.receive_pushed(device, listing, answer, pushed);
-    let accepted = accepted.await.unwrap_or(false);
+    let accepted = accepted.recv().await.unwrap_or(false);
     let mut session = lock(&inner.localsend.session);
     match session.as_mut() {
         Some(s) if s.id == id && accepted && s.live() => {

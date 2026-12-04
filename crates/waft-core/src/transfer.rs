@@ -541,6 +541,73 @@ impl Transfers {
         self.change(id, TransferChange::Finished { outcome });
     }
 
+    /// Runs a receive from `Started` to `Finished`, the counterpart of
+    /// [`Self::run_legs`]: asks the user if `consent` says to (until the sender
+    /// is `gone`), hands the answer to `carry`, and turns its end into the
+    /// outcome. The Carrier's `carry` tells its sender the answer and, given a
+    /// place to save, fetches as one leg; a refused receive ends cancelled.
+    async fn run_receive<F>(
+        &self,
+        receive: Receive,
+        consent: Consent<'_>,
+        gone: impl Future,
+        carry: impl FnOnce(Option<ReceiveSink>, watch::Receiver<bool>) -> F,
+    ) where
+        F: Future<Output = End>,
+    {
+        let Receive {
+            id,
+            from,
+            items,
+            mut cancel,
+        } = receive;
+        let sink = match consent {
+            Consent::Given(sink) => Some(sink),
+            Consent::Auto(slot) => {
+                drop(slot);
+                Some(default_sink())
+            }
+            Consent::Ask { slot, sender } => {
+                let offer = IncomingOffer {
+                    id: id.clone(),
+                    from: ContactId(device_id(&from).unwrap_or_default().to_owned()),
+                    items,
+                    sender,
+                };
+                self.ask(offer, slot, gone, &mut cancel).await
+            }
+        };
+        let end = match sink {
+            Some(sink) => carry(Some(sink), cancel).await,
+            None => {
+                carry(None, cancel).await;
+                End::Cancelled
+            }
+        };
+        let outcome = outcome(&[(from, end)]);
+        self.change(&id, TransferChange::Finished { outcome });
+    }
+
+    /// Asks the user about `offer`.
+    /// `None`: declined, cancelled, or the sender gave up first (`gone`).
+    async fn ask(
+        &self,
+        offer: IncomingOffer,
+        slot: OfferSlot<'_>,
+        gone: impl Future,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Option<ReceiveSink> {
+        let answer = self.wait_answer(&offer.id);
+        // Now counted as waiting for an answer.
+        drop(slot);
+        self.events.emit(CoreEvent::IncomingOffer(offer));
+        tokio::select! {
+            a = answer => a.ok().flatten(),
+            _ = gone => None,
+            () = cancelled(cancel) => None,
+        }
+    }
+
     fn report(&self, id: &TransferId, with: &Recipient, step: Step) {
         let recipient = with.clone();
         match step {
@@ -791,32 +858,33 @@ impl Inner {
         .map_err(|_| CoreError::network("the sender didn't answer"))?
         .map_err(CoreError::network)?;
         let (items, total) = self.fetch_listing(&conn, ticket.hash()).await?;
-        let id = TransferId::random();
-        let cancel = self.transfers.begin(&id, Vec::new())?;
-        self.transfers.change(
-            &id,
-            TransferChange::Started {
-                direction: Direction::Receive,
-                items,
-                recipients: vec![Recipient::Link],
-            },
-        );
+        let receive = self.begin_receive(Recipient::Link, items)?;
+        let id = receive.id.clone();
         let (inner, task_id) = (self.clone(), id.clone());
         n0_future::task::spawn(async move {
-            let fetch = Fetch {
-                id: &task_id,
-                from: Recipient::Link,
-                root: ticket.hash(),
-                total,
-                conn: Some(conn),
-                fallback: None,
+            let (inner, id) = (&inner, &task_id);
+            let carry = |sink: Option<ReceiveSink>, cancel| async move {
+                let Some(sink) = sink else {
+                    return End::Cancelled;
+                };
+                let fetch = Fetch {
+                    id,
+                    from: Recipient::Link,
+                    root: ticket.hash(),
+                    total,
+                    conn: Some(conn),
+                    fallback: None,
+                };
+                let end = inner.receive_blobs(fetch, sink, &cancel, None).await;
+                endpoint.close().await;
+                end
             };
-            let end = inner.receive_blobs(fetch, sink, &cancel, None).await;
-            let outcome = outcome(&[(Recipient::Link, end)]);
-            endpoint.close().await;
+            let given = Consent::Given(sink);
+            let gone = std::future::pending::<()>();
             inner
                 .transfers
-                .change(&task_id, TransferChange::Finished { outcome });
+                .run_receive(receive, given, gone, carry)
+                .await;
         });
         Ok(id)
     }
@@ -840,37 +908,37 @@ impl Inner {
             top_level(listing.iter().map(|(name, size)| (name.as_str(), *size)))
                 .ok_or_else(|| CoreError::invalid("the sender's sizes don't add up"))?;
         self.check_room(&sink, incoming.room())?;
-        let id = TransferId::random();
-        let cancel = self.transfers.begin(&id, Vec::new())?;
-        let from = Recipient::Wormhole;
-        self.transfers.change(
-            &id,
-            TransferChange::Started {
-                direction: Direction::Receive,
-                items,
-                recipients: vec![from.clone()],
-            },
-        );
+        let receive = self.begin_receive(Recipient::Wormhole, items)?;
+        let id = receive.id.clone();
         let (inner, task_id) = (self.clone(), id.clone());
         n0_future::task::spawn(async move {
             let expected = (total, incoming.count());
-            let (inner, task_id, cancel) = (&inner, &task_id, &cancel);
-            let leg = |report: Reporter| async move {
-                let (to, mut pushed) = mpsc::channel(16);
-                let receiving = inner.accept_wormhole(incoming, to, &report);
-                // Saving ends the receive, once it has every file.
-                let saving =
-                    inner.save_pushed(task_id, expected, &mut pushed, sink, cancel, &report);
-                tokio::select! {
-                    ended = saving => ended,
-                    () = receiving => unreachable!("receiving never ends by itself"),
-                }
+            let (inner, task_id) = (&inner, &task_id);
+            let carry = |sink: Option<ReceiveSink>, cancel| async move {
+                let Some(sink) = sink else {
+                    return End::Cancelled;
+                };
+                let cancel = &cancel;
+                let leg = |report: Reporter| async move {
+                    let (to, mut pushed) = mpsc::channel(16);
+                    let receiving = inner.accept_wormhole(incoming, to, &report);
+                    // Saving ends the receive, once it has every file.
+                    let saving =
+                        inner.save_pushed(task_id, expected, &mut pushed, sink, cancel, &report);
+                    tokio::select! {
+                        ended = saving => ended,
+                        () = receiving => unreachable!("receiving never ends by itself"),
+                    }
+                };
+                let from = Recipient::Wormhole;
+                inner.transfers.run_leg(task_id, &from, leg).await
             };
-            let end = inner.transfers.run_leg(task_id, &from, leg).await;
-            let outcome = outcome(&[(from, end)]);
+            let given = Consent::Given(sink);
+            let gone = std::future::pending::<()>();
             inner
                 .transfers
-                .change(task_id, TransferChange::Finished { outcome });
+                .run_receive(receive, given, gone, carry)
+                .await;
         });
         Ok(id)
     }
@@ -971,78 +1039,84 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
-        // A local id: the sender's id names its own transfer, not this one.
-        let id = TransferId::random();
-        let Ok(mut cancel) = self.transfers.begin(&id, vec![peer.to_string()]) else {
+        let Ok(receive) = self.begin_receive(from.clone(), items) else {
             log::warn!("offer refused: couldn't start the receive");
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
-        let offered = items.clone();
+        let settings = self.settings.get();
+        let auto = contact.as_ref().is_some_and(|c| {
+            c.trusted || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
+        });
+        let consent = if auto {
+            Consent::Auto(slot)
+        } else {
+            Consent::Ask { slot, sender }
+        };
+        // The sender gives up by cancelling or going away.
+        let gone = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT);
+        let id = &receive.id.clone();
+        let carry = |sink: Option<ReceiveSink>, cancel| async move {
+            let Some(sink) = sink else {
+                let _ = wire::write(&mut send, &Reply::Refused).await;
+                return End::Cancelled;
+            };
+            let end = match wire::write(&mut send, &Reply::Accepted).await {
+                Ok(()) => {
+                    let fetch = Fetch {
+                        id,
+                        from,
+                        root,
+                        total,
+                        conn: None,
+                        fallback: Some((peer, addr)),
+                    };
+                    self.receive_blobs(fetch, sink, &cancel, Some(&mut send))
+                        .await
+                }
+                Err(error) => End::Failed(error),
+            };
+            let reply = match &end {
+                End::Done => Reply::Done,
+                // Fixed words: the error may name local paths or the user.
+                End::Failed(_) | End::Declined => Reply::Failed {
+                    reason: "failed".into(),
+                },
+                End::Cancelled | End::Expired => Reply::Failed {
+                    reason: RECEIVER_CANCELLED.into(),
+                },
+            };
+            let _ = wire::write(&mut send, &reply).await;
+            let _ = send.finish();
+            end
+        };
+        self.transfers
+            .run_receive(receive, consent, gone, carry)
+            .await;
+    }
+
+    /// Starts a receive from `from`: registers it, names the sender for History
+    /// and emits `Started`. [`Transfers::run_receive`] takes it from there.
+    fn begin_receive(&self, from: Recipient, items: Vec<ItemSummary>) -> Result<Receive> {
+        // A local id: an offer's sender names its own transfer with its own.
+        let id = TransferId::random();
+        let peers = device_id(&from).map(str::to_owned).into_iter().collect();
+        let cancel = self.transfers.begin(&id, peers)?;
         self.remember_peer_name(&id, std::slice::from_ref(&from));
         self.transfers.change(
             &id,
             TransferChange::Started {
                 direction: Direction::Receive,
-                items,
+                items: items.clone(),
                 recipients: vec![from.clone()],
             },
         );
-        let settings = self.settings.get();
-        let auto = contact.as_ref().is_some_and(|c| {
-            c.trusted || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
-        });
-        let sink = if auto {
-            drop(slot);
-            Some(default_sink())
-        } else {
-            // The sender gives up by cancelling or going away.
-            let gone = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT);
-            let offer = IncomingOffer {
-                id: id.clone(),
-                from: ContactId(peer.to_string()),
-                items: offered,
-                sender,
-            };
-            self.ask(offer, slot, gone, &mut cancel).await
-        };
-        let Some(sink) = sink else {
-            let _ = wire::write(&mut send, &Reply::Refused).await;
-            let outcome = outcome(&[(from, End::Cancelled)]);
-            self.transfers
-                .change(&id, TransferChange::Finished { outcome });
-            return;
-        };
-        let end = match wire::write(&mut send, &Reply::Accepted).await {
-            Ok(()) => {
-                let fetch = Fetch {
-                    id: &id,
-                    from: from.clone(),
-                    root,
-                    total,
-                    conn: None,
-                    fallback: Some((peer, addr)),
-                };
-                self.receive_blobs(fetch, sink, &cancel, Some(&mut send))
-                    .await
-            }
-            Err(error) => End::Failed(error),
-        };
-        let outcome = outcome(&[(from, end)]);
-        let reply = match &outcome {
-            TransferOutcome::Completed => Reply::Done,
-            // Fixed words: the error may name local paths or the user.
-            TransferOutcome::Failed { .. } => Reply::Failed {
-                reason: "failed".into(),
-            },
-            TransferOutcome::Cancelled | TransferOutcome::Expired => Reply::Failed {
-                reason: RECEIVER_CANCELLED.into(),
-            },
-        };
-        let _ = wire::write(&mut send, &reply).await;
-        let _ = send.finish();
-        self.transfers
-            .change(&id, TransferChange::Finished { outcome });
+        Ok(Receive {
+            id,
+            from,
+            items,
+            cancel,
+        })
     }
 
     /// Tells History who a one-device transfer is with, by name, while the
@@ -1063,26 +1137,6 @@ impl Inner {
         }
     }
 
-    /// Asks the user about `offer`.
-    /// `None`: declined, cancelled, or the sender gave up first (`gone`).
-    async fn ask(
-        &self,
-        offer: IncomingOffer,
-        slot: OfferSlot<'_>,
-        gone: impl Future,
-        cancel: &mut watch::Receiver<bool>,
-    ) -> Option<ReceiveSink> {
-        let answer = self.transfers.wait_answer(&offer.id);
-        // Now counted as waiting for an answer.
-        drop(slot);
-        self.events.emit(CoreEvent::IncomingOffer(offer));
-        tokio::select! {
-            a = answer => a.ok().flatten(),
-            _ = gone => None,
-            () = cancelled(cancel) => None,
-        }
-    }
-
     /// An offer a LocalSend device pushes. Asks the user (always: a LocalSend
     /// device can't be a contact), answers on `answer`, then saves the files
     /// the adapter receives like any other receive. Dropping `answer`'s
@@ -1092,7 +1146,7 @@ impl Inner {
         self: &Arc<Self>,
         from: String,
         files: Vec<(String, u64)>,
-        answer: oneshot::Sender<bool>,
+        answer: mpsc::Sender<bool>,
         pushed: mpsc::Receiver<Pushed>,
     ) {
         let inner = self.clone();
@@ -1104,76 +1158,59 @@ impl Inner {
         self: Arc<Self>,
         from: String,
         files: Vec<(String, u64)>,
-        mut answer: oneshot::Sender<bool>,
+        answer: mpsc::Sender<bool>,
         mut pushed: mpsc::Receiver<Pushed>,
     ) {
         // The server refuses sizes that overflow; this only double-checks.
         let Some((items, total)) =
             top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
         else {
-            let _ = answer.send(false);
+            let _ = answer.try_send(false);
             return;
         };
         let Some(slot) = self.transfers.reserve_offer(&from) else {
-            let _ = answer.send(false);
+            let _ = answer.try_send(false);
             return;
         };
-        let id = TransferId::random();
-        let Ok(mut cancel) = self.transfers.begin(&id, vec![from.clone()]) else {
-            let _ = answer.send(false);
+        let sender = self
+            .nearby
+            .list()
+            .into_iter()
+            .find(|d| d.id == from)
+            .map(|d| OfferSender {
+                name: d.name,
+                photo: d.photo,
+                known: false,
+            });
+        let recipient = Recipient::Nearby { device_id: from };
+        let Ok(receive) = self.begin_receive(recipient.clone(), items) else {
+            let _ = answer.try_send(false);
             return;
         };
-        let recipient = Recipient::Nearby {
-            device_id: from.clone(),
-        };
-        self.remember_peer_name(&id, std::slice::from_ref(&recipient));
-        self.transfers.change(
-            &id,
-            TransferChange::Started {
-                direction: Direction::Receive,
-                items: items.clone(),
-                recipients: vec![recipient.clone()],
-            },
-        );
-        let offer = IncomingOffer {
-            id: id.clone(),
-            from: ContactId(from.clone()),
-            items,
-            sender: self
-                .nearby
-                .list()
-                .into_iter()
-                .find(|d| d.id == from)
-                .map(|d| OfferSender {
-                    name: d.name,
-                    photo: d.photo,
-                    known: false,
-                }),
-        };
-        let sink = self.ask(offer, slot, answer.closed(), &mut cancel).await;
-        let end = match sink {
-            Some(sink) => match answer.send(true) {
-                Ok(()) => {
-                    let expected = (total, files.len());
-                    let (inner, on, pushed, cancel) = (&*self, &id, &mut pushed, &cancel);
-                    let leg = |report: Reporter| async move {
-                        report.report(Step::Route(Route::Local));
-                        inner
-                            .save_pushed(on, expected, pushed, sink, cancel, &report)
-                            .await
-                    };
-                    self.transfers.run_leg(&id, &recipient, leg).await
-                }
-                Err(_) => End::Cancelled,
-            },
-            None => {
-                let _ = answer.send(false);
-                End::Cancelled
+        let id = &receive.id.clone();
+        let (inner, answer, recipient) = (&*self, &answer, &recipient);
+        let carry = |sink: Option<ReceiveSink>, cancel| async move {
+            let Some(sink) = sink else {
+                let _ = answer.try_send(false);
+                return End::Cancelled;
+            };
+            if answer.try_send(true).is_err() {
+                return End::Cancelled;
             }
+            let expected = (total, files.len());
+            let (pushed, cancel) = (&mut pushed, &cancel);
+            let leg = |report: Reporter| async move {
+                report.report(Step::Route(Route::Local));
+                inner
+                    .save_pushed(id, expected, pushed, sink, cancel, &report)
+                    .await
+            };
+            inner.transfers.run_leg(id, recipient, leg).await
         };
-        let outcome = outcome(&[(recipient, end)]);
+        let consent = Consent::Ask { slot, sender };
         self.transfers
-            .change(&id, TransferChange::Finished { outcome });
+            .run_receive(receive, consent, answer.closed(), carry)
+            .await;
     }
 
     /// A pushed receive's leg (LocalSend, Wormhole): collects `count` pushed
@@ -1579,6 +1616,36 @@ fn top_level<'a>(
     Some((items, total))
 }
 
+/// A receive that has emitted `Started`, for [`Transfers::run_receive`] to finish.
+struct Receive {
+    id: TransferId,
+    from: Recipient,
+    items: Vec<ItemSummary>,
+    cancel: watch::Receiver<bool>,
+}
+
+/// Whether a receive asks the user first, and where it saves otherwise.
+enum Consent<'a> {
+    /// A link or code: whoever opened it already chose, and where to.
+    Given(ReceiveSink),
+    /// A trusted contact or my own device: into the default place, unasked.
+    Auto(OfferSlot<'a>),
+    /// Ask, showing `sender`; `slot` holds the offer's place until it waits.
+    Ask {
+        slot: OfferSlot<'a>,
+        sender: Option<OfferSender>,
+    },
+}
+
+/// The device a Recipient names; `None` for a link or a Wormhole code.
+fn device_id(recipient: &Recipient) -> Option<&str> {
+    match recipient {
+        Recipient::Contact { id } => Some(&id.0),
+        Recipient::Nearby { device_id } => Some(device_id),
+        Recipient::Link | Recipient::Wormhole => None,
+    }
+}
+
 /// An offer worth asking about, with what its collection really holds.
 struct CheckedOffer {
     from: Recipient,
@@ -1939,6 +2006,169 @@ mod tests {
             states(&changes(&mut rx), &from),
             [RecipientState::Transferring]
         );
+    }
+
+    /// A receive from `from` as `begin_receive` leaves it: running, `Started` out.
+    fn started(transfers: &Transfers, id: &TransferId, from: &Recipient) -> Receive {
+        let cancel = transfers.begin(id, vec![]).unwrap();
+        let items = vec![ItemSummary {
+            name: "a.txt".into(),
+            size: 3,
+        }];
+        transfers.change(
+            id,
+            TransferChange::Started {
+                direction: Direction::Receive,
+                items: items.clone(),
+                recipients: vec![from.clone()],
+            },
+        );
+        Receive {
+            id: id.clone(),
+            from: from.clone(),
+            items,
+            cancel,
+        }
+    }
+
+    async fn asked(events: &mut tokio::sync::broadcast::Receiver<CoreEvent>) -> IncomingOffer {
+        loop {
+            if let CoreEvent::IncomingOffer(offer) = events.recv().await.unwrap() {
+                return offer;
+            }
+        }
+    }
+
+    /// Asks about a receive from "a", lets `meanwhile` act once the question is
+    /// out, and returns what the Carrier was handed and the changes emitted.
+    async fn ask_then(
+        meanwhile: impl AsyncFnOnce(&Transfers, &TransferId, IncomingOffer),
+        gone: impl Future,
+    ) -> (Option<Option<ReceiveSink>>, Vec<TransferChange>) {
+        let (transfers, mut rx, id) = offline();
+        let mut events = transfers.events.subscribe();
+        let receive = started(&transfers, &id, &nearby("a"));
+        let slot = transfers.reserve_offer("a").unwrap();
+        let handed = &Mutex::new(None);
+        // Says `Done` whatever it gets: a refusal must still end cancelled.
+        let carry = |sink, _| async move {
+            *lock(handed) = Some(sink);
+            End::Done
+        };
+        let consent = Consent::Ask { slot, sender: None };
+        let run = transfers.run_receive(receive, consent, gone, carry);
+        let act = async {
+            let offer = asked(&mut events).await;
+            meanwhile(&transfers, &id, offer).await;
+        };
+        tokio::join!(run, act);
+        assert!(!transfers.is_running(&id));
+        let handed = lock(handed).take();
+        (handed, changes(&mut rx))
+    }
+
+    #[tokio::test]
+    async fn a_declined_receive_tells_the_sender_and_is_cancelled() {
+        let decline = async |transfers: &Transfers, id: &TransferId, offer: IncomingOffer| {
+            assert_eq!(offer.from, ContactId("a".into()));
+            assert_eq!(offer.items.len(), 1);
+            transfers.respond(id, false).unwrap();
+        };
+        let (handed, changes) = ask_then(decline, std::future::pending::<()>()).await;
+        assert_eq!(handed, Some(None), "the sender hears no");
+        assert!(matches!(changes[0], TransferChange::Started { .. }));
+        assert_eq!(changes.len(), 2, "no leg ran: {changes:?}");
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_receive_cancelled_while_asking_is_cancelled() {
+        let cancel = async |transfers: &Transfers, id: &TransferId, _| {
+            transfers.cancel(id).unwrap();
+        };
+        let (handed, changes) = ask_then(cancel, std::future::pending::<()>()).await;
+        assert_eq!(handed, Some(None));
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_receive_whose_sender_leaves_while_asking_is_cancelled() {
+        let (leave, gone) = oneshot::channel::<()>();
+        let leave = async move |_: &Transfers, _: &TransferId, _| drop(leave);
+        let (handed, changes) = ask_then(leave, gone).await;
+        assert_eq!(handed, Some(None));
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn an_accepted_receive_whose_leg_fails_fails() {
+        let (transfers, mut rx, id) = offline();
+        let mut events = transfers.events.subscribe();
+        let from = nearby("a");
+        let receive = started(&transfers, &id, &from);
+        let slot = transfers.reserve_offer("a").unwrap();
+        let gone = CoreError::network("the sending device stopped");
+        let carry = |sink, _| {
+            let (transfers, id, from, gone) = (&transfers, &id, &from, gone.clone());
+            async move {
+                assert_eq!(sink, Some(default_sink()));
+                let leg = |report: Reporter| async move {
+                    report.report(Step::Transferring);
+                    Err(gone.into())
+                };
+                transfers.run_leg(id, from, leg).await
+            }
+        };
+        let consent = Consent::Ask { slot, sender: None };
+        let run = transfers.run_receive(receive, consent, std::future::pending::<()>(), carry);
+        let accept = async {
+            asked(&mut events).await;
+            transfers.respond(&id, true).unwrap();
+        };
+        tokio::join!(run, accept);
+        let changes = changes(&mut rx);
+        let failed = RecipientState::Failed {
+            error: gone.clone(),
+        };
+        assert_eq!(
+            states(&changes, &from),
+            [RecipientState::Transferring, failed]
+        );
+        assert_eq!(
+            finished(&changes),
+            Some(&TransferOutcome::Failed { error: gone })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_link_or_trusted_receive_goes_ahead_without_asking() {
+        let (transfers, mut rx, id) = offline();
+        let mut events = transfers.events.subscribe();
+        let folder = ReceiveSink::Directory { path: "x".into() };
+        let receive = started(&transfers, &id, &Recipient::Link);
+        let given = Consent::Given(folder.clone());
+        let carry = |sink, _| async move {
+            assert_eq!(sink, Some(folder));
+            End::Done
+        };
+        let gone = std::future::pending::<()>();
+        transfers.run_receive(receive, given, gone, carry).await;
+        let changes = changes(&mut rx);
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Completed));
+
+        let id = TransferId("trusted".into());
+        let receive = started(&transfers, &id, &nearby("b"));
+        let auto = Consent::Auto(transfers.reserve_offer("b").unwrap());
+        let carry = |sink, _| async move {
+            assert_eq!(sink, Some(default_sink()));
+            End::Done
+        };
+        let gone = std::future::pending::<()>();
+        transfers.run_receive(receive, auto, gone, carry).await;
+        let asked = std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, CoreEvent::IncomingOffer(_)));
+        assert!(!asked);
+        assert!(transfers.reserve_offer("b").is_some(), "the slot is freed");
     }
 
     #[test]
