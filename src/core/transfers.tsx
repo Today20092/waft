@@ -1,48 +1,32 @@
-import { createContext, type ReactNode, useContext, useReducer } from 'react'
-import { useCoreEvents } from './react'
+import {
+	createContext,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useReducer,
+} from 'react'
+import { useClient } from './react'
 import type {
-	Direction,
-	ItemSummary,
 	Recipient,
-	RecipientState,
-	Route,
 	TransferEvent,
 	TransferId,
-	TransferOutcome,
+	TransferStatus,
 } from './types'
 
-/** Everything the UI knows about one transfer, folded from its events. */
-export type TransferView = {
-	id: TransferId
-	direction: Direction
-	items: ItemSummary[]
-	recipients: Recipient[]
-	done: number
-	total: number
-	/** Per recipient, keyed by {@link recipientKey}. */
-	states: Record<string, RecipientState>
-	/** Bytes moved per recipient; `done`/`total` above are their sums. */
-	progress: Record<string, { done: number; total: number }>
-	/** How bytes travel per recipient; `route` is the latest of them. */
-	routes: Record<string, Route>
-	route?: Route
-	/** When the transfer started, from the UI's clock. */
+/** A transfer as the core reports it, plus what the UI measures itself. */
+export type TransferView = TransferStatus & {
+	/** When the UI first saw the transfer, from its clock. */
 	startedAtMs: number
 	/** Recent speed in bytes per second, smoothed; 0 until bytes move. */
 	bytesPerSecond: number
 	/** When the last progress event arrived. */
 	progressAtMs?: number
-	link?: string
-	/** When the link stops working (ms since the epoch). */
-	linkExpiresAtMs?: number
-	/** The Wormhole code a code share waits on. */
-	wormholeCode?: string
-	outcome?: TransferOutcome
 }
 
 export type Transfers = Record<TransferId, TransferView>
 
-/** A stable key for a recipient, for maps and React keys. */
+/** A stable key for a recipient, for maps and React keys. The core keys
+ * `states`, `progress` and `routes` the same way. */
 export function recipientKey(recipient: Recipient): string {
 	return recipient.kind === 'contact'
 		? `contact:${recipient.id}`
@@ -51,116 +35,101 @@ export function recipientKey(recipient: Recipient): string {
 			: recipient.kind
 }
 
-/** Applies one transfer event, received at `now`. Events for a transfer that never started are dropped. */
-export function applyTransferEvent(
+/** Takes the core's snapshot, received at `now`, keeping the UI's own measures. */
+export function applySnapshot(
+	transfers: Transfers,
+	snapshot: TransferStatus[],
+	now = Date.now()
+): Transfers {
+	return Object.fromEntries(
+		snapshot.map((status) => {
+			const seen = transfers[status.id]
+			return [
+				status.id,
+				{
+					...status,
+					startedAtMs: seen?.startedAtMs ?? now,
+					bytesPerSecond: seen?.bytesPerSecond ?? 0,
+					progressAtMs: seen?.progressAtMs,
+				},
+			]
+		})
+	)
+}
+
+/** Applies a progress event, received at `now`, and measures speed. Progress
+ * stays a delta because it is too frequent for whole snapshots. */
+export function applyProgress(
 	transfers: Transfers,
 	{ id, change }: TransferEvent,
 	now = Date.now()
 ): Transfers {
-	if (change.kind === 'started') {
-		return {
-			...transfers,
-			[id]: {
-				id,
-				direction: change.direction,
-				items: change.items,
-				recipients: change.recipients,
-				done: 0,
-				total: change.items.reduce((sum, item) => sum + item.size, 0),
-				states: {},
-				progress: {},
-				routes: {},
-				startedAtMs: now,
-				bytesPerSecond: 0,
-			},
-		}
-	}
 	const current = transfers[id]
-	if (!current) return transfers
-	let next: TransferView
-	switch (change.kind) {
-		case 'progress': {
-			const progress = {
-				...current.progress,
-				[recipientKey(change.recipient)]: {
-					done: change.done,
-					total: change.total,
-				},
-			}
-			const all = Object.values(progress)
-			const done = all.reduce((sum, p) => sum + p.done, 0)
-			const total = all.reduce((sum, p) => sum + p.total, 0)
-			const since = (now - (current.progressAtMs ?? current.startedAtMs)) / 1000
-			const rate = since > 0 ? (done - current.done) / since : 0
-			next = {
-				...current,
-				progress,
-				done,
-				total,
-				progressAtMs: now,
-				// Smooths bursty progress events into a readable speed.
-				bytesPerSecond: current.bytesPerSecond
-					? current.bytesPerSecond * 0.7 + Math.max(rate, 0) * 0.3
-					: Math.max(rate, 0),
-			}
-			break
-		}
-		case 'recipient':
-			next = {
-				...current,
-				states: {
-					...current.states,
-					[recipientKey(change.recipient)]: change.state,
-				},
-			}
-			break
-		case 'route':
-			next = {
-				...current,
-				route: change.route,
-				routes: {
-					...current.routes,
-					[recipientKey(change.recipient)]: change.route,
-				},
-			}
-			break
-		case 'linkReady':
-			next = {
-				...current,
-				link: change.url,
-				linkExpiresAtMs: change.expiresAtMs,
-			}
-			break
-		case 'wormholeCodeReady':
-			next = { ...current, wormholeCode: change.code }
-			break
-		case 'finished':
-			next = { ...current, outcome: change.outcome }
-			break
+	if (change.kind !== 'progress' || !current) return transfers
+	const progress = {
+		...current.progress,
+		[recipientKey(change.recipient)]: {
+			done: change.done,
+			total: change.total,
+		},
 	}
-	const all = { ...transfers, [id]: next }
-	if (change.kind !== 'finished') return all
-	// An app left open for weeks would otherwise keep every transfer; History has the rest.
-	const finished = Object.keys(all).filter((key) => all[key]?.outcome)
-	for (const key of finished.slice(0, -KEEP_FINISHED)) delete all[key]
-	return all
+	const all = Object.values(progress)
+	const done = all.reduce((sum, p) => sum + p.done, 0)
+	const total = all.reduce((sum, p) => sum + p.total, 0)
+	const since = (now - (current.progressAtMs ?? current.startedAtMs)) / 1000
+	const rate = Math.max(since > 0 ? (done - current.done) / since : 0, 0)
+	return {
+		...transfers,
+		[id]: {
+			...current,
+			progress,
+			done,
+			total,
+			progressAtMs: now,
+			// Smooths bursty progress events into a readable speed.
+			bytesPerSecond: current.bytesPerSecond
+				? current.bytesPerSecond * 0.7 + rate * 0.3
+				: rate,
+		},
+	}
 }
 
-/** Finished transfers kept in memory, newest first to stay. */
-export const KEEP_FINISHED = 100
+type Action =
+	| { snapshot: TransferStatus[]; at: number }
+	| { progress: TransferEvent; at: number }
 
 const TransfersContext = createContext<Transfers>({})
 
-/** Tracks every transfer for the app's lifetime, so progress survives route changes. */
+/** Keeps the core's transfers for the app's lifetime, so progress survives
+ * route changes, and asks for them again after a reload. */
 export function TransfersProvider({ children }: { children: ReactNode }) {
-	const [transfers, apply] = useReducer(
-		(state: Transfers, action: { event: TransferEvent; at: number }) =>
-			applyTransferEvent(state, action.event, action.at),
+	const client = useClient()
+	const [transfers, dispatch] = useReducer(
+		(state: Transfers, action: Action) =>
+			'snapshot' in action
+				? applySnapshot(state, action.snapshot, action.at)
+				: applyProgress(state, action.progress, action.at),
 		{}
 	)
-	useCoreEvents((event) => {
-		if (event.kind === 'transfer') apply({ event: event.data, at: Date.now() })
-	})
+	useEffect(() => {
+		// The getter's answer counts only until the first snapshot event, which is newer.
+		let fresh = true
+		const stop = client.onEvent((event) => {
+			if (event.kind === 'transfers') {
+				fresh = false
+				dispatch({ snapshot: event.data, at: Date.now() })
+			} else if (event.kind === 'transfer')
+				dispatch({ progress: event.data, at: Date.now() })
+		})
+		client.listTransfers().then(
+			(snapshot) => fresh && dispatch({ snapshot, at: Date.now() }),
+			() => {}
+		)
+		return () => {
+			fresh = false
+			stop()
+		}
+	}, [client])
 	return (
 		<TransfersContext.Provider value={transfers}>
 			{children}

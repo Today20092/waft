@@ -681,7 +681,7 @@ export function SendPage() {
 							linkTransfer?.link && (
 								<ShareLink
 									url={linkTransfer.link}
-									expiresAtMs={linkTransfer.linkExpiresAtMs}
+									expiresAtMs={linkTransfer.linkExpiresAtMs ?? undefined}
 									note={t('sendScreen.linkNote')}
 								/>
 							)

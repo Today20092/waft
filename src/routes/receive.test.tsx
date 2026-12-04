@@ -40,6 +40,7 @@ async function receiveFile(
 		},
 		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
 		listHistory: async () => [],
+		listTransfers: async () => [],
 		receive: async () => 't1',
 		revealInFolder,
 	} as unknown as WaftClient
@@ -61,22 +62,27 @@ async function receiveFile(
 	await settle()
 
 	const items = [{ name: 'a.txt', size: 5 }]
+	const outcome = { kind: 'completed' } as const
 	emit({
-		kind: 'transfer',
-		data: {
-			id: 't1',
-			change: {
-				kind: 'started',
+		kind: 'transfers',
+		data: [
+			{
+				id: 't1',
 				direction: 'receive',
 				items,
 				recipients: [],
+				done: 5,
+				total: 5,
+				states: {},
+				progress: {},
+				routes: {},
+				route: null,
+				link: null,
+				linkExpiresAtMs: null,
+				wormholeCode: null,
+				outcome,
 			},
-		},
-	})
-	const outcome = { kind: 'completed' } as const
-	emit({
-		kind: 'transfer',
-		data: { id: 't1', change: { kind: 'finished', outcome } },
+		],
 	})
 	emit({
 		kind: 'history',

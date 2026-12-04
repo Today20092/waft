@@ -20,7 +20,8 @@ export {
 	useUpdate,
 } from './react'
 export {
-	applyTransferEvent,
+	applyProgress,
+	applySnapshot,
 	recipientKey,
 	TransfersProvider,
 	type TransferView,

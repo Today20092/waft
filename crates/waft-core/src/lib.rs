@@ -37,7 +37,7 @@ use tokio::sync::broadcast;
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use error::{CoreError, Result};
-pub use event::CoreEvent;
+pub use event::{CoreEvent, Questions};
 pub use history::HistoryEntry;
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
@@ -50,9 +50,9 @@ pub use platform::{
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
-    Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
+    Bytes, Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
     ReceiveSink, Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent,
-    TransferId, TransferOutcome,
+    TransferId, TransferOutcome, TransferStatus,
 };
 pub use usage::UsageReport;
 
@@ -209,20 +209,30 @@ impl Core {
         self.inner.receive(offer, sink).await
     }
 
+    /// Running Transfers and the most recent finished ones, oldest first.
+    pub fn transfers(&self) -> Vec<TransferStatus> {
+        self.inner.transfers.statuses()
+    }
+
+    /// Every question waiting for the user: offers, pair requests, conflicts.
+    pub fn questions(&self) -> Questions {
+        self.inner.events.questions()
+    }
+
     /// Cancels a running transfer, or declines an incoming offer.
     pub fn cancel_transfer(&self, id: &TransferId) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.cancel(id)
     }
 
-    /// Accepts an `incomingOffer` into the Download folder (the browser's
+    /// Accepts an offer from `questions` into the Download folder (the browser's
     /// download in the browser), or declines it.
     pub fn respond_to_offer(&self, id: &TransferId, accept: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.respond(id, accept)
     }
 
-    /// Answers a `receiveConflict`: replace the old files, or keep both.
+    /// Answers a conflict from `questions`: replace the old files, or keep both.
     pub fn resolve_conflict(&self, transfer: &TransferId, replace: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.resolve_conflict(transfer, replace)

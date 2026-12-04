@@ -1,34 +1,39 @@
 import { describe, expect, it } from 'vitest'
-import { applyTransferEvent, type Contact, type Route } from '@/core'
+import { applyProgress, applySnapshot, type Contact, type Route } from '@/core'
 import { percent, routeStatus, timeAgo, toFace } from './format'
 
 function running(route: Route) {
-	let state = applyTransferEvent(
+	const link = { kind: 'link' } as const
+	let state = applySnapshot(
 		{},
-		{
-			id: 't',
-			change: {
-				kind: 'started',
+		[
+			{
+				id: 't',
 				direction: 'send',
 				items: [{ name: 'a', size: 100 * 1024 * 1024 }],
-				recipients: [{ kind: 'link' }],
+				recipients: [link],
+				done: 0,
+				total: 100 * 1024 * 1024,
+				states: {},
+				progress: {},
+				routes: { link: route },
+				route,
+				link: null,
+				linkExpiresAtMs: null,
+				wormholeCode: null,
+				outcome: null,
 			},
-		},
-		0
-	)
-	state = applyTransferEvent(
-		state,
-		{ id: 't', change: { kind: 'route', recipient: { kind: 'link' }, route } },
+		],
 		0
 	)
 	// 38 MB in the first second.
-	state = applyTransferEvent(
+	state = applyProgress(
 		state,
 		{
 			id: 't',
 			change: {
 				kind: 'progress',
-				recipient: { kind: 'link' },
+				recipient: link,
 				done: 38 * 1024 * 1024,
 				total: 1,
 			},
