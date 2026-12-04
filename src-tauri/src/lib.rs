@@ -139,23 +139,6 @@ async fn request_nearby_pair(core: CoreState<'_>, device_id: String) -> Result<(
 #[tauri::command]
 #[specta::specta]
 async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<SendItem>> {
-    // A picked Android folder is a tree URI: it goes as the files inside it.
-    #[cfg(target_os = "android")]
-    {
-        let mut items = Vec::new();
-        for path in paths {
-            if android::is_tree(&path) {
-                let files = tauri::async_runtime::spawn_blocking(move || android::list_tree(&path))
-                    .await
-                    .map_err(shell_error)??;
-                items.extend(files);
-            } else {
-                items.extend(core.describe_paths(vec![path]).await?);
-            }
-        }
-        Ok(items)
-    }
-    #[cfg(not(target_os = "android"))]
     core.describe_paths(paths).await
 }
 

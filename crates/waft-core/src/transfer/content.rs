@@ -1,7 +1,8 @@
 //! Content: what a send offers, imported into the store. Paths (a folder
-//! walks its files), Android descriptors and browser chunks go in; a
-//! collection root, its top-level items and a check that a file sent in place
-//! hasn't changed come out. The Outbox keeps a Content between tries.
+//! walks its files), folders the platform lists, Android descriptors and
+//! browser chunks go in; a collection root, its top-level items and a check
+//! that a file sent in place hasn't changed come out. The Outbox keeps a
+//! Content between tries.
 
 use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
@@ -53,9 +54,17 @@ impl Inner {
     pub(crate) async fn describe(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
         let mut items = Vec::with_capacity(paths.len());
         for path in paths {
-            let name = display_name(&path);
+            let mut name = display_name(&path);
             let source = ItemSource::Path { path };
             let (size, files) = match self.platform.read_item(source.clone()).await? {
+                ItemData::Folder {
+                    name: folder,
+                    files,
+                } => {
+                    name = folder;
+                    let size = files.iter().map(|f| f.size).sum();
+                    (size, Some(files.len() as u32))
+                }
                 ItemData::Bytes(bytes) => (bytes.len() as u64, None),
                 ItemData::Chunks { size, .. } => (size, None),
                 #[cfg(not(target_family = "wasm"))]
@@ -81,103 +90,42 @@ impl Inner {
     /// Reads every item through the Platform seam into the blob store.
     pub(crate) async fn import(&self, items: &[SendItem]) -> Result<Content> {
         let store = &self.node.store;
-        let mut collection = Collection::default();
-        let mut lease = self.transfers.leases.lease(store);
+        let mut add = Import {
+            store,
+            collection: Collection::default(),
+            lease: self.transfers.leases.lease(store),
+            referenced: Vec::new(),
+            chunked: 0,
+            seen: std::collections::HashSet::new(),
+        };
         let mut sizes: Vec<(String, u64)> = Vec::new();
-        let mut referenced = Vec::new();
-        let mut chunked = 0;
-        // Two items with one name (two picked "a.jpg"s, a provider folder with
-        // twins) would overwrite each other on arrival: later ones are numbered.
-        let mut seen = std::collections::HashSet::new();
         for item in items {
-            let name = item.name.trim();
-            if name.is_empty() || name.contains('\\') {
-                return Err(CoreError::invalid("an item needs a plain name"));
-            }
-            let name = &name
-                .split('/')
-                .map(crate::text::safe_name)
-                .collect::<Vec<_>>()
-                .join("/");
-            let mut unique = name.to_owned();
-            let mut n = 2;
-            while !seen.insert(unique.clone()) {
-                unique = numbered(name, n);
-                n += 1;
-            }
-            let name = unique.as_str();
-            let data = self.platform.read_item(item.source.clone()).await?;
-            // A file inside a picked folder (a browser `File`, an Android
-            // document) is named by its path ("Trip/a.jpg") and shows as one
-            // item, the folder. A path walks its own folder instead.
-            let top = if name.contains('/') {
-                if matches!(data, ItemData::Path(_)) {
-                    return Err(CoreError::invalid("an item needs a plain name"));
+            let name = add.unique(clean(&item.name)?);
+            let size = match self.platform.read_item(item.source.clone()).await? {
+                // Each file is opened only when its turn comes: thousands held
+                // open at once would run out of descriptors.
+                ItemData::Folder { files, .. } => {
+                    let mut size = 0;
+                    for file in files {
+                        let child = add.unique(format!("{name}/{}", clean(&file.name)?));
+                        let data = self.platform.read_item(file.source).await?;
+                        size += add.leaf(&child, data).await?;
+                    }
+                    size
                 }
-                safe_relative_path(name)?;
-                name.split('/').next().unwrap_or(name)
-            } else {
-                name
+                data => add.leaf(&name, data).await?,
             };
-            let mut size = 0;
-            match data {
-                ItemData::Bytes(bytes) => {
-                    size = bytes.len() as u64;
-                    let tag = store
-                        .add_bytes(bytes)
-                        .temp_tag()
-                        .await
-                        .map_err(CoreError::storage)?;
-                    collection.push(name.to_owned(), lease.add(tag));
-                }
-                ItemData::Chunks { size: len, chunks } => {
-                    // Only the browser streams chunks, into a store in wasm memory
-                    // (4 GiB at most, shared with everything else): cap the send.
-                    let streamed = chunked + len;
-                    if streamed > BROWSER_SEND_MAX {
-                        return Err(CoreError::invalid(
-                            "sends over 1.5 GB can't go from a browser; use the Waft app",
-                        ));
-                    }
-                    chunked = streamed;
-                    size = len;
-                    let tag = add_chunks(store, chunks).await?;
-                    collection.push(name.to_owned(), lease.add(tag));
-                }
-                #[cfg(not(target_family = "wasm"))]
-                ItemData::File(file) => {
-                    size = file.metadata().map_err(CoreError::platform)?.len();
-                    // A picked folder's files are copied in and closed: held open
-                    // for the whole send, thousands of them run out of descriptors.
-                    let in_place = match descriptor_path(&file) {
-                        Some(path) if !name.contains('/') => add_file(store, path).await.ok(),
-                        _ => None,
-                    };
-                    let hash = match in_place {
-                        Some(tag) => lease.add_read_through(tag, file),
-                        None => lease.add(add_open_file(store, file).await?),
-                    };
-                    collection.push(name.to_owned(), hash);
-                }
-                ItemData::Path(path) => {
-                    for (rel, file, len) in files_in(name, &path)? {
-                        let file = std::path::absolute(file).map_err(CoreError::platform)?;
-                        let before = stamp(&file);
-                        let tag = add_file(store, file.clone()).await?;
-                        referenced.push(Referenced {
-                            name: rel.clone(),
-                            path: file,
-                            stamp: before,
-                        });
-                        size += len;
-                        collection.push(rel, lease.add(tag));
-                    }
-                }
-            }
+            let top = name.split('/').next().unwrap_or(&name);
             sizes.push((top.to_owned(), size));
         }
         let (summaries, total) = top_level(sizes.iter().map(|(n, s)| (n.as_str(), *s)))
             .ok_or_else(|| CoreError::invalid("the files are too big to add up"))?;
+        let Import {
+            collection,
+            mut lease,
+            referenced,
+            ..
+        } = add;
         let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
         Ok(Content {
             root,
@@ -186,6 +134,117 @@ impl Inner {
             _lease: lease,
             referenced,
         })
+    }
+}
+
+/// An item's name made safe to write: `/`-separated plain parts.
+fn clean(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('\\') {
+        return Err(CoreError::invalid("an item needs a plain name"));
+    }
+    Ok(name
+        .split('/')
+        .map(crate::text::safe_name)
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
+/// A collection being filled, one file at a time.
+struct Import<'a> {
+    store: &'a iroh_blobs::api::Store,
+    collection: Collection,
+    lease: Lease,
+    referenced: Vec<Referenced>,
+    /// Bytes streamed in from the browser so far.
+    chunked: u64,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Import<'_> {
+    /// Two items with one name (two picked "a.jpg"s, a provider folder with
+    /// twins) would overwrite each other on arrival: later ones are numbered.
+    fn unique(&mut self, name: String) -> String {
+        let mut unique = name.clone();
+        let mut n = 2;
+        while !self.seen.insert(unique.clone()) {
+            unique = numbered(&name, n);
+            n += 1;
+        }
+        unique
+    }
+
+    /// Adds one opened item under `name`; returns its size.
+    async fn leaf(&mut self, name: &str, data: ItemData) -> Result<u64> {
+        let store = self.store;
+        // A file inside a folder the platform listed (an Android document, a
+        // browser `File`) is named by its path ("Trip/a.jpg"). A path walks
+        // its own folder instead.
+        if name.contains('/') {
+            if matches!(data, ItemData::Path(_)) {
+                return Err(CoreError::invalid("an item needs a plain name"));
+            }
+            safe_relative_path(name)?;
+        }
+        let mut size = 0;
+        match data {
+            ItemData::Folder { .. } => {
+                return Err(CoreError::invalid("a folder's files must be files"));
+            }
+            ItemData::Bytes(bytes) => {
+                size = bytes.len() as u64;
+                let tag = store
+                    .add_bytes(bytes)
+                    .temp_tag()
+                    .await
+                    .map_err(CoreError::storage)?;
+                self.collection.push(name.to_owned(), self.lease.add(tag));
+            }
+            ItemData::Chunks { size: len, chunks } => {
+                // Only the browser streams chunks, into a store in wasm memory
+                // (4 GiB at most, shared with everything else): cap the send.
+                let streamed = self.chunked + len;
+                if streamed > BROWSER_SEND_MAX {
+                    return Err(CoreError::invalid(
+                        "sends over 1.5 GB can't go from a browser; use the Waft app",
+                    ));
+                }
+                self.chunked = streamed;
+                size = len;
+                let tag = add_chunks(store, chunks).await?;
+                self.collection.push(name.to_owned(), self.lease.add(tag));
+            }
+            #[cfg(not(target_family = "wasm"))]
+            ItemData::File(file) => {
+                size = file.metadata().map_err(CoreError::platform)?.len();
+                // A picked folder's files are copied in and closed: held open
+                // for the whole send, thousands of them run out of descriptors.
+                let in_place = match descriptor_path(&file) {
+                    Some(path) if !name.contains('/') => add_file(store, path).await.ok(),
+                    _ => None,
+                };
+                let hash = match in_place {
+                    Some(tag) => self.lease.add_read_through(tag, file),
+                    None => self.lease.add(add_open_file(store, file).await?),
+                };
+                self.collection.push(name.to_owned(), hash);
+            }
+            ItemData::Path(path) => {
+                for (rel, file, len) in files_in(name, &path)? {
+                    let file = std::path::absolute(file).map_err(CoreError::platform)?;
+                    let before = stamp(&file);
+                    let tag = add_file(store, file.clone()).await?;
+                    self.referenced.push(Referenced {
+                        name: rel.clone(),
+                        path: file,
+                        stamp: before,
+                    });
+                    size += len;
+                    self.collection.push(rel, self.lease.add(tag));
+                }
+            }
+        }
+        Ok(size)
     }
 }
 

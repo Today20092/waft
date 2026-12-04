@@ -190,6 +190,22 @@ impl Platform for TestPlatform {
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
         Box::pin(async move {
             match source {
+                // `tree:<name>` stands in for an Android tree: a folder only
+                // the platform lists, of two `mem:` files.
+                ItemSource::Path { path } if path.starts_with("tree:") => {
+                    let file = |name: &str, text: &str| SendItem {
+                        name: name.into(),
+                        size: text.len() as u64,
+                        files: None,
+                        source: ItemSource::Path {
+                            path: format!("mem:{text}"),
+                        },
+                    };
+                    Ok(ItemData::Folder {
+                        name: path["tree:".len()..].into(),
+                        files: vec![file("a.txt", "aa"), file("sub/b.txt", "bbb")],
+                    })
+                }
                 // `mem:<text>` stands in for a browser `File`.
                 ItemSource::Path { path } => Ok(match path.strip_prefix("fd:") {
                     Some(path) => ItemData::File(std::fs::File::open(path).unwrap()),
@@ -1571,6 +1587,43 @@ async fn described_paths_carry_the_sizes_a_send_would() {
             .await
             .is_err()
     );
+    device.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_the_platform_lists_is_one_item() {
+    let device = Device::start("Alpha").await;
+    let tree = "tree:Trip".to_owned();
+    let items = device
+        .core
+        .describe_paths(vec![tree.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        items,
+        [SendItem {
+            name: "Trip".into(),
+            size: 5,
+            files: Some(2),
+            source: ItemSource::Path { path: tree },
+        }]
+    );
+    let content = device.core.inner.import(&items).await.unwrap();
+    assert_eq!(
+        content.items,
+        [ItemSummary {
+            name: "Trip".into(),
+            size: 5
+        }]
+    );
+    let collection = iroh_blobs::format::collection::Collection::load(
+        content.root,
+        &device.core.inner.node.store,
+    )
+    .await
+    .unwrap();
+    let names: Vec<_> = collection.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Trip/a.txt", "Trip/sub/b.txt"]);
     device.core.shutdown().await;
 }
 

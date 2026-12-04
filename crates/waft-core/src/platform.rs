@@ -13,7 +13,7 @@ use specta::Type;
 pub use n0_future::boxed::BoxFuture;
 
 use crate::error::{CoreError, Result};
-use crate::transfer::ItemSource;
+use crate::transfer::{ItemSource, SendItem};
 
 /// What sort of device this is, so others can show a phone apart from a laptop.
 /// Sent in the profile; a kind this version doesn't know reads as `Computer`.
@@ -53,7 +53,8 @@ pub trait Platform: Send + Sync {
     fn keep_alive(&self, active: bool);
 
     /// Opens an item to send. The default reads `ItemSource::Path` from the
-    /// filesystem; Android maps content URIs, the browser its `File` handles.
+    /// filesystem; Android maps content URIs and lists picked folders, the
+    /// browser its `File` and folder handles.
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
         Box::pin(async move {
             match source {
@@ -113,6 +114,10 @@ pub enum ItemData {
         size: u64,
         chunks: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
     },
+    /// A folder only the platform can list (an Android tree, a browser
+    /// folder): its name and its files, named by their path inside it
+    /// ("sub/a.jpg"). The core opens each file in turn through `read_item`.
+    Folder { name: String, files: Vec<SendItem> },
 }
 
 /// Received files on their way into a destination the host writes (the page,

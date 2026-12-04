@@ -196,16 +196,25 @@ pub fn is_tree(uri: &str) -> bool {
     uri.starts_with("content://") && uri.contains("/tree/") && !uri.contains("/document/")
 }
 
-/// The files inside a picked folder, named by their path under it
-/// ("Trip/sub/a.jpg") and read through their own document URIs.
-pub fn list_tree(uri: &str) -> waft_core::Result<Vec<SendItem>> {
-    let items = call::<Picked>("listTree", OpenArgs { uri })?.items;
-    if items.is_empty() {
-        return Err(CoreError::InvalidInput {
+/// A picked folder and the files inside it, named by their path under it
+/// ("sub/a.jpg") and read through their own document URIs.
+pub fn list_tree(uri: &str) -> waft_core::Result<waft_core::ItemData> {
+    let mut files = call::<Picked>("listTree", OpenArgs { uri })?.items;
+    // The plugin names each file from the folder down ("Trip/sub/a.jpg").
+    let name = files
+        .first()
+        .and_then(|f| f.name.split_once('/'))
+        .map(|(top, _)| top.to_owned())
+        .ok_or_else(|| CoreError::InvalidInput {
             reason: "that folder has no files in it".into(),
-        });
+        })?;
+    let top = format!("{name}/");
+    for file in &mut files {
+        if let Some(rel) = file.name.strip_prefix(&top) {
+            file.name = rel.to_owned();
+        }
     }
-    Ok(items)
+    Ok(waft_core::ItemData::Folder { name, files })
 }
 
 /// Shows what a receive saved: a file or picked folder in whatever app views

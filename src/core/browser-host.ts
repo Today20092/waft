@@ -4,7 +4,7 @@
 
 import { warnSavingToDownloads } from '@/components/sections/prepareSaveFolder'
 import { notificationText } from '@/i18n/notification'
-import { browserFile } from '@/lib/browser-files'
+import { type BrowserFolder, browserFile } from '@/lib/browser-files'
 import { type BrowserSink, createBrowserSink } from '@/lib/browser-save'
 import { request } from '@/lib/idb'
 import type { Notification as CoreNotification } from './bindings'
@@ -15,8 +15,8 @@ export type BrowserHost = {
 	storeSecret(name: string, secret: Uint8Array): void
 	notify(notification: CoreNotification): void
 	keepAlive(active: boolean): void
-	/** A picked or dropped `File`, by the handle in `ItemSource::Browser`. */
-	openFile(handle: number): File | undefined
+	/** A picked or dropped `File` or folder, by the handle in `ItemSource::Browser`. */
+	openFile(handle: number): File | BrowserFolder | undefined
 	/** Where a receive of `files` files writes. */
 	createSink(files: number): Promise<BrowserSink>
 }
