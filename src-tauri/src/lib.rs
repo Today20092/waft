@@ -578,10 +578,28 @@ pub fn run() {
                 data_dir,
                 separate,
             ));
-            let core = Arc::new(tauri::async_runtime::block_on(Core::start(
-                platform.clone(),
-                storage,
-            ))?);
+            let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
+            {
+                Ok(core) => Arc::new(core),
+                // Say why before quitting, instead of vanishing (a refused keychain on macOS).
+                #[cfg(desktop)]
+                Err(err) => {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    log::error!("could not start: {err}");
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(err.to_string())
+                        .title("Waft couldn't start")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+                #[cfg(mobile)]
+                Err(err) => return Err(err.into()),
+            };
             platform.set_presence(wants_presence(&core));
             usage::spawn(core.clone());
             // CI's iOS job compares this across a relaunch (the key must persist).
