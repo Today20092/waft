@@ -61,3 +61,7 @@ Cargo never deletes old builds, and each worktree builds its own copy of the wor
 - Building, installing, signing or testing on a phone: read `docs/android.md`, and use `scripts/android-debug.sh` (its `shot` step takes small screenshots).
 - Building or testing the iOS app: read `docs/ios.md`. There is no Mac: CI's `iOS` workflow builds for the Simulator with `scripts/ios-sim.sh` and uploads screenshots.
 - Changing the version, the release workflow or the desktop updater: read `docs/releasing.md`. The version changes only through `node scripts/release.mjs set <version>`.
+
+## Features and the website
+
+usewaft.app tracks every user-facing feature, so each one has a GitHub issue with a board label that moves with the work: `planned` when filed, `building` when its first PR opens, `done` once a release ships it (usewaft.app/ideas reads these labels). A release isn't finished until the site shows it: its `## What's new` bullets name the features it shipped, and the site deploys after publishing (`docs/releasing.md`).
