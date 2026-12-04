@@ -127,6 +127,18 @@ impl Platform for BrowserPlatform {
                     what: "that file (pick it again)".into(),
                 });
             }
+            // A picked folder: `{ name, files }`, its files under their own handles.
+            let get = |k: &str| js_sys::Reflect::get(&file, &k.into()).unwrap_or_default();
+            if js_sys::Array::is_array(&get("files")) {
+                return Ok(ItemData::Folder {
+                    name: get("name").as_string().unwrap_or_default(),
+                    files: serde_wasm_bindgen::from_value(get("files")).map_err(|e| {
+                        CoreError::InvalidInput {
+                            reason: e.to_string(),
+                        }
+                    })?,
+                });
+            }
             let size = js_sys::Reflect::get(&file, &"size".into())
                 .ok()
                 .and_then(|s| s.as_f64())

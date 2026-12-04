@@ -333,12 +333,11 @@ impl Platform for AppPlatform {
         use waft_core::{ItemData, ItemSource};
         Box::pin(async move {
             match source {
-                // `describe_paths` sends a picked folder as its files; a tree
-                // itself has no descriptor to open.
+                // A picked folder is a tree: the core opens its files in turn.
                 ItemSource::Path { path } if crate::android::is_tree(&path) => {
-                    Err(CoreError::InvalidInput {
-                        reason: "a folder is sent as the files in it".into(),
-                    })
+                    tauri::async_runtime::spawn_blocking(move || crate::android::list_tree(&path))
+                        .await
+                        .map_err(platform_error)?
                 }
                 ItemSource::Path { path } if path.starts_with("content://") => {
                     tauri::async_runtime::spawn_blocking(move || crate::android::open_file(&path))
