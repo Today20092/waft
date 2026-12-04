@@ -405,7 +405,10 @@ impl Nearby {
         };
         let mut listed = false;
         self.edit(|d| {
-            let full = d.len() >= MAX_DEVICES;
+            // Anyone can multicast made-up devices: LocalSend gets half the list,
+            // so a flood can't crowd out Waft devices found by mDNS.
+            let local_send = d.iter().filter(|d| d.app == NearbyApp::LocalSend).count();
+            let full = d.len() >= MAX_DEVICES || local_send >= MAX_DEVICES / 2;
             match d.iter_mut().find(|d| d.id == device.id) {
                 Some(old) => {
                     *old = device;
@@ -497,6 +500,27 @@ mod tests {
             nearby.asked(&id, None, true);
         }
         assert!(lock(&nearby.asked).len() <= MAX_ASKED);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn localsend_devices_fill_at_most_half_the_list() {
+        let nearby = Nearby::new(EventBus::new());
+        for i in 0..MAX_DEVICES {
+            let info = crate::localsend::Info {
+                alias: format!("fake {i}"),
+                version: "2.1".into(),
+                device_model: None,
+                device_type: None,
+                fingerprint: format!("f{i}"),
+                port: Some(53317),
+                protocol: Some("https".into()),
+                download: false,
+                announce: Some(true),
+            };
+            nearby.saw_localsend(&info, "192.168.1.66".parse().unwrap(), false);
+        }
+        assert_eq!(nearby.list().len(), MAX_DEVICES / 2);
     }
 
     #[cfg(not(target_family = "wasm"))]

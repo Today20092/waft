@@ -15,6 +15,11 @@ export function formatFileSize(bytes: number): string {
 	return `${unit === 0 ? Math.round(value) : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
 }
 
+/** Whole percent done, rounded down: 99.6% still reads 99 until it is done. */
+export function percent(done: number, total: number): number {
+	return total > 0 ? Math.floor((done / total) * 100) : 0
+}
+
 const KINDS = ['phone', 'tablet', 'browser'] as const
 
 /** A kind from a newer version, or none from an older one, reads as a computer. */

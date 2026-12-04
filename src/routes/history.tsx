@@ -28,7 +28,7 @@ import {
 	useTransfers,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { itemsTitle, routeLabel, toFace } from '@/lib/format'
+import { itemsTitle, percent, routeLabel, toFace } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal").
@@ -147,7 +147,7 @@ export function HistoryPage() {
 									recipients={[
 										{
 											contact: peerOf(v, devices, t),
-											value: v.total ? Math.floor((v.done / v.total) * 100) : 0,
+											value: percent(v.done, v.total),
 											status: itemsTitle(v.items),
 										},
 									]}

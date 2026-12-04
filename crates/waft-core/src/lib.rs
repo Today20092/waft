@@ -235,15 +235,11 @@ impl Core {
     }
 
     pub async fn pair_by_code(&self, code: &str) -> Result<Contact> {
-        let contact = self.inner.pair_by_code(code).await?;
-        self.inner.nearby.forget(&contact.id.0);
-        Ok(contact)
+        self.inner.pair_by_code(code).await
     }
 
     pub async fn pair_by_link(&self, link: &str) -> Result<Contact> {
-        let contact = self.inner.pair_by_link(link).await?;
-        self.inner.nearby.forget(&contact.id.0);
-        Ok(contact)
+        self.inner.pair_by_link(link).await
     }
 
     pub async fn create_invite_link(&self) -> Result<InviteLink> {
@@ -324,9 +320,7 @@ impl Core {
     /// Asks a Nearby device to pair. Resolves once both sides have answered.
     /// Only Waft devices can be paired: a LocalSend device gives `notPairable`.
     pub async fn request_nearby_pair(&self, device_id: &str) -> Result<()> {
-        let contact = self.inner.request_nearby_pair(device_id).await?;
-        self.inner.nearby.forget(&contact.id.0);
-        Ok(())
+        self.inner.request_nearby_pair(device_id).await.map(drop)
     }
 
     // Outbox

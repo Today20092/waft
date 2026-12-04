@@ -101,7 +101,7 @@ pub(crate) fn parse_code(text: &str) -> Option<Result<Code>> {
         });
     };
     let (code, query) = uri.split_once('?').unwrap_or((uri, ""));
-    let code = crate::localsend::percent_decode(code).filter(|c| is_code(c))?;
+    let code = crate::text::percent_decode(code).filter(|c| is_code(c))?;
     let mut mailbox = None;
     for (name, value) in crate::localsend::query(Some(query)) {
         match (name.as_str(), value.as_str()) {

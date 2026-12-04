@@ -44,6 +44,17 @@ impl Target {
         }
     }
 
+    /// Whether a folder stands at `name`: no file can replace it, so the file
+    /// is numbered instead of failing after the download.
+    fn is_folder(&self, name: &str) -> bool {
+        // shortcut: a *file* where an incoming folder goes ("Trip" vs "Trip/a.jpg")
+        // still fails at save; number the folder too if that comes up.
+        match self {
+            Self::Folder(dir) => in_folder(dir, name).is_ok_and(|path| path.is_dir()),
+            Self::Host { .. } => false,
+        }
+    }
+
     /// The host's sink, which a browser receive streams into.
     pub(crate) fn sink(&self) -> Option<&Arc<dyn FileSink>> {
         match self {
@@ -130,7 +141,7 @@ where
     let mut named = Vec::with_capacity(files.len());
     for (name, hash) in files {
         // A name an earlier file of this receive already has is numbered without asking.
-        let repeat = !claimed.insert(name.to_lowercase());
+        let repeat = !claimed.insert(name.to_lowercase()) || target.is_folder(&name);
         if !repeat && (replace || !taken.contains(&name)) {
             named.push((name, hash));
             continue;
@@ -354,6 +365,17 @@ mod tests {
         })
         .await;
         assert!(matches!(ended, Err(super::super::End::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn a_file_arriving_where_a_folder_stands_is_numbered_even_on_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Trip")).unwrap();
+        let folder = Target::Folder(dir.path().to_owned());
+        let named = names(&folder, files(&["Trip"]), |_| async { Ok(true) })
+            .await
+            .unwrap_or_else(|_| panic!("names failed"));
+        assert_eq!(named[0].0, "Trip (1)");
     }
 
     #[tokio::test]

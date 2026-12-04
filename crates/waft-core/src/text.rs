@@ -66,33 +66,27 @@ pub(crate) fn display_name(path: &str) -> String {
     if !path.starts_with("content://") {
         return last.to_owned();
     }
-    let decoded = percent_decode(last);
+    let decoded = percent_decode(last).unwrap_or_else(|| last.to_owned());
     let file = decoded.rsplit(['/', '\\', ':']).find(|p| !p.is_empty());
     file.unwrap_or(last).to_owned()
 }
 
-/// `%XX` escapes decoded; an escape that isn't valid is left as it is.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+/// Decodes percent escapes; `None` when one is malformed or the result isn't UTF-8.
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).and_then(|h| {
-            let h = std::str::from_utf8(h).ok()?;
-            u8::from_str_radix(h, 16).ok()
-        });
-        match (bytes[i], hex) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                i += 3;
-            }
-            (byte, _) => {
-                out.push(byte);
-                i += 1;
-            }
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 /// A PNG, JPEG or WebP base64 data URL of at most [`MAX_PHOTO_BYTES`].

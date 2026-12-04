@@ -3,6 +3,7 @@ package app.usewaft.android
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
@@ -27,6 +28,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -182,7 +184,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       nativeLinkOpened(url)
       return
     }
-    val uris = when (intent?.action) {
+    val shared = when (intent?.action) {
       Intent.ACTION_SEND ->
         listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
       Intent.ACTION_SEND_MULTIPLE ->
@@ -190,8 +192,13 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           .orEmpty()
       else -> return
     }
+    // Any app can send this intent: a file:// URI would be read with Waft's own
+    // permissions, its private files included. Real shares are content URIs.
+    val uris = shared.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
     // Picked one of my devices in the share sheet (Direct Share): send straight there.
+    // Only a shortcut Waft published counts, or any app could name any contact.
     val to = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+      ?.takeIf { id -> ShortcutManagerCompat.getDynamicShortcuts(activity).any { it.id == id } }
       ?.removePrefix(SHARE_PREFIX)
     // Handled: a configuration change must not deliver it again.
     intent.action = null
@@ -539,9 +546,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       ?: "application/octet-stream"
     return when {
       args.treeUri != null -> {
-        val tree = Uri.parse(args.treeUri)
-        var dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        for (folder in folders) dir = childFolder(tree, dir, folder)
+        val dir = folderAt(Uri.parse(args.treeUri), folders, create = true)
+          ?: error("could not create ${args.name}")
         DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
       }
       Build.VERSION.SDK_INT >= 29 -> {
@@ -636,9 +642,30 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** The document at `path` ("Trip/a.jpg") in `tree`, or null. */
   private fun find(tree: Uri, path: String): Uri? {
     val parts = path.split('/').filter { it.isNotEmpty() }
+    val dir = folderAt(tree, parts.dropLast(1), create = false) ?: return null
+    val name = parts.lastOrNull() ?: return dir
+    // shortcut: the file itself is still found by listing its folder, once per
+    // lookup; cache that listing if thousands of files in one folder stay slow.
+    return child(tree, dir, name, folder = false)
+  }
+
+  /**
+   * Folder documents by tree and path, for a minute: each file of a big received
+   * folder would otherwise list every folder above it again, three times.
+   */
+  private val folderCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Uri, Long>>()
+
+  /** The folder at `path` (["Trip", "sub"]) in `tree`, created when `create`, or null. */
+  private fun folderAt(tree: Uri, path: List<String>, create: Boolean): Uri? {
     var at = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-    for ((i, part) in parts.withIndex()) {
-      at = child(tree, at, part, folder = i < parts.size - 1) ?: return null
+    for (i in path.indices) {
+      val key = "$tree|" + path.subList(0, i + 1).joinToString("/")
+      val now = SystemClock.elapsedRealtime()
+      val cached = folderCache[key]?.takeIf { now - it.second < 60_000 }?.first
+      at = cached ?: run {
+        val next = if (create) childFolder(tree, at, path[i]) else child(tree, at, path[i], folder = true)
+        next?.also { folderCache[key] = it to now }
+      } ?: return null
     }
     return at
   }

@@ -49,7 +49,7 @@ Cargo never deletes old builds, and each worktree builds its own copy of the wor
 
 `pnpm install` turns on `.githooks/pre-push`, which runs `pnpm lint`, `pnpm typecheck`, `pnpm test` and `cargo fmt --all --check`. A red hook is a red CI run caught early: fix it, then push.
 
-- Rust: `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`. `localsend::loopback::an_announcement_is_listed_and_answered` fails now and then on Windows (multicast); rerun it alone before you chase it.
+- Rust: `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Browser core: `cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings` (test dependencies don't build for wasm, so no `--all-targets`). ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/llvm-ar.exe"`.
 - Browser build: `pnpm build:wasm` (or `pnpm build:web`) needs `wasm-bindgen` CLI **0.2.130**, matching the crate: `export WASM_BINDGEN=C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`. Delete `public/wasm` afterwards; it is build output.
 - App: `pnpm tauri dev`. A second instance on the same PC (two-device tests): a debug build with `WAFT_DATA_DIR=<empty folder>` gets its own state and device key and skips the single-instance guard.

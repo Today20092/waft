@@ -85,6 +85,20 @@ test('issue: user text is fenced, reply marker round-trips, email never appears'
 	assert.deepEqual(issue.labels, ['idea', 'from-site'])
 })
 
+test('issue: a huge report still fits GitHub and keeps its reply marker', () => {
+	const parsed = parseFeedback({
+		kind: 'crash',
+		source: 'app',
+		message: '~'.repeat(20_000),
+	})
+	assert.ok(parsed.ok)
+	if (!parsed.ok) return
+	const token = '123e4567-e89b-12d3-a456-426614174000'
+	const { body } = issueFor(parsed.value, token)
+	assert.ok(body.length <= 65_536, `${body.length}`)
+	assert.equal(findReplyToken(body), token)
+})
+
 test('ping: validates and re-rounds bytes', () => {
 	const base = {
 		platform: 'windows',

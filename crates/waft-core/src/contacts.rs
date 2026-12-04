@@ -370,6 +370,8 @@ impl Inner {
             contact.name = valid_name(&profile.name).unwrap_or_else(|_| "Device".into());
         }
         self.contacts.upsert(contact)?;
+        // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
+        self.nearby.forget(&id.0);
         self.keep_link(peer, conn, profile, dialed);
         self.contacts
             .get(&id)

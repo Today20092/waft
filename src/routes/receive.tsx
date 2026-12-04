@@ -35,7 +35,7 @@ import {
 	forgetSaveFolder,
 	saveFolderName,
 } from '@/lib/browser-save'
-import { formatFileSize, itemsTitle, routeStatus } from '@/lib/format'
+import { formatFileSize, itemsTitle, percent, routeStatus } from '@/lib/format'
 import { readClipboard } from '@/lib/invite'
 import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
@@ -292,7 +292,7 @@ export function ReceivePage() {
 	}
 
 	const p = transfer
-	const value = p && p.total > 0 ? Math.round((p.done / p.total) * 100) : 0
+	const value = p ? percent(p.done, p.total) : 0
 	return (
 		<ScreenShell
 			title={t('receiveScreen.receiving')}
