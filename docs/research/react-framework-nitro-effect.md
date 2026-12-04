@@ -6,12 +6,12 @@ Researched 2026-12-03. The question: "react exact vs nitro and what we have curr
 
 "React exact vs nitro" is the video's comparison: **Expo's Exact** vs **Margelo's Nitro UI**. Both are new native-app frameworks (React Native's space), not web frameworks, and neither is nitro.build.
 
-| Candidate | Verdict | Why, in one line |
-|---|---|---|
-| **Exact** (Expo) | **Not now** | Pre-1.0, no packaged release, Windows "early", and no React: adopting it means rewriting every screen in its own UI language. Worth watching, because it runs Rust natively and Waft's core is Rust. |
-| **Nitro UI** (Margelo) | **Never, for the current app** | iOS and Android only, so it cannot replace Tauri on desktop or the browser build. Waft has no React Native code to speed up. |
-| **Effect** (TypeScript) | **Not now** | Its strengths (typed errors, retries, resources, concurrency) are what `waft-core` already does in Rust. The TypeScript side is a thin view layer that would not use them. |
-| nitro.build (UnJS) | **Never, as things stand** | A server toolkit; Waft has no server and ships static assets. |
+| Candidate               | Verdict                        | Why, in one line                                                                                                                                                                                     |
+| ----------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Exact** (Expo)        | **Not now**                    | Pre-1.0, no packaged release, Windows "early", and no React: adopting it means rewriting every screen in its own UI language. Worth watching, because it runs Rust natively and Waft's core is Rust. |
+| **Nitro UI** (Margelo)  | **Never, for the current app** | iOS and Android only, so it cannot replace Tauri on desktop or the browser build. Waft has no React Native code to speed up.                                                                         |
+| **Effect** (TypeScript) | **Not now**                    | Its strengths (typed errors, retries, resources, concurrency) are what `waft-core` already does in Rust. The TypeScript side is a thin view layer that would not use them.                           |
+| nitro.build (UnJS)      | **Never, as things stand**     | A server toolkit; Waft has no server and ships static assets.                                                                                                                                        |
 
 All four are MIT, so licence is not a blocker for any of them.
 
@@ -64,12 +64,12 @@ It is **Exact**, Expo's new framework ([expo/exact](https://github.com/expo/exac
 
 Source: one chat app, built three times by a coding agent and measured on one iPhone 17 Pro in Release builds ([benchmark README](https://github.com/magrinj/rn-vs-exact-chat)):
 
-| Measure | React Native (Expo SDK 58) | Exact | Nitro UI 0.2.1 |
-|---|---|---|---|
-| Installed size | 54 MB | 37 MB | 25 MB |
-| Cold start, messages visible | 250 ms | 150 ms | 110 ms |
-| Idle memory | 53 → 62 MB | 20 → 23 MB | 57 → 62 MB |
-| Idle CPU | 2.8–3.0% | 2.9% | 1.4–1.5% |
+| Measure                      | React Native (Expo SDK 58) | Exact      | Nitro UI 0.2.1 |
+| ---------------------------- | -------------------------- | ---------- | -------------- |
+| Installed size               | 54 MB                      | 37 MB      | 25 MB          |
+| Cold start, messages visible | 250 ms                     | 150 ms     | 110 ms         |
+| Idle memory                  | 53 → 62 MB                 | 20 → 23 MB | 57 → 62 MB     |
+| Idle CPU                     | 2.8–3.0%                   | 2.9%       | 1.4–1.5%       |
 
 These are one-app, one-phone results, often from a single run. They compare mobile frameworks with each other; none of them measures a Tauri app.
 
@@ -91,10 +91,11 @@ So the TypeScript side displays state and forwards requests. There is no SSR, no
 **Status.** MIT; repo created 2026-11-02. "Exact is pre-1.0 and changes daily. There is no packaged release, API stability guarantee, or backwards-compatibility layer yet — you build from a checkout of this repository." Windows is "Early", with controls painted in Exact's own neutral look rather than Fluent. Out by design: "No JSX or React tier: Nothing runs JavaScript above the data seam." React Native plugins don't work ([README, "What works today"](https://github.com/expo/exact#what-works-today-and-what-doesnt-yet)). The quick start targets macOS on Apple Silicon; Windows supports the web dev loop and the Windows host ([README](https://github.com/expo/exact#readme)).
 
 **Against Waft.**
-- *Problem it solves:* one native UI per platform, fast cold starts, small web bundles. Waft's complaints are not about any of those today.
-- *The interesting part:* Rust data modules. In principle `waft-core` could sit behind Contract the way it sits behind specta today, and the shell would be native views instead of a webview. That is the only candidate here that fits Waft's Rust-first design.
-- *Cost:* rewrite all ~14,400 lines of React UI in Contract, drop coss/Base UI and motion, and replace Tauri's plugins (dialog, clipboard, updater, Android service). Windows, Waft's first platform, is the least finished host. Whether iroh runs inside an Exact Rust module on every host is unverified.
-- *Lock-in:* high. Contract is used by nothing else.
+
+- _Problem it solves:_ one native UI per platform, fast cold starts, small web bundles. Waft's complaints are not about any of those today.
+- _The interesting part:_ Rust data modules. In principle `waft-core` could sit behind Contract the way it sits behind specta today, and the shell would be native views instead of a webview. That is the only candidate here that fits Waft's Rust-first design.
+- _Cost:_ rewrite all ~14,400 lines of React UI in Contract, drop coss/Base UI and motion, and replace Tauri's plugins (dialog, clipboard, updater, Android service). Windows, Waft's first platform, is the least finished host. Whether iroh runs inside an Exact Rust module on every host is unverified.
+- _Lock-in:_ high. Contract is used by nothing else.
 
 **Verdict: not now.** What would change it: a tagged 1.0, Windows marked "Works", and a small spike showing `waft-core` (iroh plus Android networking) running as an Exact Rust module on Windows and Android.
 
@@ -105,9 +106,10 @@ So the TypeScript side displays state and forwards requests. There is no SSR, no
 **Status.** MIT; repo created 2026-09-16; npm `nitro-ui-core` is at 0.3.0 ([npm](https://www.npmjs.com/package/nitro-ui-core)). iOS builds need an Apple Silicon Mac with Xcode 27 ([README](https://github.com/margelo/nitro-ui#quick-start)). It has a migration skill for React Native and Expo apps.
 
 **Against Waft.**
-- *Problem it solves:* React Native's async render and bridge overhead. Waft does not use React Native.
-- *Platforms:* iOS and Android only. Waft ships Windows first, plus a browser build ([ADR 0001](../adr/0001-stack.md)). Nitro UI would add a second UI stack beside Tauri, not replace it.
-- *Reuse:* it is React, but its own components (`View`, `Text` from `nitro-ui-renderer`), not DOM. Waft's Tailwind + Base UI screens would not carry over. The Rust core would have to be wrapped in Swift/Kotlin Nitro modules.
+
+- _Problem it solves:_ React Native's async render and bridge overhead. Waft does not use React Native.
+- _Platforms:_ iOS and Android only. Waft ships Windows first, plus a browser build ([ADR 0001](../adr/0001-stack.md)). Nitro UI would add a second UI stack beside Tauri, not replace it.
+- _Reuse:_ it is React, but its own components (`View`, `Text` from `nitro-ui-renderer`), not DOM. Waft's Tailwind + Base UI screens would not carry over. The Rust core would have to be wrapped in Swift/Kotlin Nitro modules.
 
 **Verdict: never, for the current app.** What would change it: Waft dropping desktop and web to become a mobile-only app, or Tauri's Android/iOS support proving unworkable. Even then, compare it with Exact first, since Exact also covers desktop and web.
 
@@ -118,10 +120,11 @@ So the TypeScript side displays state and forwards requests. There is no SSR, no
 **Status.** MIT. **Effect 4.0** shipped as a ground-up rewrite on 2026-09-30; npm `effect@latest` is 4.2.0 (2026-12-02). The release reports a minimal program of 7.1 kB min+gzip (3.x: 35.6 kB) and a core package with zero external dependencies. 4.x gets bug fixes until Sep 2031. Some newer modules are still tagged `@stability unstable` or `experimental` ([Effect 4.0 release](https://effect.website/blog/releases/effect/40), [npm](https://www.npmjs.com/package/effect)).
 
 **Against Waft.**
-- *Problem it solves:* error handling, retries, cancellation and concurrency in TypeScript. In Waft those live in Rust: Outbox retries, transfer cancellation and typed `CoreError` are all in `waft-core` ([ADR 0003](../adr/0003-deep-modules-and-typed-bridge.md)). The TypeScript bridge already receives typed errors from specta.
-- *What's left for it:* `WaftClient` and the adapters (~1,950 lines in `src/core`). Wrapping promise calls in `Effect` there would add a layer without removing a bug class.
-- *Cost:* small bundle at the bottom, but the learning cost is the real price. Every contributor (and agent) has to read generator-style `Effect.gen` code, and it spreads across call sites.
-- *Lock-in:* moderate; once Effect types are on public signatures, removing it touches everything.
+
+- _Problem it solves:_ error handling, retries, cancellation and concurrency in TypeScript. In Waft those live in Rust: Outbox retries, transfer cancellation and typed `CoreError` are all in `waft-core` ([ADR 0003](../adr/0003-deep-modules-and-typed-bridge.md)). The TypeScript bridge already receives typed errors from specta.
+- _What's left for it:_ `WaftClient` and the adapters (~1,950 lines in `src/core`). Wrapping promise calls in `Effect` there would add a layer without removing a bug class.
+- _Cost:_ small bundle at the bottom, but the learning cost is the real price. Every contributor (and agent) has to read generator-style `Effect.gen` code, and it spreads across call sites.
+- _Lock-in:_ moderate; once Effect types are on public signatures, removing it touches everything.
 
 **Verdict: not now.** What would change it: Waft gaining real TypeScript logic, for example a server (signalling, push or a relay control plane on Workers) where Effect's HTTP, Schema and retry modules would carry their weight. Revisit then.
 
