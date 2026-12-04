@@ -1,6 +1,7 @@
 import { CheckIcon } from '@phosphor-icons/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { useFeedback } from '@/components/sections/FeedbackSheet'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
@@ -257,6 +258,7 @@ export function SettingsPage() {
 				type: 'error',
 			})
 		)
+	const [confirmClear, setConfirmClear] = useState(false)
 	const clearHistory = () =>
 		void client.clearHistory().then(
 			() =>
@@ -308,9 +310,12 @@ export function SettingsPage() {
 			on: settings.notifications,
 			onChange: async (on) => {
 				// The browser shows notifications only after the user allows them.
-				if (on && IS_WEB && 'Notification' in window)
-					await Notification.requestPermission()
-				patch({ notifications: on })
+				const refused =
+					on &&
+					IS_WEB &&
+					'Notification' in window &&
+					(await Notification.requestPermission()) !== 'granted'
+				patch({ notifications: on && !refused })
 			},
 		},
 	]
@@ -345,10 +350,18 @@ export function SettingsPage() {
 				<Button
 					variant="ghost"
 					className="self-start rounded-full text-destructive-foreground"
-					onClick={clearHistory}
+					onClick={() => setConfirmClear(true)}
 				>
 					{t('settingsScreen.clearHistory')}
 				</Button>
+				<ConfirmSheet
+					open={confirmClear}
+					onOpenChange={setConfirmClear}
+					title={t('settingsScreen.clearHistoryTitle')}
+					body={t('settingsScreen.clearHistoryBody')}
+					action={t('settingsScreen.clearHistory')}
+					onConfirm={clearHistory}
+				/>
 			</Group>
 			<Group label={t('settingsScreen.help')}>
 				<SettingsList

@@ -220,6 +220,9 @@ export const en = {
 	'contacts.blockTitle': 'Block {name}?',
 	'contacts.blockBody':
 		"They won't be able to send you files or see this device. You can unblock them from Contacts.",
+	'contacts.removeTitle': 'Remove {name}?',
+	'contacts.removeBody':
+		'Your nickname, favourite and settings for them are lost. To add them again, both devices must pair again.',
 	'contacts.blockedToast': '{name} blocked',
 	'contacts.unblockedToast': '{name} unblocked',
 	'contacts.sendTo': 'Send to {name}',
@@ -333,6 +336,9 @@ export const en = {
 	'settingsScreen.openAtLoginHint':
 		'Starts in the background when you sign in, ready to receive.',
 	'settingsScreen.clearHistory': 'Clear history',
+	'settingsScreen.clearHistoryTitle': 'Clear history?',
+	'settingsScreen.clearHistoryBody':
+		'Every sent and received transfer is removed from the list. Files you received stay where they were saved.',
 	'settingsScreen.historyCleared': 'History cleared',
 	'settingsScreen.about': 'About',
 	'settingsScreen.version': 'Version',

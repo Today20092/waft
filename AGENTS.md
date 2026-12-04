@@ -28,7 +28,7 @@ The brand thread owns `docs/brand/`, `README.md` and `src-tauri/icons/`: read th
 
 ## Deep modules
 
-Keep each module's interface small and its behaviour inside (ADR 0003). The core owns state: Outbox retries, History records itself from Transfer events, Settings persists itself; the UI only displays and asks. A new seam needs a second real adapter; otherwise call the code directly. Mark unbuilt paths `// TODO(waft): …` and return `CoreError::Unimplemented`.
+Keep each module's interface small and its behaviour inside (ADR 0003). The core owns state: Outbox retries, History records itself from Transfer events, Settings persists itself; the UI only displays and asks. A new seam needs a second real adapter; otherwise call the code directly. Mark unbuilt paths `// TODO(waft): …` and return `CoreError::Unimplemented`. Planning a refactor across modules: read `docs/architecture-backlog.md`.
 
 ## Typed bridge
 

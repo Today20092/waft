@@ -72,13 +72,8 @@ const items: Item[] = [
 	{ name: 'kids-beach.mov', kind: 'video', size: '412 MB' },
 	{ name: 'tickets.pdf', kind: 'file', size: '220 KB' },
 ]
-const sel = (editable = false) => (
-	<SelectionCard
-		title="1 folder, 3 files"
-		total="1.6 GB"
-		items={items}
-		editable={editable}
-	/>
+const sel = () => (
+	<SelectionCard title="1 folder, 3 files" total="1.6 GB" items={items} />
 )
 /** Primary action; its label morphs as the state changes (Send → Sending → Sent). */
 const P = (label: string) => (
@@ -217,7 +212,7 @@ export const flows: Flow[] = [
 							</>
 						}
 					>
-						{sel(true)}
+						{sel()}
 						<FaceRow
 							label="Send to"
 							contacts={everyone}
