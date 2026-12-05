@@ -256,7 +256,7 @@ impl Inner {
         conn: &Connection,
         root: Hash,
     ) -> Result<(Vec<ItemSummary>, u64)> {
-        let files = self.fetch_files(conn, root).await?;
+        let files = self.fetch_files(&self.node.inbox, conn, root).await?;
         top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
             .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
     }
@@ -264,10 +264,10 @@ impl Inner {
     /// Every file of a shared collection, with its verified size.
     pub(crate) async fn fetch_files(
         &self,
+        store: &iroh_blobs::api::Store,
         conn: &Connection,
         root: Hash,
     ) -> Result<Vec<(String, u64)>> {
-        let store = &self.node.store;
         let (seq, sizes) =
             iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
                 .await
@@ -337,7 +337,7 @@ impl Inner {
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
     ) -> Result<()> {
-        let store = &self.node.store;
+        let store = &self.node.inbox;
         let content = HashAndFormat::hash_seq(fetch.root);
         let conn = self.fetch_conn(fetch).await?;
         report.report(Step::Transferring);
@@ -593,7 +593,7 @@ impl Inner {
         tag: String,
     ) -> Result<()> {
         let conn = self.blob_conn(Some((from, addr))).await?;
-        let files = self.fetch_files(&conn, root).await?;
+        let files = self.fetch_files(&self.node.store, &conn, root).await?;
         if files.iter().map(|(_, s)| *s).sum::<u64>() != size {
             return Err(CoreError::invalid("the send isn't the size it said"));
         }

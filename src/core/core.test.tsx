@@ -21,6 +21,7 @@ const settings: Settings = {
 	holdForContacts: false,
 	holdLimitBytes: 10 * 2 ** 30,
 	holdKeepDays: 7,
+	heldDir: null,
 }
 
 describe('unwrap', () => {

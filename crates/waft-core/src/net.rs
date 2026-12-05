@@ -40,17 +40,32 @@ pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {
 
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
+    /// What peers fetch from: sends, held sends. Lives in the held-sends folder.
     pub(crate) store: Store,
+    /// What this device downloads for itself, then moves out. Never served.
+    /// The same store as `store` when there is only one (memory, missing folder).
+    pub(crate) inbox: Store,
+    /// `inbox` is `store`.
+    pub(crate) one_store: bool,
+    /// The chosen held-sends folder isn't there: holding pauses (issue #178).
+    pub(crate) held_missing: bool,
+    /// Where `store` lives on disk; `None` in memory.
+    pub(crate) store_dir: Option<std::path::PathBuf>,
     pub(crate) guests: Arc<Guests>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) mdns: Arc<mdns::Mdns>,
     router: Mutex<Option<Router>>,
-    /// Keeps the store's actor (and its runtime, for the file store) alive.
-    _store: Box<dyn std::any::Any + Send + Sync>,
+    /// Keeps the stores' actors (and their runtimes, for file stores) alive.
+    _stores: Vec<Box<dyn std::any::Any + Send + Sync>>,
 }
 
+/// The serving store's folder inside a chosen held-sends folder.
+pub(crate) const HELD_STORE: &str = "waft-blobs";
+
 impl Node {
-    pub(crate) async fn start(platform: &dyn Platform) -> Result<Self> {
+    /// `held_dir` is the chosen held-sends folder; `None` keeps the store in
+    /// the app's data folder.
+    pub(crate) async fn start(platform: &dyn Platform, held_dir: Option<&str>) -> Result<Self> {
         let secret = device_key(platform)?;
         // presets::N0 already holds the one pkarr publisher; don't add another.
         // Presence holds one control connection per contact; keep it from idling out.
@@ -70,15 +85,39 @@ impl Node {
             interval: GC_INTERVAL,
             add_protected: None,
         });
-        let (store, keep) = open_store(platform, gc).await?;
+        let data = platform.data_dir();
+        let (inbox, keep_inbox) =
+            open_store(data.as_ref().map(|d| d.join("inbox")), gc.clone()).await?;
+        // A chosen folder that isn't there (an unplugged drive) is never
+        // recreated: its held sends come back with it.
+        let (store_dir, held_missing) = match (held_dir, &data) {
+            (Some(dir), Some(_)) if std::path::Path::new(dir).is_dir() => {
+                (Some(std::path::Path::new(dir).join(HELD_STORE)), false)
+            }
+            (Some(_), Some(_)) => (None, true),
+            (_, data) => (data.as_ref().map(|d| d.join("blobs")), false),
+        };
+        let mut stores = vec![keep_inbox];
+        let (store, one_store) = match &store_dir {
+            Some(dir) => {
+                let (store, keep) = open_store(Some(dir.clone()), gc).await?;
+                stores.push(keep);
+                (store, false)
+            }
+            None => (inbox.clone(), true),
+        };
         Ok(Self {
             #[cfg(not(target_family = "wasm"))]
             mdns: mdns::Mdns::attach(&endpoint)?,
             endpoint,
             store,
+            inbox,
+            one_store,
+            held_missing,
+            store_dir,
             guests: Arc::new(Guests::default()),
             router: Mutex::new(None),
-            _store: keep,
+            _stores: stores,
         })
     }
 
@@ -109,17 +148,24 @@ impl Node {
             }
             None => self.endpoint.close().await,
         }
+        // Close the stores now, not when the last task lets go of them: a
+        // restart opens the same databases again at once.
+        let _ = self.store.shutdown().await;
+        if !self.one_store {
+            let _ = self.inbox.shutdown().await;
+        }
     }
 }
 
+/// A file store in `dir`, or one in memory without a `dir`.
 #[cfg(not(target_family = "wasm"))]
-async fn open_store(
-    platform: &dyn Platform,
+pub(crate) async fn open_store(
+    dir: Option<std::path::PathBuf>,
     gc: Option<GcConfig>,
 ) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
     use iroh_blobs::store::{fs, mem};
-    if let Some(dir) = platform.data_dir() {
-        let dir = std::path::absolute(dir.join("blobs")).map_err(CoreError::storage)?;
+    if let Some(dir) = dir {
+        let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
         std::fs::create_dir_all(&dir).map_err(CoreError::storage)?;
         let mut options = fs::options::Options::new(&dir);
         options.gc = gc;
@@ -133,8 +179,8 @@ async fn open_store(
 }
 
 #[cfg(target_family = "wasm")]
-async fn open_store(
-    _: &dyn Platform,
+pub(crate) async fn open_store(
+    _: Option<std::path::PathBuf>,
     gc: Option<GcConfig>,
 ) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
     use iroh_blobs::store::mem;

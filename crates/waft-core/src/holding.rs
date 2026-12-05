@@ -48,6 +48,9 @@ impl Inner {
     /// Whether this desktop holds a send from `from` for `for_device`, and
     /// for which group (decision 2). Strangers never get a yes.
     fn may_hold(&self, from: &str, for_device: &str) -> Option<HeldFor> {
+        if self.node.held_missing {
+            return None;
+        }
         self.holder_max()?;
         if for_device == self.node.device_id() {
             return None;
@@ -206,6 +209,10 @@ impl Inner {
     /// Offers one held send; on its end, drops it and queues the sender's notice.
     /// Tries the device it is for, then the recipient's others (decision 8).
     async fn deliver_held(&self, held: HeldSend) -> bool {
+        // Its data is on a drive that isn't there: wait for it.
+        if self.node.held_missing {
+            return false;
+        }
         let (Ok(root), Some(header)) = (
             held.id.parse::<Hash>(),
             self.held.header(&held.id, &held.for_device),

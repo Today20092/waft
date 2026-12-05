@@ -83,6 +83,9 @@ pub struct Settings {
     /// The storage limit shared by everyone this device holds for.
     pub hold_limit_bytes: u64,
     pub hold_keep_days: u32,
+    /// Desktops only: the folder held sends live in; `None` is the app's own
+    /// folder. Changed through `move_held_dir`, never a patch (issue #178).
+    pub held_dir: Option<String>,
 }
 
 pub(crate) const GB: u64 = 1 << 30;
@@ -105,6 +108,7 @@ impl Default for Settings {
             hold_for_contacts: false,
             hold_limit_bytes: 10 * GB,
             hold_keep_days: 7,
+            held_dir: None,
         }
     }
 }
@@ -241,6 +245,17 @@ impl SettingsStore {
         drop(current);
         self.events.emit(CoreEvent::Settings(next.clone()));
         Ok(next)
+    }
+
+    /// Records the held-sends folder once its sends are copied there; it takes
+    /// effect on the next start.
+    pub(crate) fn set_held_dir(&self, dir: Option<String>) -> Result<()> {
+        let mut current = lock(&self.current);
+        let mut next = current.clone();
+        next.held_dir = dir;
+        save_json(self.storage.as_ref(), KEY, &next)?;
+        *current = next;
+        Ok(())
     }
 }
 

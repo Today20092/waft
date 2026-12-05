@@ -362,6 +362,8 @@ export const en = {
 	'settingsScreen.autoAcceptHint':
 		'Files from your own devices arrive without asking.',
 	'settingsScreen.notifications': 'Notifications',
+	'settingsScreen.saveTo': 'Save received files to',
+	'settingsScreen.saveToOther': 'Other folder…',
 	'settingsScreen.permissions': 'Permissions',
 	'setup.title': 'Let Waft reach you',
 	'setup.description':
@@ -407,6 +409,18 @@ export const en = {
 	'holding.limitHint': 'Shared by everyone. 1 GB up to {max} GB free.',
 	'holding.keepFor': 'Keep for',
 	'holding.keepForHint': '1 to 30 days',
+	'holding.folder': 'Kept in',
+	'holding.folderDefault': 'Waft’s app folder',
+	'holding.folderChange': 'Change',
+	'holding.folderReset': 'Use default',
+	'holding.folderMoving': 'Moving…',
+	'holding.folderConfirmTitle': 'Move held sends to {folder}?',
+	'holding.folderConfirmBody':
+		'Waft copies what it holds there, then restarts. Sends running now stop and pick up again after.',
+	'holding.folderConfirm': 'Move and restart',
+	'holding.folderMissingTitle': '{folder} isn’t available',
+	'holding.folderMissingBody':
+		'Held sends are paused until it’s back. Nothing held is lost. Choosing another folder drops what’s on it.',
 	'holding.days': 'days',
 	'holding.usage': '{used} of {limit} GB used',
 	'holding.held': 'Held here',

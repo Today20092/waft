@@ -29,6 +29,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
+import { folderLabel } from '@/lib/format'
 import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
@@ -291,7 +292,34 @@ export function SettingsPage() {
 			</ScreenShell>
 		)
 
+	const saveTo = settings.downloadDir
+	const pickSaveFolder = async () => {
+		const path = await client.pickFolder().catch(() => null)
+		if (path) patch({ downloadDir: { kind: 'path', path } })
+	}
 	const receiving: Setting[] = [
+		// The browser saves where the Receive screen picks; desktop and Android here too.
+		...(IS_WEB
+			? []
+			: [
+					{
+						kind: 'choice',
+						label: t('settingsScreen.saveTo'),
+						value: saveTo.kind,
+						options: [
+							{ value: 'default', label: t('receiveScreen.downloads') },
+							...(saveTo.kind === 'path'
+								? [{ value: 'path', label: folderLabel(saveTo.path) }]
+								: []),
+							{ value: 'choose', label: t('settingsScreen.saveToOther') },
+						],
+						onChange: (value) => {
+							if (value === 'default')
+								patch({ downloadDir: { kind: 'default' } })
+							if (value === 'choose') void pickSaveFolder()
+						},
+					} satisfies Setting,
+				]),
 		{
 			kind: 'choice',
 			label: t('settingsScreen.discoverability'),
