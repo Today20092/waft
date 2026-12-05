@@ -2,9 +2,17 @@
 
 **Contact**: a paired device, mine or someone else's, that this device trusts by its device key. Can be renamed (locally), trusted (accepts without asking), blocked or forgotten. In code: `Contact`, `ContactKind`.
 
-**My device**: a Contact of kind `myDevice`: another device the same person owns. Listed first; files from it can arrive without asking.
+**My device**: a Contact of kind `myDevice`: another device the same person owns, confirmed on both devices (ADR 0011). Listed first; files from it can arrive without asking. In code: `ContactKind::MyDevice`, `MyDeviceRequest` while one side waits.
 
-**Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
+**My devices**: the group of a person's devices. It stays the same on every device in it: adding or removing a device on one changes it on all (`my_devices::Group`).
+
+**Shared devices**: a Person contact's My devices, as they shared them, so the Devices map can show them. Each says whether it holds sends (`holds`). In code: `SharedDevice`, `Contact.devices`.
+
+**People**: the tab that lists "Your devices" (My devices) first, then contacts; it replaces the Contacts and Devices tabs (ADR 0014).
+
+**Devices map**: People's picture of My devices and contacts' devices, with each link marked direct, relay or offline (`Contact.route`).
+
+**Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005, `0005-pake-pairing.md`). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
 
 **Invite link**: a one-time, expiring link that starts Pairing with this device. Not the same as a Link share, which sends files.
 
@@ -14,13 +22,25 @@
 
 **Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN. LocalSend devices see this device, and can send to it, only with `everyone`.
 
-**Transfer**: one send or receive of a set of items, identified by a `TransferId` from start to finish. Reports progress, per-Recipient state and Route through events, and ends with an outcome: completed, cancelled or failed.
+**Transfer**: one send or receive of a set of items, identified by a `TransferId` from start to finish. The core keeps a `TransferStatus` of each running and recently finished one and sends them all on every change (progress alone goes as a delta), and each ends with an outcome: completed, cancelled or failed.
+
+**Question**: something the core waits on the user for: an incoming offer, a pair request, or a receive conflict. The core keeps the open ones (`questions`) and sends them all whenever one opens or closes; the UI shows the oldest of each kind and answers with its command.
 
 **Recipient**: who a send goes to: a Contact, a Nearby device, a Link, or a Wormhole code.
 
-**Receive target**: where one receive's files land: a folder the core writes (desktop), or a `FileSink` the host writes (the page in the browser, Downloads or a picked folder on Android). The core asks it which names exist and decides, once for every host, what a taken name becomes: it asks keep both or replace (`receiveConflict`), and keep both saves "name (1).ext". In code: `transfer::Target`.
+**Receive target**: where one receive's files land: a folder the core writes (desktop), or a `FileSink` the host writes (the page in the browser, Downloads or a picked folder on Android). The core asks it which names exist and decides, once for every host, what a taken name becomes: it asks keep both or replace (`receiveConflict`), and keep both saves "name (1).ext". The UI names it with `ReceiveSink` (`downloadDir`, `directory`, `browser`); the core turns that into a `transfer::Target`. Names that differ only in case count as the same name.
+
+**Leg**: one Recipient's part of a send (or a receive's one sender). A Transfer to three Contacts runs three legs at once; their ends decide its outcome.
+
+**Carrier**: the protocol that moves one leg's bytes: iroh (Contacts, Nearby Waft devices, Links), LocalSend or Magic Wormhole (ADR 0009). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
+
+**Sealed send**: a send encrypted before it goes into the blob store, so a device can keep and serve it without reading it (ADR 0012). A signed header, sealed to each of the recipient's devices, carries the key and the real names; the recipient checks the sender's signature, never whoever served the bytes. In code: `seal`, `Content::sealed`.
+
+**Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; never for strangers. In code: `holding`, `HeldStore`.
+
+**Held send**: a sealed send a holder keeps for one device until it is delivered, expires, or is removed; the sender's Outbox shows it as held. In code: `HeldSend`, `OutboxState::Held`. When one of the sender's or recipient's own desktops takes it, a second own desktop keeps a copy too (`HeldSend.copies`), and another of the recipient's devices may collect it instead (`IncomingOffer.insteadOf`).
 
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 
@@ -29,3 +49,7 @@
 **Link/QR share**: a send to `Recipient::Link`: anyone with the URL (or its QR code) can receive, including in a browser. The URL arrives in a `linkReady` event.
 
 **Wormhole code**: a short, single-use code like `7-guitarist-revenge` that lets any Magic Wormhole app receive a send (or send to Waft). A send to `Recipient::Wormhole` gets its code in a `wormholeCodeReady` event; the Receive box takes a code like a link. A wrong code fails with `wrongCode`. In code: `wormhole`.
+
+**Open at login**: desktop only. Waft starts when the user signs in, hidden in the tray, so Contacts can reach it. The OS keeps this switch (it is not in Settings), so turning it off in Task Manager or System Settings shows in Waft too. In code: `autostart`.
+
+**Anonymous daily count**: at most one tiny report a day, only after the person allows it (Settings `usageCounts`): completed and failed sends since the last count, how they connected (`Method`) and bytes sent, rounded to 10 MiB, plus platform and version. No install ID, names, files or contacts. The core derives it from History; the desktop and Android shell sends it; the web app never does. In code: `usage`, `UsageReport`.

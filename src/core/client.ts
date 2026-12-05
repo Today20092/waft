@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type { commands } from './bindings'
 import type { CoreError, CoreEvent, ExternalItems } from './types'
 
@@ -45,29 +46,11 @@ export class WaftError extends Error {
 	}
 }
 
+/** One sentence per error kind, from `error.*` in `notify.en.json`, which
+ * notifications use too. */
 export function describeError(error: CoreError): string {
-	switch (error.kind) {
-		case 'notFound':
-			return `The ${error.what} no longer exists.`
-		case 'invalidInput':
-			return capitalize(error.reason)
-		case 'unimplemented':
-			return `${capitalize(error.feature)} isn't available yet.`
-		case 'storage':
-			return `Couldn't save: ${error.reason}`
-		case 'network':
-			return `Network problem: ${error.reason}`
-		case 'platform':
-			return `Device problem: ${error.reason}`
-		case 'notPairable':
-			return 'Only Waft devices can be added as contacts.'
-		case 'pinRequired':
-			return "That device asks for a PIN, which Waft can't send yet."
-		case 'busy':
-			return 'That device is busy with another transfer. Try again soon.'
-		case 'wrongCode':
-			return 'That Wormhole code is wrong. Codes work once, so ask for a new one.'
-	}
+	const { kind, ...vars } = error
+	return capitalize(t(`error.${kind}`, vars))
 }
 
 /** A message for any thrown value, for toasts and inline errors. */

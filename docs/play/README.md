@@ -34,12 +34,21 @@ Checked against the code on 2026-12-02. If the app changes what it sends or to w
 
 ### Data safety
 
-- **Does your app collect or share any of the required user data types?** No.
-  - Files, names and photos go only to devices the user chooses, encrypted end to end. Google doesn't count end-to-end encrypted data as collected.
-  - The relay servers (n0 for iroh; the public Magic Wormhole servers) forward data they can't read and don't keep it.
-  - The developer runs no server that receives user data, and the app has no analytics or crash reporting.
-- **Is all user data encrypted in transit?** Yes.
-- **Do you provide a way for users to request that their data is deleted?** Not applicable: nothing is stored off the device, and uninstalling Waft removes everything it kept.
+Matches the privacy policy and ADR 0008. Waft sends us data only when the user chooses to.
+
+- **Does your app collect or share any of the required user data types?** Yes, collects. Shares: no.
+- **Is all user data encrypted in transit?** Yes (HTTPS to api.usewaft.app).
+- **Do you provide a way for users to request that their data is deleted?** Yes: through the feedback form in the app or on usewaft.app/feedback. Email addresses are also deleted automatically once used, or after a year.
+
+| Data type (Play's names)                    | Collected | Optional | Processed ephemerally | Purpose                  | Why                                                                                       |
+| ------------------------------------------- | --------- | -------- | --------------------- | ------------------------ | ----------------------------------------------------------------------------------------- |
+| Personal info → Email address               | Yes       | Yes      | No                    | Developer communications | Only if the user leaves one with feedback; used once to say it's done, then deleted       |
+| App activity → Other user-generated content | Yes       | Yes      | No                    | App functionality        | What the user writes in feedback                                                          |
+| App activity → App interactions             | Yes       | Yes      | No                    | Analytics                | The opt-in anonymous daily count: transfer counts and data sent, no ID                    |
+| App info and performance → Crash logs       | Yes       | Yes      | No                    | Analytics                | Sent only when the user taps Send report after a crash                                    |
+| App info and performance → Diagnostics      | Yes       | Yes      | No                    | Analytics                | App and OS version, how transfers connected, error codes; shown and removable in the form |
+
+Files, names and photos still go only to devices the user chooses, end-to-end encrypted, and the relays (n0 for iroh, the public Magic Wormhole servers) forward data they can't read.
 
 ### Content rating (IARC questionnaire)
 

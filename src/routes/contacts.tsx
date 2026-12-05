@@ -1,18 +1,13 @@
+import { MapTrifoldIcon } from '@phosphor-icons/react'
 import { useRef, useState } from 'react'
+import type { NavKey } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
-import {
-	Drawer,
-	DrawerDescription,
-	DrawerFooter,
-	DrawerHeader,
-	DrawerPopup,
-	DrawerTitle,
-} from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -54,12 +49,16 @@ function sortContacts(contacts: Contact[]): Contact[] {
 		)
 }
 
+/** People (ADR 0014): my devices first, then contacts; the Devices map opens from the header. */
 export function ContactsPage({
 	onOpenMe,
+	onOpenMap,
 	onSend,
 }: {
 	/** Route to the Me page; the routing slice wires it. */
 	onOpenMe?: () => void
+	/** Route to the Devices map; the routing slice wires it. */
+	onOpenMap?: () => void
 	/** Start a send to a paired device; the routing slice wires it. */
 	onSend?: (endpointId: string) => void
 } = {}) {
@@ -153,7 +152,18 @@ export function ContactsPage({
 		)
 
 	return (
-		<ScreenShell title={t('contacts.title')} nav="contacts">
+		<ScreenShell
+			title={t('contacts.title')}
+			nav="contacts"
+			headerAction={
+				onOpenMap && (
+					<Button variant="ghost" size="sm" onClick={onOpenMap}>
+						<MapTrifoldIcon />
+						{t('contacts.map')}
+					</Button>
+				)
+			}
+		>
 			<button
 				type="button"
 				onClick={onOpenMe}
@@ -176,12 +186,21 @@ export function ContactsPage({
 					</span>
 				</span>
 			</button>
-			{mine.length > 0 && (
-				<ContactList
-					label={t('contacts.myDevices')}
-					rows={mine.map((d) => row(d))}
-				/>
-			)}
+			<ContactList
+				label={t('contacts.myDevices')}
+				action={
+					<Button
+						size="xs"
+						variant="ghost"
+						className="rounded-full"
+						onClick={() => setAdding('device')}
+					>
+						{t('contacts.addShort')}
+					</Button>
+				}
+				empty={t('contacts.myDevicesEmpty')}
+				rows={mine.map((d) => row(d))}
+			/>
 			<ContactList
 				label={t('contacts.people')}
 				action={
@@ -214,10 +233,12 @@ export function ContactsPage({
 
 export function ContactDetailPage({
 	device,
+	nav = 'contacts',
 	onBack,
 	onSend,
 }: {
 	device: Contact
+	nav?: NavKey
 	onBack: () => void
 	onSend?: (contactId: string) => void
 }) {
@@ -239,9 +260,9 @@ export function ContactDetailPage({
 	const [name, setName] = useState(device.name)
 	const [removing, setRemoving] = useState(false)
 	const [confirmBlock, setConfirmBlock] = useState(false)
+	const [confirmRemove, setConfirmRemove] = useState(false)
 
 	const setBlocked = async (blocked: boolean) => {
-		setConfirmBlock(false)
 		try {
 			await client.setContactBlocked(device.id, blocked)
 			toastManager.add({
@@ -280,7 +301,7 @@ export function ContactDetailPage({
 		<ScreenShell
 			title={name_}
 			back={onBack}
-			nav="contacts"
+			nav={nav}
 			action={
 				onSend &&
 				!device.blocked && (
@@ -368,12 +389,22 @@ export function ContactDetailPage({
 					{
 						kind: 'toggle',
 						label: t('contacts.isMyDevice'),
-						description: t('contacts.isMyDeviceHint'),
-						on: isMine,
+						description:
+							device.myDeviceRequest === 'sent'
+								? t('contacts.myDeviceWaiting', { name: device.name })
+								: device.myDeviceRequest === 'received'
+									? t('contacts.myDeviceAsked', { name: device.name })
+									: t('contacts.isMyDeviceHint'),
+						on: isMine || device.myDeviceRequest === 'sent',
 						onChange: (on) => setMine(on),
 					},
 				]}
 			/>
+			{(device.holds || device.holdsForContacts) && (
+				<p className="m-0 text-center text-muted-foreground text-sm">
+					{t('devices.holdsSends')}
+				</p>
+			)}
 			<div className="flex flex-wrap justify-center gap-2">
 				{device.blocked ? (
 					<Button
@@ -396,37 +427,27 @@ export function ContactDetailPage({
 					variant="ghost"
 					className="rounded-full text-destructive-foreground"
 					disabled={removing}
-					onClick={() => void remove()}
+					onClick={() => setConfirmRemove(true)}
 				>
 					{t('contacts.remove')}
 				</Button>
 			</div>
-			<Drawer open={confirmBlock} onOpenChange={setConfirmBlock}>
-				<DrawerPopup showBar>
-					<DrawerHeader>
-						<DrawerTitle>
-							{t('contacts.blockTitle', { name: device.name })}
-						</DrawerTitle>
-						<DrawerDescription>{t('contacts.blockBody')}</DrawerDescription>
-					</DrawerHeader>
-					<DrawerFooter className="*:rounded-full">
-						<Button
-							size="lg"
-							variant="destructive"
-							onClick={() => void setBlocked(true)}
-						>
-							{t('contacts.block')}
-						</Button>
-						<Button
-							size="lg"
-							variant="secondary"
-							onClick={() => setConfirmBlock(false)}
-						>
-							{t('cancel')}
-						</Button>
-					</DrawerFooter>
-				</DrawerPopup>
-			</Drawer>
+			<ConfirmSheet
+				open={confirmBlock}
+				onOpenChange={setConfirmBlock}
+				title={t('contacts.blockTitle', { name: device.name })}
+				body={t('contacts.blockBody')}
+				action={t('contacts.block')}
+				onConfirm={() => void setBlocked(true)}
+			/>
+			<ConfirmSheet
+				open={confirmRemove}
+				onOpenChange={setConfirmRemove}
+				title={t('contacts.removeTitle', { name: device.name })}
+				body={t('contacts.removeBody')}
+				action={t('contacts.remove')}
+				onConfirm={() => void remove()}
+			/>
 		</ScreenShell>
 	)
 }

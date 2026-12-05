@@ -21,6 +21,8 @@ export interface IncomingRequest {
 	totalSize: number
 	/** Where accepted files will be saved, as shown to the user. */
 	savesTo: string
+	/** Held for another of my devices, by name: "Take it here instead?" */
+	insteadOf?: string
 }
 
 /**
@@ -49,7 +51,9 @@ export function IncomingRequestSheet({
 			<DrawerPopup showBar>
 				<DrawerHeader>
 					<DrawerTitle>
-						{t('incomingRequest.title', { name: senderName })}
+						{invite?.insteadOf
+							? t('incomingRequest.insteadOf', { device: invite.insteadOf })
+							: t('incomingRequest.title', { name: senderName })}
 					</DrawerTitle>
 				</DrawerHeader>
 				<DrawerPanel>
@@ -78,10 +82,14 @@ export function IncomingRequestSheet({
 				</DrawerPanel>
 				<DrawerFooter className="flex-row *:flex-1 *:rounded-full">
 					<Button size="lg" variant="secondary" onClick={() => respond(false)}>
-						{t('receiver.declineInvite')}
+						{invite?.insteadOf
+							? t('incomingRequest.leaveIt')
+							: t('receiver.declineInvite')}
 					</Button>
 					<Button size="lg" onClick={() => respond(true)}>
-						{t('receiver.acceptInvite')}
+						{invite?.insteadOf
+							? t('incomingRequest.takeHere')
+							: t('receiver.acceptInvite')}
 					</Button>
 				</DrawerFooter>
 			</DrawerPopup>

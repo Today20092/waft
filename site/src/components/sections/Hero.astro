@@ -1,15 +1,21 @@
 ---
 import SendDemo from '@/components/SendDemo.astro'
 import Icon from '@/components/ui/Icon.astro'
+import { getLatestRelease } from '@/data/releaseCollection'
+import type { Platform } from '@/data/releases'
+
+// Real files from this build's newest release, so the logos work without the script.
+const latest = await getLatestRelease()
+const file = (p: Platform) => latest?.downloads[p] ?? '#download'
 ---
 
 <section class="wide hero">
 	<div class="copy">
-		<h1>Send files to your devices and the people near you.</h1>
-		<p class="lede text-muted-foreground">Directly, privately, no account.</p>
+		<h1>Send any file to any device. No cloud in between.</h1>
+		<p class="lede text-muted-foreground">Photos, videos, whole folders, any size. Straight from your device to theirs, with no account.</p>
 		<div class="actions">
 			<!-- The script below names the visitor's platform and the Downloads script points it at the file. -->
-			<a class="button" href="#download" data-hero-download>
+			<a class="button" href="#download" data-hero-download data-downloads={JSON.stringify(latest?.downloads ?? {})}>
 				<Icon name="DownloadSimple" />
 				<span data-hero-label>Download Waft</span>
 			</a>
@@ -20,10 +26,10 @@ import Icon from '@/components/ui/Icon.astro'
 		</div>
 		<!-- Each logo is a direct download; the Downloads script points it at the release file. -->
 		<ul class="platforms" aria-label="Download for">
-			<li><a href="#download" data-platform="windows" aria-label="Download for Windows"><Icon name="WindowsLogo" /></a></li>
-			<li><a href="#download" data-platform="macos" aria-label="Download for macOS"><Icon name="AppleLogo" /></a></li>
-			<li><a href="#download" data-platform="linux" aria-label="Download for Linux"><Icon name="LinuxLogo" /></a></li>
-			<li><a href="#download" data-platform="android" aria-label="Download for Android"><Icon name="AndroidLogo" /></a></li>
+			<li><a href={file('windows')} data-platform="windows" aria-label="Download for Windows"><Icon name="WindowsLogo" /></a></li>
+			<li><a href={file('macos')} data-platform="macos" aria-label="Download for macOS"><Icon name="AppleLogo" /></a></li>
+			<li><a href={file('linux')} data-platform="linux" aria-label="Download for Linux"><Icon name="LinuxLogo" /></a></li>
+			<li><a href={file('android')} data-platform="android" aria-label="Download for Android"><Icon name="AndroidLogo" /></a></li>
 			<li><a href="/receive" aria-label="Open Waft in your browser"><Icon name="Browser" /></a></li>
 		</ul>
 		<p class="free text-muted-foreground">Free and open source</p>
@@ -55,6 +61,8 @@ import Icon from '@/components/ui/Icon.astro'
 		} else if (names[os]) {
 			label.textContent = `Download for ${names[os]}`
 			button.dataset.platform = os
+			const file = (JSON.parse(button.dataset.downloads ?? '{}') as Record<string, string>)[os]
+			if (file) button.href = file
 		}
 	}
 	document.documentElement.dataset.os = os

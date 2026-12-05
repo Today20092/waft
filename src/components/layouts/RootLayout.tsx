@@ -1,8 +1,13 @@
 import { MotionConfig } from 'motion/react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { CorePrompts } from '@/components/sections/CorePrompts'
+import { CrashPrompt } from '@/components/sections/CrashPrompt'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
+import { FeedbackProvider } from '@/components/sections/FeedbackSheet'
+import { SetupSheet } from '@/components/sections/SetupSheet'
+import { UpdateNotice } from '@/components/sections/UpdateNotice'
+import { UsageConsent } from '@/components/sections/UsageCount'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
@@ -43,8 +48,10 @@ function KeepFocusInView() {
 	return null
 }
 
-/** Every screen: the core client, live transfers, the app-wide sender, toasts. */
+/** Every screen: the core client, live transfers, the app-wide sender, toasts, feedback. */
 export function RootLayout() {
+	// First-launch sheets come one after another: setup, then a crash report, then usage consent.
+	const [setupShowing, setSetupShowing] = useState(false)
 	return (
 		<CoreProvider>
 			<TransfersProvider>
@@ -55,11 +62,17 @@ export function RootLayout() {
 						<KeepFocusInView />
 						{/* One default spring for every motion component; reduced motion keeps fades, drops movement. */}
 						<MotionConfig transition={spring.snappy} reducedMotion="user">
-							<CorePrompts />
-							<ExternalLinks />
-							<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
-								<Outlet />
-							</div>
+							<FeedbackProvider>
+								<CorePrompts />
+								{!setupShowing && <CrashPrompt />}
+								{!setupShowing && <UsageConsent />}
+								<ExternalLinks />
+								<UpdateNotice />
+								<SetupSheet onShowingChange={setSetupShowing} />
+								<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
+									<Outlet />
+								</div>
+							</FeedbackProvider>
 						</MotionConfig>
 					</ToastProvider>
 				</SenderProvider>

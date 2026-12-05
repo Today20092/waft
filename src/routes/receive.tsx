@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
+import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { SettingsList } from '@/components/sections/SettingsList'
@@ -34,7 +35,13 @@ import {
 	forgetSaveFolder,
 	saveFolderName,
 } from '@/lib/browser-save'
-import { formatFileSize, itemsTitle, routeStatus } from '@/lib/format'
+import {
+	folderLabel,
+	formatFileSize,
+	itemsTitle,
+	percent,
+	routeStatus,
+} from '@/lib/format'
 import { readClipboard } from '@/lib/invite'
 import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
@@ -67,7 +74,11 @@ export function ReceivePage() {
 	// contact or a Nearby device show who sent them in the accept sheet.
 	const sender: Contact = { name: t('receiveScreen.sender') }
 
+	// One receive per tap: a double tap or a second Enter must not start two.
+	const [starting, setStarting] = useState(false)
 	const receive = async () => {
+		if (starting) return
+		setStarting(true)
 		void prepareSaveFolder()
 		try {
 			setId(
@@ -78,6 +89,8 @@ export function ReceivePage() {
 			)
 		} catch (e) {
 			setError(errorMessage(e))
+		} finally {
+			setStarting(false)
 		}
 	}
 	const reset = () => {
@@ -113,7 +126,7 @@ export function ReceivePage() {
 	const folder = IS_WEB
 		? (webFolder ?? t('receiveScreen.downloads'))
 		: settings?.downloadDir.kind === 'path'
-			? settings.downloadDir.path
+			? folderLabel(settings.downloadDir.path)
 			: t('receiveScreen.downloads')
 
 	// Receive outcomes arrive through `alertDialog`, including which files were
@@ -137,6 +150,13 @@ export function ReceivePage() {
 					<Button size="lg" onClick={() => setError(null)}>
 						{t('ok')}
 					</Button>
+					{error && (
+						<ReportThis
+							what="receive"
+							error={error}
+							onOpen={() => setError(null)}
+						/>
+					)}
 				</DrawerFooter>
 			</DrawerPopup>
 		</Drawer>
@@ -150,7 +170,7 @@ export function ReceivePage() {
 				action={
 					<Button
 						size="lg"
-						disabled={!ticket.trim()}
+						disabled={!ticket.trim() || starting}
 						onClick={() => void receive()}
 					>
 						{t('receiveScreen.receive')}
@@ -158,6 +178,11 @@ export function ReceivePage() {
 				}
 			>
 				<BrowserRelayNote />
+				{!IS_WEB && (
+					<p className="text-muted-foreground text-sm">
+						{t('receiveScreen.arrive')}
+					</p>
+				)}
 				{IS_IOS && (
 					<StatusNotice tone="info" title={t('receiveScreen.iosTitle')}>
 						{t('receiveScreen.iosBody')}
@@ -197,7 +222,8 @@ export function ReceivePage() {
 						</Button>
 					)}
 				</div>
-				{(IS_TAURI || CAN_PICK_FOLDER) && (
+				{/* The iOS app always saves into its own folder in the Files app. */}
+				{((IS_TAURI && !IS_IOS) || (IS_WEB && CAN_PICK_FOLDER)) && (
 					<div ref={saveTo} className="flex flex-col gap-2">
 						<SettingsList
 							rows={[
@@ -242,13 +268,15 @@ export function ReceivePage() {
 						<Button size="lg" variant="secondary" onClick={reset}>
 							{t('receiveScreen.done')}
 						</Button>
-						{!IS_WEB && !IS_IOS && savedTo && (
+						{!IS_WEB && savedTo && (
 							<Button size="lg" onClick={() => void open(savedTo)}>
 								{/* Android has no "reveal": it opens the file or its folder. */}
 								{t(
 									IS_ANDROID
 										? 'receiveScreen.open'
-										: 'receiveScreen.showInFolder'
+										: IS_IOS
+											? 'receiveScreen.showInFiles'
+											: 'receiveScreen.showInFolder'
 								)}
 							</Button>
 						)}
@@ -267,13 +295,18 @@ export function ReceivePage() {
 				<p className="text-center text-sm">
 					{itemsTitle(transfer.items)} · {formatFileSize(transfer.total)}
 				</p>
+				{transfer.outcome.kind === 'failed' && (
+					<div className="flex justify-center">
+						<ReportThis what="receive" error={transfer.outcome.error} />
+					</div>
+				)}
 				{notice}
 			</ScreenShell>
 		)
 	}
 
 	const p = transfer
-	const value = p && p.total > 0 ? Math.round((p.done / p.total) * 100) : 0
+	const value = p ? percent(p.done, p.total) : 0
 	return (
 		<ScreenShell
 			title={t('receiveScreen.receiving')}

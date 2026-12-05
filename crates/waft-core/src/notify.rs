@@ -26,7 +26,10 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         let Some(this) = inner.upgrade() else { return };
         let note = match event {
             CoreEvent::IncomingOffer(offer) => Some(Notification::IncomingOffer {
-                name: this.contacts.get(&offer.from).map(|c| c.name),
+                id: offer.id,
+                // A stranger is named as the offer sheet names it, not "a nearby device".
+                name: (this.contacts.get(&offer.from).map(|c| c.name))
+                    .or_else(|| offer.sender.map(|s| s.name)),
                 count: offer.items.len() as u32,
             }),
             // Not for a pairing this device started: its user is looking at it.
@@ -53,7 +56,12 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                             (_, TransferOutcome::Failed { error }) => {
                                 Some(Notification::TransferFailed { error })
                             }
-                            (_, TransferOutcome::Cancelled | TransferOutcome::Expired) => None,
+                            (
+                                _,
+                                TransferOutcome::Cancelled
+                                | TransferOutcome::Expired
+                                | TransferOutcome::Declined,
+                            ) => None,
                         })
                 }
                 _ => None,
@@ -146,6 +154,7 @@ mod tests {
                 from: ContactId("stranger".into()),
                 items: vec![],
                 sender: None,
+                instead_of: None,
             }),
             pair_request("Bravo", true),
             pair_request("Mine", false),
@@ -167,6 +176,7 @@ mod tests {
         }
         let expected = [
             Notification::IncomingOffer {
+                id: TransferId("offer".into()),
                 name: None,
                 count: 0,
             },

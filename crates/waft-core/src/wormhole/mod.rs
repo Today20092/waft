@@ -1,5 +1,5 @@
 //! Magic Wormhole: sending to and receiving from any Wormhole app with a short
-//! code like `7-guitarist-revenge` (ADR 0005). Transfer uses it as one of its
+//! code like `7-guitarist-revenge` (ADR 0009). Transfer uses it as one of its
 //! ways to move bytes; nothing here crosses the bridge.
 //!
 //! Our own code, written from the MIT-licensed protocol docs
@@ -101,7 +101,7 @@ pub(crate) fn parse_code(text: &str) -> Option<Result<Code>> {
         });
     };
     let (code, query) = uri.split_once('?').unwrap_or((uri, ""));
-    let code = crate::localsend::percent_decode(code).filter(|c| is_code(c))?;
+    let code = crate::text::percent_decode(code).filter(|c| is_code(c))?;
     let mut mailbox = None;
     for (name, value) in crate::localsend::query(Some(query)) {
         match (name.as_str(), value.as_str()) {

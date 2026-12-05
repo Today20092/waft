@@ -1,0 +1,173 @@
+---
+// The route a send takes: straight across (the gradient Direct line, landing in mint) or, when a
+// network blocks that, through n0's relay (dashed). A 400-wide grid so labels stay legible on phones.
+// Layout follows the diagram-design skill (orthogonal r=8 elbows, labels on masks, 4px grid).
+import Icon from '@/components/ui/Icon.astro'
+---
+
+<svg class="route" viewBox="0 0 400 292" role="img" aria-labelledby="route-title route-desc">
+	<title id="route-title">How a file travels from you to them</title>
+	<desc id="route-desc">
+		Your device sends straight to theirs, encrypted. If a network blocks that, the encrypted data goes through a relay
+		run by n0, which can't read it.
+	</desc>
+	<defs>
+		<linearGradient id="route-direct" x1="112" y1="0" x2="288" y2="0" gradientUnits="userSpaceOnUse">
+			<stop offset="0" class="stop-start"></stop>
+			<stop offset="1" class="stop-end"></stop>
+		</linearGradient>
+		<marker id="route-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+			<path class="head" d="M0 0 10 5 0 10z"></path>
+		</marker>
+	</defs>
+
+	<!-- Connectors first, so nodes sit on top. -->
+	<path class="fallback" d="M64 152V240A8 8 0 0 0 72 248H120M280 248H328A8 8 0 0 0 336 240V156" marker-end="url(#route-head)"></path>
+	<path class="direct" d="M112 104H288"></path>
+	<circle class="flight" r="6"></circle>
+
+	<rect class="mask" x="72" y="188" width="92" height="24" rx="4"></rect>
+	<text class="note" x="76" y="205">If blocked</text>
+	<rect class="mask" x="120" y="128" width="160" height="24" rx="4"></rect>
+	<text class="tag accent" x="200" y="145">Direct, encrypted</text>
+
+	<text class="who" x="64" y="40">You</text>
+	<circle class="from" cx="64" cy="104" r="48"></circle>
+	<g transform="translate(40 80)"><Icon name="DeviceMobile" weight="duotone" size={48} class="on-primary" /></g>
+
+	<text class="who" x="336" y="40">Them</text>
+	<circle class="to" cx="336" cy="104" r="48"></circle>
+	<g transform="translate(312 80)"><Icon name="Laptop" weight="duotone" size={48} class="duo" /></g>
+
+	<circle class="lock" cx="200" cy="104" r="20"></circle>
+	<g transform="translate(188 92)"><Icon name="LockSimple" weight="duotone" size={24} class="duo" /></g>
+
+	<rect class="relay" x="120" y="216" width="160" height="64" rx="8"></rect>
+	<text class="relay-name" x="200" y="244">Relay, run by n0</text>
+	<text class="caps" x="200" y="266">Can't read it</text>
+</svg>
+
+<style>
+	.route {
+		display: block;
+		width: 100%;
+		max-width: 40rem;
+		height: auto;
+		margin-inline: auto;
+		font-family: var(--font-sans);
+	}
+	text {
+		text-anchor: middle;
+		fill: var(--foreground);
+	}
+	.who {
+		font-size: 22px;
+		font-weight: 800;
+		letter-spacing: -0.02em;
+	}
+	.tag {
+		font-size: 15px;
+		font-weight: 700;
+	}
+	.accent {
+		fill: var(--primary);
+	}
+	.note {
+		text-anchor: start;
+		font-size: 14px;
+		font-weight: 600;
+		fill: var(--muted-foreground);
+	}
+	.relay-name {
+		font-size: 16px;
+		font-weight: 700;
+	}
+	.caps {
+		font-size: 12px;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		fill: var(--muted-foreground);
+	}
+	.mask {
+		fill: var(--card);
+	}
+	.stop-start {
+		stop-color: var(--brand-periwinkle);
+	}
+	.stop-end {
+		stop-color: var(--brand-mint);
+	}
+	.direct {
+		fill: none;
+		stroke: url(#route-direct);
+		stroke-width: 6;
+		stroke-linecap: round;
+	}
+	.fallback {
+		fill: none;
+		stroke: var(--muted-foreground);
+		stroke-width: 2;
+		stroke-dasharray: 5 4;
+	}
+	.head {
+		fill: var(--muted-foreground);
+	}
+	/* Source: filled primary (the Route Diagram signature). */
+	.from {
+		fill: var(--primary);
+	}
+	.on-primary {
+		color: var(--primary-foreground);
+	}
+	/* Target: a card circle whose ring is mint, because the file has landed. */
+	.to {
+		fill: var(--card);
+		stroke: var(--brand-mint);
+		stroke-width: 4;
+	}
+	.duo {
+		color: var(--primary);
+	}
+	.lock {
+		fill: var(--card);
+		stroke: var(--primary);
+		stroke-width: 2;
+	}
+	.relay {
+		fill: var(--card);
+		stroke: var(--muted-foreground);
+		stroke-width: 1.5;
+		stroke-dasharray: 5 4;
+	}
+	/* A pulse in flight: hidden in the static (finished) frame, crosses twice when motion is allowed. */
+	.flight {
+		display: none;
+		fill: var(--card);
+		stroke: var(--primary);
+		stroke-width: 2;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.flight {
+			display: inline;
+			opacity: 0;
+			animation: fly 2.4s var(--spring-smooth) 0.6s 2;
+		}
+	}
+	@keyframes fly {
+		0% {
+			opacity: 0;
+			transform: translate(120px, 104px);
+		}
+		15% {
+			opacity: 1;
+		}
+		85% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+			transform: translate(280px, 104px);
+		}
+	}
+</style>

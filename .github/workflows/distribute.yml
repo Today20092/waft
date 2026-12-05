@@ -1,0 +1,72 @@
+# Hands a published stable release to winget and Chocolatey. Homebrew's tap
+# (Today20092/homebrew-tap) picks releases up on its own. Setup and secrets:
+# docs/releasing.md, "Package managers".
+name: Distribute
+
+on:
+  # Publishing a stable release, or turning a pre-release into one. Never an rc.
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "A published release's tag, such as v0.8.0"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  winget:
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Check the token
+        if: ${{ env.WINGET_TOKEN == '' }}
+        run: echo "::warning::WINGET_TOKEN is not set, so winget was not updated (docs/releasing.md)."
+      # winget-releaser v2, pinned by commit. Opens a PR on microsoft/winget-pkgs.
+      - uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
+        if: ${{ env.WINGET_TOKEN != '' }}
+        with:
+          identifier: Waft.Waft
+          release-tag: ${{ env.TAG }}
+          installers-regex: '_x64-setup\.exe$'
+          max-versions-to-keep: 3
+          token: ${{ secrets.WINGET_TOKEN }}
+
+  chocolatey:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack
+        run: |
+          version="${TAG#v}"
+          name="Waft_${version}_x64-setup.exe"
+          # GitHub records each asset's SHA-256, so nothing is downloaded here.
+          sha=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq ".assets[] | select(.name == \"$name\") | .digest" | sed 's/^sha256://')
+          if [ -z "$sha" ]; then
+            echo "::error::$TAG has no $name with a digest."
+            exit 1
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+          cd packaging/chocolatey
+          sed -i "s|@VERSION@|$version|g" waft.nuspec
+          sed -i -e "s|@URL@|$url|" -e "s|@SHA256@|$sha|" tools/chocolateyinstall.ps1
+          choco pack waft.nuspec --outputdirectory "$RUNNER_TEMP"
+      - name: Push
+        if: ${{ env.CHOCOLATEY_API_KEY != '' }}
+        run: choco push "$RUNNER_TEMP"/waft.*.nupkg --source https://push.chocolatey.org/ --api-key "$CHOCOLATEY_API_KEY"
+      - name: Check the key
+        if: ${{ env.CHOCOLATEY_API_KEY == '' }}
+        run: echo "::warning::CHOCOLATEY_API_KEY is not set, so the package was packed but not pushed (docs/releasing.md)."

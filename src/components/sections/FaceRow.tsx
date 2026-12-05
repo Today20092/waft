@@ -21,8 +21,8 @@ export function FaceRow({
 			{label && <h2 className="font-semibold text-sm">{label}</h2>}
 			<ul className="-mx-4 flex gap-4 overflow-x-auto px-4 pb-1 @3xl:mx-0 @3xl:flex-wrap @3xl:px-0">
 				{contacts.map((c, i) => {
-					const key = c.name + (c.device ?? '')
-					const isSelected = selected.includes(key) || selected.includes(c.name)
+					const key = c.id ?? c.name + (c.device ?? '')
+					const isSelected = selected.includes(key)
 					return (
 						<li key={key}>
 							<button

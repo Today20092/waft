@@ -66,33 +66,27 @@ pub(crate) fn display_name(path: &str) -> String {
     if !path.starts_with("content://") {
         return last.to_owned();
     }
-    let decoded = percent_decode(last);
+    let decoded = percent_decode(last).unwrap_or_else(|| last.to_owned());
     let file = decoded.rsplit(['/', '\\', ':']).find(|p| !p.is_empty());
     file.unwrap_or(last).to_owned()
 }
 
-/// `%XX` escapes decoded; an escape that isn't valid is left as it is.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+/// Decodes percent escapes; `None` when one is malformed or the result isn't UTF-8.
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).and_then(|h| {
-            let h = std::str::from_utf8(h).ok()?;
-            u8::from_str_radix(h, 16).ok()
-        });
-        match (bytes[i], hex) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                i += 3;
-            }
-            (byte, _) => {
-                out.push(byte);
-                i += 1;
-            }
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 /// A PNG, JPEG or WebP base64 data URL of at most [`MAX_PHOTO_BYTES`].
@@ -127,6 +121,27 @@ pub(crate) fn safe_relative_path(name: &str) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// One part of a file name as [`safe_relative_path`] accepts it: characters
+/// some system refuses become `_`, so a sender never offers a name the
+/// receiver must turn down ("Invoice?.pdf" from a Mac lands as "Invoice_.pdf").
+pub(crate) fn safe_name(part: &str) -> String {
+    let mut out: String = part
+        .chars()
+        .map(|c| {
+            if is_hidden(c) || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    out.truncate(out.trim_end_matches(['.', ' ']).len());
+    if out.is_empty() || !safe_component(&out) {
+        out.insert(0, '_');
+    }
+    out
+}
+
 /// Windows reserves these names, with or without an extension.
 const RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
@@ -148,6 +163,25 @@ fn safe_component(part: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_safe_name_is_always_accepted() {
+        for name in [
+            "Invoice?.pdf",
+            "\"draft\".txt",
+            "a:b",
+            "CON.txt",
+            "..",
+            "end. ",
+            "",
+            "\u{202E}x",
+        ] {
+            let safe = safe_name(name);
+            assert!(safe_relative_path(&safe).is_ok(), "{name:?} -> {safe:?}");
+        }
+        assert_eq!(safe_name("Invoice?.pdf"), "Invoice_.pdf");
+        assert_eq!(safe_name("photo.jpg"), "photo.jpg");
+    }
 
     #[test]
     fn names_lose_hidden_characters() {

@@ -16,6 +16,7 @@ import { TextMorph } from '@/components/motion/text-morph'
 import { CodeCompare } from '@/components/sections/CodeCompare'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
+import { DevicesMap } from '@/components/sections/DevicesMap'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { HistoryList } from '@/components/sections/HistoryList'
@@ -31,6 +32,7 @@ import { Waiting } from '@/components/sections/Waiting'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import type { Contact as CoreContact } from '@/core'
 
 export interface State {
 	id: string
@@ -49,6 +51,54 @@ export interface Flow {
 }
 
 // ---------- sample data ----------
+const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
+	id,
+	name: id,
+	kind: 'person',
+	trusted: false,
+	blocked: false,
+	pairedAtMs: 0,
+	seals: true,
+	holds: false,
+	holdsForContacts: false,
+	online: true,
+	lastSeenMs: null,
+	photo: null,
+	deviceKind: 'phone',
+	renamed: false,
+	ownName: id,
+	favorite: false,
+	myDeviceRequest: null,
+	devices: [],
+	route: 'direct',
+	...extra,
+})
+const sampleDevices: CoreContact[] = [
+	device('Pixel 8', { kind: 'myDevice' }),
+	device('Office PC', {
+		kind: 'myDevice',
+		deviceKind: 'computer',
+		route: 'relay',
+	}),
+	device('iPad', {
+		kind: 'myDevice',
+		deviceKind: 'tablet',
+		online: false,
+		route: null,
+	}),
+	device('Sara', {
+		devices: [
+			{
+				id: 'sara-laptop',
+				name: 'Sara’s laptop',
+				deviceKind: 'computer',
+				holds: true,
+			},
+		],
+	}),
+	device('Omar', { route: 'relay' }),
+	device('Mum', { online: false, route: null, deviceKind: 'tablet' }),
+]
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
 	name: 'Ayoub',
@@ -72,13 +122,8 @@ const items: Item[] = [
 	{ name: 'kids-beach.mov', kind: 'video', size: '412 MB' },
 	{ name: 'tickets.pdf', kind: 'file', size: '220 KB' },
 ]
-const sel = (editable = false) => (
-	<SelectionCard
-		title="1 folder, 3 files"
-		total="1.6 GB"
-		items={items}
-		editable={editable}
-	/>
+const sel = () => (
+	<SelectionCard title="1 folder, 3 files" total="1.6 GB" items={items} />
 )
 /** Primary action; its label morphs as the state changes (Send → Sending → Sent). */
 const P = (label: string) => (
@@ -217,7 +262,7 @@ export const flows: Flow[] = [
 							</>
 						}
 					>
-						{sel(true)}
+						{sel()}
 						<FaceRow
 							label="Send to"
 							contacts={everyone}
@@ -1376,6 +1421,96 @@ export const flows: Flow[] = [
 							<span>Relay</span>
 							<Switch defaultChecked aria-label="Use relay" />
 						</div>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'devices',
+		title: 'Devices map',
+		quote: 'Which of my devices are on, and how do they connect?',
+		decisions: [
+			[
+				'My devices in full, each contact folded into a bubble, lines marked direct, relay or offline.',
+				'Tap a device',
+				'Tap a bubble to open it; tap again to fold it.',
+			],
+		],
+		counts: { today: 'No map.', proposed: 'One screen.' },
+		gaps: ['Holder settings need the core; see the app.'],
+		states: [
+			{
+				id: 'map',
+				label: 'Map',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={sampleDevices}
+							onOpen={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'held',
+				label: 'Held, waiting',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
+							contacts={sampleDevices}
+							onOpen={() => {}}
+							waiting={new Set(['iPad'])}
+							meHolds="Holds · 2.1 of 10 GB"
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'two-copies',
+				label: 'Two copies',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
+							contacts={sampleDevices.map((c) =>
+								c.id === 'Office PC' ? { ...c, holds: true } : c
+							)}
+							onOpen={() => {}}
+							waiting={new Set(['iPad'])}
+							keeping={new Set(['Office PC'])}
+							meHolds="Holds · 2.1 of 10 GB"
+						/>
+						<StatusNotice tone="info" title="Held on MacBook and Office PC">
+							Delivers when iPad is online.
+						</StatusNotice>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'take-here',
+				label: 'Take it here?',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={sampleDevices}
+							onOpen={() => {}}
+						/>
+						{/* The live prompt is a modal drawer; it would cover the gallery. */}
+						<StatusNotice
+							tone="info"
+							title="A send for iPad is waiting. Take it here instead?"
+						>
+							<div className="flex gap-2">
+								<Button size="sm">Take it here</Button>
+								<Button size="sm" variant="ghost">
+									Leave it
+								</Button>
+							</div>
+						</StatusNotice>
 					</ScreenShell>
 				),
 			},

@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
 import { usePrompts } from './prompts'
 import { CoreProvider, useSettings } from './react'
-import { applyTransferEvent } from './transfers'
-import type { CoreEvent, Settings } from './types'
+import { applyProgress, applySnapshot } from './transfers'
+import type { CoreEvent, Questions, Settings, TransferStatus } from './types'
 
 const settings: Settings = {
 	deviceName: '',
@@ -16,6 +16,12 @@ const settings: Settings = {
 	notifications: true,
 	autoAcceptFromMyDevices: true,
 	photo: null,
+	usageCounts: null,
+	holdForMyDevices: false,
+	holdForContacts: false,
+	holdLimitBytes: 10 * 2 ** 30,
+	holdKeepDays: 7,
+	heldDir: null,
 }
 
 describe('unwrap', () => {
@@ -32,63 +38,58 @@ describe('unwrap', () => {
 	})
 })
 
-describe('applyTransferEvent', () => {
-	it('folds a transfer from start to finish', () => {
-		let state = applyTransferEvent(
-			{},
+const status = (id: string): TransferStatus => ({
+	id,
+	direction: 'send',
+	items: [{ name: 'a', size: 10 }],
+	recipients: [
+		{ kind: 'contact', id: 'c1' },
+		{ kind: 'contact', id: 'c2' },
+	],
+	done: 0,
+	total: 20,
+	states: {},
+	progress: {},
+	routes: {},
+	route: null,
+	link: null,
+	linkExpiresAtMs: null,
+	wormholeCode: null,
+	outcome: null,
+})
+
+describe('transfers', () => {
+	it('follows the snapshot and keeps what it measured', () => {
+		let state = applySnapshot({}, [status('t1'), status('t2')], 0)
+		const c1 = { kind: 'contact', id: 'c1' } as const
+		state = applyProgress(
+			state,
 			{
 				id: 't1',
-				change: {
-					kind: 'started',
-					direction: 'send',
-					items: [{ name: 'a', size: 10 }],
-					recipients: [
-						{ kind: 'contact', id: 'c1' },
-						{ kind: 'contact', id: 'c2' },
-					],
-				},
-			}
-		)
-		const c1 = { kind: 'contact', id: 'c1' } as const
-		const c2 = { kind: 'contact', id: 'c2' } as const
-		state = applyTransferEvent(state, {
-			id: 't1',
-			change: { kind: 'progress', recipient: c1, done: 4, total: 10 },
-		})
-		state = applyTransferEvent(state, {
-			id: 't1',
-			change: { kind: 'progress', recipient: c2, done: 6, total: 10 },
-		})
-		state = applyTransferEvent(state, {
-			id: 't1',
-			change: {
-				kind: 'recipient',
-				recipient: { kind: 'contact', id: 'c1' },
-				state: { kind: 'transferring' },
+				change: { kind: 'progress', recipient: c1, done: 4, total: 10 },
 			},
-		})
-		state = applyTransferEvent(state, {
-			id: 't1',
-			change: { kind: 'route', recipient: c2, route: 'direct' },
-		})
-		state = applyTransferEvent(state, {
-			id: 't1',
-			change: { kind: 'finished', outcome: { kind: 'completed' } },
-		})
+			1000
+		)
+		expect(state.t1).toMatchObject({ done: 4, total: 10, bytesPerSecond: 4 })
+		// t2 is gone from the core's list; t1 finished. Speed and start survive.
+		const finished = { ...status('t1'), done: 4, total: 10 }
+		state = applySnapshot(
+			state,
+			[{ ...finished, outcome: { kind: 'completed' } }],
+			2000
+		)
+		expect(Object.keys(state)).toEqual(['t1'])
 		expect(state.t1).toMatchObject({
-			done: 10,
-			total: 20,
-			route: 'direct',
-			routes: { 'contact:c2': 'direct' },
-			states: { 'contact:c1': { kind: 'transferring' } },
 			outcome: { kind: 'completed' },
+			startedAtMs: 0,
+			bytesPerSecond: 4,
 		})
 	})
 
-	it('ignores events for transfers it never saw start', () => {
+	it('ignores progress for transfers it has no snapshot of', () => {
 		const state = {}
 		expect(
-			applyTransferEvent(state, {
+			applyProgress(state, {
 				id: 'x',
 				change: {
 					kind: 'progress',
@@ -101,10 +102,13 @@ describe('applyTransferEvent', () => {
 	})
 })
 
+const none: Questions = { offers: [], pairRequests: [], conflicts: [] }
+
 function fakeClient() {
 	const listeners = new Set<(e: CoreEvent) => void>()
 	const client = {
 		getSettings: vi.fn(async () => settings),
+		questions: vi.fn(async () => none),
 		onEvent: (listener: (e: CoreEvent) => void) => {
 			listeners.add(listener)
 			return () => listeners.delete(listener)
@@ -131,83 +135,84 @@ describe('useSettings', () => {
 })
 
 describe('usePrompts', () => {
-	it('queues pair requests and answers the oldest', async () => {
+	const pairRequest = (id: string) =>
+		({
+			id,
+			deviceId: 'd',
+			name: id,
+			photo: null,
+			code: '123 456',
+			viaLink: false,
+			incoming: true,
+		}) as const
+	const questions = (data: Partial<Questions>): CoreEvent => ({
+		kind: 'questions',
+		data: { ...none, ...data },
+	})
+	const setup = (open = none) => {
 		const { client, emit } = fakeClient()
+		vi.mocked(client.questions).mockResolvedValue(open)
 		const respond = vi.fn(async () => null)
 		Object.assign(client, { respondToPairRequest: respond })
 		const wrapper = ({ children }: { children: ReactNode }) => (
 			<CoreProvider client={client}>{children}</CoreProvider>
 		)
 		const { result } = renderHook(() => usePrompts(), { wrapper })
-		const request = (id: string) =>
-			({
-				kind: 'pairRequest',
-				data: { id, name: id, code: '123 456', viaLink: false, incoming: true },
-			}) as unknown as CoreEvent
-		act(() => {
-			emit(request('a'))
-			emit(request('b'))
-		})
+		return { emit, respond, result }
+	}
+
+	it('loads open questions, so a reload gets them back', async () => {
+		const { result } = setup({ ...none, pairRequests: [pairRequest('a')] })
+		await waitFor(() => expect(result.current.pair?.id).toBe('a'))
+	})
+
+	it('shows the oldest question and answers it', async () => {
+		const { emit, respond, result } = setup()
+		act(() =>
+			emit(questions({ pairRequests: [pairRequest('a'), pairRequest('b')] }))
+		)
 		expect(result.current.pair?.id).toBe('a')
 		await act(() => result.current.respondToPair(true))
 		expect(respond).toHaveBeenCalledWith('a', true)
+		// Hidden at once, before the core's next snapshot drops it.
+		expect(result.current.pair?.id).toBe('b')
+		act(() => emit(questions({ pairRequests: [pairRequest('b')] })))
 		expect(result.current.pair?.id).toBe('b')
 	})
 
-	it('closes a pair request the core withdrew', () => {
-		const { client, emit } = fakeClient()
-		const wrapper = ({ children }: { children: ReactNode }) => (
-			<CoreProvider client={client}>{children}</CoreProvider>
-		)
-		const { result } = renderHook(() => usePrompts(), { wrapper })
+	it('keeps the next request when one is answered twice', async () => {
+		const { emit, respond, result } = setup()
 		act(() =>
-			emit({
-				kind: 'pairRequest',
-				data: {
-					id: 'a',
-					deviceId: 'd',
-					name: 'A',
-					photo: null,
-					code: '1234567',
-					viaLink: false,
-					incoming: true,
-				},
-			})
+			emit(questions({ pairRequests: [pairRequest('a'), pairRequest('b')] }))
 		)
-		expect(result.current.pair?.id).toBe('a')
-		act(() => emit({ kind: 'pairRequestClosed', data: 'a' }))
-		expect(result.current.pair).toBeUndefined()
+		// A double tap: both answers come from the same render.
+		const { respondToPair } = result.current
+		await act(async () => {
+			await respondToPair(true)
+			await respondToPair(true)
+		})
+		expect(respond).toHaveBeenCalledTimes(1)
+		expect(result.current.pair?.id).toBe('b')
 	})
 
-	it('closes an offer and a conflict when their transfer ends', () => {
-		const { client, emit } = fakeClient()
-		const wrapper = ({ children }: { children: ReactNode }) => (
-			<CoreProvider client={client}>{children}</CoreProvider>
+	it('closes whatever the core closed', () => {
+		const { emit, result } = setup()
+		act(() =>
+			emit(
+				questions({
+					pairRequests: [pairRequest('a')],
+					offers: [
+						{ id: 't1', from: 'c1', items: [], sender: null, insteadOf: null },
+					],
+					conflicts: [{ transfer: 't2', names: ['a.txt'] }],
+				})
+			)
 		)
-		const { result } = renderHook(() => usePrompts(), { wrapper })
-		act(() => {
-			emit({
-				kind: 'incomingOffer',
-				data: { id: 't1', from: 'c1', items: [], sender: null },
-			} as unknown as CoreEvent)
-			emit({
-				kind: 'receiveConflict',
-				data: { transfer: 't2', names: ['a.txt'] },
-			})
-		})
+		expect(result.current.pair?.id).toBe('a')
 		expect(result.current.offer?.id).toBe('t1')
 		expect(result.current.conflict?.transfer).toBe('t2')
-		const finished = (id: string): CoreEvent => ({
-			kind: 'transfer',
-			data: {
-				id,
-				change: { kind: 'finished', outcome: { kind: 'cancelled' } },
-			},
-		})
-		act(() => {
-			emit(finished('t1'))
-			emit(finished('t2'))
-		})
+		act(() => emit(questions({})))
+		expect(result.current.pair).toBeUndefined()
 		expect(result.current.offer).toBeUndefined()
 		expect(result.current.conflict).toBeUndefined()
 	})

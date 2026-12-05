@@ -3,6 +3,7 @@ package app.usewaft.android
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
@@ -27,6 +28,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -36,14 +38,17 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
+import app.tauri.PermissionState
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
@@ -90,12 +95,28 @@ class FinishArgs {
 private const val SHARE_PREFIX = "contact:"
 private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
 
+/** The desktop updater's feed; its `version` is the newest stable release. */
+private const val FEED = "https://github.com/Today20092/waft/releases/latest/download/latest.json"
+
+@InvokeArg
+class PermissionArgs {
+  /** "notifications" or "localNetwork". */
+  lateinit var permission: String
+}
+
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): network
  * changes, shares from other apps, system pickers, saving and opening received
  * files, and the background presence service.
  */
-@TauriPlugin
+// The annotation must sit on the class: R8 keeps only classes that carry it.
+// Its permissions let Tauri remember a refusal, and so tell "ask" from "blocked".
+@TauriPlugin(
+  permissions = [
+    Permission(strings = ["android.permission.POST_NOTIFICATIONS"], alias = "notifications"),
+    Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "localNetwork"),
+  ]
+)
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
@@ -132,7 +153,6 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
     localNetwork = granted(LOCAL_NETWORK)
-    askForPermissions()
     handleShare(activity.intent)
   }
 
@@ -179,7 +199,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       nativeLinkOpened(url)
       return
     }
-    val uris = when (intent?.action) {
+    val shared = when (intent?.action) {
       Intent.ACTION_SEND ->
         listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
       Intent.ACTION_SEND_MULTIPLE ->
@@ -187,8 +207,13 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           .orEmpty()
       else -> return
     }
+    // Any app can send this intent: a file:// URI would be read with Waft's own
+    // permissions, its private files included. Real shares are content URIs.
+    val uris = shared.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
     // Picked one of my devices in the share sheet (Direct Share): send straight there.
+    // Only a shortcut Waft published counts, or any app could name any contact.
     val to = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+      ?.takeIf { id -> ShortcutManagerCompat.getDynamicShortcuts(activity).any { it.id == id } }
       ?.removePrefix(SHARE_PREFIX)
     // Handled: a configuration change must not deliver it again.
     intent.action = null
@@ -256,7 +281,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       textAlign = Paint.Align.CENTER
       typeface = Typeface.DEFAULT_BOLD
     }
-    val initial = name.trim().take(1).uppercase().ifEmpty { "?" }
+    // The first code point, so an emoji isn't cut in half.
+    val trimmed = name.trim()
+    val initial = if (trimmed.isEmpty()) "?" else trimmed.substring(0, trimmed.offsetByCodePoints(0, 1)).uppercase()
     canvas.drawText(initial, size / 2f, size / 2f - (text.ascent() + text.descent()) / 2, text)
     return bitmap
   }
@@ -378,6 +405,38 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** A name the core accepts as one path part. */
   private fun plain(name: String) = name.replace('/', '_').replace('\\', '_')
+
+  /**
+   * The newest version in the release feed, for installs Play doesn't update.
+   * Resolves with no `version` for a Play install. Reads off the main thread.
+   */
+  @Command
+  fun latestVersion(invoke: Invoke) {
+    val installer = try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        activity.packageManager.getInstallSourceInfo(activity.packageName).installingPackageName
+      else @Suppress("DEPRECATION") activity.packageManager.getInstallerPackageName(activity.packageName)
+    } catch (e: Exception) {
+      null
+    }
+    if (installer == "com.android.vending") {
+      invoke.resolve(JSObject())
+      return
+    }
+    Thread {
+      try {
+        val connection = java.net.URL(FEED).openConnection() as java.net.HttpURLConnection
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 10_000
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        val response = JSObject()
+        response.put("version", JSONObject(body).getString("version"))
+        invoke.resolve(response)
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "could not read the release feed")
+      }
+    }.start()
+  }
 
   /** Opens a content URI to send; Rust takes ownership of the descriptor. */
   @Command
@@ -504,9 +563,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       ?: "application/octet-stream"
     return when {
       args.treeUri != null -> {
-        val tree = Uri.parse(args.treeUri)
-        var dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        for (folder in folders) dir = childFolder(tree, dir, folder)
+        val dir = folderAt(Uri.parse(args.treeUri), folders, create = true)
+          ?: error("could not create ${args.name}")
         DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
       }
       Build.VERSION.SDK_INT >= 29 -> {
@@ -601,9 +659,30 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** The document at `path` ("Trip/a.jpg") in `tree`, or null. */
   private fun find(tree: Uri, path: String): Uri? {
     val parts = path.split('/').filter { it.isNotEmpty() }
+    val dir = folderAt(tree, parts.dropLast(1), create = false) ?: return null
+    val name = parts.lastOrNull() ?: return dir
+    // shortcut: the file itself is still found by listing its folder, once per
+    // lookup; cache that listing if thousands of files in one folder stay slow.
+    return child(tree, dir, name, folder = false)
+  }
+
+  /**
+   * Folder documents by tree and path, for a minute: each file of a big received
+   * folder would otherwise list every folder above it again, three times.
+   */
+  private val folderCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Uri, Long>>()
+
+  /** The folder at `path` (["Trip", "sub"]) in `tree`, created when `create`, or null. */
+  private fun folderAt(tree: Uri, path: List<String>, create: Boolean): Uri? {
     var at = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-    for ((i, part) in parts.withIndex()) {
-      at = child(tree, at, part, folder = i < parts.size - 1) ?: return null
+    for (i in path.indices) {
+      val key = "$tree|" + path.subList(0, i + 1).joinToString("/")
+      val now = SystemClock.elapsedRealtime()
+      val cached = folderCache[key]?.takeIf { now - it.second < 60_000 }?.first
+      at = cached ?: run {
+        val next = if (create) childFolder(tree, at, path[i]) else child(tree, at, path[i], folder = true)
+        next?.also { folderCache[key] = it to now }
+      } ?: return null
     }
     return at
   }
@@ -664,16 +743,63 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
 
   /**
-   * Notifications (Android 13+), and the local network (Android 16+), which
-   * Waft needs to reach devices on the same Wi-Fi: Nearby, LocalSend and
-   * direct LAN transfers. Without it sends still work, through the relay.
+   * Notifications, and the local network (Android 16+), which Waft needs to
+   * reach devices on the same Wi-Fi: Nearby, LocalSend and direct LAN
+   * transfers. Without it sends still work, through the relay. Each is
+   * "granted", "ask" (the system dialog can still show) or "blocked" (only
+   * Android's settings can turn it on). The setup sheet asks, not app launch.
    */
-  private fun askForPermissions() {
-    val wanted = buildList {
-      if (Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
-      if (Build.VERSION.SDK_INT >= 36) add(LOCAL_NETWORK)
-    }.filterNot(::granted)
-    if (wanted.isNotEmpty()) ActivityCompat.requestPermissions(activity, wanted.toTypedArray(), 1)
+  private fun permissionStates() = JSObject().apply {
+    put("notifications", notificationAccess())
+    if (Build.VERSION.SDK_INT >= 36) put("localNetwork", access("localNetwork"))
+  }
+
+  private fun access(alias: String) = when (getPermissionState(alias)) {
+    PermissionState.GRANTED -> "granted"
+    PermissionState.PROMPT, PermissionState.PROMPT_WITH_RATIONALE -> "ask"
+    else -> "blocked"
+  }
+
+  /** Also "blocked" when the permission is granted but notifications are off in settings. */
+  private fun notificationAccess(): String {
+    if (NotificationManagerCompat.from(activity).areNotificationsEnabled()) return "granted"
+    if (Build.VERSION.SDK_INT < 33) return "blocked"
+    return access("notifications").let { if (it == "granted") "blocked" else it }
+  }
+
+  @Command
+  fun permissions(invoke: Invoke) = invoke.resolve(permissionStates())
+
+  /** Shows the system dialog, or Android's settings page once the dialog can't show. */
+  @Command
+  fun askPermission(invoke: Invoke) {
+    val alias = invoke.parseArgs(PermissionArgs::class.java).permission
+    val state = if (alias == "notifications") notificationAccess() else access(alias)
+    when (state) {
+      "ask" -> requestPermissionForAlias(alias, invoke, "permissionAnswered")
+      "blocked" -> {
+        openPermissionSettings(alias)
+        invoke.resolve(permissionStates())
+      }
+      else -> invoke.resolve(permissionStates())
+    }
+  }
+
+  @PermissionCallback
+  private fun permissionAnswered(invoke: Invoke) = invoke.resolve(permissionStates())
+
+  private fun openPermissionSettings(alias: String) {
+    val intent = if (alias == "notifications" && Build.VERSION.SDK_INT >= 26) {
+      Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.packageName)
+    } else {
+      // The local network has no page of its own: the app's page lists its permissions.
+      Intent(
+        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", activity.packageName, null),
+      )
+    }
+    activity.startActivity(intent)
   }
 
   /** The app's theme setting: "light", "dark" or "system". */

@@ -1,24 +1,75 @@
-//! Desktop and Android adapters for the core's [`Platform`] seam.
+//! Desktop, Android and iOS adapters for the core's [`Platform`] seam.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use std::sync::Arc;
+
 use keyring_core::{Entry, Error as KeyringError};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_notification::NotificationExt;
-use waft_core::{CoreError, DeviceKind, Notification, Platform};
+use tauri_plugin_notification::{Action, ActionType, NotificationExt};
+use waft_core::{Core, CoreError, DeviceKind, Notification, Platform, TransferId};
 
 use crate::notification_text;
 
 /// The keychain service every Waft secret is filed under.
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
+/// The action type of an offer's notification: Accept and Decline buttons.
+const OFFER_ACTIONS: &str = "offer";
+
+/// Lets an offer's notification answer it: its buttons accept or decline, and
+/// a tap opens the window, where the offer's sheet waits.
+pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
+    let handle = app.clone();
+    let result = app.notification().on_action(move |done| {
+        if done.action_id() == "tap" {
+            return crate::show_main(&handle);
+        }
+        let Some((id, accept)) = offer_answer(done.action_id()) else {
+            return;
+        };
+        // Not found: answered in the app first, or the sender gave up.
+        if let Err(err) = core.respond_to_offer(&id, accept) {
+            log::info!("offer from a notification: {err}");
+        }
+    });
+    if let Err(err) = result {
+        log::warn!("notification actions unavailable: {err}");
+    }
+}
+
+/// The buttons of `id`'s notification. Each names the offer in its own action
+/// id: Android's plugin reports a tapped button without its notification.
+fn offer_actions(id: &TransferId) -> ActionType {
+    let (accept, decline) = notification_text::offer_actions();
+    ActionType::builder(OFFER_ACTIONS)
+        .actions(vec![
+            Action::builder(format!("accept:{}", id.0), accept).build(),
+            Action::builder(format!("decline:{}", id.0), decline)
+                .destructive(true)
+                .build(),
+        ])
+        .build()
+}
+
+/// The offer a button answers, and whether it accepts.
+fn offer_answer(action_id: &str) -> Option<(TransferId, bool)> {
+    let (action, id) = action_id.split_once(':')?;
+    let accept = match action {
+        "accept" => true,
+        "decline" => false,
+        _ => return None,
+    };
+    Some((TransferId(id.to_owned()), accept))
+}
 
 pub struct AppPlatform {
     app: AppHandle,
     data_dir: PathBuf,
-    /// Where secrets lived before the keychain. Read once to migrate, and the
-    /// fallback store on a Linux desktop with no Secret Service running.
+    /// Where secrets lived before the keychain. Read once to migrate, the
+    /// fallback store on a Linux desktop with no Secret Service running, and
+    /// the store on macOS (see `load_secret`).
     legacy_dir: PathBuf,
     keychain: bool,
     /// Asked for by the core while a transfer runs.
@@ -65,8 +116,8 @@ impl AppPlatform {
         }
         // Recorded only once Android accepts, so a refused start is retried
         // on the next change (and by the plugin when the app comes back).
-        #[cfg(target_os = "android")]
-        if !crate::android::set_background_service(want.0, want.1) {
+        #[cfg(mobile)]
+        if !mobile::set_background_service(want.0, want.1) {
             return;
         }
         // Desktop keeps running in the tray, so it needs nothing here.
@@ -86,8 +137,34 @@ impl AppPlatform {
     }
 
     fn write_legacy(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
-        std::fs::create_dir_all(&self.legacy_dir).map_err(platform_error)?;
-        std::fs::write(self.legacy_path(name), secret).map_err(platform_error)
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(&self.legacy_dir).map_err(platform_error)?;
+            std::fs::write(self.legacy_path(name), secret).map_err(platform_error)
+        }
+        // Only this user may read the key: other accounts could impersonate the device.
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.legacy_dir)
+                .map_err(platform_error)?;
+            let path = self.legacy_path(name);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(platform_error)?;
+            // `mode` only applies to a new file; an older key may be world-readable.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(platform_error)?;
+            file.write_all(secret).map_err(platform_error)
+        }
     }
 }
 
@@ -103,14 +180,14 @@ fn init_keychain() -> bool {
     // Tauri initialises ndk-context, which this store needs.
     #[cfg(target_os = "android")]
     let store = android_native_keyring_store::Store::new();
+    // iOS has only the data protection keychain, kept per app.
     #[cfg(target_os = "ios")]
-    let store: keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> = Err(
-        KeyringError::BadStoreFormat("TODO(waft): iOS keychain".into()),
-    );
+    let store = apple_native_keyring_store::protected::Store::new();
 
     match store {
         Ok(store) => {
             keyring_core::set_default_store(store);
+            log::info!("secrets are in the OS keychain");
             true
         }
         Err(err) => {
@@ -130,14 +207,17 @@ fn entry(name: &str) -> waft_core::Result<Entry> {
     Entry::new(KEYCHAIN_SERVICE, name).map_err(platform_error)
 }
 
+#[cfg(target_os = "android")]
+use crate::android as mobile;
+#[cfg(target_os = "ios")]
+use crate::ios as mobile;
+
 /// Asked once: the plugin's answer doesn't change while the app runs. A failed
 /// ask (plugin not loaded yet) sticks for the run; the name then falls back.
-#[cfg(target_os = "android")]
-fn android_device() -> Option<&'static crate::android::DeviceInfo> {
-    static INFO: std::sync::OnceLock<Option<crate::android::DeviceInfo>> =
-        std::sync::OnceLock::new();
-    INFO.get_or_init(|| crate::android::device_info().ok())
-        .as_ref()
+#[cfg(mobile)]
+fn mobile_device() -> Option<&'static mobile::DeviceInfo> {
+    static INFO: std::sync::OnceLock<Option<mobile::DeviceInfo>> = std::sync::OnceLock::new();
+    INFO.get_or_init(|| mobile::device_info().ok()).as_ref()
 }
 
 /// The computer's own name, as its owner set it (Windows: the PC name Settings
@@ -165,7 +245,7 @@ fn host_name() -> Option<String> {
 
 /// macOS and Linux: the hostname is fine for now (`HOSTNAME` is rarely set for
 /// a GUI app, so ask `hostname`).
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(mobile)))]
 fn host_name() -> Option<String> {
     std::env::var("HOSTNAME")
         .ok()
@@ -179,32 +259,55 @@ fn host_name() -> Option<String> {
 
 impl Platform for AppPlatform {
     fn default_device_name(&self) -> String {
-        #[cfg(target_os = "android")]
-        if let Some(info) = android_device() {
-            return info.name.clone();
-        }
-        host_name().unwrap_or_else(|| {
-            if cfg!(target_os = "android") {
-                "Android phone".into()
-            } else {
-                "My computer".into()
-            }
-        })
+        #[cfg(mobile)]
+        return mobile_device().map_or_else(
+            || {
+                if cfg!(target_os = "ios") {
+                    "iPhone".into()
+                } else {
+                    "Android phone".into()
+                }
+            },
+            |info| info.name.clone(),
+        );
+        #[cfg(desktop)]
+        host_name().unwrap_or_else(|| "My computer".into())
     }
 
     fn device_kind(&self) -> DeviceKind {
-        #[cfg(target_os = "android")]
-        return match android_device() {
+        #[cfg(mobile)]
+        return match mobile_device() {
             Some(info) if info.tablet => DeviceKind::Tablet,
             _ => DeviceKind::Phone,
         };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(desktop)]
         DeviceKind::Computer
     }
 
     fn load_secret(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
         if !self.keychain {
             return self.read_legacy(name);
+        }
+        // macOS ties keychain access to the code signature, and an ad-hoc-signed
+        // build has a new one each release, so every update asked for the login
+        // password. Keep the key in the data folder; move a keychain key there once.
+        if cfg!(target_os = "macos") {
+            if let Some(secret) = self.read_legacy(name)? {
+                return Ok(Some(secret));
+            }
+            return match entry(name)?.get_secret() {
+                Ok(secret) => {
+                    self.write_legacy(name, &secret)?;
+                    let _ = entry(name)?.delete_credential();
+                    Ok(Some(secret))
+                }
+                Err(KeyringError::NoEntry) => Ok(None),
+                // Usually Deny on the one-time prompt. The key stays in the
+                // keychain, so the next launch asks again and keeps this identity.
+                Err(err) => Err(platform_error(format!(
+                    "macOS didn't let Waft read its device key ({err}).                      Open Waft again and choose Allow when macOS asks for your password."
+                ))),
+            };
         }
         match entry(name)?.get_secret() {
             Ok(secret) => Ok(Some(secret)),
@@ -235,7 +338,7 @@ impl Platform for AppPlatform {
     }
 
     fn store_secret(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
-        if !self.keychain {
+        if !self.keychain || cfg!(target_os = "macos") {
             return self.write_legacy(name, secret);
         }
         match entry(name)?.set_secret(secret) {
@@ -254,9 +357,9 @@ impl Platform for AppPlatform {
 
     fn notify(&self, notification: Notification) {
         // The user is looking at the app; the UI already shows it.
-        #[cfg(target_os = "android")]
-        let focused = crate::android::is_foreground();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(mobile)]
+        let focused = mobile::is_foreground();
+        #[cfg(desktop)]
         let focused = self
             .app
             .get_webview_window("main")
@@ -266,13 +369,17 @@ impl Platform for AppPlatform {
             return;
         }
         let (title, body) = notification_text::text(&notification);
-        let result = self
-            .app
-            .notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .show();
+        let notifications = self.app.notification();
+        let mut builder = notifications.builder().title(title).body(body);
+        // Registered again for each offer: a notification takes its buttons, and
+        // so the offer's id, when it is shown.
+        if let Notification::IncomingOffer { id, .. } = &notification {
+            match notifications.register_action_types(vec![offer_actions(id)]) {
+                Ok(()) => builder = builder.action_type_id(OFFER_ACTIONS),
+                Err(err) => log::warn!("notification actions unavailable: {err}"),
+            }
+        }
+        let result = builder.show();
         if let Err(err) = result {
             eprintln!("waft: notification failed: {err}");
         }
@@ -281,6 +388,11 @@ impl Platform for AppPlatform {
     fn keep_alive(&self, active: bool) {
         self.transfer_active.store(active, Ordering::SeqCst);
         self.update_background();
+    }
+
+    #[cfg(desktop)]
+    fn free_space(&self) -> Option<u64> {
+        fs4::available_space(&self.data_dir).ok()
     }
 
     fn data_dir(&self) -> Option<PathBuf> {
@@ -295,7 +407,10 @@ impl Platform for AppPlatform {
     fn download_dir(&self) -> Option<PathBuf> {
         #[cfg(target_os = "android")]
         return Some(crate::android::DOWNLOADS.into());
-        #[cfg(not(target_os = "android"))]
+        // Documents shows in the Files app as On My iPhone › Waft (Info.ios.plist).
+        #[cfg(target_os = "ios")]
+        return self.app.path().document_dir().ok();
+        #[cfg(desktop)]
         self.app.path().download_dir().ok()
     }
 
@@ -307,12 +422,11 @@ impl Platform for AppPlatform {
         use waft_core::{ItemData, ItemSource};
         Box::pin(async move {
             match source {
-                // `describe_paths` sends a picked folder as its files; a tree
-                // itself has no descriptor to open.
+                // A picked folder is a tree: the core opens its files in turn.
                 ItemSource::Path { path } if crate::android::is_tree(&path) => {
-                    Err(CoreError::InvalidInput {
-                        reason: "a folder is sent as the files in it".into(),
-                    })
+                    tauri::async_runtime::spawn_blocking(move || crate::android::list_tree(&path))
+                        .await
+                        .map_err(platform_error)?
                 }
                 ItemSource::Path { path } if path.starts_with("content://") => {
                     tauri::async_runtime::spawn_blocking(move || crate::android::open_file(&path))
@@ -339,5 +453,27 @@ impl Platform for AppPlatform {
             Box::new(crate::android::ReceivedFolder::new(&folder)) as Box<dyn waft_core::FileSink>
         });
         Box::pin(async move { Ok(sink) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notification_button_names_its_offer() {
+        // Android reports a button with `notification: null`.
+        let done: tauri_plugin_notification::ActionPerformed =
+            serde_json::from_value(serde_json::json!({
+                "actionId": "accept:t1",
+                "inputValue": null,
+                "notification": null,
+            }))
+            .unwrap();
+        let t1 = TransferId("t1".into());
+        assert_eq!(offer_answer(done.action_id()), Some((t1.clone(), true)));
+        assert_eq!(offer_answer("decline:t1"), Some((t1, false)));
+        assert_eq!(offer_answer("tap"), None);
+        assert_eq!(offer_answer("dismiss:t1"), None);
     }
 }

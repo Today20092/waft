@@ -105,7 +105,7 @@ Versions are from MDN [browser-compat-data](https://github.com/mdn/browser-compa
 | GSAP                  | Standard "no charge" licence, not OSS ([package.json](https://github.com/greensock/GSAP/blob/master/package.json), [README](https://github.com/greensock/GSAP)) | No. It shines at timelines and scroll scenes, which Waft doesn't have. The licence also falls outside ADR 0002's permissive set.                                                                       |
 | animate-ui            | **MIT + Commons Clause**, not plain MIT ([LICENSE](https://github.com/imskyleen/animate-ui/blob/main/LICENSE.md))                                               | Maybe, as a reference. It offers drop-in Motion primitives for Base UI ([docs](https://animate-ui.com/docs)). Use in an app is allowed; redistributing the components "in their original form" is not. |
 
-The animate-ui finding matters for the repo: AGENTS.md lists animate-ui as a permissive paste source, but the licence adds a redistribution restriction. Waft's code is MIT OR Apache-2.0 and others can redistribute it, so copied animate-ui components would carry a condition that Waft's licence doesn't. Treat animate-ui as read-to-learn, like alt-sendme, until the owner decides otherwise.
+The animate-ui finding matters for the repo: AGENTS.md lists animate-ui as a permissive paste source, but the licence adds a redistribution restriction. Waft's code is MIT OR Apache-2.0 and others can redistribute it, so copied animate-ui components would carry a condition that Waft's licence doesn't. Treat animate-ui as read-to-learn, like AGPL code, until the owner decides otherwise.
 
 ## 5. Spring presets for an Apple-like, playful feel
 

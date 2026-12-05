@@ -1,5 +1,5 @@
 //! LocalSend v2 (<https://github.com/localsend/protocol>): how Waft reaches
-//! LocalSend devices, next to iroh for Waft devices (ADR 0005). Nearby uses its
+//! LocalSend devices, next to iroh for Waft devices (ADR 0009). Nearby uses its
 //! discovery; Transfer uses its upload API as one of its ways to move bytes.
 //! Nothing here crosses the bridge.
 //!
@@ -123,7 +123,7 @@ impl Inner {
             version: "2.1".into(),
             device_model: Some(WAFT_MODEL.into()),
             device_type: Some(
-                if cfg!(target_os = "android") {
+                if cfg!(any(target_os = "android", target_os = "ios")) {
                     "mobile"
                 } else {
                     "desktop"
@@ -207,27 +207,12 @@ pub(crate) fn query(raw: Option<&str>) -> Vec<(String, String)> {
         .split('&')
         .filter_map(|pair| {
             let (k, v) = pair.split_once('=')?;
-            Some((percent_decode(k)?, percent_decode(v)?))
+            Some((
+                crate::text::percent_decode(k)?,
+                crate::text::percent_decode(v)?,
+            ))
         })
         .collect()
-}
-
-/// Decodes percent escapes; `None` when one is malformed or the result isn't UTF-8.
-pub(crate) fn percent_decode(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = s.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]

@@ -10,12 +10,12 @@ const failed = (error: CoreError): Notification => ({
 describe('notificationText', () => {
 	it.each<[Notification, string, string]>([
 		[
-			{ key: 'incomingOffer', name: 'Sam', count: 1 },
+			{ key: 'incomingOffer', id: 't', name: 'Sam', count: 1 },
 			'Sam wants to send you files',
 			'1 item',
 		],
 		[
-			{ key: 'incomingOffer', name: null, count: 3 },
+			{ key: 'incomingOffer', id: 't', name: null, count: 3 },
 			'A nearby device wants to send you files',
 			'3 items',
 		],
@@ -30,32 +30,28 @@ describe('notificationText', () => {
 		[
 			failed({ kind: 'notFound', what: 'why' }),
 			'Transfer failed',
-			'why not found',
+			'The why no longer exists.',
 		],
-		[
-			failed({ kind: 'invalidInput', reason: 'why' }),
-			'Transfer failed',
-			'invalid input: why',
-		],
+		[failed({ kind: 'invalidInput', reason: 'why' }), 'Transfer failed', 'Why'],
 		[
 			failed({ kind: 'unimplemented', feature: 'why' }),
 			'Transfer failed',
-			'why is not implemented yet',
+			"Why isn't available yet.",
 		],
 		[
 			failed({ kind: 'storage', reason: 'why' }),
 			'Transfer failed',
-			'storage failed: why',
+			"Couldn't save: why",
 		],
 		[
 			failed({ kind: 'network', reason: 'why' }),
 			'Transfer failed',
-			'network failed: why',
+			'Network problem: why',
 		],
 		[
 			failed({ kind: 'platform', reason: 'why' }),
 			'Transfer failed',
-			'platform failed: why',
+			'Device problem: why',
 		],
 	])('words %o', (note, title, body) => {
 		expect(notificationText(note)).toEqual({ title, body })

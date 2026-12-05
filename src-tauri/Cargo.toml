@@ -9,8 +9,9 @@ default-run = "waft"
 
 [lib]
 name = "waft_lib"
-# cdylib for Android, rlib for desktop. iOS needs "staticlib" too: add it back with
-# the iOS build (#30), since it makes every desktop build write a ~535 MB .lib.
+# cdylib for Android, rlib for desktop. iOS needs "staticlib" too: `pnpm ios`
+# (scripts/ios.mjs) adds it for iOS builds only, since it makes every desktop
+# build write a ~535 MB .lib.
 crate-type = ["cdylib", "rlib"]
 
 # A dev tool. The bundler packages every binary it is not told to skip.
@@ -24,6 +25,8 @@ bindings = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Links the iOS Swift plugin (build.rs).
+tauri-utils = { version = "2", features = ["build-2"] }
 
 [dependencies]
 waft-core = { path = "../crates/waft-core" }
@@ -38,13 +41,21 @@ tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+semver = "1"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 log = "0.4"
+# The anonymous daily count's one POST (src/usage.rs), on the TLS stack iroh already brings.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 # Only for its `log` feature, so the core's tracing reaches tauri-plugin-log.
 tracing = { version = "0.1", features = ["log"] }
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+tauri-plugin-autostart = "2"
+# Free disk space, which caps the holder's storage limit.
+fs4 = "0.13"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 
@@ -65,9 +76,15 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 jni = "0.21"
+
+[lints]
+workspace = true

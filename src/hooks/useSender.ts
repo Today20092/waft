@@ -140,16 +140,29 @@ export function useSender(onExternal?: () => void) {
 		[client, items]
 	)
 
-	const shareLink = useCallback(async () => {
-		setLink({ recipient: { kind: 'link' } })
-		setLink(await start({ kind: 'link' }))
-	}, [start])
+	// Bumped by Stop and reset, so a share still starting is cancelled, not shown.
+	const stops = useRef(0)
+	const share = useCallback(
+		async (
+			recipient: Recipient,
+			set: (attempt: SendAttempt | null) => void
+		) => {
+			const stop = stops.current
+			set({ recipient })
+			const attempt = await start(recipient)
+			if (stop === stops.current) set(attempt)
+			else if (attempt.transfer) void client.cancelTransfer(attempt.transfer)
+		},
+		[client, start]
+	)
+
+	const shareLink = useCallback(() => share({ kind: 'link' }, setLink), [share])
 
 	/** Sends by Wormhole code. A code works once, so each call makes a new one. */
-	const shareCode = useCallback(async () => {
-		setCode({ recipient: { kind: 'wormhole' } })
-		setCode(await start({ kind: 'wormhole' }))
-	}, [start])
+	const shareCode = useCallback(
+		() => share({ kind: 'wormhole' }, setCode),
+		[share]
+	)
 
 	const cancel = useCallback(
 		async (which: SendAttempt[]) => {
@@ -164,6 +177,7 @@ export function useSender(onExternal?: () => void) {
 
 	/** Back to an empty Send screen. */
 	const reset = useCallback(() => {
+		stops.current++
 		setItems([])
 		setAttempts(null)
 		setLink(null)
@@ -186,6 +200,7 @@ export function useSender(onExternal?: () => void) {
 		shareCode,
 		/** Stops the link and code shares. */
 		stopLink: async () => {
+			stops.current++
 			await cancel([link, code].filter((a) => a !== null))
 			setLink(null)
 			setCode(null)

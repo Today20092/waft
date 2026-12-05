@@ -31,9 +31,9 @@ use crate::platform::FileSink;
 use crate::text::safe_relative_path;
 use crate::transfer::{
     ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, MAX_LISTING, MAX_META,
-    PROGRESS_EVERY, ReceiveSink, Recipient, SINK_CHUNK, TransferId, top_level,
+    PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, SINK_CHUNK, TransferId, top_level,
 };
-use crate::wire::{self, OfferMsg, Reply, Request};
+use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
 
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
@@ -53,8 +53,16 @@ impl Inner {
         guests.invite(content.root, peer);
         let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
         report.report(Step::Connecting);
-        let conn = self.control_conn(peer).await?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
+        let conn = self.control_conn(peer).await.map_err(End::Unreachable)?;
+        // Gone before it answered: the connection closed, not a slow answer.
+        let gone = |error| match conn.close_reason() {
+            Some(_) => End::Unreachable(error),
+            None => End::Failed(error),
+        };
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| gone(receiver_stopped(e)))?;
         let offer = Request::Offer(OfferMsg {
             transfer: id.clone(),
             items: content.items.clone(),
@@ -62,12 +70,15 @@ impl Inner {
             addr: self.node.endpoint.addr(),
             // A contact has our profile already; only a stranger needs it.
             profile: matches!(recipient, Recipient::Nearby { .. }).then(|| self.profile()),
+            sealed: content.sealed.clone().map(Box::new),
+            held: false,
+            for_device: None,
         });
-        wire::write(&mut send, &offer).await?;
+        wire::write(&mut send, &offer).await.map_err(gone)?;
         report.report(Step::Waiting);
         match wire::read_within(&mut recv, ANSWER_WAIT)
             .await
-            .map_err(receiver_stopped)?
+            .map_err(|e| gone(receiver_stopped(e)))?
         {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(End::Declined),
@@ -75,15 +86,24 @@ impl Inner {
         }
         report.report(Step::Transferring);
         let _route = self.follow_route(conn, report.clone());
+        let mut wait = ANSWER_WAIT;
         loop {
-            match wire::read_within(&mut recv, ANSWER_WAIT)
+            match wire::read_within(&mut recv, wait)
                 .await
                 .map_err(receiver_stopped)?
             {
-                Reply::Progress { done } => report.report(Step::Progress {
-                    done,
-                    total: content.total,
-                }),
+                Reply::Progress { done } => {
+                    // Everything arrived: saving a big file, or a name-clash question
+                    // nobody answers yet, may outlast ANSWER_WAIT. A receiver that
+                    // dies still ends the read through the connection's idle timeout.
+                    if done >= content.total {
+                        wait = SAVE_WAIT;
+                    }
+                    report.report(Step::Progress {
+                        done,
+                        total: content.total,
+                    })
+                }
                 Reply::Done => return Ok(End::Done),
                 // They stopped it on purpose: a "no", which the Outbox doesn't retry.
                 Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
@@ -236,7 +256,18 @@ impl Inner {
         conn: &Connection,
         root: Hash,
     ) -> Result<(Vec<ItemSummary>, u64)> {
-        let store = &self.node.store;
+        let files = self.fetch_files(&self.node.inbox, conn, root).await?;
+        top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
+            .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
+    }
+
+    /// Every file of a shared collection, with its verified size.
+    pub(crate) async fn fetch_files(
+        &self,
+        store: &iroh_blobs::api::Store,
+        conn: &Connection,
+        root: Hash,
+    ) -> Result<Vec<(String, u64)>> {
         let (seq, sizes) =
             iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
                 .await
@@ -259,17 +290,21 @@ impl Inner {
         let collection = Collection::load(root, store)
             .await
             .map_err(CoreError::network)?;
+        // No files, or names and sizes that don't pair up, is a crafted share.
+        if collection.is_empty() || collection.len() + 1 != sizes.len() {
+            return Err(CoreError::invalid("this share's list of files is unusable"));
+        }
         let mut files = Vec::new();
         for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
             safe_relative_path(name)?;
-            files.push((name.as_str(), *size));
+            files.push((name.clone(), *size));
         }
-        top_level(files).ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
+        Ok(files)
     }
 
     /// A blob connection to the sender over the warm route, falling back to the
     /// addresses it sent with the offer.
-    pub(in crate::transfer) async fn blob_conn(
+    pub(crate) async fn blob_conn(
         &self,
         fallback: Option<(EndpointId, EndpointAddr)>,
     ) -> Result<Connection> {
@@ -302,7 +337,7 @@ impl Inner {
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
     ) -> Result<()> {
-        let store = &self.node.store;
+        let store = &self.node.inbox;
         let content = HashAndFormat::hash_seq(fetch.root);
         let conn = self.fetch_conn(fetch).await?;
         report.report(Step::Transferring);
@@ -342,6 +377,7 @@ impl Inner {
         &self,
         fetch: &Fetch<'_>,
         files: &[(String, Hash)],
+        key: Option<crate::seal::ContentKey>,
         out: &dyn FileSink,
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
@@ -372,11 +408,13 @@ impl Inner {
                 ConnectedNext::StartRoot(_) => return Err(stopped(())),
             };
             // Offset 1 is the names, so the files start at 2.
-            let (name, hash) = usize::try_from(child.offset())
+            let index = usize::try_from(child.offset())
                 .ok()
                 .and_then(|offset| offset.checked_sub(2))
-                .and_then(|index| files.get(index))
                 .ok_or_else(|| stopped(()))?;
+            let (name, hash) = files.get(index).ok_or_else(|| stopped(()))?;
+            // A sealed send decrypts as it streams (ADR 0012).
+            let mut dec = key.map(|k| crate::seal::Decryptor::new(&k, index as u32));
             let (mut content, _size) = child.next(*hash).next().await.map_err(stopped)?;
             out.open(name.clone()).await?;
             let mut chunk = Vec::new();
@@ -388,7 +426,10 @@ impl Inner {
                             let len = leaf.data.len() as u64;
                             budget.take(len)?;
                             done += len;
-                            chunk.extend_from_slice(&leaf.data);
+                            match &mut dec {
+                                Some(dec) => chunk.extend(dec.update(&leaf.data)?),
+                                None => chunk.extend_from_slice(&leaf.data),
+                            }
                             if chunk.len() >= SINK_CHUNK {
                                 out.write_chunk(std::mem::take(&mut chunk)).await?;
                             }
@@ -401,6 +442,9 @@ impl Inner {
                     BlobContentNext::Done(end) => break end,
                 }
             };
+            if let Some(dec) = dec {
+                chunk.extend(dec.finish()?);
+            }
             if !chunk.is_empty() {
                 out.write_chunk(chunk).await?;
             }
@@ -462,6 +506,187 @@ impl Budget {
 }
 
 /// Runs a closure when dropped.
+/// What a holder made of a hand-off (ADR 0013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandOff {
+    Held,
+    Full,
+    Refused,
+}
+
+/// How long a holder tries to reach a device it isn't sure is online. Short,
+/// so a try stuck on an old address doesn't delay the next one.
+const HELD_DIAL: Duration = Duration::from_secs(10);
+/// How long a sender waits for a holder to take or refuse a hold request; it
+/// answers at once, so a longer wait is a stalled connection (#164).
+const HOLD_ANSWER: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(15)
+};
+
+/// Holding (ADR 0013): the three legs a held send travels.
+impl Inner {
+    /// [`Self::control_conn`] with [`HELD_DIAL`]'s limit.
+    pub(crate) async fn held_dial(&self, peer: EndpointId) -> Result<Connection> {
+        timeout(HELD_DIAL, self.control_conn(peer))
+            .await
+            .map_err(|_| CoreError::network("the device didn't answer"))?
+    }
+
+    /// Asks `holder` to hold sealed `content` for `for_device`; it pulls the
+    /// ciphertext from here while this waits.
+    pub(crate) async fn hand_off(
+        &self,
+        holder: EndpointId,
+        content: &Content,
+        for_device: EndpointId,
+        also: &[String],
+    ) -> Result<HandOff> {
+        let sealed = content
+            .sealed
+            .clone()
+            .ok_or_else(|| CoreError::invalid("only a sealed send can be held"))?;
+        let (guests, root) = (self.node.guests.clone(), content.root);
+        guests.invite(root, holder);
+        let _revoke = Defer(Some(move || guests.revoke(root, holder)));
+        let conn = self.control_conn(holder).await?;
+        let (mut send, mut recv) = timeout(HOLD_ANSWER, conn.open_bi())
+            .await
+            .map_err(|_| CoreError::network("the holder didn't answer"))?
+            .map_err(receiver_stopped)?;
+        let hold = Request::Hold(HoldMsg {
+            root: root.to_string(),
+            for_device: for_device.to_string(),
+            size: content.total,
+            sealed: Box::new(sealed),
+            addr: self.node.endpoint.addr(),
+            also: also.to_vec(),
+        });
+        wire::write(&mut send, &hold).await?;
+        match wire::read_within(&mut recv, HOLD_ANSWER)
+            .await
+            .map_err(receiver_stopped)?
+        {
+            Reply::Accepted => self.node.guests.refresh(root, holder),
+            Reply::Failed { .. } => return Ok(HandOff::Full),
+            _ => return Ok(HandOff::Refused),
+        }
+        // A dead holder still ends the read through the connection's idle timeout.
+        match wire::read_within(&mut recv, SAVE_WAIT)
+            .await
+            .map_err(receiver_stopped)?
+        {
+            Reply::Done => Ok(HandOff::Held),
+            other => Err(receiver_stopped(other)),
+        }
+    }
+
+    /// The holder's side: pulls the ciphertext at `root` from its sender
+    /// under `tag`, after checking it is the size admitted.
+    pub(crate) async fn pull_held(
+        &self,
+        from: EndpointId,
+        addr: EndpointAddr,
+        root: Hash,
+        size: u64,
+        tag: String,
+    ) -> Result<()> {
+        let conn = self.blob_conn(Some((from, addr))).await?;
+        let files = self.fetch_files(&self.node.store, &conn, root).await?;
+        if files.iter().map(|(_, s)| *s).sum::<u64>() != size {
+            return Err(CoreError::invalid("the send isn't the size it said"));
+        }
+        let store = &self.node.store;
+        let content = HashAndFormat::hash_seq(root);
+        store
+            .tags()
+            .set(tag, content)
+            .await
+            .map_err(CoreError::storage)?;
+        store
+            .remote()
+            .fetch(conn, content)
+            .complete()
+            .await
+            .map_err(|_| CoreError::network("the download stopped"))?;
+        Ok(())
+    }
+
+    /// The holder offers a held send to its recipient and follows it to the
+    /// end; an error means try again later.
+    pub(crate) async fn offer_held(
+        &self,
+        peer: EndpointId,
+        root: Hash,
+        size: u64,
+        header: crate::seal::Sealed,
+        for_device: Option<String>,
+        withdraw: impl Future<Output = Withdrawn>,
+    ) -> Result<HeldOutcome> {
+        let guests = self.node.guests.clone();
+        guests.invite(root, peer);
+        let _revoke = Defer(Some(move || guests.revoke(root, peer)));
+        let conn = self.held_dial(peer).await?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
+        let offer = Request::Offer(OfferMsg {
+            transfer: TransferId::random(),
+            items: Vec::new(),
+            root: root.to_string(),
+            addr: self.node.endpoint.addr(),
+            profile: None,
+            sealed: Some(Box::new(header)),
+            held: true,
+            for_device,
+        });
+        wire::write(&mut send, &offer).await?;
+        let answer = tokio::select! {
+            a = wire::read_within(&mut recv, ANSWER_WAIT) => a.map_err(receiver_stopped)?,
+            why = withdraw => {
+                // Ends the recipient's prompt; "done" tells it the send was delivered.
+                if why == Withdrawn::Delivered {
+                    let _ = wire::write(&mut send, &Reply::Done).await;
+                }
+                let _ = send.finish();
+                return Err(CoreError::network("offer withdrawn"));
+            }
+        };
+        match answer {
+            Reply::Accepted => self.node.guests.refresh(root, peer),
+            // shortcut: any refusal ends the held send, a busy receiver's too;
+            // tell "no" apart from "not now" if that shows up.
+            Reply::Refused => return Ok(HeldOutcome::Declined),
+            // It already has this send, from another holder (decision 7).
+            Reply::Done => return Ok(HeldOutcome::Delivered),
+            other => return Err(receiver_stopped(other)),
+        }
+        let mut wait = ANSWER_WAIT;
+        loop {
+            match wire::read_within(&mut recv, wait)
+                .await
+                .map_err(receiver_stopped)?
+            {
+                Reply::Progress { done } if done >= size => wait = SAVE_WAIT,
+                Reply::Progress { .. } => {}
+                Reply::Done => return Ok(HeldOutcome::Delivered),
+                Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
+                    return Ok(HeldOutcome::Declined);
+                }
+                other => return Err(receiver_stopped(other)),
+            }
+        }
+    }
+}
+
+/// Why a holder takes back a held offer still waiting for its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Withdrawn {
+    /// Delivered elsewhere, by another holder.
+    Delivered,
+    /// The device it is for came online, and is offered it instead.
+    TargetBack,
+}
+
 struct Defer<F: FnOnce()>(Option<F>);
 
 impl<F: FnOnce()> Drop for Defer<F> {

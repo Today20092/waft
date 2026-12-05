@@ -110,7 +110,14 @@ function load(url: string) {
 	if (!image) {
 		const img = new Image()
 		img.src = url
-		image = img.decode().then(() => img)
+		// A failed load is forgotten, so the next try fetches again.
+		image = img.decode().then(
+			() => img,
+			(e) => {
+				images.delete(url)
+				throw e
+			}
+		)
 		images.set(url, image)
 	}
 	return image

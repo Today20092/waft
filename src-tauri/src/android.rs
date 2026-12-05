@@ -121,6 +121,17 @@ struct PickedDirectory {
 }
 
 /// A SAF tree URI the app may write into, with a persisted grant.
+#[derive(Deserialize)]
+struct Latest {
+    version: Option<String>,
+}
+
+/// The newest released version, or `None` when Play installed this app and
+/// updates it. Blocks on the network: call it off the async runtime.
+pub fn latest_version() -> waft_core::Result<Option<String>> {
+    Ok(call::<Latest>("latestVersion", ())?.version)
+}
+
 pub fn pick_directory() -> waft_core::Result<Option<String>> {
     Ok(call::<PickedDirectory>("pickDirectory", ())?.uri)
 }
@@ -185,16 +196,25 @@ pub fn is_tree(uri: &str) -> bool {
     uri.starts_with("content://") && uri.contains("/tree/") && !uri.contains("/document/")
 }
 
-/// The files inside a picked folder, named by their path under it
-/// ("Trip/sub/a.jpg") and read through their own document URIs.
-pub fn list_tree(uri: &str) -> waft_core::Result<Vec<SendItem>> {
-    let items = call::<Picked>("listTree", OpenArgs { uri })?.items;
-    if items.is_empty() {
-        return Err(CoreError::InvalidInput {
+/// A picked folder and the files inside it, named by their path under it
+/// ("sub/a.jpg") and read through their own document URIs.
+pub fn list_tree(uri: &str) -> waft_core::Result<waft_core::ItemData> {
+    let mut files = call::<Picked>("listTree", OpenArgs { uri })?.items;
+    // The plugin names each file from the folder down ("Trip/sub/a.jpg").
+    let name = files
+        .first()
+        .and_then(|f| f.name.split_once('/'))
+        .map(|(top, _)| top.to_owned())
+        .ok_or_else(|| CoreError::InvalidInput {
             reason: "that folder has no files in it".into(),
-        });
+        })?;
+    let top = format!("{name}/");
+    for file in &mut files {
+        if let Some(rel) = file.name.strip_prefix(&top) {
+            file.name = rel.to_owned();
+        }
     }
-    Ok(items)
+    Ok(waft_core::ItemData::Folder { name, files })
 }
 
 /// Shows what a receive saved: a file or picked folder in whatever app views
@@ -407,8 +427,17 @@ pub fn set_share_targets(contacts: &[waft_core::Contact]) {
             photo: c.photo.as_deref(),
         })
         .collect();
-    if let Err(err) = call::<serde_json::Value>("setShareTargets", ShareTargets { targets }) {
-        eprintln!("waft: share targets: {err}");
+    let targets = ShareTargets { targets };
+    // Presence changes fire Contacts on every connect; Android only needs the list when it changes.
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let json = serde_json::to_string(&targets).ok();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if json.is_some() && *last == json {
+        return;
+    }
+    match call::<serde_json::Value>("setShareTargets", targets) {
+        Ok(_) => *last = json,
+        Err(err) => eprintln!("waft: share targets: {err}"),
     }
 }
 
@@ -458,4 +487,21 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeVpnTakesLan(
     takes: jni::sys::jboolean,
 ) {
     VPN_TAKES_LAN.store(takes != 0, Ordering::Relaxed);
+}
+
+/// Notifications and the local network, as Android allows them now.
+pub fn permissions() -> waft_core::Result<crate::permissions::Permissions> {
+    call("permissions", ())
+}
+
+#[derive(Serialize)]
+struct PermissionArgs {
+    permission: crate::permissions::Permission,
+}
+
+/// The system dialog, or Android's settings page once the dialog can't show.
+pub fn ask_permission(
+    permission: crate::permissions::Permission,
+) -> waft_core::Result<crate::permissions::Permissions> {
+    call("askPermission", PermissionArgs { permission })
 }

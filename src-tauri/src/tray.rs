@@ -18,8 +18,8 @@ pub fn init(app: &App) -> tauri::Result<()> {
     let icon = tauri::include_image!("tray/tray-white.png");
 
     TrayIconBuilder::with_id("main")
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
+        // A template only on macOS; elsewhere this is plain `icon`.
+        .icon_templated(icon)
         .tooltip("Waft")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -52,7 +52,7 @@ pub fn init(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn show_window(app: &AppHandle) {
+pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

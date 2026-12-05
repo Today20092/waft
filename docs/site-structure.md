@@ -4,26 +4,39 @@ The site in `site/` reads one way: a **page** picks a **layout** and lists **sec
 
 ## Folders
 
-| Folder                 | Holds                                                                                                                      | Example                                                                                                  |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `pages/`               | Routes. Metadata plus an ordered list of sections, nothing else (long legal text in `privacy.astro` is the one exception). | `index.astro`                                                                                            |
-| `layouts/`             | The document shell: `<head>`, header nav, footer. `wide` switches to the home page's width.                                | `BaseLayout.astro`                                                                                       |
-| `components/sections/` | One band of a page each, in page order.                                                                                    | `Hero`, `Recipients`, `Direct`, `Downloads`, `Releases`                                                  |
-| `components/`          | A component one section uses that is big enough to read on its own.                                                        | `SendDemo.astro` (the hero's animated scene)                                                             |
-| `components/ui/`       | Small primitives any section can use.                                                                                      | `Icon` (Phosphor paths), `Seed` (the brand seed)                                                         |
-| `data/`                | Facts and generated data, no markup.                                                                                       | `site.ts` (name, URLs), `icons.ts` (extracted icon paths), `releases.ts` (GitHub Releases at build time) |
-| `styles/`              | `global.css`: Tailwind v4 (no preflight), the app's tokens, site-only tokens, springs, `.button`, `.wide`, `.section`.     |                                                                                                          |
+| Folder                 | Holds                                                                                                                                                                       | Example                                                                                                                                                        |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pages/`               | Routes. Metadata plus an ordered list of sections, nothing else. A long document is a Markdown page (`privacy.md`) that picks `ProseLayout`.                                | `index.astro`, `privacy.md`                                                                                                                                    |
+| `layouts/`             | `BaseLayout` (the `<head>`, header, footer); `PageLayout` (every page but home: the h1 and lede); `ProseLayout` (Markdown with a contents list).                            | `BaseLayout.astro`                                                                                                                                             |
+| `components/sections/` | One band of a page each, in page order.                                                                                                                                     | `Hero`, `Recipients`, `Direct`, `Downloads`, `Releases`                                                                                                        |
+| `components/`          | A component one section uses that is big enough to read on its own.                                                                                                         | `SendDemo.astro` (the hero's animated scene)                                                                                                                   |
+| `components/ui/`       | Small primitives any section can use.                                                                                                                                       | `Icon` (Phosphor paths), `Seed` (the brand seed)                                                                                                               |
+| `data/`                | Facts and generated data, no markup.                                                                                                                                        | `site.ts` (name, URLs), `icons.ts` (extracted icon paths), `releases.ts` (GitHub Releases, no `astro:` imports), `releaseCollection.ts` (reads the collection) |
+| `styles/`              | `global.css`: Tailwind v4 (no preflight), the app's tokens, site-only tokens, springs, `.button`, `.wide`, `.measure`, `.section`, `.surface`, `.panel`, `.chip`, `.prose`. |                                                                                                                                                                |
+| `content.config.ts`    | Content collections. `releases` loads GitHub Releases once per build (`GITHUB_TOKEN` through `astro:env`).                                                                  |                                                                                                                                                                |
 
 ## Imports
 
 | From       | May import           |
 | ---------- | -------------------- |
 | pages      | layouts, sections    |
+| layouts    | ui, data             |
 | sections   | components, ui, data |
 | components | ui, data             |
 | ui         | data                 |
 
 Imports point down this table only; two sections share code through a component, not through each other.
+
+## Widths
+
+One page width (`.wide`, `--page-width` 72rem, `--gutter` either side) for every page, the header and the footer, so the logo and nav never move between pages. Reading text keeps its own measure (`.measure` or `.prose`, `--measure` 42rem) inside that width, left-aligned with the logo; a page that has room uses the right-hand column for a contents list or an aside. Don't add a second container width.
+
+## Astro features in use
+
+- Content collections: `releases` (an inline loader in `content.config.ts`, with a zod schema). Download links get the newest release's files at build time; the browser re-checks GitHub so a newer release wins before the next deploy.
+- Markdown pages with a layout, and their `headings` for the contents list (`privacy.md`).
+- Fonts API (`fonts` in `astro.config.mjs`, `<Font>` in `BaseLayout`): self-hosted Plus Jakarta Sans with a metric-matched fallback. `--font-sans` points at `--font-jakarta`, whose family name Astro hashes.
+- `astro:env` for `GITHUB_TOKEN`, `prefetch` (hover), `@astrojs/sitemap`, and cross-document view transitions in CSS (`@view-transition`; the header and footer have their own transition names, so only the page cross-fades). No client router: the page scripts stay plain.
 
 ## Rules
 
@@ -36,5 +49,4 @@ Imports point down this table only; two sections share code through a component,
 
 ## Deviations from the standard
 
-- `privacy.astro` keeps its text in the page instead of sections: it is one long document.
 - `SendDemo.astro` sits in `components/` with one caller because the scene is a self-contained animation.

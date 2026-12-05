@@ -2,23 +2,30 @@
 // shape (what Rust accepts), outputs the `_Serialize` shape (what Rust sends).
 export type {
 	Accent,
+	Access,
 	ContactId,
 	ContactKind,
 	CoreError,
+	Diagnostics,
 	Direction,
 	Discoverability,
 	DownloadDir,
+	HeldFor,
+	HeldSend,
 	IncomingOffer,
 	InviteLink,
 	ItemSource,
 	ItemSummary,
+	Method,
 	MyDevice,
+	MyDeviceRequest,
 	NearbyUnavailable,
 	Offer,
 	OutboxId,
 	OutboxState,
 	PairRequestId,
 	PairWaiting,
+	Permission,
 	ReceiveConflict,
 	ReceiveSink,
 	Recipient,
@@ -30,28 +37,41 @@ export type {
 	TransferId,
 	TransferOutcome,
 	UpdateInfo,
+	UsageReport,
 } from './bindings'
 
 import type {
 	Contact_Serialize,
 	CoreEvent_Serialize,
+	DeviceKind_Serialize,
 	ExternalItems_Serialize,
 	HistoryEntry_Serialize,
+	Holding_Serialize,
 	NearbyDevice_Serialize,
 	OutboxEntry_Serialize,
 	PairRequest_Serialize,
+	Permissions_Serialize,
+	Questions_Serialize,
 	SendItem_Serialize,
 	Settings_Serialize,
 	SettingsPatch_Deserialize,
+	SharedDevice_Serialize,
+	TransferStatus_Serialize,
 } from './bindings'
 
 export type Contact = Contact_Serialize
 export type CoreEvent = CoreEvent_Serialize
+export type DeviceKind = DeviceKind_Serialize
+export type SharedDevice = SharedDevice_Serialize
 export type ExternalItems = ExternalItems_Serialize
 export type HistoryEntry = HistoryEntry_Serialize
+export type Holding = Holding_Serialize
 export type NearbyDevice = NearbyDevice_Serialize
 export type OutboxEntry = OutboxEntry_Serialize
 export type PairRequest = PairRequest_Serialize
+export type Permissions = Permissions_Serialize
+export type Questions = Questions_Serialize
 export type SendItem = SendItem_Serialize
 export type Settings = Settings_Serialize
 export type SettingsPatch = SettingsPatch_Deserialize
+export type TransferStatus = TransferStatus_Serialize

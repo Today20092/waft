@@ -1,5 +1,6 @@
 ---
 import '@/styles/global.css'
+import { Font } from 'astro:assets'
 import Icon from '@/components/ui/Icon.astro'
 import Wordmark from '@/components/ui/Wordmark.astro'
 import { site } from '@/data/site'
@@ -7,14 +8,47 @@ import { site } from '@/data/site'
 interface Props {
 	title?: string
 	description?: string
-	/** The home page runs wider than the reading pages. */
-	wide?: boolean
 }
 
-const { title, description = site.tagline, wide = false } = Astro.props
-const width = wide ? 'wide' : 'wrap'
+const { title, description = site.tagline } = Astro.props
 const fullTitle = title ? `${title} · ${site.name}` : `${site.name}: send files directly`
 const canonical = new URL(Astro.url.pathname, site.url)
+const path = Astro.url.pathname.replace(/\.html$/, '')
+
+const nav = [
+	{ href: '/#how', label: 'How it works', phone: false },
+	{ href: '/#download', label: 'Download', phone: true },
+	{ href: '/whats-new', label: "What's new", phone: false },
+]
+
+// The footer: everything the header leaves out, grouped by what a visitor came for.
+const footer = [
+	{
+		title: 'Get Waft',
+		links: [
+			{ href: '/#download', label: 'Download' },
+			{ href: '/receive', label: 'Web version' },
+			{ href: '/whats-new', label: "What's new" },
+		],
+	},
+	{
+		title: 'Help',
+		links: [
+			{ href: '/feedback', label: 'Feedback' },
+			{ href: '/ideas', label: 'Ideas and fixes' },
+			{ href: '/privacy', label: 'Privacy' },
+		],
+	},
+	{
+		title: 'Project',
+		links: [
+			{ href: '/how-it-works', label: 'How it works' },
+			{ href: site.repo, label: 'Source code' },
+			{ href: '/stats', label: 'Stats' },
+		],
+	},
+]
+const current = (href: string) => (href === path ? 'page' : undefined)
 ---
 
 <!doctype html>
@@ -28,80 +62,133 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		<link rel="icon" href="/favicon.ico" sizes="32x32" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-		<link rel="preload" href="/fonts/PlusJakartaSans.woff2" as="font" type="font/woff2" crossorigin />
+		<link rel="sitemap" href="/sitemap-index.xml" />
+		<Font cssVariable="--font-jakarta" preload />
 		<meta name="theme-color" content="#f7f8ff" media="(prefers-color-scheme: light)" />
 		<meta name="theme-color" content="#12142a" media="(prefers-color-scheme: dark)" />
 		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content={site.name} />
 		<meta property="og:title" content={fullTitle} />
 		<meta property="og:description" content={description} />
 		<meta property="og:url" content={canonical} />
 		<meta property="og:image" content={new URL('/social.png', site.url)} />
 		<meta name="twitter:card" content="summary_large_image" />
+		<!-- Cloudflare Web Analytics: cookieless page counts (privacy policy, "This website"). -->
+		<script
+			is:inline
+			defer
+			src="https://static.cloudflareinsights.com/beacon.min.js"
+			data-cf-beacon='{"token": "3fb77db297824df5b670d264c36a7edd"}'></script>
 	</head>
 	<body>
-		<header class:list={[width, 'top']}>
+		<a class="skip" href="#main">Skip to content</a>
+		<header class="wide top">
 			<a href="/" class="brand" aria-label={`${site.name} home`}>
 				<img src="/mark-color.svg" alt="" width="40" height="40" />
 				<Wordmark />
 			</a>
 			<nav aria-label="Site">
-				<a href="/#how">How it works</a>
-				<a href="/#download">Download</a>
-				<a href="/whats-new" class="news">What's new</a>
+				{
+					nav.map((item) => (
+						<a href={item.href} class:list={{ 'not-phone': !item.phone }} aria-current={current(item.href)}>
+							{item.label}
+						</a>
+					))
+				}
 				<a href={site.repo} class="gh" aria-label="Source code on GitHub"><Icon name="GithubLogo" /></a>
 			</nav>
 		</header>
-		<main>
+		<main id="main">
 			<slot />
 		</main>
-		<footer class:list={[width, 'foot text-muted-foreground']}>
-			<a href="/" class="brand foot-brand" aria-label={`${site.name} home`}>
-				<img src="/mark-color.svg" alt="" width="36" height="36" />
-				<Wordmark />
-			</a>
-			<a href="/whats-new">What's new</a>
-			<a href="/privacy">Privacy</a>
-			<a href={site.repo}>Source code</a>
-			<a href="/receive">Open the web version</a>
+		<footer class="foot">
+			<div class="wide foot-grid">
+				<div class="foot-intro">
+					<a href="/" class="brand" aria-label={`${site.name} home`}>
+						<img src="/mark-color.svg" alt="" width="36" height="36" />
+						<Wordmark />
+					</a>
+					<p class="text-muted-foreground">{site.tagline}</p>
+				</div>
+				{
+					footer.map((group) => (
+						<nav aria-label={group.title}>
+							<h2>{group.title}</h2>
+							<ul>
+								{group.links.map((link) => (
+									<li>
+										<a class="foot-link" href={link.href} aria-current={current(link.href)}>
+											{link.label}
+										</a>
+									</li>
+								))}
+							</ul>
+						</nav>
+					))
+				}
+				<p class="legal text-muted-foreground">Free and open source, MIT or Apache-2.0.</p>
+			</div>
 		</footer>
 	</body>
 </html>
 
 <style>
+	.skip {
+		position: absolute;
+		left: var(--gutter);
+		top: 0.75rem;
+		z-index: 10;
+		padding: 0.6rem 1rem;
+		border-radius: 999px;
+		background: var(--primary);
+		color: var(--primary-foreground);
+		font-weight: 700;
+		text-decoration: none;
+		translate: 0 -200%;
+		&:focus-visible {
+			translate: 0 0;
+		}
+	}
 	.top {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
 		padding-block: 1.25rem;
+		/* Stays still while the page under it cross-fades. */
+		view-transition-name: site-header;
 	}
 	nav {
 		display: flex;
 		align-items: center;
 		gap: 0.25rem;
-		a {
-			display: inline-flex;
-			align-items: center;
-			min-height: 2.75rem;
-			padding-inline: 0.75rem;
-			border-radius: 999px;
-			color: var(--foreground);
-			font-weight: 600;
-			font-size: 0.9375rem;
-			text-decoration: none;
-			transition: background-color 150ms ease-out;
-			&:hover {
-				background: var(--surface-tint);
-			}
+	}
+	.top nav a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		padding-inline: 0.875rem;
+		border-radius: 999px;
+		color: var(--foreground);
+		font-weight: 600;
+		font-size: 0.9375rem;
+		text-decoration: none;
+		transition: background-color 150ms ease-out;
+		&:hover,
+		&[aria-current='page'] {
+			background: var(--surface-tint);
 		}
-		.gh {
-			font-size: 1.4rem;
+		&[aria-current='page'] {
+			color: var(--primary);
 		}
 	}
-	@media (max-width: 30rem) {
+	.top .gh {
+		font-size: 1.4rem;
+		padding-inline: 0.65rem;
+	}
+	@media (max-width: 34rem) {
 		/* Phones keep Download and GitHub; the footer links the rest. */
-		nav a:not(.gh):first-child,
-		nav .news {
+		.top nav .not-phone {
 			display: none;
 		}
 	}
@@ -114,7 +201,8 @@ const canonical = new URL(Astro.url.pathname, site.url)
 		font-weight: 800;
 		font-size: 1.5rem;
 		letter-spacing: -0.02em;
-	}	/* The outlined wordmark sits on the mark's baseline at the brand weight. */
+	}
+	/* The outlined wordmark sits on the mark's baseline at the brand weight. */
 	.brand :global(.wordmark) {
 		height: 1.15em;
 		width: auto;
@@ -122,24 +210,66 @@ const canonical = new URL(Astro.url.pathname, site.url)
 	}
 
 	.foot {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem 1.5rem;
-		align-items: center;
-		padding-block: 2rem;
+		margin-top: var(--section-top);
 		border-top: 1px solid var(--border);
+		view-transition-name: site-footer;
+	}
+	.foot-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 2rem 1.5rem;
+		padding-block: clamp(2.5rem, 6vw, 4rem) 2rem;
 		font-size: 0.9375rem;
-	}
-	.foot .foot-brand {
-		font-size: 1.25rem;
-		margin-right: auto;
-		/* On phones the links take their own row under the mark. */
-		@media (max-width: 30rem) {
-			flex-basis: 100%;
+		@media (min-width: 48rem) {
+			grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
 		}
-		color: var(--foreground);
 	}
-	.foot a {
-		color: inherit;
+	.foot-intro {
+		grid-column: 1 / -1;
+		@media (min-width: 48rem) {
+			grid-column: auto;
+		}
+		.brand {
+			font-size: 1.25rem;
+		}
+		p {
+			max-width: 22rem;
+			margin: 0.75rem 0 0;
+		}
+	}
+	.foot nav {
+		display: block;
+	}
+	.foot h2 {
+		margin: 0 0 0.75rem;
+		font-size: 0.9375rem;
+		font-weight: 800;
+		letter-spacing: -0.01em;
+	}
+	.foot ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.25rem;
+	}
+	.foot-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2rem;
+		color: var(--muted-foreground);
+		text-decoration: none;
+		&:hover,
+		&[aria-current='page'] {
+			color: var(--foreground);
+			text-decoration: underline;
+		}
+	}
+	.legal {
+		grid-column: 1 / -1;
+		margin: 1rem 0 0;
+		padding-top: 1.5rem;
+		border-top: 1px solid var(--border);
+		font-size: 0.875rem;
 	}
 </style>

@@ -26,13 +26,21 @@ export const commands = {
 	setDiscoverability: (value: Discoverability, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("set_discoverability", { value }, options)),
 	requestNearbyPair: (deviceId: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("request_nearby_pair", { deviceId }, options)),
 	describePaths: (paths: string[], options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("describe_paths", { paths }, options)),
+	holding: (options?: InvokeOptions) => typedError<Holding_Serialize, CoreError>(__TAURI_INVOKE("holding", undefined, options)),
+	dropHeld: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("drop_held", { id }, options)),
+	/**  Moves held sends to `dir` (`None`: the app's folder), then restarts to use it. */
+	moveHeldDir: (dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("move_held_dir", { dir }, options)),
 	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),
 	cancelTransfer: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_transfer", { id }, options)),
+	listTransfers: (options?: InvokeOptions) => __TAURI_INVOKE<TransferStatus_Serialize[]>("list_transfers", undefined, options),
+	questions: (options?: InvokeOptions) => __TAURI_INVOKE<Questions_Serialize>("questions", undefined, options),
 	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry_Serialize[]>("list_outbox", undefined, options),
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
+	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
+	usagePreview: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport>("usage_preview", undefined, options),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
 	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
@@ -44,11 +52,16 @@ export const commands = {
 	 *  chosen files as items to send. Empty when the user cancels.
 	 */
 	pickFiles: (media: boolean, options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("pick_files", { media }, options)),
-	/**  Opens the system folder picker. A path on desktop, a SAF tree URI on Android. */
+	/**
+	 *  Opens the system folder picker. A path on desktop, a SAF tree URI on
+	 *  Android, and on iOS a copy in the app's Caches (to send; iOS receives
+	 *  into the app's own folder, so the receive screen doesn't offer this).
+	 */
 	pickFolder: (options?: InvokeOptions) => typedError<string | null, CoreError>(__TAURI_INVOKE("pick_folder", undefined, options)),
 	/**
 	 *  Shows a received file or folder selected in the system file manager.
 	 *  Android has no "reveal": it opens the file or folder, or the Downloads app.
+	 *  iOS opens the Files app at it.
 	 */
 	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
 	/**
@@ -64,16 +77,36 @@ export const commands = {
 	allowThroughFirewall: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("allow_through_firewall", undefined, options)),
 	/**  Opens Windows' "Allow an app through the firewall" page. */
 	openFirewallSettings: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("open_firewall_settings", undefined, options)),
+	/**  What the system allows Waft right now. */
+	permissions: (options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("permissions", undefined, options)),
 	/**
-	 *  Whether the feed has a newer version. Failing to reach it is an error the
-	 *  UI ignores: offline, or before the first release publishes a feed.
+	 *  Shows the system's dialog for `permission`, or its settings page once the
+	 *  dialog can't show any more. Returns the permissions after the dialog; after
+	 *  the settings page, the UI checks again when it comes back.
 	 */
-	checkForUpdate: (options?: InvokeOptions) => typedError<UpdateInfo | null, CoreError>(__TAURI_INVOKE("check_for_update", undefined, options)),
+	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
+	/**
+	 *  Whether the feed has a newer version, or `None` where this install isn't
+	 *  checked (Play, the App Store). Failing to reach the feed is an error the
+	 *  UI ignores: offline, or before the first stable release publishes one.
+	 */
+	checkForUpdate: (options?: InvokeOptions) => typedError<UpdateInfo_Serialize | null, CoreError>(__TAURI_INVOKE("check_for_update", undefined, options)),
 	/**
 	 *  Downloads the newer version, verifies its signature, installs it and
 	 *  restarts. The installer needs the same key as the one in `tauri.conf.json`.
 	 */
 	installUpdate: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("install_update", undefined, options)),
+	/**  Whether Waft opens when the user signs in. Always false on phones. */
+	openAtLogin: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("open_at_login", undefined, options)),
+	/**  Turns opening at login on or off, and returns the state the OS now reports. */
+	setOpenAtLogin: (on: boolean, options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("set_open_at_login", { on }, options)),
+	/**
+	 *  The crash note from the last run, exactly as it would be sent; `None` if
+	 *  the last run didn't crash.
+	 */
+	pendingCrash: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pending_crash", undefined, options),
+	/**  Deletes the crash note, sent or not. */
+	dismissCrash: (options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_crash", undefined, options),
 };
 
 /** Events */
@@ -86,6 +119,18 @@ export const events = {
 /* Types */
 /**  The app's accent colour: buttons, highlights, progress. The UI holds the colours. */
 export type Accent = "periwinkle" | "teal" | "green" | "orange" | "rose" | "violet";
+
+export type Access = "granted" | 
+/**  The system dialog can still ask. */
+"ask" | 
+/**  Only the system's settings can turn it on. */
+"blocked";
+
+/**  Bytes moved for one recipient. */
+export type Bytes = {
+	done: number,
+	total: number,
+};
 
 export type Contact = Contact_Serialize | Contact_Deserialize;
 
@@ -123,6 +168,18 @@ export type Contact_Deserialize = {
 	ownName?: string,
 	/**  Pinned first in Send and in the share sheet. */
 	favorite?: boolean,
+	/**  A "This is my device" waiting for one side to confirm. */
+	myDeviceRequest?: MyDeviceRequest | null,
+	/**  The other devices in a person's My devices, as they shared them. */
+	devices?: SharedDevice_Deserialize[],
+	/**  How the live link to the contact travels; `None` while offline. */
+	route?: Route | null,
+	/**  Runs a version that opens sealed and held sends (ADR 0012, ADR 0013). */
+	seals?: boolean,
+	/**  A desktop that holds sends for its owner's devices while they're off. */
+	holds?: boolean,
+	/**  A desktop that holds sends from its contacts, to anyone. */
+	holdsForContacts?: boolean,
 };
 
 export type Contact_Serialize = {
@@ -150,6 +207,18 @@ export type Contact_Serialize = {
 	ownName: string,
 	/**  Pinned first in Send and in the share sheet. */
 	favorite: boolean,
+	/**  A "This is my device" waiting for one side to confirm. */
+	myDeviceRequest: MyDeviceRequest | null,
+	/**  The other devices in a person's My devices, as they shared them. */
+	devices: SharedDevice_Serialize[],
+	/**  How the live link to the contact travels; `None` while offline. */
+	route: Route | null,
+	/**  Runs a version that opens sealed and held sends (ADR 0012, ADR 0013). */
+	seals: boolean,
+	/**  A desktop that holds sends for its owner's devices while they're off. */
+	holds: boolean,
+	/**  A desktop that holds sends from its contacts, to anyone. */
+	holdsForContacts: boolean,
 };
 
 /**
@@ -192,49 +261,69 @@ export type CoreEvent = CoreEvent_Serialize | CoreEvent_Deserialize;
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Deserialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Deserialize[] } | 
-/**  A device wants to send; the transfer waits for `respond_to_offer`. */
-{ kind: "incomingOffer"; data: IncomingOffer_Deserialize } | 
-/**  A pairing waits for `respond_to_pair_request`. */
-{ kind: "pairRequest"; data: PairRequest_Deserialize } | 
+export type CoreEvent_Deserialize = 
 /**
- *  A pair request is no longer waiting (answered, timed out, or the other
- *  side gave up): close its sheet.
+ *  One change to one Transfer, for core modules. The UI shows `Transfers`
+ *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "pairRequestClosed"; data: PairRequestId } | 
+{ kind: "transfer"; data: TransferEvent } | 
+/**  Running Transfers and the most recent finished ones, oldest first. */
+{ kind: "transfers"; data: TransferStatus_Deserialize[] } | { kind: "contacts"; data: Contact_Deserialize[] } | 
+/**
+ *  The moment a device asks to send, for notifications; the UI shows
+ *  `Questions`.
+ */
+{ kind: "incomingOffer"; data: IncomingOffer_Deserialize } | 
+/**  The moment a pairing asks, for notifications; the UI shows `Questions`. */
+{ kind: "pairRequest"; data: PairRequest_Deserialize } | 
+/**  Every question waiting for the user. */
+{ kind: "questions"; data: Questions_Deserialize } | 
 /**
  *  The user confirmed a pairing they asked of a Nearby device: show this
  *  code until it answers too.
  */
-{ kind: "pairWaiting"; data: PairWaiting } | 
-/**  A receive waits for `resolve_conflict`. */
-{ kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
+{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize };
+{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
+/**
+ *  What this device holds for others changed: admitted, delivered,
+ *  dropped or expired. Usage and the limit come from `holding`.
+ */
+{ kind: "held"; data: HeldSend_Deserialize[] };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
  *  snapshot, so the UI never has to merge deltas.
  */
-export type CoreEvent_Serialize = { kind: "transfer"; data: TransferEvent } | { kind: "contacts"; data: Contact_Serialize[] } | 
-/**  A device wants to send; the transfer waits for `respond_to_offer`. */
-{ kind: "incomingOffer"; data: IncomingOffer_Serialize } | 
-/**  A pairing waits for `respond_to_pair_request`. */
-{ kind: "pairRequest"; data: PairRequest_Serialize } | 
+export type CoreEvent_Serialize = 
 /**
- *  A pair request is no longer waiting (answered, timed out, or the other
- *  side gave up): close its sheet.
+ *  One change to one Transfer, for core modules. The UI shows `Transfers`
+ *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "pairRequestClosed"; data: PairRequestId } | 
+{ kind: "transfer"; data: TransferEvent } | 
+/**  Running Transfers and the most recent finished ones, oldest first. */
+{ kind: "transfers"; data: TransferStatus_Serialize[] } | { kind: "contacts"; data: Contact_Serialize[] } | 
+/**
+ *  The moment a device asks to send, for notifications; the UI shows
+ *  `Questions`.
+ */
+{ kind: "incomingOffer"; data: IncomingOffer_Serialize } | 
+/**  The moment a pairing asks, for notifications; the UI shows `Questions`. */
+{ kind: "pairRequest"; data: PairRequest_Serialize } | 
+/**  Every question waiting for the user. */
+{ kind: "questions"; data: Questions_Serialize } | 
 /**
  *  The user confirmed a pairing they asked of a Nearby device: show this
  *  code until it answers too.
  */
-{ kind: "pairWaiting"; data: PairWaiting } | 
-/**  A receive waits for `resolve_conflict`. */
-{ kind: "receiveConflict"; data: ReceiveConflict } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
+{ kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize };
+{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
+/**
+ *  What this device holds for others changed: admitted, delivered,
+ *  dropped or expired. Usage and the limit come from `holding`.
+ */
+{ kind: "held"; data: HeldSend_Serialize[] };
 
 /**  Carries every core event to the UI. */
 export type CoreUpdate = CoreUpdate_Serialize | CoreUpdate_Deserialize;
@@ -262,6 +351,13 @@ export type DeviceKind_Deserialize = "phone" | "tablet" | "browser" | string;
  *  Sent in the profile; a kind this version doesn't know reads as `Computer`.
  */
 export type DeviceKind_Serialize = "phone" | "tablet" | "browser" | "computer";
+
+export type Diagnostics = {
+	/**  The last failed transfers, newest first. */
+	recentErrors: RecentError[],
+	/**  How the last transfers connected, newest first. */
+	recentMethods: Method[],
+};
 
 export type Direction = "send" | "receive";
 
@@ -308,6 +404,46 @@ export type ExternalItems_Serialize = {
 
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
 export type ExternalLink = string;
+
+/**  Another holder keeping a copy of a held send. */
+export type HeldCopy = {
+	holder: ContactId,
+	holderName: string,
+};
+
+/**  Whose send it is: one of the user's own devices, or a contact's. */
+export type HeldFor = "myDevices" | "contacts";
+
+/**  One send this device holds. It never knows file names or contents. */
+export type HeldSend = HeldSend_Serialize | HeldSend_Deserialize;
+
+/**  One send this device holds. It never knows file names or contents. */
+export type HeldSend_Deserialize = {
+	/**  The send's root hash. */
+	id: string,
+	/**  Device ids. */
+	fromDevice: string,
+	forDevice: string,
+	size: number,
+	expiresAtMs: number,
+	group: HeldFor,
+	/**  The other holders keeping a copy (decision 7): at most one. */
+	copies?: string[],
+};
+
+/**  One send this device holds. It never knows file names or contents. */
+export type HeldSend_Serialize = {
+	/**  The send's root hash. */
+	id: string,
+	/**  Device ids. */
+	fromDevice: string,
+	forDevice: string,
+	size: number,
+	expiresAtMs: number,
+	group: HeldFor,
+	/**  The other holders keeping a copy (decision 7): at most one. */
+	copies: string[],
+};
 
 export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
 
@@ -359,6 +495,39 @@ export type HistoryEntry_Serialize = {
 	peerName: string | null,
 };
 
+/**  What the holder settings show. */
+export type Holding = Holding_Serialize | Holding_Deserialize;
+
+/**  What the holder settings show. */
+export type Holding_Deserialize = {
+	/**  `false` on phones, tablets and the browser: only desktops hold. */
+	available: boolean,
+	items: HeldSend_Deserialize[],
+	usedBytes: number,
+	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
+	maxLimitBytes?: number | null,
+	/**
+	 *  The chosen held-sends folder isn't there (an unplugged drive): holding
+	 *  is paused until it is back. Its sends are kept.
+	 */
+	folderMissing: boolean,
+};
+
+/**  What the holder settings show. */
+export type Holding_Serialize = {
+	/**  `false` on phones, tablets and the browser: only desktops hold. */
+	available: boolean,
+	items: HeldSend_Serialize[],
+	usedBytes: number,
+	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
+	maxLimitBytes: number | null,
+	/**
+	 *  The chosen held-sends folder isn't there (an unplugged drive): holding
+	 *  is paused until it is back. Its sends are kept.
+	 */
+	folderMissing: boolean,
+};
+
 /**
  *  A device wants to send; answer with `respond_to_offer`. The transfer has
  *  already emitted `Started`.
@@ -376,6 +545,11 @@ export type IncomingOffer_Deserialize = {
 	items: ItemSummary[],
 	/**  Who is asking; `None` for a stranger that didn't say. */
 	sender?: OfferSender_Deserialize | null,
+	/**
+	 *  A held send for another of my devices, by name: "A send for your
+	 *  phone is waiting. Take it here instead?" (ADR 0013, decision 8).
+	 */
+	insteadOf?: string | null,
 };
 
 /**
@@ -389,6 +563,11 @@ export type IncomingOffer_Serialize = {
 	items: ItemSummary[],
 	/**  Who is asking; `None` for a stranger that didn't say. */
 	sender: OfferSender_Serialize | null,
+	/**
+	 *  A held send for another of my devices, by name: "A send for your
+	 *  phone is waiting. Take it here instead?" (ADR 0013, decision 8).
+	 */
+	insteadOf: string | null,
 };
 
 /**
@@ -414,12 +593,22 @@ export type ItemSummary = {
 	size: number,
 };
 
+/**  How a transfer connected, in the words a report uses. */
+export type Method = "direct" | "relay" | "localSend" | "wormhole";
+
 /**  This device as others see it. */
 export type MyDevice = {
 	/**  The device key, shown in full when comparing devices. */
 	id: string,
 	name: string,
 };
+
+/**  A "This is my device" waiting for the other side. */
+export type MyDeviceRequest = 
+/**  Asked here; the other device has to confirm. */
+"sent" | 
+/**  The other device asked; confirm or decline here. */
+"received";
 
 /**  What a Nearby device runs. Only Waft devices can be paired. */
 export type NearbyApp = "waft" | "localSend";
@@ -462,16 +651,22 @@ export type Notification = Notification_Serialize | Notification_Deserialize;
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  */
 export type Notification_Deserialize = 
-/**  `name` is `None` when the sender isn't a contact. */
-{ key: "incomingOffer"; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+/**
+ *  `name` is `None` when the sender isn't a contact. `id` lets the
+ *  notification answer the offer (`Core::respond_to_offer`).
+ */
+{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
 
 /**
  *  A notification the core asks the platform to show: a message key and its
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  */
 export type Notification_Serialize = 
-/**  `name` is `None` when the sender isn't a contact. */
-{ key: "incomingOffer"; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+/**
+ *  `name` is `None` when the sender isn't a contact. `id` lets the
+ *  notification answer the offer (`Core::respond_to_offer`).
+ */
+{ key: "incomingOffer"; id: TransferId; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
 
 /**  A link or QR ticket to receive from. */
 export type Offer = {
@@ -513,31 +708,69 @@ export type OutboxEntry_Deserialize = {
 	id: OutboxId,
 	contact: ContactId,
 	items: SendItem_Deserialize[],
-	state: OutboxState,
+	state: OutboxState_Deserialize,
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
 	waitingSinceMs?: number,
+	/**
+	 *  Why it isn't held, when a holder refused: "Desktop is full, kept on
+	 *  this device instead".
+	 */
+	note?: string | null,
 };
 
 export type OutboxEntry_Serialize = {
 	id: OutboxId,
 	contact: ContactId,
 	items: SendItem_Serialize[],
-	state: OutboxState,
+	state: OutboxState_Serialize,
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
 	waitingSinceMs: number,
+	/**
+	 *  Why it isn't held, when a holder refused: "Desktop is full, kept on
+	 *  this device instead".
+	 */
+	note: string | null,
 };
 
 export type OutboxId = string;
 
-export type OutboxState = 
+export type OutboxState = OutboxState_Serialize | OutboxState_Deserialize;
+
+export type OutboxState_Deserialize = 
 /**  Waiting for the contact to come online. */
 { kind: "queued" } | 
 /**  A transfer is running for this entry. */
 { kind: "delivering"; transfer: TransferId } | 
 /**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
-{ kind: "stale" };
+{ kind: "stale" } | 
+/**
+ *  A holder keeps it until the contact is online (ADR 0013): "Held on
+ *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
+ */
+{ kind: "held"; holder: ContactId; holderName: string; 
+/**  The sealed send's root, as the holder knows it. */
+root: string; 
+/**  A second holder keeping a copy (decision 7), if one took it. */
+copies?: HeldCopy[] };
+
+export type OutboxState_Serialize = 
+/**  Waiting for the contact to come online. */
+{ kind: "queued" } | 
+/**  A transfer is running for this entry. */
+{ kind: "delivering"; transfer: TransferId } | 
+/**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
+{ kind: "stale" } | 
+/**
+ *  A holder keeps it until the contact is online (ADR 0013): "Held on
+ *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
+ */
+{ kind: "held"; holder: ContactId; holderName: string; 
+/**  The sealed send's root, as the holder knows it. */
+root: string; 
+/**  A second holder keeping a copy (decision 7), if one took it. */
+copies: HeldCopy[] };
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone
@@ -594,6 +827,60 @@ export type PairWaiting = {
 	code: string,
 };
 
+export type Permission = "notifications" | "localNetwork";
+
+export type Permissions = Permissions_Serialize | Permissions_Deserialize;
+
+export type Permissions_Deserialize = {
+	notifications: Access,
+	/**
+	 *  `None` where the system has no such permission (before Android 16,
+	 *  desktop) or can't report it (iOS, which asks on first use).
+	 */
+	localNetwork?: Access | null,
+};
+
+export type Permissions_Serialize = {
+	notifications: Access,
+	/**
+	 *  `None` where the system has no such permission (before Android 16,
+	 *  desktop) or can't report it (iOS, which asks on first use).
+	 */
+	localNetwork: Access | null,
+};
+
+/**
+ *  Questions waiting for the user, oldest first. Each stays until answered
+ *  with its command (`respond_to_offer`, `respond_to_pair_request`,
+ *  `resolve_conflict`) or until it closes on its own: a pair request times out
+ *  or the other side gives up; an offer or conflict ends with its transfer.
+ */
+export type Questions = Questions_Serialize | Questions_Deserialize;
+
+/**
+ *  Questions waiting for the user, oldest first. Each stays until answered
+ *  with its command (`respond_to_offer`, `respond_to_pair_request`,
+ *  `resolve_conflict`) or until it closes on its own: a pair request times out
+ *  or the other side gives up; an offer or conflict ends with its transfer.
+ */
+export type Questions_Deserialize = {
+	offers: IncomingOffer_Deserialize[],
+	pairRequests: PairRequest_Deserialize[],
+	conflicts: ReceiveConflict[],
+};
+
+/**
+ *  Questions waiting for the user, oldest first. Each stays until answered
+ *  with its command (`respond_to_offer`, `respond_to_pair_request`,
+ *  `resolve_conflict`) or until it closes on its own: a pair request times out
+ *  or the other side gives up; an offer or conflict ends with its transfer.
+ */
+export type Questions_Serialize = {
+	offers: IncomingOffer_Serialize[],
+	pairRequests: PairRequest_Serialize[],
+	conflicts: ReceiveConflict[],
+};
+
 /**
  *  A receive would write over files that already exist; answer with
  *  `resolve_conflict` (replace, or keep both as "name (1).ext").
@@ -609,6 +896,15 @@ export type ReceiveSink =
 { kind: "downloadDir" } | { kind: "directory"; path: string } | 
 /**  The browser's download mechanism. */
 { kind: "browser" };
+
+/**
+ *  One failed transfer: the error's kind (the `CoreError` tag, never its
+ *  reason text) and how it connected.
+ */
+export type RecentError = {
+	kind: string,
+	method: Method,
+};
 
 /**  Who a send goes to. */
 export type Recipient = 
@@ -633,7 +929,9 @@ export type Route =
 /**  A direct, hole-punched path across networks. */
 "direct" | 
 /**  Through a relay that only sees encrypted traffic. */
-"relay";
+"relay" | 
+/**  Kept by a holder and delivered later (ADR 0013). */
+"held";
 
 /**  One file or folder to send. */
 export type SendItem = SendItem_Serialize | SendItem_Deserialize;
@@ -698,6 +996,13 @@ export type SettingsPatch_Deserialize = {
 	autoAcceptFromMyDevices?: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo?: string | null,
+	usageCounts?: boolean | null,
+	holdForMyDevices?: boolean | null,
+	holdForContacts?: boolean | null,
+	/**  1 GB up to free disk space. */
+	holdLimitBytes?: number | null,
+	/**  1 to 30. */
+	holdKeepDays?: number | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -711,6 +1016,13 @@ export type SettingsPatch_Serialize = {
 	autoAcceptFromMyDevices: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo: string | null,
+	usageCounts: boolean | null,
+	holdForMyDevices: boolean | null,
+	holdForContacts: boolean | null,
+	/**  1 GB up to free disk space. */
+	holdLimitBytes: number | null,
+	/**  1 to 30. */
+	holdKeepDays: number | null,
 };
 
 export type Settings_Deserialize = {
@@ -725,6 +1037,23 @@ export type Settings_Deserialize = {
 	autoAcceptFromMyDevices?: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
 	photo?: string | null,
+	/**
+	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
+	 *  No thanks / off (`false`).
+	 */
+	usageCounts?: boolean | null,
+	/**  Desktops only: hold sends for the user's own devices while they're off. */
+	holdForMyDevices?: boolean,
+	/**  Desktops only: let contacts leave sends here for anyone. */
+	holdForContacts?: boolean,
+	/**  The storage limit shared by everyone this device holds for. */
+	holdLimitBytes?: number,
+	holdKeepDays?: number,
+	/**
+	 *  Desktops only: the folder held sends live in; `None` is the app's own
+	 *  folder. Changed through `move_held_dir`, never a patch (issue #178).
+	 */
+	heldDir?: string | null,
 };
 
 export type Settings_Serialize = {
@@ -739,6 +1068,44 @@ export type Settings_Serialize = {
 	autoAcceptFromMyDevices: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
 	photo: string | null,
+	/**
+	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
+	 *  No thanks / off (`false`).
+	 */
+	usageCounts: boolean | null,
+	/**  Desktops only: hold sends for the user's own devices while they're off. */
+	holdForMyDevices: boolean,
+	/**  Desktops only: let contacts leave sends here for anyone. */
+	holdForContacts: boolean,
+	/**  The storage limit shared by everyone this device holds for. */
+	holdLimitBytes: number,
+	holdKeepDays: number,
+	/**
+	 *  Desktops only: the folder held sends live in; `None` is the app's own
+	 *  folder. Changed through `move_held_dir`, never a patch (issue #178).
+	 */
+	heldDir: string | null,
+};
+
+/**  One device in a contact's My devices, as they shared it. */
+export type SharedDevice = SharedDevice_Serialize | SharedDevice_Deserialize;
+
+/**  One device in a contact's My devices, as they shared it. */
+export type SharedDevice_Deserialize = {
+	id: ContactId,
+	name: string,
+	deviceKind: DeviceKind_Deserialize,
+	/**  The device keeps sends for its owner while their other devices are off. */
+	holds: boolean,
+};
+
+/**  One device in a contact's My devices, as they shared it. */
+export type SharedDevice_Serialize = {
+	id: ContactId,
+	name: string,
+	deviceKind: DeviceKind_Serialize,
+	/**  The device keeps sends for its owner while their other devices are off. */
+	holds: boolean,
 };
 
 export type Theme = "system" | "light" | "dark";
@@ -763,11 +1130,104 @@ export type TransferId = string;
 
 export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } | 
 /**  A link share reached its time limit and stopped serving. */
-{ kind: "expired" } | { kind: "failed"; error: CoreError };
+{ kind: "expired" } | 
+/**
+ *  The user declined an incoming offer (the sender's side still ends
+ *  `Failed`: "the recipient declined", which the Outbox reads).
+ */
+{ kind: "declined" } | { kind: "failed"; error: CoreError };
 
-/**  A newer version that can be installed. */
-export type UpdateInfo = {
+/**  One Transfer as its events left it. */
+export type TransferStatus = TransferStatus_Serialize | TransferStatus_Deserialize;
+
+/**  One Transfer as its events left it. */
+export type TransferStatus_Deserialize = {
+	id: TransferId,
+	direction: Direction,
+	items: ItemSummary[],
+	recipients: Recipient[],
+	/**  Bytes moved: the sums of `progress`, or the items' size before any. */
+	done: number,
+	total: number,
+	/**  Per recipient, keyed by [`recipient_key`]. */
+	states: { [key in string]: RecipientState },
+	progress: { [key in string]: Bytes },
+	routes: { [key in string]: Route },
+	/**  The latest of `routes`. */
+	route?: Route | null,
+	link?: string | null,
+	/**  When the link stops working (milliseconds since the Unix epoch). */
+	linkExpiresAtMs?: number | null,
+	/**  The Wormhole code a code share waits on. */
+	wormholeCode?: string | null,
+	outcome?: TransferOutcome | null,
+};
+
+/**  One Transfer as its events left it. */
+export type TransferStatus_Serialize = {
+	id: TransferId,
+	direction: Direction,
+	items: ItemSummary[],
+	recipients: Recipient[],
+	/**  Bytes moved: the sums of `progress`, or the items' size before any. */
+	done: number,
+	total: number,
+	/**  Per recipient, keyed by [`recipient_key`]. */
+	states: { [key in string]: RecipientState },
+	progress: { [key in string]: Bytes },
+	routes: { [key in string]: Route },
+	/**  The latest of `routes`. */
+	route: Route | null,
+	link: string | null,
+	/**  When the link stops working (milliseconds since the Unix epoch). */
+	linkExpiresAtMs: number | null,
+	/**  The Wormhole code a code share waits on. */
+	wormholeCode: string | null,
+	outcome: TransferOutcome | null,
+};
+
+/**  The feed's answer: the newest version, and whether it's newer than this one. */
+export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;
+
+/**  The feed's answer: the newest version, and whether it's newer than this one. */
+export type UpdateInfo_Deserialize = {
+	/**  The newest version; this app's own when it is up to date. */
 	version: string,
+	/**  The newest version is newer than this app. */
+	available: boolean,
+	/**  Set when the update is downloaded by hand rather than installed in place. */
+	downloadUrl?: string | null,
+};
+
+/**  The feed's answer: the newest version, and whether it's newer than this one. */
+export type UpdateInfo_Serialize = {
+	/**  The newest version; this app's own when it is up to date. */
+	version: string,
+	/**  The newest version is newer than this app. */
+	available: boolean,
+	/**  Set when the update is downloaded by hand rather than installed in place. */
+	downloadUrl: string | null,
+};
+
+/**
+ *  What one daily count contains. Field names are the API's (`/ping`), so the
+ *  shell sends it as is, adding only the platform and version.
+ */
+export type UsageReport = {
+	/**  The first count in this UTC week (Monday-based), for weekly users. */
+	new_week: boolean,
+	/**  Sends that completed. */
+	ok: number,
+	/**  Sends that failed. Cancelled and expired ones count as neither. */
+	failed: number,
+	/**  Completed sends by how they connected. */
+	direct: number,
+	relay: number,
+	localsend: number,
+	wormhole: number,
+	/**  Bytes of completed sends, rounded to the nearest 10 MiB. */
+	bytes_direct: number,
+	bytes_relay: number,
 };
 
 /* Tauri Specta runtime */

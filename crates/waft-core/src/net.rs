@@ -40,21 +40,41 @@ pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {
 
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
+    /// What peers fetch from: sends, held sends. Lives in the held-sends folder.
     pub(crate) store: Store,
+    /// What this device downloads for itself, then moves out. Never served.
+    /// The same store as `store` when there is only one (memory, missing folder).
+    pub(crate) inbox: Store,
+    /// `inbox` is `store`.
+    pub(crate) one_store: bool,
+    /// The chosen held-sends folder isn't there: holding pauses (issue #178).
+    pub(crate) held_missing: bool,
+    /// Where `store` lives on disk; `None` in memory.
+    pub(crate) store_dir: Option<std::path::PathBuf>,
     pub(crate) guests: Arc<Guests>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) mdns: Arc<mdns::Mdns>,
     router: Mutex<Option<Router>>,
-    /// Keeps the store's actor (and its runtime, for the file store) alive.
-    _store: Box<dyn std::any::Any + Send + Sync>,
+    /// Keeps the stores' actors (and their runtimes, for file stores) alive.
+    _stores: Vec<Box<dyn std::any::Any + Send + Sync>>,
 }
 
+/// The serving store's folder inside a chosen held-sends folder.
+pub(crate) const HELD_STORE: &str = "waft-blobs";
+
 impl Node {
-    pub(crate) async fn start(platform: &dyn Platform) -> Result<Self> {
+    /// `held_dir` is the chosen held-sends folder; `None` keeps the store in
+    /// the app's data folder.
+    pub(crate) async fn start(platform: &dyn Platform, held_dir: Option<&str>) -> Result<Self> {
         let secret = device_key(platform)?;
         // presets::N0 already holds the one pkarr publisher; don't add another.
         // Presence holds one control connection per contact; keep it from idling out.
-        let endpoint = Endpoint::builder(presets::N0)
+        // Tests find each other in memory, not through n0's DNS on the internet.
+        #[cfg(test)]
+        let builder = Endpoint::builder(presets::Minimal).address_lookup(test_lan::Lan);
+        #[cfg(not(test))]
+        let builder = Endpoint::builder(presets::N0);
+        let endpoint = builder
             .relay_mode(relay_mode())
             .secret_key(secret)
             .transport_config(transport())
@@ -65,15 +85,39 @@ impl Node {
             interval: GC_INTERVAL,
             add_protected: None,
         });
-        let (store, keep) = open_store(platform, gc).await?;
+        let data = platform.data_dir();
+        let (inbox, keep_inbox) =
+            open_store(data.as_ref().map(|d| d.join("inbox")), gc.clone()).await?;
+        // A chosen folder that isn't there (an unplugged drive) is never
+        // recreated: its held sends come back with it.
+        let (store_dir, held_missing) = match (held_dir, &data) {
+            (Some(dir), Some(_)) if std::path::Path::new(dir).is_dir() => {
+                (Some(std::path::Path::new(dir).join(HELD_STORE)), false)
+            }
+            (Some(_), Some(_)) => (None, true),
+            (_, data) => (data.as_ref().map(|d| d.join("blobs")), false),
+        };
+        let mut stores = vec![keep_inbox];
+        let (store, one_store) = match &store_dir {
+            Some(dir) => {
+                let (store, keep) = open_store(Some(dir.clone()), gc).await?;
+                stores.push(keep);
+                (store, false)
+            }
+            None => (inbox.clone(), true),
+        };
         Ok(Self {
             #[cfg(not(target_family = "wasm"))]
             mdns: mdns::Mdns::attach(&endpoint)?,
             endpoint,
             store,
+            inbox,
+            one_store,
+            held_missing,
+            store_dir,
             guests: Arc::new(Guests::default()),
             router: Mutex::new(None),
-            _store: keep,
+            _stores: stores,
         })
     }
 
@@ -104,17 +148,24 @@ impl Node {
             }
             None => self.endpoint.close().await,
         }
+        // Close the stores now, not when the last task lets go of them: a
+        // restart opens the same databases again at once.
+        let _ = self.store.shutdown().await;
+        if !self.one_store {
+            let _ = self.inbox.shutdown().await;
+        }
     }
 }
 
+/// A file store in `dir`, or one in memory without a `dir`.
 #[cfg(not(target_family = "wasm"))]
-async fn open_store(
-    platform: &dyn Platform,
+pub(crate) async fn open_store(
+    dir: Option<std::path::PathBuf>,
     gc: Option<GcConfig>,
 ) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
     use iroh_blobs::store::{fs, mem};
-    if let Some(dir) = platform.data_dir() {
-        let dir = std::path::absolute(dir.join("blobs")).map_err(CoreError::storage)?;
+    if let Some(dir) = dir {
+        let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
         std::fs::create_dir_all(&dir).map_err(CoreError::storage)?;
         let mut options = fs::options::Options::new(&dir);
         options.gc = gc;
@@ -128,8 +179,8 @@ async fn open_store(
 }
 
 #[cfg(target_family = "wasm")]
-async fn open_store(
-    _: &dyn Platform,
+pub(crate) async fn open_store(
+    _: Option<std::path::PathBuf>,
     gc: Option<GcConfig>,
 ) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
     use iroh_blobs::store::mem;
@@ -168,13 +219,14 @@ pub(crate) fn transport() -> QuicTransportConfig {
     .build()
 }
 
-/// Android's connection (keep-alive, idle timeout): a 20 s ping (under common
+/// A phone's connection (keep-alive, idle timeout): a 20 s ping (under common
 /// 30 s NAT mapping timeouts), so a vanished contact shows offline after 45 s
 /// instead of 30 s. iroh still pings each path every 5 s, which it doesn't let
 /// us raise. Desktop keeps iroh's defaults (fast path failover).
 // shortcut: keyed on the OS, not the route; a connection's keep-alive is fixed once it opens.
 fn mobile_keep_alive() -> Option<(Duration, Duration)> {
-    cfg!(target_os = "android").then_some((Duration::from_secs(20), Duration::from_secs(45)))
+    cfg!(any(target_os = "android", target_os = "ios"))
+        .then_some((Duration::from_secs(20), Duration::from_secs(45)))
 }
 
 #[cfg(test)]
@@ -534,6 +586,49 @@ pub(crate) mod mdns {
             endpoint_id: iroh::EndpointId,
         ) -> Option<BoxStream<std::result::Result<Item, Error>>> {
             self.current()?.resolve(endpoint_id)
+        }
+    }
+}
+
+/// One address book for every test endpoint in the process. Without it a
+/// device dialled by id alone (a contact's shared holder, a contact back on a
+/// new port) was found only through n0's DNS, on the internet, and tests
+/// timed out whenever that lookup was slow.
+#[cfg(test)]
+mod test_lan {
+    use std::sync::LazyLock;
+
+    use iroh::address_lookup::{
+        AddressLookup, AddressLookupBuilder, AddressLookupBuilderError, EndpointData, EndpointInfo,
+        Error, Item, MemoryLookup,
+    };
+    use iroh::{Endpoint, EndpointId};
+    use n0_future::boxed::BoxStream;
+
+    static BOOK: LazyLock<MemoryLookup> = LazyLock::new(MemoryLookup::new);
+
+    #[derive(Debug)]
+    pub(super) struct Lan;
+
+    #[derive(Debug)]
+    struct Entry(EndpointId);
+
+    impl AddressLookupBuilder for Lan {
+        fn into_address_lookup(
+            self,
+            endpoint: &Endpoint,
+        ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
+            Ok(Entry(endpoint.id()))
+        }
+    }
+
+    impl AddressLookup for Entry {
+        fn publish(&self, data: &EndpointData) {
+            BOOK.set_endpoint_info(EndpointInfo::from_parts(self.0, data.clone()));
+        }
+
+        fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
+            BOOK.resolve(id)
         }
     }
 }

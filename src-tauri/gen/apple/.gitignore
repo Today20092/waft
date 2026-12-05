@@ -1,0 +1,5 @@
+xcuserdata/
+build/
+Externals/
+# The frontend build, copied in by `tauri ios build`.
+assets/

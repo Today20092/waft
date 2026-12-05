@@ -91,14 +91,13 @@ class PresenceService : Service() {
   }
 
   private fun holdTransferLocks() {
-    if (wakeLock == null) {
-      wakeLock = getSystemService(PowerManager::class.java)
-        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "waft:transfer")
-        ?.apply {
-          setReferenceCounted(false)
-          acquire(LOCK_TIMEOUT_MS) // Safety net if the end of a transfer is never reported.
-        }
-    }
+    val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+      ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "waft:transfer")
+      ?.apply { setReferenceCounted(false) }
+      ?.also { wakeLock = it }
+    // Taken again once its timeout lapsed, or later transfers would run without it.
+    if (lock?.isHeld == false) lock.acquire(LOCK_TIMEOUT_MS) // Timeout: safety net if a transfer's end is never reported.
+
     if (wifiLock == null) {
       @Suppress("DEPRECATION") // HIGH_PERF still works; LOW_LATENCY is for screen-on use.
       val mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF

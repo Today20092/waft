@@ -65,8 +65,8 @@ pub struct ExternalLink(pub String);
 /// The link that launched the app, until the UI first asks; `None` after.
 static PENDING_LINK: Mutex<Option<Option<String>>> = Mutex::new(Some(None));
 
-// shortcut: only Android opens waft:// links; desktop needs the deep-link plugin.
-#[cfg(target_os = "android")]
+// shortcut: only Android and iOS open waft:// links; desktop needs the deep-link plugin.
+#[cfg(mobile)]
 pub fn offer_link(app: Option<&AppHandle>, url: String) {
     let mut pending = PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner());
     match (pending.as_mut(), app) {

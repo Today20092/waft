@@ -172,7 +172,7 @@ describe('pairing with a code', () => {
 		expect(pairByLink).toHaveBeenCalledWith('waft://pair#xyz')
 	})
 
-	it('shapes a typed code like the one on the other screen', async () => {
+	it('turns on Add only once the code is whole', async () => {
 		await openNearby('mDNS is blocked')
 		fireEvent.click(screen.getByRole('button', { name: 'Pair with a code' }))
 		const field = screen.getByRole('textbox', {

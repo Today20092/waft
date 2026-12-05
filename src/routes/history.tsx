@@ -1,4 +1,6 @@
+import { CaretRightIcon } from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import {
 	type HistoryEntry,
@@ -21,25 +23,33 @@ import {
 	errorMessage,
 	type HistoryEntry as HistoryRecord,
 	type Recipient,
-	type Route,
 	type TransferOutcome,
 	useClient,
 	useContacts,
 	useHistory,
+	useOutbox,
 	useTransfers,
 } from '@/core'
-import { type MessageKey, useTranslation } from '@/i18n'
-import { itemsTitle, toFace } from '@/lib/format'
+import { useTranslation } from '@/i18n'
+import {
+	isDeclined,
+	itemsTitle,
+	percent,
+	routeLabel,
+	toFace,
+} from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 
-// Desktop shows a file in its folder; Android opens it (it has no "reveal").
-const CAN_REVEAL = !IS_WEB && !IS_IOS
+// Desktop shows a file in its folder; Android opens it (it has no "reveal");
+// the iOS app opens the Files app at it.
+const CAN_REVEAL = !IS_WEB
 
 const tones = {
 	completed: 'success',
 	failed: 'error',
 	cancelled: 'muted',
 	expired: 'muted',
+	declined: 'muted',
 } as const satisfies Record<TransferOutcome['kind'], HistoryEntry['tone']>
 
 const statusKeys = {
@@ -47,21 +57,28 @@ const statusKeys = {
 	failed: 'history.status.failed',
 	cancelled: 'history.status.cancelled',
 	expired: 'history.status.expired',
+	declined: 'history.status.declined',
 } as const
 
-const routeKeys = {
-	local: 'sendScreen.routeLocal',
-	direct: 'sendScreen.routeDirect',
-	relay: 'sendScreen.routeRelay',
-} as const satisfies Record<Route, MessageKey>
+/** A held send ends as "Delivered" or "Expired: not delivered" (ADR 0013). */
+function statusKey(rec: HistoryRecord) {
+	if (rec.route === 'held' && rec.outcome.kind === 'completed')
+		return 'history.status.delivered'
+	if (isDeclined(rec.outcome)) return 'history.status.declined'
+	if (rec.route === 'held' && rec.outcome.kind === 'expired')
+		return 'history.status.heldExpired'
+	return statusKeys[rec.outcome.kind]
+}
 
 /** Outcome, plus the route that carried most of it when one is known. */
 function statusOf(
 	rec: HistoryRecord,
 	t: ReturnType<typeof useTranslation>['t']
 ) {
-	const status = t(statusKeys[rec.outcome.kind])
-	return rec.route ? `${status} · ${t(routeKeys[rec.route])}` : status
+	const status = t(statusKey(rec))
+	return rec.route && rec.route !== 'held'
+		? `${status} · ${routeLabel(rec.route)}`
+		: status
 }
 
 /** Who a transfer was with, as a face. */
@@ -85,11 +102,13 @@ function peerOf(
 	return { name: record.peerName ?? t('history.row.unknownDevice') }
 }
 
-export function HistoryPage2() {
+export function HistoryPage() {
 	const { t } = useTranslation()
 	const { data: records, error } = useHistory()
 	const devices = useContacts().data ?? []
 	const client = useClient()
+	const navigate = useNavigate()
+	const waiting = useOutbox().data?.length ?? 0
 	// Receives (and sends started elsewhere) show here until they finish.
 	const transfers = useTransfers()
 	const running = Object.values(transfers)
@@ -123,7 +142,7 @@ export function HistoryPage2() {
 				who: peerOf(rec, devices, t),
 				when: at.toLocaleTimeString(undefined, { timeStyle: 'short' }),
 				// The route ("On local network") is detail; the sheet shows it.
-				status: t(statusKeys[rec.outcome.kind]),
+				status: t(statusKey(rec)),
 				tone: tones[rec.outcome.kind],
 				onClick: () => setOpenId(rec.id),
 			}
@@ -134,6 +153,17 @@ export function HistoryPage2() {
 
 	return (
 		<ScreenShell title={t('history.title')} nav="history">
+			{/* The Outbox ("Held on…") has no tab; it opens from here while it has sends. */}
+			{waiting > 0 && (
+				<Button
+					variant="outline"
+					className="justify-between"
+					onClick={() => navigate('/outbox')}
+				>
+					{t('history.waiting', { count: waiting })}
+					<CaretRightIcon aria-hidden />
+				</Button>
+			)}
 			{error && (
 				<StatusNotice tone="error" title={t('history.loadFailed')}>
 					{error}
@@ -154,7 +184,7 @@ export function HistoryPage2() {
 									recipients={[
 										{
 											contact: peerOf(v, devices, t),
-											value: v.total ? Math.floor((v.done / v.total) * 100) : 0,
+											value: percent(v.done, v.total),
 											status: itemsTitle(v.items),
 										},
 									]}
@@ -209,7 +239,11 @@ export function HistoryPage2() {
 										onClick={() => act(() => client.revealInFolder(revealPath))}
 									>
 										{t(
-											IS_ANDROID ? 'receiveScreen.open' : 'history.showInFolder'
+											IS_ANDROID
+												? 'receiveScreen.open'
+												: IS_IOS
+													? 'receiveScreen.showInFiles'
+													: 'history.showInFolder'
 										)}
 									</Button>
 								)}

@@ -1,5 +1,11 @@
 import type { Contact as Face } from '@/components/sections/ContactFace'
-import type { Contact, ItemSummary, Route, TransferView } from '@/core'
+import type {
+	Contact,
+	ItemSummary,
+	Route,
+	TransferOutcome,
+	TransferView,
+} from '@/core'
 import { t } from '@/i18n'
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -12,7 +18,12 @@ export function formatFileSize(bytes: number): string {
 		value /= 1024
 		unit++
 	}
-	return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
+	return `${unit === 0 ? Math.round(value) : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
+}
+
+/** Whole percent done, rounded down: 99.6% still reads 99 until it is done. */
+export function percent(done: number, total: number): number {
+	return total > 0 ? Math.floor((done / total) * 100) : 0
 }
 
 const KINDS = ['phone', 'tablet', 'browser'] as const
@@ -30,6 +41,7 @@ export function deviceLabel(kind: string | undefined) {
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
 	return {
+		id: contact.id,
 		name: contact.name,
 		device: deviceLabel(contact.deviceKind),
 		photo: contact.photo ?? undefined,
@@ -70,7 +82,9 @@ export function routeLabel(route: Route): string {
 			? 'sendScreen.routeLocal'
 			: route === 'direct'
 				? 'sendScreen.routeDirect'
-				: 'sendScreen.routeRelay'
+				: route === 'held'
+					? 'sendScreen.routeHeld'
+					: 'sendScreen.routeRelay'
 	)
 }
 
@@ -96,6 +110,30 @@ export function routeStatus(
 	return `${routeLabel(route)} · ${speed}`
 }
 
-export async function copyText(text: string): Promise<void> {
-	await navigator.clipboard.writeText(text)
+/**
+ * A save folder as people know it. Android hands out SAF tree URIs
+ * (`content://…/tree/primary%3ADownload%2FWaft`); show the path after the
+ * volume (`Download/Waft`), or the volume itself for its root.
+ */
+export function folderLabel(path: string): string {
+	if (!path.startsWith('content://')) return path
+	const tree = path.match(/\/tree\/([^/]+)/)?.[1]
+	if (!tree) return path
+	let id: string
+	try {
+		id = decodeURIComponent(tree)
+	} catch {
+		return path
+	}
+	const colon = id.indexOf(':')
+	return id.slice(colon + 1) || id.slice(0, colon) || path
+}
+
+/** The core reports a decline as this failure (`transfer::declined`). */
+export function isDeclined(outcome: TransferOutcome): boolean {
+	return (
+		outcome.kind === 'failed' &&
+		outcome.error.kind === 'invalidInput' &&
+		outcome.error.reason === 'the recipient declined'
+	)
 }

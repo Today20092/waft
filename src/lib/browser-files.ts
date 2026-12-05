@@ -1,26 +1,55 @@
 import type { SendItem } from '@/core'
 
-// Browser `File`s picked for sending, by the handle the core refers to them with.
-const files = new Map<number, File>()
+/** A picked or dropped folder: its files, each under its own handle. */
+export interface BrowserFolder {
+	name: string
+	files: SendItem[]
+}
+
+// Browser `File`s and folders picked for sending, by the handle the core
+// refers to them with.
+const files = new Map<number, File | BrowserFolder>()
 let next = 1
 
+function register(entry: File | BrowserFolder, item: Omit<SendItem, 'source'>) {
+	const handle = next++
+	files.set(handle, entry)
+	return { ...item, source: { kind: 'browser', handle } } satisfies SendItem
+}
+
 /**
- * Registers picked files and describes them for the core. A file inside a
- * picked or dropped folder is named by its path in that folder ("Trip/a.jpg").
+ * Registers picked files and describes them for the core. The files of a
+ * picked or dropped folder (paths like "Trip/a.jpg") become one folder item,
+ * as the core describes a folder on desktop and Android.
  */
 export function registerBrowserFiles(
 	picked: Iterable<File>,
 	paths?: string[]
 ): SendItem[] {
-	return [...picked].map((file, i) => {
-		const handle = next++
-		files.set(handle, file)
-		return {
-			name: paths?.[i] || file.webkitRelativePath || file.name,
-			size: file.size,
-			files: null,
-			source: { kind: 'browser', handle },
+	const items: SendItem[] = []
+	const folders = new Map<string, BrowserFolder>()
+	for (const [i, file] of [...picked].entries()) {
+		const path = paths?.[i] || file.webkitRelativePath || file.name
+		const slash = path.indexOf('/')
+		const item = { name: path.slice(slash + 1), size: file.size, files: null }
+		if (slash < 0) {
+			items.push(register(file, item))
+			continue
 		}
+		const top = path.slice(0, slash)
+		let folder = folders.get(top)
+		if (!folder) {
+			folder = { name: top, files: [] }
+			folders.set(top, folder)
+			items.push(register(folder, { name: top, size: 0, files: 0 }))
+		}
+		folder.files.push(register(file, item))
+	}
+	return items.map((item) => {
+		const folder = item.files == null ? undefined : folders.get(item.name)
+		if (!folder) return item
+		const size = folder.files.reduce((sum, f) => sum + f.size, 0)
+		return { ...item, size, files: folder.files.length }
 	})
 }
 
@@ -43,10 +72,9 @@ export function pickBrowserFiles(
 	})
 }
 
-/** The file behind a handle, for the browser core to read with `slice()`. */
-// TODO(waft): the wasm Platform's `open_item` reads through this once Transfer
-// imports files; release handles when a send finishes.
-export function browserFile(handle: number): File | undefined {
+/** The file or folder behind a handle, for the browser core to read. */
+// TODO(waft): release handles when a send finishes.
+export function browserFile(handle: number): File | BrowserFolder | undefined {
 	return files.get(handle)
 }
 

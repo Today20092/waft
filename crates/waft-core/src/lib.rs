@@ -6,22 +6,28 @@
 
 mod contacts;
 mod control;
+mod diagnostics;
 mod error;
 mod event;
+mod held;
 mod history;
+mod holding;
 #[cfg(not(target_family = "wasm"))]
 mod localsend;
+mod my_devices;
 mod nearby;
 mod net;
 mod notify;
 mod outbox;
 mod pairing;
 mod platform;
+mod seal;
 mod settings;
 #[cfg(test)]
 mod tests_network;
 mod text;
 mod transfer;
+mod usage;
 mod wire;
 #[cfg(not(target_family = "wasm"))]
 mod wormhole;
@@ -33,12 +39,15 @@ use specta::Type;
 use tokio::sync::broadcast;
 
 pub use contacts::{Contact, ContactId, ContactKind};
+pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use error::{CoreError, Result};
-pub use event::CoreEvent;
+pub use event::{CoreEvent, Questions};
+pub use held::{HeldFor, HeldSend, Holding};
 pub use history::HistoryEntry;
+pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
-pub use outbox::{OutboxEntry, OutboxId, OutboxState};
+pub use outbox::{HeldCopy, OutboxEntry, OutboxId, OutboxState};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
@@ -47,10 +56,11 @@ pub use platform::{
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
-    Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
+    Bytes, Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
     ReceiveSink, Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent,
-    TransferId, TransferOutcome,
+    TransferId, TransferOutcome, TransferStatus,
 };
+pub use usage::UsageReport;
 
 /// This device as others see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -84,9 +94,11 @@ pub(crate) struct Inner {
     events: event::EventBus,
     node: net::Node,
     settings: settings::SettingsStore,
+    held: held::HeldStore,
     history: Arc<history::History>,
     transfers: transfer::Transfers,
     contacts: contacts::Contacts,
+    group: my_devices::Group,
     pairing: pairing::Pairing,
     nearby: nearby::Nearby,
     #[cfg(not(target_family = "wasm"))]
@@ -94,6 +106,9 @@ pub(crate) struct Inner {
     #[cfg(not(target_family = "wasm"))]
     wormhole: wormhole::Wormhole,
     outbox: outbox::Outbox,
+    usage: usage::Usage,
+    /// Wakes the holding loop: a send arrived or ended.
+    hold_wake: Arc<tokio::sync::Notify>,
 }
 
 impl Core {
@@ -102,18 +117,31 @@ impl Core {
     pub async fn start(platform: Arc<dyn Platform>, storage: Arc<dyn Storage>) -> Result<Self> {
         let events = event::EventBus::new();
         let history = Arc::new(history::History::load(storage.clone(), events.clone()));
-        let node = net::Node::start(platform.as_ref()).await?;
+        let settings = settings::SettingsStore::load(storage.clone(), events.clone());
+        let node = net::Node::start(platform.as_ref(), settings.get().held_dir.as_deref()).await?;
+        held::forget_old_store(storage.as_ref(), node.store_dir.as_deref());
+        let mut transfers =
+            transfer::Transfers::new(events.clone(), history.clone(), platform.clone());
+        if node.one_store {
+            // One store: a send and a receive of the same file share its entry.
+            transfers.inbox_leases = transfers.leases.clone();
+        }
+        let contacts = contacts::Contacts::load(storage.clone(), events.clone());
         let inner = Arc::new(Inner {
-            settings: settings::SettingsStore::load(storage.clone(), events.clone()),
-            transfers: transfer::Transfers::new(events.clone(), history.clone(), platform.clone()),
-            contacts: contacts::Contacts::load(storage.clone(), events.clone()),
+            group: my_devices::Group::load(storage.clone(), &contacts),
+            contacts,
+            settings,
+            held: held::HeldStore::load(storage.clone(), events.clone()),
+            transfers,
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref())?,
             #[cfg(not(target_family = "wasm"))]
             wormhole: wormhole::Wormhole::new(),
+            usage: usage::Usage::load(storage.clone()),
             outbox: outbox::Outbox::load(storage, events.clone()),
+            hold_wake: Arc::default(),
             history,
             node,
             events,
@@ -123,9 +151,13 @@ impl Core {
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         let sweeper = inner.clone();
-        n0_future::task::spawn(async move { sweeper.sweep_partials().await });
+        n0_future::task::spawn(async move {
+            sweeper.sweep_partials().await;
+            sweeper.sweep_held().await;
+        });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone()));
+        n0_future::task::spawn(holding::run_holding(weak.clone()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(localsend::run(weak.clone()));
@@ -162,7 +194,8 @@ impl Core {
     }
 
     /// Tells the endpoint the network changed. Android must call this from its
-    /// connectivity callback; iroh can't see changes there itself.
+    /// connectivity callback (iroh can't see changes there itself); iOS calls
+    /// it from its path monitor so contacts reconnect at once.
     pub async fn network_changed(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake.notify_one();
@@ -203,20 +236,30 @@ impl Core {
         self.inner.receive(offer, sink).await
     }
 
+    /// Running Transfers and the most recent finished ones, oldest first.
+    pub fn transfers(&self) -> Vec<TransferStatus> {
+        self.inner.transfers.statuses()
+    }
+
+    /// Every question waiting for the user: offers, pair requests, conflicts.
+    pub fn questions(&self) -> Questions {
+        self.inner.events.questions()
+    }
+
     /// Cancels a running transfer, or declines an incoming offer.
     pub fn cancel_transfer(&self, id: &TransferId) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.cancel(id)
     }
 
-    /// Accepts an `incomingOffer` into the Download folder (the browser's
+    /// Accepts an offer from `questions` into the Download folder (the browser's
     /// download in the browser), or declines it.
     pub fn respond_to_offer(&self, id: &TransferId, accept: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.respond(id, accept)
     }
 
-    /// Answers a `receiveConflict`: replace the old files, or keep both.
+    /// Answers a conflict from `questions`: replace the old files, or keep both.
     pub fn resolve_conflict(&self, transfer: &TransferId, replace: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.resolve_conflict(transfer, replace)
@@ -229,15 +272,11 @@ impl Core {
     }
 
     pub async fn pair_by_code(&self, code: &str) -> Result<Contact> {
-        let contact = self.inner.pair_by_code(code).await?;
-        self.inner.nearby.forget(&contact.id.0);
-        Ok(contact)
+        self.inner.pair_by_code(code).await
     }
 
     pub async fn pair_by_link(&self, link: &str) -> Result<Contact> {
-        let contact = self.inner.pair_by_link(link).await?;
-        self.inner.nearby.forget(&contact.id.0);
-        Ok(contact)
+        self.inner.pair_by_link(link).await
     }
 
     pub async fn create_invite_link(&self) -> Result<InviteLink> {
@@ -272,10 +311,15 @@ impl Core {
         self.inner.contacts.set_favorite(id, favorite)
     }
 
-    /// Marks a contact as one of my devices or someone else's.
+    /// `MyDevice`: "This is my device", or confirms the other device's ask;
+    /// it counts once both have said so (ADR 0011). `Person`: takes it out of
+    /// My devices on every device in the group, or declines or withdraws the ask.
     pub fn set_contact_kind(&self, id: &ContactId, kind: ContactKind) -> Result<()> {
         let _rt = self.rt();
-        self.inner.contacts.set_kind(id, kind)
+        match kind {
+            ContactKind::MyDevice => self.inner.ask_my_device(id),
+            ContactKind::Person => self.inner.leave_my_device(id),
+        }
     }
 
     /// Blocking drops the contact's live connections and transfers at once.
@@ -290,10 +334,13 @@ impl Core {
         Ok(())
     }
 
+    /// Forgetting one of my devices takes it out of My devices everywhere first.
     pub fn forget_contact(&self, id: &ContactId) -> Result<()> {
         let _rt = self.rt();
+        self.inner.leave_my_device(id)?;
         self.inner.contacts.forget(id)?;
         self.inner.drop_peer(id);
+        self.inner.drop_held_device(&id.0);
         Ok(())
     }
 
@@ -318,9 +365,7 @@ impl Core {
     /// Asks a Nearby device to pair. Resolves once both sides have answered.
     /// Only Waft devices can be paired: a LocalSend device gives `notPairable`.
     pub async fn request_nearby_pair(&self, device_id: &str) -> Result<()> {
-        let contact = self.inner.request_nearby_pair(device_id).await?;
-        self.inner.nearby.forget(&contact.id.0);
-        Ok(())
+        self.inner.request_nearby_pair(device_id).await.map(drop)
     }
 
     // Outbox
@@ -343,11 +388,28 @@ impl Core {
         Ok(entry)
     }
 
-    /// Removes an entry, cancelling its delivery if one is running.
+    /// Removes an entry, cancelling its delivery if one is running, and
+    /// asking its holders to delete held copies.
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
-        if let Some(transfer) = self.inner.outbox.cancel(id)? {
-            let _ = self.inner.transfers.cancel(&transfer);
+        let entry = self.inner.outbox.cancel(id)?;
+        match entry.state {
+            OutboxState::Delivering { transfer } => {
+                let _ = self.inner.transfers.cancel(&transfer);
+            }
+            OutboxState::Held {
+                holder,
+                root,
+                copies,
+                ..
+            } => {
+                let holders = std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
+                for holder in holders.filter_map(|h| net::parse_id(&h.0).ok()) {
+                    self.inner
+                        .cancel_held(holder, root.clone(), entry.contact.0.clone());
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -362,6 +424,12 @@ impl Core {
 
     pub fn history(&self) -> Vec<HistoryEntry> {
         self.inner.history.list()
+    }
+
+    /// What a feedback report may attach: recent error kinds and how recent
+    /// transfers connected, derived from History.
+    pub fn diagnostics(&self) -> Diagnostics {
+        diagnostics::derive(&self.inner.history.list())
     }
 
     pub fn clear_history(&self) -> Result<()> {
@@ -384,20 +452,134 @@ impl Core {
             .await
     }
 
+    // Usage
+
+    /// What the next anonymous daily count would contain ("See what's sent").
+    pub fn usage_preview(&self) -> UsageReport {
+        // Now before History, so a send finishing in between waits for the next count.
+        let now = history::now_ms();
+        self.inner.usage.preview(&self.inner.history.list(), now)
+    }
+
+    /// Today's anonymous count for the shell to send, or `None`: not allowed,
+    /// or already taken this UTC day. Taking it starts the next period.
+    pub fn take_usage_report(&self) -> Option<UsageReport> {
+        let allowed = self.inner.settings.get().usage_counts == Some(true);
+        let now = history::now_ms();
+        self.inner
+            .usage
+            .take(&self.inner.history.list(), allowed, now)
+    }
+
     // Settings
 
     pub fn settings(&self) -> Settings {
         self.inner.settings.get()
     }
 
+    // Holding (issue #128)
+
+    /// What this device holds for others, and the storage limit's ceiling.
+    pub async fn holding(&self) -> Holding {
+        self.inner.sweep_held().await;
+        let max = self.inner.holder_max();
+        Holding {
+            available: max.is_some(),
+            items: self.inner.held.list(),
+            used_bytes: self.inner.held.used(),
+            max_limit_bytes: max.filter(|m| *m != u64::MAX),
+            folder_missing: self.inner.node.held_missing,
+        }
+    }
+
+    /// Drops one held send; its data goes with it, and its sender hears
+    /// "Not delivered: the holder removed it".
+    pub async fn drop_held(&self, id: String) -> Result<()> {
+        let removed = self.inner.held.drop_one(&id)?;
+        self.inner
+            .held
+            .tell(&removed, wire::HeldOutcome::Removed, &[]);
+        self.inner.hold_wake.notify_one();
+        held::release(&self.inner.node.store, &removed).await;
+        Ok(())
+    }
+
+    /// Moves held sends to `dir` (`None`: the app's own folder): copies them
+    /// into a store there and records the folder. The shell restarts the app
+    /// to use it. Refused when the drive lacks room for what is held.
+    pub async fn move_held_dir(&self, dir: Option<String>) -> Result<()> {
+        let inner = &self.inner;
+        if inner.holder_max().is_none() {
+            return Err(CoreError::invalid("only desktops can hold sends"));
+        }
+        let data = inner
+            .platform
+            .data_dir()
+            .ok_or_else(|| CoreError::unimplemented("held sends in another folder"))?;
+        let target = match &dir {
+            Some(d) if d.trim().is_empty() => {
+                return Err(CoreError::invalid("the folder is empty"));
+            }
+            Some(d) => {
+                std::fs::create_dir_all(d).map_err(CoreError::storage)?;
+                std::path::Path::new(d).join(net::HELD_STORE)
+            }
+            None => data.join("blobs"),
+        };
+        if Some(&target) == inner.node.store_dir.as_ref() {
+            return Ok(());
+        }
+        let parent = target.parent().unwrap_or(&target);
+        if transfer::free_space(parent).is_some_and(|free| free < inner.held.used()) {
+            return Err(CoreError::invalid(
+                "that drive hasn't room for what is held",
+            ));
+        }
+        let (to, keep) = net::open_store(Some(target), None).await?;
+        let from = &inner.node.store;
+        let mut lost = Vec::new();
+        for held in inner.held.list() {
+            let tag = format!("{}{}-{}", held::HELD_TAG, held.id, held.for_device);
+            let copied = match held.id.parse() {
+                // A missing folder has nothing to copy: its sends are lost.
+                Ok(root) if !inner.node.held_missing => held::copy_held(from, &to, root, tag).await,
+                _ => Err(CoreError::storage("not there")),
+            };
+            if copied.is_err() {
+                lost.push(held);
+            }
+        }
+        let _ = to.sync_db().await;
+        let _ = to.shutdown().await;
+        drop(keep);
+        for held in &lost {
+            if let Ok(removed) = inner.held.drop_one(&held.id) {
+                inner.held.tell(&removed, wire::HeldOutcome::Removed, &[]);
+            }
+        }
+        if let Some(old) = &inner.node.store_dir {
+            inner.held.leave_store(old)?;
+        }
+        inner.settings.set_held_dir(dir)
+    }
+
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let _rt = self.rt();
         let before = self.inner.settings.get();
-        let settings = self.inner.settings.patch(patch)?;
+        let settings = self.inner.settings.patch(patch, self.inner.holder_max())?;
+        if settings.usage_counts == Some(true) && before.usage_counts != Some(true) {
+            self.inner.usage.start(history::now_ms());
+        }
+        let holds_changed = settings.hold_for_my_devices != before.hold_for_my_devices
+            || settings.hold_for_contacts != before.hold_for_contacts;
         let profile_changed =
             settings.device_name != before.device_name || settings.photo != before.photo;
-        if profile_changed {
+        if profile_changed || holds_changed {
             self.inner.announce_to_contacts();
+        }
+        if holds_changed {
+            // Contacts choose holders from the shared list (decision 6).
+            self.inner.share_with_contacts();
         }
         if settings.discoverability != before.discoverability {
             self.inner.apply_discoverability(settings.discoverability)?;
@@ -410,6 +592,35 @@ impl Core {
 }
 
 impl Inner {
+    /// `None` unless this is a desktop; else the storage limit's ceiling.
+    fn holder_max(&self) -> Option<u64> {
+        (self.platform.device_kind() == DeviceKind::Computer).then(|| {
+            let free = match &self.node.store_dir {
+                Some(dir) => transfer::free_space(dir),
+                None => self.platform.free_space(),
+            };
+            free.unwrap_or(u64::MAX)
+        })
+    }
+
+    async fn sweep_held(&self) {
+        self.expire_held(history::now_ms()).await;
+    }
+
+    /// Drops what expired by `now`; its senders hear "Expired: not delivered".
+    async fn expire_held(&self, now: u64) {
+        match self.held.sweep(now) {
+            Ok(removed) => {
+                if !removed.is_empty() {
+                    self.held.tell(&removed, wire::HeldOutcome::Expired, &[]);
+                    self.hold_wake.notify_one();
+                }
+                held::release(&self.node.store, &removed).await;
+            }
+            Err(e) => tracing::warn!("held sweep: {e}"),
+        }
+    }
+
     fn device_name(&self) -> String {
         let name = self.settings.get().device_name;
         if name.is_empty() {
@@ -421,10 +632,15 @@ impl Inner {
 
     /// What this device tells other devices about itself.
     fn profile(&self) -> wire::Profile {
+        let settings = self.settings.get();
+        let holder = self.holder_max().is_some() && !self.node.held_missing;
         wire::Profile {
             name: self.device_name(),
             kind: self.platform.device_kind(),
-            photo: self.settings.get().photo,
+            photo: settings.photo,
+            seals: true,
+            holds_mine: holder && settings.hold_for_my_devices,
+            holds_contacts: holder && settings.hold_for_contacts,
         }
     }
 
@@ -523,5 +739,29 @@ mod tests {
         assert_eq!(again.my_device().id, me.id);
         assert_eq!(again.settings().device_name, "Desk");
         again.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn allowing_counts_once_a_day_even_after_switching_back_on() {
+        let core = Core::start(
+            Arc::new(TestPlatform::default()),
+            Arc::new(MemoryStorage::default()),
+        )
+        .await
+        .unwrap();
+        let set = |on| {
+            core.patch_settings(SettingsPatch {
+                usage_counts: Some(on),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        };
+        assert_eq!(core.take_usage_report(), None, "not asked yet");
+        set(true);
+        assert!(core.take_usage_report().is_some(), "allowed: today's count");
+        set(false);
+        set(true);
+        assert_eq!(core.take_usage_report(), None, "already counted today");
+        core.shutdown().await;
     }
 }

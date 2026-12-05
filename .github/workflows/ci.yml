@@ -5,13 +5,69 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a PR cancels its older run; main keeps every run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  # Which parts a PR touched; main runs everything. Skipped jobs count as passed in `ci-ok`.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      ui: ${{ github.event_name == 'push' || steps.ui.outputs.ui == 'true' }}
+      rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust == 'true' }}
+      android: ${{ github.event_name == 'push' || steps.filter.outputs.android == 'true' }}
+      ios: ${{ github.event_name == 'push' || steps.filter.outputs.ios == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      # Two steps: predicate-quantifier applies to every filter in a step.
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - '{crates,src-tauri}/**'
+              - '{Cargo.toml,Cargo.lock,rust-toolchain.toml}'
+              - 'src/core/bindings.ts'
+              - '.github/workflows/ci.yml'
+            android:
+              - '{crates,src-tauri}/**'
+              - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
+              - '.github/workflows/ci.yml'
+            ios:
+              - '{crates,src-tauri,src}/**'
+              - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
+              - 'scripts/ios*'
+              - '.github/workflows/{ci,ios}.yml'
+            brand:
+              - 'docs/brand/**'
+              - 'src-tauri/icons/**'
+      - name: Brand files stay with the brand thread
+        if: github.event_name == 'pull_request' && steps.filter.outputs.brand == 'true' && !contains(github.event.pull_request.title, '(brand)')
+        run: |
+          echo "::error::This PR changes docs/brand/ or src-tauri/icons/, which the brand thread owns. Unstage them (stage explicit paths, never git add -A), or give the PR a (brand) scope, e.g. feat(brand): …"
+          exit 1
+      - uses: dorny/paths-filter@v3
+        id: ui
+        with:
+          predicate-quantifier: every
+          filters: |
+            ui:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+              - '!crates/**'
+              - '!Cargo.*'
+
   ui:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +86,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
+      - name: API (api.usewaft.app)
+        working-directory: services/api
+        run: pnpm install --frozen-lockfile && pnpm check && pnpm test
 
   rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -52,19 +113,32 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test -p waft-core
+      - name: Shell tests
+        run: cargo test -p waft
       - name: Browser core
         if: runner.os == 'Linux'
-        run: cargo check -p waft-web --target wasm32-unknown-unknown
+        # clippy, not check: code behind cfg(target_family = "wasm") is linted nowhere else.
+        run: cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings
       - name: Bindings are current
         if: runner.os == 'Linux'
         run: |
           cargo run -p waft --features bindings --bin export-bindings
           git diff --exit-code src/core/bindings.ts
 
+  # Release packages build on main and in release.yml, not on PRs.
   package:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/package.yml
 
+  # Builds for the iOS Simulator and uploads screenshots (docs/ios.md).
+  ios:
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    uses: ./.github/workflows/ios.yml
+
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,3 +166,13 @@ jobs:
           name: waft-android-arm64-debug
           path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           if-no-files-found: error
+
+  # The one required check: passes when every job above passed or was skipped.
+  ci-ok:
+    if: always()
+    needs: [changes, ui, rust, package, android, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo ok

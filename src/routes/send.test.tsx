@@ -5,7 +5,7 @@ import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
-import type { CoreEvent, Route, TransferChange } from '@/core/types'
+import type { CoreEvent, Route, TransferStatus } from '@/core/types'
 import { SendPage } from './send'
 
 // The installed app; a browser always goes through the relay.
@@ -32,6 +32,7 @@ async function sending(shell: Partial<WaftClient> = {}) {
 			return () => listeners.delete(listener)
 		},
 		onExternalItems: () => () => {},
+		listTransfers: async () => [],
 		takeExternalItems: async () => ({
 			items: [
 				{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
@@ -69,21 +70,34 @@ async function sending(shell: Partial<WaftClient> = {}) {
 	fireEvent.click(screen.getByRole('button', { name: /Sam/ }))
 	fireEvent.click(screen.getByRole('button', { name: 'Send to Sam' }))
 	await wait(0)
-	const emit = (change: TransferChange) =>
-		act(() => {
-			for (const listener of listeners)
-				listener({ kind: 'transfer', data: { id: 't1', change } })
-		})
-	emit({
-		kind: 'started',
+	// The core's snapshot of the one transfer, sent whole after each change.
+	let status: TransferStatus = {
+		id: 't1',
 		direction: 'send',
 		items: [{ name: 'a.txt', size: 1 }],
 		recipients: [sam],
-	})
-	emit({ kind: 'recipient', recipient: sam, state: { kind: 'transferring' } })
+		done: 0,
+		total: 1,
+		states: { 'contact:sam': { kind: 'transferring' } },
+		progress: {},
+		routes: {},
+		route: null,
+		link: null,
+		linkExpiresAtMs: null,
+		wormholeCode: null,
+		outcome: null,
+	}
+	const publish = (change: Partial<TransferStatus>) =>
+		act(() => {
+			status = { ...status, ...change }
+			for (const listener of listeners)
+				listener({ kind: 'transfers', data: [status] })
+		})
+	publish({})
 	return {
-		route: (route: Route) => emit({ kind: 'route', recipient: sam, route }),
-		finish: () => emit({ kind: 'finished', outcome: { kind: 'completed' } }),
+		route: (route: Route) =>
+			publish({ route, routes: { 'contact:sam': route } }),
+		finish: () => publish({ outcome: { kind: 'completed' } }),
 	}
 }
 
@@ -201,6 +215,7 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 		const client = {
 			onEvent: () => () => {},
 			onExternalItems: () => () => {},
+			listTransfers: async () => [],
 			takeExternalItems: async () => ({
 				items: [
 					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },

@@ -1,7 +1,18 @@
 import { CheckIcon } from '@phosphor-icons/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
+import { useFeedback } from '@/components/sections/FeedbackSheet'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
+import {
+	needsAttention,
+	PermissionList,
+} from '@/components/sections/SetupSheet'
+import {
+	applyUpdate,
+	updateActionKey,
+} from '@/components/sections/UpdateNotice'
+import { UsageSheet } from '@/components/sections/UsageCount'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -12,10 +23,13 @@ import {
 	type Theme,
 	type UpdateInfo,
 	useClient,
+	usePermissions,
 	useSettings,
+	useUpdate,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
+import { folderLabel } from '@/lib/format'
 import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
@@ -58,31 +72,20 @@ const THEME_LABELS = {
 } as const
 
 /**
- * A newer version, once the feed has one. The check fails quietly: offline, or
- * before the first release has published a feed. The desktop app only.
+ * A newer version, once the feed has one: installed in place on desktop,
+ * downloaded on Android outside Play. The check fails quietly: offline, or
+ * before the first stable release has published a feed.
  */
-function UpdateRow() {
+function UpdateRow({ update }: { update: UpdateInfo | null }) {
 	const { t } = useTranslation()
 	const client = useClient()
-	const [update, setUpdate] = useState<UpdateInfo | null>(null)
 	const [installing, setInstalling] = useState(false)
 
-	useEffect(() => {
-		if (!IS_TAURI || IS_MOBILE) return
-		let current = true
-		client.checkForUpdate().then(
-			(found) => current && setUpdate(found),
-			() => {}
-		)
-		return () => {
-			current = false
-		}
-	}, [client])
-
-	if (!update) return null
+	if (!update?.available) return null
 	const install = () => {
-		setInstalling(true)
-		client.installUpdate().catch((e) => {
+		// A download only opens the browser, so the button stays usable.
+		if (!update.downloadUrl) setInstalling(true)
+		applyUpdate(client, update).catch((e) => {
 			setInstalling(false)
 			toastManager.add({
 				title: t('settingsScreen.updateFailed'),
@@ -102,12 +105,51 @@ function UpdateRow() {
 				disabled={installing}
 				onClick={install}
 			>
-				{installing
-					? t('settingsScreen.updating')
-					: t('settingsScreen.updateRestart')}
+				{installing ? t('settingsScreen.updating') : t(updateActionKey(update))}
 			</Button>
 		</div>
 	)
+}
+
+/**
+ * Open at login, desktop only. The OS holds the value, so it is read on open
+ * and the switch shows whatever the OS reports after a change.
+ */
+function useOpenAtLogin(): Setting | null {
+	const { t } = useTranslation()
+	const client = useClient()
+	const [on, setOn] = useState<boolean | null>(null)
+
+	useEffect(() => {
+		if (!IS_TAURI || IS_MOBILE) return
+		let current = true
+		client.openAtLogin().then(
+			(value) => current && setOn(value),
+			() => {}
+		)
+		return () => {
+			current = false
+		}
+	}, [client])
+
+	if (on === null) return null
+	return {
+		kind: 'toggle',
+		label: t('settingsScreen.openAtLogin'),
+		description: t('settingsScreen.openAtLoginHint'),
+		on,
+		onChange: (next) => {
+			setOn(next)
+			client.setOpenAtLogin(next).then(setOn, (e) => {
+				setOn(!next)
+				toastManager.add({
+					title: t('contacts.failed'),
+					description: errorMessage(e),
+					type: 'error',
+				})
+			})
+		},
+	}
 }
 
 /** Six accent circles, each in the shade it takes in the current theme. */
@@ -163,6 +205,7 @@ const ACCENT_LABELS = {
 /** Version and project links. */
 function About() {
 	const { t } = useTranslation()
+	const update = useUpdate()
 	return (
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
 			<div className={ROW}>
@@ -171,9 +214,10 @@ function About() {
 				</span>
 				<span className="text-muted-foreground text-sm tabular-nums">
 					{version}
+					{update && !update.available && ` · ${t('settingsScreen.upToDate')}`}
 				</span>
 			</div>
-			<UpdateRow />
+			<UpdateRow update={update} />
 			{IS_WEB && (
 				<div className="px-4 py-3.5">
 					<p className="text-muted-foreground text-sm">
@@ -203,11 +247,15 @@ function About() {
 	)
 }
 
-/** One settings page, frequent first. Every value lives in the core's Settings. */
-export function SettingsPage2() {
+/** One settings page, frequent first. Every value lives in the core's Settings, except Open at login, which the OS keeps. */
+export function SettingsPage() {
 	const { t } = useTranslation()
 	const client = useClient()
 	const { data: settings, error } = useSettings()
+	const { permissions, ask: askPermission } = usePermissions()
+	const openAtLogin = useOpenAtLogin()
+	const openFeedback = useFeedback()
+	const [seeingUsage, setSeeingUsage] = useState(false)
 
 	const patch = (value: SettingsPatch) =>
 		void client.patchSettings(value).catch((e) =>
@@ -217,6 +265,7 @@ export function SettingsPage2() {
 				type: 'error',
 			})
 		)
+	const [confirmClear, setConfirmClear] = useState(false)
 	const clearHistory = () =>
 		void client.clearHistory().then(
 			() =>
@@ -243,7 +292,34 @@ export function SettingsPage2() {
 			</ScreenShell>
 		)
 
+	const saveTo = settings.downloadDir
+	const pickSaveFolder = async () => {
+		const path = await client.pickFolder().catch(() => null)
+		if (path) patch({ downloadDir: { kind: 'path', path } })
+	}
 	const receiving: Setting[] = [
+		// The browser saves where the Receive screen picks; desktop and Android here too.
+		...(IS_WEB
+			? []
+			: [
+					{
+						kind: 'choice',
+						label: t('settingsScreen.saveTo'),
+						value: saveTo.kind,
+						options: [
+							{ value: 'default', label: t('receiveScreen.downloads') },
+							...(saveTo.kind === 'path'
+								? [{ value: 'path', label: folderLabel(saveTo.path) }]
+								: []),
+							{ value: 'choose', label: t('settingsScreen.saveToOther') },
+						],
+						onChange: (value) => {
+							if (value === 'default')
+								patch({ downloadDir: { kind: 'default' } })
+							if (value === 'choose') void pickSaveFolder()
+						},
+					} satisfies Setting,
+				]),
 		{
 			kind: 'choice',
 			label: t('settingsScreen.discoverability'),
@@ -268,9 +344,12 @@ export function SettingsPage2() {
 			on: settings.notifications,
 			onChange: async (on) => {
 				// The browser shows notifications only after the user allows them.
-				if (on && IS_WEB && 'Notification' in window)
-					await Notification.requestPermission()
-				patch({ notifications: on })
+				const refused =
+					on &&
+					IS_WEB &&
+					'Notification' in window &&
+					(await Notification.requestPermission()) !== 'granted'
+				patch({ notifications: on && !refused })
 			},
 		},
 	]
@@ -280,6 +359,12 @@ export function SettingsPage2() {
 			<Group label={t('settingsScreen.receiving')}>
 				<SettingsList rows={receiving} />
 			</Group>
+			{/* Only while something is off: the app can't revoke a permission, only the system can. */}
+			{IS_TAURI && permissions && needsAttention(permissions) && (
+				<Group label={t('settingsScreen.permissions')}>
+					<PermissionList permissions={permissions} onAsk={askPermission} />
+				</Group>
+			)}
 			<Group label={t('settingsScreen.appearance')}>
 				<SettingsList
 					rows={[
@@ -301,13 +386,54 @@ export function SettingsPage2() {
 				/>
 			</Group>
 			<Group label={t('settingsScreen.app')}>
+				{openAtLogin && <SettingsList rows={[openAtLogin]} />}
 				<Button
 					variant="ghost"
 					className="self-start rounded-full text-destructive-foreground"
-					onClick={clearHistory}
+					onClick={() => setConfirmClear(true)}
 				>
 					{t('settingsScreen.clearHistory')}
 				</Button>
+				<ConfirmSheet
+					open={confirmClear}
+					onOpenChange={setConfirmClear}
+					title={t('settingsScreen.clearHistoryTitle')}
+					body={t('settingsScreen.clearHistoryBody')}
+					action={t('settingsScreen.clearHistory')}
+					onConfirm={clearHistory}
+				/>
+			</Group>
+			<Group label={t('settingsScreen.help')}>
+				<SettingsList
+					rows={[
+						{
+							kind: 'value',
+							label: t('settingsScreen.sendFeedback'),
+							description: t('settingsScreen.sendFeedbackHint'),
+							value: '',
+							onClick: () => openFeedback(),
+						},
+						// The web app never sends the count.
+						...(IS_TAURI
+							? ([
+									{
+										kind: 'toggle',
+										label: t('usage.setting'),
+										description: t('usage.settingHint'),
+										on: settings.usageCounts === true,
+										onChange: (on) => patch({ usageCounts: on }),
+									},
+									{
+										kind: 'value',
+										label: t('usage.seeWhat'),
+										value: '',
+										onClick: () => setSeeingUsage(true),
+									},
+								] satisfies Setting[])
+							: []),
+					]}
+				/>
+				<UsageSheet open={seeingUsage} onClose={() => setSeeingUsage(false)} />
 			</Group>
 			<Group label={t('settingsScreen.about')}>
 				<About />

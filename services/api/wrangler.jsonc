@@ -1,0 +1,43 @@
+{
+	// api.usewaft.app: feedback, crash reports, the anonymous daily count and /stats (docs/feedback.md).
+	"name": "waft-api",
+	"main": "src/index.ts",
+	"account_id": "de011be818652cd288a0b1d934502de3",
+	"compatibility_date": "2026-11-01",
+	"routes": [{ "pattern": "api.usewaft.app", "custom_domain": true }],
+	"observability": { "enabled": true },
+	"triggers": { "crons": ["17 3 * * *"] },
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "waft-api",
+			"database_id": "a8fcbc82-7b37-4f90-870c-c23d648489ec"
+		}
+	],
+	"send_email": [
+		{ "name": "EMAIL", "allowed_sender_addresses": ["feedback@usewaft.app"] }
+	],
+	"ratelimits": [
+		{
+			"name": "FEEDBACK_LIMIT",
+			"namespace_id": "1001",
+			"simple": { "limit": 5, "period": 60 }
+		},
+		{
+			"name": "PING_LIMIT",
+			"namespace_id": "1002",
+			"simple": { "limit": 20, "period": 60 }
+		}
+	],
+	"vars": {
+		"INBOX_REPO": "Today20092/waft-feedback",
+		"INBOX_AUTHOR": "Today20092,github-actions[bot]",
+		"PUBLIC_REPO": "Today20092/waft",
+		"ACCOUNT_ID": "de011be818652cd288a0b1d934502de3",
+		// Update by hand from Play Console → Statistics until install reports are automated.
+		"PLAY_INSTALLS": "0",
+		"WEB_ANALYTICS_SITE_TAG": "7e82c8934279446b8b7353fe9f028fbc"
+	}
+	// Secrets (wrangler secret put): WEBHOOK_SECRET, TURNSTILE_SECRET, CF_ANALYTICS_TOKEN, and
+	// either GITHUB_TOKEN (files issues directly) or INBOX_SECRET (queues them for the inbox workflow).
+}
