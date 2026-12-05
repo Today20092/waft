@@ -212,7 +212,6 @@ export function AddContactSheet({
 								{tab === 'link' && (
 									<LinkTab onSent={() => onOpenChange(false)} />
 								)}
-								
 							</motion.div>
 						</>
 					)}
