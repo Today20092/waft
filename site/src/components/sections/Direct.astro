@@ -334,34 +334,34 @@ import Icon from '@/components/ui/Icon.astro'
 				animation-timeline: --path;
 				animation-range: entry 60% cover 55%;
 			}
-			/* Each promise acts itself out once as it scrolls in, each with its own motion. */
+			/* Each promise acts itself out as it reaches the middle of the screen, not as it enters. */
 			.scene {
 				view-timeline: --scene block;
 			}
 			.strike {
 				animation: strike var(--spring-snappy) both;
 				animation-timeline: --scene;
-				animation-range: entry 70% cover 50%;
+				animation-range: cover 35% cover 55%;
 			}
 			.wait-seed {
 				animation: deliver var(--spring-smooth) both;
 				animation-timeline: --scene;
-				animation-range: entry 80% cover 55%;
+				animation-range: cover 38% cover 58%;
 			}
 			.asleep {
 				animation: wake linear both;
 				animation-timeline: --scene;
-				animation-range: entry 80% cover 55%;
+				animation-range: cover 38% cover 58%;
 			}
 			.ok {
 				animation: ok var(--spring-bouncy) both;
 				animation-timeline: --scene;
-				animation-range: cover 48% cover 58%;
+				animation-range: cover 52% cover 62%;
 			}
 			.wire i {
 				animation: to-right var(--spring-smooth) both;
 				animation-timeline: --scene;
-				animation-range: entry 80% cover 55%;
+				animation-range: cover 38% cover 58%;
 			}
 			.wire i + i {
 				animation-name: to-left;

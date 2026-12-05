@@ -20,25 +20,32 @@ import Icon from '@/components/ui/Icon.astro'
 
 	// Commitments only; what people asked for lives on the board, counted in the link.
 	const status = [
-		['building', 'Building'],
-		['planned', 'Planned'],
+		['building', 'Building', 'chip chip-fresh'],
+		['planned', 'Planned', 'chip'],
 	] as const
 
 	for (const list of document.querySelectorAll<HTMLElement>('[data-coming]'))
 		loadBoard()
 			.then((board) => {
-				const items = status.flatMap(([key, label]) => board[key].map((card) => ({ card, label })))
+				const items = status.flatMap(([key, label, chipClass]) => board[key].map((card) => ({ card, label, chipClass })))
 				const more = list.parentElement?.querySelector('[data-coming-more] span')
-				if (more && board.heard.length)
-					more.textContent = `${board.heard.length} more ideas on the board`
+				const total = items.length + board.heard.length
+				if (more && total) more.textContent = `See all ${total} ideas, vote or suggest one`
+				if (!items.length) {
+					const li = document.createElement('li')
+					li.className = 'text-muted-foreground'
+					li.textContent = 'Nothing scheduled right now. Tell us what you need on the board.'
+					list.replaceChildren(li)
+					return
+				}
 				list.replaceChildren(
-					...items.map(({ card, label }) => {
+					...items.map(({ card, label, chipClass }) => {
 						const li = document.createElement('li')
 						const link = document.createElement('a')
 						link.href = card.url
 						link.textContent = card.title
 						const chip = document.createElement('span')
-						chip.className = 'chip'
+						chip.className = chipClass
 						chip.textContent = label
 						li.append(chip, link)
 						return li
@@ -79,8 +86,10 @@ import Icon from '@/components/ui/Icon.astro'
 		font-size: 0.9375rem;
 		line-height: 1.45;
 	}
-	ul :global(.chip) {
-		background: var(--card);
+	/* Planned gets an outline: the default chip fill matches this panel. */
+	ul :global(.chip:not(.chip-fresh)) {
+		background: none;
+		box-shadow: inset 0 0 0 1px var(--card-edge);
 	}
 	ul :global(a) {
 		color: var(--foreground);
