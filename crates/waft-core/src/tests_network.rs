@@ -4126,6 +4126,53 @@ async fn the_device_a_held_send_is_for_is_offered_it_as_soon_as_it_is_back() {
     }
 }
 
+/// The phone, back but busy taking the send from another holder, isn't routed
+/// around: the laptop isn't asked again, a late "Take it here" hears the offer
+/// was withdrawn, and the phone gets the send once it's free (#164).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_target_is_waited_for_not_routed_around() {
+    let (mut a, phone, h, laptop) = phone_laptop_and_holder().await;
+    let phone_id = phone.id();
+    send_held(&mut a, &phone_id, "busy.txt", b"wait for the phone").await;
+    let root = h.core.inner.held.list()[0].id.clone();
+    let (mut laptop, offer) = take_it_here_waiting(laptop).await;
+    let mut phone = phone.restart().await;
+    // As if another holder's offer of the same send were under way there.
+    assert_eq!(phone.core.inner.held.begin_receiving(&root), None);
+    laptop
+        .until(|core| core.questions().offers.iter().all(|o| o.id != offer.id))
+        .await;
+    let late = laptop.core.respond_to_offer(&offer.id, true).unwrap_err();
+    assert!(late.to_string().contains("taken or withdrawn"), "{late}");
+    let again = tokio::time::timeout(
+        Duration::from_secs(4),
+        laptop.wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        }),
+    )
+    .await;
+    assert!(again.is_err(), "the laptop was asked again: {again:?}");
+    phone.core.inner.held.end_receiving(&root, false);
+    let to_phone = phone
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    phone.core.respond_to_offer(&to_phone.id, true).unwrap();
+    assert_eq!(
+        phone.finished(&to_phone.id).await,
+        TransferOutcome::Completed
+    );
+    assert_eq!(phone.downloaded("busy.txt"), b"wait for the phone");
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(received(&laptop), 0, "delivered twice");
+    for d in [a, h, laptop, phone] {
+        d.core.shutdown().await;
+    }
+}
+
 /// Delivered by another holder, the laptop's prompt goes, and a late "Take it
 /// here" hears it was already delivered (#164).
 #[tokio::test(flavor = "multi_thread")]

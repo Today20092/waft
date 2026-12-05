@@ -220,11 +220,15 @@ impl Inner {
                 let Ok(peer) = net::parse_id(&device) else {
                     continue;
                 };
+                let online = |d: &str| {
+                    self.contacts
+                        .get(&ContactId(d.to_owned()))
+                        .map(|c| c.online)
+                };
+                // Another device collects it only while the one it is for is away:
+                // a busy target is retried later, not routed around (#164).
                 if device != held.for_device
-                    && self
-                        .contacts
-                        .get(&ContactId(device.clone()))
-                        .is_some_and(|c| !c.online)
+                    && (online(&device) == Some(false) || online(&held.for_device) == Some(true))
                 {
                     continue;
                 }

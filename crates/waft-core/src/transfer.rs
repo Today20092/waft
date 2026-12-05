@@ -7,7 +7,7 @@
 //! state machine here turns the reports into per-recipient states, events and
 //! History, and the legs' ends into the outcome, the same for all of them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -298,9 +298,9 @@ pub(crate) struct Transfers {
     history: Arc<History>,
     platform: Arc<dyn Platform>,
     running: Mutex<HashMap<TransferId, Running>>,
-    /// Held offers their holder withdrew because another delivered the send.
+    /// Held offers their holder withdrew, and whether another delivered the send.
     // shortcut: never trimmed; one id per withdrawn offer, cap it if that grows.
-    delivered_elsewhere: Mutex<HashSet<TransferId>>,
+    withdrawn: Mutex<HashMap<TransferId, bool>>,
     /// What the UI shows of running and recently finished transfers.
     statuses: Mutex<Vec<TransferStatus>>,
     /// Offers being checked (fetching their listing) before they can wait for
@@ -342,7 +342,7 @@ impl Transfers {
             history,
             platform,
             running: Mutex::new(HashMap::new()),
-            delivered_elsewhere: Mutex::default(),
+            withdrawn: Mutex::default(),
             statuses: Mutex::new(Vec::new()),
             checking: Mutex::new(HashMap::new()),
             leases: Leases::default(),
@@ -420,8 +420,14 @@ impl Transfers {
             .get_mut(id)
             .and_then(|r| r.answer.take());
         let Some(answer) = answer else {
-            if lock(&self.delivered_elsewhere).contains(id) {
-                return Err(CoreError::invalid("Already delivered"));
+            match lock(&self.withdrawn).get(id) {
+                Some(true) => return Err(CoreError::invalid("Already delivered")),
+                Some(false) => {
+                    return Err(CoreError::invalid(
+                        "This send was already taken or withdrawn",
+                    ));
+                }
+                None => {}
             }
             return Err(CoreError::not_found("offer"));
         };
@@ -1230,8 +1236,9 @@ impl Inner {
         let gone = async {
             let read = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT).await;
             // A holder withdrawing a held offer says "done" if it went elsewhere.
-            if held_root.is_some() && matches!(read, Ok(Reply::Done)) {
-                lock(&self.transfers.delivered_elsewhere).insert(id.clone());
+            if held_root.is_some() {
+                let done = matches!(read, Ok(Reply::Done));
+                lock(&self.transfers.withdrawn).insert(id.clone(), done);
             }
             left.store(true, std::sync::atomic::Ordering::Relaxed);
         };
