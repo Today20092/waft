@@ -25,7 +25,7 @@ use crate::event::CoreEvent;
 use crate::held::{self, HELD_TAG, HeldFor, HeldSend};
 use crate::outbox::{HeldCopy, OutboxEntry, OutboxState};
 use crate::platform::lock;
-use crate::transfer::{HandOff, Recipient, TransferOutcome, declined};
+use crate::transfer::{HandOff, Recipient, TransferOutcome, Withdrawn, declined};
 use crate::wire::{self, HeldOutcome, HoldMsg, Reply, Request};
 use crate::{Inner, net};
 
@@ -35,6 +35,8 @@ const HOLD_TICK: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(60)
 };
+/// How often a held offer waiting for its answer checks whether to withdraw.
+const WITHDRAW_CHECK: Duration = Duration::from_secs(1);
 /// How long a queued send waits before it is sealed and offered to holders again.
 const HOLD_RETRY: Duration = if cfg!(test) {
     Duration::from_secs(5)
@@ -211,31 +213,54 @@ impl Inner {
             return false;
         };
         let mut ended = Err(CoreError::network("no device to offer it to"));
-        for device in self.held.devices(&held.id, &held.for_device) {
-            let Ok(peer) = net::parse_id(&device) else {
-                continue;
-            };
-            if device != held.for_device
-                && self
-                    .contacts
-                    .get(&ContactId(device.clone()))
-                    .is_some_and(|c| !c.online)
-            {
-                continue;
-            }
-            let instead = (device != held.for_device).then(|| held.for_device.clone());
-            let other = instead.is_some();
-            ended = self
-                .offer_held(peer, root, held.size, header.clone(), instead)
-                .await;
-            match ended {
-                // "Leave it for my phone": that device isn't asked again.
-                Ok(HeldOutcome::Declined) if other => {
-                    self.held.skip_device(&held.id, &held.for_device, &device);
-                    ended = Err(CoreError::network("left for the device it is for"));
+        // Again from the top when the device it is for comes back mid-offer.
+        let (mut again, mut back) = (true, false);
+        while std::mem::take(&mut again) {
+            for device in self.held.devices(&held.id, &held.for_device) {
+                let Ok(peer) = net::parse_id(&device) else {
+                    continue;
+                };
+                let online = |d: &str| {
+                    self.contacts
+                        .get(&ContactId(d.to_owned()))
+                        .map(|c| c.online)
+                };
+                // Another device collects it only while the one it is for is away:
+                // a busy target is retried later, not routed around (#164).
+                if device != held.for_device
+                    && (online(&device) == Some(false) || online(&held.for_device) == Some(true))
+                {
+                    continue;
                 }
-                Ok(_) => break,
-                Err(_) => {}
+                let instead = (device != held.for_device).then(|| held.for_device.clone());
+                let other = instead.is_some();
+                let withdraw = self.withdraw_when(&held, other && !back);
+                let mut why = None;
+                ended = self
+                    .offer_held(peer, root, held.size, header.clone(), instead, async {
+                        let w = withdraw.await;
+                        why = Some(w);
+                        w
+                    })
+                    .await;
+                match why {
+                    Some(Withdrawn::Delivered) => return false,
+                    // Once only: a target online that can't take it doesn't loop.
+                    Some(Withdrawn::TargetBack) => {
+                        (again, back) = (true, true);
+                        break;
+                    }
+                    None => {}
+                }
+                match ended {
+                    // "Leave it for my phone": that device isn't asked again.
+                    Ok(HeldOutcome::Declined) if other => {
+                        self.held.skip_device(&held.id, &held.for_device, &device);
+                        ended = Err(CoreError::network("left for the device it is for"));
+                    }
+                    Ok(_) => break,
+                    Err(_) => {}
+                }
             }
         }
         match ended {
@@ -252,6 +277,22 @@ impl Inner {
             Err(e) => {
                 log::debug!("a held send waits on: {e}");
                 false
+            }
+        }
+    }
+
+    /// Resolves when an offer of `held` still waiting for its answer should be
+    /// taken back (#164): another holder delivered it, or, for an offer to
+    /// another device (`other`), the device it is for came online.
+    async fn withdraw_when(&self, held: &HeldSend, other: bool) -> Withdrawn {
+        let target = ContactId(held.for_device.clone());
+        loop {
+            n0_future::time::sleep(WITHDRAW_CHECK).await;
+            if self.held.header(&held.id, &held.for_device).is_none() {
+                return Withdrawn::Delivered;
+            }
+            if other && self.contacts.get(&target).is_some_and(|c| c.online) {
+                return Withdrawn::TargetBack;
             }
         }
     }
@@ -452,8 +493,9 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
     };
     let mut tick = n0_future::time::interval(HOLD_TICK);
     let busy: Arc<Mutex<HashSet<String>>> = Arc::default();
-    // When each key may be tried again after a failed try.
-    let retry: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
+    // When each key may be tried again after a failed try, and whether its
+    // device was offline then: coming online since skips the wait.
+    let retry: Arc<Mutex<HashMap<String, (Instant, bool)>>> = Arc::default();
     let mut online: Vec<String> = Vec::new();
     loop {
         tokio::select! {
@@ -513,14 +555,19 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             if !device.is_empty() && offline(&device) {
                 continue;
             }
-            let came_online = online.contains(&device) && !before.contains(&device);
-            if !came_online && lock(&retry).get(&key).is_some_and(|t| *t > now) {
+            let is_online = online.contains(&device);
+            let came_online = is_online && !before.contains(&device);
+            let waits = lock(&retry)
+                .get(&key)
+                .is_some_and(|(t, was_offline)| *t > now && !(*was_offline && is_online));
+            if !came_online && waits {
                 continue;
             }
             if !lock(&busy).insert(key.clone()) {
                 continue;
             }
-            let (this, busy, retry) = (this.clone(), busy.clone(), retry.clone());
+            let (this, busy, retry, wake) =
+                (this.clone(), busy.clone(), retry.clone(), wake.clone());
             n0_future::task::spawn(async move {
                 let done = match job {
                     Job::Deliver(held) => this.deliver_held(held).await,
@@ -542,10 +589,16 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
                     } else {
                         HOLD_TICK
                     };
-                    retry.insert(key.clone(), Instant::now() + wait);
+                    let id = ContactId(device.clone());
+                    let was_offline = !this.contacts.get(&id).is_some_and(|c| c.online);
+                    retry.insert(key.clone(), (Instant::now() + wait, was_offline));
                 }
                 drop(retry);
                 lock(&busy).remove(&key);
+                // A device that came online while this ran is tried now.
+                if !done {
+                    wake.notify_one();
+                }
             });
         }
     }
