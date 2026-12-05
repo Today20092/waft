@@ -49,6 +49,8 @@ export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target RUST_TEST_THREADS=8
 
 Cargo never deletes old builds, and each worktree builds its own copy of the workspace crates (dependencies are shared). A daily Windows task, `Waft prune cargo target`, runs `C:/Users/User/.cache/waft-tools/prune-target.py`, which deletes build units untouched for 24 h. To free space sooner, run it with a shorter age: `python C:/Users/User/.cache/waft-tools/prune-target.py 6`.
 
+**Docs-only changes merge at once, without asking.** A branch that changes only Markdown files or `docs/` (never `docs/brand/`), such as research notes, needs no checks: the pre-push hook skips them, and you open the PR and merge it straight away with `gh pr merge <n> --squash --admin`, without waiting for CI. Leave out `--delete-branch`: it can switch the shared checkout.
+
 `pnpm install` turns on `.githooks/pre-push`, which runs `pnpm check:changed` (lint, typecheck and tests for what your branch changed) and `cargo fmt --all --check`; run it yourself before pushing. A red hook is a red CI run caught early: fix it, then push. `pnpm check:all` runs everything CI does (bar the phone builds); run it before calling a change done.
 
 - Rust: `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
