@@ -39,21 +39,6 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
     center.addObserver(
       forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
     ) { _ in waftForeground(true) }
-    // When a waft:// link launches the app, WebKit draws its first frame and
-    // then nothing more until something redraws the window, so the link's
-    // sheet never shows. Moving the web view back into its window once it is
-    // active makes WebKit check again that it is on screen.
-    var nudge: NSObjectProtocol?
-    nudge = center.addObserver(
-      forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
-    ) { [weak webview] _ in
-      if let nudge { center.removeObserver(nudge) }
-      guard let webview, let parent = webview.superview,
-        let index = parent.subviews.firstIndex(of: webview)
-      else { return }
-      webview.removeFromSuperview()
-      parent.insertSubview(webview, at: index)
-    }
     center.addObserver(
       forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
     ) { _ in waftForeground(false) }

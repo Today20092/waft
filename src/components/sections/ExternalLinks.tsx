@@ -36,9 +36,8 @@ export function ExternalLinks() {
 				if (url.includes('pair#')) setInvite(url)
 				else navigate('/receive', { state: { link: url } })
 			}
-			// A link that launches the iOS app arrives before WebKit draws its
-			// first frames; a sheet opened then never slides in.
-			requestAnimationFrame(() => requestAnimationFrame(show))
+			// TEMP(waft): does a sheet opened later show after a cold iOS launch?
+			setTimeout(show, 1500)
 		}
 		const stop = client.onExternalLink(open)
 		void client.takeExternalLink().then(open, () => {})

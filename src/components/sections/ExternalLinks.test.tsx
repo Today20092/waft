@@ -26,7 +26,9 @@ describe('a waft:// link that launched the app', () => {
 	it('asks before pairing with a launch pairing link', async () => {
 		mount('waft://pair#ci-cold')
 		await act(async () => {})
-		expect(await screen.findByText('Pair with this invite?')).toBeTruthy()
+		expect(
+			await screen.findByText('Pair with this invite?', {}, { timeout: 3000 })
+		).toBeTruthy()
 	})
 
 	it('asks nothing without a launch link', async () => {
