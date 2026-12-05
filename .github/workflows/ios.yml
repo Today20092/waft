@@ -90,6 +90,8 @@ jobs:
           for s in 5 10 20 30; do sleep 4; scripts/ios-sim.sh "shot background-${s}s"; done
           # 110 769 is "No thanks" on the daily-count question, which comes up after a Transfer.
           WAFT_SETTLE=10 scripts/ios-sim.sh front "tap 110 769" "shot received"
+          # 295 745 is Show in Files.
+          WAFT_SETTLE=8 scripts/ios-sim.sh "tap 295 745" "shot show-in-files"
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs
