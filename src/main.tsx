@@ -23,6 +23,24 @@ if (IS_TAURI) {
 			void info(`webview: pushState ${at()} ${JSON.stringify(state)}`)
 			push(state, unused, url)
 		}
+		for (const ms of [2000, 6000])
+			setTimeout(() => {
+				const p = document.querySelector<HTMLElement>(
+					'[data-slot=drawer-popup]'
+				)
+				const s = p && getComputedStyle(p)
+				const r = p?.getBoundingClientRect()
+				void info(
+					`webview: drawer ${at()} ${
+						p
+							? `top ${r?.top} h ${r?.height} transform ${s?.transform} opacity ${s?.opacity} visibility ${s?.visibility} attrs ${[...p.attributes].map((a) => a.name).join(',')} anims ${p
+									.getAnimations()
+									.map((a) => a.playState)
+									.join(',')}`
+							: 'none'
+					}`
+				)
+			}, ms)
 		const back = history.back.bind(history)
 		history.back = () => {
 			void info(`webview: back ${at()}`)
