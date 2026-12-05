@@ -46,15 +46,27 @@ Free and open source: github.com/Today20092/waft
 | --------------------------- | ------------------------------- |
 | App icon, 512 × 512         | `graphics/icon-512.png`         |
 | Feature graphic, 1024 × 500 | `graphics/feature-1024x500.png` |
-| Phone screenshots (2–8)     | `screenshots/`                  |
+| Phone screenshots (2–8)     | `screenshots/`, in this order   |
+
+Phone screenshots are 1080 × 1920, 24-bit PNG (Play refuses transparency). Each is a real capture of the app at phone size, from sandboxed instances with sample names and files, on the brand gradient with a headline outlined in Plus Jakarta Sans ExtraBold:
+
+| File               | Headline                                  | Screen                  |
+| ------------------ | ----------------------------------------- | ----------------------- |
+| `01-send.png`      | Send to your own devices and friends      | Send, two recipients    |
+| `02-nearby.png`    | People on your Wi-Fi show up on their own | Add a contact → Nearby  |
+| `03-accept.png`    | Nothing arrives until you accept          | An incoming request     |
+| `04-big-files.png` | Big files go straight to the other device | Sending, one at 38%     |
+| `05-link.png`      | No app? Send them a link instead          | Share a link (dummy QR) |
+
+The share-link QR holds a dummy link: a real one carries the sending PC's IP addresses.
 
 ## Store settings
 
-| Field          | Value                                                               |
-| -------------- | ------------------------------------------------------------------- |
-| App or game    | App                                                                 |
-| Category       | Tools                                                               |
-| Tags           | File transfer, File sharing                                         |
-| Website        | https://usewaft.app                                                 |
-| Privacy policy | https://usewaft.app/privacy                                         |
-| Email          | The owner's public support address (required, shown on the listing) |
+| Field          | Value                                              |
+| -------------- | -------------------------------------------------- |
+| App or game    | App                                                |
+| Category       | Tools                                              |
+| Tags           | File transfer, File sharing                        |
+| Website        | https://usewaft.app                                |
+| Privacy policy | https://usewaft.app/privacy                        |
+| Email          | hello@usewaft.app (required, shown on the listing) |
