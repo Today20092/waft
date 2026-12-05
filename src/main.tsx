@@ -7,7 +7,24 @@ import './index.css'
 
 if (IS_TAURI) {
 	// Webview errors go to the same log file and logcat as the Rust side.
-	void import('@tauri-apps/plugin-log').then(({ error }) => {
+	void import('@tauri-apps/plugin-log').then(({ error, info }) => {
+		// TEMP(waft): why a cold-start link's sheet doesn't stay open on iOS.
+		const t0 = performance.now()
+		const at = () =>
+			`${Math.round(performance.now() - t0)}ms ${document.readyState}`
+		window.addEventListener('popstate', () => {
+			void info(`webview: popstate ${at()} ${JSON.stringify(history.state)}`)
+		})
+		const push = history.pushState.bind(history)
+		history.pushState = (state, unused, url) => {
+			void info(`webview: pushState ${at()} ${JSON.stringify(state)}`)
+			push(state, unused, url)
+		}
+		const back = history.back.bind(history)
+		history.back = () => {
+			void info(`webview: back ${at()}`)
+			back()
+		}
 		window.addEventListener('error', (e) => {
 			void error(
 				`webview: ${e.message} at ${e.filename}:${e.lineno}\n${e.error?.stack ?? ''}`
