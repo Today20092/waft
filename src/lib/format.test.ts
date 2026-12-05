@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { applyProgress, applySnapshot, type Contact, type Route } from '@/core'
-import { percent, routeStatus, timeAgo, toFace } from './format'
+import {
+	folderLabel,
+	isDeclined,
+	percent,
+	routeStatus,
+	timeAgo,
+	toFace,
+} from './format'
 
 function running(route: Route) {
 	const link = { kind: 'link' } as const
@@ -104,5 +111,34 @@ describe('toFace', () => {
 		expect(kind('tablet')).toBe('Tablet')
 		expect(kind('toaster')).toBe('Computer')
 		expect(kind(undefined)).toBe('Computer')
+	})
+})
+
+describe('folderLabel', () => {
+	it('names an Android SAF tree by its path on the volume', () => {
+		const base = 'content://com.android.externalstorage.documents/tree/'
+		expect(folderLabel(`${base}primary%3AWaftTest`)).toBe('WaftTest')
+		expect(folderLabel(`${base}primary%3ADownload%2FWaft`)).toBe(
+			'Download/Waft'
+		)
+		expect(folderLabel(`${base}1A2B-3C4D%3APhotos`)).toBe('Photos')
+		expect(folderLabel(`${base}primary%3A`)).toBe('primary')
+		expect(
+			folderLabel(`${base}primary%3AWaftTest/document/primary%3AWaftTest%2Fa`)
+		).toBe('WaftTest')
+	})
+	it('leaves plain paths alone', () => {
+		expect(folderLabel('C:UsersmeDownloads')).toBe('C:UsersmeDownloads')
+		expect(folderLabel('/home/me/Downloads')).toBe('/home/me/Downloads')
+	})
+})
+
+describe('isDeclined', () => {
+	it('tells a decline from other failures', () => {
+		const failed = (reason: string) =>
+			({ kind: 'failed', error: { kind: 'invalidInput', reason } }) as const
+		expect(isDeclined(failed('the recipient declined'))).toBe(true)
+		expect(isDeclined(failed('something else'))).toBe(false)
+		expect(isDeclined({ kind: 'cancelled' })).toBe(false)
 	})
 })
