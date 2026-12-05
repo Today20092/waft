@@ -80,10 +80,10 @@ describe('Settings updates', () => {
 	})
 
 	it('offers a newer version and installs it on request', async () => {
-		const { installUpdate } = await openSettings(newer('0.9.0'))
+		const { installUpdate } = await openSettings(newer('9.9.0'))
 
 		expect(screen.getByText(/Update available/)).not.toBeNull()
-		expect(screen.getByText(/0\.9\.0/)).not.toBeNull()
+		expect(screen.getByText(/9\.9\.0/)).not.toBeNull()
 		fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
 		expect(installUpdate).toHaveBeenCalledOnce()
 	})
@@ -104,7 +104,7 @@ describe('Settings updates', () => {
 
 	it('does not look for updates in a browser tab', async () => {
 		platform.desktop = false
-		const { checkForUpdate } = await openSettings(newer('0.9.0'))
+		const { checkForUpdate } = await openSettings(newer('9.9.0'))
 
 		expect(checkForUpdate).not.toHaveBeenCalled()
 		expect(screen.queryByText(/Update available/)).toBeNull()
@@ -112,7 +112,7 @@ describe('Settings updates', () => {
 
 	it('offers a download, not a restart, for an install updated by hand', async () => {
 		const { installUpdate } = await openSettings(
-			newer('0.9.0', 'https://github.com/Today20092/waft/releases/latest')
+			newer('9.9.0', 'https://github.com/Today20092/waft/releases/latest')
 		)
 
 		expect(screen.getByRole('button', { name: 'Download' })).not.toBeNull()
