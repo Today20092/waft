@@ -2,6 +2,11 @@
 # The fast half of CI (.github/workflows/ci.yml); clippy and builds stay in CI.
 set -e
 cd "$(git rev-parse --show-toplevel)"
+# Docs-only branches (Markdown or docs/, not docs/brand/) skip checks; AGENTS.md merges them at once.
+if ! git diff --name-only origin/main...HEAD | grep -v -E '\.md$|^docs/' | grep -q . &&
+	! git diff --name-only origin/main...HEAD | grep -q '^docs/brand/'; then
+	exit 0
+fi
 # Only what this branch changed; CI runs the full suite.
 pnpm check:changed
 cargo fmt --all --check
