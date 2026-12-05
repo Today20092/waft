@@ -208,7 +208,8 @@ export const en = {
 	'contacts.isMyDevice': 'This is my device',
 	'contacts.isMyDeviceHint':
 		'Both devices confirm. Your devices stay in step and your contacts see them.',
-	'contacts.myDeviceWaiting': 'Waiting for {name} to confirm',
+	'contacts.myDeviceWaiting':
+		'Waiting for {name}. Open Waft there and tap It’s mine. Turn off to cancel.',
 	'contacts.myDeviceAsked': '{name} says it’s your device. Turn on to confirm.',
 	'devices.title': 'Devices',
 	'devices.mapLabel': 'Map of your devices and contacts',
@@ -227,6 +228,7 @@ export const en = {
 		'Confirm only if it is. Your devices share your list with each other and with your contacts.',
 	'devices.confirm': 'It’s mine',
 	'devices.decline': 'Not mine',
+	'devices.askReview': 'Review',
 	'contacts.nameOnDevice': 'Name on this device',
 	'contacts.ownName': 'They call themselves {name}',
 	'contacts.useOwnName': 'Use their own name',
