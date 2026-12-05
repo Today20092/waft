@@ -154,6 +154,7 @@ export const en = {
 	'history.row.unknownItem': 'Untitled',
 	'history.status.completed': 'Done',
 	'history.status.failed': 'Failed',
+	'history.status.declined': 'Declined',
 	'history.status.cancelled': 'Cancelled',
 	'history.status.expired': 'Link expired',
 	'history.status.delivered': 'Delivered',

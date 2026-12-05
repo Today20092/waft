@@ -48,10 +48,8 @@ export interface MapGroup {
 
 export interface MapLine {
 	key: string
-	x1: number
-	y1: number
-	x2: number
-	y2: number
+	/** Corners from this device's card centre to the other's, as `x,y` pairs. */
+	points: [number, number][]
 	state: LinkState
 }
 
@@ -234,20 +232,32 @@ export function layoutMap({
 		rowH = Math.max(rowH, h)
 	}
 
+	// Lines run in the gaps beside and above the groups, never across a
+	// group's title: out of my card to the left gap, along it to the row gap
+	// above the other group, to the gap at that group's left, then in.
 	const self = cards.find((c) => c.me)
 	const lines: MapLine[] = []
 	if (self) {
+		const sy = self.y + CARD_H / 2
+		const left = -GAP
 		for (const c of cards) {
 			if (c.me || !c.link || (c.kind !== 'person' && c.key !== c.contactId))
 				continue
-			lines.push({
-				key: c.key,
-				x1: self.x + CARD_W / 2,
-				y1: self.y + CARD_H / 2,
-				x2: c.x + CARD_W / 2,
-				y2: c.y + CARD_H / 2,
-				state: c.link,
-			})
+			const g = groups.find(
+				(g) => c.x > g.x && c.x < g.x + g.w && c.y > g.y && c.y < g.y + g.h
+			)
+			const cy = c.y + CARD_H / 2
+			const gx = g ? g.x - GAP : left
+			const points: [number, number][] = [
+				[self.x + CARD_W / 2, sy],
+				[left, sy],
+			]
+			if (gx !== left) {
+				const above = (g?.y ?? 0) - GAP
+				points.push([left, above], [gx, above])
+			}
+			points.push([gx, cy], [c.x + CARD_W / 2, cy])
+			lines.push({ key: c.key, points, state: c.link })
 		}
 	}
 	return { groups, cards, lines, height: y + rowH }

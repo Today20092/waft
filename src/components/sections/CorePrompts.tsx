@@ -9,7 +9,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { saveFolderName } from '@/lib/browser-save'
-import { itemsTitle, toFace } from '@/lib/format'
+import { folderLabel, itemsTitle, toFace } from '@/lib/format'
 import { IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
@@ -47,7 +47,7 @@ export function CorePrompts() {
 		(IS_WEB
 			? webFolder
 			: settings?.downloadDir.kind === 'path'
-				? settings.downloadDir.path
+				? folderLabel(settings.downloadDir.path)
 				: undefined) ?? t('receiveScreen.downloads')
 
 	// Conflicts block a running receive, so they come first.

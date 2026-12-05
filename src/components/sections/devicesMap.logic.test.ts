@@ -138,3 +138,44 @@ describe('devices map layout', () => {
 		expect(layout.cards.find((c) => c.kind === 'person')?.holds).toBe(true)
 	})
 })
+
+describe('devices map lines', () => {
+	// The title band: the top of a group's box, above its cards.
+	const TITLE = 12 + 22
+	const crosses = (
+		[a, b]: [number, number][],
+		g: { x: number; y: number; w: number }
+	) => {
+		const [x1, y1] = a as [number, number]
+		const [x2, y2] = b as [number, number]
+		const overlap = (lo1: number, hi1: number, lo2: number, hi2: number) =>
+			Math.max(lo1, lo2) < Math.min(hi1, hi2) ||
+			(lo1 === hi1 && lo1 > lo2 && lo1 < hi2)
+		return (
+			overlap(Math.min(x1, x2), Math.max(x1, x2), g.x, g.x + g.w) &&
+			overlap(Math.min(y1, y2), Math.max(y1, y2), g.y, g.y + TITLE)
+		)
+	}
+
+	it.each([300, 420, 800])('never cross a group title at %ipx', (width) => {
+		const people = ['ana', 'bo', 'cy', 'di', 'ed'].map((id) => contact(id))
+		const layout = layoutMap({
+			me,
+			contacts: [
+				contact('laptop', { kind: 'myDevice' }),
+				contact('phone', { kind: 'myDevice', route: 'relay' }),
+				...people,
+			],
+			open: new Set(['bo']),
+			width,
+			labels,
+		})
+		expect(layout.lines).toHaveLength(7)
+		for (const l of layout.lines) {
+			for (let i = 1; i < l.points.length; i++) {
+				const seg = [l.points[i - 1], l.points[i]] as [number, number][]
+				for (const g of layout.groups) expect(crosses(seg, g)).toBe(false)
+			}
+		}
+	})
+})

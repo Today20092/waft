@@ -1,5 +1,11 @@
 import type { Contact as Face } from '@/components/sections/ContactFace'
-import type { Contact, ItemSummary, Route, TransferView } from '@/core'
+import type {
+	Contact,
+	ItemSummary,
+	Route,
+	TransferOutcome,
+	TransferView,
+} from '@/core'
 import { t } from '@/i18n'
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -102,4 +108,32 @@ export function routeStatus(
 			? `${formatFileSize(transfer.bytesPerSecond)}/s`
 			: '…'
 	return `${routeLabel(route)} · ${speed}`
+}
+
+/**
+ * A save folder as people know it. Android hands out SAF tree URIs
+ * (`content://…/tree/primary%3ADownload%2FWaft`); show the path after the
+ * volume (`Download/Waft`), or the volume itself for its root.
+ */
+export function folderLabel(path: string): string {
+	if (!path.startsWith('content://')) return path
+	const tree = path.match(/\/tree\/([^/]+)/)?.[1]
+	if (!tree) return path
+	let id: string
+	try {
+		id = decodeURIComponent(tree)
+	} catch {
+		return path
+	}
+	const colon = id.indexOf(':')
+	return id.slice(colon + 1) || id.slice(0, colon) || path
+}
+
+/** The core reports a decline as this failure (`transfer::declined`). */
+export function isDeclined(outcome: TransferOutcome): boolean {
+	return (
+		outcome.kind === 'failed' &&
+		outcome.error.kind === 'invalidInput' &&
+		outcome.error.reason === 'the recipient declined'
+	)
 }

@@ -35,7 +35,13 @@ import {
 	forgetSaveFolder,
 	saveFolderName,
 } from '@/lib/browser-save'
-import { formatFileSize, itemsTitle, percent, routeStatus } from '@/lib/format'
+import {
+	folderLabel,
+	formatFileSize,
+	itemsTitle,
+	percent,
+	routeStatus,
+} from '@/lib/format'
 import { readClipboard } from '@/lib/invite'
 import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
 
@@ -120,7 +126,7 @@ export function ReceivePage() {
 	const folder = IS_WEB
 		? (webFolder ?? t('receiveScreen.downloads'))
 		: settings?.downloadDir.kind === 'path'
-			? settings.downloadDir.path
+			? folderLabel(settings.downloadDir.path)
 			: t('receiveScreen.downloads')
 
 	// Receive outcomes arrive through `alertDialog`, including which files were

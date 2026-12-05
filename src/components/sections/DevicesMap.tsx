@@ -95,15 +95,14 @@ export function DevicesMap({
 							className="pointer-events-none absolute inset-0 size-full overflow-visible text-muted-foreground"
 						>
 							{layout.lines.map((l) => (
-								<line
+								<polyline
 									key={l.key}
-									x1={l.x1}
-									y1={l.y1}
-									x2={l.x2}
-									y2={l.y2}
+									points={l.points.join(' ')}
+									fill="none"
 									stroke="currentColor"
 									strokeWidth={1.5}
 									strokeLinecap="round"
+									strokeLinejoin="round"
 									strokeDasharray={dash[l.state]}
 									opacity={l.state === 'offline' ? 0.6 : 1}
 								/>
