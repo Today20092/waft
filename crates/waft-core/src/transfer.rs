@@ -306,8 +306,10 @@ pub(crate) struct Transfers {
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<String, usize>>,
-    /// Who still needs each store entry Transfer added.
+    /// Who still needs each store entry Transfer added, in the serving store.
     pub(crate) leases: Leases,
+    /// The same for the inbox store (the very same map when it is one store).
+    pub(crate) inbox_leases: Leases,
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
@@ -346,6 +348,7 @@ impl Transfers {
             statuses: Mutex::new(Vec::new()),
             checking: Mutex::new(HashMap::new()),
             leases: Leases::default(),
+            inbox_leases: Leases::default(),
             #[cfg(test)]
             link_lifetime: Mutex::new(LINK_LIFETIME),
         }
@@ -1072,7 +1075,7 @@ impl Inner {
         }
         let listed = async {
             let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
-            let files = self.fetch_files(&conn, root).await?;
+            let files = self.fetch_files(&self.node.inbox, &conn, root).await?;
             let opened = match &offer.sealed {
                 Some(sealed) => Some(self.open_sealed(sealed, root, &files)?),
                 None => None,
@@ -1469,10 +1472,10 @@ impl Inner {
         report.report(Step::Transferring);
         let progress = |done| report.report(Step::Progress { done, total });
         let work = async {
-            let store = &self.node.store;
+            let store = &self.node.inbox;
             let mut collection = Collection::default();
             // Held through the save, which drops each entry it moves out.
-            let mut lease = self.transfers.leases.lease(store);
+            let mut lease = self.transfers.inbox_leases.lease(store);
             let (mut done, mut last, mut files) = (0, Instant::now(), 0);
             while files < count {
                 let next = timeout(PUSH_IDLE, pushed.recv())
@@ -1516,7 +1519,7 @@ impl Inner {
         cancel: &watch::Receiver<bool>,
         sender: Option<&mut SendStream>,
     ) -> End {
-        let store = &self.node.store;
+        let store = &self.node.inbox;
         let partial = &Partial::new(fetch.root);
         // The host's sink (the page, an Android folder), aborted on failure.
         let opened: &Mutex<Option<Arc<dyn FileSink>>> = &Mutex::new(None);
@@ -1586,7 +1589,7 @@ impl Inner {
 
     /// The names and hashes in a collection already in the store, each name checked.
     async fn collection_files(&self, root: Hash) -> Result<Vec<(String, Hash)>> {
-        let collection = Collection::load(root, &self.node.store)
+        let collection = Collection::load(root, &self.node.inbox)
             .await
             .map_err(CoreError::storage)?;
         let mut files = Vec::new();
@@ -1599,13 +1602,13 @@ impl Inner {
 
     /// Drops partial downloads nobody resumed within a week.
     pub(crate) async fn sweep_partials(&self) {
-        store::sweep_partials(&self.node.store).await;
+        store::sweep_partials(&self.node.inbox).await;
     }
 
     /// The partial downloads kept, by content.
     #[cfg(test)]
     pub(crate) async fn partial_downloads(&self) -> Vec<iroh_blobs::HashAndFormat> {
-        store::partials(&self.node.store).await
+        store::partials(&self.node.inbox).await
     }
 
     /// The destination `sink` names for a receive of `files` files: what the
@@ -1658,7 +1661,7 @@ impl Inner {
         let ask = |taken| self.ask_conflict(id, taken, cancel);
         let files = target::names(target, files, ask).await?;
         Ok(target
-            .save(&self.node.store, &self.transfers.leases, files, key)
+            .save(&self.node.inbox, &self.transfers.inbox_leases, files, key)
             .await?)
     }
 
@@ -1770,7 +1773,7 @@ fn gigabytes(n: u64) -> String {
 #[cfg(unix)]
 // statvfs field widths differ by target (u32 on 32-bit, u64 on 64-bit Android).
 #[allow(clippy::useless_conversion)]
-fn free_space(path: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_space(path: &std::path::Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = path.ancestors().find(|p| p.exists())?;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -1781,7 +1784,7 @@ fn free_space(path: &std::path::Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn free_space(path: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_space(path: &std::path::Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let path = path.ancestors().find(|p| p.exists())?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -1799,7 +1802,7 @@ fn free_space(path: &std::path::Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn free_space(_: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_space(_: &std::path::Path) -> Option<u64> {
     None
 }
 

@@ -44,6 +44,7 @@ async function openSettings(
 		onEvent: () => () => {},
 		getSettings: async () => ({
 			discoverability: 'everyone',
+			downloadDir: { kind: 'default' },
 			autoAcceptFromMyDevices: false,
 			notifications: true,
 			theme: 'system',
@@ -58,6 +59,7 @@ async function openSettings(
 			items: [],
 			usedBytes: 0,
 			maxLimitBytes: null,
+			folderMissing: false,
 		}),
 		setOpenAtLogin,
 	} as unknown as WaftClient

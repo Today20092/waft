@@ -56,6 +56,9 @@ pub struct Holding {
     pub used_bytes: u64,
     /// The highest storage limit allowed: free disk space. `None` when unknown.
     pub max_limit_bytes: Option<u64>,
+    /// The chosen held-sends folder isn't there (an unplugged drive): holding
+    /// is paused until it is back. Its sends are kept.
+    pub folder_missing: bool,
 }
 
 /// A held send and its sealed header, which the recipient needs to open it.
@@ -339,6 +342,95 @@ pub(crate) async fn release(blobs: &iroh_blobs::api::Store, removed: &[HeldSend]
     }
 }
 
+/// The store a move left behind, deleted once it is no longer the one in use.
+const OLD_STORE: &str = "held_old_store";
+
+/// Copies a held send (its hash sequence and every blob in it) into `to`,
+/// under `tag`, for a move to another folder.
+pub(crate) async fn copy_held(
+    from: &iroh_blobs::api::Store,
+    to: &iroh_blobs::api::Store,
+    root: iroh_blobs::Hash,
+    tag: String,
+) -> Result<()> {
+    let seq = from.get_bytes(root).await.map_err(CoreError::storage)?;
+    let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
+    for hash in std::iter::once(root).chain(seq.iter()) {
+        copy_blob(from, to, hash).await?;
+    }
+    to.tags()
+        .set(tag, iroh_blobs::HashAndFormat::hash_seq(root))
+        .await
+        .map_err(CoreError::storage)
+}
+
+/// Streams one complete blob, verified data and tree, from `from` into `to`.
+async fn copy_blob(
+    from: &iroh_blobs::api::Store,
+    to: &iroh_blobs::api::Store,
+    hash: iroh_blobs::Hash,
+) -> Result<()> {
+    use iroh_blobs::api::blobs::EncodedItem;
+    use iroh_blobs::api::proto::BlobStatus;
+    use n0_future::StreamExt;
+    let size = match from
+        .blobs()
+        .status(hash)
+        .await
+        .map_err(CoreError::storage)?
+    {
+        BlobStatus::Complete { size } => size,
+        _ => return Err(CoreError::storage("a held send is incomplete")),
+    };
+    // The empty blob is always there.
+    let Some(size) = std::num::NonZeroU64::new(size) else {
+        return Ok(());
+    };
+    let handle = to
+        .import_bao(hash, size, 32)
+        .await
+        .map_err(CoreError::storage)?;
+    let mut items = from.export_bao(hash, bao_tree::ChunkRanges::all()).stream();
+    while let Some(item) = items.next().await {
+        let item = match item {
+            EncodedItem::Parent(parent) => parent.into(),
+            EncodedItem::Leaf(leaf) => leaf.into(),
+            EncodedItem::Size(_) => continue,
+            EncodedItem::Done => break,
+            EncodedItem::Error(e) => return Err(CoreError::storage(e)),
+        };
+        handle.tx.send(item).await.map_err(CoreError::storage)?;
+    }
+    drop(handle.tx);
+    handle
+        .rx
+        .await
+        .map_err(CoreError::storage)?
+        .map_err(CoreError::storage)
+}
+
+impl HeldStore {
+    /// Remembers `dir`, the store a move leaves, to delete on a later start.
+    pub(crate) fn leave_store(&self, dir: &std::path::Path) -> Result<()> {
+        save_json(self.storage.as_ref(), OLD_STORE, &dir.to_string_lossy())
+    }
+}
+
+/// Deletes the store a move left, unless it is `current` again.
+// shortcut: one on a drive unplugged at this start is forgotten, not deleted; track it if that leaks space.
+pub(crate) fn forget_old_store(storage: &dyn Storage, current: Option<&std::path::Path>) {
+    let old: String = load_json(storage, OLD_STORE);
+    if old.is_empty() {
+        return;
+    }
+    let old = std::path::PathBuf::from(old);
+    let gone =
+        Some(old.as_path()) == current || !old.exists() || std::fs::remove_dir_all(&old).is_ok();
+    if gone {
+        let _ = save_json(storage, OLD_STORE, &String::new());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +511,29 @@ mod tests {
         let again = HeldStore::load(storage, crate::event::EventBus::new());
         assert_eq!(again.list(), vec![held]);
         assert_eq!(again.used(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_held_send_copies_whole_into_another_store() {
+        use iroh_blobs::format::collection::Collection;
+        use iroh_blobs::store::mem::MemStore;
+        let (from, to) = (MemStore::new(), MemStore::new());
+        let big = vec![7u8; 300_000];
+        let a = from.add_bytes(big.clone()).temp_tag().await.unwrap();
+        let b = from.add_bytes(b"small".to_vec()).temp_tag().await.unwrap();
+        let mut collection = Collection::default();
+        collection.push("0".into(), a.hash());
+        collection.push("1".into(), b.hash());
+        let root = collection.store(&from).await.unwrap().hash();
+
+        copy_held(&from, &to, root, "waft-held-x".into())
+            .await
+            .unwrap();
+
+        let tag = to.tags().get("waft-held-x").await.unwrap().unwrap();
+        assert_eq!(tag.hash, root);
+        assert_eq!(to.get_bytes(a.hash()).await.unwrap(), big);
+        let copied = Collection::load(root, &*to).await.unwrap();
+        assert_eq!(copied.len(), 2);
     }
 }

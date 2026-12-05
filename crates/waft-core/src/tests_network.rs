@@ -3030,7 +3030,7 @@ async fn a_cut_off_download_resumes_when_sent_again() {
         .core
         .inner
         .node
-        .store
+        .inbox
         .remote()
         .local(kept[0])
         .await
@@ -3328,7 +3328,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
                 .blob_conn(Some((inner.node.endpoint.id(), inner.node.endpoint.addr())))
                 .await
                 .unwrap();
-            let files = ci.fetch_files(&conn, root).await.unwrap();
+            let files = ci.fetch_files(&ci.node.store, &conn, root).await.unwrap();
             let names: Vec<_> = files.iter().map(|(n, _)| n.as_str()).collect();
             assert_eq!(names, ["0", "1"], "names stay sealed");
             ci.node
@@ -3936,6 +3936,72 @@ async fn a_contacts_desktop_keeps_one_copy_only() {
     let held = h1.core.inner.held.list().len() + h2.core.inner.held.list().len();
     assert_eq!(held, 1);
     for d in [a, h1, h2] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Held sends move to another folder: copied whole, used after the restart,
+/// and the old store deleted (#178).
+#[tokio::test(flavor = "multi_thread")]
+async fn held_sends_move_to_another_folder() {
+    let (mut a, h) = paired().await;
+    holds(&h, false, true);
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    send_held(&mut a, &r_id, "moved.txt", b"kept elsewhere").await;
+    let before = h.core.holding().await.items;
+    assert_eq!(before.len(), 1);
+
+    let folder = h.data_dir().join("elsewhere");
+    h.core
+        .move_held_dir(Some(folder.to_string_lossy().into_owned()))
+        .await
+        .unwrap();
+    let h = h.restart().await;
+    let inner = &h.core.inner;
+    assert_eq!(inner.node.store_dir, Some(folder.join(net::HELD_STORE)));
+    let root: iroh_blobs::Hash = before[0].id.parse().unwrap();
+    let here = inner
+        .node
+        .store
+        .remote()
+        .local(iroh_blobs::HashAndFormat::hash_seq(root))
+        .await
+        .unwrap();
+    assert!(here.is_complete(), "the send was copied whole");
+    assert_eq!(h.core.holding().await.items, before);
+    assert!(
+        !h.data_dir().join("blobs").exists(),
+        "the old store is gone"
+    );
+    for d in [a, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A held-sends folder that isn't there pauses holding, not the app, and
+/// keeps what is held (#178).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_held_folder_pauses_holding() {
+    let mut a = Device::start("Alpha").await;
+    let h = own_holder(&mut a, "Holder").await;
+    let gone = h.data_dir().join("unplugged");
+    h.core
+        .inner
+        .settings
+        .set_held_dir(Some(gone.to_string_lossy().into_owned()))
+        .unwrap();
+    let h = h.restart().await;
+    assert!(h.core.holding().await.folder_missing);
+    assert!(!gone.exists(), "a missing folder is never recreated");
+    assert!(!h.core.inner.profile().holds_mine);
+    for d in [a, h] {
         d.core.shutdown().await;
     }
 }

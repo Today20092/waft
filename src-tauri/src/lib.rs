@@ -151,6 +151,14 @@ async fn drop_held(core: CoreState<'_>, id: String) -> Result<()> {
     core.drop_held(id).await
 }
 
+/// Moves held sends to `dir` (`None`: the app's folder), then restarts to use it.
+#[tauri::command]
+#[specta::specta]
+async fn move_held_dir(app: AppHandle, core: CoreState<'_>, dir: Option<String>) -> Result<()> {
+    core.move_held_dir(dir).await?;
+    app.restart()
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<SendItem>> {
@@ -418,6 +426,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             describe_paths,
             holding,
             drop_held,
+            move_held_dir,
             send,
             receive,
             cancel_transfer,

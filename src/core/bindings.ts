@@ -28,6 +28,8 @@ export const commands = {
 	describePaths: (paths: string[], options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("describe_paths", { paths }, options)),
 	holding: (options?: InvokeOptions) => typedError<Holding_Serialize, CoreError>(__TAURI_INVOKE("holding", undefined, options)),
 	dropHeld: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("drop_held", { id }, options)),
+	/**  Moves held sends to `dir` (`None`: the app's folder), then restarts to use it. */
+	moveHeldDir: (dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("move_held_dir", { dir }, options)),
 	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),
 	cancelTransfer: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_transfer", { id }, options)),
@@ -504,6 +506,11 @@ export type Holding_Deserialize = {
 	usedBytes: number,
 	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
 	maxLimitBytes?: number | null,
+	/**
+	 *  The chosen held-sends folder isn't there (an unplugged drive): holding
+	 *  is paused until it is back. Its sends are kept.
+	 */
+	folderMissing: boolean,
 };
 
 /**  What the holder settings show. */
@@ -514,6 +521,11 @@ export type Holding_Serialize = {
 	usedBytes: number,
 	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
 	maxLimitBytes: number | null,
+	/**
+	 *  The chosen held-sends folder isn't there (an unplugged drive): holding
+	 *  is paused until it is back. Its sends are kept.
+	 */
+	folderMissing: boolean,
 };
 
 /**
@@ -1037,6 +1049,11 @@ export type Settings_Deserialize = {
 	/**  The storage limit shared by everyone this device holds for. */
 	holdLimitBytes?: number,
 	holdKeepDays?: number,
+	/**
+	 *  Desktops only: the folder held sends live in; `None` is the app's own
+	 *  folder. Changed through `move_held_dir`, never a patch (issue #178).
+	 */
+	heldDir?: string | null,
 };
 
 export type Settings_Serialize = {
@@ -1063,6 +1080,11 @@ export type Settings_Serialize = {
 	/**  The storage limit shared by everyone this device holds for. */
 	holdLimitBytes: number,
 	holdKeepDays: number,
+	/**
+	 *  Desktops only: the folder held sends live in; `None` is the app's own
+	 *  folder. Changed through `move_held_dir`, never a patch (issue #178).
+	 */
+	heldDir: string | null,
 };
 
 /**  One device in a contact's My devices, as they shared it. */

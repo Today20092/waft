@@ -15,6 +15,8 @@ import {
 } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
 import { formatFileSize } from '@/lib/format'
+import { ConfirmSheet } from './ConfirmSheet'
+import { StatusNotice } from './StatusNotice'
 
 const GB = 2 ** 30
 
@@ -73,7 +75,25 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 	const patch = (value: SettingsPatch) =>
 		void client.patchSettings(value).catch(fail)
 
+	// A folder to move held sends to (`null`: the app's own), waiting for a yes.
+	const [moveTo, setMoveTo] = useState<string | null>()
+	const [moving, setMoving] = useState(false)
+	const chooseFolder = async () => {
+		const path = await client.pickFolder().catch(fail)
+		if (path) setMoveTo(path)
+	}
+	// The app restarts once the move is done, so only a failure comes back.
+	const move = (dir: string | null) => {
+		setMoveTo(undefined)
+		setMoving(true)
+		client
+			.moveHeldDir(dir)
+			.catch(fail)
+			.finally(() => setMoving(false))
+	}
+
 	if (!holding?.available) return null
+	const folder = settings.heldDir ?? t('holding.folderDefault')
 	const picture = holdingPicture(
 		settings.holdForMyDevices,
 		settings.holdForContacts
@@ -82,6 +102,14 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 
 	return (
 		<div className="flex flex-col gap-3">
+			{holding.folderMissing && (
+				<StatusNotice
+					tone="warning"
+					title={t('holding.folderMissingTitle', { folder })}
+				>
+					{t('holding.folderMissingBody')}
+				</StatusNotice>
+			)}
 			<figure className="m-0 rounded-3xl bg-muted/60 px-4 py-3.5">
 				{picture ? (
 					<ol className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-sm">
@@ -141,6 +169,36 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 					max={30}
 					onCommit={(days) => patch({ holdKeepDays: days })}
 				/>
+				<div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+					<span className="min-w-0">
+						<span className="block text-sm">{t('holding.folder')}</span>
+						<span className="block break-all text-muted-foreground text-xs">
+							{folder}
+						</span>
+					</span>
+					<span className="flex gap-2">
+						{settings.heldDir && (
+							<Button
+								size="sm"
+								variant="ghost"
+								className="rounded-full"
+								disabled={moving}
+								onClick={() => setMoveTo(null)}
+							>
+								{t('holding.folderReset')}
+							</Button>
+						)}
+						<Button
+							size="sm"
+							variant="outline"
+							className="rounded-full"
+							disabled={moving}
+							onClick={() => void chooseFolder()}
+						>
+							{moving ? t('holding.folderMoving') : t('holding.folderChange')}
+						</Button>
+					</span>
+				</div>
 				<div className="px-4 py-3.5">
 					<p className="m-0 text-sm">
 						{t('holding.usage', {
@@ -160,6 +218,16 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 			<HeldList
 				holding={holding}
 				onDrop={(id) => client.dropHeld(id).then(reload, fail)}
+			/>
+			<ConfirmSheet
+				open={moveTo !== undefined}
+				onOpenChange={(open) => !open && setMoveTo(undefined)}
+				title={t('holding.folderConfirmTitle', {
+					folder: moveTo ?? t('holding.folderDefault'),
+				})}
+				body={t('holding.folderConfirmBody')}
+				action={t('holding.folderConfirm')}
+				onConfirm={() => move(moveTo ?? null)}
 			/>
 		</div>
 	)

@@ -399,7 +399,7 @@ async fn receive_file(
     let (chunks, rx) = mpsc::channel::<std::io::Result<Bytes>>(8);
     let stream =
         n0_future::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
-    let adding = async { inner.node.store.add_stream(stream).await.temp_tag().await };
+    let adding = async { inner.node.inbox.add_stream(stream).await.temp_tag().await };
     let reading = async move {
         let mut hasher = file.sha256.as_ref().map(|_| Sha256::new());
         let mut got = 0u64;
