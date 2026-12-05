@@ -509,6 +509,13 @@ pub(crate) enum HandOff {
 /// How long a holder tries to reach a device it isn't sure is online. Short,
 /// so a try stuck on an old address doesn't delay the next one.
 const HELD_DIAL: Duration = Duration::from_secs(10);
+/// How long a sender waits for a holder to take or refuse a hold request; it
+/// answers at once, so a longer wait is a stalled connection (#164).
+const HOLD_ANSWER: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(15)
+};
 
 /// Holding (ADR 0013): the three legs a held send travels.
 impl Inner {
@@ -536,7 +543,10 @@ impl Inner {
         guests.invite(root, holder);
         let _revoke = Defer(Some(move || guests.revoke(root, holder)));
         let conn = self.control_conn(holder).await?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
+        let (mut send, mut recv) = timeout(HOLD_ANSWER, conn.open_bi())
+            .await
+            .map_err(|_| CoreError::network("the holder didn't answer"))?
+            .map_err(receiver_stopped)?;
         let hold = Request::Hold(HoldMsg {
             root: root.to_string(),
             for_device: for_device.to_string(),
@@ -546,7 +556,7 @@ impl Inner {
             also: also.to_vec(),
         });
         wire::write(&mut send, &hold).await?;
-        match wire::read_within(&mut recv, ANSWER_WAIT)
+        match wire::read_within(&mut recv, HOLD_ANSWER)
             .await
             .map_err(receiver_stopped)?
         {
@@ -604,6 +614,7 @@ impl Inner {
         size: u64,
         header: crate::seal::Sealed,
         for_device: Option<String>,
+        withdraw: impl Future<Output = Withdrawn>,
     ) -> Result<HeldOutcome> {
         let guests = self.node.guests.clone();
         guests.invite(root, peer);
@@ -621,10 +632,18 @@ impl Inner {
             for_device,
         });
         wire::write(&mut send, &offer).await?;
-        match wire::read_within(&mut recv, ANSWER_WAIT)
-            .await
-            .map_err(receiver_stopped)?
-        {
+        let answer = tokio::select! {
+            a = wire::read_within(&mut recv, ANSWER_WAIT) => a.map_err(receiver_stopped)?,
+            why = withdraw => {
+                // Ends the recipient's prompt; "done" tells it the send was delivered.
+                if why == Withdrawn::Delivered {
+                    let _ = wire::write(&mut send, &Reply::Done).await;
+                }
+                let _ = send.finish();
+                return Err(CoreError::network("offer withdrawn"));
+            }
+        };
+        match answer {
             Reply::Accepted => self.node.guests.refresh(root, peer),
             // shortcut: any refusal ends the held send, a busy receiver's too;
             // tell "no" apart from "not now" if that shows up.
@@ -649,6 +668,15 @@ impl Inner {
             }
         }
     }
+}
+
+/// Why a holder takes back a held offer still waiting for its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Withdrawn {
+    /// Delivered elsewhere, by another holder.
+    Delivered,
+    /// The device it is for came online, and is offered it instead.
+    TargetBack,
 }
 
 struct Defer<F: FnOnce()>(Option<F>);

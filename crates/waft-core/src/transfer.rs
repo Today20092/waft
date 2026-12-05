@@ -7,7 +7,7 @@
 //! state machine here turns the reports into per-recipient states, events and
 //! History, and the legs' ends into the outcome, the same for all of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,8 +42,8 @@ mod content;
 mod status;
 mod store;
 mod target;
-pub(crate) use carrier::iroh::HandOff;
 use carrier::iroh::RECEIVER_CANCELLED;
+pub(crate) use carrier::iroh::{HandOff, Withdrawn};
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 pub use status::{Bytes, TransferStatus};
@@ -298,6 +298,9 @@ pub(crate) struct Transfers {
     history: Arc<History>,
     platform: Arc<dyn Platform>,
     running: Mutex<HashMap<TransferId, Running>>,
+    /// Held offers their holder withdrew because another delivered the send.
+    // shortcut: never trimmed; one id per withdrawn offer, cap it if that grows.
+    delivered_elsewhere: Mutex<HashSet<TransferId>>,
     /// What the UI shows of running and recently finished transfers.
     statuses: Mutex<Vec<TransferStatus>>,
     /// Offers being checked (fetching their listing) before they can wait for
@@ -339,6 +342,7 @@ impl Transfers {
             history,
             platform,
             running: Mutex::new(HashMap::new()),
+            delivered_elsewhere: Mutex::default(),
             statuses: Mutex::new(Vec::new()),
             checking: Mutex::new(HashMap::new()),
             leases: Leases::default(),
@@ -414,8 +418,13 @@ impl Transfers {
     pub(crate) fn respond(&self, id: &TransferId, accept: bool) -> Result<()> {
         let answer = lock(&self.running)
             .get_mut(id)
-            .and_then(|r| r.answer.take())
-            .ok_or_else(|| CoreError::not_found("offer"))?;
+            .and_then(|r| r.answer.take());
+        let Some(answer) = answer else {
+            if lock(&self.delivered_elsewhere).contains(id) {
+                return Err(CoreError::invalid("Already delivered"));
+            }
+            return Err(CoreError::not_found("offer"));
+        };
         let _ = answer.send(accept.then(default_sink));
         Ok(())
     }
@@ -1217,11 +1226,15 @@ impl Inner {
         };
         // The sender gives up by cancelling or going away.
         let left = std::sync::atomic::AtomicBool::new(false);
+        let id = &receive.id.clone();
         let gone = async {
-            let _ = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT).await;
+            let read = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT).await;
+            // A holder withdrawing a held offer says "done" if it went elsewhere.
+            if held_root.is_some() && matches!(read, Ok(Reply::Done)) {
+                lock(&self.transfers.delivered_elsewhere).insert(id.clone());
+            }
             left.store(true, std::sync::atomic::Ordering::Relaxed);
         };
-        let id = &receive.id.clone();
         let held_at = held_root.as_deref();
         let left = &left;
         let carry = |sink: Option<ReceiveSink>, cancel| async move {
