@@ -42,9 +42,9 @@ jobs:
         run: scripts/ios-sim.sh build
       - name: Launch
         # A freshly booted Simulator takes up to ~25 s to show the first page.
-        # The first launch asks for notifications, as Android does; the taps
-        # are points read off the screenshots (idb finds no accessibility tree here).
-        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch" "tap 275 517" "shot allowed"
+        # The first launch shows the setup sheet (SetupSheet); taps are points
+        # read off the screenshots (idb finds no accessibility tree here).
+        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot setup"
       - name: The device key stays in the keychain across a relaunch
         run: |
           scripts/ios-sim.sh run logs
