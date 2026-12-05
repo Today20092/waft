@@ -58,9 +58,10 @@ stop() {
 	xcrun simctl terminate "$(sim)" "$BUNDLE" 2>/dev/null || true
 }
 
-# Leaves the app as the Home gesture does (it keeps running in the background).
+# Leaves the app for Settings, as switching apps does: Waft goes to the
+# background. (idb's HOME button takes ~20 s here.)
 home() {
-	idb ui button --udid "$(sim)" HOME
+	xcrun simctl launch "$(sim)" com.apple.Preferences >/dev/null
 	sleep "${WAFT_SETTLE:-3}"
 }
 
