@@ -33,8 +33,8 @@ pub struct SharedDevice {
     pub device_kind: DeviceKind,
     /// The device keeps sends for its owner while their other devices are off.
     pub holds: bool,
-    /// When this device heard it, on its own clock; the newest wins (see
-    /// [`Inner::person_devices`]).
+    /// When the sharing device last heard from it, on the sharer's clock;
+    /// the newest wins (see [`Inner::person_devices`]).
     #[serde(default)]
     #[specta(skip)]
     pub at_ms: u64,
@@ -171,7 +171,6 @@ fn clean_shared(list: Vec<SharedDevice>, skip: &[&str]) -> Vec<SharedDevice> {
         .take(MAX_DEVICES)
         .map(|d| SharedDevice {
             name: clean_or_device(&d.name),
-            at_ms: now_ms(),
             ..d
         })
         .collect()
@@ -304,7 +303,7 @@ impl Inner {
             name: self.device_name(),
             device_kind: self.platform.device_kind(),
             holds: self.profile().holds_mine,
-            at_ms: 0,
+            at_ms: now_ms(),
         };
         let mine = self
             .contacts
@@ -319,8 +318,13 @@ impl Inner {
                     c.own_name
                 },
                 device_kind: c.device_kind,
+                // What this device knows of it is as fresh as their last link.
+                at_ms: if c.online {
+                    now_ms()
+                } else {
+                    c.last_seen_ms.unwrap_or(0)
+                },
                 holds: c.holds,
-                at_ms: 0,
             });
         std::iter::once(me).chain(mine).collect()
     }
