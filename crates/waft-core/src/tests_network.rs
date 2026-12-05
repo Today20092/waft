@@ -654,7 +654,8 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("note.txt"), b"new");
 
-    // Declining: the sender sees `declined`.
+    // Declining: the sender sees `declined`, the recipient "Declined", not a
+    // failure (#172).
     let sent = b
         .core
         .send_one(
@@ -667,7 +668,12 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
     a.wait(|e| matches!(e, CoreEvent::IncomingOffer(_)).then_some(()))
         .await;
     a.core.respond_to_offer(&got, false).unwrap();
-    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    assert_eq!(a.finished(&got).await, TransferOutcome::Declined);
+    a.until(|core| core.history().iter().any(|h| h.id == got))
+        .await;
+    let row = a.core.history().into_iter().find(|h| h.id == got).unwrap();
+    assert_eq!(row.outcome, TransferOutcome::Declined);
+    assert!(a.core.diagnostics().recent_errors.is_empty());
     assert!(matches!(
         b.finished(&sent).await,
         TransferOutcome::Failed { .. }
@@ -3348,6 +3354,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
                 Arc::new(content),
                 items,
                 vec![Recipient::Contact { id: a.id() }],
+                false,
             )
             .unwrap();
         let offer = a
@@ -3382,7 +3389,9 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
     let content = inner.import(&[b.file("x.txt", b"x")]).await.unwrap();
     let content = inner.seal_content(content, &[c_key]).await.unwrap();
     let to = vec![Recipient::Contact { id: a.id() }];
-    let sent = inner.send_imported(Arc::new(content), vec![], to).unwrap();
+    let sent = inner
+        .send_imported(Arc::new(content), vec![], to, false)
+        .unwrap();
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
 
     a.core.shutdown().await;
@@ -3493,6 +3502,60 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     assert_eq!(r.downloaded("away.txt"), body);
     h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A send made just after the recipient stopped, while it still looked online,
+/// goes to the Outbox and is held instead of failing (#173).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_device_that_just_stopped_is_held() {
+    let (mut a, h) = paired().await;
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    let mut r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online))
+        .await;
+
+    // Romeo is asked, then stops before answering.
+    let body = b"sent as you left";
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let sent = a
+        .core
+        .send(vec![a.file("late.txt", body)], to)
+        .await
+        .unwrap();
+    assert!(sent.queued.is_empty() && sent.transfer.is_some());
+    r.incoming().await;
+    r.core.shutdown().await;
+
+    let held = |core: &Core| {
+        core.outbox()
+            .iter()
+            .any(|e| e.contact == r_id && matches!(e.state, OutboxState::Held { .. }))
+    };
+    a.until(held).await;
+    let failed = |core: &Core| {
+        core.history()
+            .iter()
+            .any(|h| matches!(h.outcome, TransferOutcome::Failed { .. }))
+    };
+    assert!(!failed(&a.core), "{:?}", a.core.history());
+
+    // Romeo comes back: the holder delivers.
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    r.core.respond_to_offer(&got, true).unwrap();
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("late.txt"), body);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    assert!(!failed(&a.core), "{:?}", a.core.history());
     for d in [a, h, r] {
         d.core.shutdown().await;
     }

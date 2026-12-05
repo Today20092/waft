@@ -193,6 +193,9 @@ pub enum TransferOutcome {
     Cancelled,
     /// A link share reached its time limit and stopped serving.
     Expired,
+    /// The user declined an incoming offer (the sender's side still ends
+    /// `Failed`: "the recipient declined", which the Outbox reads).
+    Declined,
     Failed {
         error: CoreError,
     },
@@ -385,9 +388,8 @@ impl Transfers {
         let entry = running
             .get_mut(id)
             .ok_or_else(|| CoreError::not_found("transfer"))?;
-        if let Some(answer) = entry.answer.take() {
-            let _ = answer.send(None);
-        }
+        // Dropped, not answered "no": a cancel ends cancelled, not declined.
+        drop(entry.answer.take());
         entry.cancel.send_replace(true);
         Ok(())
     }
@@ -567,11 +569,11 @@ impl Transfers {
             End::Done => RecipientState::Done,
             End::Declined => RecipientState::Declined,
             // The outcome says so; the Recipient didn't fail.
-            End::Cancelled => return end,
+            End::Cancelled | End::Queued => return end,
             End::Expired => RecipientState::Failed {
                 error: link_expired(),
             },
-            End::Failed(error) => RecipientState::Failed {
+            End::Failed(error) | End::Unreachable(error) => RecipientState::Failed {
                 error: error.clone(),
             },
         };
@@ -620,10 +622,10 @@ impl Transfers {
             mut cancel,
         } = receive;
         let sink = match consent {
-            Consent::Given(sink) => Some(sink),
+            Consent::Given(sink) => Ok(sink),
             Consent::Auto(slot) => {
                 drop(slot);
-                Some(default_sink())
+                Ok(default_sink())
             }
             Consent::Ask {
                 slot,
@@ -640,26 +642,30 @@ impl Transfers {
                 self.ask(offer, slot, gone, &mut cancel).await
             }
         };
-        let end = match sink {
-            Some(sink) => carry(Some(sink), cancel).await,
-            None => {
+        let outcome = match sink {
+            Ok(sink) => outcome(&[(from, carry(Some(sink), cancel).await)]),
+            Err(declined) => {
                 carry(None, cancel).await;
-                End::Cancelled
+                if declined {
+                    TransferOutcome::Declined
+                } else {
+                    TransferOutcome::Cancelled
+                }
             }
         };
-        let outcome = outcome(&[(from, end)]);
         self.change(&id, TransferChange::Finished { outcome });
     }
 
     /// Asks the user about `offer`.
-    /// `None`: declined, cancelled, or the sender gave up first (`gone`).
+    /// `Err(true)`: the user declined; `Err(false)`: cancelled, or the sender
+    /// gave up first (`gone`).
     async fn ask(
         &self,
         offer: IncomingOffer,
         slot: OfferSlot<'_>,
         gone: impl Future,
         cancel: &mut watch::Receiver<bool>,
-    ) -> Option<ReceiveSink> {
+    ) -> std::result::Result<ReceiveSink, bool> {
         let answer = self.wait_answer(&offer.id);
         // Now counted as waiting for an answer.
         drop(slot);
@@ -668,9 +674,9 @@ impl Transfers {
             .questions_change(|q| q.offers.push(offer.clone()));
         self.events.emit(CoreEvent::IncomingOffer(offer));
         let sink = tokio::select! {
-            a = answer => a.ok().flatten(),
-            _ = gone => None,
-            () = cancelled(cancel) => None,
+            a = answer => a.map_err(|_| false).and_then(|a| a.ok_or(true)),
+            _ = gone => Err(false),
+            () = cancelled(cancel) => Err(false),
         };
         self.events
             .questions_change(|q| q.offers.retain(|o| o.id != id));
@@ -717,7 +723,7 @@ impl Inner {
         }
         self.peers_of(&to)?;
         let content = Arc::new(self.import(&items).await?);
-        self.send_imported(content, items, to)
+        self.send_imported(content, items, to, false)
     }
 
     /// [`Self::send`] to the Recipients reachable now; each offline Contact
@@ -757,7 +763,7 @@ impl Inner {
         };
         // Started first: if it can't start, nothing is queued either.
         let transfer = content
-            .map(|content| self.send_imported(content, items.clone(), now))
+            .map(|content| self.send_imported(content, items.clone(), now, true))
             .transpose()?;
         let queued = offline
             .into_iter()
@@ -766,17 +772,20 @@ impl Inner {
         Ok(crate::Sent { transfer, queued })
     }
 
-    /// Starts sending content already imported (the Outbox keeps it between tries).
+    /// Starts sending content already imported (the Outbox keeps it between
+    /// tries). With `queue_unreachable`, a Contact that goes away before it
+    /// answers gets an Outbox entry, to be held, instead of a failure (#173).
     pub(crate) fn send_imported(
         self: &Arc<Self>,
         content: Arc<Content>,
         items: Vec<SendItem>,
         to: Vec<Recipient>,
+        queue_unreachable: bool,
     ) -> Result<TransferId> {
         let peers = self.peers_of(&to)?;
         let id = TransferId::random();
         let cancel = self.transfers.begin(&id, peers)?;
-        self.history.remember_sources(&id, items);
+        self.history.remember_sources(&id, items.clone());
         self.remember_peer_name(&id, &to);
         self.transfers.change(
             &id,
@@ -789,10 +798,36 @@ impl Inner {
         let inner = self.clone();
         let task_id = id.clone();
         n0_future::task::spawn(async move {
-            let deliver = |recipient, report| {
-                inner.deliver(&task_id, &content, recipient, cancel.clone(), report)
+            let (inner, task_id, items, to) = (&inner, &task_id, &items, &to);
+            let deliver = |recipient: Recipient, report| {
+                let cancel = cancel.clone();
+                let content = &content;
+                async move {
+                    let ended = inner
+                        .deliver(task_id, content, recipient.clone(), cancel, report)
+                        .await;
+                    let Recipient::Contact { id } = &recipient else {
+                        return ended;
+                    };
+                    match ended {
+                        Err(End::Unreachable(error)) if queue_unreachable => {
+                            inner
+                                .outbox
+                                .enqueue(id.clone(), items.clone())
+                                .map_err(|e| {
+                                    log::warn!("couldn't queue an unreachable send: {e}");
+                                    End::Failed(error)
+                                })?;
+                            if to.len() == 1 {
+                                inner.history.forget(task_id);
+                            }
+                            Ok(End::Queued)
+                        }
+                        other => other,
+                    }
+                }
             };
-            inner.transfers.run_legs(&task_id, &to, deliver).await;
+            inner.transfers.run_legs(task_id, to, deliver).await;
         });
         Ok(id)
     }
@@ -1273,9 +1308,11 @@ impl Inner {
             let reply = match &end {
                 End::Done => Reply::Done,
                 // Fixed words: the error may name local paths or the user.
-                End::Failed(_) | End::Declined => Reply::Failed {
-                    reason: "failed".into(),
-                },
+                End::Failed(_) | End::Unreachable(_) | End::Declined | End::Queued => {
+                    Reply::Failed {
+                        reason: "failed".into(),
+                    }
+                }
                 End::Cancelled | End::Expired => Reply::Failed {
                     reason: RECEIVER_CANCELLED.into(),
                 },
@@ -1716,6 +1753,11 @@ fn default_sink() -> ReceiveSink {
 /// How a transfer ends, from how each of its legs ended: the only place an
 /// outcome is decided, for sends and receives.
 fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
+    let ends: Vec<_> = ends.iter().filter(|(_, end)| *end != End::Queued).collect();
+    if ends.is_empty() {
+        // Every leg went to the Outbox; History forgot the transfer.
+        return TransferOutcome::Cancelled;
+    }
     if ends.iter().any(|(_, end)| *end == End::Expired) {
         return TransferOutcome::Expired;
     }
@@ -1733,7 +1775,7 @@ fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
         let error = ends
             .iter()
             .find_map(|(_, end)| match end {
-                End::Failed(error) => Some(error.clone()),
+                End::Failed(error) | End::Unreachable(error) => Some(error.clone()),
                 _ => None,
             })
             .unwrap_or_else(declined);
@@ -2348,13 +2390,17 @@ mod tests {
         }
         assert_eq!(last, Some(Questions::default()));
         let status = transfers.statuses().pop().expect("a status");
-        assert_eq!(status.outcome, Some(TransferOutcome::Cancelled));
+        // Each test checks which, from the changes.
+        assert!(matches!(
+            status.outcome,
+            Some(TransferOutcome::Cancelled | TransferOutcome::Declined)
+        ));
         let handed = lock(handed).take();
         (handed, changes(&mut rx))
     }
 
     #[tokio::test]
-    async fn a_declined_receive_tells_the_sender_and_is_cancelled() {
+    async fn a_declined_receive_tells_the_sender_and_is_declined() {
         let decline = async |transfers: &Transfers, id: &TransferId, offer: IncomingOffer| {
             assert_eq!(offer.from, ContactId("a".into()));
             assert_eq!(offer.items.len(), 1);
@@ -2364,7 +2410,7 @@ mod tests {
         assert_eq!(handed, Some(None), "the sender hears no");
         assert!(matches!(changes[0], TransferChange::Started { .. }));
         assert_eq!(changes.len(), 2, "no leg ran: {changes:?}");
-        assert_eq!(finished(&changes), Some(&TransferOutcome::Cancelled));
+        assert_eq!(finished(&changes), Some(&TransferOutcome::Declined));
     }
 
     #[tokio::test]

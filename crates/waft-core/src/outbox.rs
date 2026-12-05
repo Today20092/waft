@@ -478,7 +478,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                     }
                 },
             };
-            match this.send_imported(content, entry.items.clone(), to) {
+            match this.send_imported(content, entry.items.clone(), to, false) {
                 Ok(transfer) => {
                     deliveries.insert(transfer.clone(), entry.id.clone());
                     this.outbox

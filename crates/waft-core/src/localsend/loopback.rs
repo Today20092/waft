@@ -238,7 +238,7 @@ async fn a_hand_written_client_follows_the_upload_api() {
     );
     b.core.respond_to_offer(&offer.id, false).unwrap();
     assert_eq!(asked.await.unwrap().0, 403);
-    assert_eq!(b.finished(&offer.id).await, TransferOutcome::Cancelled);
+    assert_eq!(b.finished(&offer.id).await, TransferOutcome::Declined);
 
     // Accepted, but the bytes don't match the checksum: 422, and the receive fails.
     let asked = {
