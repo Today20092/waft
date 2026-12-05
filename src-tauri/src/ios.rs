@@ -1,17 +1,18 @@
 //! The iOS half of the shell: registers `WaftPlugin.swift` (in `ios/`, linked
 //! by `build.rs`) and receives its callbacks as exported C functions.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tauri::Wry;
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
-use waft_core::CoreError;
+use waft_core::{Core, CoreError};
 
 tauri::ios_plugin_binding!(init_plugin_waft);
 
 static PLUGIN: OnceLock<PluginHandle<Wry>> = OnceLock::new();
+static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("waft")
@@ -21,6 +22,11 @@ pub fn init() -> TauriPlugin<Wry> {
             Ok(())
         })
         .build()
+}
+
+/// Hands the started core to the callbacks below.
+pub fn attach(core: Arc<Core>) {
+    let _ = CORE.set(core);
 }
 
 fn call<T: serde::de::DeserializeOwned>(
@@ -108,4 +114,14 @@ pub fn is_foreground() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn waft_ios_foreground(active: bool) {
     FOREGROUND.store(active, Ordering::Relaxed);
+}
+
+/// Called by `WaftPlugin` (debounced) when the network path changes, as
+/// Android's connectivity callback does: contacts reconnect at once and
+/// Nearby checks again whether it can be heard.
+#[unsafe(no_mangle)]
+pub extern "C" fn waft_ios_network_changed() {
+    if let Some(core) = CORE.get().cloned() {
+        tauri::async_runtime::spawn(async move { core.network_changed().await });
+    }
 }

@@ -168,13 +168,14 @@ pub(crate) fn transport() -> QuicTransportConfig {
     .build()
 }
 
-/// Android's connection (keep-alive, idle timeout): a 20 s ping (under common
+/// A phone's connection (keep-alive, idle timeout): a 20 s ping (under common
 /// 30 s NAT mapping timeouts), so a vanished contact shows offline after 45 s
 /// instead of 30 s. iroh still pings each path every 5 s, which it doesn't let
 /// us raise. Desktop keeps iroh's defaults (fast path failover).
 // shortcut: keyed on the OS, not the route; a connection's keep-alive is fixed once it opens.
 fn mobile_keep_alive() -> Option<(Duration, Duration)> {
-    cfg!(target_os = "android").then_some((Duration::from_secs(20), Duration::from_secs(45)))
+    cfg!(any(target_os = "android", target_os = "ios"))
+        .then_some((Duration::from_secs(20), Duration::from_secs(45)))
 }
 
 #[cfg(test)]

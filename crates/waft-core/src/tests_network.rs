@@ -4044,3 +4044,34 @@ async fn another_of_my_devices_can_take_a_held_send() {
         d.core.shutdown().await;
     }
 }
+
+/// Not a check: CI's iOS job runs it beside the Simulator, which shares the
+/// Mac's network, to send the app a real file (docs/ios.md). It writes a
+/// `waft://receive#` link to `$WAFT_CI_LINK` and serves it for ten minutes.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "CI's iOS job runs it"]
+async fn ci_serves_a_link_to_the_simulator() {
+    let Ok(out) = std::env::var("WAFT_CI_LINK") else {
+        return;
+    };
+    let mut mac = Device::start("CI Mac").await;
+    // Several seconds at the Simulator's 2 to 6 MB/s: it starts in the
+    // foreground and ends within iOS's ~30 s of background time.
+    let file = mac.file("waft-ci.bin", &vec![7; 40 << 20]);
+    mac.core
+        .send_one(vec![file], Recipient::Link)
+        .await
+        .unwrap();
+    let url = mac
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let (_, ticket) = url.rsplit_once("receive#").unwrap();
+    std::fs::write(out, format!("waft://receive#{ticket}")).unwrap();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+}
