@@ -42,9 +42,13 @@ jobs:
         run: scripts/ios-sim.sh build
       - name: Launch
         # A freshly booted Simulator takes up to ~25 s to show the first page.
-        # The first launch asks for notifications, as Android does; the taps
-        # are points read off the screenshots (idb finds no accessibility tree here).
-        run: WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot launch" "tap 275 517" "shot allowed"
+        # The first launch shows the setup sheet (SetupSheet); taps are points
+        # read off the screenshots (idb finds no accessibility tree here).
+        # 331 662 is the sheet's Allow, 275 517 iOS's Allow, 201 770 the sheet's Done.
+        run: |
+          WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot setup"
+          WAFT_SETTLE=8 scripts/ios-sim.sh "tap 331 662" "shot setup-prompt" "tap 275 517" "shot setup-allowed"
+          scripts/ios-sim.sh "tap 201 770" "shot launch"
       - name: The device key stays in the keychain across a relaunch
         run: |
           scripts/ios-sim.sh run logs
@@ -92,6 +96,16 @@ jobs:
           WAFT_SETTLE=10 scripts/ios-sim.sh front "tap 110 769" "shot received"
           # 295 745 is Show in Files.
           WAFT_SETTLE=8 scripts/ios-sim.sh "tap 295 745" "shot show-in-files"
+      - name: A denied permission opens Settings
+        # A fresh install asks again. 127 517 is iOS's Don't Allow; then the
+        # sheet's button (where Allow was) reads "Open settings".
+        run: |
+          scripts/ios-sim.sh logs
+          mv "$WAFT_LOGS/waft.log" "$WAFT_LOGS/waft-first-install.log"
+          xcrun simctl uninstall booted app.usewaft.ios
+          WAFT_SETTLE=30 scripts/ios-sim.sh install run
+          WAFT_SETTLE=8 scripts/ios-sim.sh "tap 331 662" "tap 127 517" "shot setup-denied"
+          WAFT_SETTLE=5 scripts/ios-sim.sh "tap 320 662" "shot setup-settings"
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs

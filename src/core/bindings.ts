@@ -75,6 +75,14 @@ export const commands = {
 	allowThroughFirewall: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("allow_through_firewall", undefined, options)),
 	/**  Opens Windows' "Allow an app through the firewall" page. */
 	openFirewallSettings: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("open_firewall_settings", undefined, options)),
+	/**  What the system allows Waft right now. */
+	permissions: (options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("permissions", undefined, options)),
+	/**
+	 *  Shows the system's dialog for `permission`, or its settings page once the
+	 *  dialog can't show any more. Returns the permissions after the dialog; after
+	 *  the settings page, the UI checks again when it comes back.
+	 */
+	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
 	/**
 	 *  Whether the feed has a newer version, or `None` where this install isn't
 	 *  checked (Play, the App Store). Failing to reach the feed is an error the
@@ -109,6 +117,12 @@ export const events = {
 /* Types */
 /**  The app's accent colour: buttons, highlights, progress. The UI holds the colours. */
 export type Accent = "periwinkle" | "teal" | "green" | "orange" | "rose" | "violet";
+
+export type Access = "granted" | 
+/**  The system dialog can still ask. */
+"ask" | 
+/**  Only the system's settings can turn it on. */
+"blocked";
 
 /**  Bytes moved for one recipient. */
 export type Bytes = {
@@ -799,6 +813,28 @@ export type PairRequest_Serialize = {
 export type PairWaiting = {
 	deviceId: string,
 	code: string,
+};
+
+export type Permission = "notifications" | "localNetwork";
+
+export type Permissions = Permissions_Serialize | Permissions_Deserialize;
+
+export type Permissions_Deserialize = {
+	notifications: Access,
+	/**
+	 *  `None` where the system has no such permission (before Android 16,
+	 *  desktop) or can't report it (iOS, which asks on first use).
+	 */
+	localNetwork?: Access | null,
+};
+
+export type Permissions_Serialize = {
+	notifications: Access,
+	/**
+	 *  `None` where the system has no such permission (before Android 16,
+	 *  desktop) or can't report it (iOS, which asks on first use).
+	 */
+	localNetwork: Access | null,
 };
 
 /**

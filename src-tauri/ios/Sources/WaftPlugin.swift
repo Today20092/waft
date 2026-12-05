@@ -63,11 +63,46 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
       }
     }
     pathMonitor.start(queue: DispatchQueue(label: "app.usewaft.network"))
-    // Asked once at first launch, as WaftPlugin.kt does on Android; iOS shows
-    // the prompt only while the answer is undecided. The local network prompt
-    // comes on its own the first time Nearby looks for devices.
-    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) {
-      _, _ in
+    // The first-run sheet (SetupSheet) asks for notifications through
+    // askPermission. The local network prompt comes on its own the first
+    // time Nearby looks for devices; iOS offers no way to read or ask for it.
+  }
+
+  /// Whether Waft may notify: "granted", "ask" (iOS can still show its
+  /// prompt) or "blocked" (only Settings can turn it on). The local network
+  /// is left out: iOS can't report it.
+  @objc public func permissions(_ invoke: Invoke) {
+    notificationAccess { invoke.resolve(["notifications": $0]) }
+  }
+
+  /// iOS's prompt while it can still show, else Waft's page in Settings.
+  @objc public func askPermission(_ invoke: Invoke) {
+    notificationAccess { access in
+      switch access {
+      case "ask":
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) {
+          _, _ in self.notificationAccess { invoke.resolve(["notifications": $0]) }
+        }
+      case "blocked":
+        DispatchQueue.main.async {
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+          }
+        }
+        invoke.resolve(["notifications": access])
+      default:
+        invoke.resolve(["notifications": access])
+      }
+    }
+  }
+
+  private func notificationAccess(_ done: @escaping (String) -> Void) {
+    UNUserNotificationCenter.current().getNotificationSettings { settings in
+      switch settings.authorizationStatus {
+      case .notDetermined: done("ask")
+      case .denied: done("blocked")
+      default: done("granted")
+      }
     }
   }
 
