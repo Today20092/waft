@@ -79,6 +79,8 @@ jobs:
           # A link that launches the app: waft.log shows the UI took it. The
           # Simulator doesn't draw the sheet the page opens (docs/ios.md).
           WAFT_SETTLE=20 scripts/ios-sim.sh stop "open waft://pair#ci-cold" "tap 275 474" "shot link-cold"
+          # TEMP(waft): does input make WebKit draw the sheet? The status bar is outside the page.
+          scripts/ios-sim.sh "tap 201 15" "shot link-cold-touched"
       - name: Receive a file
         # A test core on the Mac shares a real file as a link; the Simulator
         # shares the Mac's network (docs/ios.md). 201 746 is Receive's button.
@@ -96,6 +98,16 @@ jobs:
           WAFT_SETTLE=10 scripts/ios-sim.sh front "tap 110 769" "shot received"
           # 295 745 is Show in Files.
           WAFT_SETTLE=8 scripts/ios-sim.sh "tap 295 745" "shot show-in-files"
+      - name: A denied permission opens Settings
+        # A fresh install asks again. 127 517 is iOS's Don't Allow; then the
+        # sheet's button (where Allow was) reads "Open settings".
+        run: |
+          scripts/ios-sim.sh logs
+          mv "$WAFT_LOGS/waft.log" "$WAFT_LOGS/waft-first-install.log"
+          xcrun simctl uninstall booted app.usewaft.ios
+          WAFT_SETTLE=30 scripts/ios-sim.sh install run
+          WAFT_SETTLE=8 scripts/ios-sim.sh "tap 331 662" "tap 127 517" "shot setup-denied"
+          WAFT_SETTLE=5 scripts/ios-sim.sh "tap 320 662" "shot setup-settings"
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs
