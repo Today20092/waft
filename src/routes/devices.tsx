@@ -53,7 +53,7 @@ export function DevicesPage({
 		return (
 			<ContactDetailPage
 				device={open}
-				nav="devices"
+				nav="contacts"
 				onBack={() => setOpenId(null)}
 				onSend={onSend}
 			/>
@@ -91,7 +91,7 @@ export function DevicesPage({
 			)
 
 	return (
-		<ScreenShell title={t('devices.title')} nav="devices">
+		<ScreenShell title={t('devices.title')} back nav="contacts">
 			{asking.map((c) => (
 				<StatusNotice
 					key={c.id}

@@ -27,10 +27,13 @@ export function ContactList({
 	label,
 	rows,
 	action,
+	empty,
 }: {
 	label?: string
 	rows: ContactRow[]
 	action?: ReactNode
+	/** Shown instead of the list when there are no rows. */
+	empty?: ReactNode
 }) {
 	return (
 		<section className="flex flex-col gap-1">
@@ -39,6 +42,9 @@ export function ContactList({
 					{label && <h2 className="font-semibold text-sm">{label}</h2>}
 					{action}
 				</div>
+			)}
+			{rows.length === 0 && empty && (
+				<p className="text-muted-foreground text-sm">{empty}</p>
 			)}
 			<ul className="relative -mx-2 flex flex-col">
 				{/* Rows cascade in; added or removed rows slide the others into place. */}

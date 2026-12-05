@@ -1,6 +1,5 @@
 import {
 	ClockCounterClockwiseIcon,
-	DevicesIcon,
 	DownloadSimpleIcon,
 	GearSixIcon,
 	PaperPlaneTiltIcon,
@@ -13,33 +12,28 @@ import lockupWhite from '@/assets/brand/lockup-white.svg'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
-export type NavKey =
-	| 'send'
-	| 'receive'
-	| 'history'
-	| 'contacts'
-	| 'devices'
-	| 'settings'
+export type NavKey = 'send' | 'receive' | 'contacts' | 'history' | 'settings'
 
 const paths: Record<NavKey, string> = {
 	send: '/',
 	receive: '/receive',
 	history: '/history',
 	contacts: '/contacts',
-	devices: '/devices',
 	settings: '/settings',
 }
 
 const items = [
 	{ key: 'send', label: 'Send', Icon: PaperPlaneTiltIcon },
 	{ key: 'receive', label: 'Receive', Icon: DownloadSimpleIcon },
+	{ key: 'contacts', label: 'People', Icon: UsersThreeIcon },
 	{ key: 'history', label: 'History', Icon: ClockCounterClockwiseIcon },
-	{ key: 'contacts', label: 'Contacts', Icon: UsersThreeIcon },
-	{ key: 'devices', label: 'Devices', Icon: DevicesIcon },
 	{ key: 'settings', label: 'Settings', Icon: GearSixIcon },
 ] as const
 
-/** Sidebar on wide screens, bottom tab bar on narrow ones. */
+/**
+ * Sidebar on wide screens, bottom tab bar on narrow ones. Four fixed tabs
+ * (ADR 0014); on narrow screens Settings is the header's gear instead.
+ */
 export function AppNav({
 	active,
 	variant = 'sidebar',
@@ -66,48 +60,51 @@ export function AppNav({
 					<img src={lockupWhite} alt="Waft" className="hidden h-7 dark:block" />
 				</div>
 			)}
-			{items.map(({ key, label, Icon }) => (
-				// Links, so the browser's open-in-new-tab and history work.
-				<Link
-					key={key}
-					to={paths[key]}
-					aria-current={key === active ? 'page' : undefined}
-					className={cn(
-						'relative isolate flex items-center text-muted-foreground transition-colors aria-[current=page]:text-foreground',
-						bar
-							? 'flex-1 flex-col gap-0.5 py-1 text-[11px]'
-							: 'gap-2 rounded-lg px-2 py-1.5 text-sm aria-[current=page]:font-medium'
-					)}
-				>
-					{/* Each screen mounts its own nav; the shared layoutId lets the pill glide from the old tab to the new one. */}
-					{key === active && (
-						<motion.span
-							aria-hidden
-							layoutId={bar ? 'nav-pill-bar' : 'nav-pill'}
-							className={cn(
-								'absolute -z-10 bg-muted',
-								bar
-									? 'inset-x-0 top-1 mx-auto h-7 w-14 rounded-full'
-									: 'inset-0 rounded-lg'
-							)}
-						/>
-					)}
-					<motion.span
-						key={key === active ? 'on' : 'off'}
-						initial={key === active ? { scale: 0.7 } : false}
-						animate={{ scale: 1 }}
-						transition={spring.bouncy}
-						className={cn('grid', bar && 'h-7 place-items-center')}
+			{items
+				.filter(({ key }) => !(bar && key === 'settings'))
+				.map(({ key, label, Icon }) => (
+					// Links, so the browser's open-in-new-tab and history work.
+					<Link
+						key={key}
+						to={paths[key]}
+						aria-current={key === active ? 'page' : undefined}
+						className={cn(
+							'relative isolate flex items-center text-muted-foreground transition-colors aria-[current=page]:text-foreground',
+							bar
+								? 'flex-1 flex-col gap-0.5 py-1 text-[11px]'
+								: 'gap-2 rounded-lg px-2 py-1.5 text-sm aria-[current=page]:font-medium',
+							!bar && key === 'settings' && 'mt-auto'
+						)}
 					>
-						<Icon
-							aria-hidden
-							className="size-5"
-							weight={key === active ? 'fill' : 'regular'}
-						/>
-					</motion.span>
-					{label}
-				</Link>
-			))}
+						{/* Each screen mounts its own nav; the shared layoutId lets the pill glide from the old tab to the new one. */}
+						{key === active && (
+							<motion.span
+								aria-hidden
+								layoutId={bar ? 'nav-pill-bar' : 'nav-pill'}
+								className={cn(
+									'absolute -z-10 bg-muted',
+									bar
+										? 'inset-x-0 top-1 mx-auto h-7 w-14 rounded-full'
+										: 'inset-0 rounded-lg'
+								)}
+							/>
+						)}
+						<motion.span
+							key={key === active ? 'on' : 'off'}
+							initial={key === active ? { scale: 0.7 } : false}
+							animate={{ scale: 1 }}
+							transition={spring.bouncy}
+							className={cn('grid', bar && 'h-7 place-items-center')}
+						>
+							<Icon
+								aria-hidden
+								className="size-5"
+								weight={key === active ? 'fill' : 'regular'}
+							/>
+						</motion.span>
+						{label}
+					</Link>
+				))}
 		</nav>
 	)
 }

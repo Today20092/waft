@@ -178,6 +178,11 @@ export function ReceivePage() {
 				}
 			>
 				<BrowserRelayNote />
+				{!IS_WEB && (
+					<p className="text-muted-foreground text-sm">
+						{t('receiveScreen.arrive')}
+					</p>
+				)}
 				{IS_IOS && (
 					<StatusNotice tone="info" title={t('receiveScreen.iosTitle')}>
 						{t('receiveScreen.iosBody')}

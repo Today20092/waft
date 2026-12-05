@@ -1,3 +1,4 @@
+import { MapTrifoldIcon } from '@phosphor-icons/react'
 import { useRef, useState } from 'react'
 import type { NavKey } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
@@ -48,12 +49,16 @@ function sortContacts(contacts: Contact[]): Contact[] {
 		)
 }
 
+/** People (ADR 0014): my devices first, then contacts; the Devices map opens from the header. */
 export function ContactsPage({
 	onOpenMe,
+	onOpenMap,
 	onSend,
 }: {
 	/** Route to the Me page; the routing slice wires it. */
 	onOpenMe?: () => void
+	/** Route to the Devices map; the routing slice wires it. */
+	onOpenMap?: () => void
 	/** Start a send to a paired device; the routing slice wires it. */
 	onSend?: (endpointId: string) => void
 } = {}) {
@@ -147,7 +152,18 @@ export function ContactsPage({
 		)
 
 	return (
-		<ScreenShell title={t('contacts.title')} nav="contacts">
+		<ScreenShell
+			title={t('contacts.title')}
+			nav="contacts"
+			headerAction={
+				onOpenMap && (
+					<Button variant="ghost" size="sm" onClick={onOpenMap}>
+						<MapTrifoldIcon />
+						{t('contacts.map')}
+					</Button>
+				)
+			}
+		>
 			<button
 				type="button"
 				onClick={onOpenMe}
@@ -170,12 +186,21 @@ export function ContactsPage({
 					</span>
 				</span>
 			</button>
-			{mine.length > 0 && (
-				<ContactList
-					label={t('contacts.myDevices')}
-					rows={mine.map((d) => row(d))}
-				/>
-			)}
+			<ContactList
+				label={t('contacts.myDevices')}
+				action={
+					<Button
+						size="xs"
+						variant="ghost"
+						className="rounded-full"
+						onClick={() => setAdding('device')}
+					>
+						{t('contacts.addShort')}
+					</Button>
+				}
+				empty={t('contacts.myDevicesEmpty')}
+				rows={mine.map((d) => row(d))}
+			/>
 			<ContactList
 				label={t('contacts.people')}
 				action={

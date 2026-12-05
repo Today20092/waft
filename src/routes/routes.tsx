@@ -15,6 +15,7 @@ function ContactsRoute() {
 	return (
 		<ContactsPage
 			onOpenMe={() => navigate('/me')}
+			onOpenMap={() => navigate('/devices')}
 			onSend={(sendTo) => navigate('/', { state: { sendTo } })}
 		/>
 	)

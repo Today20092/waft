@@ -142,3 +142,30 @@ describe('after a receive', () => {
 		expect(revealInFolder).toHaveBeenCalledWith(saved)
 	})
 })
+
+describe('Receive idle', () => {
+	afterEach(cleanup)
+
+	// ADR 0014: in the apps, say most files need no action here.
+	it('says files from contacts and nearby devices arrive by themselves', async () => {
+		const client = {
+			onEvent: () => () => {},
+			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+			listHistory: async () => [],
+			listTransfers: async () => [],
+		} as unknown as WaftClient
+		render(
+			<CoreProvider client={client}>
+				<TransfersProvider>
+					<ToastProvider>
+						<MemoryRouter>
+							<ReceivePage />
+						</MemoryRouter>
+					</ToastProvider>
+				</TransfersProvider>
+			</CoreProvider>
+		)
+		await settle()
+		expect(screen.getByText(/arrive by themselves/)).not.toBeNull()
+	})
+})

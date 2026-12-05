@@ -1444,7 +1444,7 @@ export const flows: Flow[] = [
 				id: 'map',
 				label: 'Map',
 				screen: (
-					<ScreenShell title="Devices" nav="devices">
+					<ScreenShell title="Devices" nav="contacts">
 						<DevicesMap
 							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
 							contacts={sampleDevices}
@@ -1457,7 +1457,7 @@ export const flows: Flow[] = [
 				id: 'held',
 				label: 'Held, waiting',
 				screen: (
-					<ScreenShell title="Devices" nav="devices">
+					<ScreenShell title="Devices" nav="contacts">
 						<DevicesMap
 							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
 							contacts={sampleDevices}
@@ -1472,7 +1472,7 @@ export const flows: Flow[] = [
 				id: 'two-copies',
 				label: 'Two copies',
 				screen: (
-					<ScreenShell title="Devices" nav="devices">
+					<ScreenShell title="Devices" nav="contacts">
 						<DevicesMap
 							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
 							contacts={sampleDevices.map((c) =>
@@ -1493,7 +1493,7 @@ export const flows: Flow[] = [
 				id: 'take-here',
 				label: 'Take it here?',
 				screen: (
-					<ScreenShell title="Devices" nav="devices">
+					<ScreenShell title="Devices" nav="contacts">
 						<DevicesMap
 							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
 							contacts={sampleDevices}
