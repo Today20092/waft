@@ -32,12 +32,8 @@ export function ExternalLinks() {
 	useEffect(() => {
 		const open = (url: string | null) => {
 			if (!url) return
-			const show = () => {
-				if (url.includes('pair#')) setInvite(url)
-				else navigate('/receive', { state: { link: url } })
-			}
-			// TEMP(waft): does a sheet opened later show after a cold iOS launch?
-			setTimeout(show, 1500)
+			if (url.includes('pair#')) setInvite(url)
+			else navigate('/receive', { state: { link: url } })
 		}
 		const stop = client.onExternalLink(open)
 		void client.takeExternalLink().then(open, () => {})
