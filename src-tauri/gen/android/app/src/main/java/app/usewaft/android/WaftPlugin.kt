@@ -38,14 +38,17 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
+import app.tauri.PermissionState
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
@@ -95,13 +98,25 @@ private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
 /** The desktop updater's feed; its `version` is the newest stable release. */
 private const val FEED = "https://github.com/Today20092/waft/releases/latest/download/latest.json"
 
+@InvokeArg
+class PermissionArgs {
+  /** "notifications" or "localNetwork". */
+  lateinit var permission: String
+}
+
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): network
  * changes, shares from other apps, system pickers, saving and opening received
  * files, and the background presence service.
  */
 // The annotation must sit on the class: R8 keeps only classes that carry it.
-@TauriPlugin
+// Its permissions let Tauri remember a refusal, and so tell "ask" from "blocked".
+@TauriPlugin(
+  permissions = [
+    Permission(strings = ["android.permission.POST_NOTIFICATIONS"], alias = "notifications"),
+    Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "localNetwork"),
+  ]
+)
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; tells the iroh endpoint the network changed. */
   private external fun nativeNetworkChanged()
@@ -138,7 +153,6 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
     localNetwork = granted(LOCAL_NETWORK)
-    askForPermissions()
     handleShare(activity.intent)
   }
 
@@ -729,16 +743,63 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
 
   /**
-   * Notifications (Android 13+), and the local network (Android 16+), which
-   * Waft needs to reach devices on the same Wi-Fi: Nearby, LocalSend and
-   * direct LAN transfers. Without it sends still work, through the relay.
+   * Notifications, and the local network (Android 16+), which Waft needs to
+   * reach devices on the same Wi-Fi: Nearby, LocalSend and direct LAN
+   * transfers. Without it sends still work, through the relay. Each is
+   * "granted", "ask" (the system dialog can still show) or "blocked" (only
+   * Android's settings can turn it on). The setup sheet asks, not app launch.
    */
-  private fun askForPermissions() {
-    val wanted = buildList {
-      if (Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
-      if (Build.VERSION.SDK_INT >= 36) add(LOCAL_NETWORK)
-    }.filterNot(::granted)
-    if (wanted.isNotEmpty()) ActivityCompat.requestPermissions(activity, wanted.toTypedArray(), 1)
+  private fun permissionStates() = JSObject().apply {
+    put("notifications", notificationAccess())
+    if (Build.VERSION.SDK_INT >= 36) put("localNetwork", access("localNetwork"))
+  }
+
+  private fun access(alias: String) = when (getPermissionState(alias)) {
+    PermissionState.GRANTED -> "granted"
+    PermissionState.PROMPT, PermissionState.PROMPT_WITH_RATIONALE -> "ask"
+    else -> "blocked"
+  }
+
+  /** Also "blocked" when the permission is granted but notifications are off in settings. */
+  private fun notificationAccess(): String {
+    if (NotificationManagerCompat.from(activity).areNotificationsEnabled()) return "granted"
+    if (Build.VERSION.SDK_INT < 33) return "blocked"
+    return access("notifications").let { if (it == "granted") "blocked" else it }
+  }
+
+  @Command
+  fun permissions(invoke: Invoke) = invoke.resolve(permissionStates())
+
+  /** Shows the system dialog, or Android's settings page once the dialog can't show. */
+  @Command
+  fun askPermission(invoke: Invoke) {
+    val alias = invoke.parseArgs(PermissionArgs::class.java).permission
+    val state = if (alias == "notifications") notificationAccess() else access(alias)
+    when (state) {
+      "ask" -> requestPermissionForAlias(alias, invoke, "permissionAnswered")
+      "blocked" -> {
+        openPermissionSettings(alias)
+        invoke.resolve(permissionStates())
+      }
+      else -> invoke.resolve(permissionStates())
+    }
+  }
+
+  @PermissionCallback
+  private fun permissionAnswered(invoke: Invoke) = invoke.resolve(permissionStates())
+
+  private fun openPermissionSettings(alias: String) {
+    val intent = if (alias == "notifications" && Build.VERSION.SDK_INT >= 26) {
+      Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.packageName)
+    } else {
+      // The local network has no page of its own: the app's page lists its permissions.
+      Intent(
+        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", activity.packageName, null),
+      )
+    }
+    activity.startActivity(intent)
   }
 
   /** The app's theme setting: "light", "dark" or "system". */
