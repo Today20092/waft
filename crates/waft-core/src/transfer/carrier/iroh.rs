@@ -62,6 +62,7 @@ impl Inner {
             addr: self.node.endpoint.addr(),
             // A contact has our profile already; only a stranger needs it.
             profile: matches!(recipient, Recipient::Nearby { .. }).then(|| self.profile()),
+            sealed: content.sealed.clone().map(Box::new),
         });
         wire::write(&mut send, &offer).await?;
         report.report(Step::Waiting);
@@ -245,6 +246,17 @@ impl Inner {
         conn: &Connection,
         root: Hash,
     ) -> Result<(Vec<ItemSummary>, u64)> {
+        let files = self.fetch_files(conn, root).await?;
+        top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
+            .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
+    }
+
+    /// Every file of a shared collection, with its verified size.
+    pub(crate) async fn fetch_files(
+        &self,
+        conn: &Connection,
+        root: Hash,
+    ) -> Result<Vec<(String, u64)>> {
         let store = &self.node.store;
         let (seq, sizes) =
             iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
@@ -275,14 +287,14 @@ impl Inner {
         let mut files = Vec::new();
         for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
             safe_relative_path(name)?;
-            files.push((name.as_str(), *size));
+            files.push((name.clone(), *size));
         }
-        top_level(files).ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
+        Ok(files)
     }
 
     /// A blob connection to the sender over the warm route, falling back to the
     /// addresses it sent with the offer.
-    pub(in crate::transfer) async fn blob_conn(
+    pub(crate) async fn blob_conn(
         &self,
         fallback: Option<(EndpointId, EndpointAddr)>,
     ) -> Result<Connection> {
@@ -355,6 +367,7 @@ impl Inner {
         &self,
         fetch: &Fetch<'_>,
         files: &[(String, Hash)],
+        key: Option<crate::seal::ContentKey>,
         out: &dyn FileSink,
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
@@ -385,11 +398,13 @@ impl Inner {
                 ConnectedNext::StartRoot(_) => return Err(stopped(())),
             };
             // Offset 1 is the names, so the files start at 2.
-            let (name, hash) = usize::try_from(child.offset())
+            let index = usize::try_from(child.offset())
                 .ok()
                 .and_then(|offset| offset.checked_sub(2))
-                .and_then(|index| files.get(index))
                 .ok_or_else(|| stopped(()))?;
+            let (name, hash) = files.get(index).ok_or_else(|| stopped(()))?;
+            // A sealed send decrypts as it streams (ADR 0012).
+            let mut dec = key.map(|k| crate::seal::Decryptor::new(&k, index as u32));
             let (mut content, _size) = child.next(*hash).next().await.map_err(stopped)?;
             out.open(name.clone()).await?;
             let mut chunk = Vec::new();
@@ -401,7 +416,10 @@ impl Inner {
                             let len = leaf.data.len() as u64;
                             budget.take(len)?;
                             done += len;
-                            chunk.extend_from_slice(&leaf.data);
+                            match &mut dec {
+                                Some(dec) => chunk.extend(dec.update(&leaf.data)?),
+                                None => chunk.extend_from_slice(&leaf.data),
+                            }
                             if chunk.len() >= SINK_CHUNK {
                                 out.write_chunk(std::mem::take(&mut chunk)).await?;
                             }
@@ -414,6 +432,9 @@ impl Inner {
                     BlobContentNext::Done(end) => break end,
                 }
             };
+            if let Some(dec) = dec {
+                chunk.extend(dec.finish()?);
+            }
             if !chunk.is_empty() {
                 out.write_chunk(chunk).await?;
             }

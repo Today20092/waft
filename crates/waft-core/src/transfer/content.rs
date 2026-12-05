@@ -23,6 +23,8 @@ pub(crate) struct Content {
     _lease: Lease,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
+    /// The header of a sealed send (ADR 0012): `root` is then its ciphertext.
+    pub(crate) sealed: Option<crate::seal::Sealed>,
 }
 
 /// A file sent from where it lies, and how it looked when imported.
@@ -133,8 +135,95 @@ impl Inner {
             total,
             _lease: lease,
             referenced,
+            sealed: None,
         })
     }
+
+    /// Seals imported `content` for `recipients` (ADR 0012): each file is
+    /// encrypted into the store under an opaque name, and the header carries
+    /// the real names and the key. Any of `recipients` can open it; a device
+    /// that only keeps or serves it can't. The plaintext entries go.
+    /// Holding (issue #128, stage 3) seals, then calls `send_imported`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn seal_content(
+        &self,
+        content: Content,
+        recipients: &[iroh::EndpointId],
+    ) -> Result<Content> {
+        let store = &self.node.store;
+        let plain = Collection::load(content.root, store)
+            .await
+            .map_err(CoreError::storage)?;
+        let key = crate::seal::new_key();
+        let mut lease = self.transfers.leases.lease(store);
+        let mut collection = Collection::default();
+        let (mut files, mut total) = (Vec::new(), 0u64);
+        for (index, (name, hash)) in plain.iter().enumerate() {
+            let index = u32::try_from(index).map_err(|_| CoreError::invalid("too many files"))?;
+            let (tag, size) = seal_blob(store, *hash, &key, index).await?;
+            total += crate::seal::sealed_len(size);
+            collection.push(index.to_string(), lease.add(tag));
+            files.push((name.clone(), size));
+        }
+        let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
+        let sealed = crate::seal::seal(
+            self.node.endpoint.secret_key(),
+            recipients,
+            root,
+            &key,
+            files,
+        )?;
+        Ok(Content {
+            root,
+            items: content.items.clone(),
+            total,
+            _lease: lease,
+            // The store holds its own ciphertext; the sources no longer matter.
+            referenced: Vec::new(),
+            sealed: Some(sealed),
+        })
+    }
+}
+
+/// Encrypts a stored blob into a new one; returns it and the plaintext size.
+#[cfg_attr(not(test), allow(dead_code))]
+async fn seal_blob(
+    store: &iroh_blobs::api::Store,
+    hash: Hash,
+    key: &crate::seal::ContentKey,
+    index: u32,
+) -> Result<(TempTag, u64)> {
+    use iroh_blobs::api::proto::ExportRangesItem;
+    use n0_future::StreamExt;
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let read = async move {
+        let mut enc = crate::seal::Encryptor::new(key, index);
+        let (mut size, mut expected) = (0u64, None);
+        let mut items = store.export_ranges(hash, 0..u64::MAX).stream();
+        while let Some(item) = items.next().await {
+            let out = match item {
+                ExportRangesItem::Size(n) => {
+                    expected = Some(n);
+                    continue;
+                }
+                ExportRangesItem::Data(leaf) => {
+                    size += leaf.data.len() as u64;
+                    enc.update(&leaf.data)
+                }
+                ExportRangesItem::Error(e) => return Err(CoreError::storage(e)),
+            };
+            if !out.is_empty() && tx.send(Ok(out)).await.is_err() {
+                return Err(CoreError::storage("the store stopped taking the file"));
+            }
+        }
+        if expected != Some(size) {
+            return Err(CoreError::storage("a sent file is incomplete in the store"));
+        }
+        let _ = tx.send(Ok(enc.finish())).await;
+        Ok(size)
+    };
+    let (size, tag) = tokio::join!(read, add_chunks(store, rx));
+    Ok((tag?, size?))
 }
 
 /// An item's name made safe to write: `/`-separated plain parts.

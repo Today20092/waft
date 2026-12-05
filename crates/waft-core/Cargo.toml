@@ -9,6 +9,11 @@ rust-version.workspace = true
 [dependencies]
 blake3 = "1"
 bytes = "1"
+# Sealed sends (ADR 0011): chunked AEAD, X25519 from the Ed25519 device keys, HKDF.
+chacha20poly1305 = "0.10"
+curve25519-dalek = "5"
+hkdf = "0.12"
+sha2 = "0.10"
 data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
@@ -38,7 +43,6 @@ hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-sha2 = "0.10"
 socket2 = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # Magic Wormhole (ADR 0009): the mailbox over WebSocket, transit records
@@ -46,7 +50,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 crc32fast = "1"
 crypto_secretbox = "0.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-hkdf = "0.12"
 tokio-websockets = { version = "0.13", default-features = false, features = ["client", "getrandom", "ring", "rustls-bring-your-own-connector"] }
 webpki-roots = "1"
 
