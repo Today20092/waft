@@ -8,7 +8,9 @@
 
 **Shared devices**: a Person contact's My devices, as they shared them, so the Devices map can show them. Each says whether it holds sends (`holds`). In code: `SharedDevice`, `Contact.devices`.
 
-**Devices map**: the Devices screen's picture of My devices and contacts' devices, with each link marked direct, relay or offline (`Contact.route`).
+**People**: the tab that lists "Your devices" (My devices) first, then contacts; it replaces the Contacts and Devices tabs (ADR 0014).
+
+**Devices map**: People's picture of My devices and contacts' devices, with each link marked direct, relay or offline (`Contact.route`).
 
 **Pairing**: the handshake that makes two devices Contacts: a PAKE and a proof of the shared key (ADR 0005, `0005-pake-pairing.md`). Started by code, invite link, or Nearby request; by code or from Nearby, both screens also show the same six digits to compare. Pairing ends by handing Contacts one new or updated Contact; it keeps no Contact state of its own. In code: `Pairing`, `PairRequest`.
 

@@ -103,6 +103,8 @@ export const en = {
 	'receiveScreen.clipboardEmpty':
 		'Nothing to paste. Copy the link or code first.',
 	'receiveScreen.placeholder': 'Paste a link or Wormhole code',
+	'receiveScreen.arrive':
+		'Files from your contacts and nearby devices arrive by themselves. Got a link or code? Paste it here.',
 	'receiveScreen.receive': 'Receive',
 	'receiveScreen.receiving': 'Receiving',
 	'receiveScreen.received': 'Received',
@@ -187,11 +189,14 @@ export const en = {
 	'device.kind.tablet': 'Tablet',
 	'device.kind.computer': 'Computer',
 	'device.kind.browser': 'Web browser',
-	'contacts.title': 'Contacts',
+	'contacts.title': 'People',
 	'contacts.me': 'Me',
 	'contacts.myProfile': { one: '{count} device', other: '{count} devices' },
 	'contacts.myDevices': 'My devices',
-	'contacts.people': 'People',
+	'contacts.people': 'Contacts',
+	'contacts.map': 'Map',
+	'contacts.myDevicesEmpty':
+		'Add your laptop or tablet to send to it in one tap.',
 	'contacts.thisDevice': 'This device',
 	'contacts.online': 'Online',
 	'contacts.offline': 'Offline',
