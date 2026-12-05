@@ -426,10 +426,20 @@ impl Inner {
         dialed: bool,
     ) {
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
-        if !self
+        let held_before = self.contacts.by_peer(peer).map(|c| c.holds);
+        let kept = self
             .contacts
-            .connected(peer, conn.clone(), profile, lower_dialed)
+            .connected(peer, conn.clone(), profile, lower_dialed);
+        // My device switched holding on or off: contacts choose holders from
+        // the list this device shares (decision 6), so it must hear the change.
+        if let Some(c) = self.contacts.by_peer(peer)
+            && c.kind == ContactKind::MyDevice
+            && self.group.is_member(&c.id.0)
+            && held_before.is_some_and(|h| h != c.holds)
         {
+            self.share_with_contacts();
+        }
+        if !kept {
             return;
         }
         let inner = Arc::downgrade(self);
