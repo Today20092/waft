@@ -64,6 +64,7 @@ impl Inner {
             profile: matches!(recipient, Recipient::Nearby { .. }).then(|| self.profile()),
             sealed: content.sealed.clone().map(Box::new),
             held: false,
+            for_device: None,
         });
         wire::write(&mut send, &offer).await?;
         report.report(Step::Waiting);
@@ -525,6 +526,7 @@ impl Inner {
         holder: EndpointId,
         content: &Content,
         for_device: EndpointId,
+        also: &[String],
     ) -> Result<HandOff> {
         let sealed = content
             .sealed
@@ -541,6 +543,7 @@ impl Inner {
             size: content.total,
             sealed: Box::new(sealed),
             addr: self.node.endpoint.addr(),
+            also: also.to_vec(),
         });
         wire::write(&mut send, &hold).await?;
         match wire::read_within(&mut recv, ANSWER_WAIT)
@@ -600,6 +603,7 @@ impl Inner {
         root: Hash,
         size: u64,
         header: crate::seal::Sealed,
+        for_device: Option<String>,
     ) -> Result<HeldOutcome> {
         let guests = self.node.guests.clone();
         guests.invite(root, peer);
@@ -614,6 +618,7 @@ impl Inner {
             profile: None,
             sealed: Some(Box::new(header)),
             held: true,
+            for_device,
         });
         wire::write(&mut send, &offer).await?;
         match wire::read_within(&mut recv, ANSWER_WAIT)
@@ -624,6 +629,8 @@ impl Inner {
             // shortcut: any refusal ends the held send, a busy receiver's too;
             // tell "no" apart from "not now" if that shows up.
             Reply::Refused => return Ok(HeldOutcome::Declined),
+            // It already has this send, from another holder (decision 7).
+            Reply::Done => return Ok(HeldOutcome::Delivered),
             other => return Err(receiver_stopped(other)),
         }
         let mut wait = ANSWER_WAIT;

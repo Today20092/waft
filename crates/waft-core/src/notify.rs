@@ -149,6 +149,7 @@ mod tests {
                 from: ContactId("stranger".into()),
                 items: vec![],
                 sender: None,
+                instead_of: None,
             }),
             pair_request("Bravo", true),
             pair_request("Mine", false),

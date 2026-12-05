@@ -200,7 +200,9 @@ describe('usePrompts', () => {
 			emit(
 				questions({
 					pairRequests: [pairRequest('a')],
-					offers: [{ id: 't1', from: 'c1', items: [], sender: null }],
+					offers: [
+						{ id: 't1', from: 'c1', items: [], sender: null, insteadOf: null },
+					],
 					conflicts: [{ transfer: 't2', names: ['a.txt'] }],
 				})
 			)

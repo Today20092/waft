@@ -57,7 +57,18 @@ pub enum OutboxState {
         holder_name: String,
         /// The sealed send's root, as the holder knows it.
         root: String,
+        /// A second holder keeping a copy (decision 7), if one took it.
+        #[serde(default)]
+        copies: Vec<HeldCopy>,
     },
+}
+
+/// Another holder keeping a copy of a held send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldCopy {
+    pub holder: ContactId,
+    pub holder_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -168,20 +179,41 @@ impl Outbox {
         });
     }
 
-    /// Removes the entry `holder` holds as `root` for `for_device`.
+    /// `holder`'s copy of `root` for `for_device` ended. The entry closes,
+    /// and is returned, when `last` (delivered, declined) or when no other
+    /// holder keeps a copy; otherwise only that holder leaves it.
     pub(crate) fn take_held(
         &self,
         holder: &str,
         root: &str,
         for_device: &str,
+        last: bool,
     ) -> Option<OutboxEntry> {
         let mut taken = None;
         let _ = self.change(|entries| {
             let held = |e: &OutboxEntry| {
                 e.contact.0 == for_device
-                    && matches!(&e.state, OutboxState::Held { holder: h, root: r, .. } if h.0 == holder && r == root)
+                    && matches!(&e.state, OutboxState::Held { holder: h, root: r, copies, .. }
+                        if r == root && (h.0 == holder || copies.iter().any(|c| c.holder.0 == holder)))
             };
-            if let Some(index) = entries.iter().position(held) {
+            let Some(index) = entries.iter().position(held) else {
+                return Ok(());
+            };
+            let OutboxState::Held {
+                holder: h,
+                holder_name,
+                copies,
+                ..
+            } = &mut entries[index].state
+            else {
+                return Ok(());
+            };
+            copies.retain(|c| c.holder.0 != holder);
+            if !last && h.0 == holder && !copies.is_empty() {
+                let next = copies.remove(0);
+                *h = next.holder;
+                *holder_name = next.holder_name;
+            } else if last || h.0 == holder {
                 taken = Some(entries.remove(index));
             }
             Ok(())
@@ -688,6 +720,34 @@ mod tests {
         assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
+    }
+
+    /// Kept twice, a send closes once: when delivered, or when both copies ended.
+    #[test]
+    fn a_send_kept_twice_ends_once() {
+        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let held = || OutboxState::Held {
+            holder: ContactId("h1".into()),
+            holder_name: "One".into(),
+            root: "r".into(),
+            copies: vec![HeldCopy {
+                holder: ContactId("h2".into()),
+                holder_name: "Two".into(),
+            }],
+        };
+        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        assert!(outbox.set_held(&entry.id, held()));
+        // The first copy expires: the second holder keeps it.
+        assert_eq!(outbox.take_held("h1", "r", "c", false), None);
+        assert!(matches!(&outbox.list()[0].state,
+            OutboxState::Held { holder, copies, .. } if holder.0 == "h2" && copies.is_empty()));
+        assert!(outbox.take_held("h2", "r", "c", false).is_some());
+        // Delivered by either: closed at once; the other's word changes nothing.
+        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        assert!(outbox.set_held(&entry.id, held()));
+        assert!(outbox.take_held("h2", "r", "c", true).is_some());
+        assert_eq!(outbox.take_held("h1", "r", "c", true), None);
+        assert!(outbox.list().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

@@ -80,10 +80,16 @@ export function OutboxPage() {
 		if (send.state.kind === 'stale') return [t('outboxScreen.stale'), 'warning']
 		if (send.state.kind === 'held')
 			return [
-				t('outboxScreen.held', {
-					holder: send.state.holderName,
-					name: deviceOf(send)?.name ?? '',
-				}),
+				send.state.copies[0]
+					? t('outboxScreen.heldTwice', {
+							holder: send.state.holderName,
+							other: send.state.copies[0].holderName,
+							name: deviceOf(send)?.name ?? '',
+						})
+					: t('outboxScreen.held', {
+							holder: send.state.holderName,
+							name: deviceOf(send)?.name ?? '',
+						}),
 				'muted',
 			]
 		if (send.note) return [send.note, 'warning']

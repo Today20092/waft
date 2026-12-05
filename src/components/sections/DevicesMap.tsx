@@ -41,12 +41,15 @@ export function DevicesMap({
 	contacts,
 	onOpen,
 	waiting,
+	keeping,
 	meHolds,
 }: {
 	me: { id: string; name: string; kind: DeviceKind; holds?: boolean }
 	contacts: Contact[]
 	/** Device ids a held send waits for. */
 	waiting?: ReadonlySet<string>
+	/** Holders keeping a copy of a send of mine. */
+	keeping?: ReadonlySet<string>
 	/** This device's badge, with its use: "Holds · 2.1 of 10 GB". */
 	meHolds?: string
 	onOpen: (contactId: string) => void
@@ -139,7 +142,13 @@ export function DevicesMap({
 								card={c}
 								linkLabel={linkLabel}
 								meLabel={t('contacts.thisDevice')}
-								holdsLabel={c.me && meHolds ? meHolds : t('devices.holds')}
+								holdsLabel={
+									c.me && meHolds
+										? meHolds
+										: c.contactId && keeping?.has(c.contactId)
+											? t('devices.holdsCopy')
+											: t('devices.holds')
+								}
 								waitingLabel={t('devices.waiting')}
 								countLabel={
 									c.count != null ? t('devices.count', { count: c.count }) : ''
@@ -205,7 +214,10 @@ function Card({
 				.join(' · ')
 	const body = (
 		<>
-			<Icon aria-hidden className="size-6 shrink-0" />
+			<Icon
+				aria-hidden
+				className={cn('shrink-0', card.holds ? 'size-5' : 'size-6')}
+			/>
 			<span className="w-full truncate font-medium text-sm">{card.name}</span>
 			<span className="w-full truncate text-muted-foreground text-xs">
 				{status}
@@ -227,7 +239,9 @@ function Card({
 	)
 	const className = cn(
 		'absolute flex flex-col items-center justify-center gap-0.5 rounded-xl border border-border bg-background px-2 text-center',
-		card.me && 'border-foreground/40'
+		card.me && 'border-foreground/40',
+		// Room for the badge above the icon.
+		card.holds && 'gap-0 pt-3.5'
 	)
 	const style = { left: card.x, top: card.y, width: CARD_W, height: CARD_H }
 	if (card.me)

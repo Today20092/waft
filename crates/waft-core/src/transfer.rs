@@ -199,6 +199,7 @@ pub enum TransferOutcome {
 /// A device wants to send; answer with `respond_to_offer`. The transfer has
 /// already emitted `Started`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct IncomingOffer {
     pub id: TransferId,
     /// The sender: a contact, or for a Nearby device its device id.
@@ -206,6 +207,10 @@ pub struct IncomingOffer {
     pub items: Vec<ItemSummary>,
     /// Who is asking; `None` for a stranger that didn't say.
     pub sender: Option<OfferSender>,
+    /// A held send for another of my devices, by name: "A send for your
+    /// phone is waiting. Take it here instead?" (ADR 0013, decision 8).
+    #[serde(default)]
+    pub instead_of: Option<String>,
 }
 
 /// The sender as shown to the person asked. A contact is shown by the name and
@@ -603,12 +608,17 @@ impl Transfers {
                 drop(slot);
                 Some(default_sink())
             }
-            Consent::Ask { slot, sender } => {
+            Consent::Ask {
+                slot,
+                sender,
+                instead_of,
+            } => {
                 let offer = IncomingOffer {
                     id: id.clone(),
                     from: ContactId(device_id(&from).unwrap_or_default().to_owned()),
                     items,
                     sender,
+                    instead_of,
                 };
                 self.ask(offer, slot, gone, &mut cancel).await
             }
@@ -1022,6 +1032,15 @@ impl Inner {
         if held && offer.sealed.is_none() {
             return None;
         }
+        // Offered here instead of another device: only one of mine (decision 8).
+        let instead_of = match &offer.for_device {
+            None => None,
+            Some(t) if held && *t != self.node.device_id() && self.group.is_member(t) => {
+                let entry = self.group.entries().into_iter().find(|e| e.id == *t)?;
+                Some(entry.name)
+            }
+            Some(_) => return None,
+        };
         // The fallback address must be the device we're talking to.
         if offer.addr.id != peer {
             return None;
@@ -1097,6 +1116,7 @@ impl Inner {
             total,
             addr: offer.addr,
             opened,
+            instead_of,
         })
     }
 
@@ -1141,6 +1161,22 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
+        // A held send kept twice (ADR 0013, decision 7) is taken once: a
+        // repeat offer hears it is here, one during the receive "not now".
+        let held_root = offer.held.then(|| offer.root.clone());
+        if let Some(root) = &held_root {
+            let reply = match self.held.begin_receiving(root) {
+                Some(true) => Some(Reply::Done),
+                Some(false) => Some(Reply::Failed {
+                    reason: "busy".into(),
+                }),
+                None => None,
+            };
+            if let Some(reply) = reply {
+                let _ = wire::write(&mut send, &reply).await;
+                return;
+            }
+        }
         let Some(CheckedOffer {
             from,
             contact,
@@ -1150,13 +1186,16 @@ impl Inner {
             total,
             addr,
             opened,
+            instead_of,
         }) = self.check_offer(peer, offer).await
         else {
+            self.end_held_receive(held_root.as_deref(), false);
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
         let Ok(receive) = self.begin_receive(from.clone(), items) else {
             log::warn!("offer refused: couldn't start the receive");
+            self.end_held_receive(held_root.as_deref(), false);
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1164,14 +1203,20 @@ impl Inner {
         let auto = contact.as_ref().is_some_and(|c| {
             c.trusted || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
         });
-        let consent = if auto {
+        // Taking another device's send is always asked.
+        let consent = if auto && instead_of.is_none() {
             Consent::Auto(slot)
         } else {
-            Consent::Ask { slot, sender }
+            Consent::Ask {
+                slot,
+                sender,
+                instead_of,
+            }
         };
         // The sender gives up by cancelling or going away.
         let gone = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT);
         let id = &receive.id.clone();
+        let held_at = held_root.as_deref();
         let carry = |sink: Option<ReceiveSink>, cancel| async move {
             let Some(sink) = sink else {
                 let _ = wire::write(&mut send, &Reply::Refused).await;
@@ -1193,6 +1238,7 @@ impl Inner {
                 }
                 Err(error) => End::Failed(error),
             };
+            self.end_held_receive(held_at, end == End::Done);
             let reply = match &end {
                 End::Done => Reply::Done,
                 // Fixed words: the error may name local paths or the user.
@@ -1210,6 +1256,13 @@ impl Inner {
         self.transfers
             .run_receive(receive, consent, gone, carry)
             .await;
+        self.end_held_receive(held_root.as_deref(), false);
+    }
+
+    fn end_held_receive(&self, root: Option<&str>, had: bool) {
+        if let Some(root) = root {
+            self.held.end_receiving(root, had);
+        }
     }
 
     /// Starts a receive from `from`: registers it, names the sender for History
@@ -1353,7 +1406,11 @@ impl Inner {
             };
             inner.transfers.run_leg(id, recipient, leg).await
         };
-        let consent = Consent::Ask { slot, sender };
+        let consent = Consent::Ask {
+            slot,
+            sender,
+            instead_of: None,
+        };
         self.transfers
             .run_receive(receive, consent, answer.closed(), carry)
             .await;
@@ -1797,6 +1854,7 @@ enum Consent<'a> {
     Ask {
         slot: OfferSlot<'a>,
         sender: Option<OfferSender>,
+        instead_of: Option<String>,
     },
 }
 
@@ -1819,6 +1877,7 @@ struct CheckedOffer {
     total: u64,
     addr: EndpointAddr,
     opened: Option<crate::seal::Opened>,
+    instead_of: Option<String>,
 }
 
 /// Where a receive fetches from.
@@ -2222,7 +2281,11 @@ mod tests {
             *lock(handed) = Some(sink);
             End::Done
         };
-        let consent = Consent::Ask { slot, sender: None };
+        let consent = Consent::Ask {
+            slot,
+            sender: None,
+            instead_of: None,
+        };
         let run = transfers.run_receive(receive, consent, gone, carry);
         let act = async {
             let offer = asked(&mut events).await;
@@ -2304,7 +2367,11 @@ mod tests {
                 transfers.run_leg(id, from, leg).await
             }
         };
-        let consent = Consent::Ask { slot, sender: None };
+        let consent = Consent::Ask {
+            slot,
+            sender: None,
+            instead_of: None,
+        };
         let run = transfers.run_receive(receive, consent, std::future::pending::<()>(), carry);
         let accept = async {
             asked(&mut events).await;

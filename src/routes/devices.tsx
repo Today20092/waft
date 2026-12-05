@@ -66,6 +66,14 @@ export function DevicesPage({
 		...(holding?.items.map((h) => h.forDevice) ?? []),
 		...outbox.filter((e) => e.state.kind === 'held').map((e) => e.contact),
 	])
+	// Holders keeping a copy of something I sent: two when it is kept twice.
+	const keeping = new Set(
+		outbox.flatMap((e) =>
+			e.state.kind === 'held'
+				? [e.state.holder, ...e.state.copies.map((c) => c.holder)]
+				: []
+		)
+	)
 	const answer = (id: string, yes: boolean) =>
 		void client
 			.setContactKind(id, yes ? 'myDevice' : 'person')
@@ -113,6 +121,7 @@ export function DevicesPage({
 					contacts={contacts}
 					onOpen={setOpenId}
 					waiting={waiting}
+					keeping={keeping}
 					meHolds={
 						holds && holding && settings
 							? t('devices.holdsUsage', {

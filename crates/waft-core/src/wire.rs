@@ -129,6 +129,13 @@ pub(crate) enum Request {
     Hold(HoldMsg),
     /// The sender cancelled a send held here. Answered with `Done`.
     HoldCancel { root: String, for_device: String },
+    /// From the sender to each holder of a send kept twice (decision 7): the
+    /// other holders, who may then tell it the send ended. Answered with `Done`.
+    HoldCopies {
+        root: String,
+        for_device: String,
+        copies: Vec<String>,
+    },
     /// From a holder to the sender: how a held send ended. Answered with `Done`.
     HeldEnded {
         root: String,
@@ -147,6 +154,9 @@ pub(crate) struct HoldMsg {
     pub sealed: Box<crate::seal::Sealed>,
     /// The sender's addresses, to pull from.
     pub addr: EndpointAddr,
+    /// The recipient's other devices, which may collect it instead (decision 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 /// How a held send ended, as its holder tells the sender.
@@ -189,6 +199,10 @@ pub(crate) struct OfferMsg {
     /// sender's, from the header's signature.
     #[serde(default, skip_serializing_if = "is_false")]
     pub held: bool,
+    /// A held send offered to another of its recipient's devices: the device
+    /// it was for (decision 8), named in the "take it here instead?" prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_device: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
