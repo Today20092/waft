@@ -3986,10 +3986,9 @@ async fn a_full_second_holder_just_skips() {
     }
 }
 
-/// A send held for my phone is offered to my laptop when the laptop comes on
-/// first; taken there, the phone doesn't get it again.
-#[tokio::test(flavor = "multi_thread")]
-async fn another_of_my_devices_can_take_a_held_send() {
+/// Bravo's phone (off) and laptop (off, trusts Alpha), and Bravo's desktop
+/// that holds; Alpha knows the phone and the laptop.
+async fn phone_laptop_and_holder() -> (Device, Device, Device, Device) {
     // Bravo's phone and laptop, and Bravo's desktop that holds.
     let mut phone = Device::start("Phone").await;
     let h = Device::start("Desk").await;
@@ -4021,6 +4020,15 @@ async fn another_of_my_devices_can_take_a_held_send() {
     seen_offline(&a, &phone_id).await;
     seen_offline(&h, &laptop_id).await;
 
+    (a, phone, h, laptop)
+}
+
+/// A send held for my phone is offered to my laptop when the laptop comes on
+/// first; taken there, the phone doesn't get it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_of_my_devices_can_take_a_held_send() {
+    let (mut a, phone, h, laptop) = phone_laptop_and_holder().await;
+    let phone_id = phone.id();
     send_held(&mut a, &phone_id, "either.txt", b"wherever you are").await;
     let mut laptop = laptop.restart().await;
     let offer = laptop
@@ -4074,4 +4082,119 @@ async fn ci_serves_a_link_to_the_simulator() {
     let (_, ticket) = url.rsplit_once("receive#").unwrap();
     std::fs::write(out, format!("waft://receive#{ticket}")).unwrap();
     tokio::time::sleep(Duration::from_secs(600)).await;
+}
+
+/// The laptop's prompt for a send held for my phone; nobody answers it.
+async fn take_it_here_waiting(laptop: Device) -> (Device, IncomingOffer) {
+    let mut laptop = laptop.restart().await;
+    let offer = laptop
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(offer.instead_of.as_deref(), Some("Phone"));
+    (laptop, offer)
+}
+
+/// The phone, back while the laptop's "Take it here instead?" waits, is
+/// offered the send within seconds, and the laptop's prompt goes (#164).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_device_a_held_send_is_for_is_offered_it_as_soon_as_it_is_back() {
+    let (mut a, phone, h, laptop) = phone_laptop_and_holder().await;
+    let phone_id = phone.id();
+    send_held(&mut a, &phone_id, "back.txt", b"for the phone").await;
+    let (laptop, offer) = take_it_here_waiting(laptop).await;
+    let mut phone = phone.restart().await;
+    h.until(|core| contact_of(core, &phone_id).is_some_and(|c| c.online))
+        .await;
+    let to_phone = tokio::time::timeout(
+        Duration::from_secs(3),
+        phone.wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("the phone is offered it at once");
+    assert_eq!(to_phone.instead_of, None);
+    laptop
+        .until(|core| core.questions().offers.iter().all(|o| o.id != offer.id))
+        .await;
+    for d in [a, h, laptop, phone] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Delivered by another holder, the laptop's prompt goes, and a late "Take it
+/// here" hears it was already delivered (#164).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_take_it_here_prompt_goes_once_delivered_elsewhere() {
+    let (mut a, phone, h, laptop) = phone_laptop_and_holder().await;
+    let phone_id = phone.id();
+    send_held(&mut a, &phone_id, "gone.txt", b"taken elsewhere").await;
+    let (laptop, offer) = take_it_here_waiting(laptop).await;
+    // What hearing "delivered" from the other holder does (decision 9).
+    let [held] = &h.core.inner.held.list()[..] else {
+        panic!("one held send")
+    };
+    h.core
+        .inner
+        .held
+        .drop_for(&held.id, &held.for_device)
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        laptop.until(|core| core.questions().offers.iter().all(|o| o.id != offer.id)),
+    )
+    .await
+    .expect("the prompt is withdrawn");
+    let late = laptop.core.respond_to_offer(&offer.id, true).unwrap_err();
+    assert!(late.to_string().contains("Already delivered"), "{late}");
+    for d in [a, h, laptop, phone] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A holder that takes the connection but never answers the hold request
+/// doesn't hold the send up: the sender moves on within seconds (#164).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_that_never_answers_is_given_up_on_quickly() {
+    let a = Device::start("Alpha").await;
+    let r = raw_endpoint(vec![]).await;
+    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let listener = fake.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            tokio::spawn(async move {
+                let conn = incoming.await.unwrap();
+                while let Ok((_send, mut recv)) = conn.accept_bi().await {
+                    let _ = wire::read::<wire::Request>(&mut recv).await;
+                    std::future::pending::<()>().await;
+                }
+            });
+        }
+    });
+    let inner = a.core.inner.clone();
+    // Teaches `a` the fake's address, as mDNS would.
+    let known = inner
+        .node
+        .endpoint
+        .connect(fake.addr(), CONTROL_ALPN)
+        .await
+        .unwrap();
+    let content = inner.import(&[a.file("h.txt", b"x")]).await.unwrap();
+    let content = inner.seal_content(content, &[r.id()]).await.unwrap();
+    // Under the 5 s a stalled holder held it up before.
+    let asked = tokio::time::timeout(
+        Duration::from_millis(4500),
+        inner.hand_off(fake.id(), &content, r.id(), &[]),
+    )
+    .await
+    .expect("given up on within seconds");
+    assert!(asked.is_err(), "{asked:?}");
+    drop(known);
+    fake.close().await;
+    r.close().await;
+    a.core.shutdown().await;
 }
