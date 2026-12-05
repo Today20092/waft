@@ -49,6 +49,7 @@ const tones = {
 	failed: 'error',
 	cancelled: 'muted',
 	expired: 'muted',
+	declined: 'muted',
 } as const satisfies Record<TransferOutcome['kind'], HistoryEntry['tone']>
 
 const statusKeys = {
@@ -56,6 +57,7 @@ const statusKeys = {
 	failed: 'history.status.failed',
 	cancelled: 'history.status.cancelled',
 	expired: 'history.status.expired',
+	declined: 'history.status.declined',
 } as const
 
 /** A held send ends as "Delivered" or "Expired: not delivered" (ADR 0013). */

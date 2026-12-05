@@ -53,6 +53,11 @@ pub(super) enum End {
     /// A link share reached its time limit without being used.
     Expired,
     Failed(CoreError),
+    /// The device went away before it answered the offer: a direct send to a
+    /// Contact waits in the Outbox instead (#173).
+    Unreachable(CoreError),
+    /// Moved to the Outbox: this leg no longer counts in the outcome.
+    Queued,
 }
 
 impl From<CoreError> for End {

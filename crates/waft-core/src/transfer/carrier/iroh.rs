@@ -53,8 +53,16 @@ impl Inner {
         guests.invite(content.root, peer);
         let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
         report.report(Step::Connecting);
-        let conn = self.control_conn(peer).await?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
+        let conn = self.control_conn(peer).await.map_err(End::Unreachable)?;
+        // Gone before it answered: the connection closed, not a slow answer.
+        let gone = |error| match conn.close_reason() {
+            Some(_) => End::Unreachable(error),
+            None => End::Failed(error),
+        };
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| gone(receiver_stopped(e)))?;
         let offer = Request::Offer(OfferMsg {
             transfer: id.clone(),
             items: content.items.clone(),
@@ -66,11 +74,11 @@ impl Inner {
             held: false,
             for_device: None,
         });
-        wire::write(&mut send, &offer).await?;
+        wire::write(&mut send, &offer).await.map_err(gone)?;
         report.report(Step::Waiting);
         match wire::read_within(&mut recv, ANSWER_WAIT)
             .await
-            .map_err(receiver_stopped)?
+            .map_err(|e| gone(receiver_stopped(e)))?
         {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(End::Declined),

@@ -159,7 +159,9 @@ fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) 
                 r.failed = (r.failed + 1).min(MAX_COUNT);
                 continue;
             }
-            TransferOutcome::Cancelled | TransferOutcome::Expired => continue,
+            TransferOutcome::Cancelled | TransferOutcome::Expired | TransferOutcome::Declined => {
+                continue;
+            }
         }
         r.ok = (r.ok + 1).min(MAX_COUNT);
         let method = Method::of(entry);

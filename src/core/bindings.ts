@@ -1108,7 +1108,12 @@ export type TransferId = string;
 
 export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } | 
 /**  A link share reached its time limit and stopped serving. */
-{ kind: "expired" } | { kind: "failed"; error: CoreError };
+{ kind: "expired" } | 
+/**
+ *  The user declined an incoming offer (the sender's side still ends
+ *  `Failed`: "the recipient declined", which the Outbox reads).
+ */
+{ kind: "declined" } | { kind: "failed"; error: CoreError };
 
 /**  One Transfer as its events left it. */
 export type TransferStatus = TransferStatus_Serialize | TransferStatus_Deserialize;
