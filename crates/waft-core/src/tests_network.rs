@@ -4055,9 +4055,9 @@ async fn ci_serves_a_link_to_the_simulator() {
         return;
     };
     let mut mac = Device::start("CI Mac").await;
-    // About 20 s at the Simulator's ~5 MB/s: it starts in the foreground and
-    // ends in iOS's ~30 s of background time.
-    let file = mac.file("waft-ci.bin", &vec![7; 96 << 20]);
+    // Several seconds at the Simulator's 2 to 6 MB/s: it starts in the
+    // foreground and ends within iOS's ~30 s of background time.
+    let file = mac.file("waft-ci.bin", &vec![7; 40 << 20]);
     mac.core
         .send_one(vec![file], Recipient::Link)
         .await
