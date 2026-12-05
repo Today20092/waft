@@ -81,6 +81,7 @@ pub(crate) struct Notice {
 
 pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
+    events: crate::event::EventBus,
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
     /// Recipient side: held sends this device already has, by root.
@@ -90,12 +91,13 @@ pub(crate) struct HeldStore {
 }
 
 impl HeldStore {
-    pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
+    pub(crate) fn load(storage: Arc<dyn Storage>, events: crate::event::EventBus) -> Self {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
         let received = load_json(storage.as_ref(), RECEIVED);
         Self {
             storage,
+            events,
             items: Mutex::new(items),
             notices: Mutex::new(notices),
             received: Mutex::new(received),
@@ -318,6 +320,9 @@ impl HeldStore {
 
     fn commit(&self, items: &mut Vec<Record>, next: Vec<Record>) -> Result<()> {
         save_json(self.storage.as_ref(), KEY, &next)?;
+        self.events.emit(crate::event::CoreEvent::Held(
+            next.iter().map(|r| r.send.clone()).collect(),
+        ));
         *items = next;
         Ok(())
     }
@@ -337,13 +342,17 @@ pub(crate) async fn release(blobs: &iroh_blobs::api::Store, removed: &[HeldSend]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::CoreEvent;
     use crate::platform::MemoryStorage;
 
     const GB: u64 = 1 << 30;
 
     fn store() -> (HeldStore, Arc<MemoryStorage>) {
         let storage = Arc::new(MemoryStorage::default());
-        (HeldStore::load(storage.clone()), storage)
+        (
+            HeldStore::load(storage.clone(), crate::event::EventBus::new()),
+            storage,
+        )
     }
 
     fn admit(s: &HeldStore, id: &str, for_device: &str, size: u64) -> Result<HeldSend> {
@@ -394,10 +403,20 @@ mod tests {
     }
 
     #[test]
+    fn every_change_tells_the_ui() {
+        let (s, _) = store();
+        let mut rx = s.events.subscribe();
+        let held = admit(&s, "a", "laptop", 1).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), CoreEvent::Held(vec![held]));
+        s.drop_one("a").unwrap();
+        assert_eq!(rx.try_recv().unwrap(), CoreEvent::Held(vec![]));
+    }
+
+    #[test]
     fn persists() {
         let (s, storage) = store();
         let held = admit(&s, "a", "laptop", 5).unwrap();
-        let again = HeldStore::load(storage);
+        let again = HeldStore::load(storage, crate::event::EventBus::new());
         assert_eq!(again.list(), vec![held]);
         assert_eq!(again.used(), 5);
     }

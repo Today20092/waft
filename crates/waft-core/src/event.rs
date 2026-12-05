@@ -5,6 +5,7 @@ use specta::Type;
 use tokio::sync::broadcast;
 
 use crate::contacts::Contact;
+use crate::held::HeldSend;
 use crate::history::HistoryEntry;
 use crate::nearby::{NearbyDevice, NearbyUnavailable};
 use crate::outbox::OutboxEntry;
@@ -40,6 +41,9 @@ pub enum CoreEvent {
     Outbox(Vec<OutboxEntry>),
     History(Vec<HistoryEntry>),
     Settings(Settings),
+    /// What this device holds for others changed: admitted, delivered,
+    /// dropped or expired. Usage and the limit come from `holding`.
+    Held(Vec<HeldSend>),
 }
 
 /// Questions waiting for the user, oldest first. Each stays until answered

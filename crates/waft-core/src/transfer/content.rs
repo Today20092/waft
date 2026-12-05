@@ -191,24 +191,29 @@ async fn seal_blob(
     key: &crate::seal::ContentKey,
     index: u32,
 ) -> Result<(TempTag, u64)> {
-    use iroh_blobs::api::proto::ExportRangesItem;
+    use iroh_blobs::api::blobs::EncodedItem;
     use n0_future::StreamExt;
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     let read = async move {
         let mut enc = crate::seal::Encryptor::new(key, index);
         let (mut size, mut expected) = (0u64, None);
-        let mut items = store.export_ranges(hash, 0..u64::MAX).stream();
+        // Not export_ranges: it yields 1 KiB leaves, about 30 MB/s; whole
+        // chunk groups read about 8x faster.
+        let ranges = iroh_blobs::protocol::ChunkRanges::all();
+        let mut items = store.export_bao(hash, ranges).stream();
         while let Some(item) = items.next().await {
             let out = match item {
-                ExportRangesItem::Size(n) => {
+                EncodedItem::Size(n) => {
                     expected = Some(n);
                     continue;
                 }
-                ExportRangesItem::Data(leaf) => {
+                EncodedItem::Leaf(leaf) => {
                     size += leaf.data.len() as u64;
                     enc.update(&leaf.data)
                 }
-                ExportRangesItem::Error(e) => return Err(CoreError::storage(e)),
+                EncodedItem::Parent(_) => continue,
+                EncodedItem::Done => break,
+                EncodedItem::Error(e) => return Err(CoreError::storage(e)),
             };
             if !out.is_empty() && tx.send(Ok(out)).await.is_err() {
                 return Err(CoreError::storage("the store stopped taking the file"));

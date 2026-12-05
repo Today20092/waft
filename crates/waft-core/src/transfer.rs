@@ -164,6 +164,8 @@ pub enum Route {
     Direct,
     /// Through a relay that only sees encrypted traffic.
     Relay,
+    /// Kept by a holder and delivered later (ADR 0013).
+    Held,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1214,11 +1216,20 @@ impl Inner {
             }
         };
         // The sender gives up by cancelling or going away.
-        let gone = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT);
+        let left = std::sync::atomic::AtomicBool::new(false);
+        let gone = async {
+            let _ = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT).await;
+            left.store(true, std::sync::atomic::Ordering::Relaxed);
+        };
         let id = &receive.id.clone();
         let held_at = held_root.as_deref();
+        let left = &left;
         let carry = |sink: Option<ReceiveSink>, cancel| async move {
             let Some(sink) = sink else {
+                // A holder that stopped waiting offers it again: no row each time.
+                if held_at.is_some() && left.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.history.forget(id);
+                }
                 let _ = wire::write(&mut send, &Reply::Refused).await;
                 return End::Cancelled;
             };
@@ -1311,7 +1322,14 @@ impl Inner {
             TransferChange::Started {
                 direction: Direction::Send,
                 items: summaries,
-                recipients: vec![to],
+                recipients: vec![to.clone()],
+            },
+        );
+        self.transfers.change(
+            &id,
+            TransferChange::Route {
+                recipient: to,
+                route: Route::Held,
             },
         );
         self.transfers
