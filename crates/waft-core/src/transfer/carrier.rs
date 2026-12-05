@@ -1,4 +1,4 @@
-//! How bytes move: Transfer's private seam (ADR 0005), one adapter per
+//! How bytes move: Transfer's private seam (ADR 0009), one adapter per
 //! protocol. An adapter moves one leg's bytes (one Recipient, or a receive's
 //! sender), says what happens through a [`Reporter`] and ends with an [`End`].
 //! Adapters never write Transfer state, History or events: the state machine
@@ -53,6 +53,11 @@ pub(super) enum End {
     /// A link share reached its time limit without being used.
     Expired,
     Failed(CoreError),
+    /// The device went away before it answered the offer: a direct send to a
+    /// Contact waits in the Outbox instead (#173).
+    Unreachable(CoreError),
+    /// Moved to the Outbox: this leg no longer counts in the outcome.
+    Queued,
 }
 
 impl From<CoreError> for End {

@@ -3,13 +3,19 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod autostart;
+mod crash;
 mod external;
 mod firewall;
+#[cfg(target_os = "ios")]
+mod ios;
 mod notification_text;
+mod permissions;
 mod platform;
 #[cfg(desktop)]
 mod tray;
 mod updater;
+mod usage;
 
 use std::sync::Arc;
 
@@ -18,10 +24,10 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
-    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Discoverability, FileStorage,
-    HistoryEntry, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, Offer, OutboxEntry,
-    OutboxId, PairRequestId, ReceiveSink, Recipient, SendItem, Sent, Settings, SettingsPatch,
-    TransferId,
+    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
+    FileStorage, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable,
+    Offer, OutboxEntry, OutboxId, PairRequestId, Questions, ReceiveSink, Recipient, SendItem, Sent,
+    Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -135,24 +141,27 @@ async fn request_nearby_pair(core: CoreState<'_>, device_id: String) -> Result<(
 
 #[tauri::command]
 #[specta::specta]
+async fn holding(core: CoreState<'_>) -> Result<Holding> {
+    Ok(core.holding().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn drop_held(core: CoreState<'_>, id: String) -> Result<()> {
+    core.drop_held(id).await
+}
+
+/// Moves held sends to `dir` (`None`: the app's folder), then restarts to use it.
+#[tauri::command]
+#[specta::specta]
+async fn move_held_dir(app: AppHandle, core: CoreState<'_>, dir: Option<String>) -> Result<()> {
+    core.move_held_dir(dir).await?;
+    app.restart()
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn describe_paths(core: CoreState<'_>, paths: Vec<String>) -> Result<Vec<SendItem>> {
-    // A picked Android folder is a tree URI: it goes as the files inside it.
-    #[cfg(target_os = "android")]
-    {
-        let mut items = Vec::new();
-        for path in paths {
-            if android::is_tree(&path) {
-                let files = tauri::async_runtime::spawn_blocking(move || android::list_tree(&path))
-                    .await
-                    .map_err(shell_error)??;
-                items.extend(files);
-            } else {
-                items.extend(core.describe_paths(vec![path]).await?);
-            }
-        }
-        Ok(items)
-    }
-    #[cfg(not(target_os = "android"))]
     core.describe_paths(paths).await
 }
 
@@ -172,6 +181,18 @@ async fn receive(core: CoreState<'_>, offer: Offer, sink: ReceiveSink) -> Result
 #[specta::specta]
 fn cancel_transfer(core: CoreState<'_>, id: TransferId) -> Result<()> {
     core.cancel_transfer(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn list_transfers(core: CoreState<'_>) -> Vec<TransferStatus> {
+    core.transfers()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn questions(core: CoreState<'_>) -> Questions {
+    core.questions()
 }
 
 #[tauri::command]
@@ -230,6 +251,18 @@ fn list_history(core: CoreState<'_>) -> Vec<HistoryEntry> {
 
 #[tauri::command]
 #[specta::specta]
+fn diagnostics(core: CoreState<'_>) -> Diagnostics {
+    core.diagnostics()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn usage_preview(core: CoreState<'_>) -> UsageReport {
+    core.usage_preview()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn clear_history(core: CoreState<'_>) -> Result<()> {
     core.clear_history()
 }
@@ -247,7 +280,9 @@ fn shell_error(err: impl ToString) -> CoreError {
 #[tauri::command]
 #[specta::specta]
 async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<Vec<SendItem>> {
-    #[cfg(desktop)]
+    // iOS too: the dialog plugin shows the photo picker for media and copies
+    // what is picked into the app's Caches, so a later Outbox retry can read it.
+    #[cfg(not(target_os = "android"))]
     {
         use tauri_plugin_dialog::DialogExt;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -278,16 +313,11 @@ async fn pick_files(app: AppHandle, core: CoreState<'_>, media: bool) -> Result<
             .await
             .map_err(shell_error)?
     }
-    #[cfg(target_os = "ios")]
-    {
-        let _ = (app, core, media);
-        Err(CoreError::Unimplemented {
-            feature: "iOS file picker".into(),
-        })
-    }
 }
 
-/// Opens the system folder picker. A path on desktop, a SAF tree URI on Android.
+/// Opens the system folder picker. A path on desktop, a SAF tree URI on
+/// Android, and on iOS a copy in the app's Caches (to send; iOS receives
+/// into the app's own folder, so the receive screen doesn't offer this).
 #[tauri::command]
 #[specta::specta]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
@@ -310,14 +340,15 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
     #[cfg(target_os = "ios")]
     {
         let _ = app;
-        Err(CoreError::Unimplemented {
-            feature: "iOS folder picker".into(),
-        })
+        tauri::async_runtime::spawn_blocking(ios::pick_folder)
+            .await
+            .map_err(shell_error)?
     }
 }
 
 /// Shows a received file or folder selected in the system file manager.
 /// Android has no "reveal": it opens the file or folder, or the Downloads app.
+/// iOS opens the Files app at it.
 #[tauri::command]
 #[specta::specta]
 async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
@@ -335,10 +366,16 @@ async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
     }
     #[cfg(target_os = "ios")]
     {
-        let _ = (app, path);
-        Err(CoreError::Unimplemented {
-            feature: "reveal in folder".into(),
-        })
+        use tauri_plugin_opener::OpenerExt;
+        // Files opens `shareddocuments://` URLs; the path must be in the app's
+        // Documents, which Info.ios.plist shares.
+        let url = tauri::Url::from_file_path(&path)
+            .map_err(|()| shell_error(format!("not a path: {path}")))?
+            .as_str()
+            .replacen("file://", "shareddocuments://", 1);
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(shell_error)
     }
 }
 
@@ -354,7 +391,9 @@ fn take_external_items() -> external::ExternalItems {
 #[tauri::command]
 #[specta::specta]
 fn take_external_link() -> Option<String> {
-    external::take_link()
+    let link = external::take_link();
+    log::info!("the UI took the launch link: {}", link.is_some());
+    link
 }
 
 /// Android keeps a foreground service while this device should stay reachable.
@@ -385,13 +424,20 @@ fn specta_builder() -> Builder<tauri::Wry> {
             set_discoverability,
             request_nearby_pair,
             describe_paths,
+            holding,
+            drop_held,
+            move_held_dir,
             send,
             receive,
             cancel_transfer,
+            list_transfers,
+            questions,
             list_outbox,
             cancel_outbox,
             list_history,
             clear_history,
+            diagnostics,
+            usage_preview,
             respond_to_offer,
             respond_to_pair_request,
             resolve_conflict,
@@ -406,8 +452,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::firewall_blocks_waft,
             firewall::allow_through_firewall,
             firewall::open_firewall_settings,
+            permissions::permissions,
+            permissions::ask_permission,
             updater::check_for_update,
             updater::install_update,
+            autostart::open_at_login,
+            autostart::set_open_at_login,
+            crash::pending_crash,
+            crash::dismiss_crash,
         ])
         .events(collect_events![
             CoreUpdate,
@@ -470,6 +522,15 @@ fn logging<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+/// Brings the window back from the tray or the taskbar. On Android a
+/// notification tap already opens the activity.
+fn show_main(app: &AppHandle) {
+    #[cfg(desktop)]
+    tray::show_window(app);
+    #[cfg(mobile)]
+    let _ = app;
+}
+
 /// Writes every panic, with a backtrace, to the log file as well as stderr.
 fn log_panics() {
     let previous = std::panic::take_hook();
@@ -486,6 +547,7 @@ pub fn run() {
     firewall::exit_if_helper();
 
     log_panics();
+    crash::install();
     let builder = specta_builder();
 
     // Desktop only: on Android the relative path is read-only and the export panics.
@@ -504,11 +566,7 @@ pub fn run() {
         Some(_) => app,
         // A second launch focuses the running window instead.
         None => app.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            tray::show_window(app)
         })),
     };
     let app = app
@@ -519,28 +577,72 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
     #[cfg(desktop)]
-    let app = app.plugin(tauri_plugin_updater::Builder::new().build());
+    let app = app
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(autostart::plugin());
     #[cfg(target_os = "android")]
     let app = app.plugin(android::init());
+    #[cfg(target_os = "ios")]
+    let app = app.plugin(ios::init());
     app.invoke_handler(builder.invoke_handler())
         .setup(move |app| {
+            // The window starts hidden (tauri.conf.json) so a login launch stays in the tray.
+            #[cfg(desktop)]
+            if let Some(window) = app.get_webview_window("main")
+                && !autostart::started_hidden()
+            {
+                let _ = window.show();
+            }
             builder.mount_events(app);
             let separate = separate_dir.is_some();
             let data_dir = match separate_dir {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,
             };
+            crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
             let platform = Arc::new(platform::AppPlatform::new(
                 app.handle().clone(),
                 data_dir,
                 separate,
             ));
-            let core = Arc::new(tauri::async_runtime::block_on(Core::start(
-                platform.clone(),
-                storage,
-            ))?);
+            let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
+            {
+                Ok(core) => Arc::new(core),
+                // Say why before quitting, instead of vanishing (a refused keychain on macOS).
+                #[cfg(desktop)]
+                Err(err) => {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    log::error!("could not start: {err}");
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(err.to_string())
+                        .title("Waft couldn't start")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+                #[cfg(mobile)]
+                Err(err) => return Err(err.into()),
+            };
             platform.set_presence(wants_presence(&core));
+            usage::spawn(core.clone());
+            // CI's iOS job compares this across a relaunch (the key must persist).
+            log::info!("started as device {}", core.my_device().id);
+            // Debug builds: WAFT_OPEN=/me opens that screen first, so CI can
+            // screenshot screens it can't tap its way to.
+            #[cfg(debug_assertions)]
+            if let (Ok(route), Some(window)) =
+                (std::env::var("WAFT_OPEN"), app.get_webview_window("main"))
+                && let Ok(url) = window.url().map(|base| base.join(&route))
+                && let Ok(url) = url
+            {
+                let _ = window.navigate(url);
+            }
+            platform::answer_from_notifications(app.handle(), core.clone());
 
             #[cfg(target_os = "android")]
             android::set_share_targets(&core.contacts());
@@ -558,6 +660,10 @@ pub fn run() {
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Settings(settings) = &event {
                                 android::set_theme(settings.theme);
+                            }
+                            #[cfg(target_os = "ios")]
+                            if let CoreEvent::Settings(settings) = &event {
+                                ios::set_theme(settings.theme);
                             }
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Contacts(contacts) = &event {
@@ -598,12 +704,45 @@ pub fn run() {
                 // The plugin calls `core.network_changed()` and delivers shares.
                 android::attach(app.handle().clone(), core.clone());
                 android::set_theme(core.settings().theme);
-                // WaftPlugin asks for notifications and the local network in one
-                // dialog when it loads (Android shows one permission dialog at a time).
+                // The setup sheet asks for notifications and the local network.
+            }
+            #[cfg(target_os = "ios")]
+            {
+                // The plugin calls `core.network_changed()`.
+                ios::attach(core.clone());
+                ios::set_theme(core.settings().theme);
             }
             app.manage(core);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Waft");
+        .build(tauri::generate_context!())
+        .expect("error while building Waft")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                crash::clean_exit();
+            }
+            // macOS: the Dock icon opens the window after a login launch or a close to the tray.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                tray::show_window(_app);
+            }
+            // iOS: a waft:// link (Info.ios.plist registers the scheme).
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                for url in urls.iter().filter(|url| url.scheme() == "waft") {
+                    // The host only: the fragment is an invite.
+                    log::info!(
+                        "opened a waft://{} link (path {:?}, fragment {})",
+                        url.host_str().unwrap_or(""),
+                        url.path(),
+                        url.fragment().is_some()
+                    );
+                    external::offer_link(Some(_app), url.to_string());
+                }
+            }
+        });
 }

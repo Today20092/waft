@@ -29,6 +29,8 @@ use crate::settings::Discoverability;
 use crate::wire::{self, InviteHint, Profile, Reply, Request};
 
 const INVITE_TTL_MS: u64 = 10 * 60 * 1000;
+/// Invites open at once; the shown one and the one it is about to replace.
+const MAX_OPEN_INVITES: usize = 2;
 /// How long a pairing waits for someone to confirm.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -165,17 +167,20 @@ impl Pairing {
             }
             requests.insert(id.clone(), (from, tx));
         }
+        self.events
+            .questions_change(|q| q.pair_requests.push(request.clone()));
         self.events.emit(CoreEvent::PairRequest(request));
         let accepted = matches!(timeout(ANSWER_TIMEOUT, rx).await, Ok(Ok(true)));
         self.close_request(&id);
         accepted
     }
 
-    /// Forgets an unanswered request and tells the UI to close its sheet
-    /// (answered, timed out, or the other side gave up).
+    /// Forgets an unanswered request and closes its question (answered, timed
+    /// out, or the other side gave up).
     fn close_request(&self, id: &PairRequestId) {
         lock(&self.requests).remove(id);
-        self.events.emit(CoreEvent::PairRequestClosed(id.clone()));
+        self.events
+            .questions_change(|q| q.pair_requests.retain(|r| r.id != *id));
     }
 
     /// Uses up the invite `hint` names: one try per invite, whether or not the
@@ -351,12 +356,21 @@ impl Inner {
             "{PAIR_LINK_PREFIX}{}",
             data_encoding::BASE64URL_NOPAD.encode(&payload)
         );
-        lock(&self.pairing.invites).push(Invite {
-            token,
-            code: code.clone(),
-            expires_at_ms,
-            rendezvous: Some(rendezvous.clone()),
-        });
+        {
+            let mut invites = lock(&self.pairing.invites);
+            // Each invite holds an endpoint and a redeemable code: opening the Add
+            // contact sheet again withdraws the oldest instead of piling them up.
+            let extra = invites.len().saturating_sub(MAX_OPEN_INVITES - 1);
+            for old in invites.drain(..extra) {
+                shut_down(old.rendezvous);
+            }
+            invites.push(Invite {
+                token,
+                code: code.clone(),
+                expires_at_ms,
+                rendezvous: Some(rendezvous.clone()),
+            });
+        }
         n0_future::task::spawn(async move {
             sleep(Duration::from_millis(INVITE_TTL_MS)).await;
             let _ = rendezvous.shutdown().await;
@@ -568,7 +582,11 @@ impl Inner {
             .agree(&conn, &profile, flow, true, &key, (&mut send, &mut recv))
             .await
         {
-            let _ = self.add_paired(peer, conn, profile, false);
+            // The joiner already heard yes: closing the link is how it learns this side failed.
+            if let Err(err) = self.add_paired(peer, conn.clone(), profile, false) {
+                log::warn!("couldn't save the paired device: {err}");
+                conn.close(1u32.into(), b"pairing failed");
+            }
         }
     }
 

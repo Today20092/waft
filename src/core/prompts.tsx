@@ -1,17 +1,11 @@
 // Questions the core asks the user: an incoming send, a pair request, and
-// whether a receive may replace existing files. Each waits in the core until
-// the matching answer command, or closes on its own: a pair request times out
-// or the other side gives up; an offer or conflict ends with its transfer
-// (the sender cancelled, the offer expired).
+// whether a receive may replace existing files. The core keeps them until
+// answered or closed, and sends them all whenever one changes.
 
-import { useState } from 'react'
-import { useClient, useCoreEvents } from './react'
-import type {
-	IncomingOffer,
-	PairRequest,
-	PairWaiting,
-	ReceiveConflict,
-} from './types'
+import { useReducer, useState } from 'react'
+import type { WaftClient } from './client'
+import { useClient, useCoreEvents, useLive } from './react'
+import type { PairWaiting } from './types'
 
 /** The code to show after asking a Nearby device to pair, with its device id. */
 export function usePairWaiting(): [PairWaiting | null, () => void] {
@@ -22,49 +16,47 @@ export function usePairWaiting(): [PairWaiting | null, () => void] {
 	return [waiting, () => setWaiting(null)]
 }
 
-/** The oldest unanswered prompt of each kind, and a way to answer it. */
+const loadQuestions = (c: WaftClient) => c.questions()
+
+/** The oldest unanswered question of each kind, and a way to answer it. */
 export function usePrompts() {
 	const client = useClient()
-	const [offers, setOffers] = useState<IncomingOffer[]>([])
-	const [pairs, setPairs] = useState<PairRequest[]>([])
-	const [conflicts, setConflicts] = useState<ReceiveConflict[]>([])
+	const questions = useLive('questions', loadQuestions).data
+	// Answered here but not yet closed by the core: hidden, and never answered
+	// twice, so a double tap can't reach the next one.
+	const [answered] = useState(() => new Set<string>())
+	const [, rerender] = useReducer((n: number) => n + 1, 0)
+	const open = <T,>(list: T[] | undefined, key: (item: T) => string) =>
+		list?.find((item) => !answered.has(key(item)))
+	const answer = <T,>(
+		item: T | undefined,
+		key: (item: T) => string,
+		send: (item: T) => Promise<null>
+	) => {
+		if (!item || answered.has(key(item))) return null
+		answered.add(key(item))
+		rerender()
+		return send(item)
+	}
 
-	useCoreEvents((event) => {
-		if (event.kind === 'incomingOffer') setOffers((q) => [...q, event.data])
-		else if (event.kind === 'pairRequest') setPairs((q) => [...q, event.data])
-		else if (event.kind === 'pairRequestClosed') {
-			const id = event.data
-			setPairs((q) => q.filter((p) => p.id !== id))
-		} else if (event.kind === 'receiveConflict')
-			setConflicts((q) => [...q, event.data])
-		else if (
-			event.kind === 'transfer' &&
-			event.data.change.kind === 'finished'
-		) {
-			const id = event.data.id
-			setOffers((q) => q.filter((o) => o.id !== id))
-			setConflicts((q) => q.filter((c) => c.transfer !== id))
-		}
-	})
+	const offerKey = (o: { id: string }) => `offer:${o.id}`
+	const pairKey = (p: { id: string }) => `pair:${p.id}`
+	const conflictKey = (c: { transfer: string }) => `conflict:${c.transfer}`
+	const offer = open(questions?.offers, offerKey)
+	const pair = open(questions?.pairRequests, pairKey)
+	const conflict = open(questions?.conflicts, conflictKey)
 
 	return {
-		offer: offers[0],
-		pair: pairs[0],
-		conflict: conflicts[0],
-		respondToOffer: (accept: boolean) => {
-			const [first] = offers
-			setOffers((q) => q.slice(1))
-			return first ? client.respondToOffer(first.id, accept) : null
-		},
-		respondToPair: (accept: boolean) => {
-			const [first] = pairs
-			setPairs((q) => q.slice(1))
-			return first ? client.respondToPairRequest(first.id, accept) : null
-		},
-		resolveConflict: (replace: boolean) => {
-			const [first] = conflicts
-			setConflicts((q) => q.slice(1))
-			return first ? client.resolveConflict(first.transfer, replace) : null
-		},
+		offer,
+		pair,
+		conflict,
+		respondToOffer: (accept: boolean) =>
+			answer(offer, offerKey, (o) => client.respondToOffer(o.id, accept)),
+		respondToPair: (accept: boolean) =>
+			answer(pair, pairKey, (p) => client.respondToPairRequest(p.id, accept)),
+		resolveConflict: (replace: boolean) =>
+			answer(conflict, conflictKey, (c) =>
+				client.resolveConflict(c.transfer, replace)
+			),
 	}
 }

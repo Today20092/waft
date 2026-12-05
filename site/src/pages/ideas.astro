@@ -1,0 +1,12 @@
+---
+import Ideas from '@/components/sections/Ideas.astro'
+import PageLayout from '@/layouts/PageLayout.astro'
+---
+
+<PageLayout title="Ideas and fixes" description="What people have asked Waft for, and where each one stands.">
+	<Fragment slot="lede">
+		What people have asked for, and where each one stands. Look for yours here first and give it a 👍 on GitHub. If it isn't on the board,
+		<a href="/feedback">tell us</a>.
+	</Fragment>
+	<Ideas />
+</PageLayout>

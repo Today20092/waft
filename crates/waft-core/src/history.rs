@@ -108,6 +108,12 @@ impl History {
         lock(&self.details).entry(id.clone()).or_default().sources = sources;
     }
 
+    /// Leaves a running transfer out of History; its `Finished` adds nothing.
+    pub(crate) fn forget(&self, id: &TransferId) {
+        lock(&self.running).remove(id);
+        lock(&self.details).remove(id);
+    }
+
     pub(crate) fn remember_saved(&self, id: &TransferId, saved_to: Option<String>) {
         lock(&self.details).entry(id.clone()).or_default().saved_to = saved_to;
     }

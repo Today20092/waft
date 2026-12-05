@@ -127,6 +127,18 @@ impl Platform for BrowserPlatform {
                     what: "that file (pick it again)".into(),
                 });
             }
+            // A picked folder: `{ name, files }`, its files under their own handles.
+            let get = |k: &str| js_sys::Reflect::get(&file, &k.into()).unwrap_or_default();
+            if js_sys::Array::is_array(&get("files")) {
+                return Ok(ItemData::Folder {
+                    name: get("name").as_string().unwrap_or_default(),
+                    files: serde_wasm_bindgen::from_value(get("files")).map_err(|e| {
+                        CoreError::InvalidInput {
+                            reason: e.to_string(),
+                        }
+                    })?,
+                });
+            }
             let size = js_sys::Reflect::get(&file, &"size".into())
                 .ok()
                 .and_then(|s| s.as_f64())
@@ -334,7 +346,13 @@ impl WaftCore {
             secrets: Mutex::new(host_secrets(&host)),
         };
         HOST.with(|slot| *slot.borrow_mut() = host);
-        let core = Core::start(Arc::new(platform), Arc::new(LocalStorage))
+        // shortcut: without localStorage (blocked by the browser) nothing survives a
+        // reload; add an IndexedDB adapter if that shows up in reports.
+        let storage: Arc<dyn Storage> = match local_storage() {
+            Ok(_) => Arc::new(LocalStorage),
+            Err(_) => Arc::new(waft_core::MemoryStorage::default()),
+        };
+        let core = Core::start(Arc::new(platform), storage)
             .await
             .map_err(|e| to_js(&e).unwrap_or_else(|e| e))?;
         Ok(WaftCore {
@@ -361,97 +379,105 @@ impl WaftCore {
         });
     }
 
-    /// Runs one named command. `args` is an array matching the Tauri command's
-    /// parameters, so both adapters share the generated `commands` signatures.
+    /// Runs one command by its Tauri name with the same named arguments, so the
+    /// generated `commands` call it exactly as they call the shell.
     pub fn call(&self, command: String, args: JsValue) -> Promise {
         let core = self.core.clone();
         future_to_promise(async move {
-            let args: Vec<JsValue> = js_sys::Array::from(&args).iter().collect();
-            let arg = |i: usize| args.get(i).cloned().unwrap_or(JsValue::UNDEFINED);
+            let arg = |name: &str| js_sys::Reflect::get(&args, &name.into()).unwrap_or_default();
             match command.as_str() {
-                "getSettings" => settle(Ok(core.settings())),
-                "patchSettings" => settle(core.patch_settings(from_js::<SettingsPatch>(arg(0))?)),
-                "myDevice" => settle(Ok(core.my_device())),
-                "listContacts" => settle(Ok(core.contacts())),
-                "pairByCode" => settle(core.pair_by_code(&from_js::<String>(arg(0))?).await),
-                "pairByLink" => settle(core.pair_by_link(&from_js::<String>(arg(0))?).await),
-                "createInviteLink" => settle(core.create_invite_link().await),
-                "renameContact" => {
-                    settle(core.rename_contact(
-                        &from_js::<ContactId>(arg(0))?,
-                        &from_js::<String>(arg(1))?,
-                    ))
+                "get_settings" => settle(Ok(core.settings())),
+                "patch_settings" => {
+                    settle(core.patch_settings(from_js::<SettingsPatch>(arg("patch"))?))
                 }
-                "clearContactNickname" => {
-                    settle(core.clear_contact_nickname(&from_js::<ContactId>(arg(0))?))
-                }
-                "setContactTrusted" => {
-                    settle(core.set_contact_trusted(
-                        &from_js::<ContactId>(arg(0))?,
-                        from_js::<bool>(arg(1))?,
-                    ))
-                }
-                "setContactFavorite" => settle(core.set_contact_favorite(
-                    &from_js::<ContactId>(arg(0))?,
-                    from_js::<bool>(arg(1))?,
+                "my_device" => settle(Ok(core.my_device())),
+                "list_contacts" => settle(Ok(core.contacts())),
+                "pair_by_code" => settle(core.pair_by_code(&from_js::<String>(arg("code"))?).await),
+                "pair_by_link" => settle(core.pair_by_link(&from_js::<String>(arg("link"))?).await),
+                "create_invite_link" => settle(core.create_invite_link().await),
+                "rename_contact" => settle(core.rename_contact(
+                    &from_js::<ContactId>(arg("id"))?,
+                    &from_js::<String>(arg("name"))?,
                 )),
-                "setContactKind" => settle(core.set_contact_kind(
-                    &from_js::<ContactId>(arg(0))?,
-                    from_js::<ContactKind>(arg(1))?,
+                "clear_contact_nickname" => {
+                    settle(core.clear_contact_nickname(&from_js::<ContactId>(arg("id"))?))
+                }
+                "set_contact_trusted" => settle(core.set_contact_trusted(
+                    &from_js::<ContactId>(arg("id"))?,
+                    from_js::<bool>(arg("trusted"))?,
                 )),
-                "setContactBlocked" => {
-                    settle(core.set_contact_blocked(
-                        &from_js::<ContactId>(arg(0))?,
-                        from_js::<bool>(arg(1))?,
-                    ))
+                "set_contact_favorite" => settle(core.set_contact_favorite(
+                    &from_js::<ContactId>(arg("id"))?,
+                    from_js::<bool>(arg("favorite"))?,
+                )),
+                "set_contact_kind" => settle(core.set_contact_kind(
+                    &from_js::<ContactId>(arg("id"))?,
+                    from_js::<ContactKind>(arg("kind"))?,
+                )),
+                "set_contact_blocked" => settle(core.set_contact_blocked(
+                    &from_js::<ContactId>(arg("id"))?,
+                    from_js::<bool>(arg("blocked"))?,
+                )),
+                "forget_contact" => settle(core.forget_contact(&from_js::<ContactId>(arg("id"))?)),
+                "list_nearby" => settle(Ok(core.nearby())),
+                "set_discoverability" => {
+                    settle(core.set_discoverability(from_js::<Discoverability>(arg("value"))?))
                 }
-                "forgetContact" => settle(core.forget_contact(&from_js::<ContactId>(arg(0))?)),
-                "listNearby" => settle(Ok(core.nearby())),
-                "setDiscoverability" => {
-                    settle(core.set_discoverability(from_js::<Discoverability>(arg(0))?))
-                }
-                "requestNearbyPair" => {
-                    settle(core.request_nearby_pair(&from_js::<String>(arg(0))?).await)
-                }
+                "request_nearby_pair" => settle(
+                    core.request_nearby_pair(&from_js::<String>(arg("deviceId"))?)
+                        .await,
+                ),
                 // The page describes its own `File`s; paths error here.
-                "describePaths" => {
-                    settle(core.describe_paths(from_js::<Vec<String>>(arg(0))?).await)
-                }
+                "holding" => settle(Ok(core.holding().await)),
+                "drop_held" => settle(core.drop_held(from_js::<String>(arg("id"))?).await),
+                "move_held_dir" => settle(
+                    core.move_held_dir(from_js::<Option<String>>(arg("dir"))?)
+                        .await,
+                ),
+                "describe_paths" => settle(
+                    core.describe_paths(from_js::<Vec<String>>(arg("paths"))?)
+                        .await,
+                ),
                 "send" => settle(
                     core.send(
-                        from_js::<Vec<SendItem>>(arg(0))?,
-                        from_js::<Vec<Recipient>>(arg(1))?,
+                        from_js::<Vec<SendItem>>(arg("items"))?,
+                        from_js::<Vec<Recipient>>(arg("to"))?,
                     )
                     .await,
                 ),
                 "receive" => settle(
-                    core.receive(from_js::<Offer>(arg(0))?, from_js::<ReceiveSink>(arg(1))?)
-                        .await,
+                    core.receive(
+                        from_js::<Offer>(arg("offer"))?,
+                        from_js::<ReceiveSink>(arg("sink"))?,
+                    )
+                    .await,
                 ),
-                "cancelTransfer" => settle(core.cancel_transfer(&from_js::<TransferId>(arg(0))?)),
-                "listOutbox" => settle(Ok(core.outbox())),
-                "cancelOutbox" => settle(core.cancel_outbox(&from_js::<OutboxId>(arg(0))?)),
-                "keepOutbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg(0))?)),
-                "listHistory" => settle(Ok(core.history())),
-                "clearHistory" => settle(core.clear_history()),
-                "resend" => settle(core.resend(&from_js::<TransferId>(arg(0))?).await),
-                "respondToOffer" => {
-                    settle(core.respond_to_offer(
-                        &from_js::<TransferId>(arg(0))?,
-                        from_js::<bool>(arg(1))?,
-                    ))
+                "cancel_transfer" => {
+                    settle(core.cancel_transfer(&from_js::<TransferId>(arg("id"))?))
                 }
-                "respondToPairRequest" => settle(core.respond_to_pair_request(
-                    &from_js::<PairRequestId>(arg(0))?,
-                    from_js::<bool>(arg(1))?,
+                "list_transfers" => settle(Ok(core.transfers())),
+                "questions" => settle(Ok(core.questions())),
+                "list_outbox" => settle(Ok(core.outbox())),
+                "cancel_outbox" => settle(core.cancel_outbox(&from_js::<OutboxId>(arg("id"))?)),
+                "keep_outbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg("id"))?)),
+                "list_history" => settle(Ok(core.history())),
+                "clear_history" => settle(core.clear_history()),
+                "diagnostics" => settle(Ok(core.diagnostics())),
+                "usage_preview" => settle(Ok(core.usage_preview())),
+                "resend" => settle(core.resend(&from_js::<TransferId>(arg("id"))?).await),
+                "respond_to_offer" => settle(core.respond_to_offer(
+                    &from_js::<TransferId>(arg("id"))?,
+                    from_js::<bool>(arg("accept"))?,
                 )),
-                "resolveConflict" => {
-                    settle(core.resolve_conflict(
-                        &from_js::<TransferId>(arg(0))?,
-                        from_js::<bool>(arg(1))?,
-                    ))
-                }
-                "nearbyUnavailable" => settle(Ok(core.nearby_unavailable())),
+                "respond_to_pair_request" => settle(core.respond_to_pair_request(
+                    &from_js::<PairRequestId>(arg("id"))?,
+                    from_js::<bool>(arg("accept"))?,
+                )),
+                "resolve_conflict" => settle(core.resolve_conflict(
+                    &from_js::<TransferId>(arg("transfer"))?,
+                    from_js::<bool>(arg("replace"))?,
+                )),
+                "nearby_unavailable" => settle(Ok(core.nearby_unavailable())),
                 other => settle::<()>(Err(CoreError::Unimplemented {
                     feature: format!("browser command {other}"),
                 })),

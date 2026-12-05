@@ -4,7 +4,7 @@
 
 import { warnSavingToDownloads } from '@/components/sections/prepareSaveFolder'
 import { notificationText } from '@/i18n/notification'
-import { browserFile } from '@/lib/browser-files'
+import { type BrowserFolder, browserFile } from '@/lib/browser-files'
 import { type BrowserSink, createBrowserSink } from '@/lib/browser-save'
 import { request } from '@/lib/idb'
 import type { Notification as CoreNotification } from './bindings'
@@ -15,8 +15,8 @@ export type BrowserHost = {
 	storeSecret(name: string, secret: Uint8Array): void
 	notify(notification: CoreNotification): void
 	keepAlive(active: boolean): void
-	/** A picked or dropped `File`, by the handle in `ItemSource::Browser`. */
-	openFile(handle: number): File | undefined
+	/** A picked or dropped `File` or folder, by the handle in `ItemSource::Browser`. */
+	openFile(handle: number): File | BrowserFolder | undefined
 	/** Where a receive of `files` files writes. */
 	createSink(files: number): Promise<BrowserSink>
 }
@@ -96,7 +96,10 @@ export function createWakeLock() {
 	async function acquire() {
 		if (!wanted || lock || document.visibilityState !== 'visible') return
 		try {
-			lock = await navigator.wakeLock.request('screen')
+			const taken = await navigator.wakeLock.request('screen')
+			// keepAlive(false), or a second request, may have won while this one was pending.
+			if (!wanted || lock) return void taken.release()
+			lock = taken
 			lock.addEventListener('release', () => {
 				lock = null
 			})
@@ -125,9 +128,13 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 			})
 		},
 		notify(note) {
+			// The page on screen already shows it; a system notice would repeat it.
+			if (document.visibilityState === 'visible' && document.hasFocus()) return
 			if ('Notification' in window && Notification.permission === 'granted') {
 				const { title, body } = notificationText(note)
-				new Notification(title, { body, icon: '/icon-192.png' })
+				// A click brings the tab forward, where the offer's sheet waits.
+				new Notification(title, { body, icon: '/icon-192.png' }).onclick = () =>
+					window.focus()
 			}
 		},
 		keepAlive: 'wakeLock' in navigator ? createWakeLock() : () => {},

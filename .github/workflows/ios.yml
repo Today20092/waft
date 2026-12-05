@@ -1,0 +1,116 @@
+name: iOS
+
+# Builds the iOS app for the Simulator, runs it and screenshots it. No Apple
+# account or signing: Simulator builds need neither. See docs/ios.md.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  WAFT_LOGS: ios-simulator
+
+jobs:
+  simulator:
+    # macOS 26: idb (the taps below) needs Xcode 26 at runtime.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The first Rust build takes ~13 minutes; keep it even when a later step fails.
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - name: Boot a Simulator, and idb to tap in it
+        run: |
+          scripts/ios-sim.sh boot
+          # Homebrew 6 trusts a third-party formula only by its full name; it
+          # installs Meta's prebuilt companion.
+          brew install facebook/fb/idb-companion >/dev/null
+          pipx install fb-idb >/dev/null
+      - name: Build for the Simulator
+        run: scripts/ios-sim.sh build
+      - name: Launch
+        # A freshly booted Simulator takes up to ~25 s to show the first page.
+        # The first launch shows the setup sheet (SetupSheet); taps are points
+        # read off the screenshots (idb finds no accessibility tree here).
+        # 331 662 is the sheet's Allow, 275 517 iOS's Allow, 201 770 the sheet's Done.
+        run: |
+          WAFT_SETTLE=30 scripts/ios-sim.sh install run "shot setup"
+          WAFT_SETTLE=8 scripts/ios-sim.sh "tap 331 662" "shot setup-prompt" "tap 275 517" "shot setup-allowed"
+          scripts/ios-sim.sh "tap 201 770" "shot launch"
+      - name: The device key stays in the keychain across a relaunch
+        run: |
+          scripts/ios-sim.sh run logs
+          grep "started as device\|OS keychain" "$WAFT_LOGS/waft.log"
+          test "$(grep -c 'started as device' "$WAFT_LOGS/waft.log")" -ge 2
+          test "$(grep -o 'started as device [0-9a-z]*' "$WAFT_LOGS/waft.log" | sort -u | wc -l)" -eq 1
+          grep -q "secrets are in the OS keychain" "$WAFT_LOGS/waft.log"
+          # No fallback key file in the app's data folder.
+          ! ls "$(scripts/ios-sim.sh data)/Library/Application Support/$BUNDLE/secrets" 2>/dev/null
+        env:
+          BUNDLE: app.usewaft.ios
+      - name: Screens (debug builds open WAFT_OPEN first)
+        run: |
+          SIMCTL_CHILD_WAFT_OPEN=/me scripts/ios-sim.sh run "shot me"
+          SIMCTL_CHILD_WAFT_OPEN=/receive scripts/ios-sim.sh run "shot receive"
+          xcrun simctl ui booted appearance dark
+          scripts/ios-sim.sh run "shot send-dark"
+          xcrun simctl ui booted appearance light
+      - name: Pickers
+        run: |
+          scripts/ios-sim.sh run "tap 162 503" "shot picker-files"
+          scripts/ios-sim.sh run "tap 232 503" "shot picker-folder"
+      - name: waft:// links
+        run: |
+          # iOS asks "Open in Waft?" first; 275 474 is its Open button.
+          scripts/ios-sim.sh run "open waft://pair#ci-test" "tap 275 474" "shot link-pair"
+          scripts/ios-sim.sh run "open waft://receive#ci-test" "tap 275 474" "shot link-receive"
+          # A link that launches the app: waft.log shows the UI took it. The
+          # Simulator doesn't draw the sheet the page opens (docs/ios.md).
+          WAFT_SETTLE=20 scripts/ios-sim.sh stop "open waft://pair#ci-cold" "tap 275 474" "shot link-cold"
+      - name: Receive a file
+        # A test core on the Mac shares a real file as a link; the Simulator
+        # shares the Mac's network (docs/ios.md). 201 746 is Receive's button.
+        # Leaving mid-Transfer: the background task should finish it, and a
+        # notification say so.
+        run: |
+          cargo test -q -p waft-core --lib --no-run
+          export WAFT_CI_LINK="$RUNNER_TEMP/link.txt"
+          cargo test -q -p waft-core --lib ci_serves_a_link_to_the_simulator -- --ignored >"$WAFT_LOGS/sender.log" 2>&1 &
+          for _ in $(seq 300); do [ -s "$WAFT_CI_LINK" ] && break; sleep 1; done
+          scripts/ios-sim.sh run "open $(cat "$WAFT_CI_LINK")" "tap 275 474" "shot receive-link"
+          WAFT_SETTLE=1 scripts/ios-sim.sh "tap 201 746" home "shot background-1s"
+          for s in 5 10 20 30; do sleep 4; scripts/ios-sim.sh "shot background-${s}s"; done
+          # 110 769 is "No thanks" on the daily-count question, which comes up after a Transfer.
+          WAFT_SETTLE=10 scripts/ios-sim.sh front "tap 110 769" "shot received"
+          # 295 745 is Show in Files.
+          WAFT_SETTLE=8 scripts/ios-sim.sh "tap 295 745" "shot show-in-files"
+      - name: A denied permission opens Settings
+        # A fresh install asks again. 127 517 is iOS's Don't Allow; then the
+        # sheet's button (where Allow was) reads "Open settings".
+        run: |
+          scripts/ios-sim.sh logs
+          mv "$WAFT_LOGS/waft.log" "$WAFT_LOGS/waft-first-install.log"
+          xcrun simctl uninstall booted app.usewaft.ios
+          WAFT_SETTLE=30 scripts/ios-sim.sh install run
+          WAFT_SETTLE=8 scripts/ios-sim.sh "tap 331 662" "tap 127 517" "shot setup-denied"
+          WAFT_SETTLE=5 scripts/ios-sim.sh "tap 320 662" "shot setup-settings"
+      - name: Logs
+        if: always()
+        run: scripts/ios-sim.sh logs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: ios-simulator

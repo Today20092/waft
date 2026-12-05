@@ -18,6 +18,7 @@ import {
 } from '@/components/sections/ContactFace'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
+import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
 	type Recipient as ProgressRow,
 	RecipientProgress,
@@ -38,6 +39,7 @@ import {
 import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
+	type CoreError,
 	describeError,
 	type SendItem,
 	type TransferView,
@@ -48,7 +50,7 @@ import {
 import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
-import { formatFileSize, routeStatus, toFace } from '@/lib/format'
+import { formatFileSize, percent, routeStatus, toFace } from '@/lib/format'
 import { spring } from '@/lib/motion'
 import { IS_TAURI } from '@/lib/platform'
 
@@ -75,41 +77,6 @@ function toItem(
 		size,
 		kind: IMAGE.test(name) ? 'image' : VIDEO.test(name) ? 'video' : 'file',
 	}
-}
-
-/** One row per item; the files of a picked folder ("Trip/a.jpg", as the
- * browser and Android send them) fold into one row for the folder. */
-function toRows(
-	items: SendItem[],
-	t: ReturnType<typeof useTranslation>['t']
-): Item[] {
-	const rows: Item[] = []
-	const folders = new Map<string, { size: number; files: number }>()
-	for (const item of items) {
-		const slash = item.name.indexOf('/')
-		if (slash < 0) {
-			rows.push(toItem(item, t))
-			continue
-		}
-		const top = item.name.slice(0, slash)
-		const folder = folders.get(top)
-		if (folder) {
-			folder.size += item.size
-			folder.files += 1
-			continue
-		}
-		folders.set(top, { size: item.size, files: 1 })
-		rows.push({ name: top, size: '', kind: 'folder' })
-	}
-	return rows.map((row) => {
-		const folder = row.kind === 'folder' ? folders.get(row.name) : undefined
-		if (!folder || row.size) return row
-		return {
-			...row,
-			size: formatFileSize(folder.size),
-			detail: t('incomingRequest.files', { count: folder.files }),
-		}
-	})
 }
 
 /** A row's state is final: delivered, declined, failed or never started. */
@@ -163,6 +130,7 @@ export function SendPage() {
 					id: d.id,
 					name: d.name,
 					face: {
+						id: d.id,
 						name: d.name,
 						device: t('nearby.localSend'),
 						presence: 'online' as const,
@@ -259,14 +227,20 @@ export function SendPage() {
 	}
 
 	const faces = targets.map((d) => d.face)
-	const selectedKeys = picked
-		.map(byId)
-		.filter((d): d is Target => !!d)
-		.map(({ face }) => face.name + (face.device ?? ''))
 
 	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
 	const linkError = link?.error && (
-		<StatusNotice tone="error" title={t('sendScreen.failed')}>
+		<StatusNotice
+			tone="error"
+			title={t('sendScreen.failed')}
+			action={
+				<ReportThis
+					what="send"
+					error={link.error}
+					onOpen={() => setLinkOpen(false)}
+				/>
+			}
+		>
 			{link.error}
 		</StatusNotice>
 	)
@@ -279,6 +253,9 @@ export function SendPage() {
 				? t('sendScreen.codeWrong')
 				: describeError(codeOutcome.error)
 			: undefined)
+	const codeFailure =
+		code?.error ??
+		(codeOutcome?.kind === 'failed' ? codeOutcome.error : undefined)
 	// Someone typed the code and bytes move: follow it like a link download.
 	const shared =
 		codeTransfer && (codeTransfer.done > 0 || codeOutcome?.kind === 'completed')
@@ -316,10 +293,7 @@ export function SendPage() {
 			const key = sender.keyOf(recipient)
 			const state = transfer.states[key]
 			const moved = transfer.progress[key]
-			const value =
-				moved && moved.total > 0
-					? Math.round((moved.done / moved.total) * 100)
-					: 0
+			const value = moved ? percent(moved.done, moved.total) : 0
 			if (state?.kind === 'declined')
 				return {
 					contact,
@@ -357,6 +331,17 @@ export function SendPage() {
 		const done = attempts.every((a) =>
 			isSettled(a, a.transfer ? transfers[a.transfer] : undefined)
 		)
+		// The first failure, for "Report this" once every row has settled.
+		const failure = attempts
+			.map((a): CoreError | string | undefined => {
+				if (a.error) return a.error
+				const transfer = a.transfer ? transfers[a.transfer] : undefined
+				const state = transfer?.states[sender.keyOf(a.recipient)]
+				if (state?.kind === 'failed') return state.error
+				if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
+				return undefined
+			})
+			.find((f) => f !== undefined)
 		// A browser always goes through the relay, so only the app has advice.
 		const relayed =
 			IS_TAURI &&
@@ -389,6 +374,11 @@ export function SendPage() {
 				}
 			>
 				<RecipientProgress recipients={rows} />
+				{done && failure && (
+					<div className="flex justify-center">
+						<ReportThis what="send" error={failure} />
+					</div>
+				)}
 				{relayed && <RelayHint />}
 				{!done && (
 					<p className="text-center text-muted-foreground text-xs">
@@ -402,13 +392,11 @@ export function SendPage() {
 	// ---------- someone is downloading from the link or code ----------
 	if (shared) {
 		const { transfer } = shared
-		const done =
-			transfer.outcome?.kind === 'completed' ||
-			transfer.outcome?.kind === 'expired'
-		const pct =
-			transfer.total > 0
-				? Math.round((transfer.done / transfer.total) * 100)
-				: 0
+		const outcome = transfer.outcome
+		// Any outcome ends the screen; only these two mean it went well.
+		const done = outcome !== undefined
+		const ok = outcome?.kind === 'completed' || outcome?.kind === 'expired'
+		const pct = percent(transfer.done, transfer.total)
 		return (
 			<ScreenShell
 				title={shared.title}
@@ -426,14 +414,23 @@ export function SendPage() {
 					recipients={[
 						{
 							contact: { name: shared.who },
-							value: done ? 100 : pct,
-							status: done
-								? t('sendScreen.delivered')
-								: t('sendScreen.sending'),
-							tone: done ? 'success' : 'default',
+							value: ok ? 100 : pct,
+							status: t(
+								ok
+									? 'sendScreen.delivered'
+									: done
+										? 'sendScreen.failed'
+										: 'sendScreen.sending'
+							),
+							tone: ok ? 'success' : done ? 'error' : 'default',
 						},
 					]}
 				/>
+				{outcome?.kind === 'failed' && (
+					<div className="flex justify-center">
+						<ReportThis what="send" error={outcome.error} />
+					</div>
+				)}
 			</ScreenShell>
 		)
 	}
@@ -442,7 +439,7 @@ export function SendPage() {
 	const hasFiles = items.length > 0
 	const first = picked.map(byId).find(Boolean)
 	const total = items.reduce((sum, item) => sum + item.size, 0)
-	const rows = toRows(items, t)
+	const rows = items.map((item) => toItem(item, t))
 	const sendLabel = !first
 		? t('sendScreen.pickWho')
 		: picked.length > 1
@@ -494,7 +491,7 @@ export function SendPage() {
 					<FaceRow
 						label={t('sendScreen.sendTo')}
 						contacts={faces}
-						selected={selectedKeys}
+						selected={picked}
 						add={t('sendScreen.add')}
 						onSelect={onFace}
 						onAdd={() => navigate('/contacts')}
@@ -614,7 +611,19 @@ export function SendPage() {
 						<ShareTabs tab={shareTab} onChange={(tab) => void showShare(tab)} />
 						{shareTab === 'code' ? (
 							codeError ? (
-								<StatusNotice tone="error" title={t('sendScreen.failed')}>
+								<StatusNotice
+									tone="error"
+									title={t('sendScreen.failed')}
+									action={
+										codeFailure && (
+											<ReportThis
+												what="send"
+												error={codeFailure}
+												onOpen={() => setLinkOpen(false)}
+											/>
+										)
+									}
+								>
 									{codeError}
 								</StatusNotice>
 							) : (
@@ -637,7 +646,7 @@ export function SendPage() {
 							linkTransfer?.link && (
 								<ShareLink
 									url={linkTransfer.link}
-									expiresAtMs={linkTransfer.linkExpiresAtMs}
+									expiresAtMs={linkTransfer.linkExpiresAtMs ?? undefined}
 									note={t('sendScreen.linkNote')}
 								/>
 							)

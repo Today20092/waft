@@ -6,9 +6,10 @@ import {
 	useEffect,
 	useState,
 } from 'react'
+import { IS_TAURI } from '@/lib/platform'
 import { errorMessage, type WaftClient } from './client'
 import { createTauriClient } from './tauri-adapter'
-import type { CoreEvent, HistoryEntry, Settings } from './types'
+import type { CoreEvent, HistoryEntry, Settings, UpdateInfo } from './types'
 import { createWasmClient } from './wasm-adapter'
 
 const ClientContext = createContext<WaftClient | null>(null)
@@ -81,7 +82,7 @@ export function useCoreEvents(listener: (event: CoreEvent) => void) {
  * Loads a value once and keeps it current from the core's `kind` events.
  * `data` is undefined until the first load.
  */
-function useLive<K extends CoreEvent['kind'], T extends EventData<K>>(
+export function useLive<K extends CoreEvent['kind'], T extends EventData<K>>(
 	kind: K,
 	load: (client: WaftClient) => Promise<T>
 ) {
@@ -137,4 +138,30 @@ export function useMyDevice() {
 		client.myDevice().then(setDevice, () => {})
 	}, [client, settings?.deviceName])
 	return device
+}
+
+const updateChecks = new WeakMap<WaftClient, Promise<UpdateInfo | null>>()
+
+/**
+ * The update check, once per app run, shared by the launch notice and
+ * Settings. Null until it answers, where nothing is checked (a browser tab,
+ * a Play or App Store install), or when the feed can't be reached.
+ */
+export function useUpdate(): UpdateInfo | null {
+	const client = useClient()
+	const [update, setUpdate] = useState<UpdateInfo | null>(null)
+	useEffect(() => {
+		if (!IS_TAURI) return
+		let check = updateChecks.get(client)
+		if (!check) {
+			check = client.checkForUpdate().catch(() => null)
+			updateChecks.set(client, check)
+		}
+		let current = true
+		void check.then((found) => current && setUpdate(found))
+		return () => {
+			current = false
+		}
+	}, [client])
+	return update
 }

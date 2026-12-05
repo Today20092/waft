@@ -1,21 +1,30 @@
 import { createBrowserRouter, useNavigate } from 'react-router-dom'
 import { RootLayout } from '@/components/layouts/RootLayout'
 import { ContactsPage } from './contacts'
-import { HistoryPage2 } from './history-v2'
+import { DevicesPage } from './devices'
+import { HistoryPage } from './history'
 import { MePage } from './me'
 import { NotFoundPage } from './notfound'
 import { OutboxPage } from './outbox'
 import { ReceivePage } from './receive'
 import { SendPage } from './send'
-import { SettingsPage2 } from './settings-v2'
+import { SettingsPage } from './settings'
 
 function ContactsRoute() {
 	const navigate = useNavigate()
 	return (
 		<ContactsPage
 			onOpenMe={() => navigate('/me')}
+			onOpenMap={() => navigate('/devices')}
 			onSend={(sendTo) => navigate('/', { state: { sendTo } })}
 		/>
+	)
+}
+
+function DevicesRoute() {
+	const navigate = useNavigate()
+	return (
+		<DevicesPage onSend={(sendTo) => navigate('/', { state: { sendTo } })} />
 	)
 }
 
@@ -26,13 +35,14 @@ export const router = createBrowserRouter([
 		children: [
 			{ index: true, Component: SendPage },
 			{ path: 'receive', Component: ReceivePage },
-			{ path: 'history', Component: HistoryPage2 },
+			{ path: 'history', Component: HistoryPage },
 			{ path: 'contacts', Component: ContactsRoute },
 			// A pairing link opened in the browser (usewaft.app/pair#…): Contacts, with the pair prompt over it.
 			{ path: 'pair', Component: ContactsRoute },
+			{ path: 'devices', Component: DevicesRoute },
 			{ path: 'me', Component: MePage },
 			{ path: 'outbox', Component: OutboxPage },
-			{ path: 'settings/*', Component: SettingsPage2 },
+			{ path: 'settings/*', Component: SettingsPage },
 		],
 	},
 	// The UX gallery (/__ux), dev builds only.
@@ -41,6 +51,7 @@ export const router = createBrowserRouter([
 				{
 					path: '/__ux',
 					lazy: async () => ({
+						// biome-ignore lint/style/noRestrictedImports: the gallery's one entry, lazy and DEV-only.
 						Component: (await import('@/ux-prototype/UxGallery')).default,
 					}),
 				},

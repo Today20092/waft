@@ -67,7 +67,6 @@ function TypeTile({ name, folder }: { name: string; folder?: boolean }) {
 	)
 }
 
-import { Button } from '@/components/ui/button'
 import { spring } from '@/lib/motion'
 
 export interface Item {
@@ -82,14 +81,10 @@ export function SelectionCard({
 	title,
 	total,
 	items,
-	from,
-	editable,
 }: {
 	title: string
 	total: string
 	items: Item[]
-	from?: string
-	editable?: boolean
 }) {
 	const shown = items.slice(0, 3)
 	return (
@@ -102,16 +97,8 @@ export function SelectionCard({
 			<header className="flex items-center gap-3 px-4 pt-3 pb-1">
 				<div className="min-w-0 flex-1">
 					<div className="font-medium text-sm">{title}</div>
-					<div className="text-muted-foreground text-xs">
-						{from ? `From ${from} · ` : ''}
-						{total}
-					</div>
+					<div className="text-muted-foreground text-xs">{total}</div>
 				</div>
-				{editable && (
-					<Button size="sm" variant="ghost">
-						Edit
-					</Button>
-				)}
 			</header>
 			<ul className="pb-2">
 				{shown.map(({ name, size, kind, detail }) => {

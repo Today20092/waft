@@ -18,6 +18,7 @@ use super::carrier::Ended;
 use super::numbered;
 use crate::error::{CoreError, Result};
 use crate::platform::FileSink;
+use crate::seal::ContentKey;
 use crate::text::safe_relative_path;
 
 /// One receive's destination.
@@ -44,6 +45,17 @@ impl Target {
         }
     }
 
+    /// Whether a folder stands at `name`: no file can replace it, so the file
+    /// is numbered instead of failing after the download.
+    fn is_folder(&self, name: &str) -> bool {
+        // shortcut: a *file* where an incoming folder goes ("Trip" vs "Trip/a.jpg")
+        // still fails at save; number the folder too if that comes up.
+        match self {
+            Self::Folder(dir) => in_folder(dir, name).is_ok_and(|path| path.is_dir()),
+            Self::Host { .. } => false,
+        }
+    }
+
     /// The host's sink, which a browser receive streams into.
     pub(crate) fn sink(&self) -> Option<&Arc<dyn FileSink>> {
         match self {
@@ -61,14 +73,16 @@ impl Target {
         store: &iroh_blobs::api::Store,
         leases: &super::store::Leases,
         files: Vec<(String, Hash)>,
+        key: Option<ContentKey>,
     ) -> Result<Option<String>> {
         match self {
-            Self::Folder(dir) => save_in_folder(dir, store, leases, files).await,
+            Self::Folder(dir) => save_in_folder(dir, store, leases, files, key).await,
             Self::Host { sink, folder } => {
                 let mut saved = Vec::new();
-                for (name, hash) in files {
+                for (index, (name, hash)) in files.into_iter().enumerate() {
                     sink.open(name).await?;
-                    let written = match copy(store, hash, &**sink).await {
+                    let mut pieces = Pieces::new(store, hash, key, index);
+                    let written = match copy(&mut pieces, &**sink).await {
                         Ok(()) => sink.close().await,
                         Err(e) => Err(e),
                     };
@@ -96,6 +110,7 @@ impl Target {
         _: &iroh_blobs::api::Store,
         _: &super::store::Leases,
         _: Vec<(String, Hash)>,
+        _: Option<ContentKey>,
     ) -> Result<Option<String>> {
         Err(CoreError::unimplemented(
             "saving a stored receive in the browser",
@@ -123,22 +138,28 @@ where
         }
     }
     let replace = taken.is_empty() || ask(taken.clone()).await?;
-    let mut used: HashSet<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    // Compared without case: on Windows and macOS disks "A.txt" and "a.txt" are
+    // one file, and saving the second would replace the first.
+    let mut used: HashSet<String> = files.iter().map(|(name, _)| name.to_lowercase()).collect();
+    let mut claimed = HashSet::new();
     let mut named = Vec::with_capacity(files.len());
     for (name, hash) in files {
-        if replace || !taken.contains(&name) {
+        // A name an earlier file of this receive already has is numbered without asking.
+        let repeat = !claimed.insert(name.to_lowercase()) || target.is_folder(&name);
+        if !repeat && (replace || !taken.contains(&name)) {
             named.push((name, hash));
             continue;
         }
         let mut n = 1;
         let free = loop {
             let candidate = numbered(&name, n);
-            if !used.contains(&candidate) && !target.exists(&candidate).await? {
+            if !used.contains(&candidate.to_lowercase()) && !target.exists(&candidate).await? {
                 break candidate;
             }
             n += 1;
         };
-        used.insert(free.clone());
+        used.insert(free.to_lowercase());
+        claimed.insert(free.to_lowercase());
         named.push((free, hash));
     }
     Ok(named)
@@ -163,30 +184,39 @@ async fn save_in_folder(
     store: &iroh_blobs::api::Store,
     leases: &super::store::Leases,
     files: Vec<(String, Hash)>,
+    key: Option<ContentKey>,
 ) -> Result<Option<String>> {
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
     let mut saved: Vec<PathBuf> = Vec::new();
     // Files with the same content share one blob, which the first save moves
     // out of the store: later ones copy that saved file.
     let mut first: std::collections::HashMap<Hash, usize> = std::collections::HashMap::new();
-    for (name, hash) in &files {
+    for (index, (name, hash)) in files.iter().enumerate() {
         let target = in_folder(&dir, name)?;
-        // Still there only when the answer was replace.
-        if target.exists() {
-            std::fs::remove_file(&target).map_err(CoreError::storage)?;
-        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
         }
-        match first.get(hash) {
-            Some(&i) => {
-                std::fs::copy(&saved[i], &target).map_err(CoreError::storage)?;
-            }
-            None => {
-                leases.move_out(store, *hash, &target).await?;
-                first.insert(*hash, saved.len());
-            }
+        // Written beside the target, then renamed over it: a replaced file stays
+        // until its new content is whole.
+        let part = target.with_file_name(format!(
+            ".{}.waft-part",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let written = match (key, first.get(hash)) {
+            // Sealed: decrypted on the way out; the ciphertext waits for GC.
+            (Some(_), _) => decrypt_to(Pieces::new(store, *hash, key, index), &part).await,
+            (None, Some(&i)) => std::fs::copy(&saved[i], &part)
+                .map(drop)
+                .map_err(CoreError::storage),
+            (None, None) => leases.move_out(store, *hash, &part).await,
+        };
+        if let Err(error) =
+            written.and_then(|()| std::fs::rename(&part, &target).map_err(CoreError::storage))
+        {
+            let _ = std::fs::remove_file(&part);
+            return Err(error);
         }
+        first.entry(*hash).or_insert(saved.len());
         saved.push(target);
     }
     // One file: reveal the file itself; several: the folder they went to.
@@ -199,16 +229,69 @@ async fn save_in_folder(
 
 /// Copies a stored blob into the open file of `sink`, a piece at a time.
 #[cfg(not(target_family = "wasm"))]
-async fn copy(store: &iroh_blobs::api::Store, hash: Hash, sink: &dyn FileSink) -> Result<()> {
-    use tokio::io::AsyncReadExt;
-    let mut reader = store.reader(hash);
-    let mut buf = vec![0; super::SINK_CHUNK];
-    loop {
-        let n = reader.read(&mut buf).await.map_err(CoreError::storage)?;
-        if n == 0 {
-            return Ok(());
+async fn copy(pieces: &mut Pieces, sink: &dyn FileSink) -> Result<()> {
+    while let Some(piece) = pieces.next().await? {
+        sink.write_chunk(piece).await?;
+    }
+    Ok(())
+}
+
+/// Writes a sealed blob's plaintext to `path`.
+#[cfg(not(target_family = "wasm"))]
+async fn decrypt_to(mut pieces: Pieces, path: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).map_err(CoreError::storage)?;
+    while let Some(piece) = pieces.next().await? {
+        file.write_all(&piece).map_err(CoreError::storage)?;
+    }
+    file.sync_all().map_err(CoreError::storage)
+}
+
+/// A stored blob read a piece at a time, decrypted when the send is sealed.
+#[cfg(not(target_family = "wasm"))]
+struct Pieces {
+    reader: iroh_blobs::api::blobs::BlobReader,
+    buf: Vec<u8>,
+    dec: Option<crate::seal::Decryptor>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Pieces {
+    fn new(
+        store: &iroh_blobs::api::Store,
+        hash: Hash,
+        key: Option<ContentKey>,
+        index: usize,
+    ) -> Self {
+        Self {
+            reader: store.reader(hash),
+            buf: vec![0; super::SINK_CHUNK],
+            dec: key.map(|k| crate::seal::Decryptor::new(&k, index as u32)),
         }
-        sink.write_chunk(buf[..n].to_vec()).await?;
+    }
+
+    /// The next piece, `None` at the end. Empty pieces are skipped.
+    async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        use tokio::io::AsyncReadExt;
+        loop {
+            let n = self
+                .reader
+                .read(&mut self.buf)
+                .await
+                .map_err(CoreError::storage)?;
+            let piece = match (n, &mut self.dec) {
+                (0, None) => return Ok(None),
+                (0, Some(_)) => {
+                    let last = self.dec.take().expect("matched Some").finish()?;
+                    return Ok((!last.is_empty()).then_some(last));
+                }
+                (n, None) => self.buf[..n].to_vec(),
+                (n, Some(dec)) => dec.update(&self.buf[..n])?,
+            };
+            if !piece.is_empty() {
+                return Ok(Some(piece));
+            }
+        }
     }
 }
 
@@ -328,12 +411,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn names_alike_but_for_case_get_their_own_file() {
+        // On a case-blind disk the second would overwrite the first.
+        let (named, asked) = run(&[], &["A.txt", "a.txt", "A.txt"], true).await;
+        assert!(asked.is_empty());
+        assert_eq!(named, ["A.txt", "a (1).txt", "A (2).txt"]);
+    }
+
+    #[tokio::test]
     async fn an_unanswered_question_ends_the_receive() {
         let ended = names(&target(&["a.txt"]), files(&["a.txt"]), |_| async {
             Err(super::super::End::Cancelled)
         })
         .await;
         assert!(matches!(ended, Err(super::super::End::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn a_file_arriving_where_a_folder_stands_is_numbered_even_on_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Trip")).unwrap();
+        let folder = Target::Folder(dir.path().to_owned());
+        let named = names(&folder, files(&["Trip"]), |_| async { Ok(true) })
+            .await
+            .unwrap_or_else(|_| panic!("names failed"));
+        assert_eq!(named[0].0, "Trip (1)");
     }
 
     #[tokio::test]

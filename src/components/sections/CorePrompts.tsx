@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
@@ -9,7 +10,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { saveFolderName } from '@/lib/browser-save'
-import { itemsTitle, toFace } from '@/lib/format'
+import { folderLabel, itemsTitle, toFace } from '@/lib/format'
 import { IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
@@ -37,6 +38,28 @@ export function CorePrompts() {
 	const from = offer && contacts.find((c) => c.id === offer.from)
 	// A Nearby sender (LocalSend devices always ask) is named from the Nearby list.
 	const near = offer && !from && nearby.find((d) => d.id === offer.from)
+	// A "this is my device" ask only shows on Devices; say so on any other screen.
+	const navigate = useNavigate()
+	const onDevices = useLocation().pathname === '/devices'
+	const announced = useRef(new Set<string>())
+	useEffect(() => {
+		for (const c of contacts) {
+			const asking = c.myDeviceRequest === 'received' && !c.blocked
+			if (!asking) announced.current.delete(c.id)
+			else if (!announced.current.has(c.id)) {
+				announced.current.add(c.id)
+				if (!onDevices)
+					toastManager.add({
+						title: t('devices.askTitle', { name: c.name }),
+						timeout: 15_000,
+						actionProps: {
+							children: t('devices.askReview'),
+							onClick: () => navigate('/devices'),
+						},
+					})
+			}
+		}
+	}, [contacts, onDevices, navigate, t])
 	const [webFolder, setWebFolder] = useState<string>()
 	const offerId = offer?.id
 	// Read per offer: the folder can change on the Receive screen meanwhile.
@@ -47,7 +70,7 @@ export function CorePrompts() {
 		(IS_WEB
 			? webFolder
 			: settings?.downloadDir.kind === 'path'
-				? settings.downloadDir.path
+				? folderLabel(settings.downloadDir.path)
 				: undefined) ?? t('receiveScreen.downloads')
 
 	// Conflicts block a running receive, so they come first.
@@ -91,6 +114,7 @@ export function CorePrompts() {
 							title: itemsTitle(offer.items),
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,
+							insteadOf: offer.insteadOf ?? undefined,
 						}
 					: null
 			}

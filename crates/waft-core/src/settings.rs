@@ -73,7 +73,24 @@ pub struct Settings {
     pub auto_accept_from_my_devices: bool,
     /// The profile photo contacts see: an image data URL (~256px), or `None`.
     pub photo: Option<String>,
+    /// The anonymous daily count: `None` until asked, then Allow (`true`) or
+    /// No thanks / off (`false`).
+    pub usage_counts: Option<bool>,
+    /// Desktops only: hold sends for the user's own devices while they're off.
+    pub hold_for_my_devices: bool,
+    /// Desktops only: let contacts leave sends here for anyone.
+    pub hold_for_contacts: bool,
+    /// The storage limit shared by everyone this device holds for.
+    pub hold_limit_bytes: u64,
+    pub hold_keep_days: u32,
+    /// Desktops only: the folder held sends live in; `None` is the app's own
+    /// folder. Changed through `move_held_dir`, never a patch (issue #178).
+    pub held_dir: Option<String>,
 }
+
+pub(crate) const GB: u64 = 1 << 30;
+pub(crate) const MIN_HOLD_LIMIT: u64 = GB;
+pub(crate) const KEEP_DAYS: std::ops::RangeInclusive<u32> = 1..=30;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -86,6 +103,12 @@ impl Default for Settings {
             notifications: true,
             auto_accept_from_my_devices: true,
             photo: None,
+            usage_counts: None,
+            hold_for_my_devices: false,
+            hold_for_contacts: false,
+            hold_limit_bytes: 10 * GB,
+            hold_keep_days: 7,
+            held_dir: None,
         }
     }
 }
@@ -103,6 +126,13 @@ pub struct SettingsPatch {
     pub auto_accept_from_my_devices: Option<bool>,
     /// A new photo as an image data URL; an empty string removes it.
     pub photo: Option<String>,
+    pub usage_counts: Option<bool>,
+    pub hold_for_my_devices: Option<bool>,
+    pub hold_for_contacts: Option<bool>,
+    /// 1 GB up to free disk space.
+    pub hold_limit_bytes: Option<u64>,
+    /// 1 to 30.
+    pub hold_keep_days: Option<u32>,
 }
 
 pub(crate) struct SettingsStore {
@@ -126,10 +156,41 @@ impl SettingsStore {
     }
 
     /// Validates and applies `patch`, persists, then announces the new settings.
-    /// Nothing changes if validation or persistence fails.
-    pub(crate) fn patch(&self, patch: SettingsPatch) -> Result<Settings> {
+    /// Nothing changes if validation or persistence fails. `holder` is `None`
+    /// where holding is unavailable (not a desktop), else the highest storage
+    /// limit allowed (free disk space).
+    pub(crate) fn patch(&self, patch: SettingsPatch, holder: Option<u64>) -> Result<Settings> {
         let mut current = lock(&self.current);
         let mut next = current.clone();
+        let holds = patch.hold_for_my_devices.is_some()
+            || patch.hold_for_contacts.is_some()
+            || patch.hold_limit_bytes.is_some()
+            || patch.hold_keep_days.is_some();
+        if holds {
+            let Some(max) = holder else {
+                return Err(CoreError::invalid("only desktops can hold sends"));
+            };
+            if let Some(v) = patch.hold_limit_bytes {
+                if v < MIN_HOLD_LIMIT || v > max {
+                    return Err(CoreError::invalid(
+                        "the storage limit must be from 1 GB up to the free disk space",
+                    ));
+                }
+                next.hold_limit_bytes = v;
+            }
+            if let Some(v) = patch.hold_keep_days {
+                if !KEEP_DAYS.contains(&v) {
+                    return Err(CoreError::invalid("keep for 1 to 30 days"));
+                }
+                next.hold_keep_days = v;
+            }
+            if let Some(v) = patch.hold_for_my_devices {
+                next.hold_for_my_devices = v;
+            }
+            if let Some(v) = patch.hold_for_contacts {
+                next.hold_for_contacts = v;
+            }
+        }
         if let Some(name) = patch.device_name {
             if name.trim().chars().count() > text::MAX_NAME_CHARS {
                 return Err(CoreError::invalid(format!(
@@ -173,6 +234,9 @@ impl SettingsStore {
         if let Some(v) = patch.auto_accept_from_my_devices {
             next.auto_accept_from_my_devices = v;
         }
+        if let Some(v) = patch.usage_counts {
+            next.usage_counts = Some(v);
+        }
         if next == *current {
             return Ok(next);
         }
@@ -181,6 +245,17 @@ impl SettingsStore {
         drop(current);
         self.events.emit(CoreEvent::Settings(next.clone()));
         Ok(next)
+    }
+
+    /// Records the held-sends folder once its sends are copied there; it takes
+    /// effect on the next start.
+    pub(crate) fn set_held_dir(&self, dir: Option<String>) -> Result<()> {
+        let mut current = lock(&self.current);
+        let mut next = current.clone();
+        next.held_dir = dir;
+        save_json(self.storage.as_ref(), KEY, &next)?;
+        *current = next;
+        Ok(())
     }
 }
 
@@ -210,12 +285,15 @@ mod tests {
         let (settings, storage, events) = store();
         let mut rx = events.subscribe();
         let next = settings
-            .patch(SettingsPatch {
-                device_name: Some("  Desk  ".into()),
-                discoverability: Some(Discoverability::ContactsOnly),
-                accent: Some(Accent::Rose),
-                ..Default::default()
-            })
+            .patch(
+                SettingsPatch {
+                    device_name: Some("  Desk  ".into()),
+                    discoverability: Some(Discoverability::ContactsOnly),
+                    accent: Some(Accent::Rose),
+                    ..Default::default()
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(next.device_name, "Desk");
         assert_eq!(next.accent, Accent::Rose);
@@ -231,11 +309,14 @@ mod tests {
         let (settings, _, events) = store();
         let mut rx = events.subscribe();
         let err = settings
-            .patch(SettingsPatch {
-                theme: Some(Theme::Dark),
-                device_name: Some("x".repeat(65)),
-                ..Default::default()
-            })
+            .patch(
+                SettingsPatch {
+                    theme: Some(Theme::Dark),
+                    device_name: Some("x".repeat(65)),
+                    ..Default::default()
+                },
+                None,
+            )
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput { .. }));
         assert_eq!(settings.get(), Settings::default());
@@ -249,14 +330,14 @@ mod tests {
             download_dir: Some(DownloadDir::Path { path: " ".into() }),
             ..Default::default()
         };
-        assert!(settings.patch(patch).is_err());
+        assert!(settings.patch(patch, None).is_err());
     }
 
     #[test]
     fn unchanged_patch_is_silent() {
         let (settings, _, events) = store();
         let mut rx = events.subscribe();
-        settings.patch(SettingsPatch::default()).unwrap();
+        settings.patch(SettingsPatch::default(), None).unwrap();
         assert!(rx.try_recv().is_err());
     }
 
@@ -269,5 +350,39 @@ mod tests {
         let settings = SettingsStore::load(storage, EventBus::new());
         assert_eq!(settings.get().theme, Theme::Dark);
         assert!(settings.get().notifications);
+    }
+
+    #[test]
+    fn holder_defaults_and_bounds() {
+        let (settings, _, _) = store();
+        let s = settings.get();
+        assert!(!s.hold_for_my_devices && !s.hold_for_contacts);
+        assert_eq!((s.hold_limit_bytes, s.hold_keep_days), (10 * GB, 7));
+        let patch = |p: SettingsPatch, max| settings.patch(p, max);
+        let on = SettingsPatch {
+            hold_for_my_devices: Some(true),
+            ..Default::default()
+        };
+        assert!(patch(on.clone(), None).is_err(), "not a desktop");
+        assert!(patch(on, Some(100 * GB)).unwrap().hold_for_my_devices);
+        for (limit, ok) in [
+            (GB - 1, false),
+            (GB, true),
+            (50 * GB, true),
+            (50 * GB + 1, false),
+        ] {
+            let p = SettingsPatch {
+                hold_limit_bytes: Some(limit),
+                ..Default::default()
+            };
+            assert_eq!(patch(p, Some(50 * GB)).is_ok(), ok, "{limit}");
+        }
+        for (days, ok) in [(0, false), (1, true), (30, true), (31, false)] {
+            let p = SettingsPatch {
+                hold_keep_days: Some(days),
+                ..Default::default()
+            };
+            assert_eq!(patch(p, Some(50 * GB)).is_ok(), ok, "{days}");
+        }
     }
 }

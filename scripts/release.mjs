@@ -40,9 +40,12 @@ const SEMVER = new RegExp(
 	String.raw`^${NUMBER}\.${NUMBER}\.${NUMBER}(?:-${PART}(?:\.${PART})*)?$`
 )
 
+// Releases use only X.Y.Z or X.Y.Z-rc.N; api.usewaft.app/ping checks the same pattern.
+const RELEASE = /^\d{1,3}\.\d{1,3}\.\d{1,3}(-rc\.\d{1,3})?$/
+
 function set(version = '') {
 	const match = version.match(SEMVER)
-	if (!match)
+	if (!match || !RELEASE.test(version))
 		throw new Error(`"${version}" is not a version like 0.8.0 or 0.8.0-rc.1`)
 	const [major, minor, patch] = match.slice(1).map(Number)
 	if (major === 0 && minor < 8) throw new Error('versions start at 0.8.0')
@@ -76,7 +79,10 @@ function notes(androidSigned) {
 // The updater feed (`latest.json`): which signed bundle updates which platform.
 const BUNDLES = [
 	[/-setup\.exe$/, ['windows-x86_64']],
-	[/\.AppImage$/, ['linux-x86_64']],
+	// The updater asks for `{os}-{arch}-{bundle}` first, so a .deb install gets
+	// a .deb (installed with dpkg), not the AppImage it can't install.
+	[/\.AppImage$/, ['linux-x86_64', 'linux-x86_64-appimage']],
+	[/\.deb$/, ['linux-x86_64-deb']],
 	// One universal app serves both Macs.
 	[/\.app\.tar\.gz$/, ['darwin-aarch64', 'darwin-x86_64']],
 ]

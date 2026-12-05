@@ -1,4 +1,6 @@
 ---
+import Clients from '@/components/sections/Clients.astro'
+import ComingNext from '@/components/sections/ComingNext.astro'
 import Direct from '@/components/sections/Direct.astro'
 import Downloads from '@/components/sections/Downloads.astro'
 import Hero from '@/components/sections/Hero.astro'
@@ -6,9 +8,11 @@ import Recipients from '@/components/sections/Recipients.astro'
 import BaseLayout from '@/layouts/BaseLayout.astro'
 ---
 
-<BaseLayout wide>
+<BaseLayout>
 	<Hero />
 	<Recipients />
 	<Direct />
+	<Clients />
+	<div class="wide section"><ComingNext /></div>
 	<Downloads />
 </BaseLayout>

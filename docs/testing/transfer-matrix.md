@@ -8,24 +8,24 @@ Legend: **pass** ran and worked · **n/a** the combination can't exist · **not 
 
 ## Automated (in `crates/waft-core/src/tests_network.rs`)
 
-Two or three in-process Cores over loopback, through the `Core` interface. The relay never
+Two or three in-process Cores over loopback, mostly through the `Core` interface. The relay never
 answers in tests, so every test runs on direct addresses and mDNS, like an offline LAN.
 
-| Case                                               | Test                                                                  | Result                                                       |
-| -------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Paired send, resend from History                   | `pair_then_send_on_the_lan_and_resend_from_history`                   | pass (existing)                                              |
-| Paired send after a restart (mDNS reconnect)       | `after_a_restart_contacts_reconnect_over_mdns_and_send`               | pass (existing)                                              |
-| Pair by short code / by link / from Nearby         | `pairing_by_short_code_works_without_a_relay`, `paired()`, `nearby()` | pass (existing)                                              |
-| Link receive (incl. with the relay down)           | `a_link_share_works_when_the_relay_never_comes_online`                | pass (existing)                                              |
-| Conflict: replace                                  | `an_untrusted_offer_waits_and_replace_overwrites`                     | pass (existing)                                              |
-| Conflict: keep both (`name (1).ext`)               | `pair_then_send_on_the_lan_and_resend_from_history`                   | pass (existing)                                              |
-| Cancel at the conflict question                    | `cancelling_at_the_conflict_question_drops_the_partial_download`      | pass (existing)                                              |
-| Multi-recipient send (`send_many` to two contacts) | `one_send_reaches_two_contacts`                                       | pass (new)                                                   |
-| Nearby send, receiver accepts                      | `a_device_in_nearby_sends_after_its_receiver_accepts`                 | pass (new)                                                   |
-| Cancel mid-way, by receiver and by sender          | `either_side_can_cancel_mid_way`                                      | pass (new)                                                   |
-| Network change mid-transfer                        | `a_transfer_carries_on_through_a_network_change`                      | pass (new), weak: see below                                  |
-| Cut-off download resumes when sent again           | `a_cut_off_download_resumes_when_sent_again`                          | pass (new)                                                   |
-| 1 GiB                                              | `a_gigabyte_arrives_intact` (`#[ignore]`)                             | pass (new): 57 s, about 3 GiB of temp files, removed on exit |
+| Case                                                | Test                                                                  | Result                                                       |
+| --------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Paired send, resend from History                    | `pair_then_send_on_the_lan_and_resend_from_history`                   | pass (existing)                                              |
+| Paired send after a restart (mDNS reconnect)        | `after_a_restart_contacts_reconnect_over_mdns_and_send`               | pass (existing)                                              |
+| Pair by short code / by link / from Nearby          | `pairing_by_short_code_works_without_a_relay`, `paired()`, `nearby()` | pass (existing)                                              |
+| Link receive (incl. with the relay down)            | `a_link_share_works_when_the_relay_never_comes_online`                | pass (existing)                                              |
+| Conflict: replace                                   | `an_untrusted_offer_waits_and_replace_overwrites`                     | pass (existing)                                              |
+| Conflict: keep both (`name (1).ext`)                | `pair_then_send_on_the_lan_and_resend_from_history`                   | pass (existing)                                              |
+| Cancel at the conflict question                     | `cancelling_at_the_conflict_question_drops_the_partial_download`      | pass (existing)                                              |
+| Multi-recipient send (`Core::send` to two contacts) | `one_send_reaches_two_contacts`                                       | pass (new)                                                   |
+| Nearby send, receiver accepts                       | `a_device_in_nearby_sends_after_its_receiver_accepts`                 | pass (new)                                                   |
+| Cancel mid-way, by receiver and by sender           | `either_side_can_cancel_mid_way`                                      | pass (new)                                                   |
+| Network change mid-transfer                         | `a_transfer_carries_on_through_a_network_change`                      | pass (new), weak: see below                                  |
+| Cut-off download resumes when sent again            | `a_cut_off_download_resumes_when_sent_again`                          | pass (new)                                                   |
+| 1 GiB                                               | `a_gigabyte_arrives_intact` (`#[ignore]`)                             | pass (new): 57 s, about 3 GiB of temp files, removed on exit |
 
 Run the 1 GiB test with `cargo test -p waft-core a_gigabyte -- --ignored`. It is ignored by
 default so `cargo test` stays light. The five new default tests add about 12 s and use 128 MiB
@@ -39,7 +39,7 @@ Limits to know:
 - "Resume" is a retry of the same files after the connection was cut (here by blocking the
   sender). It is not an automatic reconnect inside one transfer; the user (or Outbox) sends again.
 - Multi-recipient covers two paired contacts. Link recipients can't be mixed with others
-  (`send_many` rejects that by design).
+  (`Core::send` rejects that by design).
 
 ## Manual matrix
 

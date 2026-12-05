@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
 import { StatusNotice } from '@/components/sections/StatusNotice'
@@ -18,9 +19,20 @@ import {
 	useClient,
 	useContacts,
 	useOutbox,
+	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
+import { IS_MOBILE, IS_WEB } from '@/lib/platform'
+
+const SUGGESTED = 'waft.holdingSuggested'
+const suggested = () => {
+	try {
+		return localStorage.getItem(SUGGESTED) === '1'
+	} catch {
+		return false
+	}
+}
 
 /**
  * Sends waiting for a contact to come online. The core delivers them by itself
@@ -32,6 +44,29 @@ export function OutboxPage() {
 	const sends = useOutbox().data ?? []
 	const devices = useContacts().data ?? []
 	const [openId, setOpenId] = useState<string | null>(null)
+	const settings = useSettings().data
+	const navigate = useNavigate()
+	const [dismissed, setDismissed] = useState(suggested)
+	// Once: a send waits undelivered and a desktop of mine doesn't hold yet (decision 2).
+	const thisDesktopIdle =
+		!IS_WEB &&
+		!IS_MOBILE &&
+		!!settings &&
+		!settings.holdForMyDevices &&
+		!settings.holdForContacts
+	const idleDesktop =
+		thisDesktopIdle ||
+		devices.some(
+			(d) => d.kind === 'myDevice' && d.deviceKind === 'computer' && !d.holds
+		)
+	const suggest =
+		!dismissed && idleDesktop && sends.some((s) => s.state.kind === 'queued')
+	const hideSuggestion = () => {
+		setDismissed(true)
+		try {
+			localStorage.setItem(SUGGESTED, '1')
+		} catch {}
+	}
 
 	const deviceOf = (send: OutboxEntry) =>
 		devices.find((d) => d.id === send.contact)
@@ -43,6 +78,21 @@ export function OutboxPage() {
 		if (send.state.kind === 'delivering')
 			return [t('outboxScreen.sendingSoon'), 'muted']
 		if (send.state.kind === 'stale') return [t('outboxScreen.stale'), 'warning']
+		if (send.state.kind === 'held')
+			return [
+				send.state.copies[0]
+					? t('outboxScreen.heldTwice', {
+							holder: send.state.holderName,
+							other: send.state.copies[0].holderName,
+							name: deviceOf(send)?.name ?? '',
+						})
+					: t('outboxScreen.held', {
+							holder: send.state.holderName,
+							name: deviceOf(send)?.name ?? '',
+						}),
+				'muted',
+			]
+		if (send.note) return [send.note, 'warning']
 		return [t('outboxScreen.waitingOnline'), 'muted']
 	}
 
@@ -65,6 +115,27 @@ export function OutboxPage() {
 
 	return (
 		<ScreenShell title={t('outboxScreen.title')} back>
+			{suggest && (
+				<StatusNotice tone="info" title={t('outboxScreen.suggestTitle')}>
+					<div className="flex flex-col gap-2">
+						{t('outboxScreen.suggestBody')}
+						<div className="flex gap-2">
+							<Button
+								size="sm"
+								onClick={() => {
+									hideSuggestion()
+									navigate(thisDesktopIdle ? '/devices#holding' : '/devices')
+								}}
+							>
+								{t('outboxScreen.suggestOpen')}
+							</Button>
+							<Button size="sm" variant="ghost" onClick={hideSuggestion}>
+								{t('devices.decline')}
+							</Button>
+						</div>
+					</div>
+				</StatusNotice>
+			)}
 			{sends.length === 0 ? (
 				<StatusNotice tone="info" title={t('outboxScreen.emptyTitle')}>
 					{t('outboxScreen.emptyBody')}

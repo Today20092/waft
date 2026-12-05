@@ -1,4 +1,4 @@
-import { CaretLeftIcon } from '@phosphor-icons/react'
+import { CaretLeftIcon, GearSixIcon } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -11,6 +11,8 @@ interface ScreenShellProps {
 	/** Sub-screens show a back button and hide the tab bar. */
 	back?: boolean | (() => void)
 	nav?: NavKey
+	/** A small action at the header's end, e.g. People's map. */
+	headerAction?: ReactNode
 	/** The screen's one primary action (plus at most one secondary), pinned to the bottom. */
 	action?: ReactNode
 	children: ReactNode
@@ -21,6 +23,7 @@ export function ScreenShell({
 	title,
 	back,
 	nav = 'send',
+	headerAction,
 	action,
 	children,
 }: ScreenShellProps) {
@@ -51,6 +54,21 @@ export function ScreenShell({
 					>
 						{title}
 					</motion.h1>
+					<div className="ms-auto flex items-center gap-1">
+						{headerAction}
+						{/* Narrow screens have no Settings tab (ADR 0014); the sidebar has one. */}
+						{!back && nav !== 'settings' && (
+							<Button
+								variant="ghost"
+								size="icon"
+								aria-label="Settings"
+								className="@3xl:hidden"
+								onClick={() => navigate('/settings')}
+							>
+								<GearSixIcon />
+							</Button>
+						)}
+					</div>
 				</header>
 				<main className="flex-1 overflow-y-auto px-4 py-5 @3xl:px-8 @3xl:py-8">
 					{/* Each screen settles in from just below; the nav stays put, so you keep your bearings. */}

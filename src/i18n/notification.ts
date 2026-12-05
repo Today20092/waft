@@ -1,4 +1,5 @@
 import type { Notification } from '@/core/bindings'
+import { describeError } from '@/core/client'
 import { t } from '.'
 
 /**
@@ -26,10 +27,9 @@ export function notificationText(note: Notification) {
 				body: t('notify.items', { count: note.count }),
 			}
 		case 'transferFailed': {
-			const { kind, ...vars } = note.error
 			return {
 				title: t('notify.transferFailed.title'),
-				body: t(`notify.error.${kind}`, vars),
+				body: describeError(note.error),
 			}
 		}
 	}

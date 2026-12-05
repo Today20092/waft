@@ -1,0 +1,20 @@
+---
+import Icon from '@/components/ui/Icon.astro'
+---
+
+<div class="actions">
+	<a class="button" href="/">Go to the home page</a>
+	<a class="text-link" href="/receive">
+		Open a share link in the web version
+		<Icon name="ArrowRight" />
+	</a>
+</div>
+
+<style>
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 1rem 1.5rem;
+	}
+</style>

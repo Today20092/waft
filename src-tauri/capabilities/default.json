@@ -9,6 +9,9 @@
 		"notification:default",
 		"dialog:allow-open",
 		"clipboard-manager:allow-read-text",
-		"opener:allow-open-url"
+		{
+			"identifier": "opener:allow-open-url",
+			"allow": [{ "url": "https://github.com/Today20092/waft/releases/*" }]
+		}
 	]
 }

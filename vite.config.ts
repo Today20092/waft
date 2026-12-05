@@ -23,6 +23,6 @@ export default defineConfig({
 	test: {
 		environment: 'jsdom',
 		// The site runs its own tests with node:test.
-		exclude: [...configDefaults.exclude, 'site/**'],
+		exclude: [...configDefaults.exclude, 'site/**', 'services/**'],
 	},
 })

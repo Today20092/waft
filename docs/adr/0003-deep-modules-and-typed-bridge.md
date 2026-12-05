@@ -4,7 +4,7 @@ Status: accepted (2026-12-01)
 
 ## Context
 
-In `alt-sendme`, behaviour leaked into the UI (the UI ran the Outbox, kept history, parsed colon-encoded progress strings) and commands returned `Result<_, String>`. Every shell had to repeat that logic.
+In the earlier app Waft replaces, behaviour leaked into the UI (the UI ran the Outbox, kept history, parsed colon-encoded progress strings) and commands returned `Result<_, String>`. Every shell had to repeat that logic.
 
 ## Decision
 
@@ -16,4 +16,4 @@ In `alt-sendme`, behaviour leaked into the UI (the UI ran the Outbox, kept histo
 ## Consequences
 
 - The UI is a view: hooks load once and follow events.
-- Adding a command means touching three places (Core, the Tauri command list, the wasm `call` match) and regenerating `bindings.ts`. The wasm match is checked by hand today.
+- Adding a command means touching three places (Core, the Tauri command list, the wasm `call` match) and regenerating `bindings.ts`. ADR 0010 keeps these hand-written rather than generated. `src/core/wasm-adapter.test.ts` checks that the wasm match has every command and reads each argument by its generated name, so arguments can't be swapped, and CI fails when `bindings.ts` is stale.

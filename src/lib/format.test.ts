@@ -1,34 +1,46 @@
 import { describe, expect, it } from 'vitest'
-import { applyTransferEvent, type Contact, type Route } from '@/core'
-import { routeStatus, timeAgo, toFace } from './format'
+import { applyProgress, applySnapshot, type Contact, type Route } from '@/core'
+import {
+	folderLabel,
+	isDeclined,
+	percent,
+	routeStatus,
+	timeAgo,
+	toFace,
+} from './format'
 
 function running(route: Route) {
-	let state = applyTransferEvent(
+	const link = { kind: 'link' } as const
+	let state = applySnapshot(
 		{},
-		{
-			id: 't',
-			change: {
-				kind: 'started',
+		[
+			{
+				id: 't',
 				direction: 'send',
 				items: [{ name: 'a', size: 100 * 1024 * 1024 }],
-				recipients: [{ kind: 'link' }],
+				recipients: [link],
+				done: 0,
+				total: 100 * 1024 * 1024,
+				states: {},
+				progress: {},
+				routes: { link: route },
+				route,
+				link: null,
+				linkExpiresAtMs: null,
+				wormholeCode: null,
+				outcome: null,
 			},
-		},
-		0
-	)
-	state = applyTransferEvent(
-		state,
-		{ id: 't', change: { kind: 'route', recipient: { kind: 'link' }, route } },
+		],
 		0
 	)
 	// 38 MB in the first second.
-	state = applyTransferEvent(
+	state = applyProgress(
 		state,
 		{
 			id: 't',
 			change: {
 				kind: 'progress',
-				recipient: { kind: 'link' },
+				recipient: link,
 				done: 38 * 1024 * 1024,
 				total: 1,
 			},
@@ -37,6 +49,14 @@ function running(route: Route) {
 	)
 	return state.t as NonNullable<typeof state.t>
 }
+
+describe('percent', () => {
+	it('rounds down, and says 0 with nothing to move', () => {
+		expect(percent(996, 1000)).toBe(99)
+		expect(percent(1000, 1000)).toBe(100)
+		expect(percent(5, 0)).toBe(0)
+	})
+})
 
 describe('routeStatus', () => {
 	it('names the route with the speed', () => {
@@ -65,6 +85,9 @@ describe('toFace', () => {
 		id: 'a',
 		name: 'Ayoub',
 		kind: 'person',
+		seals: true,
+		holds: false,
+		holdsForContacts: false,
 		trusted: false,
 		blocked: false,
 		pairedAtMs: 0,
@@ -75,6 +98,9 @@ describe('toFace', () => {
 		ownName: 'Ada',
 		favorite: false,
 		deviceKind: 'phone',
+		myDeviceRequest: null,
+		devices: [],
+		route: null,
 	}
 	const kind = (deviceKind: string | undefined) =>
 		toFace({ ...contact, deviceKind: deviceKind as Contact['deviceKind'] })
@@ -85,5 +111,34 @@ describe('toFace', () => {
 		expect(kind('tablet')).toBe('Tablet')
 		expect(kind('toaster')).toBe('Computer')
 		expect(kind(undefined)).toBe('Computer')
+	})
+})
+
+describe('folderLabel', () => {
+	it('names an Android SAF tree by its path on the volume', () => {
+		const base = 'content://com.android.externalstorage.documents/tree/'
+		expect(folderLabel(`${base}primary%3AWaftTest`)).toBe('WaftTest')
+		expect(folderLabel(`${base}primary%3ADownload%2FWaft`)).toBe(
+			'Download/Waft'
+		)
+		expect(folderLabel(`${base}1A2B-3C4D%3APhotos`)).toBe('Photos')
+		expect(folderLabel(`${base}primary%3A`)).toBe('primary')
+		expect(
+			folderLabel(`${base}primary%3AWaftTest/document/primary%3AWaftTest%2Fa`)
+		).toBe('WaftTest')
+	})
+	it('leaves plain paths alone', () => {
+		expect(folderLabel('C:UsersmeDownloads')).toBe('C:UsersmeDownloads')
+		expect(folderLabel('/home/me/Downloads')).toBe('/home/me/Downloads')
+	})
+})
+
+describe('isDeclined', () => {
+	it('tells a decline from other failures', () => {
+		const failed = (reason: string) =>
+			({ kind: 'failed', error: { kind: 'invalidInput', reason } }) as const
+		expect(isDeclined(failed('the recipient declined'))).toBe(true)
+		expect(isDeclined(failed('something else'))).toBe(false)
+		expect(isDeclined({ kind: 'cancelled' })).toBe(false)
 	})
 })

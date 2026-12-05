@@ -49,6 +49,26 @@ pub enum OutboxState {
     Delivering { transfer: TransferId },
     /// Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it.
     Stale,
+    /// A holder keeps it until the contact is online (ADR 0013): "Held on
+    /// `holder_name`: delivers when … is online". Cancelling deletes the copy.
+    #[serde(rename_all = "camelCase")]
+    Held {
+        holder: ContactId,
+        holder_name: String,
+        /// The sealed send's root, as the holder knows it.
+        root: String,
+        /// A second holder keeping a copy (decision 7), if one took it.
+        #[serde(default)]
+        copies: Vec<HeldCopy>,
+    },
+}
+
+/// Another holder keeping a copy of a held send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldCopy {
+    pub holder: ContactId,
+    pub holder_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -62,6 +82,10 @@ pub struct OutboxEntry {
     /// When the current 7-day wait started (creation, or the last "keep").
     #[serde(default)]
     pub waiting_since_ms: u64,
+    /// Why it isn't held, when a holder refused: "Desktop is full, kept on
+    /// this device instead".
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 pub(crate) struct Outbox {
@@ -106,6 +130,7 @@ impl Outbox {
             state: OutboxState::Queued,
             created_at_ms: now,
             waiting_since_ms: now,
+            note: None,
         };
         self.change(|entries| {
             entries.push(entry.clone());
@@ -114,20 +139,86 @@ impl Outbox {
         Ok(entry)
     }
 
-    /// Removes an entry; returns the transfer to cancel if it was delivering.
-    pub(crate) fn cancel(&self, id: &OutboxId) -> Result<Option<TransferId>> {
-        let mut running = None;
+    /// Removes an entry; returns it (a running delivery or a held copy to stop).
+    pub(crate) fn cancel(&self, id: &OutboxId) -> Result<OutboxEntry> {
+        let mut removed = None;
         self.change(|entries| {
             let index = entries
                 .iter()
                 .position(|e| &e.id == id)
                 .ok_or_else(|| CoreError::not_found("outbox entry"))?;
-            if let OutboxState::Delivering { transfer } = entries.remove(index).state {
-                running = Some(transfer);
-            }
+            removed = Some(entries.remove(index));
             Ok(())
         })?;
-        Ok(running)
+        removed.ok_or_else(|| CoreError::not_found("outbox entry"))
+    }
+
+    /// A holder took a queued entry; false if it is no longer queued.
+    pub(crate) fn set_held(&self, id: &OutboxId, state: OutboxState) -> bool {
+        let mut held = false;
+        let _ = self.change(|entries| {
+            if let Some(e) = entries
+                .iter_mut()
+                .find(|e| &e.id == id && e.state == OutboxState::Queued)
+            {
+                e.state = state;
+                e.note = None;
+                held = true;
+            }
+            Ok(())
+        });
+        held
+    }
+
+    pub(crate) fn set_note(&self, id: &OutboxId, note: Option<String>) {
+        let _ = self.change(|entries| {
+            if let Some(e) = entries.iter_mut().find(|e| &e.id == id) {
+                e.note = note;
+            }
+            Ok(())
+        });
+    }
+
+    /// `holder`'s copy of `root` for `for_device` ended. The entry closes,
+    /// and is returned, when `last` (delivered, declined) or when no other
+    /// holder keeps a copy; otherwise only that holder leaves it.
+    pub(crate) fn take_held(
+        &self,
+        holder: &str,
+        root: &str,
+        for_device: &str,
+        last: bool,
+    ) -> Option<OutboxEntry> {
+        let mut taken = None;
+        let _ = self.change(|entries| {
+            let held = |e: &OutboxEntry| {
+                e.contact.0 == for_device
+                    && matches!(&e.state, OutboxState::Held { holder: h, root: r, copies, .. }
+                        if r == root && (h.0 == holder || copies.iter().any(|c| c.holder.0 == holder)))
+            };
+            let Some(index) = entries.iter().position(held) else {
+                return Ok(());
+            };
+            let OutboxState::Held {
+                holder: h,
+                holder_name,
+                copies,
+                ..
+            } = &mut entries[index].state
+            else {
+                return Ok(());
+            };
+            copies.retain(|c| c.holder.0 != holder);
+            if !last && h.0 == holder && !copies.is_empty() {
+                let next = copies.remove(0);
+                *h = next.holder;
+                *holder_name = next.holder_name;
+            } else if last || h.0 == holder {
+                taken = Some(entries.remove(index));
+            }
+            Ok(())
+        });
+        taken
     }
 
     /// Keeps waiting for a stale entry: another 7 days.
@@ -171,14 +262,16 @@ impl Outbox {
         });
     }
 
-    /// A delivery finished: drop the entry when done or declined, else queue it again.
+    /// A delivery finished: drop the entry when done, declined or cancelled
+    /// (by the user, from History), else queue it again.
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
         // The outcome says it, so a missed event can't turn a "no" into a retry.
-        let declined = *outcome == TransferOutcome::Failed { error: declined() };
+        let dropped = *outcome == TransferOutcome::Failed { error: declined() }
+            || *outcome == TransferOutcome::Cancelled;
         let _ = self.change(|entries| {
             let delivering =
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
-            if *outcome == TransferOutcome::Completed || declined {
+            if *outcome == TransferOutcome::Completed || dropped {
                 entries.retain(|e| !delivering(e));
             } else if let Some(e) = entries.iter_mut().find(|e| delivering(e)) {
                 e.state = OutboxState::Queued;
@@ -385,7 +478,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                     }
                 },
             };
-            match this.send_imported(content, entry.items.clone(), to) {
+            match this.send_imported(content, entry.items.clone(), to, false) {
                 Ok(transfer) => {
                     deliveries.insert(transfer.clone(), entry.id.clone());
                     this.outbox
@@ -407,7 +500,7 @@ mod tests {
     use super::*;
     use crate::platform::{BoxFuture, ItemData, MemoryStorage};
     use crate::transfer::{ItemSource, TransferEvent};
-    use crate::{Contact, ContactKind, Core, DeviceKind, Discoverability, Notification, Platform};
+    use crate::{Contact, Core, DeviceKind, Discoverability, Notification, Platform};
 
     /// Counts how often the core reads an item, which it does once per import.
     #[derive(Default)]
@@ -460,19 +553,12 @@ mod tests {
                 .unwrap();
             let events = core.subscribe();
             let contact = Contact {
-                id: ContactId(iroh::SecretKey::generate().public().to_string()),
-                name: "Away".into(),
-                kind: ContactKind::Person,
-                trusted: false,
-                blocked: false,
-                paired_at_ms: 0,
                 online,
-                last_seen_ms: None,
-                photo: None,
-                device_kind: DeviceKind::default(),
-                renamed: false,
-                own_name: String::new(),
-                favorite: false,
+                ..Contact::new(
+                    ContactId(iroh::SecretKey::generate().public().to_string()),
+                    "Away",
+                    DeviceKind::default(),
+                )
             };
             // Keep the test device off the LAN.
             core.set_discoverability(Discoverability::ContactsOnly)
@@ -631,9 +717,37 @@ mod tests {
             Outbox::load(storage.clone(), EventBus::new()).list(),
             vec![entry.clone()]
         );
-        assert_eq!(outbox.cancel(&entry.id).unwrap(), None);
+        assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
+    }
+
+    /// Kept twice, a send closes once: when delivered, or when both copies ended.
+    #[test]
+    fn a_send_kept_twice_ends_once() {
+        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let held = || OutboxState::Held {
+            holder: ContactId("h1".into()),
+            holder_name: "One".into(),
+            root: "r".into(),
+            copies: vec![HeldCopy {
+                holder: ContactId("h2".into()),
+                holder_name: "Two".into(),
+            }],
+        };
+        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        assert!(outbox.set_held(&entry.id, held()));
+        // The first copy expires: the second holder keeps it.
+        assert_eq!(outbox.take_held("h1", "r", "c", false), None);
+        assert!(matches!(&outbox.list()[0].state,
+            OutboxState::Held { holder, copies, .. } if holder.0 == "h2" && copies.is_empty()));
+        assert!(outbox.take_held("h2", "r", "c", false).is_some());
+        // Delivered by either: closed at once; the other's word changes nothing.
+        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        assert!(outbox.set_held(&entry.id, held()));
+        assert!(outbox.take_held("h2", "r", "c", true).is_some());
+        assert_eq!(outbox.take_held("h1", "r", "c", true), None);
+        assert!(outbox.list().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -699,18 +813,23 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_delivery_is_dropped_even_if_nobody_saw_the_decline() {
-        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
-        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
-        let t = TransferId("t".into());
-        outbox.set_state(
-            &entry.id,
-            OutboxState::Delivering {
-                transfer: t.clone(),
-            },
-        );
-        outbox.finished(&t, &TransferOutcome::Failed { error: declined() });
-        assert!(outbox.list().is_empty());
+    fn a_declined_or_cancelled_delivery_is_dropped_not_retried() {
+        for outcome in [
+            TransferOutcome::Failed { error: declined() },
+            TransferOutcome::Cancelled,
+        ] {
+            let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+            let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+            let t = TransferId("t".into());
+            outbox.set_state(
+                &entry.id,
+                OutboxState::Delivering {
+                    transfer: t.clone(),
+                },
+            );
+            outbox.finished(&t, &outcome);
+            assert!(outbox.list().is_empty(), "{outcome:?}");
+        }
     }
 
     #[test]

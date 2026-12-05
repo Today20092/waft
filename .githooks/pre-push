@@ -2,7 +2,6 @@
 # The fast half of CI (.github/workflows/ci.yml); clippy and builds stay in CI.
 set -e
 cd "$(git rev-parse --show-toplevel)"
-pnpm lint
-pnpm typecheck
-pnpm test
+# Only what this branch changed; CI runs the full suite.
+pnpm check:changed
 cargo fmt --all --check

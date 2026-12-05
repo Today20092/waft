@@ -13,7 +13,7 @@ use specta::Type;
 pub use n0_future::boxed::BoxFuture;
 
 use crate::error::{CoreError, Result};
-use crate::transfer::ItemSource;
+use crate::transfer::{ItemSource, SendItem, TransferId};
 
 /// What sort of device this is, so others can show a phone apart from a laptop.
 /// Sent in the profile; a kind this version doesn't know reads as `Computer`.
@@ -53,7 +53,8 @@ pub trait Platform: Send + Sync {
     fn keep_alive(&self, active: bool);
 
     /// Opens an item to send. The default reads `ItemSource::Path` from the
-    /// filesystem; Android maps content URIs, the browser its `File` handles.
+    /// filesystem; Android maps content URIs and lists picked folders, the
+    /// browser its `File` and folder handles.
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
         Box::pin(async move {
             match source {
@@ -90,6 +91,12 @@ pub trait Platform: Send + Sync {
         None
     }
 
+    /// Free disk space where `data_dir` is, in bytes; `None` when unknown.
+    /// Caps the holder's storage limit.
+    fn free_space(&self) -> Option<u64> {
+        None
+    }
+
     /// Where `DownloadDir::Default` points.
     fn download_dir(&self) -> Option<PathBuf> {
         None
@@ -113,6 +120,10 @@ pub enum ItemData {
         size: u64,
         chunks: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
     },
+    /// A folder only the platform can list (an Android tree, a browser
+    /// folder): its name and its files, named by their path inside it
+    /// ("sub/a.jpg"). The core opens each file in turn through `read_item`.
+    Folder { name: String, files: Vec<SendItem> },
 }
 
 /// Received files on their way into a destination the host writes (the page,
@@ -139,8 +150,10 @@ pub trait FileSink: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "key", rename_all = "camelCase")]
 pub enum Notification {
-    /// `name` is `None` when the sender isn't a contact.
+    /// `name` is `None` when the sender isn't a contact. `id` lets the
+    /// notification answer the offer (`Core::respond_to_offer`).
     IncomingOffer {
+        id: TransferId,
         name: Option<String>,
         count: u32,
     },
@@ -215,7 +228,11 @@ impl Storage for FileStorage {
         match std::fs::read_to_string(self.path(key)?) {
             Ok(value) => Ok(Some(value)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(CoreError::storage(err)),
+            Err(err) => {
+                // Moved aside so the default the caller falls back to can't overwrite it.
+                let _ = std::fs::rename(self.path(key)?, self.path(&bad_key(key))?);
+                Err(CoreError::storage(err))
+            }
         }
     }
 
@@ -223,24 +240,38 @@ impl Storage for FileStorage {
         let path = self.path(key)?;
         // Write then rename so a crash never leaves a half-written file.
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, value).map_err(CoreError::storage)?;
+        let write = || {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(value.as_bytes())?;
+            // On disk before the rename, or a power cut can leave an empty file.
+            file.sync_all()
+        };
+        write().map_err(CoreError::storage)?;
         std::fs::rename(&tmp, &path).map_err(CoreError::storage)
     }
 }
 
-/// Loads a JSON document, falling back to `T::default()` when it is missing or unreadable.
+/// Where a document that couldn't be read or parsed is kept for recovery.
+fn bad_key(key: &str) -> String {
+    format!("{key}-bad")
+}
+
+/// Loads a JSON document, falling back to `T::default()` when it is missing or
+/// unreadable. An unparsable one is kept under [`bad_key`] first.
 pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(
     storage: &dyn Storage,
     key: &str,
 ) -> T {
-    // shortcut: a corrupt document is replaced by the default silently; add a
+    // shortcut: the fallback is silent and one bad copy is kept per key; add a
     // diagnostics event when the core grows logging.
-    storage
-        .load(key)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    let Some(raw) = storage.load(key).ok().flatten() else {
+        return T::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_else(|_| {
+        let _ = storage.save(&bad_key(key), &raw);
+        T::default()
+    })
 }
 
 pub(crate) fn save_json<T: Serialize>(storage: &dyn Storage, key: &str, value: &T) -> Result<()> {
@@ -277,5 +308,19 @@ mod tests {
             Some("{\"a\":1}")
         );
         assert!(storage.save("../escape", "x").is_err());
+    }
+
+    #[test]
+    fn an_unparsable_document_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FileStorage::new(dir.path()).unwrap();
+        storage.save("contacts", "{not json").unwrap();
+        let loaded: HashMap<String, String> = load_json(&storage, "contacts");
+        assert!(loaded.is_empty());
+        save_json(&storage, "contacts", &loaded).unwrap();
+        assert_eq!(
+            storage.load("contacts-bad").unwrap().as_deref(),
+            Some("{not json")
+        );
     }
 }

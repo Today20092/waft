@@ -40,6 +40,7 @@ async function receiveFile(
 		},
 		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
 		listHistory: async () => [],
+		listTransfers: async () => [],
 		receive: async () => 't1',
 		revealInFolder,
 	} as unknown as WaftClient
@@ -61,22 +62,27 @@ async function receiveFile(
 	await settle()
 
 	const items = [{ name: 'a.txt', size: 5 }]
+	const outcome = { kind: 'completed' } as const
 	emit({
-		kind: 'transfer',
-		data: {
-			id: 't1',
-			change: {
-				kind: 'started',
+		kind: 'transfers',
+		data: [
+			{
+				id: 't1',
 				direction: 'receive',
 				items,
 				recipients: [],
+				done: 5,
+				total: 5,
+				states: {},
+				progress: {},
+				routes: {},
+				route: null,
+				link: null,
+				linkExpiresAtMs: null,
+				wormholeCode: null,
+				outcome,
 			},
-		},
-	})
-	const outcome = { kind: 'completed' } as const
-	emit({
-		kind: 'transfer',
-		data: { id: 't1', change: { kind: 'finished', outcome } },
+		],
 	})
 	emit({
 		kind: 'history',
@@ -134,5 +140,32 @@ describe('after a receive', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Open' }))
 		await settle()
 		expect(revealInFolder).toHaveBeenCalledWith(saved)
+	})
+})
+
+describe('Receive idle', () => {
+	afterEach(cleanup)
+
+	// ADR 0014: in the apps, say most files need no action here.
+	it('says files from contacts and nearby devices arrive by themselves', async () => {
+		const client = {
+			onEvent: () => () => {},
+			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+			listHistory: async () => [],
+			listTransfers: async () => [],
+		} as unknown as WaftClient
+		render(
+			<CoreProvider client={client}>
+				<TransfersProvider>
+					<ToastProvider>
+						<MemoryRouter>
+							<ReceivePage />
+						</MemoryRouter>
+					</ToastProvider>
+				</TransfersProvider>
+			</CoreProvider>
+		)
+		await settle()
+		expect(screen.getByText(/arrive by themselves/)).not.toBeNull()
 	})
 })

@@ -48,7 +48,7 @@ impl Inner {
         report: &Reporter,
     ) {
         let route = |route| report.report(Step::Route(route));
-        if let Err(error) = incoming.accept(&self.node.store, &to, route).await {
+        if let Err(error) = incoming.accept(&self.node.inbox, &to, route).await {
             let _ = to.send(Pushed::Failed(error)).await;
         }
         std::future::pending::<()>().await;

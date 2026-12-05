@@ -1,0 +1,35 @@
+# 0013: Holder hand-off
+
+Status: accepted (2026-12-04)
+
+## Context
+
+Issue #128 lets a desktop hold a send while its recipient is off. ADR 0012 makes such a send sealed, so any device can keep and serve it. This decides how a send reaches a holder, how the holder delivers it, and how the sender learns the end, over `waft/control/1`, without breaking older peers.
+
+## Decision
+
+- **Who seals:** the sender's Outbox, for a queued send whose recipient is offline and announced `seals` in its profile (older peers never get a sealed send).
+- **Choosing a holder**, in order (decision 6): a device in the recipient's shared My devices marked `holds`, the sender's own devices whose profile says `holds_mine`, then a Person contact whose profile says `holds_contacts`. One copy.
+- **Hand-off:** `Request::Hold { root, for_device, size, sealed, addr }`. The holder refuses (`Refused`) unless it is a desktop and its _My devices_ switch is on and the sender or recipient is in its group, or its _My contacts_ switch is on and the sender is a Person contact; blocked devices and strangers never. It admits the send into `HeldStore` or answers `Failed` when full (the sender keeps it and says "Desktop is full, kept on this device instead"). Then it answers `Accepted`, **pulls** the ciphertext through the sender's guest list (iroh-blobs Push stays off), checks the size, keeps it under a `waft-held-…` tag and answers `Done`. The sender's entry becomes `OutboxState::Held`.
+- **Delivery:** on presence for contacts, and every minute for others, the holder sends an `Offer` with `held: true`, the sealed header and no items. The recipient opens the header, takes the signer as the sender (it must be a non-blocked contact) and applies that contact's prompt and auto-accept rules, then fetches from the holder.
+- **Endings:** delivered, declined, expired, dropped by the holder, or its device or contact removed, the holder deletes the copy and keeps a notice until the sender hears `Request::HeldEnded { root, for_device, outcome }`; the sender closes the entry and History gets a send row (Completed, or "Expired: not delivered" / "Not delivered: the holder removed it"). `Request::HoldCancel` lets the sender delete a held copy.
+- **Compatibility:** every new field is optional and omitted when false; an older peer drops an unknown request and keeps the link (tested), and refuses a held offer because it has no items.
+
+## Consequences
+
+- A refused held offer counts as declined, also when the recipient was only busy.
+- A cancel that can't reach the holder leaves the copy until it expires.
+- The second copy and collecting on another device (decisions 7 and 8) are below.
+
+## Addendum: copies and collecting elsewhere (2026-12-04)
+
+- **Second copy (decision 7):** when the holder that takes a send is one of the sender's or recipient's own, the sender hands the same sealed send to the next own holder in the list (online, switch on, room left) with the same `Hold`; a full or refusing one is skipped without a note. A contact's desktop keeps the only copy. Each copy counts against its holder's own limit. Then the sender tells each holder of the other with `Request::HoldCopies { root, for_device, copies }`, accepted only from the send's own sender. The Outbox shows one entry, `OutboxState::Held { …, copies }`: "Held on A and B".
+- **Fetching from either:** each holder offers on its own. The recipient fetches from whichever offers first; a stopped download keeps its partial blobs for a week (`sweep_partials`; not in the browser), so the other holder's offer of the same root resumes it. We use one provider per receive, not iroh-blobs' multi-provider downloader: the guest-list access model admits one invited peer per hash per holder, and sequential offers with resume needed no new code.
+- **Once only:** the recipient remembers the roots of held sends it has (the last 500) and answers a repeat offer `Done` without asking, and an offer during the receive `Failed { "busy" }`, which the holder tries again later.
+- **One outcome:** delivered or declined, the holder's notice queue also tells the other copy's holder (`HeldEnded` from a listed copy drops it without telling the sender), and the sender's entry closes. Expired or removed on one holder, the entry stays held on the other and closes when the last copy ends. Cancel asks every holder.
+- **Collecting on another device (decision 8):** the sender seals the header to the target and every other device in the recipient's My devices (a contact's shared list, or my own group), and passes those devices as `Hold.also`. The holder offers the target first; when the target is off it offers another of them, with `Offer.for_device` naming the target. That device accepts the offer only when the target is in its own group, and always asks, also for a trusted sender: "A send for your phone is waiting. Take it here instead?" (`IncomingOffer.insteadOf`). Taken, delivery completes as usual; left, that device isn't asked again for this send.
+
+Consequences:
+
+- The second copy is pulled from the sender during the same hand-off, not from the first holder later: a second own holder that comes online after the sender went offline gets no copy.
+- If the other holder is off when the send is delivered, its copy goes when it hears the notice, or when it next offers and the recipient answers it has it. A different device that collected it doesn't count: the target could still be offered the second copy in that window.

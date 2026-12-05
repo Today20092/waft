@@ -5,6 +5,7 @@ export {
 	type WaftClient,
 	WaftError,
 } from './client'
+export { usePermissions } from './permissions'
 export { usePairWaiting, usePrompts } from './prompts'
 export {
 	CoreProvider,
@@ -17,9 +18,11 @@ export {
 	useNearbyUnavailable,
 	useOutbox,
 	useSettings,
+	useUpdate,
 } from './react'
 export {
-	applyTransferEvent,
+	applyProgress,
+	applySnapshot,
 	recipientKey,
 	TransfersProvider,
 	type TransferView,

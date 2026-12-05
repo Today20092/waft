@@ -40,6 +40,20 @@ pub(crate) struct Profile {
     pub name: String,
     pub kind: DeviceKind,
     pub photo: Option<String>,
+    /// Opens sealed sends and takes held ones (ADR 0012, ADR 0013). Older
+    /// peers send none, so nothing is ever sealed for them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub seals: bool,
+    /// A desktop that holds sends for its owner's devices (ADR 0013).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub holds_mine: bool,
+    /// A desktop that holds sends from its contacts, to anyone (ADR 0013).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub holds_contacts: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 #[derive(Deserialize)]
@@ -48,6 +62,12 @@ struct UncheckedProfile {
     #[serde(default)]
     kind: DeviceKind,
     photo: Option<String>,
+    #[serde(default)]
+    seals: bool,
+    #[serde(default)]
+    holds_mine: bool,
+    #[serde(default)]
+    holds_contacts: bool,
 }
 
 impl From<UncheckedProfile> for Profile {
@@ -61,6 +81,9 @@ impl From<UncheckedProfile> for Profile {
             },
             kind: raw.kind,
             photo: raw.photo.filter(|p| text::valid_photo(p)),
+            seals: raw.seals,
+            holds_mine: raw.holds_mine,
+            holds_contacts: raw.holds_contacts,
         }
     }
 }
@@ -88,6 +111,62 @@ pub(crate) enum Request {
     /// Files waiting to be fetched over iroh-blobs. Answered with `Accepted` or
     /// `Refused`, then `Progress`… and `Done` or `Failed`.
     Offer(OfferMsg),
+    /// "This is my device" (ADR 0011). Answered with `MyDeviceAnswer`:
+    /// confirmed when the receiver asked too, or already counts the sender in.
+    MyDeviceAsk,
+    /// The receiver's ask was declined. Answered with `Done`.
+    MyDeviceDecline,
+    /// The sender's My devices list, tombstones included, for a member to
+    /// merge. Answered with `Done` or `Refused`.
+    MyDevices(Vec<crate::my_devices::Entry>),
+    /// The sender's My devices as it shows them to a Person contact.
+    /// Answered with `Done` or `Refused`.
+    SharedDevices(Vec<crate::my_devices::SharedDevice>),
+    /// "Hold this sealed send for a device that is off" (ADR 0013), asked of a
+    /// desktop. Answered with `Refused` (no consent), `Failed` (full), or
+    /// `Accepted`; the holder then pulls the ciphertext and answers `Done` or
+    /// `Failed`.
+    Hold(HoldMsg),
+    /// The sender cancelled a send held here. Answered with `Done`.
+    HoldCancel { root: String, for_device: String },
+    /// From the sender to each holder of a send kept twice (decision 7): the
+    /// other holders, who may then tell it the send ended. Answered with `Done`.
+    HoldCopies {
+        root: String,
+        for_device: String,
+        copies: Vec<String>,
+    },
+    /// From a holder to the sender: how a held send ended. Answered with `Done`.
+    HeldEnded {
+        root: String,
+        for_device: String,
+        outcome: HeldOutcome,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct HoldMsg {
+    /// The ciphertext collection's root.
+    pub root: String,
+    pub for_device: String,
+    /// The ciphertext's size; checked against what the holder pulls.
+    pub size: u64,
+    pub sealed: Box<crate::seal::Sealed>,
+    /// The sender's addresses, to pull from.
+    pub addr: EndpointAddr,
+    /// The recipient's other devices, which may collect it instead (decision 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+}
+
+/// How a held send ended, as its holder tells the sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum HeldOutcome {
+    Delivered,
+    Declined,
+    Expired,
+    /// The holder dropped it, or removed the sender or recipient.
+    Removed,
 }
 
 /// The public first characters of an invite's short code or link token: enough
@@ -111,6 +190,19 @@ pub(crate) struct OfferMsg {
     /// never taken as proof of who the sender is.
     #[serde(default)]
     pub profile: Option<Profile>,
+    /// A sealed send's header (ADR 0012): the collection is then ciphertext
+    /// under opaque names. Left out of plain offers, so older peers see none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<Box<crate::seal::Sealed>>,
+    /// Offered by a holder for the sealed send's sender (ADR 0013): `items`
+    /// is empty (a holder can't read them) and the consent rules are the
+    /// sender's, from the header's signature.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub held: bool,
+    /// A held send offered to another of its recipient's devices: the device
+    /// it was for (decision 8), named in the "take it here instead?" prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_device: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -126,6 +218,7 @@ pub(crate) enum Reply {
     Progress { done: u64 },
     Done,
     Failed { reason: String },
+    MyDeviceAnswer { confirmed: bool },
 }
 
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
@@ -250,6 +343,9 @@ mod tests {
                 name: "x".into(),
                 kind,
                 photo: None,
+                seals: false,
+                holds_mine: false,
+                holds_contacts: false,
             })
             .unwrap();
             assert_eq!(serde_json::from_str::<Profile>(&sent).unwrap().kind, kind);

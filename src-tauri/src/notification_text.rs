@@ -9,19 +9,39 @@ use waft_core::{CoreError, Notification};
 /// English: the fallback, and so far the only language.
 const EN: &str = include_str!("../../src/i18n/notify.en.json");
 
+fn en() -> &'static Value {
+    static PARSED: OnceLock<Value> = OnceLock::new();
+    PARSED.get_or_init(|| serde_json::from_str(EN).unwrap_or_default())
+}
+
+fn t(key: &str) -> String {
+    en()[key].as_str().unwrap_or(key).to_owned()
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// The labels of an offer notification's buttons: accept, decline.
+pub fn offer_actions() -> (String, String) {
+    (t("notify.accept"), t("notify.decline"))
+}
+
 /// The title and body to show. Each message has at most one placeholder, so a
 /// peer's name is never read as another one.
 pub fn text(note: &Notification) -> (String, String) {
-    static PARSED: OnceLock<Value> = OnceLock::new();
-    let en = PARSED.get_or_init(|| serde_json::from_str(EN).unwrap_or_default());
-    let t = |key: &str| en[key].as_str().unwrap_or(key).to_owned();
+    let en = en();
     let items = |count: u32| {
         let form = if count == 1 { "one" } else { "other" };
         let message = en["notify.items"][form].as_str().unwrap_or_default();
         message.replace("{count}", &count.to_string())
     };
     match note {
-        Notification::IncomingOffer { name, count } => {
+        Notification::IncomingOffer { name, count, .. } => {
             let name = name.clone().unwrap_or_else(|| t("notify.nearbyDevice"));
             let title = t("notify.incomingOffer.title").replace("{name}", &name);
             (title, items(*count))
@@ -50,29 +70,32 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::Busy => ("busy", none),
                 CoreError::WrongCode => ("wrongCode", none),
             };
-            let body = t(&format!("notify.error.{key}"));
+            // The same sentence as the app's toasts (`describeError`).
+            let body = t(&format!("error.{key}"));
             let body = match var {
                 Some(var) => body.replace(var, value),
                 None => body,
             };
-            (t("notify.transferFailed.title"), body)
+            (t("notify.transferFailed.title"), capitalize(&body))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use waft_core::{CoreError, Notification};
+    use waft_core::{CoreError, Notification, TransferId};
 
-    use super::text;
+    use super::{offer_actions, text};
 
     #[test]
     fn every_key_is_worded_from_the_ui_strings() {
+        assert_eq!(offer_actions(), ("Accept".into(), "Decline".into()));
         let failed = |error| Notification::TransferFailed { error };
         let reason = || "why".to_owned();
         for (note, title, body) in [
             (
                 Notification::IncomingOffer {
+                    id: TransferId("t".into()),
                     name: Some("Sam".into()),
                     count: 1,
                 },
@@ -81,6 +104,7 @@ mod tests {
             ),
             (
                 Notification::IncomingOffer {
+                    id: TransferId("t".into()),
                     name: None,
                     count: 3,
                 },
@@ -100,32 +124,32 @@ mod tests {
             (
                 failed(CoreError::NotFound { what: reason() }),
                 "Transfer failed",
-                "why not found",
+                "The why no longer exists.",
             ),
             (
                 failed(CoreError::InvalidInput { reason: reason() }),
                 "Transfer failed",
-                "invalid input: why",
+                "Why",
             ),
             (
                 failed(CoreError::Unimplemented { feature: reason() }),
                 "Transfer failed",
-                "why is not implemented yet",
+                "Why isn't available yet.",
             ),
             (
                 failed(CoreError::Storage { reason: reason() }),
                 "Transfer failed",
-                "storage failed: why",
+                "Couldn't save: why",
             ),
             (
                 failed(CoreError::Network { reason: reason() }),
                 "Transfer failed",
-                "network failed: why",
+                "Network problem: why",
             ),
             (
                 failed(CoreError::Platform { reason: reason() }),
                 "Transfer failed",
-                "platform failed: why",
+                "Device problem: why",
             ),
         ] {
             assert_eq!(text(&note), (title.to_owned(), body.to_owned()), "{note:?}");

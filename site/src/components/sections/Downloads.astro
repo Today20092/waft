@@ -1,29 +1,38 @@
 ---
+import { renderSVG } from 'uqr'
 import FileGlyph from '@/components/ui/FileGlyph.astro'
 import Icon from '@/components/ui/Icon.astro'
 import type { IconName } from '@/data/icons'
+import { getLatestRelease } from '@/data/releaseCollection'
+import type { Platform } from '@/data/releases'
 import { site } from '@/data/site'
 
-// Each link starts at the releases page; the script below points it at the
-// newest release's file once GitHub answers. The ids match the script and the hero.
-const platforms: { id: string; name: string; note: string; icon: IconName }[] = [
+// Each link points at the newest release's file as of this build; the script below
+// re-checks GitHub so a newer release wins before the next deploy. The ids match the hero.
+const latest = await getLatestRelease()
+const releaseNote = latest
+	? `Free and open source. ${latest.prerelease ? 'Latest preview' : 'Latest version'}: v${latest.version}.`
+	: 'Free and open source. Pick your device.'
+const platforms: { id: Platform; name: string; note: string; icon: IconName }[] = [
 	{ id: 'windows', name: 'Windows', note: 'Installer (.exe)', icon: 'WindowsLogo' },
 	{ id: 'macos', name: 'macOS', note: 'Universal (.dmg)', icon: 'AppleLogo' },
 	{ id: 'linux', name: 'Linux', note: 'AppImage or .deb', icon: 'LinuxLogo' },
 	{ id: 'android', name: 'Android', note: 'APK', icon: 'AndroidLogo' },
 ]
+// Opens this section on the phone, where its own card is marked.
+const phoneQr = renderSVG(`${site.url}/#download`, { border: 0, blackColor: 'currentColor', whiteColor: 'transparent' })
 ---
 
-<section class="wide section last" id="download" aria-labelledby="download-title">
+<section class="wide section" id="download" aria-labelledby="download-title">
 	<div class="section-head">
 		<h2 id="download-title">Get Waft</h2>
-		<p class="text-muted-foreground" data-release>Free and open source. Pick your device.</p>
+		<p class="text-muted-foreground" data-release>{releaseNote}</p>
 	</div>
 	<ul class="grid">
 		{
 			platforms.map((p) => (
 				<li>
-					<a class="card" href={site.releases} data-platform={p.id}>
+					<a class="card" href={latest?.downloads[p.id] ?? site.releases} data-platform={p.id}>
 						<Icon name={p.icon} class="os" />
 						<span class="name">{p.name}</span>
 						<span class="note text-muted-foreground">{p.note}</span>
@@ -43,6 +52,15 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 			</a>
 		</li>
 	</ul>
+	<div class="phone" data-phone>
+		<span class="qr" role="img" aria-label="QR code that opens usewaft.app on your phone" set:html={phoneQr} />
+		<p>
+			<b>Get it on your phone too.</b>
+			<span class="text-muted-foreground">
+				Waft sends between your devices. Point your phone's camera here to open this page there.
+			</span>
+		</p>
+	</div>
 	<p class="warn text-muted-foreground">
 		<Icon name="Warning" weight="duotone" />
 		<span>
@@ -54,33 +72,25 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 </section>
 
 <script>
-	import { site } from '@/data/site'
-
-	type Asset = { name: string; browser_download_url: string }
-	type Release = { tag_name: string; draft: boolean; prerelease: boolean; assets: Asset[] }
-
-	const pick: Record<string, (name: string) => boolean> = {
-		windows: (n) => n.endsWith('-setup.exe'),
-		android: (n) => n.endsWith('.apk'),
-		macos: (n) => n.endsWith('.dmg'),
-		linux: (n) => n.endsWith('.AppImage'),
-	}
+	import { downloadsOf, type GitHubRelease, type Platform, releasesApi } from '@/data/releases'
 
 	// Mark this device's card (the hero's script set data-os on <html>).
 	const os = document.documentElement.dataset.os
 	document.querySelector(`.card[data-platform="${os}"]`)?.classList.add('mine')
 
-	// The list, not /latest: /latest skips pre-releases, and the first builds are release candidates.
-	const api = site.releases.replace('github.com/', 'api.github.com/repos/')
-	fetch(`${api}?per_page=10`)
-		.then((r) => (r.ok ? (r.json() as Promise<Release[]>) : []))
+	// Right after a computer download, point at the phone half.
+	for (const card of document.querySelectorAll('.card[data-platform]:not([data-platform="android"])'))
+		card.addEventListener('click', () => document.querySelector('[data-phone]')?.classList.add('nudge'))
+
+	fetch(`${releasesApi}?per_page=10`)
+		.then((r) => (r.ok ? (r.json() as Promise<GitHubRelease[]>) : []))
 		.then((releases) => {
 			const release = releases.find((r) => !r.draft && r.assets.length > 0)
 			if (!release) return
+			const downloads = downloadsOf(release.assets)
 			for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-platform]')) {
-				const match = pick[link.dataset.platform ?? '']
-				const asset = release.assets.find((a) => match?.(a.name))
-				if (asset) link.href = asset.browser_download_url
+				const url = downloads[link.dataset.platform as Platform]
+				if (url) link.href = url
 			}
 			const label = document.querySelector('[data-release]')
 			if (label)
@@ -90,9 +100,6 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 </script>
 
 <style>
-	.last {
-		padding-bottom: clamp(2.5rem, 6vw, 4rem);
-	}
 	.grid {
 		list-style: none;
 		padding: 0;
@@ -247,6 +254,46 @@ const platforms: { id: string; name: string; note: string; icon: IconName }[] = 
 		from {
 			translate: 0 1.25rem;
 			scale: 0.94;
+		}
+	}
+	/* Only on a computer: a phone can't scan its own screen. */
+	.phone {
+		display: none;
+		align-items: center;
+		gap: 1.25rem;
+		max-width: 34rem;
+		margin-top: 1.5rem;
+		padding: 1rem;
+		border-radius: var(--radius-2xl);
+		border: 1px solid var(--card-edge);
+		transition: outline-color 300ms ease-out;
+		outline: 2px solid transparent;
+		outline-offset: -2px;
+		&.nudge {
+			outline-color: var(--brand-periwinkle);
+		}
+		p {
+			display: grid;
+			gap: 0.25rem;
+			margin: 0;
+			font-size: 0.9375rem;
+		}
+	}
+	:global(:root:is([data-os='windows'], [data-os='macos'], [data-os='linux'])) .phone {
+		display: flex;
+	}
+	/* The brand's ink on paper in both themes: scanners read dark-on-light best. */
+	.qr {
+		flex: none;
+		width: 6.5rem;
+		padding: 0.5rem;
+		border-radius: var(--radius-lg);
+		background: var(--brand-paper);
+		color: var(--brand-ink);
+		:global(svg) {
+			display: block;
+			width: 100%;
+			height: auto;
 		}
 	}
 	.warn {

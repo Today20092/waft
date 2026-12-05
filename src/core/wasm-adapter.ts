@@ -1,12 +1,12 @@
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { commands } from './bindings'
 import { type BrowserHost, createBrowserHost } from './browser-host'
-import { type WaftClient, WaftError } from './client'
-import type { CoreError, CoreEvent } from './types'
+import { unwrap, type WaftClient, WaftError } from './client'
+import type { CoreError, CoreEvent, Permissions } from './types'
 
 /** The shape of `crates/waft-web`'s `WaftCore` as wasm-bindgen exports it. */
 type WasmCore = {
-	call(command: string, args: unknown[]): Promise<unknown>
+	call(command: string, args: Record<string, unknown>): Promise<unknown>
 	subscribe(listener: (event: CoreEvent) => void): void
 }
 
@@ -22,6 +22,16 @@ const MODULE_URL = new URL(
 	`${import.meta.env.BASE_URL}wasm/waft_web.js`,
 	location.origin
 ).href
+
+// No Notification API (iOS Safari outside the home screen): nothing to allow.
+const browserPermissions = (): Permissions => ({
+	notifications: !('Notification' in window)
+		? 'granted'
+		: ({ granted: 'granted', default: 'ask', denied: 'blocked' } as const)[
+				Notification.permission
+			],
+	localNetwork: null,
+})
 
 const unavailable = (feature: string) =>
 	Promise.reject(new WaftError({ kind: 'unimplemented', feature }))
@@ -52,9 +62,22 @@ export const browserShell = {
 	firewallBlocksWaft: async () => false,
 	allowThroughFirewall: () => unavailable('changing the firewall'),
 	openFirewallSettings: () => unavailable('changing the firewall'),
+	// Only notifications need allowing in a browser, and a page can't open its
+	// site settings: a refusal stays blocked until the user changes it there.
+	permissions: async () => browserPermissions(),
+	askPermission: async () => {
+		if ('Notification' in window) await Notification.requestPermission()
+		return browserPermissions()
+	},
 	// The page is always the latest version.
 	checkForUpdate: async () => null,
 	installUpdate: () => unavailable('updating'),
+	// A tab can't open itself when the computer starts.
+	openAtLogin: async () => false,
+	setOpenAtLogin: () => unavailable('opening at login'),
+	// Crash notes come from the native shell; the page has none.
+	pendingCrash: async () => null,
+	dismissCrash: async () => {},
 } satisfies Partial<WaftClient>
 
 /** The browser client: the same core compiled to wasm, same command names. */
@@ -75,17 +98,30 @@ export async function createWasmClient(): Promise<WaftClient> {
 		for (const listener of listeners) listener(event)
 	})
 
+	// The generated commands call Tauri's `invoke`; here it reaches the wasm
+	// core under the same command name with the same named arguments.
+	Object.assign(window, {
+		__TAURI_INTERNALS__: {
+			invoke: (command: string, args?: Record<string, unknown>) =>
+				core.call(command, args ?? {}),
+		},
+	})
 	const methods = Object.fromEntries(
-		Object.keys(commands)
-			.filter((name) => !(name in browserShell))
-			.map((name) => [
+		Object.entries(commands)
+			.filter(([name]) => !(name in browserShell))
+			.map(([name, command]) => [
 				name,
 				async (...args: unknown[]) => {
+					let result: unknown
 					try {
-						return await core.call(name, args)
+						result = await (command as (...a: unknown[]) => Promise<unknown>)(
+							...args
+						)
 					} catch (error) {
+						// Commands that can't fail aren't wrapped in a result.
 						throw new WaftError(error as CoreError)
 					}
+					return unwrap(result)
 				},
 			])
 	)

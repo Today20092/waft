@@ -16,7 +16,7 @@ use iroh_blobs::api::TempTag;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc};
 
 use super::{API, Info, PORT, is_local, query, tls};
 use crate::Inner;
@@ -310,9 +310,9 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
     }
     // Listed first, so the question can name the sender.
     let device = inner.nearby.saw_localsend(&info, ip, proven);
-    let (answer, accepted) = oneshot::channel();
+    let (answer, mut accepted) = mpsc::channel(1);
     inner.receive_pushed(device, listing, answer, pushed);
-    let accepted = accepted.await.unwrap_or(false);
+    let accepted = accepted.recv().await.unwrap_or(false);
     let mut session = lock(&inner.localsend.session);
     match session.as_mut() {
         Some(s) if s.id == id && accepted && s.live() => {
@@ -399,7 +399,7 @@ async fn receive_file(
     let (chunks, rx) = mpsc::channel::<std::io::Result<Bytes>>(8);
     let stream =
         n0_future::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
-    let adding = async { inner.node.store.add_stream(stream).await.temp_tag().await };
+    let adding = async { inner.node.inbox.add_stream(stream).await.temp_tag().await };
     let reading = async move {
         let mut hasher = file.sha256.as_ref().map(|_| Sha256::new());
         let mut got = 0u64;
