@@ -214,6 +214,12 @@ function Card({
 				.join(' · ')
 	const body = (
 		<>
+			{/* In the flow, above the icon: a long usage label never covers it. */}
+			{card.holds && (
+				<span className="mb-0.5 max-w-full truncate rounded-full bg-muted px-1.5 text-[10px] text-foreground">
+					{holdsLabel}
+				</span>
+			)}
 			<Icon
 				aria-hidden
 				className={cn('shrink-0', card.holds ? 'size-5' : 'size-6')}
@@ -222,11 +228,6 @@ function Card({
 			<span className="w-full truncate text-muted-foreground text-xs">
 				{status}
 			</span>
-			{card.holds && (
-				<span className="absolute top-1.5 right-1.5 rounded-full bg-muted px-1.5 text-[10px] text-foreground">
-					{holdsLabel}
-				</span>
-			)}
 			{card.waiting && (
 				<span
 					role="img"
@@ -240,8 +241,7 @@ function Card({
 	const className = cn(
 		'absolute flex flex-col items-center justify-center gap-0.5 rounded-xl border border-border bg-background px-2 text-center',
 		card.me && 'border-foreground/40',
-		// Room for the badge above the icon.
-		card.holds && 'gap-0 pt-3.5'
+		card.holds && 'gap-0'
 	)
 	const style = { left: card.x, top: card.y, width: CARD_W, height: CARD_H }
 	if (card.me)

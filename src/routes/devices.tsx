@@ -10,6 +10,7 @@ import {
 	type Holding,
 	useClient,
 	useContacts,
+	useCoreEvents,
 	useMyDevice,
 	useOutbox,
 	useSettings,
@@ -35,10 +36,14 @@ export function DevicesPage({
 	const settings = useSettings().data
 	const outbox = useOutbox().data ?? []
 	const [holding, setHolding] = useState<Holding>()
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed setting changes what is held and its badge.
+	const [heldChanged, setHeldChanged] = useState(0)
+	useCoreEvents((event) => {
+		if (event.kind === 'held') setHeldChanged((n) => n + 1)
+	})
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed setting or held store changes what is held and its badge.
 	useEffect(() => {
 		client.holding().then(setHolding, () => {})
-	}, [client, settings])
+	}, [client, settings, heldChanged])
 	const [openId, setOpenId] = useState<string | null>(null)
 	const closeDetail = useRef({ close: () => setOpenId(null) })
 	const open = contacts.find((c) => c.id === openId)

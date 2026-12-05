@@ -3521,6 +3521,41 @@ async fn contacts_hear_when_my_other_device_starts_holding() {
     }
 }
 
+/// A contact picks my holder from the newest list any of my devices shared:
+/// my phone is off when my desktop starts holding, my laptop relays it (#128).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_picks_a_holder_another_of_my_devices_relayed() {
+    let (mut b, h) = paired().await;
+    make_mine(&b, &h).await;
+    let mut x = Device::start("Xray").await;
+    pair(&mut b, &x).await;
+    make_mine(&b, &x).await;
+    let mut c = Device::start("Charlie").await;
+    pair(&mut b, &c).await;
+    pair(&mut x, &c).await;
+    let (b_id, c_id, h_id, x_id) = (b.id(), c.id(), h.id(), x.id());
+    x.until(|core| kind_of(core, &h_id) == Some(ContactKind::MyDevice))
+        .await;
+    c.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && !d.holds))
+    })
+    .await;
+    b.core.set_contact_trusted(&c_id, true).unwrap();
+    b.core.shutdown().await;
+    seen_offline(&c, &b_id).await;
+
+    holds(&h, true, false);
+    c.until(|core| {
+        contact_of(core, &x_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    let entry = send_held(&mut c, &b_id, "relayed.txt", b"via the laptop").await;
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    for d in [b, c, h, x] {
+        d.core.shutdown().await;
+    }
+}
+
 /// Recipient side: my desktop holds a contact's send for my phone while it's
 /// off; the contact found it in my shared My devices.
 #[tokio::test(flavor = "multi_thread")]
@@ -3550,6 +3585,47 @@ async fn my_desktop_holds_sends_for_my_phone_while_it_is_off() {
     assert_eq!(b.downloaded("for-phone.txt"), b"from a friend");
     h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Completed);
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A held send offered while the recipient starts up leaves one History row,
+/// not a "Cancelled" one per offer the start-up cut short (#128).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_offer_at_startup_leaves_no_cancelled_rows() {
+    let (mut b, h) = paired().await;
+    holds(&h, true, false);
+    let h_id = h.id();
+    b.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    make_mine(&b, &h).await;
+    let mut a = Device::start("Alpha").await;
+    pair(&mut b, &a).await;
+    let b_id = b.id();
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    b.core.shutdown().await;
+    seen_offline(&a, &b_id).await;
+    send_held(&mut a, &b_id, "asked.txt", b"ask first").await;
+
+    let b = b.restart().await;
+    b.until(|core| !core.questions().offers.is_empty()).await;
+    // Long enough for holders to retry (HOLD_TICK) while the question waits.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let cancelled = |core: &Core| {
+        core.history()
+            .iter()
+            .filter(|r| r.outcome == TransferOutcome::Cancelled)
+            .count()
+    };
+    assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
+    // Trusting the sender takes the next offer without a question to race.
+    b.core.set_contact_trusted(&a.id(), true).unwrap();
+    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Completed);
+    assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
     for d in [a, b, h] {
         d.core.shutdown().await;
     }
@@ -3628,7 +3704,8 @@ async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
     send_held(&mut a, &b_id, "three.txt", b"3").await;
     h.core.inner.expire_held(u64::MAX).await;
     h.until(held_here(0)).await;
-    failed_with(held_ended(&a, &b_id).await, "Expired: not delivered");
+    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Expired);
+    assert_eq!(a.core.history()[0].route, Some(Route::Held));
 
     // The phone leaves My devices: what the desktop held for it goes.
     send_held(&mut a, &b_id, "four.txt", b"4").await;

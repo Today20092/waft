@@ -175,9 +175,7 @@ impl Inner {
             let outcome = match outcome {
                 HeldOutcome::Delivered => TransferOutcome::Completed,
                 HeldOutcome::Declined => TransferOutcome::Failed { error: declined() },
-                HeldOutcome::Expired => TransferOutcome::Failed {
-                    error: CoreError::invalid("Expired: not delivered"),
-                },
+                HeldOutcome::Expired => TransferOutcome::Expired,
                 HeldOutcome::Removed => TransferOutcome::Failed {
                     error: CoreError::invalid("Not delivered: the holder removed it"),
                 },
@@ -292,11 +290,11 @@ impl Inner {
         let me = self.node.device_id();
         let contacts = self.contacts.list();
         let reachable = |c: &Contact| c.online && !c.blocked;
-        let theirs = to
-            .devices
-            .iter()
-            .filter(|d| to.kind == ContactKind::Person && d.holds)
-            .map(|d| (d.id.0.clone(), d.name.clone(), true));
+        let theirs = self
+            .person_devices(to)
+            .into_iter()
+            .filter(|d| d.holds)
+            .map(|d| (d.id.0, d.name, true));
         let mine = contacts
             .iter()
             .filter(|c| c.kind == ContactKind::MyDevice && c.holds && reachable(c))
@@ -326,7 +324,10 @@ impl Inner {
                 .map(|e| e.id)
                 .collect()
         } else {
-            to.devices.iter().map(|d| d.id.0.clone()).collect()
+            self.person_devices(to)
+                .into_iter()
+                .map(|d| d.id.0)
+                .collect()
         };
         ids.into_iter()
             .filter(|id| *id != to.id.0 && *id != me)

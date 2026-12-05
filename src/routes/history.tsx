@@ -1,4 +1,6 @@
+import { CaretRightIcon } from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import {
 	type HistoryEntry,
@@ -25,6 +27,7 @@ import {
 	useClient,
 	useContacts,
 	useHistory,
+	useOutbox,
 	useTransfers,
 } from '@/core'
 import { useTranslation } from '@/i18n'
@@ -49,13 +52,24 @@ const statusKeys = {
 	expired: 'history.status.expired',
 } as const
 
+/** A held send ends as "Delivered" or "Expired: not delivered" (ADR 0013). */
+function statusKey(rec: HistoryRecord) {
+	if (rec.route === 'held' && rec.outcome.kind === 'completed')
+		return 'history.status.delivered'
+	if (rec.route === 'held' && rec.outcome.kind === 'expired')
+		return 'history.status.heldExpired'
+	return statusKeys[rec.outcome.kind]
+}
+
 /** Outcome, plus the route that carried most of it when one is known. */
 function statusOf(
 	rec: HistoryRecord,
 	t: ReturnType<typeof useTranslation>['t']
 ) {
-	const status = t(statusKeys[rec.outcome.kind])
-	return rec.route ? `${status} · ${routeLabel(rec.route)}` : status
+	const status = t(statusKey(rec))
+	return rec.route && rec.route !== 'held'
+		? `${status} · ${routeLabel(rec.route)}`
+		: status
 }
 
 /** Who a transfer was with, as a face. */
@@ -84,6 +98,8 @@ export function HistoryPage() {
 	const { data: records, error } = useHistory()
 	const devices = useContacts().data ?? []
 	const client = useClient()
+	const navigate = useNavigate()
+	const waiting = useOutbox().data?.length ?? 0
 	// Receives (and sends started elsewhere) show here until they finish.
 	const transfers = useTransfers()
 	const running = Object.values(transfers)
@@ -117,7 +133,7 @@ export function HistoryPage() {
 				who: peerOf(rec, devices, t),
 				when: at.toLocaleTimeString(undefined, { timeStyle: 'short' }),
 				// The route ("On local network") is detail; the sheet shows it.
-				status: t(statusKeys[rec.outcome.kind]),
+				status: t(statusKey(rec)),
 				tone: tones[rec.outcome.kind],
 				onClick: () => setOpenId(rec.id),
 			}
@@ -128,6 +144,17 @@ export function HistoryPage() {
 
 	return (
 		<ScreenShell title={t('history.title')} nav="history">
+			{/* The Outbox ("Held on…") has no tab; it opens from here while it has sends. */}
+			{waiting > 0 && (
+				<Button
+					variant="outline"
+					className="justify-between"
+					onClick={() => navigate('/outbox')}
+				>
+					{t('history.waiting', { count: waiting })}
+					<CaretRightIcon aria-hidden />
+				</Button>
+			)}
 			{error && (
 				<StatusNotice tone="error" title={t('history.loadFailed')}>
 					{error}

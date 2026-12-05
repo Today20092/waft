@@ -76,7 +76,9 @@ export function routeLabel(route: Route): string {
 			? 'sendScreen.routeLocal'
 			: route === 'direct'
 				? 'sendScreen.routeDirect'
-				: 'sendScreen.routeRelay'
+				: route === 'held'
+					? 'sendScreen.routeHeld'
+					: 'sendScreen.routeRelay'
 	)
 }
 

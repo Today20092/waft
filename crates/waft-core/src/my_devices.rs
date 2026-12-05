@@ -33,6 +33,11 @@ pub struct SharedDevice {
     pub device_kind: DeviceKind,
     /// The device keeps sends for its owner while their other devices are off.
     pub holds: bool,
+    /// When this device heard it, on its own clock; the newest wins (see
+    /// [`Inner::person_devices`]).
+    #[serde(default)]
+    #[specta(skip)]
+    pub at_ms: u64,
 }
 
 /// A "This is my device" waiting for the other side.
@@ -166,6 +171,7 @@ fn clean_shared(list: Vec<SharedDevice>, skip: &[&str]) -> Vec<SharedDevice> {
         .take(MAX_DEVICES)
         .map(|d| SharedDevice {
             name: clean_or_device(&d.name),
+            at_ms: now_ms(),
             ..d
         })
         .collect()
@@ -298,6 +304,7 @@ impl Inner {
             name: self.device_name(),
             device_kind: self.platform.device_kind(),
             holds: self.profile().holds_mine,
+            at_ms: 0,
         };
         let mine = self
             .contacts
@@ -313,8 +320,38 @@ impl Inner {
                 },
                 device_kind: c.device_kind,
                 holds: c.holds,
+                at_ms: 0,
             });
         std::iter::once(me).chain(mine).collect()
+    }
+
+    /// A contact's other devices, merged from what every device of theirs
+    /// shared: the one they share with may be off while another relays a
+    /// change. The newest per device wins, as in [`merge`].
+    pub(crate) fn person_devices(&self, to: &Contact) -> Vec<SharedDevice> {
+        if to.kind != ContactKind::Person {
+            return Vec::new();
+        }
+        let in_group = |c: &Contact| {
+            c.id == to.id
+                || to.devices.iter().any(|d| d.id == c.id)
+                || c.devices.iter().any(|d| d.id == to.id)
+        };
+        let mut merged: Vec<SharedDevice> = Vec::new();
+        for c in self.contacts.list() {
+            if c.kind != ContactKind::Person || !in_group(&c) {
+                continue;
+            }
+            for d in c.devices {
+                match merged.iter_mut().find(|m| m.id == d.id) {
+                    Some(m) if d.at_ms > m.at_ms => *m = d,
+                    Some(_) => {}
+                    None => merged.push(d),
+                }
+            }
+        }
+        merged.retain(|d| d.id != to.id);
+        merged
     }
 
     pub(crate) fn share_with_contacts(self: &Arc<Self>) {

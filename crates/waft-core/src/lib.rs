@@ -123,7 +123,7 @@ impl Core {
             group: my_devices::Group::load(storage.clone(), &contacts),
             contacts,
             settings: settings::SettingsStore::load(storage.clone(), events.clone()),
-            held: held::HeldStore::load(storage.clone()),
+            held: held::HeldStore::load(storage.clone(), events.clone()),
             transfers: transfer::Transfers::new(events.clone(), history.clone(), platform.clone()),
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),

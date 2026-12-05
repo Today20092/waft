@@ -268,7 +268,12 @@ export type CoreEvent_Deserialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize };
+{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
+/**
+ *  What this device holds for others changed: admitted, delivered,
+ *  dropped or expired. Usage and the limit come from `holding`.
+ */
+{ kind: "held"; data: HeldSend_Deserialize[] };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -297,7 +302,12 @@ export type CoreEvent_Serialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize };
+{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
+/**
+ *  What this device holds for others changed: admitted, delivered,
+ *  dropped or expired. Usage and the limit come from `holding`.
+ */
+{ kind: "held"; data: HeldSend_Serialize[] };
 
 /**  Carries every core event to the UI. */
 export type CoreUpdate = CoreUpdate_Serialize | CoreUpdate_Deserialize;
@@ -871,7 +881,9 @@ export type Route =
 /**  A direct, hole-punched path across networks. */
 "direct" | 
 /**  Through a relay that only sees encrypted traffic. */
-"relay";
+"relay" | 
+/**  Kept by a holder and delivered later (ADR 0013). */
+"held";
 
 /**  One file or folder to send. */
 export type SendItem = SendItem_Serialize | SendItem_Deserialize;

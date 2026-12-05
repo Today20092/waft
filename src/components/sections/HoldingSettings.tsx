@@ -11,6 +11,7 @@ import {
 	type SettingsPatch,
 	useClient,
 	useContacts,
+	useCoreEvents,
 } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
 import { formatFileSize } from '@/lib/format'
@@ -58,6 +59,10 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 	useEffect(() => {
 		reload()
 	}, [reload])
+	// Admitted, delivered, dropped or expired: the list and usage follow.
+	useCoreEvents((event) => {
+		if (event.kind === 'held') reload()
+	})
 
 	const fail = (e: unknown) =>
 		toastManager.add({
@@ -144,7 +149,7 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 						})}
 					</p>
 					<progress
-						className="mt-2 h-1.5 w-full accent-primary"
+						className="mt-2 h-1.5 w-full appearance-none overflow-hidden rounded-full bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
 						value={holding.usedBytes}
 						max={settings.holdLimitBytes}
 						aria-label={t('holding.limit')}

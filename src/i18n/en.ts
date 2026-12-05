@@ -79,6 +79,7 @@ export const en = {
 	'sendScreen.routeLocal': 'On local network',
 	'sendScreen.routeDirect': 'Direct',
 	'sendScreen.routeRelay': 'Via relay',
+	'sendScreen.routeHeld': 'Kept by a holder',
 
 	// A send that stays on the relay
 	'relayHint.title': "Going through a relay, so it's slower",
@@ -155,6 +156,9 @@ export const en = {
 	'history.status.failed': 'Failed',
 	'history.status.cancelled': 'Cancelled',
 	'history.status.expired': 'Link expired',
+	'history.status.delivered': 'Delivered',
+	'history.waiting': 'Waiting to send · {count}',
+	'history.status.heldExpired': 'Expired: not delivered',
 	'history.sendAgain': 'Send again',
 	'history.showInFolder': 'Show in folder',
 
