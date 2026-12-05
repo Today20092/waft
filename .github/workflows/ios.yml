@@ -78,10 +78,7 @@ jobs:
           scripts/ios-sim.sh run "open waft://receive#ci-test" "tap 275 474" "shot link-receive"
           # A link that launches the app: waft.log shows the UI took it. The
           # Simulator doesn't draw the sheet the page opens (docs/ios.md).
-          WAFT_SETTLE=20 scripts/ios-sim.sh stop "open waft://pair#ci-cold" "tap 275 474" "shot link-cold"
-          # TEMP(waft): does input make WebKit draw the sheet? The status bar is outside the page.
-          scripts/ios-sim.sh "tap 201 15" "shot link-cold-touched"
-      - name: Receive a file
+          WAFT_SETTLE=20 scripts/ios-sim.sh stop "open waft://pair#ci-cold" "tap 275 474" "shot link-cold"      - name: Receive a file
         # A test core on the Mac shares a real file as a link; the Simulator
         # shares the Mac's network (docs/ios.md). 201 746 is Receive's button.
         # Leaving mid-Transfer: the background task should finish it, and a
