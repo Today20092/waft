@@ -32,8 +32,19 @@ export function ExternalLinks() {
 	useEffect(() => {
 		const open = (url: string | null) => {
 			if (!url) return
-			if (url.includes('pair#')) setInvite(url)
-			else navigate('/receive', { state: { link: url } })
+			const show = () => {
+				if (url.includes('pair#')) setInvite(url)
+				else navigate('/receive', { state: { link: url } })
+			}
+			// A link that launches the iOS app arrives before the page is on
+			// screen; a sheet opened then never slides in.
+			if (document.visibilityState === 'visible') show()
+			else
+				document.addEventListener('visibilitychange', function onVisible() {
+					if (document.visibilityState !== 'visible') return
+					document.removeEventListener('visibilitychange', onVisible)
+					show()
+				})
 		}
 		const stop = client.onExternalLink(open)
 		void client.takeExternalLink().then(open, () => {})

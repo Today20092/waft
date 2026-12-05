@@ -11,7 +11,10 @@ if (IS_TAURI) {
 		// TEMP(waft): why a cold-start link's sheet doesn't stay open on iOS.
 		const t0 = performance.now()
 		const at = () =>
-			`${Math.round(performance.now() - t0)}ms ${document.readyState}`
+			`${Math.round(performance.now() - t0)}ms ${document.readyState} ${document.visibilityState}`
+		document.addEventListener('visibilitychange', () => {
+			void info(`webview: visibility ${at()}`)
+		})
 		window.addEventListener('popstate', () => {
 			void info(`webview: popstate ${at()} ${JSON.stringify(history.state)}`)
 		})
