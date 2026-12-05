@@ -3498,6 +3498,29 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     }
 }
 
+/// My desktop turning holding on after my devices were shared still reaches my
+/// contacts: the device they know relays the change (found by hand, #128).
+#[tokio::test(flavor = "multi_thread")]
+async fn contacts_hear_when_my_other_device_starts_holding() {
+    let (mut b, h) = paired().await;
+    make_mine(&b, &h).await;
+    let a = Device::start("Alpha").await;
+    pair(&mut b, &a).await;
+    let (b_id, h_id) = (b.id(), h.id());
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && !d.holds))
+    })
+    .await;
+    holds(&h, true, false);
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
 /// Recipient side: my desktop holds a contact's send for my phone while it's
 /// off; the contact found it in my shared My devices.
 #[tokio::test(flavor = "multi_thread")]
