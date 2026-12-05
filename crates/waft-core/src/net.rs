@@ -148,6 +148,12 @@ impl Node {
             }
             None => self.endpoint.close().await,
         }
+        // Close the stores now, not when the last task lets go of them: a
+        // restart opens the same databases again at once.
+        let _ = self.store.shutdown().await;
+        if !self.one_store {
+            let _ = self.inbox.shutdown().await;
+        }
     }
 }
 
