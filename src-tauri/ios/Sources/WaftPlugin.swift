@@ -2,6 +2,7 @@
 // registers it and calls its commands; it reports back through the
 // `waft_ios_*` functions that ios.rs exports.
 
+import Network
 import Tauri
 import UIKit
 import UniformTypeIdentifiers
@@ -10,6 +11,9 @@ import WebKit
 
 @_silgen_name("waft_ios_foreground")
 func waftForeground(_ active: Bool)
+
+@_silgen_name("waft_ios_network_changed")
+func waftNetworkChanged()
 
 class ThemeArgs: Decodable {
   let theme: String
@@ -28,6 +32,10 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   // app setup holds the main thread waiting for them, so they never wait on it.
   private var deviceName = "iPhone"
   private var tablet = false
+  // Like WaftPlugin.kt's connectivity callback: tells the core when the
+  // network path changes (Wi-Fi to cellular, a VPN), debounced by a second.
+  private let pathMonitor = NWPathMonitor()
+  private var pathChange: DispatchWorkItem?
 
   override func load(webview: WKWebView) {
     deviceName = UIDevice.current.name
@@ -43,6 +51,18 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
       forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
     ) { _ in waftForeground(false) }
     waftForeground(UIApplication.shared.applicationState == .active)
+    var first = true
+    pathMonitor.pathUpdateHandler = { [weak self] _ in
+      // The first update is the path at start, not a change.
+      if first { first = false; return }
+      DispatchQueue.main.async {
+        self?.pathChange?.cancel()
+        let change = DispatchWorkItem { waftNetworkChanged() }
+        self?.pathChange = change
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: change)
+      }
+    }
+    pathMonitor.start(queue: DispatchQueue(label: "app.usewaft.network"))
     // Asked once at first launch, as WaftPlugin.kt does on Android; iOS shows
     // the prompt only while the answer is undecided. The local network prompt
     // comes on its own the first time Nearby looks for devices.

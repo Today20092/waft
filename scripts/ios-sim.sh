@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Waft for the iOS Simulator, run it and take screenshots. Needs a Mac
 # with Xcode; CI runs it (.github/workflows/ios.yml). Usage:
-#   scripts/ios-sim.sh build|boot|install|run|stop|shot <name>|tap <x> <y>|open <url>|logs|data
+#   scripts/ios-sim.sh build|boot|install|run|stop|home|front|shot <name>|tap <x> <y>|open <url>|logs|data
 #   (several steps in a row: scripts/ios-sim.sh boot install run "shot launch")
 # Env: WAFT_SIM=<udid> picks the Simulator (default: the first available iPhone).
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored) gets screenshots and logs.
@@ -56,6 +56,18 @@ run() {
 # Quits the app (to test a link that launches it).
 stop() {
 	xcrun simctl terminate "$(sim)" "$BUNDLE" 2>/dev/null || true
+}
+
+# Leaves the app as the Home gesture does (it keeps running in the background).
+home() {
+	idb ui button --udid "$(sim)" HOME
+	sleep "${WAFT_SETTLE:-3}"
+}
+
+# Brings the running app back without relaunching it.
+front() {
+	xcrun simctl launch "$(sim)" "$BUNDLE" >/dev/null
+	sleep "${WAFT_SETTLE:-3}"
 }
 
 shot() {

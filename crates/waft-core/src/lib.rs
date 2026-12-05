@@ -186,7 +186,8 @@ impl Core {
     }
 
     /// Tells the endpoint the network changed. Android must call this from its
-    /// connectivity callback; iroh can't see changes there itself.
+    /// connectivity callback (iroh can't see changes there itself); iOS calls
+    /// it from its path monitor so contacts reconnect at once.
     pub async fn network_changed(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake.notify_one();

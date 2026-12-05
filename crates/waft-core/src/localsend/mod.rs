@@ -123,7 +123,7 @@ impl Inner {
             version: "2.1".into(),
             device_model: Some(WAFT_MODEL.into()),
             device_type: Some(
-                if cfg!(target_os = "android") {
+                if cfg!(any(target_os = "android", target_os = "ios")) {
                     "mobile"
                 } else {
                     "desktop"

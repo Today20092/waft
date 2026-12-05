@@ -696,7 +696,11 @@ pub fn run() {
                 // dialog when it loads (Android shows one permission dialog at a time).
             }
             #[cfg(target_os = "ios")]
-            ios::set_theme(core.settings().theme);
+            {
+                // The plugin calls `core.network_changed()`.
+                ios::attach(core.clone());
+                ios::set_theme(core.settings().theme);
+            }
             app.manage(core);
             Ok(())
         })
