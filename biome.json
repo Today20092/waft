@@ -81,6 +81,10 @@
 									{
 										"group": ["@tauri-apps/**"],
 										"message": "Screens reach the shell through @/core (or a helper in @/lib), so the browser build keeps working (AGENTS.md, ADR 0003)."
+									},
+									{
+										"group": ["@/ux-prototype/**", "**/ux-prototype/**"],
+										"message": "The UX gallery ships in no build: reach it only through the lazy, import.meta.env.DEV-guarded route in src/routes/routes.tsx."
 									}
 								]
 							}

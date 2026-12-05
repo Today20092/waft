@@ -85,3 +85,6 @@ zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 jni = "0.21"
+
+[lints]
+workspace = true

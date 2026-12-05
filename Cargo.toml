@@ -9,6 +9,15 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.91"
 
+# Guardrails for every workspace crate (each opts in with `[lints] workspace = true`).
+[workspace.lints.clippy]
+# Unbuilt paths return `CoreError::Unimplemented` with a `// TODO(waft): …` note instead of panicking.
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+# Outside tests, state the invariant with `expect("why")` or return a `CoreError`.
+unwrap_used = "deny"
+
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

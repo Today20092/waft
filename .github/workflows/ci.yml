@@ -45,6 +45,14 @@ jobs:
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - 'scripts/ios*'
               - '.github/workflows/{ci,ios}.yml'
+            brand:
+              - 'docs/brand/**'
+              - 'src-tauri/icons/**'
+      - name: Brand files stay with the brand thread
+        if: github.event_name == 'pull_request' && steps.filter.outputs.brand == 'true' && !contains(github.event.pull_request.title, '(brand)')
+        run: |
+          echo "::error::This PR changes docs/brand/ or src-tauri/icons/, which the brand thread owns. Unstage them (stage explicit paths, never git add -A), or give the PR a (brand) scope, e.g. feat(brand): …"
+          exit 1
       - uses: dorny/paths-filter@v3
         id: ui
         with:
