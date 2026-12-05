@@ -54,7 +54,12 @@ impl Node {
         let secret = device_key(platform)?;
         // presets::N0 already holds the one pkarr publisher; don't add another.
         // Presence holds one control connection per contact; keep it from idling out.
-        let endpoint = Endpoint::builder(presets::N0)
+        // Tests find each other in memory, not through n0's DNS on the internet.
+        #[cfg(test)]
+        let builder = Endpoint::builder(presets::Minimal).address_lookup(test_lan::Lan);
+        #[cfg(not(test))]
+        let builder = Endpoint::builder(presets::N0);
+        let endpoint = builder
             .relay_mode(relay_mode())
             .secret_key(secret)
             .transport_config(transport())
@@ -535,6 +540,49 @@ pub(crate) mod mdns {
             endpoint_id: iroh::EndpointId,
         ) -> Option<BoxStream<std::result::Result<Item, Error>>> {
             self.current()?.resolve(endpoint_id)
+        }
+    }
+}
+
+/// One address book for every test endpoint in the process. Without it a
+/// device dialled by id alone (a contact's shared holder, a contact back on a
+/// new port) was found only through n0's DNS, on the internet, and tests
+/// timed out whenever that lookup was slow.
+#[cfg(test)]
+mod test_lan {
+    use std::sync::LazyLock;
+
+    use iroh::address_lookup::{
+        AddressLookup, AddressLookupBuilder, AddressLookupBuilderError, EndpointData, EndpointInfo,
+        Error, Item, MemoryLookup,
+    };
+    use iroh::{Endpoint, EndpointId};
+    use n0_future::boxed::BoxStream;
+
+    static BOOK: LazyLock<MemoryLookup> = LazyLock::new(MemoryLookup::new);
+
+    #[derive(Debug)]
+    pub(super) struct Lan;
+
+    #[derive(Debug)]
+    struct Entry(EndpointId);
+
+    impl AddressLookupBuilder for Lan {
+        fn into_address_lookup(
+            self,
+            endpoint: &Endpoint,
+        ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
+            Ok(Entry(endpoint.id()))
+        }
+    }
+
+    impl AddressLookup for Entry {
+        fn publish(&self, data: &EndpointData) {
+            BOOK.set_endpoint_info(EndpointInfo::from_parts(self.0, data.clone()));
+        }
+
+        fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
+            BOOK.resolve(id)
         }
     }
 }
