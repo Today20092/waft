@@ -3550,8 +3550,13 @@ async fn a_send_to_a_device_that_just_stopped_is_held() {
 
     // Romeo comes back: the holder delivers.
     let mut r = r.restart().await;
-    let got = r.incoming().await;
-    r.core.respond_to_offer(&got, true).unwrap();
+    // An offer withdrawn before the answer is offered again: take the live one.
+    let got = loop {
+        let got = r.incoming().await;
+        if r.core.respond_to_offer(&got, true).is_ok() {
+            break got;
+        }
+    };
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("late.txt"), body);
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
