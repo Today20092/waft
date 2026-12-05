@@ -29,7 +29,7 @@
 	"dependencies": {
 		"@base-ui/react": "^1.1.0",
 		"@phosphor-icons/react": "^2.1.10",
-		"@tauri-apps/api": "^2.12.5",
+		"@tauri-apps/api": "^2.13.0",
 		"@tauri-apps/plugin-clipboard-manager": "^2.5.0",
 		"@tauri-apps/plugin-log": "^2.10.2",
 		"@tauri-apps/plugin-opener": "^2.7.2",
@@ -46,7 +46,7 @@
 	"devDependencies": {
 		"@biomejs/biome": "^2.3.11",
 		"@tailwindcss/vite": "^4.1.18",
-		"@tauri-apps/cli": "^2.12.3",
+		"@tauri-apps/cli": "^2.13.0",
 		"@testing-library/react": "^16.3.0",
 		"@types/node": "^22.0.0",
 		"@types/react": "^18.2.0",

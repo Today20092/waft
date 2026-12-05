@@ -7,7 +7,7 @@ resolver = "3"
 version = "0.8.1-rc.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.91"
+rust-version = "1.92"
 
 # Guardrails for every workspace crate (each opts in with `[lints] workspace = true`).
 [workspace.lints.clippy]
