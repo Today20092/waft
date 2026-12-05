@@ -77,6 +77,9 @@ jobs:
           WAFT_SETTLE=3 scripts/ios-sim.sh "tap 275 474" "shot link-cold-3s"
           sleep 17
           scripts/ios-sim.sh "shot link-cold"
+          # TEMP(waft): does a redraw show the sheet the page already opened?
+          xcrun simctl ui booted appearance dark && sleep 3 && scripts/ios-sim.sh "shot link-cold-redraw"
+          xcrun simctl ui booted appearance light
       - name: Logs
         if: always()
         run: scripts/ios-sim.sh logs
