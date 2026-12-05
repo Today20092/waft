@@ -135,6 +135,10 @@ export const en = {
 	'incomingRequest.title': '{name} wants to send you files',
 	'incomingRequest.files': { one: '{count} file', other: '{count} files' },
 	'incomingRequest.savesTo': 'Saves to {path}',
+	'incomingRequest.insteadOf':
+		'A send for {device} is waiting. Take it here instead?',
+	'incomingRequest.leaveIt': 'Leave it',
+	'incomingRequest.takeHere': 'Take it here',
 	'incomingRequest.unverified':
 		'Not in your contacts. Anyone nearby can use any name.',
 
@@ -164,6 +168,8 @@ export const en = {
 	'outboxScreen.stale': 'Waited a week. Still send?',
 	'outboxScreen.keepTrying': 'Keep trying',
 	'outboxScreen.held': 'Held on {holder}: delivers when {name} is online',
+	'outboxScreen.heldTwice':
+		'Held on {holder} and {other}: delivers when {name} is online',
 	'outboxScreen.suggestTitle': 'Let a desktop hold sends',
 	'outboxScreen.suggestBody':
 		'Your desktop can keep sends while the other device is off, then deliver them.',
@@ -201,6 +207,7 @@ export const en = {
 	'devices.link.relay': 'Relay',
 	'devices.link.offline': 'Offline',
 	'devices.holds': 'Holds',
+	'devices.holdsCopy': 'Holds a copy',
 	'devices.holdsUsage': 'Holds · {used} of {limit} GB',
 	'devices.waiting': 'A held send waits for this device',
 	'devices.holdsSends': 'Holds sends while devices are off',
@@ -380,6 +387,7 @@ export const en = {
 	'holding.unknownDevice': 'a device you don’t know',
 	'holding.entry': 'From {from} for {to}',
 	'holding.expires': '{size} · until {date}',
+	'holding.copy': 'A copy is also on {holder}',
 	'holding.drop': 'Drop',
 	'holding.dropLabel': 'Drop the send from {from} for {to}',
 	'settingsScreen.openAtLogin': 'Open at login',

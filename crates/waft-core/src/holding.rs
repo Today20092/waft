@@ -23,7 +23,7 @@ use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::CoreEvent;
 use crate::held::{self, HELD_TAG, HeldFor, HeldSend};
-use crate::outbox::{OutboxEntry, OutboxState};
+use crate::outbox::{HeldCopy, OutboxEntry, OutboxState};
 use crate::platform::lock;
 use crate::transfer::{HandOff, Recipient, TransferOutcome, declined};
 use crate::wire::{self, HeldOutcome, HoldMsg, Reply, Request};
@@ -96,6 +96,7 @@ impl Inner {
             settings.hold_keep_days,
             settings.hold_limit_bytes,
             Some(*msg.sealed),
+            msg.also.clone(),
         );
         if admitted.is_err() {
             let reason = "full".into();
@@ -159,7 +160,18 @@ impl Inner {
         mut send: SendStream,
     ) {
         let holder = conn.remote_id().to_string();
-        if let Some(entry) = self.outbox.take_held(&holder, &root, &for_device) {
+        // From the other holder of a send kept twice: it ended there (decision 9).
+        let copy = self
+            .held
+            .list()
+            .into_iter()
+            .find(|h| h.id == root && h.for_device == for_device && h.copies.contains(&holder));
+        if copy.is_some() {
+            let removed = self.held.drop_for(&root, &for_device).unwrap_or_default();
+            held::release(&self.node.store, &removed).await;
+        }
+        let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
+        if let Some(entry) = self.outbox.take_held(&holder, &root, &for_device, last) {
             let outcome = match outcome {
                 HeldOutcome::Delivered => TransferOutcome::Completed,
                 HeldOutcome::Declined => TransferOutcome::Failed { error: declined() },
@@ -192,15 +204,43 @@ impl Inner {
     }
 
     /// Offers one held send; on its end, drops it and queues the sender's notice.
+    /// Tries the device it is for, then the recipient's others (decision 8).
     async fn deliver_held(&self, held: HeldSend) -> bool {
-        let (Ok(peer), Ok(root), Some(header)) = (
-            net::parse_id(&held.for_device),
+        let (Ok(root), Some(header)) = (
             held.id.parse::<Hash>(),
             self.held.header(&held.id, &held.for_device),
         ) else {
             return false;
         };
-        match self.offer_held(peer, root, held.size, header).await {
+        let mut ended = Err(CoreError::network("no device to offer it to"));
+        for device in self.held.devices(&held.id, &held.for_device) {
+            let Ok(peer) = net::parse_id(&device) else {
+                continue;
+            };
+            if device != held.for_device
+                && self
+                    .contacts
+                    .get(&ContactId(device.clone()))
+                    .is_some_and(|c| !c.online)
+            {
+                continue;
+            }
+            let instead = (device != held.for_device).then(|| held.for_device.clone());
+            let other = instead.is_some();
+            ended = self
+                .offer_held(peer, root, held.size, header.clone(), instead)
+                .await;
+            match ended {
+                // "Leave it for my phone": that device isn't asked again.
+                Ok(HeldOutcome::Declined) if other => {
+                    self.held.skip_device(&held.id, &held.for_device, &device);
+                    ended = Err(CoreError::network("left for the device it is for"));
+                }
+                Ok(_) => break,
+                Err(_) => {}
+            }
+        }
+        match ended {
             Ok(outcome) => {
                 let removed = self
                     .held
@@ -247,7 +287,8 @@ impl Inner {
 
     /// Holders to try for `to`, best first (decision 6): the recipient's own,
     /// the sender's own, then a contact's desktop that offers holding.
-    fn holders_for(&self, to: &Contact) -> Vec<(EndpointId, String)> {
+    /// Each comes with whether it is one of the sender's or recipient's own.
+    fn holders_for(&self, to: &Contact) -> Vec<(EndpointId, String, bool)> {
         let me = self.node.device_id();
         let contacts = self.contacts.list();
         let reachable = |c: &Contact| c.online && !c.blocked;
@@ -255,26 +296,48 @@ impl Inner {
             .devices
             .iter()
             .filter(|d| to.kind == ContactKind::Person && d.holds)
-            .map(|d| (d.id.0.clone(), d.name.clone()));
+            .map(|d| (d.id.0.clone(), d.name.clone(), true));
         let mine = contacts
             .iter()
             .filter(|c| c.kind == ContactKind::MyDevice && c.holds && reachable(c))
-            .map(|c| (c.id.0.clone(), c.name.clone()));
+            .map(|c| (c.id.0.clone(), c.name.clone(), true));
         let others = contacts
             .iter()
             .filter(|c| c.kind == ContactKind::Person && c.holds_for_contacts && reachable(c))
-            .map(|c| (c.id.0.clone(), c.name.clone()));
+            .map(|c| (c.id.0.clone(), c.name.clone(), false));
         let mut seen = HashSet::new();
         theirs
             .chain(mine)
             .chain(others)
-            .filter(|(id, _)| *id != to.id.0 && *id != me && seen.insert(id.clone()))
-            .filter_map(|(id, name)| Some((net::parse_id(&id).ok()?, name)))
+            .filter(|(id, ..)| *id != to.id.0 && *id != me && seen.insert(id.clone()))
+            .filter_map(|(id, name, own)| Some((net::parse_id(&id).ok()?, name, own)))
+            .collect()
+    }
+
+    /// The recipient's other devices, which may collect a send for `to`
+    /// (decision 8): a contact's shared My devices, or my own group.
+    fn other_devices(&self, to: &Contact) -> Vec<EndpointId> {
+        let me = self.node.device_id();
+        let ids: Vec<String> = if to.kind == ContactKind::MyDevice {
+            self.group
+                .entries()
+                .into_iter()
+                .filter(|e| e.member)
+                .map(|e| e.id)
+                .collect()
+        } else {
+            to.devices.iter().map(|d| d.id.0.clone()).collect()
+        };
+        ids.into_iter()
+            .filter(|id| *id != to.id.0 && *id != me)
+            .filter_map(|id| net::parse_id(&id).ok())
             .collect()
     }
 
     /// Seals a queued send for its offline recipient and hands it to the
-    /// first holder that takes it. Nothing to do when there's no holder.
+    /// first holder that takes it, and, when that is one of the sender's or
+    /// recipient's own, to a second own holder (decision 7). Nothing to do
+    /// when there's no holder.
     async fn hold_queued(self: &Arc<Self>, entry: OutboxEntry) -> Result<()> {
         let to = self.usable_contact(&entry.contact)?;
         let holders = self.holders_for(&to);
@@ -282,33 +345,78 @@ impl Inner {
             return Ok(());
         }
         let for_device = net::parse_id(&to.id.0)?;
+        let also = self.other_devices(&to);
         let content = self.import(&entry.items).await?;
-        let content = self.seal_content(content, &[for_device]).await?;
+        let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
+            .chain(also.iter().copied())
+            .collect();
+        let content = self.seal_content(content, &sealed_for).await?;
+        let also: Vec<String> = also.iter().map(ToString::to_string).collect();
+        let mut taken: Vec<(EndpointId, String)> = Vec::new();
         let mut full = None;
-        for (holder, name) in holders {
-            match self.hand_off(holder, &content, for_device).await {
+        for (holder, name, own) in holders {
+            // A contact's desktop keeps the only copy; a second one is own.
+            if taken.len() == 2 || (!taken.is_empty() && !own) {
+                break;
+            }
+            match self.hand_off(holder, &content, for_device, &also).await {
                 Ok(HandOff::Held) => {
-                    let state = OutboxState::Held {
-                        holder: ContactId(holder.to_string()),
-                        holder_name: name,
-                        root: content.root.to_string(),
-                    };
-                    if !self.outbox.set_held(&entry.id, state) {
-                        // Cancelled or delivered meanwhile: the copy goes too.
-                        self.cancel_held(holder, content.root.to_string(), to.id.0.clone());
+                    taken.push((holder, name));
+                    if !own {
+                        break;
                     }
-                    return Ok(());
                 }
-                Ok(HandOff::Full) => full = Some(name),
-                Ok(HandOff::Refused) => {}
+                Ok(HandOff::Full) if taken.is_empty() => full = Some(name),
+                Ok(_) => {}
                 Err(e) => log::debug!("a holder didn't take a send: {e}"),
             }
         }
-        if let Some(name) = full {
-            self.outbox.set_note(
-                &entry.id,
-                Some(format!("{name} is full, kept on this device instead")),
-            );
+        let root = content.root.to_string();
+        let Some((holder, holder_name)) = taken.first().cloned() else {
+            if let Some(name) = full {
+                self.outbox.set_note(
+                    &entry.id,
+                    Some(format!("{name} is full, kept on this device instead")),
+                );
+            }
+            return Ok(());
+        };
+        let copies = taken[1..]
+            .iter()
+            .map(|(h, name)| HeldCopy {
+                holder: ContactId(h.to_string()),
+                holder_name: name.clone(),
+            })
+            .collect();
+        let state = OutboxState::Held {
+            holder: ContactId(holder.to_string()),
+            holder_name,
+            root: root.clone(),
+            copies,
+        };
+        if !self.outbox.set_held(&entry.id, state) {
+            // Cancelled or delivered meanwhile: the copies go too.
+            for (h, _) in &taken {
+                self.cancel_held(*h, root.clone(), to.id.0.clone());
+            }
+            return Ok(());
+        }
+        if taken.len() > 1 {
+            for (h, _) in &taken {
+                let copies = taken
+                    .iter()
+                    .filter(|(o, _)| o != h)
+                    .map(|(o, _)| o.to_string())
+                    .collect();
+                let request = Request::HoldCopies {
+                    root: root.clone(),
+                    for_device: to.id.0.clone(),
+                    copies,
+                };
+                if let Err(e) = self.ask(*h, &request).await {
+                    log::debug!("a holder didn't hear of the other copy: {e}");
+                }
+            }
         }
         Ok(())
     }
@@ -378,7 +486,14 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         let mut jobs: Vec<(String, String, Job)> = Vec::new();
         for held in this.held.list() {
             let key = format!("deliver {} {}", held.id, held.for_device);
-            jobs.push((key, held.for_device.clone(), Job::Deliver(held)));
+            // The device it is for, or another of the recipient's (decision 8).
+            let device = this
+                .held
+                .devices(&held.id, &held.for_device)
+                .into_iter()
+                .find(|d| !offline(d))
+                .unwrap_or_else(|| held.for_device.clone());
+            jobs.push((key, device, Job::Deliver(held)));
         }
         for notice in this.held.notices() {
             let key = format!("notice {} {} {}", notice.to, notice.root, notice.for_device);

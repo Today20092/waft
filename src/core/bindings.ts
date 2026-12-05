@@ -379,11 +379,20 @@ export type ExternalItems_Serialize = {
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
 export type ExternalLink = string;
 
+/**  Another holder keeping a copy of a held send. */
+export type HeldCopy = {
+	holder: ContactId,
+	holderName: string,
+};
+
 /**  Whose send it is: one of the user's own devices, or a contact's. */
 export type HeldFor = "myDevices" | "contacts";
 
 /**  One send this device holds. It never knows file names or contents. */
-export type HeldSend = {
+export type HeldSend = HeldSend_Serialize | HeldSend_Deserialize;
+
+/**  One send this device holds. It never knows file names or contents. */
+export type HeldSend_Deserialize = {
 	/**  The send's root hash. */
 	id: string,
 	/**  Device ids. */
@@ -392,6 +401,22 @@ export type HeldSend = {
 	size: number,
 	expiresAtMs: number,
 	group: HeldFor,
+	/**  The other holders keeping a copy (decision 7): at most one. */
+	copies?: string[],
+};
+
+/**  One send this device holds. It never knows file names or contents. */
+export type HeldSend_Serialize = {
+	/**  The send's root hash. */
+	id: string,
+	/**  Device ids. */
+	fromDevice: string,
+	forDevice: string,
+	size: number,
+	expiresAtMs: number,
+	group: HeldFor,
+	/**  The other holders keeping a copy (decision 7): at most one. */
+	copies: string[],
 };
 
 export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
@@ -451,7 +476,7 @@ export type Holding = Holding_Serialize | Holding_Deserialize;
 export type Holding_Deserialize = {
 	/**  `false` on phones, tablets and the browser: only desktops hold. */
 	available: boolean,
-	items: HeldSend[],
+	items: HeldSend_Deserialize[],
 	usedBytes: number,
 	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
 	maxLimitBytes?: number | null,
@@ -461,7 +486,7 @@ export type Holding_Deserialize = {
 export type Holding_Serialize = {
 	/**  `false` on phones, tablets and the browser: only desktops hold. */
 	available: boolean,
-	items: HeldSend[],
+	items: HeldSend_Serialize[],
 	usedBytes: number,
 	/**  The highest storage limit allowed: free disk space. `None` when unknown. */
 	maxLimitBytes: number | null,
@@ -484,6 +509,11 @@ export type IncomingOffer_Deserialize = {
 	items: ItemSummary[],
 	/**  Who is asking; `None` for a stranger that didn't say. */
 	sender?: OfferSender_Deserialize | null,
+	/**
+	 *  A held send for another of my devices, by name: "A send for your
+	 *  phone is waiting. Take it here instead?" (ADR 0013, decision 8).
+	 */
+	insteadOf?: string | null,
 };
 
 /**
@@ -497,6 +527,11 @@ export type IncomingOffer_Serialize = {
 	items: ItemSummary[],
 	/**  Who is asking; `None` for a stranger that didn't say. */
 	sender: OfferSender_Serialize | null,
+	/**
+	 *  A held send for another of my devices, by name: "A send for your
+	 *  phone is waiting. Take it here instead?" (ADR 0013, decision 8).
+	 */
+	insteadOf: string | null,
 };
 
 /**
@@ -637,7 +672,7 @@ export type OutboxEntry_Deserialize = {
 	id: OutboxId,
 	contact: ContactId,
 	items: SendItem_Deserialize[],
-	state: OutboxState,
+	state: OutboxState_Deserialize,
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
 	waitingSinceMs?: number,
@@ -652,7 +687,7 @@ export type OutboxEntry_Serialize = {
 	id: OutboxId,
 	contact: ContactId,
 	items: SendItem_Serialize[],
-	state: OutboxState,
+	state: OutboxState_Serialize,
 	createdAtMs: number,
 	/**  When the current 7-day wait started (creation, or the last "keep"). */
 	waitingSinceMs: number,
@@ -665,7 +700,9 @@ export type OutboxEntry_Serialize = {
 
 export type OutboxId = string;
 
-export type OutboxState = 
+export type OutboxState = OutboxState_Serialize | OutboxState_Deserialize;
+
+export type OutboxState_Deserialize = 
 /**  Waiting for the contact to come online. */
 { kind: "queued" } | 
 /**  A transfer is running for this entry. */
@@ -678,7 +715,26 @@ export type OutboxState =
  */
 { kind: "held"; holder: ContactId; holderName: string; 
 /**  The sealed send's root, as the holder knows it. */
-root: string };
+root: string; 
+/**  A second holder keeping a copy (decision 7), if one took it. */
+copies?: HeldCopy[] };
+
+export type OutboxState_Serialize = 
+/**  Waiting for the contact to come online. */
+{ kind: "queued" } | 
+/**  A transfer is running for this entry. */
+{ kind: "delivering"; transfer: TransferId } | 
+/**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
+{ kind: "stale" } | 
+/**
+ *  A holder keeps it until the contact is online (ADR 0013): "Held on
+ *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
+ */
+{ kind: "held"; holder: ContactId; holderName: string; 
+/**  The sealed send's root, as the holder knows it. */
+root: string; 
+/**  A second holder keeping a copy (decision 7), if one took it. */
+copies: HeldCopy[] };
 
 /**
  *  A pairing this device must answer with `respond_to_pair_request`: someone

@@ -1438,7 +1438,7 @@ export const flows: Flow[] = [
 			],
 		],
 		counts: { today: 'No map.', proposed: 'One screen.' },
-		gaps: ['Holding (issue 128, stage 3).'],
+		gaps: ['Holder settings need the core; see the app.'],
 		states: [
 			{
 				id: 'map',
@@ -1450,6 +1450,67 @@ export const flows: Flow[] = [
 							contacts={sampleDevices}
 							onOpen={() => {}}
 						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'held',
+				label: 'Held, waiting',
+				screen: (
+					<ScreenShell title="Devices" nav="devices">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
+							contacts={sampleDevices}
+							onOpen={() => {}}
+							waiting={new Set(['iPad'])}
+							meHolds="Holds · 2.1 of 10 GB"
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'two-copies',
+				label: 'Two copies',
+				screen: (
+					<ScreenShell title="Devices" nav="devices">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
+							contacts={sampleDevices.map((c) =>
+								c.id === 'Office PC' ? { ...c, holds: true } : c
+							)}
+							onOpen={() => {}}
+							waiting={new Set(['iPad'])}
+							keeping={new Set(['Office PC'])}
+							meHolds="Holds · 2.1 of 10 GB"
+						/>
+						<StatusNotice tone="info" title="Held on MacBook and Office PC">
+							Delivers when iPad is online.
+						</StatusNotice>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'take-here',
+				label: 'Take it here?',
+				screen: (
+					<ScreenShell title="Devices" nav="devices">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={sampleDevices}
+							onOpen={() => {}}
+						/>
+						{/* The live prompt is a modal drawer; it would cover the gallery. */}
+						<StatusNotice
+							tone="info"
+							title="A send for iPad is waiting. Take it here instead?"
+						>
+							<div className="flex gap-2">
+								<Button size="sm">Take it here</Button>
+								<Button size="sm" variant="ghost">
+									Leave it
+								</Button>
+							</div>
+						</StatusNotice>
 					</ScreenShell>
 				),
 			},

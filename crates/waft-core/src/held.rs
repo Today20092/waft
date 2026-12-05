@@ -15,6 +15,9 @@ use crate::platform::{Storage, load_json, lock, save_json};
 
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
+const RECEIVED: &str = "held_received";
+/// How many held sends a recipient remembers having, to answer repeat offers.
+const RECEIVED_KEEP: usize = 500;
 pub(crate) const HELD_TAG: &str = "waft-held-";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -38,6 +41,9 @@ pub struct HeldSend {
     pub size: u64,
     pub expires_at_ms: u64,
     pub group: HeldFor,
+    /// The other holders keeping a copy (decision 7): at most one.
+    #[serde(default)]
+    pub copies: Vec<String>,
 }
 
 /// What the holder settings show.
@@ -59,6 +65,9 @@ struct Record {
     send: HeldSend,
     #[serde(default)]
     header: Option<crate::seal::Sealed>,
+    /// The recipient's other devices, which may collect it (decision 8).
+    #[serde(default)]
+    also: Vec<String>,
 }
 
 /// How a held send ended, for its sender, kept until the sender hears it.
@@ -74,16 +83,23 @@ pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
+    /// Recipient side: held sends this device already has, by root.
+    received: Mutex<Vec<String>>,
+    /// Recipient side: held sends being received now, by root.
+    receiving: Mutex<std::collections::HashSet<String>>,
 }
 
 impl HeldStore {
     pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
+        let received = load_json(storage.as_ref(), RECEIVED);
         Self {
             storage,
             items: Mutex::new(items),
             notices: Mutex::new(notices),
+            received: Mutex::new(received),
+            receiving: Mutex::default(),
         }
     }
 
@@ -103,6 +119,82 @@ impl HeldStore {
             .and_then(|r| r.header.clone())
     }
 
+    /// The devices a held send may go to: its own first, then the recipient's
+    /// others.
+    pub(crate) fn devices(&self, id: &str, for_device: &str) -> Vec<String> {
+        let items = lock(&self.items);
+        let Some(r) = items
+            .iter()
+            .find(|r| r.send.id == id && r.send.for_device == for_device)
+        else {
+            return Vec::new();
+        };
+        std::iter::once(r.send.for_device.clone())
+            .chain(r.also.iter().filter(|d| **d != r.send.for_device).cloned())
+            .collect()
+    }
+
+    /// Another of the recipient's devices said no: it isn't asked again.
+    pub(crate) fn skip_device(&self, id: &str, for_device: &str, device: &str) {
+        self.edit(id, for_device, |r| r.also.retain(|d| d != device));
+    }
+
+    /// The sender names the other holders of a send from it; false if none here.
+    pub(crate) fn set_copies(
+        &self,
+        id: &str,
+        for_device: &str,
+        from: &str,
+        copies: Vec<String>,
+    ) -> bool {
+        let theirs = self
+            .list()
+            .iter()
+            .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        theirs && self.edit(id, for_device, |r| r.send.copies = copies)
+    }
+
+    fn edit(&self, id: &str, for_device: &str, change: impl FnOnce(&mut Record)) -> bool {
+        let mut items = lock(&self.items);
+        let mut next = items.clone();
+        let Some(r) = next
+            .iter_mut()
+            .find(|r| r.send.id == id && r.send.for_device == for_device)
+        else {
+            return false;
+        };
+        change(r);
+        self.commit(&mut items, next).is_ok()
+    }
+
+    /// Recipient side: whether this device already has the held send at
+    /// `root`, or is receiving it now. Otherwise marks it as being received.
+    pub(crate) fn begin_receiving(&self, root: &str) -> Option<bool> {
+        if lock(&self.received).iter().any(|r| r == root) {
+            return Some(true);
+        }
+        if !lock(&self.receiving).insert(root.to_owned()) {
+            return Some(false);
+        }
+        None
+    }
+
+    /// Recipient side: the receive at `root` ended; `had` when it arrived whole.
+    pub(crate) fn end_receiving(&self, root: &str, had: bool) {
+        lock(&self.receiving).remove(root);
+        if !had {
+            return;
+        }
+        let mut received = lock(&self.received);
+        let mut next = received.clone();
+        next.push(root.to_owned());
+        let extra = next.len().saturating_sub(RECEIVED_KEEP);
+        next.drain(..extra);
+        if save_json(self.storage.as_ref(), RECEIVED, &next).is_ok() {
+            *received = next;
+        }
+    }
+
     /// Endings senders haven't heard yet.
     pub(crate) fn notices(&self) -> Vec<Notice> {
         lock(&self.notices).clone()
@@ -118,17 +210,24 @@ impl HeldStore {
     ) {
         let mut notices = lock(&self.notices);
         let mut next = notices.clone();
-        next.extend(
-            removed
-                .iter()
-                .filter(|h| !except.contains(&h.from_device.as_str()))
-                .map(|h| Notice {
-                    to: h.from_device.clone(),
-                    root: h.id.clone(),
-                    for_device: h.for_device.clone(),
-                    outcome,
-                }),
+        // Delivered or declined, the other copy goes too (decision 9).
+        let ended = matches!(
+            outcome,
+            crate::wire::HeldOutcome::Delivered | crate::wire::HeldOutcome::Declined
         );
+        for h in removed {
+            let copies = h.copies.iter().filter(|_| ended);
+            for to in std::iter::once(&h.from_device).chain(copies) {
+                if !except.contains(&to.as_str()) {
+                    next.push(Notice {
+                        to: to.clone(),
+                        root: h.id.clone(),
+                        for_device: h.for_device.clone(),
+                        outcome,
+                    });
+                }
+            }
+        }
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -156,6 +255,7 @@ impl HeldStore {
         keep_days: u32,
         limit: u64,
         header: Option<crate::seal::Sealed>,
+        also: Vec<String>,
     ) -> Result<HeldSend> {
         let mut items = lock(&self.items);
         if items
@@ -175,11 +275,13 @@ impl HeldStore {
             size,
             expires_at_ms: now_ms() + u64::from(keep_days) * DAY_MS,
             group,
+            copies: Vec::new(),
         };
         let mut next = items.clone();
         next.push(Record {
             send: held.clone(),
             header,
+            also,
         });
         self.commit(&mut items, next)?;
         Ok(held)
@@ -254,6 +356,7 @@ mod tests {
             7,
             10 * GB,
             None,
+            Vec::new(),
         )
     }
 

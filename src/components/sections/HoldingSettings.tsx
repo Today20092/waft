@@ -198,6 +198,11 @@ function HeldList({
 											date: new Date(h.expiresAtMs).toLocaleDateString(),
 										})}
 									</span>
+									{h.copies[0] && (
+										<span className="block text-muted-foreground text-xs">
+											{t('holding.copy', { holder: name(h.copies[0]) })}
+										</span>
+									)}
 								</span>
 								<Button
 									size="sm"

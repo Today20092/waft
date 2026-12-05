@@ -91,6 +91,7 @@ export function CorePrompts() {
 							title: itemsTitle(offer.items),
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,
+							insteadOf: offer.insteadOf ?? undefined,
 						}
 					: null
 			}

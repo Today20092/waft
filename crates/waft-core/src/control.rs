@@ -59,6 +59,16 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
         Request::HoldCancel { root, for_device } => {
             inner.on_hold_cancel(conn, root, for_device, send).await;
         }
+        Request::HoldCopies {
+            root,
+            for_device,
+            copies,
+        } => {
+            let from = conn.remote_id().to_string();
+            let mine = inner.held.set_copies(&root, &for_device, &from, copies);
+            let reply = if mine { Reply::Done } else { Reply::Refused };
+            let _ = wire::write(&mut send, &reply).await;
+        }
         Request::HeldEnded {
             root,
             for_device,

@@ -38,7 +38,7 @@
 
 **Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; never for strangers. In code: `holding`, `HeldStore`.
 
-**Held send**: a sealed send a holder keeps for one device until it is delivered, expires, or is removed; the sender's Outbox shows it as held. In code: `HeldSend`, `OutboxState::Held`.
+**Held send**: a sealed send a holder keeps for one device until it is delivered, expires, or is removed; the sender's Outbox shows it as held. In code: `HeldSend`, `OutboxState::Held`. When one of the sender's or recipient's own desktops takes it, a second own desktop keeps a copy too (`HeldSend.copies`), and another of the recipient's devices may collect it instead (`IncomingOffer.insteadOf`).
 
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 

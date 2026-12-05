@@ -47,7 +47,7 @@ pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
-pub use outbox::{OutboxEntry, OutboxId, OutboxState};
+pub use outbox::{HeldCopy, OutboxEntry, OutboxId, OutboxState};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
@@ -380,7 +380,7 @@ impl Core {
     }
 
     /// Removes an entry, cancelling its delivery if one is running, and
-    /// asking its holder to delete a held copy.
+    /// asking its holders to delete held copies.
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
         let entry = self.inner.outbox.cancel(id)?;
@@ -388,9 +388,16 @@ impl Core {
             OutboxState::Delivering { transfer } => {
                 let _ = self.inner.transfers.cancel(&transfer);
             }
-            OutboxState::Held { holder, root, .. } => {
-                if let Ok(holder) = net::parse_id(&holder.0) {
-                    self.inner.cancel_held(holder, root, entry.contact.0);
+            OutboxState::Held {
+                holder,
+                root,
+                copies,
+                ..
+            } => {
+                let holders = std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
+                for holder in holders.filter_map(|h| net::parse_id(&h.0).ok()) {
+                    self.inner
+                        .cancel_held(holder, root.clone(), entry.contact.0.clone());
                 }
             }
             _ => {}
