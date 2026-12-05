@@ -72,3 +72,6 @@ tempfile = "3"
 tokio-websockets = { version = "0.13", default-features = false, features = ["server", "sha1_smol"] }
 # Logs for the by-hand Wormhole interop tests (`--ignored`).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[lints]
+workspace = true

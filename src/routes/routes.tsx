@@ -50,6 +50,7 @@ export const router = createBrowserRouter([
 				{
 					path: '/__ux',
 					lazy: async () => ({
+						// biome-ignore lint/style/noRestrictedImports: the gallery's one entry, lazy and DEV-only.
 						Component: (await import('@/ux-prototype/UxGallery')).default,
 					}),
 				},

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Everything CI's ci.yml checks, in one command: green here means green CI (bar the phone builds).
+#   pnpm check:all
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+# ring needs clang for wasm; CI's Linux runner has it on PATH.
+llvm="C:/Program Files/LLVM/bin"
+if [[ -d $llvm ]]; then
+	export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-$llvm/clang.exe}"
+	export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$llvm/llvm-ar.exe}"
+fi
+
+step() { printf '\n== %s\n' "$*"; "$@"; }
+
+step pnpm lint
+step pnpm typecheck
+step pnpm test
+step cargo fmt --all --check
+step cargo clippy --workspace --all-targets -- -D warnings
+step cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings
+step cargo test -p waft-core
+step cargo test -p waft
+step pnpm bindings
+step git diff --exit-code src/core/bindings.ts
+for pkg in site services/api; do
+	step pnpm -C "$pkg" check
+	step pnpm -C "$pkg" test
+done
+printf '\nAll checks passed.\n'
