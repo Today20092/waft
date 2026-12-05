@@ -32,7 +32,6 @@ pub struct SharedDevice {
     pub name: String,
     pub device_kind: DeviceKind,
     /// The device keeps sends for its owner while their other devices are off.
-    /// TODO(waft): set once holding exists (issue #128, stage 3).
     pub holds: bool,
 }
 
@@ -116,7 +115,7 @@ impl Group {
         lock(&self.entries).clone()
     }
 
-    fn is_member(&self, id: &str) -> bool {
+    pub(crate) fn is_member(&self, id: &str) -> bool {
         lock(&self.entries).iter().any(|e| e.id == id && e.member)
     }
 
@@ -271,6 +270,12 @@ impl Inner {
                     .update(&c.id, |c| c.kind = ContactKind::Person);
             }
         }
+        // A device removed from the group: what this device holds for it goes.
+        for entry in self.group.entries() {
+            if !entry.member && changed.contains(&entry.id) {
+                self.drop_held_device(&entry.id);
+            }
+        }
         if added {
             // A device met through the group: dial it now, not on the next tick.
             self.contacts.wake.notify_one();
@@ -292,7 +297,7 @@ impl Inner {
             id: ContactId(self.node.device_id()),
             name: self.device_name(),
             device_kind: self.platform.device_kind(),
-            holds: false,
+            holds: self.profile().holds_mine,
         };
         let mine = self
             .contacts
@@ -307,12 +312,12 @@ impl Inner {
                     c.own_name
                 },
                 device_kind: c.device_kind,
-                holds: false,
+                holds: c.holds,
             });
         std::iter::once(me).chain(mine).collect()
     }
 
-    fn share_with_contacts(self: &Arc<Self>) {
+    pub(crate) fn share_with_contacts(self: &Arc<Self>) {
         for c in self.contacts.list() {
             if c.kind == ContactKind::Person && c.online && !c.blocked {
                 self.send_to(&c.id, Request::SharedDevices(self.shared_devices()));

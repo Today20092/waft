@@ -779,6 +779,7 @@ async fn raw_offer_stream(
         addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
         profile,
         sealed: None,
+        held: false,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -2118,6 +2119,9 @@ fn profile(name: &str) -> wire::Profile {
         name: name.into(),
         kind: DeviceKind::Computer,
         photo: None,
+        seals: false,
+        holds_mine: false,
+        holds_contacts: false,
     }
 }
 
@@ -3380,4 +3384,322 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
     a.core.shutdown().await;
     b.core.shutdown().await;
     c.core.shutdown().await;
+}
+
+// Holding (ADR 0013)
+
+fn holds(d: &Device, mine: bool, contacts: bool) {
+    d.core
+        .patch_settings(SettingsPatch {
+            hold_for_my_devices: Some(mine),
+            hold_for_contacts: Some(contacts),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+async fn seen_offline(a: &Device, id: &ContactId) {
+    a.until(|core| contact_of(core, id).is_some_and(|c| !c.online))
+        .await;
+}
+
+/// `a` sends `name` to `to`, who is offline, and waits until a holder has it.
+async fn send_held(a: &mut Device, to: &ContactId, name: &str, body: &[u8]) -> OutboxEntry {
+    let sent = a
+        .core
+        .send(
+            vec![a.file(name, body)],
+            vec![Recipient::Contact { id: to.clone() }],
+        )
+        .await
+        .unwrap();
+    let [entry] = &sent.queued[..] else {
+        panic!("one entry queued: {sent:?}")
+    };
+    let held = |core: &Core| {
+        core.outbox()
+            .into_iter()
+            .find(|e| e.id == entry.id && matches!(e.state, OutboxState::Held { .. }))
+    };
+    a.until(|core| held(core).is_some()).await;
+    held(&a.core).unwrap()
+}
+
+/// Waits for `a`'s Outbox to empty; the newest History row's outcome.
+async fn held_ended(a: &Device, to: &ContactId) -> TransferOutcome {
+    a.until(|core| core.outbox().is_empty()).await;
+    let row = a.core.history().into_iter().next().unwrap();
+    assert_eq!(row.recipients, vec![Recipient::Contact { id: to.clone() }]);
+    assert_eq!(row.direction, Direction::Send);
+    row.outcome
+}
+
+fn failed_with(outcome: TransferOutcome, words: &str) {
+    match outcome {
+        TransferOutcome::Failed { error } => assert!(error.to_string().contains(words), "{error}"),
+        other => panic!("not failed: {other:?}"),
+    }
+}
+
+/// Sender side: my desktop holds what I send until the recipient is online;
+/// it never reads it, and drops it once delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
+    let (mut a, h) = paired().await;
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    let body = b"held while you were away";
+    let entry = send_held(&mut a, &r_id, "away.txt", body).await;
+    let OutboxState::Held {
+        holder,
+        holder_name,
+        ..
+    } = &entry.state
+    else {
+        unreachable!()
+    };
+    assert_eq!((holder, holder_name.as_str()), (&h_id, "Bravo"));
+    // The holder knows who and how much, never names or contents.
+    let held = h.core.holding().await.items;
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        (&held[0].from_device, &held[0].for_device),
+        (&a_id.0, &r_id.0)
+    );
+    let hi = &h.core.inner;
+    let plain = hi.node.store.blobs().has(iroh_blobs::Hash::new(body)).await;
+    assert!(!plain.unwrap(), "the holder has the plaintext");
+    let header = hi.held.header(&held[0].id, &r_id.0).unwrap();
+    assert!(crate::seal::open(hi.node.endpoint.secret_key(), &header).is_err());
+
+    // Romeo comes back: the holder delivers, with Alpha's trust.
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("away.txt"), body);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Recipient side: my desktop holds a contact's send for my phone while it's
+/// off; the contact found it in my shared My devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_desktop_holds_sends_for_my_phone_while_it_is_off() {
+    let (mut b, h) = paired().await;
+    holds(&h, true, false);
+    let h_id = h.id();
+    b.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    make_mine(&b, &h).await;
+    let mut a = Device::start("Alpha").await;
+    pair(&mut b, &a).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    b.core.set_contact_trusted(&a_id, true).unwrap();
+    b.core.shutdown().await;
+    seen_offline(&a, &b_id).await;
+
+    let entry = send_held(&mut a, &b_id, "for-phone.txt", b"from a friend").await;
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    let mut b = b.restart().await;
+    let got = b.incoming().await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.downloaded("for-phone.txt"), b"from a friend");
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Completed);
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// For contacts: a contact's desktop holds my send to anyone; the recipient
+/// is asked, as for a direct send from me.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contacts_desktop_holds_my_send_for_anyone() {
+    let (mut a, h) = paired().await;
+    holds(&h, false, true);
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    send_held(&mut a, &r_id, "hi.txt", b"hello").await;
+    let mut r = r.restart().await;
+    // Not trusted: Romeo is asked, naming Alpha (the signer), not the holder.
+    let offer = r
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
+    assert_eq!(offer.items[0].name, "hi.txt");
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("hi.txt"), b"hello");
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A held send that is cancelled, dropped, expired, or whose recipient the
+/// holder removes is deleted, and its sender is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
+    let (mut b, h) = paired().await;
+    holds(&h, true, false);
+    let h_id = h.id();
+    b.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    make_mine(&b, &h).await;
+    let mut a = Device::start("Alpha").await;
+    pair(&mut b, &a).await;
+    let b_id = b.id();
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    b.core.shutdown().await;
+    seen_offline(&a, &b_id).await;
+    let held_here = |n: usize| move |core: &Core| core.inner.held.list().len() == n;
+
+    // Cancelled by the sender: the holder deletes it.
+    let entry = send_held(&mut a, &b_id, "one.txt", b"1").await;
+    h.until(held_here(1)).await;
+    a.core.cancel_outbox(&entry.id).unwrap();
+    h.until(held_here(0)).await;
+
+    // Dropped by the holder.
+    send_held(&mut a, &b_id, "two.txt", b"2").await;
+    let id = h.core.holding().await.items[0].id.clone();
+    h.core.drop_held(id).await.unwrap();
+    failed_with(held_ended(&a, &b_id).await, "the holder removed it");
+
+    // Kept past its time.
+    send_held(&mut a, &b_id, "three.txt", b"3").await;
+    h.core.inner.expire_held(u64::MAX).await;
+    h.until(held_here(0)).await;
+    failed_with(held_ended(&a, &b_id).await, "Expired: not delivered");
+
+    // The phone leaves My devices: what the desktop held for it goes.
+    send_held(&mut a, &b_id, "four.txt", b"4").await;
+    h.core.set_contact_kind(&b_id, ContactKind::Person).unwrap();
+    h.until(held_here(0)).await;
+    failed_with(held_ended(&a, &b_id).await, "the holder removed it");
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A holder refuses strangers, sends its switches don't cover, and a send
+/// that doesn't fit, which the sender then keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_refuses_strangers_switched_off_groups_and_sends_that_dont_fit() {
+    let (mut a, h) = paired().await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let stranger = Device::start("Sierra").await;
+    let (h_key, r_key) = (
+        net::parse_id(&h.id().0).unwrap(),
+        net::parse_id(&r.id().0).unwrap(),
+    );
+    let sealed = |d: &Device| {
+        let inner = d.core.inner.clone();
+        // A new file each time: rewriting one a send still reads in place races it.
+        let item = d.file(&format!("{}.txt", TransferId::random().0), b"x");
+        async move {
+            let content = inner.import(&[item]).await.unwrap();
+            inner.seal_content(content, &[r_key]).await.unwrap()
+        }
+    };
+    let ask = |d: &Device, content| {
+        let inner = d.core.inner.clone();
+        // A stranger finds the holder over mDNS, which may take a moment.
+        async move {
+            tokio::time::timeout(WAIT, async {
+                loop {
+                    if let Ok(answer) = inner.hand_off(h_key, &content, r_key).await {
+                        return answer;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            })
+            .await
+            .expect("the holder answers")
+        }
+    };
+    use crate::transfer::HandOff;
+    // Switches off: a contact is refused.
+    assert_eq!(ask(&a, sealed(&a).await).await, HandOff::Refused);
+    // On for contacts: a stranger still is.
+    holds(&h, true, true);
+    assert_eq!(
+        ask(&stranger, sealed(&stranger).await).await,
+        HandOff::Refused
+    );
+    assert!(h.core.inner.held.list().is_empty());
+
+    // Full: refused, nothing older dropped, and the sender keeps the send.
+    let limit = h.core.settings().hold_limit_bytes;
+    h.core
+        .inner
+        .held
+        .admit(
+            "old".into(),
+            "x".into(),
+            "y".into(),
+            limit,
+            HeldFor::Contacts,
+            7,
+            limit,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ask(&a, sealed(&a).await).await, HandOff::Full);
+    assert_eq!(h.core.inner.held.list().len(), 1);
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    a.core
+        .send(
+            vec![a.file("big.txt", b"big")],
+            vec![Recipient::Contact { id: r_id }],
+        )
+        .await
+        .unwrap();
+    a.until(|core| {
+        core.outbox().iter().any(|e| {
+            e.state == OutboxState::Queued
+                && e.note.as_deref() == Some("Bravo is full, kept on this device instead")
+        })
+    })
+    .await;
+    for d in [a, h, r, stranger] {
+        d.core.shutdown().await;
+    }
 }

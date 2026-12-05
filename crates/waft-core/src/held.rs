@@ -14,6 +14,7 @@ use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
 
 const KEY: &str = "held";
+const NOTICES: &str = "held_notices";
 pub(crate) const HELD_TAG: &str = "waft-held-";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -51,32 +52,100 @@ pub struct Holding {
     pub max_limit_bytes: Option<u64>,
 }
 
+/// A held send and its sealed header, which the recipient needs to open it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    send: HeldSend,
+    #[serde(default)]
+    header: Option<crate::seal::Sealed>,
+}
+
+/// How a held send ended, for its sender, kept until the sender hears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Notice {
+    pub to: String,
+    pub root: String,
+    pub for_device: String,
+    pub outcome: crate::wire::HeldOutcome,
+}
+
 pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
-    items: Mutex<Vec<HeldSend>>,
+    items: Mutex<Vec<Record>>,
+    notices: Mutex<Vec<Notice>>,
 }
 
 impl HeldStore {
     pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
         let items = load_json(storage.as_ref(), KEY);
+        let notices = load_json(storage.as_ref(), NOTICES);
         Self {
             storage,
             items: Mutex::new(items),
+            notices: Mutex::new(notices),
         }
     }
 
     pub(crate) fn list(&self) -> Vec<HeldSend> {
-        lock(&self.items).clone()
+        lock(&self.items).iter().map(|r| r.send.clone()).collect()
     }
 
     pub(crate) fn used(&self) -> u64 {
-        lock(&self.items).iter().map(|h| h.size).sum()
+        lock(&self.items).iter().map(|r| r.send.size).sum()
+    }
+
+    /// The sealed header of a held send, to offer it with.
+    pub(crate) fn header(&self, id: &str, for_device: &str) -> Option<crate::seal::Sealed> {
+        lock(&self.items)
+            .iter()
+            .find(|r| r.send.id == id && r.send.for_device == for_device)
+            .and_then(|r| r.header.clone())
+    }
+
+    /// Endings senders haven't heard yet.
+    pub(crate) fn notices(&self) -> Vec<Notice> {
+        lock(&self.notices).clone()
+    }
+
+    /// Keeps one notice for each of `removed`'s senders, unless one of
+    /// `except` is the sender (it removed the send itself, or was removed).
+    pub(crate) fn tell(
+        &self,
+        removed: &[HeldSend],
+        outcome: crate::wire::HeldOutcome,
+        except: &[&str],
+    ) {
+        let mut notices = lock(&self.notices);
+        let mut next = notices.clone();
+        next.extend(
+            removed
+                .iter()
+                .filter(|h| !except.contains(&h.from_device.as_str()))
+                .map(|h| Notice {
+                    to: h.from_device.clone(),
+                    root: h.id.clone(),
+                    for_device: h.for_device.clone(),
+                    outcome,
+                }),
+        );
+        if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
+            *notices = next;
+        }
+    }
+
+    /// The sender heard `notice`.
+    pub(crate) fn told(&self, notice: &Notice) {
+        let mut notices = lock(&self.notices);
+        let next: Vec<_> = notices.iter().filter(|n| *n != notice).cloned().collect();
+        if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
+            *notices = next;
+        }
     }
 
     /// Records a send to hold for `keep_days`, or refuses it when it would pass
     /// `limit` bytes. Nothing already held is ever dropped to make room.
-    // TODO(waft): stage 3 hand-off calls this before accepting the data.
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn admit(
         &self,
         id: String,
@@ -86,15 +155,16 @@ impl HeldStore {
         group: HeldFor,
         keep_days: u32,
         limit: u64,
+        header: Option<crate::seal::Sealed>,
     ) -> Result<HeldSend> {
         let mut items = lock(&self.items);
         if items
             .iter()
-            .any(|h| h.id == id && h.for_device == for_device)
+            .any(|r| r.send.id == id && r.send.for_device == for_device)
         {
             return Err(CoreError::invalid("this send is already held"));
         }
-        let used: u64 = items.iter().map(|h| h.size).sum();
+        let used: u64 = items.iter().map(|r| r.send.size).sum();
         if used.saturating_add(size) > limit {
             return Err(CoreError::invalid("Desktop is full"));
         }
@@ -107,7 +177,10 @@ impl HeldStore {
             group,
         };
         let mut next = items.clone();
-        next.push(held.clone());
+        next.push(Record {
+            send: held.clone(),
+            header,
+        });
         self.commit(&mut items, next)?;
         Ok(held)
     }
@@ -122,22 +195,26 @@ impl HeldStore {
         self.remove(|h| h.id == id)
     }
 
-    /// Drops everything held for or from a device removed from My devices (decision 9).
-    #[allow(dead_code)]
+    /// Drops one send held for one device (delivered, declined, cancelled).
+    pub(crate) fn drop_for(&self, id: &str, for_device: &str) -> Result<Vec<HeldSend>> {
+        self.remove(|h| h.id == id && h.for_device == for_device)
+    }
+
+    /// Drops everything held for or from a removed device or contact (decision 9).
     pub(crate) fn drop_device(&self, device: &str) -> Result<Vec<HeldSend>> {
         self.remove(|h| h.for_device == device || h.from_device == device)
     }
 
     fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Vec<HeldSend>> {
         let mut items = lock(&self.items);
-        let (removed, kept): (Vec<_>, Vec<_>) = items.iter().cloned().partition(|h| gone(h));
+        let (removed, kept): (Vec<_>, Vec<_>) = items.iter().cloned().partition(|r| gone(&r.send));
         if !removed.is_empty() {
             self.commit(&mut items, kept)?;
         }
-        Ok(removed)
+        Ok(removed.into_iter().map(|r| r.send).collect())
     }
 
-    fn commit(&self, items: &mut Vec<HeldSend>, next: Vec<HeldSend>) -> Result<()> {
+    fn commit(&self, items: &mut Vec<Record>, next: Vec<Record>) -> Result<()> {
         save_json(self.storage.as_ref(), KEY, &next)?;
         *items = next;
         Ok(())
@@ -176,6 +253,7 @@ mod tests {
             HeldFor::MyDevices,
             7,
             10 * GB,
+            None,
         )
     }
 

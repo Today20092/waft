@@ -173,6 +173,13 @@ fn wrap(shared: MontgomeryPoint, eph: &[u8; 32], recipient: &[u8; 32]) -> Result
     ))
 }
 
+impl Sealed {
+    /// The device that signed it, as it claims; [`open`] checks it.
+    pub(crate) fn sender(&self) -> EndpointId {
+        self.sender
+    }
+}
+
 /// Opens a header sealed to `me`, checking the sender's signature.
 pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
     let mine = me.public().as_verifying_key().to_montgomery();

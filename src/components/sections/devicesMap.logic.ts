@@ -27,6 +27,8 @@ export interface MapCard {
 	/** How this device is linked to this one; none for a device met only through a list. */
 	link?: LinkState
 	holds?: boolean
+	/** A held send waits for this device. */
+	waiting?: boolean
 	/** Folded contacts: how many devices are inside. */
 	count?: number
 	me?: boolean
@@ -110,13 +112,16 @@ export function layoutMap({
 	open,
 	width,
 	labels,
+	waiting = new Set(),
 }: {
-	me: { id: string; name: string; kind: DeviceKind }
+	me: { id: string; name: string; kind: DeviceKind; holds?: boolean }
 	contacts: Contact[]
 	/** Person keys unfolded by the user. */
 	open: ReadonlySet<string>
 	width: number
 	labels: { myDevices: string }
+	/** Device ids a held send waits for. */
+	waiting?: ReadonlySet<string>
 }): MapLayout {
 	const visible = contacts.filter((c) => !c.blocked)
 	const mine = visible.filter((c) => c.kind === 'myDevice')
@@ -139,13 +144,15 @@ export function layoutMap({
 				open: true,
 			},
 			cards: [
-				{ key: me.id, name: me.name, kind: me.kind, me: true },
+				{ key: me.id, name: me.name, kind: me.kind, me: true, holds: me.holds },
 				...mine.map((c) => ({
 					key: c.id,
 					name: c.name,
 					kind: c.deviceKind,
 					contactId: c.id,
 					link: linkOf(c),
+					holds: c.holds,
+					waiting: waiting.has(c.id),
 				})),
 			],
 		},
@@ -165,13 +172,15 @@ export function layoutMap({
 						kind: c.deviceKind,
 						contactId: c.id,
 						link: linkOf(c),
-						holds: false,
+						holds: c.holdsForContacts,
+						waiting: waiting.has(c.id),
 					})),
 					...p.others.map((d) => ({
 						key: d.id,
 						name: d.name,
 						kind: d.deviceKind,
 						holds: d.holds,
+						waiting: waiting.has(d.id),
 						contactId: first.id,
 					})),
 				]
@@ -183,7 +192,12 @@ export function layoutMap({
 						contactId: first.id,
 						link: best,
 						count: p.contacts.length + p.others.length,
-						holds: p.others.some((d) => d.holds),
+						holds:
+							p.others.some((d) => d.holds) ||
+							p.contacts.some((c) => c.holdsForContacts),
+						waiting: [...p.contacts, ...p.others].some((d) =>
+							waiting.has(d.id)
+						),
 					},
 				]
 		drafts.push({

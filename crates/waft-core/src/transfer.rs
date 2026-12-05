@@ -42,6 +42,7 @@ mod content;
 mod status;
 mod store;
 mod target;
+pub(crate) use carrier::iroh::HandOff;
 use carrier::iroh::RECEIVER_CANCELLED;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
@@ -1003,16 +1004,24 @@ impl Inner {
     ) -> Option<CheckedOffer> {
         let contact = self.contacts.get(&ContactId(peer.to_string()));
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
+        // A held send (ADR 0013) is the signer's: who that is comes from its header.
+        let held = offer.held;
         let from = match &contact {
-            Some(c) if !c.blocked => Recipient::Contact { id: c.id.clone() },
-            None if visible && self.nearby.lists(peer) => Recipient::Nearby {
+            Some(c) if c.blocked => None,
+            _ if held => None,
+            Some(c) => Some(Recipient::Contact { id: c.id.clone() }),
+            None if visible && self.nearby.lists(peer) => Some(Recipient::Nearby {
                 device_id: peer.to_string(),
-            },
-            _ => {
-                log::warn!("offer refused: not from a contact or a listed Nearby device");
-                return None;
-            }
+            }),
+            None => None,
         };
+        if from.is_none() && (!held || contact.as_ref().is_some_and(|c| c.blocked)) {
+            log::warn!("offer refused: not from a contact or a listed Nearby device");
+            return None;
+        }
+        if held && offer.sealed.is_none() {
+            return None;
+        }
         // The fallback address must be the device we're talking to.
         if offer.addr.id != peer {
             return None;
@@ -1022,7 +1031,7 @@ impl Inner {
             .items
             .iter()
             .all(|i| !i.name.contains('/') && safe_relative_path(&i.name).is_ok());
-        if offer.items.is_empty() || !named_safely {
+        if (offer.items.is_empty() && !held) || !named_safely {
             return None;
         }
         let listed = async {
@@ -1038,16 +1047,32 @@ impl Inner {
             .await
             .inspect_err(|e| log::warn!("offer refused: couldn't read its list of files: {e}"))
             .ok()?;
-        // Sent directly, a sealed send must be the sender's own.
-        if opened.as_ref().is_some_and(|o| o.sender != peer) {
-            log::warn!("offer refused: sealed by another device");
-            return None;
-        }
+        // Sent directly, a sealed send must be the sender's own; held, its
+        // signer must be a contact, whose rules then apply.
+        let (from, contact) = match (from, &opened) {
+            (Some(_), Some(o)) if o.sender != peer => {
+                log::warn!("offer refused: sealed by another device");
+                return None;
+            }
+            (Some(from), _) => (from, contact),
+            (None, Some(o)) => {
+                let Some(c) = self
+                    .contacts
+                    .get(&ContactId(o.sender.to_string()))
+                    .filter(|c| !c.blocked)
+                else {
+                    log::warn!("offer refused: held for someone who isn't a contact");
+                    return None;
+                };
+                (Recipient::Contact { id: c.id.clone() }, Some(c))
+            }
+            (None, None) => return None,
+        };
         // What arrives (ciphertext, when sealed) and what the person sees.
         let (_, total) = top_level(files.iter().map(|(n, s)| (n.as_str(), *s)))?;
         let shown = opened.as_ref().map_or(&files, |o| &o.files);
         let (items, _) = top_level(shown.iter().map(|(n, s)| (n.as_str(), *s)))?;
-        if items != offer.items {
+        if !held && items != offer.items {
             log::warn!("offer refused: its list of files doesn't match what it holds");
             return None;
         }
@@ -1209,6 +1234,35 @@ impl Inner {
             items,
             cancel,
         })
+    }
+
+    /// A held send ended (ADR 0013): History gets its row, as a send to `to`.
+    pub(crate) fn record_held_end(
+        &self,
+        items: Vec<SendItem>,
+        to: Recipient,
+        outcome: TransferOutcome,
+    ) {
+        let id = TransferId::random();
+        let summaries = items
+            .iter()
+            .map(|i| ItemSummary {
+                name: i.name.clone(),
+                size: i.size,
+            })
+            .collect();
+        self.history.remember_sources(&id, items);
+        self.remember_peer_name(&id, std::slice::from_ref(&to));
+        self.transfers.change(
+            &id,
+            TransferChange::Started {
+                direction: Direction::Send,
+                items: summaries,
+                recipients: vec![to],
+            },
+        );
+        self.transfers
+            .change(&id, TransferChange::Finished { outcome });
     }
 
     /// Tells History who a one-device transfer is with, by name, while the

@@ -40,9 +40,15 @@ export function DevicesMap({
 	me,
 	contacts,
 	onOpen,
+	waiting,
+	meHolds,
 }: {
-	me: { id: string; name: string; kind: DeviceKind }
+	me: { id: string; name: string; kind: DeviceKind; holds?: boolean }
 	contacts: Contact[]
+	/** Device ids a held send waits for. */
+	waiting?: ReadonlySet<string>
+	/** This device's badge, with its use: "Holds · 2.1 of 10 GB". */
+	meHolds?: string
 	onOpen: (contactId: string) => void
 }) {
 	const { t } = useTranslation()
@@ -66,6 +72,7 @@ export function DevicesMap({
 		open,
 		width: Math.max(width, CARD_W + 24),
 		labels: { myDevices: t('contacts.myDevices') },
+		waiting,
 	})
 	const toggle = (key: string) =>
 		setOpen((now) => {
@@ -132,7 +139,8 @@ export function DevicesMap({
 								card={c}
 								linkLabel={linkLabel}
 								meLabel={t('contacts.thisDevice')}
-								holdsLabel={t('devices.holds')}
+								holdsLabel={c.me && meHolds ? meHolds : t('devices.holds')}
+								waitingLabel={t('devices.waiting')}
 								countLabel={
 									c.count != null ? t('devices.count', { count: c.count }) : ''
 								}
@@ -177,6 +185,7 @@ function Card({
 	linkLabel,
 	meLabel,
 	holdsLabel,
+	waitingLabel,
 	countLabel,
 	onClick,
 }: {
@@ -184,6 +193,7 @@ function Card({
 	linkLabel: (s: LinkState) => string
 	meLabel: string
 	holdsLabel: string
+	waitingLabel: string
 	countLabel: string
 	onClick: () => void
 }) {
@@ -205,7 +215,14 @@ function Card({
 					{holdsLabel}
 				</span>
 			)}
-			{/* TODO(waft): a dot when a held send waits here (issue 128, stage 3). */}
+			{card.waiting && (
+				<span
+					role="img"
+					aria-label={waitingLabel}
+					title={waitingLabel}
+					className="absolute top-2 left-2 size-2 rounded-full bg-primary"
+				/>
+			)}
 		</>
 	)
 	const className = cn(

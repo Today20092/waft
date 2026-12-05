@@ -163,6 +163,11 @@ export const en = {
 	'outboxScreen.sendingSoon': 'Sending now',
 	'outboxScreen.stale': 'Waited a week. Still send?',
 	'outboxScreen.keepTrying': 'Keep trying',
+	'outboxScreen.held': 'Held on {holder}: delivers when {name} is online',
+	'outboxScreen.suggestTitle': 'Let a desktop hold sends',
+	'outboxScreen.suggestBody':
+		'Your desktop can keep sends while the other device is off, then deliver them.',
+	'outboxScreen.suggestOpen': 'Hold sends',
 	'sender.unfinished.discard': 'Discard',
 	'sender.unfinished.noDevice': 'Removed contact',
 
@@ -196,6 +201,9 @@ export const en = {
 	'devices.link.relay': 'Relay',
 	'devices.link.offline': 'Offline',
 	'devices.holds': 'Holds',
+	'devices.holdsUsage': 'Holds · {used} of {limit} GB',
+	'devices.waiting': 'A held send waits for this device',
+	'devices.holdsSends': 'Holds sends while devices are off',
 	'devices.count': { one: '{count} device', other: '{count} devices' },
 	'devices.askTitle': '{name} says it’s your device',
 	'devices.askBody':

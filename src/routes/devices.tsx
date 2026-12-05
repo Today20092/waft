@@ -1,18 +1,27 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { DevicesMap } from '@/components/sections/DevicesMap'
+import { HoldingSettings, toGb } from '@/components/sections/HoldingSettings'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
-import { errorMessage, useClient, useContacts, useMyDevice } from '@/core'
+import {
+	errorMessage,
+	type Holding,
+	useClient,
+	useContacts,
+	useMyDevice,
+	useOutbox,
+	useSettings,
+} from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
 import { ContactDetailPage } from './contacts'
 
 /**
- * My devices and everyone I send to, as a map. Holder settings join it on
- * desktops in issue 128 stage 3.
+ * My devices and everyone I send to, as a map; below it, on desktops, the
+ * holder settings (issue 128).
  */
 export function DevicesPage({
 	onSend,
@@ -23,6 +32,13 @@ export function DevicesPage({
 	const client = useClient()
 	const contacts = useContacts().data ?? []
 	const me = useMyDevice()
+	const settings = useSettings().data
+	const outbox = useOutbox().data ?? []
+	const [holding, setHolding] = useState<Holding>()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed setting changes what is held and its badge.
+	useEffect(() => {
+		client.holding().then(setHolding, () => {})
+	}, [client, settings])
 	const [openId, setOpenId] = useState<string | null>(null)
 	const closeDetail = useRef({ close: () => setOpenId(null) })
 	const open = contacts.find((c) => c.id === openId)
@@ -41,6 +57,15 @@ export function DevicesPage({
 	const asking = contacts.filter(
 		(c) => c.myDeviceRequest === 'received' && !c.blocked
 	)
+	const holds =
+		!!holding?.available &&
+		!!settings &&
+		(settings.holdForMyDevices || settings.holdForContacts)
+	// Where a held send waits: what this desktop holds, and what I sent that a holder keeps.
+	const waiting = new Set([
+		...(holding?.items.map((h) => h.forDevice) ?? []),
+		...outbox.filter((e) => e.state.kind === 'held').map((e) => e.contact),
+	])
 	const answer = (id: string, yes: boolean) =>
 		void client
 			.setContactKind(id, yes ? 'myDevice' : 'person')
@@ -83,12 +108,29 @@ export function DevicesPage({
 						id: me.id,
 						name: me.name,
 						kind: IS_WEB ? 'browser' : IS_MOBILE ? 'phone' : 'computer',
+						holds,
 					}}
 					contacts={contacts}
 					onOpen={setOpenId}
+					waiting={waiting}
+					meHolds={
+						holds && holding && settings
+							? t('devices.holdsUsage', {
+									used: toGb(holding.usedBytes),
+									limit: toGb(settings.holdLimitBytes),
+								})
+							: undefined
+					}
 				/>
 			)}
-			{/* TODO(waft): holder settings on desktops (issue 128, stage 3). */}
+			{settings && holding?.available && (
+				<section id="holding" className="flex flex-col gap-2">
+					<h2 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
+						{t('holding.title')}
+					</h2>
+					<HoldingSettings settings={settings} />
+				</section>
+			)}
 		</ScreenShell>
 	)
 }
