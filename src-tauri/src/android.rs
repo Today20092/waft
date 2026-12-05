@@ -488,3 +488,20 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeVpnTakesLan(
 ) {
     VPN_TAKES_LAN.store(takes != 0, Ordering::Relaxed);
 }
+
+/// Notifications and the local network, as Android allows them now.
+pub fn permissions() -> waft_core::Result<crate::permissions::Permissions> {
+    call("permissions", ())
+}
+
+#[derive(Serialize)]
+struct PermissionArgs {
+    permission: crate::permissions::Permission,
+}
+
+/// The system dialog, or Android's settings page once the dialog can't show.
+pub fn ask_permission(
+    permission: crate::permissions::Permission,
+) -> waft_core::Result<crate::permissions::Permissions> {
+    call("askPermission", PermissionArgs { permission })
+}

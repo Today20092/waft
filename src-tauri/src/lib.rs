@@ -10,6 +10,7 @@ mod firewall;
 #[cfg(target_os = "ios")]
 mod ios;
 mod notification_text;
+mod permissions;
 mod platform;
 #[cfg(desktop)]
 mod tray;
@@ -442,6 +443,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::firewall_blocks_waft,
             firewall::allow_through_firewall,
             firewall::open_firewall_settings,
+            permissions::permissions,
+            permissions::ask_permission,
             updater::check_for_update,
             updater::install_update,
             autostart::open_at_login,
@@ -692,8 +695,7 @@ pub fn run() {
                 // The plugin calls `core.network_changed()` and delivers shares.
                 android::attach(app.handle().clone(), core.clone());
                 android::set_theme(core.settings().theme);
-                // WaftPlugin asks for notifications and the local network in one
-                // dialog when it loads (Android shows one permission dialog at a time).
+                // The setup sheet asks for notifications and the local network.
             }
             #[cfg(target_os = "ios")]
             {

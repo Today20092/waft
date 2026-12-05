@@ -2,7 +2,7 @@ import { pickBrowserFiles } from '@/lib/browser-files'
 import { commands } from './bindings'
 import { type BrowserHost, createBrowserHost } from './browser-host'
 import { unwrap, type WaftClient, WaftError } from './client'
-import type { CoreError, CoreEvent } from './types'
+import type { CoreError, CoreEvent, Permissions } from './types'
 
 /** The shape of `crates/waft-web`'s `WaftCore` as wasm-bindgen exports it. */
 type WasmCore = {
@@ -22,6 +22,16 @@ const MODULE_URL = new URL(
 	`${import.meta.env.BASE_URL}wasm/waft_web.js`,
 	location.origin
 ).href
+
+// No Notification API (iOS Safari outside the home screen): nothing to allow.
+const browserPermissions = (): Permissions => ({
+	notifications: !('Notification' in window)
+		? 'granted'
+		: ({ granted: 'granted', default: 'ask', denied: 'blocked' } as const)[
+				Notification.permission
+			],
+	localNetwork: null,
+})
 
 const unavailable = (feature: string) =>
 	Promise.reject(new WaftError({ kind: 'unimplemented', feature }))
@@ -52,6 +62,13 @@ export const browserShell = {
 	firewallBlocksWaft: async () => false,
 	allowThroughFirewall: () => unavailable('changing the firewall'),
 	openFirewallSettings: () => unavailable('changing the firewall'),
+	// Only notifications need allowing in a browser, and a page can't open its
+	// site settings: a refusal stays blocked until the user changes it there.
+	permissions: async () => browserPermissions(),
+	askPermission: async () => {
+		if ('Notification' in window) await Notification.requestPermission()
+		return browserPermissions()
+	},
 	// The page is always the latest version.
 	checkForUpdate: async () => null,
 	installUpdate: () => unavailable('updating'),
