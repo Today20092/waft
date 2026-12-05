@@ -5,6 +5,10 @@ import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { useFeedback } from '@/components/sections/FeedbackSheet'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
+	needsAttention,
+	PermissionList,
+} from '@/components/sections/SetupSheet'
+import {
 	applyUpdate,
 	updateActionKey,
 } from '@/components/sections/UpdateNotice'
@@ -19,6 +23,7 @@ import {
 	type Theme,
 	type UpdateInfo,
 	useClient,
+	usePermissions,
 	useSettings,
 	useUpdate,
 } from '@/core'
@@ -246,6 +251,7 @@ export function SettingsPage() {
 	const { t } = useTranslation()
 	const client = useClient()
 	const { data: settings, error } = useSettings()
+	const { permissions, ask: askPermission } = usePermissions()
 	const openAtLogin = useOpenAtLogin()
 	const openFeedback = useFeedback()
 	const [seeingUsage, setSeeingUsage] = useState(false)
@@ -325,6 +331,12 @@ export function SettingsPage() {
 			<Group label={t('settingsScreen.receiving')}>
 				<SettingsList rows={receiving} />
 			</Group>
+			{/* Only while something is off: the app can't revoke a permission, only the system can. */}
+			{IS_TAURI && permissions && needsAttention(permissions) && (
+				<Group label={t('settingsScreen.permissions')}>
+					<PermissionList permissions={permissions} onAsk={askPermission} />
+				</Group>
+			)}
 			<Group label={t('settingsScreen.appearance')}>
 				<SettingsList
 					rows={[
