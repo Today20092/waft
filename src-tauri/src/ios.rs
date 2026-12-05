@@ -55,6 +55,23 @@ pub fn device_info() -> waft_core::Result<DeviceInfo> {
     call("deviceInfo", ())
 }
 
+/// Whether Waft may notify. iOS can't report the local network.
+pub fn permissions() -> waft_core::Result<crate::permissions::Permissions> {
+    call("permissions", ())
+}
+
+#[derive(Serialize)]
+struct PermissionArgs {
+    permission: crate::permissions::Permission,
+}
+
+/// iOS's prompt, or Waft's page in Settings once the prompt can't show.
+pub fn ask_permission(
+    permission: crate::permissions::Permission,
+) -> waft_core::Result<crate::permissions::Permissions> {
+    call("askPermission", PermissionArgs { permission })
+}
+
 #[derive(Serialize)]
 struct ThemeArgs {
     theme: &'static str,

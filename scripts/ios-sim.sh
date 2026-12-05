@@ -79,7 +79,8 @@ shot() {
 # Taps at x y in points (a screenshot's pixels divided by the screen's scale,
 # 3 on current iPhones). Needs idb: brew install facebook/fb/idb-companion; pipx install fb-idb.
 tap() {
-	idb ui tap --udid "$(sim)" "$1" "$2"
+	# A short press: iOS's own alerts ignore an instant tap.
+	idb ui tap --udid "$(sim)" --duration 0.15 "$1" "$2"
 	sleep "${WAFT_SETTLE:-3}"
 }
 

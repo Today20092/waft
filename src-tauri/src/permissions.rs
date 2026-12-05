@@ -1,5 +1,5 @@
-//! The shell's permission commands: whether Android lets Waft notify and reach
-//! the local network, and a way to ask. Desktop needs no permission for either.
+//! The shell's permission commands: whether Android or iOS lets Waft notify and
+//! reach the local network, and a way to ask. Desktop needs no permission for either.
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -27,7 +27,8 @@ pub enum Permission {
 #[serde(rename_all = "camelCase")]
 pub struct Permissions {
     pub notifications: Access,
-    /// `None` where the system has no such permission (before Android 16, desktop).
+    /// `None` where the system has no such permission (before Android 16,
+    /// desktop) or can't report it (iOS, which asks on first use).
     pub local_network: Option<Access>,
 }
 
@@ -39,7 +40,11 @@ pub async fn permissions() -> Result<Permissions> {
     return tauri::async_runtime::spawn_blocking(crate::android::permissions)
         .await
         .map_err(crate::shell_error)?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return tauri::async_runtime::spawn_blocking(crate::ios::permissions)
+        .await
+        .map_err(crate::shell_error)?;
+    #[cfg(desktop)]
     Ok(Permissions {
         notifications: Access::Granted,
         local_network: None,
@@ -58,7 +63,11 @@ pub async fn ask_permission(permission: Permission) -> Result<Permissions> {
     })
     .await
     .map_err(crate::shell_error)?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return tauri::async_runtime::spawn_blocking(move || crate::ios::ask_permission(permission))
+        .await
+        .map_err(crate::shell_error)?;
+    #[cfg(desktop)]
     {
         let _ = permission;
         permissions().await

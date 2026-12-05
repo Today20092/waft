@@ -821,13 +821,19 @@ export type Permissions = Permissions_Serialize | Permissions_Deserialize;
 
 export type Permissions_Deserialize = {
 	notifications: Access,
-	/**  `None` where the system has no such permission (before Android 16, desktop). */
+	/**
+	 *  `None` where the system has no such permission (before Android 16,
+	 *  desktop) or can't report it (iOS, which asks on first use).
+	 */
 	localNetwork?: Access | null,
 };
 
 export type Permissions_Serialize = {
 	notifications: Access,
-	/**  `None` where the system has no such permission (before Android 16, desktop). */
+	/**
+	 *  `None` where the system has no such permission (before Android 16,
+	 *  desktop) or can't report it (iOS, which asks on first use).
+	 */
 	localNetwork: Access | null,
 };
 
