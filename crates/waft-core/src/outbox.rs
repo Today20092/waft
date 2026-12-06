@@ -32,6 +32,21 @@ const RETRY_TICK: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(60)
 };
+#[cfg(test)]
+thread_local! {
+    /// A test's own tick for the Cores it starts (`Core::start` runs on the
+    /// test's thread): longer than a check's window proves the tick didn't help.
+    pub(crate) static TEST_RETRY_TICK: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(RETRY_TICK) };
+}
+
+/// The tick a Core starting now uses.
+pub(crate) fn retry_tick() -> Duration {
+    #[cfg(test)]
+    return TEST_RETRY_TICK.get();
+    #[cfg(not(test))]
+    RETRY_TICK
+}
 /// Backoff after a failed delivery: 1 minute, doubling to 1 hour.
 const RETRY_FIRST: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
@@ -355,11 +370,11 @@ impl Backoff {
 
 /// Delivers queued entries: on presence changes and on a timer, with backoff
 /// per entry, and follows each delivery's transfer to its end.
-pub(crate) async fn run_delivery(inner: Weak<Inner>) {
+pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
     let Some(mut rx) = inner.upgrade().map(|i| i.events.subscribe()) else {
         return;
     };
-    let mut tick = n0_future::time::interval(RETRY_TICK);
+    let mut tick = n0_future::time::interval(retry_tick);
     // Which outbox entry each running delivery belongs to.
     let mut deliveries: HashMap<TransferId, OutboxId> = HashMap::new();
     // Imported once per entry and kept between tries.

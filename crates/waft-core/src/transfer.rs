@@ -754,17 +754,18 @@ impl Inner {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
         }
+        // The same device twice would get two offers racing for one folder.
+        let mut unique: Vec<Recipient> = Vec::new();
+        for recipient in to {
+            if !unique.contains(&recipient) {
+                unique.push(recipient);
+            }
+        }
         // On the whole list: a Link or code beside an offline Contact is refused too.
-        alone_if_link_or_code(&to)?;
+        alone_if_link_or_code(&unique)?;
         let mut offline: Vec<ContactId> = Vec::new();
         let mut now = Vec::new();
-        for recipient in to {
-            // The same device twice would get two offers racing for one folder.
-            if now.contains(&recipient)
-                || matches!(&recipient, Recipient::Contact { id } if offline.contains(id))
-            {
-                continue;
-            }
+        for recipient in unique {
             match &recipient {
                 Recipient::Contact { id } if !self.usable_contact(id)?.online => {
                     offline.push(id.clone())

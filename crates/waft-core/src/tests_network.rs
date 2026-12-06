@@ -1766,6 +1766,15 @@ async fn a_link_or_code_beside_an_offline_contact_is_refused() {
     assert!(b.core.outbox().is_empty(), "nothing queued");
     assert!(b.core.history().is_empty(), "nothing started");
 
+    // The same Link twice is one Link, not a Link beside somebody.
+    let twice = vec![Recipient::Link, Recipient::Link];
+    let sent = b.core.send(vec![b.file("y.txt", b"y")], twice).await;
+    let sent = sent.expect("a repeated Link is deduplicated");
+    assert!(
+        sent.transfer.is_some() && sent.queued.is_empty(),
+        "{sent:?}"
+    );
+
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
@@ -1774,6 +1783,8 @@ async fn a_link_or_code_beside_an_offline_contact_is_refused() {
 /// Outbox entry at once, not at the next retry tick.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contact_back_during_the_import_gets_its_entry_at_once() {
+    // No tick during the test: only the wake after queuing can deliver in time.
+    crate::outbox::TEST_RETRY_TICK.set(Duration::from_secs(600));
     let (mut a, mut b) = paired().await;
     let mut c = Device::start("Charlie").await;
     pair(&mut a, &c).await;
@@ -1809,7 +1820,7 @@ async fn a_contact_back_during_the_import_gets_its_entry_at_once() {
         panic!("c was offline when the send began: {sent:?}")
     };
 
-    // Well inside the retry tick (5 s in tests).
+    // The tick is 10 minutes away: only the wake after queuing starts it.
     let delivering = |core: &Core| {
         !core
             .outbox()
