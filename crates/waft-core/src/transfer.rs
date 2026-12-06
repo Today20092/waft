@@ -778,7 +778,8 @@ impl Inner {
         let mut now = Vec::new();
         for recipient in unique {
             match &recipient {
-                Recipient::Contact { id } if !self.usable_contact(id)?.online => {
+                // A blocked or unknown Contact fails its own leg, in `peers_of`.
+                Recipient::Contact { id } if self.usable_contact(id).is_ok_and(|c| !c.online) => {
                     offline.push(id.clone())
                 }
                 _ => now.push(recipient),
@@ -877,17 +878,27 @@ impl Inner {
         Ok(id)
     }
 
-    /// The devices `to` names, after checking the list makes sense and that
-    /// each one can be reached.
+    /// The devices `to` names that can be reached, after checking the list
+    /// makes sense. An error only if none can: an unreachable one beside
+    /// others fails its own leg instead, in [`Self::deliver`] (#218).
     fn peers_of(&self, to: &[Recipient]) -> Result<Vec<String>> {
         alone_if_link_or_code(to)?;
         let mut peers = Vec::new();
+        let mut unreachable = None;
+        let mut reachable = false;
         for recipient in to {
-            if let Some((peer, _)) = self.carrier(recipient)? {
-                peers.push(peer);
+            match self.carrier(recipient) {
+                Ok(peer) => {
+                    reachable = true;
+                    peers.extend(peer.map(|(peer, _)| peer));
+                }
+                Err(error) => unreachable = unreachable.or(Some(error)),
             }
         }
-        Ok(peers)
+        match unreachable {
+            Some(error) if !reachable => Err(error),
+            _ => Ok(peers),
+        }
     }
 
     /// Which protocol reaches `recipient`, with its device id; `None` for a link.
