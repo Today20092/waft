@@ -340,11 +340,11 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	if (r.cheeks)
 		for (const s of [-1, 1]) {
 			const c = new Mesh(
-				new CircleGeometry(0.085, 24),
+				new CircleGeometry(0.12, 24),
 				new MeshStandardMaterial({
 					color: C(INK.cheek),
 					transparent: true,
-					opacity: 0.5,
+					opacity: 0.7,
 					depthWrite: false,
 					roughness: 0.8,
 				})
@@ -466,7 +466,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 				gem.position.set(Math.cos(a) * 0.325, 0.02, Math.sin(a) * 0.325)
 				A.add(gem)
 			}
-			A.position.y = top - 0.06
+			A.position.y = top - 0.1
 			break
 		}
 		case 'flower': {
@@ -482,7 +482,8 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			middle.scale.set(0.05, 0.05, 0.04)
 			middle.position.z = 0.02
 			fl.add(middle)
-			place(fl, halfWidth(top - 0.3) * 0.6, top - 0.28, 0.02)
+			fl.scale.setScalar(1.9)
+			place(fl, halfWidth(top - 0.35) * 0.6, top - 0.35, 0.04)
 			break
 		}
 		case 'headphones': {
@@ -510,12 +511,12 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			for (const s of [-1, 1]) {
 				const h = front(s * ex, eyeY)
 				if (!h) continue
-				const ring = new Mesh(new TorusGeometry(0.15, 0.022, 12, 40), frame)
+				const ring = new Mesh(new TorusGeometry(0.19, 0.03, 12, 40), frame)
 				ring.position.copy(h.p).addScaledVector(h.n, 0.07)
 				ring.lookAt(ring.position.clone().add(h.n))
 				G.add(ring)
 				const lens = new Mesh(
-					new CircleGeometry(0.15, 32),
+					new CircleGeometry(0.19, 32),
 					new MeshPhysicalMaterial({
 						color: C(INK.white),
 						transparent: true,
@@ -531,7 +532,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			const mid = front(0, eyeY + 0.03)
 			if (mid) {
 				const bridge = new Mesh(
-					new CylinderGeometry(0.015, 0.015, Math.max(0.05, ex * 2 - 0.3), 8),
+					new CylinderGeometry(0.015, 0.015, Math.max(0.05, ex * 2 - 0.38), 8),
 					frame
 				)
 				bridge.rotation.z = PI / 2
@@ -541,6 +542,11 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			break
 		}
 	}
+	// Extras on top read at face size only when larger than life, as the flat ones are drawn.
+	// The drop's tip sits higher and narrower, so its extras stay smaller to fit the frame.
+	if (['sprout', 'seed', 'crown'].includes(r.extra))
+		A.scale.setScalar(r.body === 'drop' ? 1.3 : 1.8)
+	if (r.body === 'drop') A.position.y -= 0.16
 	if (A.children.length) G.add(A)
 	G.traverse((o) => {
 		if (o instanceof Mesh) o.castShadow = true
