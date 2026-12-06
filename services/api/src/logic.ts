@@ -333,3 +333,30 @@ export function downloadsByRelease(
 		}))
 		.sort((a, b) => a.published.localeCompare(b.published))
 }
+
+/** Parses a JSON body of at most `limit` bytes, reading no further than that: a chunked body has no Content-Length. */
+export async function readJson(
+	request: Request,
+	limit: number
+): Promise<unknown> {
+	if (Number(request.headers.get('content-length')) > limit) return undefined
+	const reader = request.body?.getReader()
+	if (!reader) return undefined
+	const chunks: Uint8Array[] = []
+	let size = 0
+	for (;;) {
+		const { done, value } = await reader.read()
+		if (done) break
+		size += value.byteLength
+		if (size > limit) {
+			await reader.cancel()
+			return undefined
+		}
+		chunks.push(value)
+	}
+	try {
+		return JSON.parse(await new Blob(chunks).text())
+	} catch {
+		return undefined
+	}
+}
