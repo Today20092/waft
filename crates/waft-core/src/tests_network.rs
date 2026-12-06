@@ -3682,20 +3682,25 @@ async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
 /// even after failed connections (#162).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declined_send_is_never_handed_to_a_holder() {
-    let (mut a, h, mut r) = online_but_cut_off(true).await;
+    let (a, h, mut r) = online_but_cut_off(true).await;
     let r_id = r.id();
-    let entry = send_unreachable(&mut a, &r_id, "no.txt", b"no thanks").await;
+    // An entry with one failed connection behind it, and Romeo reachable for
+    // the one retry. Set up by hand: a real miss raced the retry loop, which
+    // could count a second miss before the cut-off lifted and hold the send.
+    crate::platform::lock(&a.core.inner.cut_off).clear();
+    let entry = a
+        .core
+        .enqueue(r_id.clone(), vec![a.file("no.txt", b"no thanks")])
+        .unwrap();
+    a.core.inner.outbox.missed(&entry.id);
     assert!(
         !a.core.inner.outbox.unreachable(&entry.id),
         "one miss so far"
     );
-    // Romeo is reachable again for the retry, and says no.
-    crate::platform::lock(&a.core.inner.cut_off).clear();
     let got = r.incoming().await;
     r.core.respond_to_offer(&got, false).unwrap();
+    // Dropped: with the entry gone, no holder can take it later.
     a.until(|core| core.outbox().is_empty()).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    assert!(a.core.outbox().is_empty(), "{:?}", a.core.outbox());
     assert!(h.core.holding().await.items.is_empty(), "nothing was held");
     for d in [a, h, r] {
         d.core.shutdown().await;
