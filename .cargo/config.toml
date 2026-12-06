@@ -1,3 +1,7 @@
+# Per-checkout build hash for the workspace crates, written by .githooks/post-checkout so
+# worktrees sharing CARGO_TARGET_DIR don't build over each other.
+include = [{ path = "worktree.toml", optional = true }]
+
 # ring (pulled in by iroh's tls-ring) compiles C for wasm32 and needs a clang
 # with the wasm32 target: set CC_wasm32_unknown_unknown to it (see AGENTS.md).
 [target.wasm32-unknown-unknown]
