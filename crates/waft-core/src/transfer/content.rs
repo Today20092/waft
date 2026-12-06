@@ -91,6 +91,26 @@ impl Inner {
         Ok(items)
     }
 
+    /// Splits `items` into those that can still be read and the names of
+    /// those moved or deleted since they were picked.
+    pub(crate) async fn still_there(&self, items: Vec<SendItem>) -> (Vec<SendItem>, Vec<String>) {
+        let (mut there, mut gone) = (Vec::new(), Vec::new());
+        for item in items {
+            // Dropping what was opened closes it; `import` opens it again.
+            let readable = match self.platform.read_item(item.source.clone()).await {
+                Ok(ItemData::Path(path)) => path.exists(),
+                Ok(_) => true,
+                Err(_) => false,
+            };
+            if readable {
+                there.push(item);
+            } else {
+                gone.push(item.name);
+            }
+        }
+        (there, gone)
+    }
+
     /// Reads every item through the Platform seam into the blob store.
     pub(crate) async fn import(&self, items: &[SendItem]) -> Result<Content> {
         let store = &self.node.store;

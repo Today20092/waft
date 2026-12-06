@@ -1,5 +1,5 @@
 import { CaretRightIcon } from '@phosphor-icons/react'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import {
@@ -8,6 +8,7 @@ import {
 } from '@/components/sections/HistoryList'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { useSenderContext } from '@/components/sender/SenderProvider'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -29,12 +30,14 @@ import {
 	useHistory,
 	useOutbox,
 	useTransfers,
+	WaftError,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import {
 	isDeclined,
 	itemsTitle,
 	percent,
+	pickId,
 	routeLabel,
 	toFace,
 } from '@/lib/format'
@@ -81,6 +84,25 @@ function statusOf(
 		: status
 }
 
+/** A row sent again from here: how that is going, shown on the row. */
+interface Resent {
+	transfer?: string
+	queued?: boolean
+	missing?: number
+	error?: string
+	filesGone?: boolean
+}
+
+/** Who Send again sends to: whoever missed it, or everyone if nobody did. */
+const sendAgainTo = (rec: HistoryRecord) =>
+	rec.missed.length ? rec.missed : rec.recipients
+
+/** Declined or failed for someone: Send again sits on the row, not only in the sheet. */
+const missedBySomeone = (rec: HistoryRecord) =>
+	rec.direction === 'send' &&
+	rec.sources.length > 0 &&
+	(rec.missed.length > 0 || rec.outcome.kind === 'failed')
+
 /** Who a transfer was with, as a face. */
 function peerOf(
 	record: { recipients: Recipient[]; peerName?: string | null },
@@ -115,6 +137,8 @@ export function HistoryPage() {
 		.filter((v) => !v.outcome)
 		.sort((a, b) => b.startedAtMs - a.startedAtMs)
 	const [openId, setOpenId] = useState<string | null>(null)
+	const [resent, setResent] = useState<Record<string, Resent>>({})
+	const sender = useSenderContext()
 	const open = records?.find((r) => r.id === openId)
 	const canResend = !!open?.sources.length
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
@@ -130,7 +154,35 @@ export function HistoryPage() {
 		)
 	}
 
-	const groups = useMemo(() => {
+	const sendAgain = (rec: HistoryRecord) => {
+		setOpenId(null)
+		const set = (state: Resent) => setResent((r) => ({ ...r, [rec.id]: state }))
+		set({})
+		client.resend(rec.id, null).then(
+			({ transfer, queued, missing }) =>
+				set({
+					transfer: transfer ?? undefined,
+					queued: queued.length > 0,
+					missing: missing.length || undefined,
+				}),
+			(error) =>
+				set({
+					error: errorMessage(error),
+					filesGone:
+						error instanceof WaftError && error.error.kind === 'filesGone',
+				})
+		)
+	}
+
+	/** The files are gone: pick new ones, with the same people chosen. */
+	const pickAgain = async (rec: HistoryRecord) => {
+		sender.reset()
+		if (!(await sender.pickFiles()).length) return
+		navigate('/send', { state: { sendTo: sendAgainTo(rec).map(pickId) } })
+	}
+
+	// Not memoised: each row's Send again reads the latest state.
+	const groups = (() => {
 		const byDay = new Map<string, HistoryEntry[]>()
 		for (const rec of records ?? []) {
 			const at = new Date(rec.startedAtMs)
@@ -146,10 +198,41 @@ export function HistoryPage() {
 				tone: tones[rec.outcome.kind],
 				onClick: () => setOpenId(rec.id),
 			}
+			const name = peerOf({ recipients: sendAgainTo(rec) }, devices, t).name
+			const again = resent[rec.id]
+			const next = again?.transfer ? transfers[again.transfer] : undefined
+			const sendAgainAction = {
+				label: t('history.sendAgain'),
+				ariaLabel: t('sendScreen.sendAgainTo', { name }),
+				onClick: () => sendAgain(rec),
+			}
+			if (again?.filesGone) {
+				entry.status = t('sendScreen.filesGone')
+				entry.tone = 'error'
+				entry.action = {
+					label: t('sendScreen.pickAgain'),
+					ariaLabel: t('sendScreen.pickAgainFor', { name }),
+					onClick: () => void pickAgain(rec),
+				}
+			} else if (again?.error) {
+				entry.status = again.error
+				entry.tone = 'error'
+				entry.action = sendAgainAction
+			} else if (again && !next?.outcome) {
+				// Sent again: the row follows it until it ends, then the new row takes over.
+				entry.tone = 'muted'
+				entry.status = again.missing
+					? t('sendScreen.someFilesGone', { count: again.missing })
+					: again.queued && !again.transfer
+						? t('outboxScreen.waitingOnline')
+						: next?.done
+							? `${percent(next.done, next.total)}%`
+							: t('sendScreen.asking')
+			} else if (missedBySomeone(rec)) entry.action = sendAgainAction
 			byDay.set(day, [...(byDay.get(day) ?? []), entry])
 		}
 		return [...byDay].map(([day, entries]) => ({ day, entries }))
-	}, [records, devices, t])
+	})()
 
 	return (
 		<ScreenShell title={t('history.title')} nav="history">
@@ -225,10 +308,7 @@ export function HistoryPage() {
 							</DrawerHeader>
 							<DrawerFooter className="*:rounded-full">
 								{canResend && (
-									<Button
-										size="lg"
-										onClick={() => act(() => client.resend(open.id))}
-									>
+									<Button size="lg" onClick={() => sendAgain(open)}>
 										{t('history.sendAgain')}
 									</Button>
 								)}

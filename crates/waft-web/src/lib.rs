@@ -496,7 +496,13 @@ impl WaftCore {
                 "clear_history" => settle(core.clear_history()),
                 "diagnostics" => settle(Ok(core.diagnostics())),
                 "usage_preview" => settle(Ok(core.usage_preview())),
-                "resend" => settle(core.resend(&from_js::<TransferId>(arg("id"))?).await),
+                "resend" => settle(
+                    core.resend(
+                        &from_js::<TransferId>(arg("id"))?,
+                        from_js::<Option<Vec<Recipient>>>(arg("to"))?,
+                    )
+                    .await,
+                ),
                 "respond_to_offer" => settle(core.respond_to_offer(
                     &from_js::<TransferId>(arg("id"))?,
                     from_js::<bool>(arg("accept"))?,

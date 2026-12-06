@@ -38,6 +38,9 @@ pub enum CoreError {
     /// else's code). A code works once, so the sender needs a new one.
     #[error("the Wormhole code is wrong")]
     WrongCode,
+    /// Every file of a send to send again was moved or deleted: pick them again.
+    #[error("the files were moved or deleted")]
+    FilesGone,
 }
 
 impl CoreError {

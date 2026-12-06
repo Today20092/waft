@@ -168,6 +168,9 @@ pub enum Notification {
     },
     TransferFailed {
         error: CoreError,
+        /// A send's id, so the notification can send it again
+        /// (`Core::resend`); `None` for a receive.
+        resend: Option<TransferId>,
     },
 }
 

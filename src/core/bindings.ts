@@ -56,7 +56,7 @@ export const commands = {
 	listDropFolderPending: (options?: InvokeOptions) => __TAURI_INVOKE<PendingDropFile[]>("list_drop_folder_pending", undefined, options),
 	unsendDropFile: (folder: string, path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("unsend_drop_file", { folder, path }, options)),
 	acceptOfferInto: (id: TransferId, folder: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("accept_offer_into", { id, folder }, options)),
-	resend: (id: TransferId, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id }, options)),
+	resend: (id: TransferId, to: Recipient[] | null, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id, to }, options)),
 	/**
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
 	 *  chosen files as items to send. Empty when the user cancels.
@@ -294,7 +294,9 @@ export type CoreError =
  *  The Wormhole code is wrong: the key exchange failed (a typo, or someone
  *  else's code). A code works once, so the sender needs a new one.
  */
-{ kind: "wrongCode" };
+{ kind: "wrongCode" } | 
+/**  Every file of a send to send again was moved or deleted: pick them again. */
+{ kind: "filesGone" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -572,6 +574,11 @@ export type HistoryEntry_Deserialize = {
 	 *  device: names a Nearby device that has since gone, or a removed contact.
 	 */
 	peerName?: string | null,
+	/**
+	 *  Recipients whose leg ended declined, failed or cancelled: who Send
+	 *  again sends to. Empty when everyone got it.
+	 */
+	missed?: Recipient[],
 };
 
 export type HistoryEntry_Serialize = {
@@ -596,6 +603,11 @@ export type HistoryEntry_Serialize = {
 	 *  device: names a Nearby device that has since gone, or a removed contact.
 	 */
 	peerName: string | null,
+	/**
+	 *  Recipients whose leg ended declined, failed or cancelled: who Send
+	 *  again sends to. Empty when everyone got it.
+	 */
+	missed: Recipient[],
 };
 
 /**  What the holder settings show. */
@@ -786,7 +798,12 @@ export type Notification_Deserialize =
  *  `name` is `None` when the sender isn't a contact. `id` lets the
  *  notification answer the offer (`Core::respond_to_offer`).
  */
-{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+/**
+ *  A send's id, so the notification can send it again
+ *  (`Core::resend`); `None` for a receive.
+ */
+resend?: TransferId | null };
 
 /**
  *  A notification the core asks the platform to show: a message key and its
@@ -797,7 +814,12 @@ export type Notification_Serialize =
  *  `name` is `None` when the sender isn't a contact. `id` lets the
  *  notification answer the offer (`Core::respond_to_offer`).
  */
-{ key: "incomingOffer"; id: TransferId; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError };
+{ key: "incomingOffer"; id: TransferId; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+/**
+ *  A send's id, so the notification can send it again
+ *  (`Core::resend`); `None` for a receive.
+ */
+resend: TransferId | null };
 
 /**  A link or QR ticket to receive from. */
 export type Offer = {
@@ -1122,6 +1144,8 @@ export type Sent_Deserialize = {
 	/**  `None` when every Recipient was an offline Contact. */
 	transfer?: TransferId | null,
 	queued: OutboxEntry_Deserialize[],
+	/**  Sending again: the items left out because they were moved or deleted. */
+	missing?: string[],
 };
 
 /**
@@ -1132,6 +1156,8 @@ export type Sent_Serialize = {
 	/**  `None` when every Recipient was an offline Contact. */
 	transfer: TransferId | null,
 	queued: OutboxEntry_Serialize[],
+	/**  Sending again: the items left out because they were moved or deleted. */
+	missing: string[],
 };
 
 export type Settings = Settings_Serialize | Settings_Deserialize;

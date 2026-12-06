@@ -809,7 +809,11 @@ impl Inner {
             // during the import would otherwise wait for the retry tick.
             self.events.emit(CoreEvent::Contacts(self.contacts.list()));
         }
-        Ok(crate::Sent { transfer, queued })
+        Ok(crate::Sent {
+            transfer,
+            queued,
+            missing: Vec::new(),
+        })
     }
 
     /// Starts sending content already imported (the Outbox keeps it between

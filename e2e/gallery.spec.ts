@@ -19,6 +19,8 @@ function watchConsole(page: Page) {
 for (const [view, size] of Object.entries(views)) {
 	for (const theme of ['light', 'dark']) {
 		test(`${view} ${theme}`, async ({ page }, info) => {
+			// One test shoots every state, so its time grows with the gallery.
+			test.setTimeout(120_000)
 			const errors = watchConsole(page)
 			await page.setViewportSize(size)
 			await page.goto(`/__ux?view=${view}`)

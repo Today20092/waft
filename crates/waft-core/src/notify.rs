@@ -53,8 +53,11 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                             (Direction::Send, TransferOutcome::Completed) => {
                                 Some(Notification::Sent { count })
                             }
-                            (_, TransferOutcome::Failed { error }) => {
-                                Some(Notification::TransferFailed { error })
+                            (direction, TransferOutcome::Failed { error }) => {
+                                Some(Notification::TransferFailed {
+                                    error,
+                                    resend: (direction == Direction::Send).then_some(id),
+                                })
                             }
                             (
                                 _,
@@ -186,7 +189,10 @@ mod tests {
             },
             Notification::Received { count: 2 },
             Notification::Sent { count: 2 },
-            Notification::TransferFailed { error },
+            Notification::TransferFailed {
+                error,
+                resend: Some(TransferId("bad".into())),
+            },
         ];
         for _ in 0..200 {
             if platform.0.lock().unwrap().len() >= expected.len() {

@@ -1,6 +1,12 @@
 import { ArchiveIcon } from '@phosphor-icons/react'
 import { animate, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from 'react'
 import { SlidingNumber } from '@/components/motion/sliding-number'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
@@ -31,6 +37,8 @@ export interface Recipient {
 	relay?: boolean
 	/** With a `source`: which of its files is on its way now. */
 	file?: number
+	/** What to do next on this row (Send again), shown instead of the percent. */
+	action?: ReactNode
 }
 
 /** What a send carries; given, each row draws its route from it. */
@@ -140,7 +148,10 @@ export function RecipientProgress({
 								/>
 							)}
 						</div>
-						{r.stage !== 'held' &&
+						{r.action ? (
+							<span className="shrink-0">{r.action}</span>
+						) : (
+							r.stage !== 'held' &&
 							r.stage !== 'offline' &&
 							r.stage !== 'declined' && (
 								<span
@@ -152,7 +163,8 @@ export function RecipientProgress({
 									<SlidingNumber value={r.value} />
 									<span className="text-muted-foreground text-xs">%</span>
 								</span>
-							)}
+							)
+						)}
 					</motion.li>
 				))}
 			</ul>
