@@ -182,7 +182,7 @@
 			var(--brand-periwinkle) 10%,
 			var(--background)
 		);
-		--shadow-color: color-mix(in oklab, var(--background) 30%, black);
+		--shadow-color: oklch(from var(--background) calc(l * 0.3) c h);
 		--shadow-sheet:
 			0 1px 2px color-mix(in oklab, var(--shadow-color) 50%, transparent),
 			0 16px 40px -10px

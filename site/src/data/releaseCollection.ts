@@ -1,5 +1,6 @@
 // The `releases` content collection (src/content.config.ts), newest first.
 import { getCollection } from 'astro:content'
+import { hasDownloads } from './releases'
 
 export async function getReleases() {
 	return (await getCollection('releases'))
@@ -9,7 +10,7 @@ export async function getReleases() {
 
 /** The newest release that has files to download. */
 export async function getLatestRelease() {
-	return (await getReleases()).find((r) => Object.keys(r.downloads).length > 0)
+	return (await getReleases()).find((r) => hasDownloads(r.downloads))
 }
 
 export const releaseDate = new Intl.DateTimeFormat('en-GB', {

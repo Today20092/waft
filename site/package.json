@@ -10,7 +10,7 @@
 		"check": "astro check",
 		"test": "node --test src/data/*.test.ts",
 		"assemble": "node scripts/assemble.mjs",
-		"deploy": "astro build && node scripts/assemble.mjs && wrangler deploy",
+		"deploy": "pnpm -C .. build:web && astro build && node scripts/assemble.mjs && wrangler deploy",
 		"preview": "astro preview",
 		"astro": "astro"
 	},

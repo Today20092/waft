@@ -90,7 +90,7 @@ const phoneQr = renderSVG(`${site.url}/#download`, { border: 0, blackColor: 'cur
 </section>
 
 <script>
-	import { downloadsOf, type GitHubRelease, type Platform, releasesApi } from '@/data/releases'
+	import { downloadsOf, type GitHubRelease, hasDownloads, type Platform, releasesApi } from '@/data/releases'
 
 	// Mark this device's card (the hero's script set data-os on <html>).
 	const os = document.documentElement.dataset.os
@@ -103,7 +103,10 @@ const phoneQr = renderSVG(`${site.url}/#download`, { border: 0, blackColor: 'cur
 	fetch(`${releasesApi}?per_page=10`)
 		.then((r) => (r.ok ? (r.json() as Promise<GitHubRelease[]>) : []))
 		.then((releases) => {
-			const release = releases.find((r) => !r.draft && r.assets.length > 0)
+			// Same rule as the build (getLatestRelease): the newest published release with an installer.
+			const release = releases.find(
+				(r) => !r.draft && r.published_at && hasDownloads(downloadsOf(r.assets))
+			)
 			if (!release) return
 			const downloads = downloadsOf(release.assets)
 			for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-platform]')) {
