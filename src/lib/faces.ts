@@ -1,6 +1,6 @@
-import { minidenticon } from 'minidenticons'
 import { luminance } from '@/lib/accent'
 import { PHOTO_SIZE } from '@/lib/photo'
+import { DEFAULT_RECIPE, type Recipe, shuffled } from '@/lib/waftling/recipe'
 
 /** What sits behind a face. Drawn on a canvas, so colours are real values, not classes. */
 export type Background = { id: string } & (
@@ -15,9 +15,20 @@ export type FaceContent =
 	/** A Phosphor icon's markup, drawn in the background's ink. */
 	| { kind: 'icon'; name: string; svg: string }
 
-/** A device's default face: a pattern drawn from its id (Minidenticons, MIT). */
-export const identiconUrl = (seed: string) =>
-	`data:image/svg+xml;utf8,${encodeURIComponent(minidenticon(seed, 70, 45))}`
+/** A device's default face until its user picks one: a still Waftling drawn
+ * from its id, so every screen shows the same character for it without saving
+ * or sending anything. */
+export function recipeFor(seed: string): Recipe {
+	// mulberry32: a tiny seeded random, so one id always rolls the same parts.
+	let a = hashOf(seed)
+	const r = () => {
+		a = (a + 0x6d2b79f5) | 0
+		let t = Math.imul(a ^ (a >>> 15), 1 | a)
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
+	return shuffled(DEFAULT_RECIPE, r)
+}
 
 export const BACKGROUNDS: Background[] = [
 	...[

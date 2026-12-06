@@ -1,7 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { BACKGROUNDS, backgroundFor, hashOf, initialsOf, inkFor } from './faces'
+import {
+	BACKGROUNDS,
+	backgroundFor,
+	hashOf,
+	initialsOf,
+	inkFor,
+	recipeFor,
+} from './faces'
 
 describe('faces', () => {
+	it('gives each device its own default character, the same every time', () => {
+		expect(recipeFor('device-a')).toEqual(recipeFor('device-a'))
+		const looks = new Set(
+			['a', 'b', 'c', 'd', 'e', 'f'].map((id) => {
+				const r = recipeFor(id)
+				return `${r.body} ${r.color} ${r.eyes} ${r.mouth} ${r.sky}`
+			})
+		)
+		expect(looks.size).toBeGreaterThan(4)
+	})
+
 	it('takes up to two initials, emoji included', () => {
 		expect(initialsOf('Ayoub S25 Ultra')).toBe('AS')
 		expect(initialsOf('alpha')).toBe('A')

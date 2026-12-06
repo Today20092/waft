@@ -87,7 +87,11 @@ export function CorePrompts() {
 		return (
 			<PairRequestSheet
 				request={{
-					who: { name: pair.name, photo: pair.photo ?? undefined },
+					who: {
+						name: pair.name,
+						photo: pair.photo ?? undefined,
+						seed: pair.deviceId,
+					},
 					code: pair.code ?? undefined,
 					viaLink: pair.viaLink,
 					outgoing: !pair.incoming,
@@ -107,6 +111,7 @@ export function CorePrompts() {
 											offer.sender?.name ??
 											(near ? near.name : t('history.row.unknownDevice')),
 										photo: offer.sender?.photo ?? undefined,
+										seed: offer.from,
 										device:
 											near && near.app === 'localSend'
 												? t('nearby.localSend')
