@@ -17,10 +17,14 @@ import { CodeCompare } from '@/components/sections/CodeCompare'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
 import { DevicesMap } from '@/components/sections/DevicesMap'
-import { DropFolderSection } from '@/components/sections/DropFolderSection'
+import {
+	AcceptedDropFolders,
+	DropFolderSection,
+} from '@/components/sections/DropFolderSection'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { HistoryList } from '@/components/sections/HistoryList'
+import { IncomingRequestDetails } from '@/components/sections/IncomingRequestSheet'
 import { NearbyFallback } from '@/components/sections/NearbyFallback'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
@@ -56,6 +60,7 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	id,
 	name: id,
 	kind: 'person',
+	acceptedDropFolders: [],
 	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
@@ -1470,6 +1475,11 @@ export const flows: Flow[] = [
 				'Send files saved in a folder…',
 				'Remove stops it; what was sent stays sent.',
 			],
+			[
+				'The receiver says yes once; later files from that folder arrive unasked.',
+				'Accept, or Save somewhere else…',
+				'Stop on the sender’s page makes the next one ask again.',
+			],
 		],
 		counts: { today: 'Pick and send each file.', proposed: 'Set up once.' },
 		gaps: ['Desktop only; phones and the browser don’t show it.'],
@@ -1484,6 +1494,7 @@ export const flows: Flow[] = [
 							folders={[]}
 							onAdd={() => {}}
 							onRemove={() => {}}
+							onResume={() => {}}
 						/>
 					</ScreenShell>
 				),
@@ -1498,6 +1509,62 @@ export const flows: Flow[] = [
 							folders={[{ id: 'scans', path: '~/Documents/Scans' }]}
 							onAdd={() => {}}
 							onRemove={() => {}}
+							onResume={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'declined',
+				label: 'Receiver declined',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<DropFolderSection
+							name="Sara"
+							folders={[
+								{ id: 'scans', path: '~/Documents/Scans', declined: true },
+							]}
+							onAdd={() => {}}
+							onRemove={() => {}}
+							onResume={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'asked',
+				label: 'Receiver: asked once',
+				screen: (
+					<SheetPreview title="Sara wants to keep sending you files from Scans">
+						<IncomingRequestDetails
+							request={{
+								sender: sara,
+								title: 'receipt.pdf',
+								totalSize: 182_000,
+								savesTo: 'Downloads',
+								dropFolder: 'Scans',
+							}}
+							onChooseFolder={() => {}}
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Decline')}
+							{P('Accept')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'accepted',
+				label: 'Receiver: accepted folders',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<AcceptedDropFolders
+							name="Sara"
+							folders={[
+								{ id: 'scans', name: 'Scans', savesTo: 'Tax 2026' },
+								{ id: 'photos', name: 'Camera', savesTo: 'Downloads' },
+							]}
+							onStop={() => {}}
 						/>
 					</ScreenShell>
 				),

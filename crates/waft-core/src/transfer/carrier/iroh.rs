@@ -79,6 +79,7 @@ impl Inner {
             sealed: content.sealed.clone().map(Box::new),
             held: false,
             for_device: None,
+            drop_folder: content.drop_folder.clone(),
         });
         wire::write(&mut send, &offer).await.map_err(gone)?;
         report.report(Step::Waiting);
@@ -647,6 +648,7 @@ impl Inner {
             sealed: Some(Box::new(header)),
             held: true,
             for_device,
+            drop_folder: None,
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {

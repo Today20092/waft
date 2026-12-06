@@ -89,6 +89,9 @@ pub struct OutboxEntry {
     /// this device instead".
     #[serde(default)]
     pub note: Option<String>,
+    /// The id of the Drop folder it comes from, which its offer names (#159).
+    #[serde(default)]
+    pub drop_folder: Option<String>,
 }
 
 pub(crate) struct Outbox {
@@ -126,6 +129,16 @@ impl Outbox {
 
     /// Queues `items` for `contact`. The caller checks the contact exists.
     pub(crate) fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
+        self.enqueue_from(contact, items, None)
+    }
+
+    /// [`Self::enqueue`] for a send from the Drop folder `drop_folder`.
+    pub(crate) fn enqueue_from(
+        &self,
+        contact: ContactId,
+        items: Vec<SendItem>,
+        drop_folder: Option<String>,
+    ) -> Result<OutboxEntry> {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
         }
@@ -138,6 +151,7 @@ impl Outbox {
             created_at_ms: now,
             waiting_since_ms: now,
             note: None,
+            drop_folder,
         };
         self.change(|entries| {
             entries.push(entry.clone());
@@ -508,7 +522,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 // A file changed since: its old hash can't be sent, so read it again.
                 Some(content) if content.changed().is_none() => content.clone(),
                 _ => match this.import(&entry.items).await {
-                    Ok(content) => {
+                    Ok(mut content) => {
+                        content.drop_folder = entry
+                            .drop_folder
+                            .as_deref()
+                            .and_then(|id| this.drop_folders.tag(id));
                         let content = Arc::new(content);
                         imported.insert(entry.id.clone(), content.clone());
                         content

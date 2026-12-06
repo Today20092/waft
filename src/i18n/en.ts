@@ -142,6 +142,11 @@ export const en = {
 		'A send for {device} is waiting. Take it here instead?',
 	'incomingRequest.leaveIt': 'Leave it',
 	'incomingRequest.takeHere': 'Take it here',
+	'incomingRequest.dropFolderTitle':
+		'{name} wants to keep sending you files from {folder}',
+	'incomingRequest.dropFolderNote':
+		'Accept, and files {name} saves into {folder} arrive without asking. You can stop this on {name}’s page.',
+	'incomingRequest.chooseFolder': 'Save somewhere else…',
 	'incomingRequest.unverified':
 		'Not in your contacts. Anyone nearby can use any name.',
 
@@ -218,6 +223,13 @@ export const en = {
 	'dropFolder.watching': 'New files saved here go to {name}.',
 	'dropFolder.remove': 'Remove',
 	'dropFolder.removeLabel': 'Stop sending files saved in {path}',
+	'dropFolder.declined': '{name} declined. Nothing is sent from here.',
+	'dropFolder.resume': 'Try again',
+	'dropFolder.resumeLabel': 'Ask {name} again about {path}',
+	'dropFolder.acceptedTitle': 'Folders {name} sends you',
+	'dropFolder.acceptedSavesTo': 'Arrive without asking, in {path}.',
+	'dropFolder.stop': 'Stop',
+	'dropFolder.stopLabel': 'Ask again before files from {folder} arrive',
 	'devices.title': 'Devices',
 	'devices.mapLabel': 'Map of your devices and contacts',
 	'devices.legend': 'Line styles',

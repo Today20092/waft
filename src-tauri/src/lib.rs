@@ -234,6 +234,24 @@ fn remove_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
 
 #[tauri::command]
 #[specta::specta]
+fn resume_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
+    core.resume_drop_folder(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn stop_drop_folder(core: CoreState<'_>, contact: ContactId, id: String) -> Result<()> {
+    core.stop_drop_folder(&contact, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn accept_offer_into(core: CoreState<'_>, id: TransferId, folder: String) -> Result<()> {
+    core.accept_offer_into(&id, folder)
+}
+
+#[tauri::command]
+#[specta::specta]
 fn respond_to_offer(core: CoreState<'_>, id: TransferId, accept: bool) -> Result<()> {
     core.respond_to_offer(&id, accept)
 }
@@ -465,6 +483,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_drop_folders,
             add_drop_folder,
             remove_drop_folder,
+            resume_drop_folder,
+            stop_drop_folder,
+            accept_offer_into,
             resend,
             pick_files,
             pick_folder,

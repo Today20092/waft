@@ -1,16 +1,22 @@
 //! Drop folders (#158): a folder on this desktop whose new files go to one
 //! Contact or My device by themselves, through the Outbox while it is offline.
 //! One way: what happens to a file after it is sent doesn't reach the receiver.
+//!
+//! Its offers name the folder (#159). The receiver asks once ("Sara wants to
+//! keep sending you files from Scans"); a yes is kept on the Contact, and
+//! later sends from that folder arrive unasked until it is stopped. A no
+//! pauses the folder here until its owner tries again.
 
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::contacts::ContactId;
+use crate::contacts::{Contact, ContactId};
 use crate::event::{CoreEvent, EventBus};
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::transfer::TransferId;
+use crate::transfer::{ReceiveSink, TransferId};
+use crate::wire::DropTag;
 use crate::{CoreError, DeviceKind, Inner, Result};
 
 const KEY: &str = "drop_folders";
@@ -23,6 +29,32 @@ pub struct DropFolder {
     pub id: String,
     pub path: String,
     pub contact: ContactId,
+    /// The receiver said no: nothing goes until [`crate::Core::resume_drop_folder`].
+    #[serde(default)]
+    pub declined: bool,
+}
+
+impl DropFolder {
+    /// How its offers name it: the id and the folder's own name.
+    fn tag(&self) -> DropTag {
+        let path = std::path::Path::new(&self.path);
+        DropTag {
+            id: self.id.clone(),
+            name: path
+                .file_name()
+                .map_or_else(|| self.path.clone(), |n| n.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+/// A contact's Drop folder this device said yes to; its sends save into `save_to`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptedDropFolder {
+    /// The sender's id for it, from its offers.
+    pub id: String,
+    pub name: String,
+    pub save_to: ReceiveSink,
 }
 
 pub(crate) struct DropFolders {
@@ -53,6 +85,30 @@ impl DropFolders {
         *list = next;
         self.events.emit(CoreEvent::DropFolders(list.clone()));
         Ok(())
+    }
+
+    /// How a send from the Drop folder `id` names it; `None` once removed.
+    pub(crate) fn tag(&self, id: &str) -> Option<DropTag> {
+        lock(&self.list)
+            .iter()
+            .find(|f| f.id == id)
+            .map(DropFolder::tag)
+    }
+
+    /// The receiver said no to a send from `id`: pause it.
+    pub(crate) fn declined(&self, id: &str) {
+        let _ = self.set_declined(id, true);
+    }
+
+    pub(crate) fn set_declined(&self, id: &str, declined: bool) -> Result<()> {
+        self.change(|list| {
+            let folder = list
+                .iter_mut()
+                .find(|f| f.id == id)
+                .ok_or_else(|| CoreError::not_found("drop folder"))?;
+            folder.declined = declined;
+            Ok(())
+        })
     }
 
     pub(crate) fn remove(&self, id: &str) -> Result<()> {
@@ -92,12 +148,86 @@ impl Inner {
             id: TransferId::random().0,
             path,
             contact: contact.clone(),
+            declined: false,
         };
         self.drop_folders.change(|list| {
             list.push(folder.clone());
             Ok(())
         })?;
         Ok(folder)
+    }
+
+    /// Where a send tagged `tag` from `contact` saves unasked, if this device
+    /// said yes to that Drop folder.
+    pub(crate) fn accepted_drop_folder(
+        &self,
+        contact: &Contact,
+        tag: &DropTag,
+    ) -> Option<ReceiveSink> {
+        if contact.blocked || tag.id.is_empty() {
+            return None;
+        }
+        let accepted = contact
+            .accepted_drop_folders
+            .iter()
+            .find(|a| a.id == tag.id)?;
+        Some(accepted.save_to.clone())
+    }
+
+    /// Remembers a yes to `contact`'s Drop folder `tag`, saving into `save_to`.
+    pub(crate) fn accept_drop_folder(
+        &self,
+        contact: &ContactId,
+        tag: DropTag,
+        save_to: ReceiveSink,
+    ) {
+        if tag.id.is_empty() {
+            return;
+        }
+        let saved = self.contacts.update(contact, |c| {
+            c.accepted_drop_folders.retain(|a| a.id != tag.id);
+            c.accepted_drop_folders.push(AcceptedDropFolder {
+                id: tag.id,
+                name: tag.name,
+                save_to,
+            });
+        });
+        if let Err(e) = saved {
+            tracing::warn!("couldn't keep a Drop folder's yes: {e}");
+        }
+    }
+
+    /// Stops accepting `contact`'s Drop folder `id`: its next send asks again.
+    pub(crate) fn stop_drop_folder(&self, contact: &ContactId, id: &str) -> Result<()> {
+        let known = self
+            .contacts
+            .get(contact)
+            .is_some_and(|c| c.accepted_drop_folders.iter().any(|a| a.id == id));
+        if !known {
+            return Err(CoreError::not_found("drop folder"));
+        }
+        self.contacts
+            .update(contact, |c| c.accepted_drop_folders.retain(|a| a.id != id))
+    }
+
+    /// Sends files settled in `folder`, or queues them while its contact is
+    /// offline; either way its offer names the folder.
+    #[cfg(not(target_family = "wasm"))]
+    async fn send_drop(self: &Arc<Self>, folder: &DropFolder, paths: Vec<String>) -> Result<()> {
+        let items = self.describe(paths).await?;
+        let contact = &folder.contact;
+        if !self.usable_contact(contact)?.online {
+            self.outbox
+                .enqueue_from(contact.clone(), items, Some(folder.id.clone()))?;
+            return Ok(());
+        }
+        let mut content = self.import(&items).await?;
+        content.drop_folder = Some(folder.tag());
+        let to = vec![crate::Recipient::Contact {
+            id: contact.clone(),
+        }];
+        self.send_imported(Arc::new(content), items, to, true)?;
+        Ok(())
     }
 }
 
@@ -111,7 +241,7 @@ mod watch {
     use std::sync::Weak;
     use std::time::{Duration, Instant, SystemTime};
 
-    use crate::{Inner, Recipient};
+    use crate::Inner;
 
     /// How long a file's size and modified time must hold before it goes.
     const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 800 } else { 3000 });
@@ -136,7 +266,8 @@ mod watch {
             let Some(inner) = inner.upgrade() else { return };
             let folders = inner.drop_folders.list();
             watched.retain(|id, _| folders.iter().any(|f| &f.id == id));
-            for folder in folders {
+            // Paused ones keep their state, so files saved meanwhile go on resume.
+            for folder in folders.into_iter().filter(|f| !f.declined) {
                 // An unreadable folder (a drive unplugged) waits until it is back.
                 let Some(files) = scan(Path::new(&folder.path)) else {
                     continue;
@@ -158,13 +289,8 @@ mod watch {
                     continue;
                 }
                 let inner = inner.clone();
-                let to = vec![Recipient::Contact { id: folder.contact }];
                 n0_future::task::spawn(async move {
-                    let sent = match inner.describe(ready).await {
-                        Ok(items) => inner.send_or_queue(items, to).await.map(drop),
-                        Err(e) => Err(e),
-                    };
-                    if let Err(e) = sent {
+                    if let Err(e) = inner.send_drop(&folder, ready).await {
                         tracing::warn!("drop folder send: {e}");
                     }
                 });

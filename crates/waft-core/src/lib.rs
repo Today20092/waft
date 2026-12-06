@@ -41,7 +41,7 @@ use tokio::sync::broadcast;
 
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
-pub use drop_folder::DropFolder;
+pub use drop_folder::{AcceptedDropFolder, DropFolder};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
 pub use held::{HeldFor, HeldSend, Holding};
@@ -294,6 +294,17 @@ impl Core {
         self.inner.transfers.respond(id, accept)
     }
 
+    /// Accepts an offer from `questions` into `folder`. For a Drop folder's
+    /// first send, its later sends save there too.
+    pub fn accept_offer_into(&self, id: &TransferId, folder: String) -> Result<()> {
+        let _rt = self.rt();
+        if folder.is_empty() {
+            return Err(CoreError::invalid("no folder"));
+        }
+        let sink = ReceiveSink::Directory { path: folder };
+        self.inner.transfers.respond_into(id, sink)
+    }
+
     /// Answers a conflict from `questions`: replace the old files, or keep both.
     pub fn resolve_conflict(&self, transfer: &TransferId, replace: bool) -> Result<()> {
         let _rt = self.rt();
@@ -472,6 +483,20 @@ impl Core {
     pub fn remove_drop_folder(&self, id: &str) -> Result<()> {
         let _rt = self.rt();
         self.inner.drop_folders.remove(id)
+    }
+
+    /// Sends from a Drop folder its receiver declined again: files saved
+    /// meanwhile go now, and the receiver is asked once more.
+    pub fn resume_drop_folder(&self, id: &str) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.drop_folders.set_declined(id, false)
+    }
+
+    /// Stops accepting `contact`'s Drop folder `id` (from its
+    /// `accepted_drop_folders`): its next send asks again.
+    pub fn stop_drop_folder(&self, contact: &ContactId, id: &str) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.stop_drop_folder(contact, id)
     }
 
     // History

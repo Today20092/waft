@@ -2,6 +2,7 @@
 // shape (what Rust accepts), outputs the `_Serialize` shape (what Rust sends).
 export type {
 	Accent,
+	AcceptedDropFolder,
 	Access,
 	ContactId,
 	ContactKind,
@@ -10,7 +11,6 @@ export type {
 	Direction,
 	Discoverability,
 	DownloadDir,
-	DropFolder,
 	HeldFor,
 	HeldSend,
 	IncomingOffer,
@@ -45,6 +45,7 @@ import type {
 	Contact_Serialize,
 	CoreEvent_Serialize,
 	DeviceKind_Serialize,
+	DropFolder_Serialize,
 	ExternalItems_Serialize,
 	HistoryEntry_Serialize,
 	Holding_Serialize,
@@ -64,6 +65,7 @@ import type {
 export type Contact = Contact_Serialize
 export type CoreEvent = CoreEvent_Serialize
 export type DeviceKind = DeviceKind_Serialize
+export type DropFolder = DropFolder_Serialize
 export type SharedDevice = SharedDevice_Serialize
 export type ExternalItems = ExternalItems_Serialize
 export type HistoryEntry = HistoryEntry_Serialize

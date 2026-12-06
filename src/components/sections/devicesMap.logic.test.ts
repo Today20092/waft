@@ -9,6 +9,7 @@ const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
+	acceptedDropFolders: [],
 	seals: true,
 	holds: false,
 	holdsForContacts: false,
