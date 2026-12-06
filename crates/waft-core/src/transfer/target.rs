@@ -7,7 +7,7 @@
 //! every host, what happens to a name that is taken: the user is asked replace
 //! or keep both, and keep both numbers the new file past anything there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use iroh_blobs::Hash;
 use super::carrier::Ended;
 use super::numbered;
 use crate::error::{CoreError, Result};
-use crate::platform::FileSink;
+use crate::platform::{FileSink, lock};
 use crate::seal::ContentKey;
 use crate::text::safe_relative_path;
 
@@ -53,6 +53,14 @@ impl Target {
         match self {
             Self::Folder(dir) => in_folder(dir, name).is_ok_and(|path| path.is_dir()),
             Self::Host { .. } => false,
+        }
+    }
+
+    /// The folder files land in, which names in it are reserved under.
+    fn folder(&self) -> Option<String> {
+        match self {
+            Self::Folder(dir) => Some(dir.to_string_lossy().into_owned()),
+            Self::Host { folder, .. } => folder.clone(),
         }
     }
 
@@ -118,15 +126,59 @@ impl Target {
     }
 }
 
+/// Names chosen by receives still saving, per folder (lowercase): the next
+/// receive into that folder treats them as taken.
+#[derive(Default)]
+pub(crate) struct Reservations {
+    names: std::sync::Mutex<HashMap<String, HashSet<String>>>,
+    /// One receive chooses names at a time; never held across a question.
+    choosing: tokio::sync::Mutex<()>,
+}
+
+impl Reservations {
+    fn has(&self, folder: Option<&String>, name: &str) -> bool {
+        folder.is_some_and(|f| {
+            lock(&self.names)
+                .get(f)
+                .is_some_and(|s| s.contains(&name.to_lowercase()))
+        })
+    }
+}
+
+/// One receive's chosen names, reserved until it is dropped (saved or failed).
+pub(crate) struct Reservation<'a> {
+    all: &'a Reservations,
+    folder: Option<String>,
+    names: Vec<String>,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let Some(folder) = &self.folder else { return };
+        let mut all = lock(&self.all.names);
+        if let Some(set) = all.get_mut(folder) {
+            for name in &self.names {
+                set.remove(name);
+            }
+            if set.is_empty() {
+                all.remove(folder);
+            }
+        }
+    }
+}
+
 /// The names `files` are saved under in `target`. When any is taken, `ask`
 /// gets those names and answers replace (`true`) or keep both; keep both
 /// gives each taken file the first "name (n).ext" free in the target and
-/// unused by this receive.
-pub(crate) async fn names<Ask, Asked>(
+/// unused by this receive. A name another receive reserved, or one saved
+/// since the question, is numbered without asking. Keep the returned
+/// reservation until the files are saved.
+pub(crate) async fn names<'r, Ask, Asked>(
     target: &Target,
     files: Vec<(String, Hash)>,
     ask: Ask,
-) -> Ended<Vec<(String, Hash)>>
+    reserved: &'r Reservations,
+) -> Ended<(Vec<(String, Hash)>, Reservation<'r>)>
 where
     Ask: FnOnce(Vec<String>) -> Asked,
     Asked: Future<Output = Ended<bool>>,
@@ -138,6 +190,12 @@ where
         }
     }
     let replace = taken.is_empty() || ask(taken.clone()).await?;
+    let _choosing = reserved.choosing.lock().await;
+    let folder = target.folder();
+    let at = folder.as_ref();
+    let free_now = |name: String| async move {
+        Ok::<_, CoreError>(!reserved.has(at, &name) && !target.exists(&name).await?)
+    };
     // Compared without case: on Windows and macOS disks "A.txt" and "a.txt" are
     // one file, and saving the second would replace the first.
     let mut used: HashSet<String> = files.iter().map(|(name, _)| name.to_lowercase()).collect();
@@ -146,14 +204,20 @@ where
     for (name, hash) in files {
         // A name an earlier file of this receive already has is numbered without asking.
         let repeat = !claimed.insert(name.to_lowercase()) || target.is_folder(&name);
-        if !repeat && (replace || !taken.contains(&name)) {
+        let keep = !repeat
+            && if taken.contains(&name) {
+                replace && !reserved.has(at, &name)
+            } else {
+                free_now(name.clone()).await?
+            };
+        if keep {
             named.push((name, hash));
             continue;
         }
         let mut n = 1;
         let free = loop {
             let candidate = numbered(&name, n);
-            if !used.contains(&candidate.to_lowercase()) && !target.exists(&candidate).await? {
+            if !used.contains(&candidate.to_lowercase()) && free_now(candidate.clone()).await? {
                 break candidate;
             }
             n += 1;
@@ -162,7 +226,21 @@ where
         claimed.insert(free.to_lowercase());
         named.push((free, hash));
     }
-    Ok(named)
+    let names: Vec<String> = named.iter().map(|(n, _)| n.to_lowercase()).collect();
+    if let Some(f) = &folder {
+        lock(&reserved.names)
+            .entry(f.clone())
+            .or_default()
+            .extend(names.iter().cloned());
+    }
+    Ok((
+        named,
+        Reservation {
+            all: reserved,
+            folder,
+            names,
+        },
+    ))
 }
 
 /// Where `name` lands under `dir`, refusing a path that leaves it.
@@ -356,12 +434,14 @@ mod tests {
     /// Runs [`names`] answering `answer`; returns the names and what was asked.
     async fn run(there: &[&str], incoming: &[&str], answer: bool) -> (Vec<String>, Vec<String>) {
         let asked = Mutex::new(Vec::new());
-        let named = names(&target(there), files(incoming), |taken| {
+        let reserved = Reservations::default();
+        let ask = |taken| {
             *asked.lock().unwrap() = taken;
             async move { Ok(answer) }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("names failed"));
+        };
+        let (named, _) = names(&target(there), files(incoming), ask, &reserved)
+            .await
+            .unwrap_or_else(|_| panic!("names failed"));
         let hashes: Vec<_> = named.iter().map(|(_, h)| *h).collect();
         assert_eq!(
             hashes,
@@ -376,11 +456,11 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_taken_asks_nothing() {
-        let asked = names(&target(&["other.txt"]), files(&["a.txt"]), |_| async {
-            panic!("asked with nothing taken")
-        })
-        .await
-        .unwrap_or_else(|_| panic!("names failed"));
+        let reserved = Reservations::default();
+        let ask = |_| async { panic!("asked with nothing taken") };
+        let (asked, _) = names(&target(&["other.txt"]), files(&["a.txt"]), ask, &reserved)
+            .await
+            .unwrap_or_else(|_| panic!("names failed"));
         assert_eq!(asked[0].0, "a.txt");
     }
 
@@ -420,10 +500,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_unanswered_question_ends_the_receive() {
-        let ended = names(&target(&["a.txt"]), files(&["a.txt"]), |_| async {
-            Err(super::super::End::Cancelled)
-        })
-        .await;
+        let reserved = Reservations::default();
+        let ask = |_| async { Err(super::super::End::Cancelled) };
+        let ended = names(&target(&["a.txt"]), files(&["a.txt"]), ask, &reserved).await;
         assert!(matches!(ended, Err(super::super::End::Cancelled)));
     }
 
@@ -432,7 +511,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("Trip")).unwrap();
         let folder = Target::Folder(dir.path().to_owned());
-        let named = names(&folder, files(&["Trip"]), |_| async { Ok(true) })
+        let reserved = Reservations::default();
+        let (named, _) = names(&folder, files(&["Trip"]), |_| async { Ok(true) }, &reserved)
             .await
             .unwrap_or_else(|_| panic!("names failed"));
         assert_eq!(named[0].0, "Trip (1)");

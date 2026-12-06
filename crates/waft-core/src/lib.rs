@@ -120,8 +120,8 @@ pub(crate) struct Inner {
     /// Tests: the holder's next "Done" to a hand-off is never sent.
     #[cfg(test)]
     lose_hold_done: std::sync::atomic::AtomicBool,
-    /// One per receive folder, held from choosing names to saving.
-    save_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Names receives chose and are still saving, so two never pick one.
+    reservations: transfer::Reservations,
 }
 
 impl Core {
@@ -161,7 +161,7 @@ impl Core {
             cut_off: std::sync::Mutex::default(),
             #[cfg(test)]
             lose_hold_done: Default::default(),
-            save_locks: Default::default(),
+            reservations: Default::default(),
             history,
             node,
             events,

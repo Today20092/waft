@@ -49,6 +49,7 @@ use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 pub use status::{Bytes, TransferStatus};
 use store::{Leases, Partial};
+pub(crate) use target::Reservations;
 pub(crate) use target::Target;
 
 /// Link and QR shares. The site serves the web app at this path, so a browser
@@ -1655,7 +1656,8 @@ impl Inner {
                         // store is memory, so the data never lands in it.
                         (ReceiveSink::Browser, Some(out)) => {
                             let ask = |taken| self.ask_conflict(id, taken, flag.clone());
-                            let files = target::names(&target, files, ask).await?;
+                            let (files, _reserved) =
+                                target::names(&target, files, ask, &self.reservations).await?;
                             self.stream_blobs(&fetch, &files, key, &**out, &report, sender)
                                 .await?;
                             None
@@ -1750,24 +1752,9 @@ impl Inner {
         key: Option<crate::seal::ContentKey>,
         cancel: watch::Receiver<bool>,
     ) -> Ended<Option<String>> {
-        // One receive at a time per folder from naming to saving: two at once
-        // could pick the same free name, and the second would replace the first.
-        let folder = match target {
-            Target::Folder(dir) => Some(dir.to_string_lossy().into_owned()),
-            Target::Host { folder, .. } => folder.clone(),
-        };
-        let lock = folder.map(|f| {
-            crate::platform::lock(&self.save_locks)
-                .entry(f)
-                .or_default()
-                .clone()
-        });
-        let _saving = match lock {
-            Some(lock) => Some(lock.lock_owned().await),
-            None => None,
-        };
         let ask = |taken| self.ask_conflict(id, taken, cancel);
-        let files = target::names(target, files, ask).await?;
+        // Reserved until saved: another receive into this folder numbers past them.
+        let (files, _reserved) = target::names(target, files, ask, &self.reservations).await?;
         Ok(target
             .save(&self.node.inbox, &self.transfers.inbox_leases, files, key)
             .await?)
