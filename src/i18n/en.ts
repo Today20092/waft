@@ -618,19 +618,22 @@ export const en = {
 	'crash.dontSend': "Don't send",
 
 	// Anonymous daily count
-	'usage.askTitle': 'Help keep Waft working?',
-	'usage.askBody': 'Send a tiny anonymous count once a day.',
-	'usage.allow': 'Allow',
+	'usage.askTitle': 'Share whether your sends work?',
+	'usage.askBody':
+		'Once a day, Waft tells us how many sends finished and how many failed. No names, no files, nothing that points to you.',
+	'usage.today': 'Today so far: {ok} finished, {failed} failed',
+	'usage.share': 'Share',
 	'usage.noThanks': 'No thanks',
-	'usage.seeWhat': "See what's sent",
-	'usage.setting': 'Anonymous usage counts',
-	'usage.settingHint': 'A tiny count once a day, so we know Waft works.',
+	'usage.seeWhat': "See exactly what's sent",
+	'usage.setting': 'Share whether sends work',
+	'usage.settingHint':
+		'Once a day, Waft tells us how many sends finished and how many failed. No names, no files, nothing that points to you.',
 	'usage.sheetTitle': "What's sent",
 	'usage.sheetDescription':
 		'Once a day at most, only while this is on. This is the next one:',
 	'usage.device': 'Your device',
-	'usage.transfers': 'Files you sent since the last count',
-	'usage.transfersValue': "{ok} finished, {failed} didn't",
+	'usage.transfers': 'Files you sent since last time',
+	'usage.transfersValue': '{ok} finished, {failed} failed',
 	'usage.connected': 'How they connected',
 	'usage.direct': '{count} direct',
 	'usage.relay': '{count} through a relay',

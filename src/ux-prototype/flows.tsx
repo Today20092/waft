@@ -1492,11 +1492,49 @@ export const flows: Flow[] = [
 								},
 							]}
 						/>
+						<SettingsList
+							label="Help"
+							rows={[
+								{
+									kind: 'toggle',
+									label: 'Share whether sends work',
+									description:
+										'Once a day, Waft tells us how many sends finished and how many failed. No names, no files, nothing that points to you.',
+									on: true,
+								},
+								{ kind: 'value', label: "See exactly what's sent", value: '' },
+							]}
+						/>
 						<div className="flex items-center justify-between px-1 text-muted-foreground text-xs">
 							<span>Relay</span>
 							<Switch defaultChecked aria-label="Use relay" />
 						</div>
 					</ScreenShell>
+				),
+			},
+			{
+				id: 'usage-ask',
+				label: 'Share whether sends work (next launch, on Send)',
+				screen: (
+					<SheetPreview
+						title="Share whether your sends work?"
+						behind={sendIdle}
+					>
+						<p className="text-muted-foreground text-sm">
+							Once a day, Waft tells us how many sends finished and how many
+							failed. No names, no files, nothing that points to you.
+						</p>
+						<p className="text-muted-foreground text-sm">
+							Today so far: 3 finished, 1 failed
+						</p>
+						<Button variant="link" className="h-auto self-start p-0">
+							See exactly what’s sent
+						</Button>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('No thanks')}
+							{P('Share')}
+						</div>
+					</SheetPreview>
 				),
 			},
 		],

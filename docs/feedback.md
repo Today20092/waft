@@ -29,7 +29,7 @@ When the inbox gets busy, the same flow scales: transfer more, or point `INBOX_R
 
 ## The anonymous daily count
 
-Sent by the app at most once a day, only after the person taps Allow, to `POST /ping`. The Worker adds it to that day's totals in D1 (`daily` table) and keeps nothing else.
+Sent by the app at most once a day, only after the person taps Share on "Share whether your sends work?", to `POST /ping`. The Worker adds it to that day's totals in D1 (`daily` table) and keeps nothing else.
 
 ## Public numbers
 
