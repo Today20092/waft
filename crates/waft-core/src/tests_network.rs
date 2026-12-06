@@ -4806,6 +4806,30 @@ async fn a_drop_folder_catches_up_after_a_restart_and_never_sends_twice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_file_whose_send_fails_goes_on_a_later_scan() {
+    let (mut a, b) = paired().await;
+    let a_id = a.id();
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let dir = drop_folder(&b, &a_id).await;
+
+    // Blocked on the sender's side: the send can't start or queue.
+    b.core.set_contact_blocked(&a_id, true).unwrap();
+    std::fs::write(dir.join("retry.txt"), b"not lost").unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(received_names(&a).is_empty());
+    assert!(b.core.outbox().is_empty());
+
+    // Not recorded as sent, so it goes once sending works again.
+    b.core.set_contact_blocked(&a_id, false).unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("retry.txt"), b"not lost");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_drop_folder_file_reaches_an_offline_contact_through_the_outbox() {
     let (mut a, b) = paired().await;
     let (a_id, b_id) = (a.id(), b.id());

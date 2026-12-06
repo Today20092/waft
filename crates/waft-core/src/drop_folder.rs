@@ -321,32 +321,32 @@ mod watch {
                 });
                 let present: HashSet<PathBuf> = files.keys().cloned().collect();
                 let ready = settled(state, files, Instant::now());
-                if ready.is_empty() {
+                let before = state.sent.clone();
+                let mut new = Vec::new();
+                if !ready.is_empty() {
+                    // Hashing reads whole files, so it runs off the async threads.
+                    // Only changed files get here: an unchanged stamp skips hashing.
+                    let hashed = tokio::task::spawn_blocking(move || {
+                        ready
+                            .into_iter()
+                            .filter_map(|(path, stamp)| Some((hash(&path)?, path, stamp)))
+                            .collect()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    new = record(&mut state.sent, hashed, &present);
+                }
+                forget_deleted(state, &present);
+                if new.is_empty() && state.sent == before {
                     continue;
                 }
-                // Hashing reads whole files, so it runs off the async threads.
-                // Only changed files get here: an unchanged stamp skips hashing.
-                let hashed = tokio::task::spawn_blocking(move || {
-                    ready
-                        .into_iter()
-                        .filter_map(|(path, stamp)| Some((hash(&path)?, path, stamp)))
-                        .collect()
-                })
-                .await
-                .unwrap_or_default();
-                let ready = record(&mut state.sent, hashed, &present);
-                if let Err(e) = inner.drop_folders.save_sent(&folder.id, state.sent.clone()) {
-                    tracing::warn!("couldn't keep a Drop folder's record: {e}");
-                }
-                if ready.is_empty() {
-                    continue;
-                }
-                let inner = inner.clone();
-                let to = vec![crate::Recipient::Contact {
-                    id: folder.contact.clone(),
-                }];
-                n0_future::task::spawn(async move {
-                    let sent = match inner.describe(ready).await {
+                if !new.is_empty() {
+                    // Awaited here, not spawned: the record is kept only once the
+                    // send is started or queued. Import time delays the next scan.
+                    let to = vec![crate::Recipient::Contact {
+                        id: folder.contact.clone(),
+                    }];
+                    let sent = match inner.describe(new).await {
                         Ok(items) => inner
                             .send_or_queue(items, to, Some(folder.tag()))
                             .await
@@ -354,9 +354,15 @@ mod watch {
                         Err(e) => Err(e),
                     };
                     if let Err(e) = sent {
+                        // Unrecorded, so the files settle and go again later.
                         tracing::warn!("drop folder send: {e}");
+                        state.sent = before;
+                        continue;
                     }
-                });
+                }
+                if let Err(e) = inner.drop_folders.save_sent(&folder.id, state.sent.clone()) {
+                    tracing::warn!("couldn't keep a Drop folder's record: {e}");
+                }
             }
         }
     }
@@ -425,6 +431,15 @@ mod watch {
             );
         }
         new
+    }
+
+    /// Drops records of files no longer in the folder once nothing is settling:
+    /// a rename still matches its old entry within its settle window, but the
+    /// same bytes saved long after a delete go again, and the record stays small.
+    fn forget_deleted(state: &mut Watched, present: &HashSet<PathBuf>) {
+        if state.changing.is_empty() {
+            state.sent.retain(|path, _| present.contains(path));
+        }
     }
 
     /// The file's blake3 hash; `None` if it can't be read.
@@ -525,6 +540,35 @@ mod watch {
             assert_eq!(record(&mut sent, one("x", &a), &both), ["a"]);
             // Edited: the new version goes.
             assert_eq!(record(&mut sent, one("y", &a), &both), ["a"]);
+            // Both deleted, then the same bytes saved much later: they go again.
+            let mut state = Watched {
+                sent,
+                changing: HashMap::new(),
+            };
+            forget_deleted(&mut state, &HashSet::new());
+            assert!(state.sent.is_empty(), "deleted files drop out");
+            let c = PathBuf::from("c");
+            assert_eq!(
+                record(&mut state.sent, one("x", &c), &HashSet::from([c.clone()])),
+                ["c"]
+            );
+        }
+
+        #[test]
+        fn a_deleted_file_is_kept_while_a_rename_may_still_be_settling() {
+            let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+            let stamp = (1, SystemTime::UNIX_EPOCH);
+            let mut state = Watched {
+                sent: SentRecord::new(),
+                changing: HashMap::from([(b.clone(), (stamp, Instant::now()))]),
+            };
+            record(
+                &mut state.sent,
+                vec![("x".to_owned(), a.clone(), stamp)],
+                &HashSet::from([a.clone()]),
+            );
+            forget_deleted(&mut state, &HashSet::from([b.clone()]));
+            assert!(state.sent.contains_key(&a), "b may be a renamed a");
         }
     }
 }
