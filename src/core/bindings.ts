@@ -46,6 +46,9 @@ export const commands = {
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
 	nearbyUnavailable: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyUnavailable | null>("nearby_unavailable", undefined, options),
 	keepOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("keep_outbox", { id }, options)),
+	listDropFolders: (options?: InvokeOptions) => __TAURI_INVOKE<DropFolder[]>("list_drop_folders", undefined, options),
+	addDropFolder: (contact: ContactId, path: string, options?: InvokeOptions) => typedError<DropFolder, CoreError>(__TAURI_INVOKE("add_drop_folder", { contact, path }, options)),
+	removeDropFolder: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("remove_drop_folder", { id }, options)),
 	resend: (id: TransferId, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id }, options)),
 	/**
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
@@ -284,7 +287,7 @@ export type CoreEvent_Deserialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
+{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "dropFolders"; data: DropFolder[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -318,7 +321,7 @@ export type CoreEvent_Serialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
+{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "dropFolders"; data: DropFolder[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -374,6 +377,14 @@ export type Discoverability =
 export type DownloadDir = 
 /**  The platform's Downloads folder. */
 { kind: "default" } | { kind: "path"; path: string };
+
+/**  A folder whose new files are sent to `contact` once they stop changing. */
+export type DropFolder = {
+	/**  Stable across restarts, so a receiver can tell Drop folders apart (#159). */
+	id: string,
+	path: string,
+	contact: ContactId,
+};
 
 /**
  *  Items dropped on the window or shared from another app, ready to send.

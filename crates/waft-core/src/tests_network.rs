@@ -4418,3 +4418,102 @@ async fn a_holder_that_never_answers_is_given_up_on_quickly() {
     r.close().await;
     a.core.shutdown().await;
 }
+
+/// What `a` has received, by name, from History.
+fn received_names(a: &Device) -> Vec<String> {
+    let mut names: Vec<String> = a
+        .core
+        .history()
+        .into_iter()
+        .filter(|h| h.direction == Direction::Receive)
+        .flat_map(|h| h.items.into_iter().map(|i| i.name))
+        .collect();
+    names.sort();
+    names
+}
+
+/// `b` watches a new folder for `to`, and gives the watcher time to see what
+/// is already in it.
+async fn drop_folder(b: &Device, to: &ContactId) -> PathBuf {
+    let dir = b.data_dir().join("Scans");
+    std::fs::create_dir_all(&dir).unwrap();
+    let folder = b
+        .core
+        .add_drop_folder(to, dir.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(b.core.drop_folders(), vec![folder]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    dir
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_sends_each_settled_file_once_and_survives_a_restart() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let dir = b.data_dir().join("Scans");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("already.txt"), b"there before").unwrap();
+    let dir = drop_folder(&b, &a.id()).await;
+
+    std::fs::write(dir.join("scan.txt"), b"saved into the folder").unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("scan.txt"), b"saved into the folder");
+
+    // A slow, chunked write: nothing goes until it stops growing.
+    let mut slow = std::fs::File::create(dir.join("slow.bin")).unwrap();
+    for _ in 0..6 {
+        std::io::Write::write_all(&mut slow, &[7u8; 1000]).unwrap();
+        slow.sync_all().unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    drop(slow);
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("slow.bin"), vec![7u8; 6000]);
+
+    // Still watched after a restart.
+    let b = b.restart().await;
+    assert_eq!(b.core.drop_folders().len(), 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    std::fs::write(dir.join("after.txt"), b"after the restart").unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("after.txt"), b"after the restart");
+
+    // Each once; the file already there isn't sent.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(received_names(&a), ["after.txt", "scan.txt", "slow.bin"]);
+
+    // Removed: later files stay put.
+    let id = b.core.drop_folders()[0].id.clone();
+    b.core.remove_drop_folder(&id).unwrap();
+    assert!(b.core.drop_folders().is_empty());
+    std::fs::write(dir.join("unsent.txt"), b"not watched").unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(received_names(&a).len(), 3);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_file_reaches_an_offline_contact_through_the_outbox() {
+    let (mut a, b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let dir = drop_folder(&b, &a_id).await;
+
+    a.core.set_contact_blocked(&b_id, true).unwrap();
+    seen_offline(&b, &a_id).await;
+    std::fs::write(dir.join("later.txt"), b"queued").unwrap();
+    b.until(|core| core.outbox().len() == 1).await;
+
+    a.core.set_contact_blocked(&b_id, false).unwrap();
+    a.core.set_contact_trusted(&b_id, true).unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("later.txt"), b"queued");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}

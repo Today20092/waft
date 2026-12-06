@@ -17,6 +17,7 @@ import { CodeCompare } from '@/components/sections/CodeCompare'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
 import { DevicesMap } from '@/components/sections/DevicesMap'
+import { DropFolderSection } from '@/components/sections/DropFolderSection'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { HistoryList } from '@/components/sections/HistoryList'
@@ -1421,6 +1422,50 @@ export const flows: Flow[] = [
 							<span>Relay</span>
 							<Switch defaultChecked aria-label="Use relay" />
 						</div>
+					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'drop-folder',
+		title: 'Drop folder',
+		quote: 'Whatever I save into Scans should just end up on Sara’s laptop.',
+		decisions: [
+			[
+				'Which folder, and who its files go to.',
+				'Send files saved in a folder…',
+				'Remove stops it; what was sent stays sent.',
+			],
+		],
+		counts: { today: 'Pick and send each file.', proposed: 'Set up once.' },
+		gaps: ['Desktop only; phones and the browser don’t show it.'],
+		states: [
+			{
+				id: 'none',
+				label: 'None yet',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<DropFolderSection
+							name="Sara"
+							folders={[]}
+							onAdd={() => {}}
+							onRemove={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'watching',
+				label: 'Watching a folder',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<DropFolderSection
+							name="Sara"
+							folders={[{ id: 'scans', path: '~/Documents/Scans' }]}
+							onAdd={() => {}}
+							onRemove={() => {}}
+						/>
 					</ScreenShell>
 				),
 			},

@@ -6,6 +6,7 @@ import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
+import { DropFolderSection } from '@/components/sections/DropFolderSection'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,12 +16,14 @@ import {
 	errorMessage,
 	useClient,
 	useContacts,
+	useDropFolders,
 	useMyDevice,
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
 import { timeAgo, toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
+import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
 type T = ReturnType<typeof useTranslation>['t']
 
@@ -261,6 +264,13 @@ export function ContactDetailPage({
 	const [removing, setRemoving] = useState(false)
 	const [confirmBlock, setConfirmBlock] = useState(false)
 	const [confirmRemove, setConfirmRemove] = useState(false)
+	const dropFolders = useDropFolders().data?.filter(
+		(f) => f.contact === device.id
+	)
+	const addDropFolder = async () => {
+		const path = await client.pickFolder().catch(fail)
+		if (path) await client.addDropFolder(device.id, path).catch(fail)
+	}
 
 	const setBlocked = async (blocked: boolean) => {
 		try {
@@ -400,6 +410,14 @@ export function ContactDetailPage({
 					},
 				]}
 			/>
+			{IS_TAURI && !IS_MOBILE && !device.blocked && dropFolders && (
+				<DropFolderSection
+					name={name_}
+					folders={dropFolders}
+					onAdd={() => void addDropFolder()}
+					onRemove={(id) => void client.removeDropFolder(id).catch(fail)}
+				/>
+			)}
 			{(device.holds || device.holdsForContacts) && (
 				<p className="m-0 text-center text-muted-foreground text-sm">
 					{t('devices.holdsSends')}

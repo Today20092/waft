@@ -12,6 +12,7 @@ export {
 	useClient,
 	useContacts,
 	useCoreEvents,
+	useDropFolders,
 	useHistory,
 	useMyDevice,
 	useNearby,
