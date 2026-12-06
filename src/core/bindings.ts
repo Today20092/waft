@@ -1211,6 +1211,7 @@ export type SettingsPatch_Deserialize = {
 	/**  1 to 30. */
 	holdKeepDays?: number | null,
 	installUpdatesAutomatically?: boolean | null,
+	wakeByPush?: boolean | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -1234,6 +1235,7 @@ export type SettingsPatch_Serialize = {
 	/**  1 to 30. */
 	holdKeepDays: number | null,
 	installUpdatesAutomatically: boolean | null,
+	wakeByPush: boolean | null,
 };
 
 export type Settings_Deserialize = {
@@ -1276,6 +1278,11 @@ export type Settings_Deserialize = {
 	 *  restart in the background. Phones and the browser ignore it.
 	 */
 	installUpdatesAutomatically?: boolean,
+	/**
+	 *  Android with Play Services only: Contacts may wake this device through
+	 *  Google's push service when Waft is closed (ADR 0016).
+	 */
+	wakeByPush?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -1318,6 +1325,11 @@ export type Settings_Serialize = {
 	 *  restart in the background. Phones and the browser ignore it.
 	 */
 	installUpdatesAutomatically: boolean,
+	/**
+	 *  Android with Play Services only: Contacts may wake this device through
+	 *  Google's push service when Waft is closed (ADR 0016).
+	 */
+	wakeByPush: boolean,
 };
 
 /**  One device in a contact's My devices, as they shared it. */

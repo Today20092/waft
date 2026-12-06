@@ -110,6 +110,10 @@ pub struct Contact {
     /// save folder. An accepted Drop folder's own place still wins.
     #[serde(default)]
     pub save_dir: Option<String>,
+    /// The push ID its profile gave, which wakes it when it's closed (ADR 0016).
+    #[serde(default)]
+    #[specta(skip)]
+    pub push_id: Option<String>,
 }
 
 impl Contact {
@@ -138,6 +142,7 @@ impl Contact {
             holds_for_contacts: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
+            push_id: None,
         }
     }
 }
@@ -313,6 +318,7 @@ impl Contacts {
             c.seals = profile.seals;
             c.holds = profile.holds_mine;
             c.holds_for_contacts = profile.holds_contacts;
+            c.push_id = profile.push;
             if let Ok(name) = valid_name(&profile.name) {
                 if !c.renamed {
                     c.name = name.clone();
@@ -507,7 +513,7 @@ impl Inner {
         let contact = self.contacts.by_peer(peer);
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
         let reply = match &contact {
-            Some(c) if !c.blocked => Reply::Hello(self.profile()),
+            Some(c) if !c.blocked => Reply::Hello(self.contact_profile()),
             None if visible => Reply::Hello(self.profile()),
             _ => Reply::Refused,
         };
@@ -566,7 +572,7 @@ impl Inner {
         for conn in links {
             let inner = self.clone();
             n0_future::task::spawn(async move {
-                let hello = Request::Hello(inner.profile());
+                let hello = Request::Hello(inner.contact_profile());
                 if let Err(e) = inner.ask_profile(&conn, &hello).await {
                     log::debug!("a contact missed the new profile: {e}");
                 }
@@ -579,7 +585,7 @@ impl Inner {
             .await
             .map_err(|_| CoreError::network("offline"))?
             .map_err(CoreError::network)?;
-        let hello = Request::Hello(self.profile());
+        let hello = Request::Hello(self.contact_profile());
         match self.ask_profile(&conn, &hello).await? {
             Some(profile) => {
                 self.keep_link(peer, conn, profile, true);
@@ -690,6 +696,7 @@ mod tests {
             holds_for_contacts: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
+            push_id: None,
         }
     }
 

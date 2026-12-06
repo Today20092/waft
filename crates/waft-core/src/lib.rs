@@ -294,9 +294,13 @@ impl Core {
     /// Whether this device should stay reachable in the background (Android
     /// keeps a foreground service for it): someone may send to it, so a
     /// Contact that isn't blocked, or Nearby open to everyone.
+    ///
+    /// Not when push can wake this device (ADR 0016): the background service
+    /// then runs only during transfers.
     pub fn wants_presence(&self) -> bool {
-        self.contacts().iter().any(|c| !c.blocked)
-            || self.settings().discoverability == Discoverability::Everyone
+        self.inner.push_id().is_none()
+            && (self.contacts().iter().any(|c| !c.blocked)
+                || self.settings().discoverability == Discoverability::Everyone)
     }
 
     /// Cancels a running transfer, or declines an incoming offer.
@@ -711,9 +715,11 @@ impl Core {
         }
         let holds_changed = settings.hold_for_my_devices != before.hold_for_my_devices
             || settings.hold_for_contacts != before.hold_for_contacts;
+        // Contacts learn the push ID, or that it's gone, from the profile.
+        let push_changed = settings.wake_by_push != before.wake_by_push;
         let profile_changed =
             settings.device_name != before.device_name || settings.photo != before.photo;
-        if profile_changed || holds_changed {
+        if profile_changed || holds_changed || push_changed {
             self.inner.announce_to_contacts();
         }
         if holds_changed {
@@ -780,7 +786,26 @@ impl Inner {
             seals: true,
             holds_mine: holder && settings.hold_for_my_devices,
             holds_contacts: holder && settings.hold_for_contacts,
+            push: None,
         }
+    }
+
+    /// The profile for a Contact, or a device that just proved pairing: with
+    /// the push ID that wakes this device.
+    fn contact_profile(&self) -> wire::Profile {
+        wire::Profile {
+            push: self.push_id(),
+            ..self.profile()
+        }
+    }
+
+    /// This device's push ID, while Wake by push is on and push can reach it.
+    fn push_id(&self) -> Option<String> {
+        self.settings
+            .get()
+            .wake_by_push
+            .then(|| self.platform.push_id())
+            .flatten()
     }
 
     fn usable_contact(&self, id: &ContactId) -> Result<Contact> {

@@ -93,6 +93,9 @@ pub struct Settings {
     /// Desktops only: install a downloaded update when Waft is idle and
     /// restart in the background. Phones and the browser ignore it.
     pub install_updates_automatically: bool,
+    /// Android with Play Services only: Contacts may wake this device through
+    /// Google's push service when Waft is closed (ADR 0016).
+    pub wake_by_push: bool,
 }
 
 pub(crate) const GB: u64 = 1 << 30;
@@ -120,6 +123,7 @@ impl Default for Settings {
             hold_keep_days: 7,
             held_dir: None,
             install_updates_automatically: true,
+            wake_by_push: true,
         }
     }
 }
@@ -147,6 +151,7 @@ pub struct SettingsPatch {
     /// 1 to 30.
     pub hold_keep_days: Option<u32>,
     pub install_updates_automatically: Option<bool>,
+    pub wake_by_push: Option<bool>,
 }
 
 pub(crate) struct SettingsStore {
@@ -258,6 +263,9 @@ impl SettingsStore {
         }
         if let Some(v) = patch.usage_counts {
             next.usage_counts = Some(v);
+        }
+        if let Some(v) = patch.wake_by_push {
+            next.wake_by_push = v;
         }
         if let Some(v) = patch.install_updates_automatically {
             next.install_updates_automatically = v;

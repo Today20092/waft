@@ -516,7 +516,7 @@ impl Inner {
             } if proof(&key, HOST_PROOF) == theirs => profile,
             _ => return Err(unverified()),
         };
-        wire::write(&mut send, &Reply::Hello(self.profile())).await?;
+        wire::write(&mut send, &Reply::Hello(self.contact_profile())).await?;
         let paired = self
             .agree(&conn, &profile, flow, false, &key, (&mut send, &mut recv))
             .await?;
@@ -575,7 +575,7 @@ impl Inner {
         };
         let confirm = Reply::Confirm {
             proof: proof(&key, HOST_PROOF).into(),
-            profile: self.profile(),
+            profile: self.contact_profile(),
         };
         if wire::write(&mut send, &confirm).await.is_err() {
             return;

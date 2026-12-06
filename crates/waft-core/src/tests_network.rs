@@ -27,6 +27,10 @@ pub(crate) struct TestPlatform {
     vpn: std::sync::atomic::AtomicBool,
     /// When set, the next item read waits for it: an import that takes a while.
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// The push ID this device gives Contacts, as Android with Play Services would.
+    push: Mutex<Option<String>>,
+    /// The push IDs this device asked to wake: the fake push seam.
+    wakes: Mutex<Vec<String>>,
 }
 
 /// A `FileSink` that keeps what it is given, and the largest piece it got.
@@ -154,6 +158,8 @@ impl TestPlatform {
             sunk: Arc::default(),
             vpn: Default::default(),
             gate: Mutex::default(),
+            push: Mutex::default(),
+            wakes: Mutex::default(),
         })
     }
 }
@@ -187,6 +193,14 @@ impl Platform for TestPlatform {
 
     fn notify(&self, note: Notification) {
         self.notes.lock().unwrap().push(note);
+    }
+
+    fn push_id(&self) -> Option<String> {
+        self.push.lock().unwrap().clone()
+    }
+
+    fn wake(&self, push_id: String) {
+        self.wakes.lock().unwrap().push(push_id);
     }
 
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
@@ -2007,6 +2021,76 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
     b.core.shutdown().await;
 }
 
+/// ADR 0016: a send queued for an offline Contact that gave a push ID wakes it
+/// once at once, then not again within the Outbox's first backoff minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offline_contact_with_a_push_id_is_woken_once_per_window() {
+    const PUSH: &str = "push-id-of-alpha-0123";
+    // Many sweeps in a few seconds: none of them may wake again.
+    crate::outbox::TEST_RETRY_TICK.set(Duration::from_millis(200));
+    let mut a = Device::start("Alpha").await;
+    *a.platform.push.lock().unwrap() = Some(PUSH.into());
+    let mut b = Device::start("Bravo").await;
+    pair(&mut a, &b).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let push_of_a = |core: &Core| {
+        let contact = core.contacts().into_iter().find(|c| c.id == a_id);
+        contact.and_then(|c| c.push_id)
+    };
+    assert_eq!(
+        push_of_a(&b.core).as_deref(),
+        Some(PUSH),
+        "pairing gives it"
+    );
+    assert_eq!(push_of_a(&a.core), None);
+    assert!(
+        !a.core.wants_presence(),
+        "push wakes it, so no always-on service"
+    );
+
+    a.core.set_contact_blocked(&b_id, true).unwrap();
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && !c.online))
+        .await;
+    assert!(
+        b.platform.wakes.lock().unwrap().is_empty(),
+        "nothing queued"
+    );
+    b.core
+        .send(
+            vec![b.file("wake.txt", b"wake up")],
+            vec![Recipient::Contact { id: a_id.clone() }],
+        )
+        .await
+        .unwrap();
+    let woken = || b.platform.wakes.lock().unwrap().clone();
+    tokio::time::timeout(WAIT, async {
+        while woken().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a wake in time");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(woken(), vec![PUSH.to_string()], "one wake per window");
+
+    // Turning Wake by push off tells Contacts: the ID is gone once it reconnects.
+    a.core.set_contact_blocked(&b_id, false).unwrap();
+    a.core
+        .patch_settings(SettingsPatch {
+            wake_by_push: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        a.core.wants_presence(),
+        "no push: the always-on service is back"
+    );
+    b.until(|core| push_of_a(core).is_none()).await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// A link or a Wormhole code goes on its own, even beside a Contact that is
 /// offline (which would otherwise only be queued).
 #[tokio::test(flavor = "multi_thread")]
@@ -2389,6 +2473,7 @@ async fn a_stranger_sees_the_profile_only_when_visible_to_everyone() {
     let stranger = raw_endpoint(vec![]).await;
     let host = a.core.inner.node.endpoint.addr();
     let conn = stranger.connect(host, CONTROL_ALPN).await.unwrap();
+    *a.platform.push.lock().unwrap() = Some("push-id-only-for-contacts".into());
     for setting in [
         Discoverability::Everyone,
         Discoverability::ContactsOnly,
@@ -2405,6 +2490,7 @@ async fn a_stranger_sees_the_profile_only_when_visible_to_everyone() {
                 wire::Reply::Hello(seen) => {
                     assert_eq!(setting, Discoverability::Everyone);
                     assert_eq!(seen.name, "Alpha");
+                    assert_eq!(seen.push, None, "only Contacts get the push ID");
                 }
                 wire::Reply::Refused => assert_ne!(setting, Discoverability::Everyone),
                 reply => panic!("{setting:?}: {reply:?}"),
@@ -2539,6 +2625,7 @@ fn profile(name: &str) -> wire::Profile {
         seals: false,
         holds_mine: false,
         holds_contacts: false,
+        push: None,
     }
 }
 
