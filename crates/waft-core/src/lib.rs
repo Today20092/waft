@@ -281,6 +281,14 @@ impl Core {
                 > 0
     }
 
+    /// Whether this device should stay reachable in the background (Android
+    /// keeps a foreground service for it): someone may send to it, so a
+    /// Contact that isn't blocked, or Nearby open to everyone.
+    pub fn wants_presence(&self) -> bool {
+        self.contacts().iter().any(|c| !c.blocked)
+            || self.settings().discoverability == Discoverability::Everyone
+    }
+
     /// Cancels a running transfer, or declines an incoming offer.
     pub fn cancel_transfer(&self, id: &TransferId) -> Result<()> {
         let _rt = self.rt();

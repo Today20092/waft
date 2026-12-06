@@ -1680,6 +1680,19 @@ async fn a_folder_the_platform_lists_is_one_item() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_unblocked_contacts_or_open_nearby_keep_presence() {
+    let (a, b) = paired().await;
+    // Test devices start with Nearby for contacts only.
+    assert!(a.core.wants_presence(), "a paired contact keeps it");
+    a.core.set_contact_blocked(&b.id(), true).unwrap();
+    assert!(!a.core.wants_presence(), "a blocked contact doesn't");
+    a.core
+        .set_discoverability(Discoverability::Everyone)
+        .unwrap();
+    assert!(a.core.wants_presence(), "Nearby for everyone does");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_outbox_delivers_when_the_contact_comes_back() {
     let (mut a, mut b) = paired().await;
     let (a_id, b_id) = (a.id(), b.id());
