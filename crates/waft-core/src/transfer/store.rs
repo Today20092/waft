@@ -198,25 +198,31 @@ const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) struct Partial {
     name: String,
     root: Hash,
+    started: u64,
 }
 
 impl Partial {
     pub(crate) fn new(root: Hash) -> Self {
+        let started = now_ms();
         Self {
-            name: format!("{PARTIAL_TAG}{}-{root}", now_ms()),
+            name: format!("{PARTIAL_TAG}{started}-{root}"),
             root,
+            started,
         }
     }
 
     /// Keeps what arrives from now on, replacing older downloads of the root.
     pub(crate) async fn keep(&self, blobs: &Blobs) -> Result<()> {
-        let root = self.root;
-        drop_partials(blobs, |_, r| r == root).await;
+        let (root, started) = (self.root, self.started);
+        // Tag first: dropping the older tags first would leave the root
+        // unprotected for a moment, and a GC then would delete it.
         blobs
             .tags()
             .set(&self.name, HashAndFormat::hash_seq(root))
             .await
-            .map_err(CoreError::storage)
+            .map_err(CoreError::storage)?;
+        drop_partials(blobs, |ms, r| r == root && ms < started).await;
+        Ok(())
     }
 
     /// Lets the data go: saved, or nothing to resume.

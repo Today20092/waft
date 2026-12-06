@@ -275,6 +275,10 @@ impl Inner {
         root: Hash,
     ) -> Result<(Vec<ItemSummary>, u64)> {
         let files = self.fetch_files(&self.node.inbox, conn, root).await?;
+        // The listing must outlive the inbox's GC until the receive starts.
+        crate::transfer::store::Partial::new(root)
+            .keep(&self.node.inbox)
+            .await?;
         top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
             .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
     }

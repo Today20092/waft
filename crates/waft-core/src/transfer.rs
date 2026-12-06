@@ -1144,6 +1144,11 @@ impl Inner {
         let listed = async {
             let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
             let files = self.fetch_files(&self.node.inbox, &conn, root).await?;
+            // An offer can wait minutes for its answer; the inbox's GC would
+            // delete an unprotected listing, failing the receive when accepted.
+            // shortcut: a declined offer's tag (its metadata only) stays until
+            // the weekly sweep; release it on decline if that ever matters.
+            Partial::new(root).keep(&self.node.inbox).await?;
             let opened = match &offer.sealed {
                 Some(sealed) => Some(self.open_sealed(sealed, root, &files)?),
                 None => None,
