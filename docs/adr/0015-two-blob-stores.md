@@ -1,4 +1,4 @@
-# 0014: A serving store and an inbox store
+# 0015: A serving store and an inbox store
 
 Status: accepted (2026-12-05)
 

@@ -36,7 +36,7 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 - **Debug builds expose WebView DevTools**: `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>`, then call `window.__TAURI_INTERNALS__.invoke(...)`. Release builds have none; drive them with `adb shell input tap`/`keyevent` and `shot`.
 - **Screenshots need the phone unlocked**; ask the owner. In Git Bash, prefix `adb shell` commands that take `/sdcard/...` paths with `MSYS_NO_PATHCONV=1`.
 - **The photo picker shows the owner's personal files.** Test pickers with files you pushed yourself (`adb push`).
-- **A second desktop instance** for two-device tests needs `WAFT_DATA_DIR=<empty folder>` and its own `WEBVIEW2_USER_DATA_FOLDER`; add `--remote-debugging-port` through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to drive it.
+- **A second desktop instance** for two-device tests needs `WAFT_DATA_DIR=<empty folder>` (a debug build keeps its WebView2 profile there too); add `--remote-debugging-port` through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to drive it.
 
 ## Background service
 

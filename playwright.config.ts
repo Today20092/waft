@@ -16,7 +16,8 @@ export default defineConfig({
 	webServer: {
 		command: `pnpm exec vite --port ${port} --strictPort`,
 		url: `http://localhost:${port}`,
-		reuseExistingServer: !process.env.CI,
+		// Never reuse: a server on this port may serve another worktree's code.
+		reuseExistingServer: false,
 	},
 	projects: [
 		{ name: 'gallery', testMatch: 'gallery.spec.ts' },
