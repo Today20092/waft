@@ -8,7 +8,7 @@ import type { UpdateInfo } from '@/core/types'
 import { SettingsPage } from './settings'
 
 // The installed app: desktop unless a test says otherwise.
-const platform = vi.hoisted(() => ({ desktop: true }))
+const platform = vi.hoisted(() => ({ desktop: true, android: false }))
 vi.mock('@/lib/platform', async (original) => ({
 	...(await original<typeof import('@/lib/platform')>()),
 	get IS_TAURI() {
@@ -17,7 +17,9 @@ vi.mock('@/lib/platform', async (original) => ({
 	get IS_WEB() {
 		return !platform.desktop
 	},
-	IS_ANDROID: false,
+	get IS_ANDROID() {
+		return platform.android
+	},
 }))
 
 const settle = () => act(async () => {})
@@ -59,6 +61,7 @@ async function openSettings(
 			theme: 'system',
 			accent: 'periwinkle',
 			installUpdatesAutomatically,
+			wakeByPush: true,
 		}),
 		permissions: async () => ({ notifications: 'granted', localNetwork: null }),
 		checkForUpdate,
@@ -270,5 +273,30 @@ describe('Open at login', () => {
 		await openSettings(null)
 
 		expect(screen.queryByRole('switch', { name: /Open at login/ })).toBeNull()
+	})
+})
+
+describe('Wake by push', () => {
+	afterEach(() => {
+		cleanup()
+		platform.android = false
+	})
+
+	const toggle = () => screen.queryByRole('switch', { name: /Wake by push/ })
+
+	it('is on by default on Android and turns off through the core', async () => {
+		platform.android = true
+		const { patchSettings } = await openSettings(null)
+
+		expect(toggle()?.getAttribute('aria-checked')).toBe('true')
+		fireEvent.click(toggle() as HTMLElement)
+		await settle()
+		expect(patchSettings).toHaveBeenCalledWith({ wakeByPush: false })
+	})
+
+	it('is not offered on a desktop', async () => {
+		await openSettings(null)
+
+		expect(toggle()).toBeNull()
 	})
 })
