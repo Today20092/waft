@@ -1313,6 +1313,8 @@ impl Inner {
         let approved = tag
             .as_ref()
             .and_then(|t| self.accepted_drop_folder(contact.as_ref()?, t));
+        // A Drop folder's chosen place wins over the sender's own folder.
+        let drop_folder_place = approved.is_some();
         // Asked about a Drop folder: a yes approves its later sends.
         let mut approving = None;
         // Taking another device's send is always asked.
@@ -1365,6 +1367,11 @@ impl Inner {
                 };
                 let _ = wire::write(&mut send, &reply).await;
                 return End::Cancelled;
+            };
+            let sink = if drop_folder_place || asked_drop {
+                sink
+            } else {
+                self.sender_sink(contact.as_ref(), sink).await
             };
             let end = match wire::write(&mut send, &Reply::Accepted).await {
                 Ok(()) => {
@@ -1750,6 +1757,39 @@ impl Inner {
         )
     }
 
+    /// Where a receive from `contact` saves: its own folder in place of the
+    /// normal one. A folder that's gone (deleted, unplugged, its Android grant
+    /// revoked) falls back to the normal one and says so: never a lost receive.
+    async fn sender_sink(&self, contact: Option<&Contact>, sink: ReceiveSink) -> ReceiveSink {
+        let (ReceiveSink::DownloadDir, Some(contact)) = (&sink, contact) else {
+            return sink;
+        };
+        let Some(dir) = contact.save_dir.clone() else {
+            return sink;
+        };
+        if self.folder_available(&dir).await {
+            return ReceiveSink::Directory { path: dir };
+        }
+        log::warn!("a contact's save folder is missing; saving to the normal one");
+        self.events
+            .emit(CoreEvent::SaveFolderMissing(SaveFolderMissing {
+                contact: contact.id.clone(),
+                name: contact.name.clone(),
+            }));
+        sink
+    }
+
+    /// Whether a receive could write into `folder` now.
+    async fn folder_available(&self, folder: &str) -> bool {
+        match self.platform.receive_sink(Some(folder.to_owned()), 1).await {
+            // Only the host reaches it (an Android tree): looking inside fails
+            // once the folder or its grant is gone.
+            Ok(Some(sink)) => sink.exists(".waft-check".into()).await.is_ok(),
+            Ok(None) => std::path::Path::new(folder).is_dir(),
+            Err(_) => false,
+        }
+    }
+
     /// Where `ReceiveSink::DownloadDir` points.
     fn download_folder(&self) -> Option<std::path::PathBuf> {
         match self.settings.get().download_dir {
@@ -1815,6 +1855,16 @@ impl Inner {
             .questions_change(|q| q.conflicts.retain(|c| c.transfer != *id));
         replace
     }
+}
+
+/// A contact's save folder was missing, so its receive went to the normal
+/// save folder instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveFolderMissing {
+    pub contact: ContactId,
+    /// The contact's name, to say whose folder it was.
+    pub name: String,
 }
 
 /// Where offers go when accepted without choosing: the Download folder, or

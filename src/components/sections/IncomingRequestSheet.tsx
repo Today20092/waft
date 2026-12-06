@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
 	Drawer,
 	DrawerFooter,
@@ -27,6 +28,12 @@ export interface IncomingRequest {
 	dropFolder?: string
 }
 
+/** "Always save {name}'s files here", offered once a folder is picked for this receive. */
+export interface AlwaysSaveHere {
+	checked: boolean
+	onChange: (checked: boolean) => void
+}
+
 /** The sheet's title for `request`. */
 function useRequestTitle(request: IncomingRequest | null) {
 	const { t } = useTranslation()
@@ -45,10 +52,12 @@ function useRequestTitle(request: IncomingRequest | null) {
 export function IncomingRequestDetails({
 	request,
 	onChooseFolder,
+	alwaysSaveHere,
 }: {
 	request: IncomingRequest
-	/** Accept into a folder picked now (desktop). */
+	/** Pick another folder for this receive. */
 	onChooseFolder?: () => void
+	alwaysSaveHere?: AlwaysSaveHere
 }) {
 	const { t } = useTranslation()
 	return (
@@ -86,6 +95,16 @@ export function IncomingRequestDetails({
 					{t('incomingRequest.chooseFolder')}
 				</Button>
 			)}
+			{alwaysSaveHere && (
+				// biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside
+				<label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+					<Checkbox
+						checked={alwaysSaveHere.checked}
+						onCheckedChange={(on) => alwaysSaveHere.onChange(on === true)}
+					/>
+					{t('incomingRequest.alwaysSaveHere', { name: request.sender.name })}
+				</label>
+			)}
 		</div>
 	)
 }
@@ -98,10 +117,12 @@ export function IncomingRequestSheet({
 	request,
 	onRespond,
 	onChooseFolder,
+	alwaysSaveHere,
 }: {
 	request: IncomingRequest | null
 	onRespond: (accepted: boolean) => void
 	onChooseFolder?: () => void
+	alwaysSaveHere?: AlwaysSaveHere
 }) {
 	const { t } = useTranslation()
 	const invite = request
@@ -124,6 +145,7 @@ export function IncomingRequestSheet({
 						<IncomingRequestDetails
 							request={invite}
 							onChooseFolder={onChooseFolder}
+							alwaysSaveHere={alwaysSaveHere}
 						/>
 					)}
 				</DrawerPanel>

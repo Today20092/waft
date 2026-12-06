@@ -59,8 +59,8 @@ pub use platform::{
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
-    ReceiveSink, Recipient, RecipientState, Route, SendItem, TransferChange, TransferEvent,
-    TransferId, TransferOutcome, TransferStatus,
+    ReceiveSink, Recipient, RecipientState, Route, SaveFolderMissing, SendItem, TransferChange,
+    TransferEvent, TransferId, TransferOutcome, TransferStatus,
 };
 pub use usage::UsageReport;
 
@@ -360,6 +360,13 @@ impl Core {
     pub fn set_contact_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.contacts.set_trusted(id, trusted)
+    }
+
+    /// Saves every receive from this contact into `dir` (a path or an Android
+    /// folder URI); `None` goes back to the normal save folder.
+    pub fn set_contact_save_dir(&self, id: &ContactId, dir: Option<String>) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.contacts.set_save_dir(id, dir)
     }
 
     /// Pins a contact first in Send and in the share sheet.

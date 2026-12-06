@@ -147,6 +147,7 @@ export const en = {
 	'incomingRequest.dropFolderNote':
 		'Accept, and files {name} saves into {folder} arrive without asking. You can stop this on {name}’s page.',
 	'incomingRequest.chooseFolder': 'Save somewhere else…',
+	'incomingRequest.alwaysSaveHere': "Always save {name}'s files here",
 	'incomingRequest.unverified':
 		'Not in your contacts. Anyone nearby can use any name.',
 
@@ -208,6 +209,10 @@ export const en = {
 	'contacts.lastSeen': 'Seen {when}',
 	'contacts.acceptsAutomatically': 'Accepts automatically',
 	'contacts.acceptWithoutAsking': 'Accept files without asking',
+	'contacts.saveTo': 'Save files from {name} to',
+	'contacts.saveToDefault': 'Your save folder',
+	'contacts.saveFolderMissing': "{name}'s folder wasn't available",
+	'contacts.saveFolderMissingHint': 'So this went to {folder} instead.',
 	'contacts.favorite': 'Favourite',
 	'contacts.favoriteHint': 'First in Send and in your phone’s share menu.',
 	'contacts.isMyDevice': 'This is my device',

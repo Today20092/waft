@@ -5,6 +5,7 @@ import {
 	errorMessage,
 	useClient,
 	useContacts,
+	useCoreEvents,
 	useNearby,
 	usePrompts,
 	useSettings,
@@ -68,12 +69,36 @@ export function CorePrompts() {
 	useEffect(() => {
 		if (IS_WEB && offerId) void saveFolderName().then(setWebFolder)
 	}, [offerId])
-	const savesTo =
-		(IS_WEB
-			? webFolder
-			: settings?.downloadDir.kind === 'path'
-				? folderLabel(settings.downloadDir.path)
-				: undefined) ?? t('receiveScreen.downloads')
+	const normalFolder =
+		settings?.downloadDir.kind === 'path'
+			? folderLabel(settings.downloadDir.path)
+			: t('receiveScreen.downloads')
+	useCoreEvents((event) => {
+		if (event.kind === 'saveFolderMissing')
+			toastManager.add({
+				title: t('contacts.saveFolderMissing', { name: event.data.name }),
+				description: t('contacts.saveFolderMissingHint', {
+					folder: normalFolder,
+				}),
+				type: 'warning',
+			})
+	})
+	// A folder picked for this receive, and whether it becomes the sender's.
+	const [picked, setPicked] = useState<{
+		offer: string
+		path: string
+		always: boolean
+	}>()
+	const chosen = picked && picked.offer === offerId ? picked : undefined
+	// A Drop folder's files go where its own prompt says, not the sender's folder.
+	const senderDir = offer?.dropFolder ? undefined : from?.saveDir
+	const savesTo = chosen
+		? folderLabel(chosen.path)
+		: senderDir
+			? folderLabel(senderDir)
+			: IS_WEB
+				? (webFolder ?? t('receiveScreen.downloads'))
+				: normalFolder
 
 	// Conflicts block a running receive, so they come first.
 	if (conflict)
@@ -121,16 +146,38 @@ export function CorePrompts() {
 						}
 					: null
 			}
-			// A Drop folder's files can go somewhere of their own (desktop).
+			// A Drop folder's files can go somewhere of their own (desktop);
+			// a contact's files somewhere else this time, or from now on.
 			onChooseFolder={
-				offer?.dropFolder && IS_TAURI && !IS_MOBILE
-					? async () => {
-							const path = await client.pickFolder().catch(() => null)
-							if (path) fail(prompts.acceptOfferInto(path))
+				offer?.dropFolder
+					? IS_TAURI && !IS_MOBILE
+						? async () => {
+								const path = await client.pickFolder().catch(() => null)
+								if (path) fail(prompts.acceptOfferInto(path))
+							}
+						: undefined
+					: from && offerId && IS_TAURI
+						? async () => {
+								const path = await client.pickFolder().catch(() => null)
+								if (path) setPicked({ offer: offerId, path, always: false })
+							}
+						: undefined
+			}
+			alwaysSaveHere={
+				chosen && from
+					? {
+							checked: chosen.always,
+							onChange: (always) => setPicked({ ...chosen, always }),
 						}
 					: undefined
 			}
 			onRespond={(accept) => {
+				if (accept && chosen) {
+					if (chosen.always && from)
+						fail(client.setContactSaveDir(from.id, chosen.path))
+					fail(prompts.acceptOfferInto(chosen.path))
+					return
+				}
 				if (accept) void prepareSaveFolder()
 				fail(prompts.respondToOffer(accept))
 			}}

@@ -5186,6 +5186,146 @@ async fn a_drop_folder_asks_once_then_its_files_arrive_unasked_where_chosen() {
     b.core.shutdown().await;
 }
 
+/// `a` saves `b`'s files into a new folder of its own; returns it.
+fn save_from(a: &Device, b: &Device, name: &str) -> PathBuf {
+    let dir = a.data_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    a.core
+        .set_contact_save_dir(&b.id(), Some(dir.to_string_lossy().into_owned()))
+        .unwrap();
+    dir
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contacts_save_folder_takes_its_files_asked_or_not_and_survives_a_restart() {
+    let (mut a, mut b) = paired().await;
+    let mine = save_from(&a, &b, "From B");
+
+    // Asked: a yes saves into the contact's folder.
+    let item = b.file("asked.txt", b"asked first");
+    b.core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let offer = offered(&mut a).await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(
+        std::fs::read(mine.join("asked.txt")).unwrap(),
+        b"asked first"
+    );
+    assert!(!a.downloads_dir().join("asked.txt").exists());
+
+    // Unasked (trusted): the same folder, after a restart.
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let mut a = a.restart().await;
+    let saved = contact_of(&a.core, &b.id()).unwrap().save_dir;
+    assert_eq!(saved, Some(mine.to_string_lossy().into_owned()));
+    let a_id = a.id();
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+    let sent = b
+        .core
+        .send_one(
+            vec![b.file("auto.txt", b"unasked")],
+            Recipient::Contact { id: a_id.clone() },
+        )
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read(mine.join("auto.txt")).unwrap(), b"unasked");
+
+    // Reset: back to the normal save folder.
+    a.core.set_contact_save_dir(&b.id(), None).unwrap();
+    b.core
+        .send_one(
+            vec![b.file("normal.txt", b"downloads")],
+            Recipient::Contact { id: a_id },
+        )
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("normal.txt"), b"downloads");
+    assert!(
+        a.core
+            .set_contact_save_dir(&b.id(), Some(" ".into()))
+            .is_err()
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_contact_folder_saves_to_the_normal_one_and_says_so() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let gone = save_from(&a, &b, "Unplugged");
+    std::fs::remove_dir(&gone).unwrap();
+
+    b.core
+        .send_one(
+            vec![b.file("safe.txt", b"not lost")],
+            Recipient::Contact { id: a.id() },
+        )
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    let missing = a
+        .wait(|e| match e {
+            CoreEvent::SaveFolderMissing(m) => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(missing.contact, b.id());
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("safe.txt"), b"not lost");
+    assert!(!gone.exists(), "the missing folder isn't made again");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accepted_drop_folder_saves_where_chosen_over_the_contacts_folder() {
+    let (mut a, mut b) = paired().await;
+    let mine = save_from(&a, &b, "From B");
+    let dir = drop_folder(&b, &a.id()).await;
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    let chosen = a.data_dir().join("Scans from B");
+    std::fs::create_dir_all(&chosen).unwrap();
+    a.core
+        .accept_offer_into(&offer.id, chosen.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read(chosen.join("two.txt")).unwrap(), b"second");
+    assert!(!mine.join("two.txt").exists());
+
+    // A one-off send from the same contact goes to its folder.
+    let item = b.file("once.txt", b"one-off");
+    let sent = b
+        .core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let offer = offered(&mut a).await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read(mine.join("once.txt")).unwrap(), b"one-off");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn declining_a_drop_folder_pauses_it_and_one_off_sends_still_ask() {
     let (mut a, b) = paired().await;
