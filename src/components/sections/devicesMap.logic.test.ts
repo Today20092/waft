@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Contact } from '@/core'
-import { CARD_W, groupPeople, layoutMap } from './devicesMap.logic'
+import { routePath } from './DevicesMap'
+import { groupPeople, layoutOrbit, MAX_NODES, NODE } from './devicesMap.logic'
 
 const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	id,
@@ -27,82 +28,103 @@ const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	...extra,
 })
 
-const me = { id: 'me', name: 'Me', kind: 'computer' as const }
-const labels = { myDevices: 'My devices' }
+const ring = (layout: ReturnType<typeof layoutOrbit>, key: string) => {
+	const n = layout.nodes.find((n) => n.key === key)
+	// The ring's radius, undoing the ellipse's squash.
+	return (
+		n &&
+		Math.round(Math.hypot(n.x - layout.cx, (n.y - layout.cy) / layout.squash))
+	)
+}
 
-describe('devices map layout', () => {
-	it('shows my devices in full and folds each person into one bubble', () => {
+describe('devices orbit layout', () => {
+	it('shows my devices one by one and folds each person into one node', () => {
 		const sam = contact('sam', {
 			devices: [
 				{ id: 'sam-phone', name: 'Phone', deviceKind: 'phone', holds: true },
 			],
 		})
-		const layout = layoutMap({
-			me,
+		const layout = layoutOrbit({
 			contacts: [contact('laptop', { kind: 'myDevice' }), sam],
-			open: new Set(),
-			width: 800,
-			labels,
+			width: 360,
 		})
-		expect(layout.groups.map((g) => g.key)).toEqual(['mine', 'sam'])
-		expect(layout.cards.map((c) => c.key)).toEqual([
-			'me',
-			'laptop',
-			'person:sam',
-		])
-		const bubble = layout.cards[2]
-		expect(bubble?.count).toBe(2)
-		expect(bubble?.holds).toBe(true)
-		expect(layout.lines.map((l) => l.key)).toEqual(['laptop', 'person:sam'])
+		expect(layout.nodes.map((n) => n.key)).toEqual(['laptop', 'person:sam'])
+		const person = layout.nodes[1]
+		expect(person?.count).toBe(2)
+		expect(person?.holds).toBe(true)
+		expect(layout.nodeOf.get('sam-phone')).toBe('person:sam')
 	})
 
-	it('opens a bubble into its devices; only paired ones get a line', () => {
-		const sam = contact('sam', {
-			route: 'relay',
-			devices: [
-				{ id: 'sam-phone', name: 'Phone', deviceKind: 'phone', holds: false },
-			],
-		})
-		const layout = layoutMap({
-			me,
-			contacts: [sam],
-			open: new Set(['sam']),
-			width: 800,
-			labels,
-		})
-		expect(layout.cards.map((c) => c.key)).toEqual(['me', 'sam', 'sam-phone'])
-		expect(layout.lines).toHaveLength(1)
-		expect(layout.lines[0]?.state).toBe('relay')
-	})
-
-	it('marks offline links and leaves blocked contacts off the map', () => {
-		const layout = layoutMap({
-			me,
+	it('puts direct closest, then relay, then offline; leaves blocked off', () => {
+		const layout = layoutOrbit({
 			contacts: [
-				contact('a', { online: false }),
+				contact('d'),
+				contact('r', { route: 'relay' }),
+				contact('o', { online: false }),
 				contact('b', { blocked: true }),
 			],
-			open: new Set(),
-			width: 800,
-			labels,
+			width: 360,
 		})
-		expect(layout.lines.map((l) => [l.key, l.state])).toEqual([
-			['person:a', 'offline'],
-		])
+		const [d, r, o] = ['d', 'r', 'o'].map((k) => ring(layout, `person:${k}`))
+		expect(d).toBe(layout.rings[0]?.r)
+		expect(r).toBe(layout.rings[1]?.r)
+		expect(o).toBe(layout.rings[2]?.r)
+		expect(layout.nodeOf.has('b')).toBe(false)
 	})
 
-	it('wraps groups and cards to the width so nothing runs off a phone', () => {
-		const width = 320
-		const layout = layoutMap({
-			me,
-			contacts: ['a', 'b', 'c'].map((id) => contact(id, { kind: 'myDevice' })),
-			open: new Set(),
-			width,
-			labels,
+	it('folds the rest into "more", keeping a waiting send and its holder on the map', () => {
+		const people = Array.from({ length: 12 }, (_, i) =>
+			contact(`p${i}`, { online: false })
+		)
+		const layout = layoutOrbit({
+			contacts: [contact('desk', { kind: 'myDevice' }), ...people],
+			width: 360,
+			waiting: new Set(['p11']),
+			keeping: new Set(['p10']),
 		})
-		for (const c of layout.cards)
-			expect(c.x + CARD_W).toBeLessThanOrEqual(width)
-		expect(new Set(layout.cards.map((c) => c.y)).size).toBeGreaterThan(1)
+		expect(layout.nodes).toHaveLength(MAX_NODES)
+		expect(layout.hidden).toHaveLength(13 - MAX_NODES)
+		const keys = layout.nodes.map((n) => n.key)
+		expect(keys).toContain('desk')
+		expect(keys).toContain('person:p11')
+		expect(keys).toContain('person:p10')
+		expect(layout.nodes.find((n) => n.key === 'person:p11')?.waiting).toBe(true)
+	})
+
+	it.each([300, 360, 800])('keeps nodes and labels inside %ipx', (width) => {
+		const layout = layoutOrbit({
+			contacts: Array.from({ length: 8 }, (_, i) =>
+				contact(`p${i}`, {
+					online: i % 3 !== 0,
+					route: i % 2 ? 'relay' : 'direct',
+				})
+			),
+			width,
+		})
+		for (const n of layout.nodes) {
+			expect(n.x - 44).toBeGreaterThanOrEqual(0)
+			expect(n.x + 44).toBeLessThanOrEqual(width)
+			expect(n.y - NODE / 2).toBeGreaterThanOrEqual(0)
+			expect(n.y + NODE / 2).toBeLessThanOrEqual(layout.height)
+		}
+	})
+
+	it.each([
+		['all direct', () => true],
+		['mixed', (i: number) => i % 3 !== 0],
+	])('never overlaps two faces when the map is full (%s)', (_, online) => {
+		const layout = layoutOrbit({
+			contacts: Array.from({ length: MAX_NODES }, (_, i) =>
+				contact(`p${i}`, { online: online(i) })
+			),
+			width: 340,
+		})
+		for (const a of layout.nodes)
+			for (const b of layout.nodes)
+				if (a !== b)
+					expect(
+						Math.abs(a.x - b.x) >= 80 || Math.abs(a.y - b.y) >= NODE + 24
+					).toBe(true)
 	})
 
 	it('treats contacts that share each other’s devices as one person', () => {
@@ -121,63 +143,18 @@ describe('devices map layout', () => {
 		])
 		expect(people[0]?.others).toEqual([])
 	})
-
-	it('marks holders and where a held send waits', () => {
-		const layout = layoutMap({
-			me: { ...me, holds: true },
-			contacts: [
-				contact('laptop', { kind: 'myDevice' }),
-				contact('desk', { holdsForContacts: true }),
-			],
-			open: new Set(),
-			width: 800,
-			labels,
-			waiting: new Set(['laptop']),
-		})
-		const card = (key: string) => layout.cards.find((c) => c.key === key)
-		expect(card(me.id)?.holds).toBe(true)
-		expect(card('laptop')?.waiting).toBe(true)
-		expect(layout.cards.find((c) => c.kind === 'person')?.holds).toBe(true)
-	})
 })
 
-describe('devices map lines', () => {
-	// The title band: the top of a group's box, above its cards.
-	const TITLE = 12 + 22
-	const crosses = (
-		[a, b]: [number, number][],
-		g: { x: number; y: number; w: number }
-	) => {
-		const [x1, y1] = a as [number, number]
-		const [x2, y2] = b as [number, number]
-		const overlap = (lo1: number, hi1: number, lo2: number, hi2: number) =>
-			Math.max(lo1, lo2) < Math.min(hi1, hi2) ||
-			(lo1 === hi1 && lo1 > lo2 && lo1 < hi2)
-		return (
-			overlap(Math.min(x1, x2), Math.max(x1, x2), g.x, g.x + g.w) &&
-			overlap(Math.min(y1, y2), Math.max(y1, y2), g.y, g.y + TITLE)
-		)
-	}
-
-	it.each([300, 420, 800])('never cross a group title at %ipx', (width) => {
-		const people = ['ana', 'bo', 'cy', 'di', 'ed'].map((id) => contact(id))
-		const layout = layoutMap({
-			me,
-			contacts: [
-				contact('laptop', { kind: 'myDevice' }),
-				contact('phone', { kind: 'myDevice', route: 'relay' }),
-				...people,
-			],
-			open: new Set(['bo']),
-			width,
-			labels,
-		})
-		expect(layout.lines).toHaveLength(7)
-		for (const l of layout.lines) {
-			for (let i = 1; i < l.points.length; i++) {
-				const seg = [l.points[i - 1], l.points[i]] as [number, number][]
-				for (const g of layout.groups) expect(crosses(seg, g)).toBe(false)
-			}
-		}
+describe('held send route', () => {
+	it('starts and ends clear of both faces and runs outside the rings', () => {
+		const a = { x: 200, y: 100 }
+		const b = { x: 80, y: 80 }
+		const d = routePath([150, 150], 1, 100, a, b)
+		const nums = d.match(/-?\d+/g)?.map(Number) ?? []
+		const [sx = 0, sy = 0, cx1 = 0, cy1 = 0] = nums
+		const [tx = 0, ty = 0] = nums.slice(-2)
+		expect(Math.hypot(sx - a.x, sy - a.y)).toBeGreaterThanOrEqual(NODE / 2)
+		expect(Math.hypot(tx - b.x, ty - b.y)).toBeGreaterThanOrEqual(NODE / 2)
+		expect(Math.hypot(cx1 - 150, cy1 - 150)).toBeGreaterThan(100)
 	})
 })
