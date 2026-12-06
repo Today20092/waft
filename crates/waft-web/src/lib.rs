@@ -406,6 +406,10 @@ impl WaftCore {
                     &from_js::<ContactId>(arg("id"))?,
                     from_js::<bool>(arg("trusted"))?,
                 )),
+                "set_contact_save_dir" => settle(core.set_contact_save_dir(
+                    &from_js::<ContactId>(arg("id"))?,
+                    from_js::<Option<String>>(arg("dir"))?,
+                )),
                 "set_contact_favorite" => settle(core.set_contact_favorite(
                     &from_js::<ContactId>(arg("id"))?,
                     from_js::<bool>(arg("favorite"))?,

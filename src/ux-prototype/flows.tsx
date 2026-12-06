@@ -67,6 +67,7 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	name: id,
 	kind: 'person',
 	acceptedDropFolders: [],
+	saveDir: null,
 	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
@@ -1000,6 +1001,49 @@ export const flows: Flow[] = [
 				),
 			},
 			{
+				id: 'request-sender-folder',
+				label: 'Request: sender has a folder',
+				screen: (
+					<SheetPreview title="Sara wants to send you files" behind={sendIdle}>
+						<IncomingRequestDetails
+							request={{
+								sender: sara,
+								title: 'beach.jpg + 11',
+								totalSize: 48_000_000,
+								savesTo: 'Photos from Sara',
+							}}
+							onChooseFolder={() => {}}
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Decline')}
+							{P('Accept')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'request-picked-folder',
+				label: 'Request: saving elsewhere',
+				screen: (
+					<SheetPreview title="Sara wants to send you files" behind={sendIdle}>
+						<IncomingRequestDetails
+							request={{
+								sender: sara,
+								title: 'beach.jpg + 11',
+								totalSize: 48_000_000,
+								savesTo: 'Holiday 2026',
+							}}
+							onChooseFolder={() => {}}
+							alwaysSaveHere={{ checked: true, onChange: () => {} }}
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Decline')}
+							{P('Accept')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
 				id: 'progress',
 				label: 'Receiving',
 				screen: (
@@ -1190,6 +1234,16 @@ export const flows: Flow[] = [
 								{ kind: 'value', label: 'Name on this device', value: 'Wife' },
 								{ kind: 'value', label: 'Photo', value: 'Theirs' },
 								{ kind: 'toggle', label: 'Accept without asking', on: true },
+								{
+									kind: 'choice',
+									label: 'Save files from Sara to',
+									value: 'default',
+									options: [
+										{ value: 'default', label: 'Your save folder' },
+										{ value: 'choose', label: 'Other folder…' },
+									],
+									onChange: () => {},
+								},
 							]}
 						/>
 						<Button
@@ -1198,6 +1252,40 @@ export const flows: Flow[] = [
 						>
 							Remove contact
 						</Button>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'detail-save-folder',
+				label: 'Contact: own save folder',
+				screen: (
+					<ScreenShell
+						title="Sara · iPhone"
+						back
+						nav="contacts"
+						action={P('Send to Sara')}
+					>
+						<div className="flex flex-col items-center gap-1 py-2">
+							<ContactFace contact={sara} size={88} showLabel={false} />
+							<div className="font-semibold text-lg">Sara</div>
+						</div>
+						<SettingsList
+							rows={[
+								{ kind: 'value', label: 'Name on this device', value: 'Wife' },
+								{ kind: 'toggle', label: 'Accept without asking', on: true },
+								{
+									kind: 'choice',
+									label: 'Save files from Sara to',
+									value: 'path',
+									options: [
+										{ value: 'default', label: 'Your save folder' },
+										{ value: 'path', label: 'Photos from Sara' },
+										{ value: 'choose', label: 'Other folder…' },
+									],
+									onChange: () => {},
+								},
+							]}
+						/>
 					</ScreenShell>
 				),
 			},

@@ -101,6 +101,12 @@ fn set_contact_trusted(core: CoreState<'_>, id: ContactId, trusted: bool) -> Res
 
 #[tauri::command]
 #[specta::specta]
+fn set_contact_save_dir(core: CoreState<'_>, id: ContactId, dir: Option<String>) -> Result<()> {
+    core.set_contact_save_dir(&id, dir)
+}
+
+#[tauri::command]
+#[specta::specta]
 fn set_contact_favorite(core: CoreState<'_>, id: ContactId, favorite: bool) -> Result<()> {
     core.set_contact_favorite(&id, favorite)
 }
@@ -467,6 +473,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             rename_contact,
             clear_contact_nickname,
             set_contact_trusted,
+            set_contact_save_dir,
             set_contact_favorite,
             set_contact_kind,
             set_contact_blocked,

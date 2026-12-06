@@ -124,6 +124,7 @@ describe('toFace', () => {
 		devices: [],
 		route: null,
 		acceptedDropFolders: [],
+		saveDir: null,
 	}
 	const kind = (deviceKind: string | undefined) =>
 		toFace({ ...contact, deviceKind: deviceKind as Contact['deviceKind'] })

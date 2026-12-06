@@ -18,6 +18,7 @@ export const commands = {
 	renameContact: (id: ContactId, name: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("rename_contact", { id, name }, options)),
 	clearContactNickname: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_contact_nickname", { id }, options)),
 	setContactTrusted: (id: ContactId, trusted: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_trusted", { id, trusted }, options)),
+	setContactSaveDir: (id: ContactId, dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_save_dir", { id, dir }, options)),
 	setContactFavorite: (id: ContactId, favorite: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_favorite", { id, favorite }, options)),
 	setContactKind: (id: ContactId, kind: ContactKind, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_kind", { id, kind }, options)),
 	setContactBlocked: (id: ContactId, blocked: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_blocked", { id, blocked }, options)),
@@ -209,6 +210,11 @@ export type Contact_Deserialize = {
 	 *  arrive unasked (#159). Blocking clears them; forgetting drops them.
 	 */
 	acceptedDropFolders?: AcceptedDropFolder[],
+	/**
+	 *  Where this sender's files save, asked or not; `None` is the normal
+	 *  save folder. An accepted Drop folder's own place still wins.
+	 */
+	saveDir?: string | null,
 };
 
 export type Contact_Serialize = {
@@ -253,6 +259,11 @@ export type Contact_Serialize = {
 	 *  arrive unasked (#159). Blocking clears them; forgetting drops them.
 	 */
 	acceptedDropFolders: AcceptedDropFolder[],
+	/**
+	 *  Where this sender's files save, asked or not; `None` is the normal
+	 *  save folder. An accepted Drop folder's own place still wins.
+	 */
+	saveDir: string | null,
 };
 
 /**
@@ -328,7 +339,12 @@ export type CoreEvent_Deserialize =
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
  */
-{ kind: "held"; data: HeldSend_Deserialize[] };
+{ kind: "held"; data: HeldSend_Deserialize[] } | 
+/**
+ *  A receive from a contact went to the normal save folder because the
+ *  contact's own folder wasn't there.
+ */
+{ kind: "saveFolderMissing"; data: SaveFolderMissing };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -367,7 +383,12 @@ export type CoreEvent_Serialize =
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
  */
-{ kind: "held"; data: HeldSend_Serialize[] };
+{ kind: "held"; data: HeldSend_Serialize[] } | 
+/**
+ *  A receive from a contact went to the normal save folder because the
+ *  contact's own folder wasn't there.
+ */
+{ kind: "saveFolderMissing"; data: SaveFolderMissing };
 
 /**  Carries every core event to the UI. */
 export type CoreUpdate = CoreUpdate_Serialize | CoreUpdate_Deserialize;
@@ -1055,6 +1076,16 @@ export type Route =
 "relay" | 
 /**  Kept by a holder and delivered later (ADR 0013). */
 "held";
+
+/**
+ *  A contact's save folder was missing, so its receive went to the normal
+ *  save folder instead.
+ */
+export type SaveFolderMissing = {
+	contact: ContactId,
+	/**  The contact's name, to say whose folder it was. */
+	name: string,
+};
 
 /**  One file or folder to send. */
 export type SendItem = SendItem_Serialize | SendItem_Deserialize;

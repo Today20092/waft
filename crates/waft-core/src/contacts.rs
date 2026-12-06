@@ -106,6 +106,10 @@ pub struct Contact {
     /// arrive unasked (#159). Blocking clears them; forgetting drops them.
     #[serde(default)]
     pub accepted_drop_folders: Vec<crate::drop_folder::AcceptedDropFolder>,
+    /// Where this sender's files save, asked or not; `None` is the normal
+    /// save folder. An accepted Drop folder's own place still wins.
+    #[serde(default)]
+    pub save_dir: Option<String>,
 }
 
 impl Contact {
@@ -133,6 +137,7 @@ impl Contact {
             holds: false,
             holds_for_contacts: false,
             accepted_drop_folders: Vec::new(),
+            save_dir: None,
         }
     }
 }
@@ -202,6 +207,13 @@ impl Contacts {
 
     pub(crate) fn set_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
         self.update(id, |c| c.trusted = trusted)
+    }
+
+    pub(crate) fn set_save_dir(&self, id: &ContactId, dir: Option<String>) -> Result<()> {
+        if dir.as_ref().is_some_and(|d| d.trim().is_empty()) {
+            return Err(CoreError::invalid("save folder is empty"));
+        }
+        self.update(id, |c| c.save_dir = dir)
     }
 
     pub(crate) fn set_favorite(&self, id: &ContactId, favorite: bool) -> Result<()> {
@@ -677,6 +689,7 @@ mod tests {
             holds: false,
             holds_for_contacts: false,
             accepted_drop_folders: Vec::new(),
+            save_dir: None,
         }
     }
 
@@ -685,6 +698,14 @@ mod tests {
         let c = Contacts::load(storage.clone(), EventBus::new());
         c.upsert(contact("a")).unwrap();
         (c, storage)
+    }
+
+    #[test]
+    fn a_contact_saved_before_save_folders_loads_without_one() {
+        let mut old = serde_json::to_value(contact("a")).unwrap();
+        old.as_object_mut().unwrap().remove("saveDir").unwrap();
+        let loaded: Contact = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.save_dir, None);
     }
 
     #[test]

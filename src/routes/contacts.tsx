@@ -10,7 +10,7 @@ import {
 	AcceptedDropFolders,
 	DropFolderSection,
 } from '@/components/sections/DropFolderSection'
-import { SettingsList } from '@/components/sections/SettingsList'
+import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
@@ -274,6 +274,10 @@ export function ContactDetailPage({
 		const path = await client.pickFolder().catch(fail)
 		if (path) await client.addDropFolder(device.id, path).catch(fail)
 	}
+	const pickSaveDir = async () => {
+		const path = await client.pickFolder().catch(fail)
+		if (path) await client.setContactSaveDir(device.id, path).catch(fail)
+	}
 
 	const setBlocked = async (blocked: boolean) => {
 		try {
@@ -399,6 +403,28 @@ export function ContactDetailPage({
 						onChange: (on) =>
 							void client.setContactTrusted(device.id, on).catch(fail),
 					},
+					// The browser picks its folder per session (Receive screen).
+					...(IS_TAURI
+						? [
+								{
+									kind: 'choice',
+									label: t('contacts.saveTo', { name: name_ }),
+									value: device.saveDir ? 'path' : 'default',
+									options: [
+										{ value: 'default', label: t('contacts.saveToDefault') },
+										...(device.saveDir
+											? [{ value: 'path', label: folderLabel(device.saveDir) }]
+											: []),
+										{ value: 'choose', label: t('settingsScreen.saveToOther') },
+									],
+									onChange: (value) => {
+										if (value === 'default')
+											void client.setContactSaveDir(device.id, null).catch(fail)
+										if (value === 'choose') void pickSaveDir()
+									},
+								} satisfies Setting,
+							]
+						: []),
 					{
 						kind: 'toggle',
 						label: t('contacts.isMyDevice'),

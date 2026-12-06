@@ -13,7 +13,9 @@ use crate::outbox::OutboxEntry;
 use crate::pairing::{PairRequest, PairWaiting};
 use crate::platform::lock;
 use crate::settings::Settings;
-use crate::transfer::{IncomingOffer, ReceiveConflict, TransferEvent, TransferStatus};
+use crate::transfer::{
+    IncomingOffer, ReceiveConflict, SaveFolderMissing, TransferEvent, TransferStatus,
+};
 
 /// Everything the core tells the UI. List-shaped modules send their whole new
 /// snapshot, so the UI never has to merge deltas.
@@ -49,6 +51,9 @@ pub enum CoreEvent {
     /// What this device holds for others changed: admitted, delivered,
     /// dropped or expired. Usage and the limit come from `holding`.
     Held(Vec<HeldSend>),
+    /// A receive from a contact went to the normal save folder because the
+    /// contact's own folder wasn't there.
+    SaveFolderMissing(SaveFolderMissing),
 }
 
 /// Questions waiting for the user, oldest first. Each stays until answered
