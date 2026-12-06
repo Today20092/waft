@@ -1,13 +1,17 @@
 ---
 // A photo file: the thing a send carries in the illustrations.
+import { FILE_FOLD, FILE_HILLS, FILE_PAGE } from '@/data/file-glyph'
+
 interface Props {
 	class?: string
+	/** Distinguishes several glyphs with the same class, so each gets its own gradient id. */
+	instance?: string
 	/** Paint: a CSS colour, or omit for the brand gradient. */
 	color?: string
 }
-const { class: className, color } = Astro.props
+const { class: className, color, instance = '' } = Astro.props
 // Each gradient needs its own id on the page; a hash of the class keeps builds reproducible.
-const id = `file-${[...(className ?? 'file')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`
+const id = `file-${[...`${className ?? 'file'}${instance}`].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}`
 const paint = color ?? `url(#${id})`
 // The picture on the page contrasts with the page itself.
 const ink = color ? 'var(--brand-periwinkle)' : 'var(--brand-paper)'
@@ -24,10 +28,10 @@ const ink = color ? 'var(--brand-periwinkle)' : 'var(--brand-paper)'
 			</defs>
 		)
 	}
-	<path d="M18 4h20l12 12v40a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z" style={`fill: ${paint}`}></path>
+	<path d={FILE_PAGE} style={`fill: ${paint}`}></path>
 	<g style={`fill: ${ink}`}>
-		<path d="M38 4v8a4 4 0 0 0 4 4h8Z" opacity="0.5"></path>
+		<path d={FILE_FOLD} opacity="0.5"></path>
 		<circle cx="25" cy="31" r="3.5"></circle>
-		<path d="M19 51 28 39.5l6 7 4-4.5 7 9Z" stroke-linejoin="round"></path>
+		<path d={FILE_HILLS}></path>
 	</g>
 </svg>

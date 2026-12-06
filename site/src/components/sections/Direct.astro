@@ -25,7 +25,7 @@ import Icon from '@/components/ui/Icon.astro'
 			<span class="end from"><Icon name="DeviceMobile" weight="duotone" /></span>
 			<span class="line">
 				<span class="relay"><Icon name="LockSimple" weight="duotone" /></span>
-				<span class="runner"><FileGlyph class="runner-seed" /></span>
+				<span class="runner"><FileGlyph class="runner-file" /></span>
 			</span>
 			<span class="end to"><Icon name="Laptop" weight="duotone" /></span>
 		</div>
@@ -44,14 +44,14 @@ import Icon from '@/components/ui/Icon.astro'
 			</li>
 			<li>
 				<div class="scene later" aria-hidden="true">
-					<span class="waiting"><FileGlyph class="wait-seed" /></span>
+					<span class="waiting"><FileGlyph class="wait-file" /></span>
 					<span class="tile asleep"><Icon name="Laptop" weight="duotone" /><span class="ok"><Icon name="Check" /></span></span>
 				</div>
 				<span>Delivers when they're back</span>
 			</li>
 			<li>
 				<div class="scene both-ways" aria-hidden="true">
-					<span class="tile"><FileGlyph class="tile-seed" /></span>
+					<span class="tile"><FileGlyph class="tile-file" /></span>
 					<span class="wire"><i></i><i></i></span>
 					<span class="tile ls"><Icon name="DeviceMobile" weight="duotone" /><small>LocalSend</small></span>
 				</div>
@@ -123,7 +123,7 @@ import Icon from '@/components/ui/Icon.astro'
 		width: clamp(2rem, 5cqw, 2.75rem);
 		translate: calc(100cqw - 100% - 0.25rem) -50%;
 	}
-	.runner-seed {
+	.runner-file {
 		display: block;
 		width: 100%;
 	}
@@ -264,7 +264,7 @@ import Icon from '@/components/ui/Icon.astro'
 		border: 2px dashed color-mix(in oklab, var(--brand-periwinkle) 55%, transparent);
 	}
 	/* Resting frame = delivered: the file has gone into the laptop; motion starts it in the ring. */
-	.wait-seed {
+	.wait-file {
 		width: 1.6rem;
 		translate: 4.2rem 0;
 		opacity: 0;
@@ -284,7 +284,7 @@ import Icon from '@/components/ui/Icon.astro'
 	}
 
 	/* Works with LocalSend: Waft and a LocalSend device trading files both ways. */
-	.tile-seed {
+	.tile-file {
 		width: 2.1rem;
 	}
 	.ls {
@@ -343,7 +343,7 @@ import Icon from '@/components/ui/Icon.astro'
 				animation-timeline: --scene;
 				animation-range: cover 35% cover 55%;
 			}
-			.wait-seed {
+			.wait-file {
 				animation: deliver var(--spring-smooth) both;
 				animation-timeline: --scene;
 				animation-range: cover 38% cover 58%;

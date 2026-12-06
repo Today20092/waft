@@ -38,7 +38,7 @@ const phoneQr = renderSVG(`${site.url}/#download`, { border: 0, blackColor: 'cur
 						<span class="note text-muted-foreground">{p.note}</span>
 						<span class="this">This device</span>
 						<Icon name="DownloadSimple" class="get" />
-						<span class="drop" aria-hidden="true"><FileGlyph class="drop-seed" /></span>
+						<span class="drop" aria-hidden="true"><FileGlyph class="drop-file" instance={p.id} /></span>
 					</a>
 					{p.id === 'android' && (
 						<details class="beta">
@@ -251,7 +251,7 @@ const phoneQr = renderSVG(`${site.url}/#download`, { border: 0, blackColor: 'cur
 				width: 1.6rem;
 				margin-top: -0.8rem;
 				pointer-events: none;
-				animation: settle-seed linear both;
+				animation: settle-file linear both;
 				animation-timeline: --grid;
 				animation-range: entry 60% cover 50%;
 			}
@@ -262,11 +262,11 @@ const phoneQr = renderSVG(`${site.url}/#download`, { border: 0, blackColor: 'cur
 			}
 		}
 	}
-	.drop-seed {
+	.drop-file {
 		display: block;
 		width: 100%;
 	}
-	@keyframes settle-seed {
+	@keyframes settle-file {
 		from {
 			translate: -2.5rem -4.5rem;
 			rotate: -12deg;
