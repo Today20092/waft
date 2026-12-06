@@ -6,7 +6,10 @@ import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
-import { DropFolderSection } from '@/components/sections/DropFolderSection'
+import {
+	AcceptedDropFolders,
+	DropFolderSection,
+} from '@/components/sections/DropFolderSection'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -21,7 +24,7 @@ import {
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
-import { timeAgo, toFace } from '@/lib/format'
+import { folderLabel, timeAgo, toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
 import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
@@ -416,6 +419,21 @@ export function ContactDetailPage({
 					folders={dropFolders}
 					onAdd={() => void addDropFolder()}
 					onRemove={(id) => void client.removeDropFolder(id).catch(fail)}
+					onResume={(id) => void client.resumeDropFolder(id).catch(fail)}
+				/>
+			)}
+			{device.acceptedDropFolders.length > 0 && (
+				<AcceptedDropFolders
+					name={name_}
+					folders={device.acceptedDropFolders.map((f) => ({
+						id: f.id,
+						name: f.name,
+						savesTo:
+							f.saveTo.kind === 'directory'
+								? folderLabel(f.saveTo.path)
+								: t('receiveScreen.downloads'),
+					}))}
+					onStop={(id) => void client.stopDropFolder(device.id, id).catch(fail)}
 				/>
 			)}
 			{(device.holds || device.holdsForContacts) && (

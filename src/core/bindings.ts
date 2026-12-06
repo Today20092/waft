@@ -46,9 +46,12 @@ export const commands = {
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
 	nearbyUnavailable: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyUnavailable | null>("nearby_unavailable", undefined, options),
 	keepOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("keep_outbox", { id }, options)),
-	listDropFolders: (options?: InvokeOptions) => __TAURI_INVOKE<DropFolder[]>("list_drop_folders", undefined, options),
-	addDropFolder: (contact: ContactId, path: string, options?: InvokeOptions) => typedError<DropFolder, CoreError>(__TAURI_INVOKE("add_drop_folder", { contact, path }, options)),
+	listDropFolders: (options?: InvokeOptions) => __TAURI_INVOKE<DropFolder_Serialize[]>("list_drop_folders", undefined, options),
+	addDropFolder: (contact: ContactId, path: string, options?: InvokeOptions) => typedError<DropFolder_Serialize, CoreError>(__TAURI_INVOKE("add_drop_folder", { contact, path }, options)),
 	removeDropFolder: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("remove_drop_folder", { id }, options)),
+	resumeDropFolder: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resume_drop_folder", { id }, options)),
+	stopDropFolder: (contact: ContactId, id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("stop_drop_folder", { contact, id }, options)),
+	acceptOfferInto: (id: TransferId, folder: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("accept_offer_into", { id, folder }, options)),
 	resend: (id: TransferId, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id }, options)),
 	/**
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
@@ -130,6 +133,14 @@ export const events = {
 /**  The app's accent colour: buttons, highlights, progress. The UI holds the colours. */
 export type Accent = "periwinkle" | "teal" | "green" | "orange" | "rose" | "violet";
 
+/**  A contact's Drop folder this device said yes to; its sends save into `save_to`. */
+export type AcceptedDropFolder = {
+	/**  The sender's id for it, from its offers. */
+	id: string,
+	name: string,
+	saveTo: ReceiveSink,
+};
+
 export type Access = "granted" | 
 /**  The system dialog can still ask. */
 "ask" | 
@@ -190,6 +201,11 @@ export type Contact_Deserialize = {
 	holds?: boolean,
 	/**  A desktop that holds sends from its contacts, to anyone. */
 	holdsForContacts?: boolean,
+	/**
+	 *  The contact's Drop folders this device said yes to: their sends
+	 *  arrive unasked (#159). Blocking clears them; forgetting drops them.
+	 */
+	acceptedDropFolders?: AcceptedDropFolder[],
 };
 
 export type Contact_Serialize = {
@@ -229,6 +245,11 @@ export type Contact_Serialize = {
 	holds: boolean,
 	/**  A desktop that holds sends from its contacts, to anyone. */
 	holdsForContacts: boolean,
+	/**
+	 *  The contact's Drop folders this device said yes to: their sends
+	 *  arrive unasked (#159). Blocking clears them; forgetting drops them.
+	 */
+	acceptedDropFolders: AcceptedDropFolder[],
 };
 
 /**
@@ -294,7 +315,7 @@ export type CoreEvent_Deserialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "dropFolders"; data: DropFolder[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
+{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "dropFolders"; data: DropFolder_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -328,7 +349,7 @@ export type CoreEvent_Serialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "dropFolders"; data: DropFolder[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
+{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "dropFolders"; data: DropFolder_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -386,11 +407,26 @@ export type DownloadDir =
 { kind: "default" } | { kind: "path"; path: string };
 
 /**  A folder whose new files are sent to `contact` once they stop changing. */
-export type DropFolder = {
+export type DropFolder = DropFolder_Serialize | DropFolder_Deserialize;
+
+/**  A folder whose new files are sent to `contact` once they stop changing. */
+export type DropFolder_Deserialize = {
 	/**  Stable across restarts, so a receiver can tell Drop folders apart (#159). */
 	id: string,
 	path: string,
 	contact: ContactId,
+	/**  The receiver said no: nothing goes until [`crate::Core::resume_drop_folder`]. */
+	declined?: boolean,
+};
+
+/**  A folder whose new files are sent to `contact` once they stop changing. */
+export type DropFolder_Serialize = {
+	/**  Stable across restarts, so a receiver can tell Drop folders apart (#159). */
+	id: string,
+	path: string,
+	contact: ContactId,
+	/**  The receiver said no: nothing goes until [`crate::Core::resume_drop_folder`]. */
+	declined: boolean,
 };
 
 /**
@@ -586,6 +622,11 @@ export type IncomingOffer_Deserialize = {
 	 *  phone is waiting. Take it here instead?" (ADR 0013, decision 8).
 	 */
 	insteadOf?: string | null,
+	/**
+	 *  The name of the sender's Drop folder it comes from: accepting lets
+	 *  that folder's later sends arrive unasked (#159).
+	 */
+	dropFolder?: string | null,
 };
 
 /**
@@ -604,6 +645,11 @@ export type IncomingOffer_Serialize = {
 	 *  phone is waiting. Take it here instead?" (ADR 0013, decision 8).
 	 */
 	insteadOf: string | null,
+	/**
+	 *  The name of the sender's Drop folder it comes from: accepting lets
+	 *  that folder's later sends arrive unasked (#159).
+	 */
+	dropFolder: string | null,
 };
 
 /**
@@ -753,6 +799,8 @@ export type OutboxEntry_Deserialize = {
 	 *  this device instead".
 	 */
 	note?: string | null,
+	/**  The id of the Drop folder it comes from, which its offer names (#159). */
+	dropFolder?: string | null,
 };
 
 export type OutboxEntry_Serialize = {
@@ -768,6 +816,8 @@ export type OutboxEntry_Serialize = {
 	 *  this device instead".
 	 */
 	note: string | null,
+	/**  The id of the Drop folder it comes from, which its offer names (#159). */
+	dropFolder: string | null,
 };
 
 export type OutboxId = string;

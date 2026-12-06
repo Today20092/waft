@@ -203,22 +203,79 @@ pub(crate) struct OfferMsg {
     /// it was for (decision 8), named in the "take it here instead?" prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_device: Option<String>,
+    /// Sent from one of the sender's Drop folders (#159). Older peers ignore
+    /// it and ask as for any send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_folder: Option<DropTag>,
+}
+
+/// Which Drop folder a send comes from: its stable id and its name, shown in
+/// "Sara wants to keep sending you files from Scans". Cleaned when received.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "UncheckedDropTag")]
+pub(crate) struct DropTag {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+struct UncheckedDropTag {
+    id: String,
+    name: String,
+}
+
+impl From<UncheckedDropTag> for DropTag {
+    fn from(raw: UncheckedDropTag) -> Self {
+        let name = text::clean_name(&raw.name);
+        Self {
+            id: raw
+                .id
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .take(64)
+                .collect(),
+            name: if name.is_empty() {
+                "Drop folder".into()
+            } else {
+                name
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Reply {
     Hello(Profile),
     Refused,
-    PairHello { pake: Vec<u8> },
-    Reveal { pake: Vec<u8>, proof: [u8; 32] },
-    Confirm { proof: [u8; 32], profile: Profile },
-    Paired { accepted: bool },
+    /// The person said no to an offer from a Drop folder; sent only to an
+    /// offer that named one, so older senders never see it (#159).
+    Declined,
+    PairHello {
+        pake: Vec<u8>,
+    },
+    Reveal {
+        pake: Vec<u8>,
+        proof: [u8; 32],
+    },
+    Confirm {
+        proof: [u8; 32],
+        profile: Profile,
+    },
+    Paired {
+        accepted: bool,
+    },
     Located(EndpointAddr),
     Accepted,
-    Progress { done: u64 },
+    Progress {
+        done: u64,
+    },
     Done,
-    Failed { reason: String },
-    MyDeviceAnswer { confirmed: bool },
+    Failed {
+        reason: String,
+    },
+    MyDeviceAnswer {
+        confirmed: bool,
+    },
 }
 
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
@@ -358,5 +415,56 @@ mod tests {
             "an older peer sends none"
         );
         assert_eq!(kind(r#"{"name":"x","kind":"toaster"}"#), Computer);
+    }
+
+    #[test]
+    fn a_drop_folder_offer_is_an_ordinary_offer_to_an_older_peer_and_its_tag_is_cleaned() {
+        let offer = OfferMsg {
+            transfer: TransferId("t".into()),
+            items: vec![],
+            root: "r".into(),
+            addr: EndpointAddr::new(iroh::SecretKey::generate().public()),
+            profile: None,
+            sealed: None,
+            held: false,
+            for_device: None,
+            drop_folder: Some(DropTag {
+                id: "abc".into(),
+                name: "Scans".into(),
+            }),
+        };
+        let sent = serde_json::to_string(&offer).unwrap();
+        // OfferMsg as it was before #159.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Older {
+            transfer: TransferId,
+            items: Vec<ItemSummary>,
+            root: String,
+            addr: EndpointAddr,
+            #[serde(default)]
+            profile: Option<Profile>,
+        }
+        assert_eq!(serde_json::from_str::<Older>(&sent).unwrap().root, "r");
+        assert!(
+            !serde_json::to_string(&OfferMsg {
+                drop_folder: None,
+                ..offer
+            })
+            .unwrap()
+            .contains("drop_folder")
+        );
+
+        let rtl = char::from_u32(0x202E).unwrap();
+        let name = format!("{rtl}Scans{}", char::from(0));
+        let tag: DropTag =
+            serde_json::from_value(serde_json::json!({"id": "a/b..c", "name": name})).unwrap();
+        assert_eq!(
+            tag,
+            DropTag {
+                id: "abc".into(),
+                name: "Scans".into()
+            }
+        );
     }
 }

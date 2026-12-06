@@ -89,6 +89,9 @@ pub struct OutboxEntry {
     /// this device instead".
     #[serde(default)]
     pub note: Option<String>,
+    /// The id of the Drop folder it comes from, which its offer names (#159).
+    #[serde(default)]
+    pub drop_folder: Option<String>,
 }
 
 pub(crate) struct Outbox {
@@ -124,8 +127,14 @@ impl Outbox {
         lock(&self.entries).clone()
     }
 
-    /// Queues `items` for `contact`. The caller checks the contact exists.
-    pub(crate) fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
+    /// Queues `items` for `contact`, from the Drop folder `drop_folder` if
+    /// any. The caller checks the contact exists.
+    pub(crate) fn enqueue(
+        &self,
+        contact: ContactId,
+        items: Vec<SendItem>,
+        drop_folder: Option<String>,
+    ) -> Result<OutboxEntry> {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
         }
@@ -138,6 +147,7 @@ impl Outbox {
             created_at_ms: now,
             waiting_since_ms: now,
             note: None,
+            drop_folder,
         };
         self.change(|entries| {
             entries.push(entry.clone());
@@ -452,7 +462,12 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 continue;
             }
         }
-        if !early && !matches!(event, None | Some(CoreEvent::Contacts(_))) {
+        // A resumed Drop folder's entries go now too.
+        let wake = matches!(
+            event,
+            None | Some(CoreEvent::Contacts(_) | CoreEvent::DropFolders(_))
+        );
+        if !early && !wake {
             continue;
         }
         // A delivery whose end this loop can't have seen (events skipped while
@@ -496,6 +511,10 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
             }
         }
         for entry in this.outbox.due(&online) {
+            // A no paused its Drop folder: kept until the sender tries again.
+            if (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_declined(id)) {
+                continue;
+            }
             let came_back = !online_before.contains(&entry.contact) || returned.contains(&entry.id);
             if !backoff.take(&entry.id, now, came_back) {
                 continue;
@@ -508,7 +527,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
                 // A file changed since: its old hash can't be sent, so read it again.
                 Some(content) if content.changed().is_none() => content.clone(),
                 _ => match this.import(&entry.items).await {
-                    Ok(content) => {
+                    Ok(mut content) => {
+                        content.drop_folder = entry
+                            .drop_folder
+                            .as_deref()
+                            .and_then(|id| this.drop_folders.tag(id));
                         let content = Arc::new(content);
                         imported.insert(entry.id.clone(), content.clone());
                         content
@@ -756,7 +779,9 @@ mod tests {
     fn enqueue_persists_and_cancel_removes() {
         let storage = Arc::new(MemoryStorage::default());
         let outbox = Outbox::load(storage.clone(), EventBus::new());
-        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
         assert_eq!(
             Outbox::load(storage.clone(), EventBus::new()).list(),
             vec![entry.clone()]
@@ -779,7 +804,9 @@ mod tests {
                 holder_name: "Two".into(),
             }],
         };
-        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
         assert!(outbox.set_held(&entry.id, held(), None));
         // The first copy expires: the second holder keeps it.
         assert_eq!(outbox.take_held("h1", "r", "c", false), None);
@@ -787,7 +814,9 @@ mod tests {
             OutboxState::Held { holder, copies, .. } if holder.0 == "h2" && copies.is_empty()));
         assert!(outbox.take_held("h2", "r", "c", false).is_some());
         // Delivered by either: closed at once; the other's word changes nothing.
-        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
         assert!(outbox.set_held(&entry.id, held(), None));
         assert!(outbox.take_held("h2", "r", "c", true).is_some());
         assert_eq!(outbox.take_held("h1", "r", "c", true), None);
@@ -838,7 +867,9 @@ mod tests {
     #[test]
     fn failed_connections_in_a_row_make_an_entry_unreachable() {
         let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
-        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
         let t = TransferId("t".into());
         let fail = |error: CoreError| {
             outbox.set_state(
@@ -866,14 +897,14 @@ mod tests {
     #[test]
     fn rejects_empty_sends() {
         let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
-        assert!(outbox.enqueue(ContactId("c".into()), vec![]).is_err());
+        assert!(outbox.enqueue(ContactId("c".into()), vec![], None).is_err());
     }
 
     #[test]
     fn goes_stale_after_a_week_until_kept() {
         let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
         let c = ContactId("c".into());
-        let entry = outbox.enqueue(c.clone(), vec![item()]).unwrap();
+        let entry = outbox.enqueue(c.clone(), vec![item()], None).unwrap();
         outbox
             .change(|e| {
                 e[0].waiting_since_ms -= STALE_AFTER_MS;
@@ -893,7 +924,9 @@ mod tests {
             TransferOutcome::Cancelled,
         ] {
             let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
-            let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+            let entry = outbox
+                .enqueue(ContactId("c".into()), vec![item()], None)
+                .unwrap();
             let t = TransferId("t".into());
             outbox.set_state(
                 &entry.id,
@@ -910,7 +943,9 @@ mod tests {
     fn a_restart_requeues_deliveries_and_a_failure_retries() {
         let storage = Arc::new(MemoryStorage::default());
         let outbox = Outbox::load(storage.clone(), EventBus::new());
-        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
         let t = TransferId("t".into());
         outbox.set_state(
             &entry.id,

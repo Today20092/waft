@@ -46,6 +46,12 @@
 
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 
+**Drop folder**: a folder on a desktop whose new files go to one Contact or My device by themselves, through the Outbox while it is offline. Its offers name it by a stable id and its folder name (`OfferMsg.drop_folder`). In code: `drop_folder`, `DropFolder`.
+
+**Accepted Drop folder**: a contact's Drop folder the receiver said yes to: its later sends arrive unasked, into the folder chosen then. It is kept on the Contact (`Contact.accepted_drop_folders`), and only that contact's offers naming that id skip the ask. Stop (`stop_drop_folder`), blocking or forgetting the contact takes the yes back.
+
+**Declined Drop folder**: a Drop folder whose receiver said no (`Reply::Declined`, sent only for an explicit no, never for a refusal like too many offers waiting). The sender pauses it (`DropFolder.declined`): nothing goes, and its Outbox entries wait, until Try again (`resume_drop_folder`) sends what was saved meanwhile and asks again.
+
 **History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.
 
 **Link/QR share**: a send to `Recipient::Link`: anyone with the URL (or its QR code) can receive, including in a browser. The URL arrives in a `linkReady` event.

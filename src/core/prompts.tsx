@@ -52,6 +52,8 @@ export function usePrompts() {
 		conflict,
 		respondToOffer: (accept: boolean) =>
 			answer(offer, offerKey, (o) => client.respondToOffer(o.id, accept)),
+		acceptOfferInto: (folder: string) =>
+			answer(offer, offerKey, (o) => client.acceptOfferInto(o.id, folder)),
 		respondToPair: (accept: boolean) =>
 			answer(pair, pairKey, (p) => client.respondToPairRequest(p.id, accept)),
 		resolveConflict: (replace: boolean) =>

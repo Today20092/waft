@@ -217,6 +217,10 @@ pub struct IncomingOffer {
     /// phone is waiting. Take it here instead?" (ADR 0013, decision 8).
     #[serde(default)]
     pub instead_of: Option<String>,
+    /// The name of the sender's Drop folder it comes from: accepting lets
+    /// that folder's later sends arrive unasked (#159).
+    #[serde(default)]
+    pub drop_folder: Option<String>,
 }
 
 /// The sender as shown to the person asked. A contact is shown by the name and
@@ -441,8 +445,8 @@ impl Transfers {
         Ok(())
     }
 
-    /// Accepts an offer into `sink` (tests: the browser's sink on desktop).
-    #[cfg(test)]
+    /// Accepts an offer into `sink`: a folder chosen for it (tests: the
+    /// browser's sink on desktop).
     pub(crate) fn respond_into(&self, id: &TransferId, sink: ReceiveSink) -> Result<()> {
         let answer = lock(&self.running)
             .get_mut(id)
@@ -635,6 +639,7 @@ impl Transfers {
                 slot,
                 sender,
                 instead_of,
+                drop_folder,
             } => {
                 let offer = IncomingOffer {
                     id: id.clone(),
@@ -642,6 +647,7 @@ impl Transfers {
                     items,
                     sender,
                     instead_of,
+                    drop_folder,
                 };
                 self.ask(offer, slot, gone, &mut cancel).await
             }
@@ -732,10 +738,12 @@ impl Inner {
 
     /// [`Self::send`] to the Recipients reachable now; each offline Contact
     /// gets an Outbox entry instead. Nothing is queued if the send can't start.
+    /// `drop_folder`: the Drop folder it comes from, which its offers name.
     pub(crate) async fn send_or_queue(
         self: &Arc<Self>,
         items: Vec<SendItem>,
         to: Vec<Recipient>,
+        drop_folder: Option<crate::wire::DropTag>,
     ) -> Result<crate::Sent> {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
@@ -763,7 +771,9 @@ impl Inner {
             None
         } else {
             self.peers_of(&now)?;
-            Some(Arc::new(self.import(&items).await?))
+            let mut content = self.import(&items).await?;
+            content.drop_folder = drop_folder.clone();
+            Some(Arc::new(content))
         };
         // Started first: if it can't start, nothing is queued either.
         let transfer = content
@@ -771,7 +781,10 @@ impl Inner {
             .transpose()?;
         let queued = offline
             .into_iter()
-            .map(|contact| self.outbox.enqueue(contact, items.clone()))
+            .map(|contact| {
+                let folder = drop_folder.as_ref().map(|t| t.id.clone());
+                self.outbox.enqueue(contact, items.clone(), folder)
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok(crate::Sent { transfer, queued })
     }
@@ -815,14 +828,17 @@ impl Inner {
                     };
                     match ended {
                         Err(End::Unreachable(error)) if queue_unreachable => {
-                            let entry =
-                                inner
-                                    .outbox
-                                    .enqueue(id.clone(), items.clone())
-                                    .map_err(|e| {
-                                        log::warn!("couldn't queue an unreachable send: {e}");
-                                        End::Failed(error)
-                                    })?;
+                            let entry = inner
+                                .outbox
+                                .enqueue(
+                                    id.clone(),
+                                    items.clone(),
+                                    content.drop_folder.as_ref().map(|t| t.id.clone()),
+                                )
+                                .map_err(|e| {
+                                    log::warn!("couldn't queue an unreachable send: {e}");
+                                    End::Failed(error)
+                                })?;
                             // This try counts towards handing it to a holder (#162).
                             inner.outbox.missed(&entry.id);
                             if to.len() == 1 {
@@ -1210,7 +1226,7 @@ impl Inner {
     pub(crate) async fn on_offer(
         self: &Arc<Self>,
         conn: Connection,
-        offer: OfferMsg,
+        mut offer: OfferMsg,
         mut send: SendStream,
         mut recv: iroh::endpoint::RecvStream,
     ) {
@@ -1223,6 +1239,8 @@ impl Inner {
         // A held send kept twice (ADR 0013, decision 7) is taken once: a
         // repeat offer hears it is here, one during the receive "not now".
         let held_root = offer.held.then(|| offer.root.clone());
+        // Only the sender itself names its Drop folder, never a holder.
+        let tag = offer.drop_folder.take().filter(|_| !offer.held);
         if let Some(root) = &held_root {
             let reply = match self.held.begin_receiving(root) {
                 Some(true) => Some(Reply::Done),
@@ -1262,14 +1280,25 @@ impl Inner {
         let auto = contact.as_ref().is_some_and(|c| {
             c.trusted || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
         });
+        let tag = tag.filter(|_| contact.is_some());
+        let approved = tag
+            .as_ref()
+            .and_then(|t| self.accepted_drop_folder(contact.as_ref()?, t));
+        // Asked about a Drop folder: a yes approves its later sends.
+        let mut approving = None;
         // Taking another device's send is always asked.
-        let consent = if auto && instead_of.is_none() {
+        let consent = if let Some(sink) = approved {
+            drop(slot);
+            Consent::Given(sink)
+        } else if auto && instead_of.is_none() {
             Consent::Auto(slot)
         } else {
+            approving = tag.clone();
             Consent::Ask {
                 slot,
                 sender,
                 instead_of,
+                drop_folder: tag.map(|t| t.name),
             }
         };
         // The sender gives up by cancelling or going away.
@@ -1286,13 +1315,26 @@ impl Inner {
         };
         let held_at = held_root.as_deref();
         let left = &left;
-        let carry = |sink: Option<ReceiveSink>, cancel| async move {
+        let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
+            let asked_drop = approving.is_some();
+            if let (Some(sink), Some(tag), Recipient::Contact { id }) = (&sink, approving, &from) {
+                self.accept_drop_folder(id, tag, sink.clone());
+            }
             let Some(sink) = sink else {
+                let gone = left.load(std::sync::atomic::Ordering::Relaxed);
                 // A holder that stopped waiting offers it again: no row each time.
-                if held_at.is_some() && left.load(std::sync::atomic::Ordering::Relaxed) {
+                if held_at.is_some() && gone {
                     self.history.forget(id);
                 }
-                let _ = wire::write(&mut send, &Reply::Refused).await;
+                // A person's no to a Drop folder pauses it; a sender that
+                // names one understands the reply (#159).
+                let said_no = asked_drop && !gone && !*cancel.borrow();
+                let reply = if said_no {
+                    Reply::Declined
+                } else {
+                    Reply::Refused
+                };
+                let _ = wire::write(&mut send, &reply).await;
                 return End::Cancelled;
             };
             let end = match wire::write(&mut send, &Reply::Accepted).await {
@@ -1495,6 +1537,7 @@ impl Inner {
             slot,
             sender,
             instead_of: None,
+            drop_folder: None,
         };
         self.transfers
             .run_receive(receive, consent, answer.closed(), carry)
@@ -1945,6 +1988,7 @@ enum Consent<'a> {
         slot: OfferSlot<'a>,
         sender: Option<OfferSender>,
         instead_of: Option<String>,
+        drop_folder: Option<String>,
     },
 }
 
@@ -2375,6 +2419,7 @@ mod tests {
             slot,
             sender: None,
             instead_of: None,
+            drop_folder: None,
         };
         let run = transfers.run_receive(receive, consent, gone, carry);
         let act = async {
@@ -2465,6 +2510,7 @@ mod tests {
             slot,
             sender: None,
             instead_of: None,
+            drop_folder: None,
         };
         let run = transfers.run_receive(receive, consent, std::future::pending::<()>(), carry);
         let accept = async {

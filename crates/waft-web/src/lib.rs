@@ -468,6 +468,17 @@ impl WaftCore {
                 "remove_drop_folder" => {
                     settle(core.remove_drop_folder(&from_js::<String>(arg("id"))?))
                 }
+                "resume_drop_folder" => {
+                    settle(core.resume_drop_folder(&from_js::<String>(arg("id"))?))
+                }
+                "stop_drop_folder" => settle(core.stop_drop_folder(
+                    &from_js::<ContactId>(arg("contact"))?,
+                    &from_js::<String>(arg("id"))?,
+                )),
+                "accept_offer_into" => settle(core.accept_offer_into(
+                    &from_js::<TransferId>(arg("id"))?,
+                    from_js::<String>(arg("folder"))?,
+                )),
                 "list_history" => settle(Ok(core.history())),
                 "clear_history" => settle(core.clear_history()),
                 "diagnostics" => settle(Ok(core.diagnostics())),

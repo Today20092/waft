@@ -793,6 +793,7 @@ async fn raw_offer_stream(
         sealed: None,
         held: false,
         for_device: None,
+        drop_folder: None,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -4625,12 +4626,181 @@ async fn a_drop_folder_file_reaches_an_offline_contact_through_the_outbox() {
     seen_offline(&b, &a_id).await;
     std::fs::write(dir.join("later.txt"), b"queued").unwrap();
     b.until(|core| core.outbox().len() == 1).await;
+    // Its offer will name the folder, so an accepted one stays unasked.
+    assert_eq!(
+        b.core.outbox()[0].drop_folder,
+        Some(b.core.drop_folders()[0].id.clone())
+    );
 
     a.core.set_contact_blocked(&b_id, false).unwrap();
     a.core.set_contact_trusted(&b_id, true).unwrap();
     let got = a.incoming().await;
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("later.txt"), b"queued");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// The next offer this device is asked about.
+async fn offered(a: &mut Device) -> IncomingOffer {
+    a.wait(|e| match e {
+        CoreEvent::IncomingOffer(o) => Some(o.clone()),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_asks_once_then_its_files_arrive_unasked_where_chosen() {
+    let (mut a, b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
+    let chosen = a.data_dir().join("From B");
+    std::fs::create_dir_all(&chosen).unwrap();
+    a.core
+        .accept_offer_into(&offer.id, chosen.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read(chosen.join("one.txt")).unwrap(), b"first");
+    let accepted = contact_of(&a.core, &b.id()).unwrap().accepted_drop_folders;
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].id, b.core.drop_folders()[0].id);
+    assert_eq!(accepted[0].name, "Scans");
+
+    // Unasked from now on: nobody answers, and it still completes.
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read(chosen.join("two.txt")).unwrap(), b"second");
+
+    // A one-off send from the same contact is still asked.
+    let item = b.file("once.txt", b"one-off");
+    b.core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder, None);
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Declined);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declining_a_drop_folder_pauses_it_and_one_off_sends_still_ask() {
+    let (mut a, b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+    let id = b.core.drop_folders()[0].id.clone();
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Declined);
+    b.until(|core| core.drop_folders()[0].declined).await;
+    assert!(
+        contact_of(&a.core, &b.id())
+            .unwrap()
+            .accepted_drop_folders
+            .is_empty()
+    );
+
+    // Paused: a file saved now waits, and a one-off send is asked as usual.
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let item = b.file("once.txt", b"one-off");
+    b.core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder, None, "nothing from the paused folder");
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+
+    // An entry queued for it waits too, and goes once it is tried again.
+    let item = b.file("queued.txt", b"queued");
+    (b.core.inner.outbox)
+        .enqueue(a.id(), vec![item], Some(id.clone()))
+        .unwrap();
+    (b.core.inner.events).emit(CoreEvent::Contacts(b.core.contacts()));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(b.core.outbox()[0].state, OutboxState::Queued);
+
+    // Tried again: what was saved meanwhile goes, and it asks again.
+    b.core.resume_drop_folder(&id).unwrap();
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let offer = offered(&mut a).await;
+        assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
+        names.push(offer.items[0].name.clone());
+    }
+    names.sort();
+    assert_eq!(names, ["queued.txt", "two.txt"]);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_an_accepted_drop_folder_makes_it_ask_again() {
+    let (mut a, b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+    let id = b.core.drop_folders()[0].id.clone();
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("one.txt"), b"first");
+
+    a.core.stop_drop_folder(&b.id(), &id).unwrap();
+    assert!(a.core.stop_drop_folder(&b.id(), &id).is_err());
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+
+    // Blocking forgets the yes too.
+    a.core.set_contact_blocked(&b.id(), true).unwrap();
+    assert!(
+        contact_of(&a.core, &b.id())
+            .unwrap()
+            .accepted_drop_folders
+            .is_empty()
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
+    let (mut a, mut b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+
+    // Two prompts left open fill this sender's place; the third is refused
+    // without anyone saying no.
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+        offered(&mut a).await;
+    }
+    std::fs::write(dir.join("three.txt"), b"three").unwrap();
+    b.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            change: TransferChange::Finished { outcome },
+            ..
+        }) => Some(outcome.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(!b.core.drop_folders()[0].declined);
 
     a.core.shutdown().await;
     b.core.shutdown().await;
