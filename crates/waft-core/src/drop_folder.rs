@@ -6,8 +6,14 @@
 //! keep sending you files from Scans"); a yes is kept on the Contact, and
 //! later sends from that folder arrive unasked until it is stopped. A no
 //! pauses the folder here until its owner tries again.
+//!
+//! What each folder has sent is kept (#160), so files saved while Waft was
+//! closed go on the next start, and nothing goes twice.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -20,6 +26,21 @@ use crate::wire::DropTag;
 use crate::{CoreError, DeviceKind, Inner, Result};
 
 const KEY: &str = "drop_folders";
+const SENT_KEY: &str = "drop_folders_sent";
+
+// Browsers have no Drop folders; the record is only read by the watcher.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+/// A file as a Drop folder last sent it, or found it when watching began.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Sent {
+    pub size: u64,
+    pub modified: SystemTime,
+    /// Its blake3 hash; `None` for files that were there before watching began.
+    pub hash: Option<String>,
+}
+
+/// What one Drop folder has sent, by file path.
+pub(crate) type SentRecord = HashMap<PathBuf, Sent>;
 
 /// A folder whose new files are sent to `contact` once they stop changing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -61,12 +82,15 @@ pub(crate) struct DropFolders {
     storage: Arc<dyn Storage>,
     events: EventBus,
     list: Mutex<Vec<DropFolder>>,
+    /// Each folder's [`SentRecord`], by folder id.
+    sent: Mutex<HashMap<String, SentRecord>>,
 }
 
 impl DropFolders {
     pub(crate) fn load(storage: Arc<dyn Storage>, events: EventBus) -> Self {
         Self {
             list: Mutex::new(load_json(storage.as_ref(), KEY)),
+            sent: Mutex::new(load_json(storage.as_ref(), SENT_KEY)),
             storage,
             events,
         }
@@ -85,6 +109,22 @@ impl DropFolders {
         *list = next;
         self.events.emit(CoreEvent::DropFolders(list.clone()));
         Ok(())
+    }
+
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    /// What the Drop folder `id` has sent; `None` before its first record.
+    pub(crate) fn sent(&self, id: &str) -> Option<SentRecord> {
+        lock(&self.sent).get(id).cloned()
+    }
+
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    /// Keeps `record` for the folder `id`, dropping records of removed folders.
+    pub(crate) fn save_sent(&self, id: &str, record: SentRecord) -> Result<()> {
+        let ids: Vec<String> = lock(&self.list).iter().map(|f| f.id.clone()).collect();
+        let mut sent = lock(&self.sent);
+        sent.insert(id.to_owned(), record);
+        sent.retain(|id, _| ids.contains(id));
+        save_json(self.storage.as_ref(), SENT_KEY, &*sent)
     }
 
     /// How a send from the Drop folder `id` names it; `None` once removed.
@@ -154,6 +194,16 @@ impl Inner {
             list.push(folder.clone());
             Ok(())
         })?;
+        // What is there now counts as sent, so only later files go.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(files) = watch::scan(std::path::Path::new(&folder.path))
+            && let Err(e) = self
+                .drop_folders
+                .save_sent(&folder.id, watch::baseline(files))
+        {
+            // The watcher starts from what it finds then instead.
+            tracing::warn!("couldn't keep a Drop folder's record: {e}");
+        }
         Ok(folder)
     }
 
@@ -217,11 +267,12 @@ pub(crate) use watch::run;
 
 #[cfg(not(target_family = "wasm"))]
 mod watch {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::Weak;
     use std::time::{Duration, Instant, SystemTime};
 
+    use super::{Sent, SentRecord};
     use crate::Inner;
 
     /// How long a file's size and modified time must hold before it goes.
@@ -231,8 +282,8 @@ mod watch {
     type Stamp = (u64, SystemTime);
 
     struct Watched {
-        /// Each file as it was last sent, or when watching began.
-        sent: HashMap<PathBuf, Stamp>,
+        /// Each file as it was last sent, or when watching began; kept in storage.
+        sent: SentRecord,
         /// Files changed since, with when their current stamp was first seen.
         changing: HashMap<PathBuf, (Stamp, Instant)>,
     }
@@ -253,19 +304,40 @@ mod watch {
                 let Some(files) = scan(Path::new(&folder.path)) else {
                     continue;
                 };
-                let Some(state) = watched.get_mut(&folder.id) else {
-                    // Catching up on files saved while Waft was closed is #160.
-                    let changing = HashMap::new();
-                    watched.insert(
-                        folder.id,
-                        Watched {
-                            sent: files,
-                            changing,
-                        },
-                    );
-                    continue;
-                };
+                // From the kept record, so files saved while Waft was closed go now.
+                let state = watched.entry(folder.id.clone()).or_insert_with(|| {
+                    let sent = inner.drop_folders.sent(&folder.id).unwrap_or_else(|| {
+                        // A folder added before records were kept: start from now.
+                        let sent = baseline(files.clone());
+                        if let Err(e) = inner.drop_folders.save_sent(&folder.id, sent.clone()) {
+                            tracing::warn!("couldn't keep a Drop folder's record: {e}");
+                        }
+                        sent
+                    });
+                    Watched {
+                        sent,
+                        changing: HashMap::new(),
+                    }
+                });
+                let present: HashSet<PathBuf> = files.keys().cloned().collect();
                 let ready = settled(state, files, Instant::now());
+                if ready.is_empty() {
+                    continue;
+                }
+                // Hashing reads whole files, so it runs off the async threads.
+                // Only changed files get here: an unchanged stamp skips hashing.
+                let hashed = tokio::task::spawn_blocking(move || {
+                    ready
+                        .into_iter()
+                        .filter_map(|(path, stamp)| Some((hash(&path)?, path, stamp)))
+                        .collect()
+                })
+                .await
+                .unwrap_or_default();
+                let ready = record(&mut state.sent, hashed, &present);
+                if let Err(e) = inner.drop_folders.save_sent(&folder.id, state.sent.clone()) {
+                    tracing::warn!("couldn't keep a Drop folder's record: {e}");
+                }
                 if ready.is_empty() {
                     continue;
                 }
@@ -289,12 +361,16 @@ mod watch {
         }
     }
 
-    /// The files whose stamp has held for [`SETTLE`]; they count as sent from now.
-    fn settled(state: &mut Watched, files: HashMap<PathBuf, Stamp>, now: Instant) -> Vec<String> {
+    /// The files whose stamp differs from the record and has held for [`SETTLE`].
+    fn settled(
+        state: &mut Watched,
+        files: HashMap<PathBuf, Stamp>,
+        now: Instant,
+    ) -> Vec<(PathBuf, Stamp)> {
         state.changing.retain(|path, _| files.contains_key(path));
         let mut ready = Vec::new();
         for (path, stamp) in files {
-            if state.sent.get(&path) == Some(&stamp) {
+            if state.sent.get(&path).map(|s| (s.size, s.modified)) == Some(stamp) {
                 state.changing.remove(&path);
                 continue;
             }
@@ -302,8 +378,7 @@ mod watch {
                 Some((last, since)) if *last == stamp => {
                     if now.duration_since(*since) >= SETTLE {
                         state.changing.remove(&path);
-                        ready.push(path.to_string_lossy().into_owned());
-                        state.sent.insert(path, stamp);
+                        ready.push((path, stamp));
                     }
                 }
                 _ => {
@@ -314,9 +389,72 @@ mod watch {
         ready
     }
 
+    /// Records the `hashed` files as sent, and returns those whose content the
+    /// receiver doesn't have: not the same bytes saved again, nor a sent file
+    /// renamed or moved (one no longer `present` under its old name).
+    fn record(
+        sent: &mut SentRecord,
+        hashed: Vec<(String, PathBuf, Stamp)>,
+        present: &HashSet<PathBuf>,
+    ) -> Vec<String> {
+        let mut new = Vec::new();
+        for (hash, path, (size, modified)) in hashed {
+            let same = sent
+                .get(&path)
+                .is_some_and(|s| s.hash.as_ref() == Some(&hash));
+            let moved = sent
+                .iter()
+                .find(|(p, s)| {
+                    **p != path && !present.contains(*p) && s.hash.as_ref() == Some(&hash)
+                })
+                .map(|(p, _)| p.clone());
+            if let Some(old) = &moved {
+                sent.remove(old);
+            }
+            if !same && moved.is_none() {
+                new.push(path.to_string_lossy().into_owned());
+            }
+            let hash = Some(hash);
+            sent.insert(
+                path,
+                Sent {
+                    size,
+                    modified,
+                    hash,
+                },
+            );
+        }
+        new
+    }
+
+    /// The file's blake3 hash; `None` if it can't be read.
+    fn hash(path: &Path) -> Option<String> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update_reader(std::fs::File::open(path).ok()?).ok()?;
+        Some(hasher.finalize().to_hex().to_string())
+    }
+
+    /// `files` as found when watching began: they count as sent, unhashed.
+    pub(super) fn baseline(files: HashMap<PathBuf, Stamp>) -> SentRecord {
+        files
+            .into_iter()
+            .map(|(path, (size, modified))| {
+                let hash = None;
+                (
+                    path,
+                    Sent {
+                        size,
+                        modified,
+                        hash,
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// The folder's own files (not subfolders), skipping hidden, lock and
     /// part-downloaded ones. `None` when it can't be read.
-    fn scan(dir: &Path) -> Option<HashMap<PathBuf, Stamp>> {
+    pub(super) fn scan(dir: &Path) -> Option<HashMap<PathBuf, Stamp>> {
         let mut files = HashMap::new();
         for entry in std::fs::read_dir(dir).ok()?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -344,7 +482,7 @@ mod watch {
             let path = PathBuf::from("a.txt");
             let t0 = Instant::now();
             let mut state = Watched {
-                sent: HashMap::new(),
+                sent: SentRecord::new(),
                 changing: HashMap::new(),
             };
             let stamp = |size| HashMap::from([(path.clone(), (size, SystemTime::UNIX_EPOCH))]);
@@ -354,11 +492,39 @@ mod watch {
                 "grew: wait again"
             );
             let ready = settled(&mut state, stamp(2), t0 + SETTLE * 2);
-            assert_eq!(ready, vec!["a.txt".to_owned()]);
+            assert_eq!(ready, vec![(path.clone(), (2, SystemTime::UNIX_EPOCH))]);
+            let present = HashSet::from([path.clone()]);
+            let hashed = vec![("h".to_owned(), path.clone(), ready[0].1)];
+            assert_eq!(record(&mut state.sent, hashed, &present), ["a.txt"]);
             assert!(
                 settled(&mut state, stamp(2), t0 + SETTLE * 4).is_empty(),
-                "sent once"
+                "sent once, and an unchanged stamp isn't hashed again"
             );
+        }
+
+        #[test]
+        fn the_same_bytes_under_a_new_name_or_stamp_dont_go_again() {
+            let (a, b, t) = (
+                PathBuf::from("a"),
+                PathBuf::from("b"),
+                SystemTime::UNIX_EPOCH,
+            );
+            let mut sent = SentRecord::new();
+            let one = |h: &str, p: &PathBuf| vec![(h.to_owned(), p.clone(), (1, t))];
+            assert_eq!(
+                record(&mut sent, one("x", &a), &HashSet::from([a.clone()])),
+                ["a"]
+            );
+            // Saved again unchanged: nothing goes.
+            assert!(record(&mut sent, one("x", &a), &HashSet::from([a.clone()])).is_empty());
+            // Renamed a -> b: nothing goes, and the record follows the name.
+            assert!(record(&mut sent, one("x", &b), &HashSet::from([b.clone()])).is_empty());
+            assert!(sent.contains_key(&b) && !sent.contains_key(&a));
+            // A copy beside the original is a new file.
+            let both = HashSet::from([a.clone(), b.clone()]);
+            assert_eq!(record(&mut sent, one("x", &a), &both), ["a"]);
+            // Edited: the new version goes.
+            assert_eq!(record(&mut sent, one("y", &a), &both), ["a"]);
         }
     }
 }
