@@ -810,10 +810,7 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
     assert_eq!(row.outcome, TransferOutcome::Declined);
     assert!(!a.core.busy(), "nothing runs once both sends ended");
     assert!(a.core.diagnostics().recent_errors.is_empty());
-    assert!(matches!(
-        b.finished(&sent).await,
-        TransferOutcome::Failed { .. }
-    ));
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Declined);
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -954,10 +951,7 @@ async fn a_stranger_is_refused() {
         )
         .await
         .unwrap();
-    assert!(matches!(
-        stranger.finished(&sent).await,
-        TransferOutcome::Failed { .. }
-    ));
+    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Declined);
     // Visible to everyone, but the stranger isn't in this device's Nearby list.
     a.core
         .set_discoverability(Discoverability::Everyone)
@@ -972,10 +966,7 @@ async fn a_stranger_is_refused() {
         )
         .await
         .unwrap();
-    assert!(matches!(
-        stranger.finished(&sent).await,
-        TransferOutcome::Failed { .. }
-    ));
+    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Declined);
     assert!(a.core.contacts().is_empty());
     assert!(a.core.history().is_empty());
 

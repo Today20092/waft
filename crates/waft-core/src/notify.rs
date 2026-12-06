@@ -68,6 +68,16 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                                     resend: (direction == Direction::Send).then_some(id),
                                 })
                             }
+                            // Worded as before the "no" was typed: a failure the
+                            // user can send again.
+                            (Direction::Send, TransferOutcome::Declined) => {
+                                Some(Notification::TransferFailed {
+                                    error: crate::error::CoreError::invalid(
+                                        "the recipient declined",
+                                    ),
+                                    resend: Some(id),
+                                })
+                            }
                             (
                                 _,
                                 TransferOutcome::Cancelled

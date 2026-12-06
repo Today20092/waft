@@ -19,9 +19,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::transfer::{
-    Content, Recipient, SendItem, TransferChange, TransferId, TransferOutcome, declined,
-};
+use crate::transfer::{Content, Recipient, SendItem, TransferChange, TransferId, TransferOutcome};
 
 const KEY: &str = "outbox";
 const STALE_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -324,8 +322,10 @@ impl Outbox {
     /// connection as a miss; any other failure starts the count again.
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
         // The outcome says it, so a missed event can't turn a "no" into a retry.
-        let dropped = *outcome == TransferOutcome::Failed { error: declined() }
-            || *outcome == TransferOutcome::Cancelled;
+        let dropped = matches!(
+            outcome,
+            TransferOutcome::Declined | TransferOutcome::Cancelled
+        );
         let mut requeued = None;
         let _ = self.change(|entries| {
             let delivering =
@@ -1026,10 +1026,7 @@ mod tests {
 
     #[test]
     fn a_declined_or_cancelled_delivery_is_dropped_not_retried() {
-        for outcome in [
-            TransferOutcome::Failed { error: declined() },
-            TransferOutcome::Cancelled,
-        ] {
+        for outcome in [TransferOutcome::Declined, TransferOutcome::Cancelled] {
             let outbox = Outbox::load(
                 Arc::new(MemoryStorage::default()),
                 EventBus::new(),

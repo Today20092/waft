@@ -54,7 +54,6 @@ import { useTranslation } from '@/i18n'
 import {
 	fileAt,
 	formatFileSize,
-	isDeclined,
 	percent,
 	pickId,
 	routeStatus,
@@ -391,7 +390,7 @@ export function SendPage() {
 			const moved = transfer.progress[key]
 			const value = moved ? percent(moved.done, moved.total) : 0
 			const outcome = transfer.outcome
-			if (state?.kind === 'declined' || (outcome && isDeclined(outcome)))
+			if (state?.kind === 'declined' || outcome?.kind === 'declined')
 				return {
 					contact,
 					value: 0,

@@ -33,14 +33,7 @@ import {
 	WaftError,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import {
-	isDeclined,
-	itemsTitle,
-	percent,
-	pickId,
-	routeLabel,
-	toFace,
-} from '@/lib/format'
+import { itemsTitle, percent, pickId, routeLabel, toFace } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal");
@@ -67,7 +60,6 @@ const statusKeys = {
 function statusKey(rec: HistoryRecord) {
 	if (rec.route === 'held' && rec.outcome.kind === 'completed')
 		return 'history.status.delivered'
-	if (isDeclined(rec.outcome)) return 'history.status.declined'
 	if (rec.route === 'held' && rec.outcome.kind === 'expired')
 		return 'history.status.heldExpired'
 	return statusKeys[rec.outcome.kind]

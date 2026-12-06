@@ -346,14 +346,7 @@ describe('the Sending screen', () => {
 	})
 
 	it.each([
-		[
-			'declined',
-			{
-				kind: 'failed',
-				error: { kind: 'invalidInput', reason: 'the recipient declined' },
-			},
-			/^Declined/,
-		],
+		['declined', { kind: 'declined' }, /^Declined/],
 		['expired', { kind: 'expired' }, /^Expired: not delivered$/],
 		[
 			'removed',

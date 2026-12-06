@@ -199,8 +199,9 @@ pub enum TransferOutcome {
     Cancelled,
     /// A link share reached its time limit and stopped serving.
     Expired,
-    /// The user declined an incoming offer (the sender's side still ends
-    /// `Failed`: "the recipient declined", which the Outbox reads).
+    /// The user declined an incoming offer, or, on the sender's side, every
+    /// recipient said no. A send to several keeps each "no" on its leg as
+    /// `RecipientState::Declined`.
     Declined,
     Failed {
         error: CoreError,
@@ -1981,21 +1982,16 @@ fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
     } else if cancelled {
         TransferOutcome::Cancelled
     } else {
-        let error = ends
-            .iter()
-            .find_map(|(_, end)| match end {
-                End::Failed(error) | End::Unreachable(error) => Some(error.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(declined);
-        TransferOutcome::Failed { error }
+        let error = ends.iter().find_map(|(_, end)| match end {
+            End::Failed(error) | End::Unreachable(error) => Some(error.clone()),
+            _ => None,
+        });
+        match error {
+            Some(error) => TransferOutcome::Failed { error },
+            // Nobody failed, everybody said no.
+            None => TransferOutcome::Declined,
+        }
     }
-}
-
-/// How a send ends when the only recipient said no. The Outbox tells a "no"
-/// (dropped) from a failure (retried) by this.
-pub(crate) fn declined() -> CoreError {
-    CoreError::invalid("the recipient declined")
 }
 
 /// Refuses a receive of `needed` bytes when any disk it lands on (each `free`,
@@ -2504,10 +2500,7 @@ mod tests {
 
         // Nobody failed, everybody said no: the Outbox reads this as a "no".
         let declined_all = [(nearby("a"), End::Declined)];
-        assert_eq!(
-            outcome(&declined_all),
-            TransferOutcome::Failed { error: declined() }
-        );
+        assert_eq!(outcome(&declined_all), TransferOutcome::Declined);
     }
 
     #[tokio::test]
