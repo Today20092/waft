@@ -345,10 +345,12 @@ impl Inner {
             .encode(&random_bytes::<16>())
             .to_lowercase();
         let code = new_code();
+        // Never hand out a link that can't be joined (#192).
+        let addr = net::dialable_addr(&self.node.endpoint).await?;
         let expires_at_ms = now_ms() + INVITE_TTL_MS;
         let rendezvous = self.start_rendezvous(&code).await?;
         let payload = serde_json::to_vec(&LinkPayload {
-            addr: self.node.endpoint.addr(),
+            addr,
             token: token.clone(),
         })
         .map_err(CoreError::network)?;
