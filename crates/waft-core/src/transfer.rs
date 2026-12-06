@@ -41,7 +41,7 @@ use crate::wire::{self, OfferMsg, Reply};
 mod carrier;
 mod content;
 mod status;
-mod store;
+pub(crate) mod store;
 mod target;
 use carrier::iroh::RECEIVER_CANCELLED;
 pub(crate) use carrier::iroh::{HandOff, Withdrawn};
@@ -1532,6 +1532,10 @@ impl Inner {
                 let _ = answer.try_send(false);
                 return End::Cancelled;
             };
+            if let Err(e) = inner.check_room(&sink, total) {
+                let _ = answer.try_send(false);
+                return End::Failed(e);
+            }
             if answer.try_send(true).is_err() {
                 return End::Cancelled;
             }
@@ -1699,17 +1703,6 @@ impl Inner {
         Ok(files)
     }
 
-    /// Drops partial downloads nobody resumed within a week.
-    pub(crate) async fn sweep_partials(&self) {
-        store::sweep_partials(&self.node.inbox).await;
-    }
-
-    /// The partial downloads kept, by content.
-    #[cfg(test)]
-    pub(crate) async fn partial_downloads(&self) -> Vec<iroh_blobs::HashAndFormat> {
-        store::partials(&self.node.inbox).await
-    }
-
     /// The destination `sink` names for a receive of `files` files: what the
     /// platform writes (the page, an Android folder), else a folder the core
     /// writes itself.
@@ -1757,6 +1750,22 @@ impl Inner {
         key: Option<crate::seal::ContentKey>,
         cancel: watch::Receiver<bool>,
     ) -> Ended<Option<String>> {
+        // One receive at a time per folder from naming to saving: two at once
+        // could pick the same free name, and the second would replace the first.
+        let folder = match target {
+            Target::Folder(dir) => Some(dir.to_string_lossy().into_owned()),
+            Target::Host { folder, .. } => folder.clone(),
+        };
+        let lock = folder.map(|f| {
+            crate::platform::lock(&self.save_locks)
+                .entry(f)
+                .or_default()
+                .clone()
+        });
+        let _saving = match lock {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
         let ask = |taken| self.ask_conflict(id, taken, cancel);
         let files = target::names(target, files, ask).await?;
         Ok(target

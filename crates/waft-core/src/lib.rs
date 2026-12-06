@@ -120,6 +120,8 @@ pub(crate) struct Inner {
     /// Tests: the holder's next "Done" to a hand-off is never sent.
     #[cfg(test)]
     lose_hold_done: std::sync::atomic::AtomicBool,
+    /// One per receive folder, held from choosing names to saving.
+    save_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Core {
@@ -159,6 +161,7 @@ impl Core {
             cut_off: std::sync::Mutex::default(),
             #[cfg(test)]
             lose_hold_done: Default::default(),
+            save_locks: Default::default(),
             history,
             node,
             events,
@@ -167,11 +170,6 @@ impl Core {
         inner.node.serve(control::Control(Arc::downgrade(&inner)));
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
-        let sweeper = inner.clone();
-        n0_future::task::spawn(async move {
-            sweeper.sweep_partials().await;
-            sweeper.sweep_held().await;
-        });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone(), outbox::retry_tick()));
         n0_future::task::spawn(holding::run_holding(weak.clone()));
