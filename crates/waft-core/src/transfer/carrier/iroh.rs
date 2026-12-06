@@ -53,6 +53,12 @@ impl Inner {
         guests.invite(content.root, peer);
         let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
         report.report(Step::Connecting);
+        #[cfg(test)]
+        if crate::platform::lock(&self.cut_off).contains(&peer) {
+            return Err(End::Unreachable(CoreError::network(
+                "couldn't connect to the device",
+            )));
+        }
         let conn = self.control_conn(peer).await.map_err(End::Unreachable)?;
         // Gone before it answered: the connection closed, not a slow answer.
         let gone = |error| match conn.close_reason() {

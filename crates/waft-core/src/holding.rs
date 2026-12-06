@@ -455,13 +455,20 @@ impl Inner {
                 holder_name: name.clone(),
             })
             .collect();
+        // Held although the contact shows online: say why (#162).
+        let note = to.online.then(|| {
+            format!(
+                "Couldn't reach {} from this device, so {holder_name} is delivering it",
+                to.name
+            )
+        });
         let state = OutboxState::Held {
             holder: ContactId(holder.to_string()),
             holder_name,
             root: root.clone(),
             copies,
         };
-        if !self.outbox.set_held(&entry.id, state) {
+        if !self.outbox.set_held(&entry.id, state, note) {
             // Cancelled or delivered meanwhile: the copies go too.
             for (h, _) in &taken {
                 self.cancel_held(*h, root.clone(), to.id.0.clone());
@@ -569,8 +576,11 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         }
         for entry in this.outbox.list() {
             let contact = contacts.iter().find(|c| c.id == entry.contact);
+            // Offline, or online but out of reach from here (#162).
             let holdable = entry.state == OutboxState::Queued
-                && contact.is_some_and(|c| c.seals && !c.blocked && !c.online);
+                && contact.is_some_and(|c| {
+                    c.seals && !c.blocked && (!c.online || this.outbox.unreachable(&entry.id))
+                });
             if holdable {
                 let key = format!("hold {}", entry.id.0);
                 jobs.push((key, String::new(), Job::Hold(entry)));

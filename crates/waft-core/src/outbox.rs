@@ -35,6 +35,9 @@ const RETRY_TICK: Duration = if cfg!(test) {
 /// Backoff after a failed delivery: 1 minute, doubling to 1 hour.
 const RETRY_FIRST: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
+/// Failed connections in a row after which a send to a contact who shows
+/// online goes to a holder, as if the contact were offline (#162).
+const MISSES_TO_HOLD: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
@@ -92,6 +95,9 @@ pub(crate) struct Outbox {
     storage: Arc<dyn Storage>,
     events: EventBus,
     entries: Mutex<Vec<OutboxEntry>>,
+    /// Failed connections in a row per queued entry. Not saved: after a
+    /// restart the count starts again.
+    misses: Mutex<HashMap<OutboxId, u8>>,
 }
 
 impl Outbox {
@@ -110,6 +116,7 @@ impl Outbox {
             storage,
             events,
             entries: Mutex::new(entries),
+            misses: Mutex::default(),
         }
     }
 
@@ -153,8 +160,9 @@ impl Outbox {
         removed.ok_or_else(|| CoreError::not_found("outbox entry"))
     }
 
-    /// A holder took a queued entry; false if it is no longer queued.
-    pub(crate) fn set_held(&self, id: &OutboxId, state: OutboxState) -> bool {
+    /// A holder took a queued entry; false if it is no longer queued. `note`
+    /// says why it was held when that isn't plain.
+    pub(crate) fn set_held(&self, id: &OutboxId, state: OutboxState, note: Option<String>) -> bool {
         let mut held = false;
         let _ = self.change(|entries| {
             if let Some(e) = entries
@@ -162,12 +170,27 @@ impl Outbox {
                 .find(|e| &e.id == id && e.state == OutboxState::Queued)
             {
                 e.state = state;
-                e.note = None;
+                e.note = note;
                 held = true;
             }
             Ok(())
         });
         held
+    }
+
+    /// A try to deliver `id` couldn't connect, or the connection broke.
+    pub(crate) fn missed(&self, id: &OutboxId) {
+        let mut misses = lock(&self.misses);
+        let count = misses.entry(id.clone()).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    /// Whether `id`'s contact can't be reached from here although it may show
+    /// online: a holder may then take it (#162).
+    pub(crate) fn unreachable(&self, id: &OutboxId) -> bool {
+        lock(&self.misses)
+            .get(id)
+            .is_some_and(|n| *n >= MISSES_TO_HOLD)
     }
 
     pub(crate) fn set_note(&self, id: &OutboxId, note: Option<String>) {
@@ -263,11 +286,13 @@ impl Outbox {
     }
 
     /// A delivery finished: drop the entry when done, declined or cancelled
-    /// (by the user, from History), else queue it again.
+    /// (by the user, from History), else queue it again and count a failed
+    /// connection as a miss; any other failure starts the count again.
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
         // The outcome says it, so a missed event can't turn a "no" into a retry.
         let dropped = *outcome == TransferOutcome::Failed { error: declined() }
             || *outcome == TransferOutcome::Cancelled;
+        let mut requeued = None;
         let _ = self.change(|entries| {
             let delivering =
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
@@ -275,9 +300,24 @@ impl Outbox {
                 entries.retain(|e| !delivering(e));
             } else if let Some(e) = entries.iter_mut().find(|e| delivering(e)) {
                 e.state = OutboxState::Queued;
+                requeued = Some(e.id.clone());
             }
             Ok(())
         });
+        let Some(id) = requeued else { return };
+        // shortcut: every network error counts, including a receiver that
+        // failed mid-send for its own reasons; a holder then retries it, which
+        // is harmless. Split the error kinds if that ever misleads.
+        if matches!(
+            outcome,
+            TransferOutcome::Failed {
+                error: CoreError::Network { .. }
+            }
+        ) {
+            self.missed(&id);
+        } else {
+            lock(&self.misses).remove(&id);
+        }
     }
 
     fn change(&self, edit: impl FnOnce(&mut Vec<OutboxEntry>) -> Result<()>) -> Result<()> {
@@ -290,6 +330,7 @@ impl Outbox {
         save_json(self.storage.as_ref(), KEY, &next)?;
         *entries = next.clone();
         drop(entries);
+        lock(&self.misses).retain(|id, _| next.iter().any(|e| &e.id == id));
         self.events.emit(CoreEvent::Outbox(next));
         Ok(())
     }
@@ -396,6 +437,9 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>) {
             if let TransferChange::Finished { outcome } = &event.change {
                 deliveries.remove(&event.id);
                 this.outbox.finished(&event.id, outcome);
+                if this.outbox.unreachable(&entry) {
+                    this.hold_wake.notify_one();
+                }
                 if *outcome == TransferOutcome::Completed {
                     backoff.forget(&entry);
                     returned.remove(&entry);
@@ -736,7 +780,7 @@ mod tests {
             }],
         };
         let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
-        assert!(outbox.set_held(&entry.id, held()));
+        assert!(outbox.set_held(&entry.id, held(), None));
         // The first copy expires: the second holder keeps it.
         assert_eq!(outbox.take_held("h1", "r", "c", false), None);
         assert!(matches!(&outbox.list()[0].state,
@@ -744,7 +788,7 @@ mod tests {
         assert!(outbox.take_held("h2", "r", "c", false).is_some());
         // Delivered by either: closed at once; the other's word changes nothing.
         let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
-        assert!(outbox.set_held(&entry.id, held()));
+        assert!(outbox.set_held(&entry.id, held(), None));
         assert!(outbox.take_held("h2", "r", "c", true).is_some());
         assert_eq!(outbox.take_held("h1", "r", "c", true), None);
         assert!(outbox.list().is_empty());
@@ -787,6 +831,36 @@ mod tests {
         assert!(backoff.take(&id, Instant::now(), false));
         backoff.failed(&id, Instant::now());
         assert!(backoff.take(&id, Instant::now(), true));
+    }
+
+    /// Two failed connections in a row make an entry holdable; any other
+    /// failure, or a success, starts the count again (#162).
+    #[test]
+    fn failed_connections_in_a_row_make_an_entry_unreachable() {
+        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let entry = outbox.enqueue(ContactId("c".into()), vec![item()]).unwrap();
+        let t = TransferId("t".into());
+        let fail = |error: CoreError| {
+            outbox.set_state(
+                &entry.id,
+                OutboxState::Delivering {
+                    transfer: t.clone(),
+                },
+            );
+            outbox.finished(&t, &TransferOutcome::Failed { error });
+        };
+        fail(CoreError::network("couldn't connect to the device"));
+        assert!(!outbox.unreachable(&entry.id), "one miss isn't enough");
+        fail(CoreError::Busy);
+        fail(CoreError::network("the device didn't answer"));
+        assert!(!outbox.unreachable(&entry.id), "not in a row");
+        fail(CoreError::network("the receiving device stopped"));
+        assert!(outbox.unreachable(&entry.id));
+        outbox.cancel(&entry.id).unwrap();
+        assert!(
+            lock(&outbox.misses).is_empty(),
+            "entries that left are pruned"
+        );
     }
 
     #[test]

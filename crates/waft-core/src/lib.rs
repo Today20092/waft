@@ -114,6 +114,9 @@ pub(crate) struct Inner {
     hold_wake: Arc<tokio::sync::Notify>,
     /// Holding work running now: sealing and handing off, pulling, delivering.
     hold_work: Arc<std::sync::atomic::AtomicUsize>,
+    /// Devices a send can't connect to, though presence still shows them online.
+    #[cfg(test)]
+    cut_off: std::sync::Mutex<std::collections::HashSet<iroh::EndpointId>>,
 }
 
 impl Core {
@@ -149,6 +152,8 @@ impl Core {
             outbox: outbox::Outbox::load(storage, events.clone()),
             hold_wake: Arc::default(),
             hold_work: Arc::default(),
+            #[cfg(test)]
+            cut_off: std::sync::Mutex::default(),
             history,
             node,
             events,
