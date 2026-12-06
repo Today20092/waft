@@ -366,6 +366,16 @@ impl Device {
         .await
     }
 
+    /// The next offer this device is asked about. Answer offers from this,
+    /// not [`Self::incoming`]: `Started` comes before an offer takes an answer.
+    pub(crate) async fn offered(&mut self) -> IncomingOffer {
+        self.wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await
+    }
+
     pub(crate) fn file(&self, name: &str, contents: &[u8]) -> SendItem {
         let path = self.platform.data.path().join(name);
         std::fs::write(&path, contents).unwrap();
@@ -633,12 +643,7 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         )
         .await
         .unwrap();
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(offer.from, b.id());
     assert_eq!(offer.items[0].name, "note.txt");
     // A page that missed the event still finds it.
@@ -844,12 +849,7 @@ async fn a_forged_offer_is_refused() {
 
     // The truth is asked about, with the verified list and a local id.
     let asked = async {
-        let offer = a
-            .wait(|e| match e {
-                CoreEvent::IncomingOffer(o) => Some(o.clone()),
-                _ => None,
-            })
-            .await;
+        let offer = a.offered().await;
         a.core.respond_to_offer(&offer.id, false).unwrap();
         offer
     };
@@ -887,12 +887,7 @@ async fn an_offer_says_who_sent_it() {
         Some(profile("Your bank")),
     )
     .await;
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(
         offer.sender,
         Some(OfferSender {
@@ -915,12 +910,7 @@ async fn an_offer_says_who_sent_it() {
         .send_one(vec![b.file("hi.txt", b"hi")], to)
         .await
         .unwrap();
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(
         offer.sender,
         Some(OfferSender {
@@ -2931,12 +2921,7 @@ async fn a_device_in_nearby_sends_after_its_receiver_accepts() {
         )
         .await
         .unwrap();
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(offer.from, b_id);
     assert!(!a.platform.downloads.path().join("hi.txt").exists());
     a.core.respond_to_offer(&offer.id, true).unwrap();
@@ -3399,12 +3384,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
                 false,
             )
             .unwrap();
-        let offer = a
-            .wait(|e| match e {
-                CoreEvent::IncomingOffer(o) => Some(o.clone()),
-                _ => None,
-            })
-            .await;
+        let offer = a.offered().await;
         // The prompt shows the real names and sizes, from the signed header.
         assert_eq!(offer.items[0].name, big_name);
         assert_eq!(offer.items[0].size, big.len() as u64);
@@ -3596,7 +3576,7 @@ async fn a_send_to_a_device_that_just_stopped_is_held() {
     let mut r = r.restart().await;
     // An offer withdrawn before the answer is offered again: take the live one.
     let got = loop {
-        let got = r.incoming().await;
+        let got = r.offered().await.id;
         if r.core.respond_to_offer(&got, true).is_ok() {
             break got;
         }
@@ -3697,13 +3677,7 @@ async fn a_declined_send_is_never_handed_to_a_holder() {
         !a.core.inner.outbox.unreachable(&entry.id),
         "one miss so far"
     );
-    // Answer once the offer is asked: `Started` comes before the answer slot.
-    let offer = r
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = r.offered().await;
     r.core.respond_to_offer(&offer.id, false).unwrap();
     // Dropped: with the entry gone, no holder can take it later.
     a.until(|core| core.outbox().is_empty()).await;
@@ -3885,12 +3859,7 @@ async fn a_contacts_desktop_holds_my_send_for_anyone() {
     send_held(&mut a, &r_id, "hi.txt", b"hello").await;
     let mut r = r.restart().await;
     // Not trusted: Romeo is asked, naming Alpha (the signer), not the holder.
-    let offer = r
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = r.offered().await;
     assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
     assert_eq!(offer.items[0].name, "hi.txt");
     r.core.respond_to_offer(&offer.id, true).unwrap();
@@ -4333,12 +4302,7 @@ async fn another_of_my_devices_can_take_a_held_send() {
     let phone_id = phone.id();
     send_held(&mut a, &phone_id, "either.txt", b"wherever you are").await;
     let mut laptop = laptop.restart().await;
-    let offer = laptop
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = laptop.offered().await;
     assert_eq!(offer.instead_of.as_deref(), Some("Phone"));
     assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
     laptop.core.respond_to_offer(&offer.id, true).unwrap();
@@ -4389,12 +4353,7 @@ async fn ci_serves_a_link_to_the_simulator() {
 /// The laptop's prompt for a send held for my phone; nobody answers it.
 async fn take_it_here_waiting(laptop: Device) -> (Device, IncomingOffer) {
     let mut laptop = laptop.restart().await;
-    let offer = laptop
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = laptop.offered().await;
     assert_eq!(offer.instead_of.as_deref(), Some("Phone"));
     (laptop, offer)
 }
@@ -4410,15 +4369,9 @@ async fn the_device_a_held_send_is_for_is_offered_it_as_soon_as_it_is_back() {
     let mut phone = phone.restart().await;
     h.until(|core| contact_of(core, &phone_id).is_some_and(|c| c.online))
         .await;
-    let to_phone = tokio::time::timeout(
-        Duration::from_secs(3),
-        phone.wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        }),
-    )
-    .await
-    .expect("the phone is offered it at once");
+    let to_phone = tokio::time::timeout(Duration::from_secs(3), phone.offered())
+        .await
+        .expect("the phone is offered it at once");
     assert_eq!(to_phone.instead_of, None);
     laptop
         .until(|core| core.questions().offers.iter().all(|o| o.id != offer.id))
@@ -4446,22 +4399,10 @@ async fn a_busy_target_is_waited_for_not_routed_around() {
         .await;
     let late = laptop.core.respond_to_offer(&offer.id, true).unwrap_err();
     assert!(late.to_string().contains("taken or withdrawn"), "{late}");
-    let again = tokio::time::timeout(
-        Duration::from_secs(4),
-        laptop.wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        }),
-    )
-    .await;
+    let again = tokio::time::timeout(Duration::from_secs(4), laptop.offered()).await;
     assert!(again.is_err(), "the laptop was asked again: {again:?}");
     phone.core.inner.held.end_receiving(&root, false);
-    let to_phone = phone
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let to_phone = phone.offered().await;
     phone.core.respond_to_offer(&to_phone.id, true).unwrap();
     assert_eq!(
         phone.finished(&to_phone.id).await,
