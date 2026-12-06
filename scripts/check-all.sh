@@ -16,6 +16,14 @@ step() { printf '\n== %s\n' "$*"; "$@"; }
 step pnpm lint
 step pnpm typecheck
 step pnpm test
+# Needs Chromium once: pnpm exec playwright install chromium.
+step pnpm e2e:gallery
+# The transfer test needs a fresh browser core; CI builds it, locally run `pnpm build:wasm` first (an old public/wasm tests old code).
+if [[ -f public/wasm/waft_web.js ]]; then
+	step pnpm e2e:transfer
+else
+	printf '\n== skipped pnpm e2e:transfer: no public/wasm (run pnpm build:wasm first)\n'
+fi
 step cargo fmt --all --check
 step cargo clippy --workspace --all-targets -- -D warnings
 step cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings

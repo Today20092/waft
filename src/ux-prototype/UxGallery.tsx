@@ -28,10 +28,11 @@ export default function UxGallery() {
 	// The gallery owns the theme while open; restore the app's on leave.
 	useEffect(() => {
 		const root = document.documentElement
-		const was = root.classList.contains('dark')
-		root.classList.toggle('dark', dark)
+		const was = root.dataset.theme
+		root.dataset.theme = dark ? 'dark' : 'light'
 		return () => {
-			root.classList.toggle('dark', was)
+			if (was) root.dataset.theme = was
+			else delete root.dataset.theme
 		}
 	}, [dark])
 

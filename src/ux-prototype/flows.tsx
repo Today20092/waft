@@ -1336,6 +1336,7 @@ export const flows: Flow[] = [
 											tone: 'success',
 										},
 										{
+											id: 'holiday-sara',
 											direction: 'out',
 											title: 'Holiday 2026 + 3',
 											who: sara,
@@ -1344,6 +1345,7 @@ export const flows: Flow[] = [
 											tone: 'success',
 										},
 										{
+											id: 'holiday-mum',
 											direction: 'out',
 											title: 'Holiday 2026 + 3',
 											who: mum,
