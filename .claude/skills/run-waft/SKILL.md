@@ -28,7 +28,7 @@ Before calling any change done, run `pnpm check:all`: it runs the gallery test, 
 - **Web build:** `pnpm dev:web` builds the browser core in debug and serves it with `vite --host` on port 1420; `/__ux` is the gallery. The browser core needs `wasm-bindgen` CLI 0.2.130 (`export WASM_BINDGEN=C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`) and the shared `CARGO_TARGET_DIR` from AGENTS.md. `pnpm build:wasm` builds it alone. Delete `public/wasm` when you finish: it is build output.
 - **Desktop app:** `pnpm tauri dev`.
 - **Second desktop instance on the same PC:** a debug build started with `WAFT_DATA_DIR=<empty folder>` gets its own state and device key and skips the single-instance guard.
-- **Android:** `scripts/android-debug.sh` builds, installs and launches a debug APK and saves logs.
+- **Android:** `scripts/android-debug.sh` builds, installs and launches a debug APK; its `logs` step streams logcat until stopped, `shot <path>` saves a screenshot.
 
 ## Limits to know
 
