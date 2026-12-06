@@ -14,10 +14,12 @@ import {
 	type Variants,
 } from 'motion/react'
 import { ProgressCircle } from '@/components/charts/progress-circle'
+import { Sky } from '@/components/waftling/Waftling'
 import { useTranslation } from '@/i18n'
-import { hashOf, identiconUrl } from '@/lib/faces'
+import { hashOf, recipeFor } from '@/lib/faces'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
+import { flatSVG } from '@/lib/waftling/flat'
 
 export type Presence = 'online' | 'offline' | 'mine'
 
@@ -42,7 +44,7 @@ const deviceIcons = {
 	browser: GlobeSimpleIcon,
 }
 
-// Warm, friendly fills picked by id (or name) so a face is stable without a photo.
+// Warm fills behind my own devices' icons, picked by id so each stays the same.
 const fills = [
 	'bg-rose-200 text-rose-900',
 	'bg-orange-200 text-orange-900',
@@ -56,6 +58,17 @@ const fills = [
 	'bg-fuchsia-200 text-fuchsia-900',
 ]
 const fillFor = (seed: string) => fills[hashOf(seed) % fills.length]
+
+// Drawn once per device: a list re-renders often and the character never changes.
+const characters = new Map<string, string>()
+function characterUrl(seed: string) {
+	let url = characters.get(seed)
+	if (!url) {
+		url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(flatSVG(recipeFor(seed)))}`
+		characters.set(seed, url)
+	}
+	return url
+}
 
 const reactions: Variants = {
 	default: {},
@@ -104,7 +117,7 @@ export function ContactFace({
 		<span
 			className={cn(
 				'relative grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold',
-				!contact.photo && fillFor(contact.seed ?? contact.name),
+				!contact.photo && Icon && fillFor(contact.seed ?? contact.name),
 				contact.presence === 'offline' && 'opacity-60 grayscale'
 			)}
 			style={{
@@ -121,11 +134,15 @@ export function ContactFace({
 					style={{ width: size * 0.45, height: size * 0.45 }}
 				/>
 			) : (
-				<img
-					src={identiconUrl(contact.seed ?? contact.name)}
-					alt=""
-					className="size-[72%]"
-				/>
+				<>
+					<Sky sky={recipeFor(contact.seed ?? contact.name).sky} still />
+					{/* Framed like the picture contacts get: a little low, so the extra on top shows. */}
+					<img
+						src={characterUrl(contact.seed ?? contact.name)}
+						alt=""
+						className="absolute top-[12%] left-[2%] w-[96%]"
+					/>
+				</>
 			)}
 		</span>
 	)

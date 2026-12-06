@@ -48,13 +48,13 @@ import {
 	type FaceContent,
 	initialsOf,
 	inkFor,
+	recipeFor,
 	renderFace,
 } from '@/lib/faces'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { recipePicture } from '@/lib/waftling/picture'
 import {
-	DEFAULT_RECIPE,
 	type Mood,
 	parseRecipe,
 	type Recipe,
@@ -138,7 +138,8 @@ export function FacePicker({
 	const { t } = useTranslation()
 	const [tab, setTab] = useState<'character' | 'emoji'>('character')
 	const [recipe, setRecipe] = useState<Recipe>(
-		() => parseRecipe(face) ?? DEFAULT_RECIPE
+		// Opens on the character this device already wears, so a tweak starts from it.
+		() => parseRecipe(face) ?? recipeFor(seed)
 	)
 	const live = useRef<WaftlingHandle>(null)
 	const calm = useRef<ReturnType<typeof setTimeout>>()
