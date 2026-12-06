@@ -549,7 +549,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     let a_id = a.id();
     b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
         .await;
-    let again = b.core.resend(&sent).await.unwrap().transfer.unwrap();
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
     let conflict = a.conflict().await;
     assert_eq!(conflict.transfer, got);
@@ -558,6 +558,84 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello (1).txt"), b"hello over the lan");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Send again goes only to whoever missed the send: B declined, C got it (#221).
+#[tokio::test(flavor = "multi_thread")]
+async fn send_again_reaches_only_the_recipient_who_declined() {
+    let (mut a, mut b) = paired().await;
+    let mut c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    c.core.set_contact_trusted(&a.id(), true).unwrap();
+    let (to_b, to_c) = (
+        Recipient::Contact { id: b.id() },
+        Recipient::Contact { id: c.id() },
+    );
+    let file = a.file("both.txt", b"both");
+    let sent = a
+        .core
+        .send(vec![file], vec![to_b.clone(), to_c.clone()])
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let offer = b.offered().await;
+    b.core.respond_to_offer(&offer.id, false).unwrap();
+    let got = c.incoming().await;
+    assert_eq!(c.finished(&got).await, TransferOutcome::Completed);
+    a.finished(&sent).await;
+    let row = a.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert_eq!(row.missed, vec![to_b.clone()]);
+
+    let again = a.core.resend(&sent, None).await.unwrap();
+    assert!(again.missing.is_empty());
+    let again = again.transfer.unwrap();
+    let offer = b.offered().await;
+    b.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(b.downloaded("both.txt"), b"both");
+    let row = a
+        .core
+        .history()
+        .into_iter()
+        .find(|h| h.id == again)
+        .unwrap();
+    assert_eq!(row.recipients, vec![to_b], "C gets nothing new");
+    assert!(row.missed.is_empty());
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
+/// Send again sends the files still there and names the rest; with none
+/// left it says the files are gone, for the UI to offer picking again (#221).
+#[tokio::test(flavor = "multi_thread")]
+async fn send_again_skips_moved_files_and_says_when_all_are_gone() {
+    let (mut a, mut b) = paired().await;
+    let kept = a.file("kept.txt", b"kept");
+    let gone = a.file("gone.txt", b"gone");
+    let to = Recipient::Contact { id: b.id() };
+    let sent = a.core.send_one(vec![kept, gone], to).await.unwrap();
+    let offer = b.offered().await;
+    b.core.respond_to_offer(&offer.id, false).unwrap();
+    a.finished(&sent).await;
+
+    std::fs::remove_file(a.data_dir().join("gone.txt")).unwrap();
+    let again = a.core.resend(&sent, None).await.unwrap();
+    assert_eq!(again.missing, vec!["gone.txt".to_owned()]);
+    let offer = b.offered().await;
+    let names: Vec<_> = offer.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["kept.txt"]);
+    b.core.respond_to_offer(&offer.id, false).unwrap();
+    a.finished(&again.transfer.unwrap()).await;
+
+    std::fs::remove_file(a.data_dir().join("kept.txt")).unwrap();
+    let error = a.core.resend(&sent, None).await.unwrap_err();
+    assert_eq!(error, CoreError::FilesGone);
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -3346,7 +3424,7 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     let a_id = a.id();
     b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
         .await;
-    let again = b.core.resend(&sent).await.unwrap().transfer.unwrap();
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
     let first = a.progress(&got).await;
     assert!(

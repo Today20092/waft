@@ -79,6 +79,9 @@ pub struct Sent {
     /// `None` when every Recipient was an offline Contact.
     pub transfer: Option<TransferId>,
     pub queued: Vec<OutboxEntry>,
+    /// Sending again: the items left out because they were moved or deleted.
+    #[serde(default)]
+    pub missing: Vec<String>,
 }
 
 /// The facade. Create one per process with [`Core::start`].
@@ -544,8 +547,11 @@ impl Core {
         self.inner.history.clear()
     }
 
-    /// Sends a sent row's items again to the same recipients, as [`Core::send`] does.
-    pub async fn resend(&self, id: &TransferId) -> Result<Sent> {
+    /// Sends a sent row's items again, as [`Core::send`] does, to `to`; by
+    /// default to whoever missed it, or to everyone if nobody did. Items moved
+    /// or deleted since are left out and named in `missing`; with none left
+    /// it fails with `filesGone`.
+    pub async fn resend(&self, id: &TransferId, to: Option<Vec<Recipient>>) -> Result<Sent> {
         let entry = self
             .inner
             .history
@@ -554,9 +560,17 @@ impl Core {
         if entry.sources.is_empty() {
             return Err(CoreError::invalid("only sent rows can be sent again"));
         }
-        self.inner
-            .send_or_queue(entry.sources, entry.recipients, None)
-            .await
+        let to = match to {
+            Some(to) => to,
+            None if entry.missed.is_empty() => entry.recipients,
+            None => entry.missed,
+        };
+        let (items, missing) = self.inner.still_there(entry.sources).await;
+        if items.is_empty() {
+            return Err(CoreError::FilesGone);
+        }
+        let sent = self.inner.send_or_queue(items, to, None).await?;
+        Ok(Sent { missing, ..sent })
     }
 
     // Usage

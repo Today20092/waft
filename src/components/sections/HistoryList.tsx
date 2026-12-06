@@ -1,5 +1,6 @@
 import { ArrowDownLeftIcon, ArrowUpRightIcon } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
 
@@ -13,6 +14,8 @@ export interface HistoryEntry {
 	/** Stable key; falls back to title + when. */
 	id?: string
 	onClick?: () => void
+	/** A next step on the row itself, such as Send again. */
+	action?: { label: string; ariaLabel: string; onClick: () => void }
 }
 
 const toneText = {
@@ -80,15 +83,39 @@ export function HistoryList({
 												{e.direction === 'in' ? 'From' : 'To'} {e.who.name}
 												{e.who.device ? ` · ${e.who.device}` : ''} · {e.when}
 											</span>
-										</span>
-										<span
-											className={cn(
-												'shrink-0 text-xs',
-												toneText[e.tone ?? 'muted']
+											{/* With an action, the status moves under the title, so the row fits a phone. */}
+											{e.action && (
+												<span
+													className={cn(
+														'block text-xs',
+														toneText[e.tone ?? 'muted']
+													)}
+												>
+													{e.status}
+												</span>
 											)}
-										>
-											{e.status}
 										</span>
+										{!e.action && (
+											<span
+												className={cn(
+													'shrink-0 text-xs',
+													toneText[e.tone ?? 'muted']
+												)}
+											>
+												{e.status}
+											</span>
+										)}
+										{e.action && (
+											// Above the row's overlay, so it is its own tap target.
+											<Button
+												size="sm"
+												className="relative z-20 shrink-0"
+												aria-label={e.action.ariaLabel}
+												onClick={e.action.onClick}
+											>
+												{e.action.label}
+											</Button>
+										)}
 									</motion.li>
 								)
 							})}

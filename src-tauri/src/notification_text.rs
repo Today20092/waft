@@ -31,6 +31,11 @@ pub fn offer_actions() -> (String, String) {
     (t("notify.accept"), t("notify.decline"))
 }
 
+/// The label of a failed send's button.
+pub fn send_again() -> String {
+    t("notify.sendAgain")
+}
+
 /// The title and body to show. Each message has at most one placeholder, so a
 /// peer's name is never read as another one.
 pub fn text(note: &Notification) -> (String, String) {
@@ -52,7 +57,7 @@ pub fn text(note: &Notification) -> (String, String) {
         ),
         Notification::Received { count } => (t("notify.received.title"), items(*count)),
         Notification::Sent { count } => (t("notify.sent.title"), items(*count)),
-        Notification::TransferFailed { error } => {
+        Notification::TransferFailed { error, .. } => {
             let none = (None, "");
             let (key, (var, value)) = match error {
                 CoreError::NotFound { what } => ("notFound", (Some("{what}"), what.as_str())),
@@ -69,6 +74,7 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::PinRequired => ("pinRequired", none),
                 CoreError::Busy => ("busy", none),
                 CoreError::WrongCode => ("wrongCode", none),
+                CoreError::FilesGone => ("filesGone", none),
             };
             // The same sentence as the app's toasts (`describeError`).
             let body = t(&format!("error.{key}"));
@@ -90,7 +96,10 @@ mod tests {
     #[test]
     fn every_key_is_worded_from_the_ui_strings() {
         assert_eq!(offer_actions(), ("Accept".into(), "Decline".into()));
-        let failed = |error| Notification::TransferFailed { error };
+        let failed = |error| Notification::TransferFailed {
+            error,
+            resend: None,
+        };
         let reason = || "why".to_owned();
         for (note, title, body) in [
             (

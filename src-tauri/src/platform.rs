@@ -17,14 +17,28 @@ use crate::notification_text;
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
 /// The action type of an offer's notification: Accept and Decline buttons.
 const OFFER_ACTIONS: &str = "offer";
+/// The action type of a failed send's notification: a Send again button.
+const RESEND_ACTIONS: &str = "resend";
 
 /// Lets an offer's notification answer it: its buttons accept or decline, and
-/// a tap opens the window, where the offer's sheet waits.
+/// a tap opens the window, where the offer's sheet waits. A failed send's
+/// button sends it again to whoever missed it.
 pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
     let handle = app.clone();
     let result = app.notification().on_action(move |done| {
         if done.action_id() == "tap" {
             return crate::show_main(&handle);
+        }
+        if let Some(id) = done.action_id().strip_prefix("resend:") {
+            let (core, handle, id) = (core.clone(), handle.clone(), TransferId(id.to_owned()));
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = core.resend(&id, None).await {
+                    // Files gone, say: the app's History row says so and offers a fix.
+                    log::info!("send again from a notification: {err}");
+                    crate::show_main(&handle);
+                }
+            });
+            return;
         }
         let Some((id, accept)) = offer_answer(done.action_id()) else {
             return;
@@ -49,6 +63,16 @@ fn offer_actions(id: &TransferId) -> ActionType {
             Action::builder(format!("decline:{}", id.0), decline)
                 .destructive(true)
                 .build(),
+        ])
+        .build()
+}
+
+/// The button of failed send `id`'s notification, naming the send as
+/// [`offer_actions`] does.
+fn resend_actions(id: &TransferId) -> ActionType {
+    ActionType::builder(RESEND_ACTIONS)
+        .actions(vec![
+            Action::builder(format!("resend:{}", id.0), notification_text::send_again()).build(),
         ])
         .build()
 }
@@ -373,9 +397,16 @@ impl Platform for AppPlatform {
         let mut builder = notifications.builder().title(title).body(body);
         // Registered again for each offer: a notification takes its buttons, and
         // so the offer's id, when it is shown.
-        if let Notification::IncomingOffer { id, .. } = &notification {
-            match notifications.register_action_types(vec![offer_actions(id)]) {
-                Ok(()) => builder = builder.action_type_id(OFFER_ACTIONS),
+        let actions = match &notification {
+            Notification::IncomingOffer { id, .. } => Some((offer_actions(id), OFFER_ACTIONS)),
+            Notification::TransferFailed {
+                resend: Some(id), ..
+            } => Some((resend_actions(id), RESEND_ACTIONS)),
+            _ => None,
+        };
+        if let Some((actions, type_id)) = actions {
+            match notifications.register_action_types(vec![actions]) {
+                Ok(()) => builder = builder.action_type_id(type_id),
                 Err(err) => log::warn!("notification actions unavailable: {err}"),
             }
         }

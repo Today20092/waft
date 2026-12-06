@@ -27,6 +27,7 @@ function entry(kind: 'completed' | 'failed') {
 		sources: [],
 		savedTo: null,
 		peerName: null,
+		missed: [],
 	}
 }
 

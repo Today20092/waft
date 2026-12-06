@@ -221,6 +221,7 @@ mod tests {
             sources: Vec::new(),
             saved_to: None,
             peer_name: None,
+            missed: Vec::new(),
         }
     }
 

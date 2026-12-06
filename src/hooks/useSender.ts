@@ -11,6 +11,7 @@ import {
 	type TransferId,
 	useClient,
 	useOutbox,
+	WaftError,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { pickBrowserFiles } from '@/lib/browser-files'
@@ -28,7 +29,14 @@ export type SendAttempt = {
 	outbox?: OutboxId
 	/** The entry left the Outbox. */
 	gone?: boolean
+	/** Sent again: how many files were moved or deleted and left out. */
+	missing?: number
+	/** Sent again, but every file was moved or deleted: pick them again. */
+	filesGone?: boolean
 }
+
+const isFilesGone = (error: unknown) =>
+	error instanceof WaftError && error.error.kind === 'filesGone'
 
 /** The selection, the sends started from it, and the link and code shares. */
 export function useSender(onExternal?: () => void) {
@@ -189,6 +197,50 @@ export function useSender(onExternal?: () => void) {
 		[client, items]
 	)
 
+	/**
+	 * Sends again to one recipient whose leg ended declined or failed; its
+	 * row starts over at "Asking…". A send that started goes through its
+	 * History row, so files moved since are left out and named.
+	 */
+	const sendAgain = useCallback(
+		async (recipient: Recipient) => {
+			const key = recipientKey(recipient)
+			const set = (next: SendAttempt) =>
+				setAttempts(
+					(current) =>
+						current?.map((a) =>
+							recipientKey(a.recipient) === key ? next : a
+						) ?? null
+				)
+			const before = attempts?.find((a) => recipientKey(a.recipient) === key)
+			set({ recipient })
+			try {
+				const resend = before?.transfer
+					? client.resend(before.transfer, [recipient]).catch((error) => {
+							// No History row (it never started, or the Outbox had it): send the selection.
+							if (error instanceof WaftError && error.error.kind === 'notFound')
+								return client.send(items, [recipient])
+							throw error
+						})
+					: client.send(items, [recipient])
+				const { transfer, queued, missing } = await resend
+				set({
+					recipient,
+					transfer: transfer ?? undefined,
+					outbox: queued[0]?.id,
+					missing: missing.length || undefined,
+				})
+			} catch (error) {
+				set({
+					recipient,
+					error: errorMessage(error),
+					filesGone: isFilesGone(error),
+				})
+			}
+		},
+		[attempts, client, items]
+	)
+
 	// Bumped by Stop and reset, so a share still starting is cancelled, not shown.
 	const stops = useRef(0)
 	const share = useCallback(
@@ -246,6 +298,7 @@ export function useSender(onExternal?: () => void) {
 		addItems: (more: SendItem[]) =>
 			setItems((current) => [...current, ...more]),
 		send,
+		sendAgain,
 		shareLink,
 		shareCode,
 		/** Stops the link and code shares. */

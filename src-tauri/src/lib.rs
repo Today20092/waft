@@ -295,8 +295,8 @@ fn nearby_unavailable(core: CoreState<'_>) -> Option<NearbyUnavailable> {
 
 #[tauri::command]
 #[specta::specta]
-async fn resend(core: CoreState<'_>, id: TransferId) -> Result<Sent> {
-    core.resend(&id).await
+async fn resend(core: CoreState<'_>, id: TransferId, to: Option<Vec<Recipient>>) -> Result<Sent> {
+    core.resend(&id, to).await
 }
 
 #[tauri::command]

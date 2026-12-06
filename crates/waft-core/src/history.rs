@@ -10,8 +10,8 @@ use crate::error::Result;
 use crate::event::{CoreEvent, EventBus};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
-    Direction, ItemSummary, Recipient, Route, SendItem, TransferChange, TransferEvent, TransferId,
-    TransferOutcome,
+    Direction, ItemSummary, Recipient, RecipientState, Route, SendItem, TransferChange,
+    TransferEvent, TransferId, TransferOutcome,
 };
 
 const KEY: &str = "history";
@@ -41,6 +41,10 @@ pub struct HistoryEntry {
     /// device: names a Nearby device that has since gone, or a removed contact.
     #[serde(default)]
     pub peer_name: Option<String>,
+    /// Recipients whose leg ended declined, failed or cancelled: who Send
+    /// again sends to. Empty when everyone got it.
+    #[serde(default)]
+    pub missed: Vec<Recipient>,
 }
 
 /// What Transfer tells History beyond its events.
@@ -61,6 +65,8 @@ struct Running {
     paths: HashMap<Recipient, (Route, u64)>,
     /// Bytes carried on each route.
     carried: Vec<(Route, u64)>,
+    /// Recipients whose leg ended, and whether they got it.
+    ended: HashMap<Recipient, bool>,
     started_at_ms: u64,
 }
 
@@ -149,6 +155,7 @@ impl History {
                         route: None,
                         paths: HashMap::new(),
                         carried: Vec::new(),
+                        ended: HashMap::new(),
                         started_at_ms: now_ms(),
                     },
                 );
@@ -183,6 +190,16 @@ impl History {
                 drop(running);
                 let route = r.main_route();
                 let details = lock(&self.details).remove(&event.id).unwrap_or_default();
+                // A leg with no end was cancelled, or queued in the Outbox,
+                // which delivers it: only a cancelled send missed those.
+                let cancelled = !matches!(outcome, TransferOutcome::Completed);
+                let missed = match r.direction {
+                    Direction::Receive => Vec::new(),
+                    Direction::Send => (r.recipients.iter())
+                        .filter(|to| r.ended.get(*to).map_or(cancelled, |got| !got))
+                        .cloned()
+                        .collect(),
+                };
                 self.push(HistoryEntry {
                     id: event.id.clone(),
                     direction: r.direction,
@@ -195,11 +212,20 @@ impl History {
                     sources: details.sources,
                     saved_to: details.saved_to,
                     peer_name: details.peer_name,
+                    missed,
                 });
             }
-            TransferChange::Recipient { .. }
-            | TransferChange::LinkReady { .. }
-            | TransferChange::WormholeCodeReady { .. } => {}
+            TransferChange::Recipient { recipient, state } => {
+                let got = match state {
+                    RecipientState::Done => true,
+                    RecipientState::Declined | RecipientState::Failed { .. } => false,
+                    _ => return,
+                };
+                if let Some(r) = running.get_mut(&event.id) {
+                    r.ended.insert(recipient.clone(), got);
+                }
+            }
+            TransferChange::LinkReady { .. } | TransferChange::WormholeCodeReady { .. } => {}
         }
     }
 

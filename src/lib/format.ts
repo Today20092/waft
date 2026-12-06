@@ -2,6 +2,7 @@ import type { Contact as Face } from '@/components/sections/ContactFace'
 import type {
 	Contact,
 	ItemSummary,
+	Recipient,
 	Route,
 	TransferOutcome,
 	TransferView,
@@ -153,4 +154,10 @@ export function isDeclined(outcome: TransferOutcome): boolean {
 		outcome.error.kind === 'invalidInput' &&
 		outcome.error.reason === 'the recipient declined'
 	)
+}
+
+/** The id a face is picked by on the Send screen, for a contact or Nearby recipient. */
+export function pickId(recipient: Recipient): string {
+	if (recipient.kind === 'contact') return recipient.id
+	return recipient.kind === 'nearby' ? recipient.deviceId : ''
 }

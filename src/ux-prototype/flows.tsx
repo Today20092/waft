@@ -161,6 +161,12 @@ const S = (
 		{label}
 	</Button>
 )
+/** A row's own next step (Send again), named for who it sends to. */
+const rowAction = (label: string, ariaLabel: string) => (
+	<Button size="sm" aria-label={ariaLabel}>
+		{label}
+	</Button>
+)
 const url = 'https://usewaft.app/r/k7f2-9qxa-hold'
 const sendIdle = (
 	<ScreenShell title="Send">
@@ -399,6 +405,94 @@ export const flows: Flow[] = [
 									value: 0,
 									status: 'Waiting for them to come online',
 									stage: 'offline',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'declined-send-again',
+				label: 'Declined, Send again on the row',
+				screen: (
+					<ScreenShell title="Sent" back action={P('Send more')}>
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: myPhone,
+									value: 100,
+									status: 'Delivered',
+									tone: 'success',
+									stage: 'done',
+								},
+								{
+									contact: sara,
+									value: 0,
+									status: 'Declined',
+									tone: 'error',
+									stage: 'declined',
+									action: rowAction('Send again', 'Send again to Sara'),
+								},
+								{
+									contact: omar,
+									value: 44,
+									status: 'Stopped before it finished',
+									tone: 'error',
+									stage: 'failed',
+									action: rowAction('Send again', 'Send again to Omar'),
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'files-gone',
+				label: 'Sent again: files moved or deleted',
+				screen: (
+					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: sara,
+									value: 0,
+									status: 'Waiting for them to accept',
+									hint: "2 files were moved or deleted and weren't sent.",
+									stage: 'asking',
+								},
+								{
+									contact: omar,
+									value: 0,
+									status: 'These files are gone.',
+									tone: 'error',
+									stage: 'failed',
+									action: rowAction(
+										'Pick again',
+										'Pick the files again for Omar'
+									),
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'not-nearby',
+				label: 'Nearby device out of range',
+				screen: (
+					<ScreenShell title="Sent" back action={P('Send more')}>
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: { name: 'Lena', device: 'LocalSend' },
+									value: 0,
+									status: 'Not nearby right now',
+									tone: 'error',
+									stage: 'failed',
+									action: rowAction('Send again', 'Send again to Lena'),
 								},
 							]}
 						/>
@@ -1424,6 +1518,34 @@ export const flows: Flow[] = [
 											when: '08:40',
 											status: 'In outbox',
 											tone: 'warning',
+										},
+										{
+											id: 'invoice-omar',
+											direction: 'out',
+											title: 'invoice.pdf',
+											who: omar,
+											when: '08:15',
+											status: 'Declined',
+											tone: 'muted',
+											action: {
+												label: 'Send again',
+												ariaLabel: 'Send again to Omar',
+												onClick: () => {},
+											},
+										},
+										{
+											id: 'scans-sara',
+											direction: 'out',
+											title: 'Scans + 2',
+											who: sara,
+											when: '07:50',
+											status: 'These files are gone.',
+											tone: 'error',
+											action: {
+												label: 'Pick again',
+												ariaLabel: 'Pick the files again for Sara',
+												onClick: () => {},
+											},
 										},
 									],
 								},

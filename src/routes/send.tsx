@@ -41,6 +41,7 @@ import {
 	type Contact,
 	type CoreError,
 	describeError,
+	type Recipient,
 	type SendItem,
 	useContacts,
 	useNearby,
@@ -54,6 +55,7 @@ import {
 	formatFileSize,
 	isDeclined,
 	percent,
+	pickId,
 	routeStatus,
 	toFace,
 } from '@/lib/format'
@@ -143,15 +145,17 @@ export function SendPage() {
 	)
 	const byId = (id: string) => targets.find((d) => d.id === id)
 
-	// "Send to <contact>" arrives with that contact's id in route state.
-	const sendTo = (useLocation().state as { sendTo?: string } | null)?.sendTo
+	// "Send to <contact>" arrives with that contact's id in route state;
+	// "Pick again" from History with the ids it was sent to, files picked.
+	const sendTo = (useLocation().state as { sendTo?: string | string[] } | null)
+		?.sendTo
 	const [picked, setPicked] = useState<string[]>(() =>
-		sendTo && items.length ? [sendTo] : []
+		sendTo && items.length ? [sendTo].flat() : []
 	)
 	const [linkOpen, setLinkOpen] = useState(false)
 	const [shareTab, setShareTab] = useState<'link' | 'code'>('link')
 	const [faceFirst, setFaceFirst] = useState<string | null>(() =>
-		sendTo && !items.length ? sendTo : null
+		typeof sendTo === 'string' && !items.length ? sendTo : null
 	)
 	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
 	const dragging = useFileDrop(sender.addItems)
@@ -205,6 +209,12 @@ export function SendPage() {
 	const finish = () => {
 		sender.reset()
 		setPicked([])
+	}
+
+	/** The files were moved or deleted: a new selection, for the same people. */
+	const pickAgain = async (to: Recipient[]) => {
+		finish()
+		if ((await sender.pickFiles()).length) setPicked(to.map(pickId))
 	}
 
 	/** Shows a share tab, starting its share the first time. */
@@ -400,6 +410,51 @@ export function SendPage() {
 				stage: 'asking',
 			}
 		})
+		// A row that ended declined or failed can be sent again, to that person only.
+		const shown = rows.map((row, i): ProgressRow => {
+			const attempt = attempts[i]
+			if (!attempt) return row
+			const hint = attempt.missing
+				? t('sendScreen.someFilesGone', { count: attempt.missing })
+				: row.hint
+			if (row.stage !== 'failed' && row.stage !== 'declined')
+				return { ...row, hint }
+			const to = attempt.recipient
+			const name = row.contact.name
+			if (attempt.filesGone)
+				return {
+					...row,
+					hint,
+					status: t('sendScreen.filesGone'),
+					action: (
+						<Button
+							size="sm"
+							aria-label={t('sendScreen.pickAgainFor', { name })}
+							onClick={() => void pickAgain([to])}
+						>
+							{t('sendScreen.pickAgain')}
+						</Button>
+					),
+				}
+			const away =
+				to.kind === 'nearby' &&
+				row.stage === 'failed' &&
+				!nearby?.some((d) => d.id === to.deviceId)
+			return {
+				...row,
+				hint,
+				status: away ? t('sendScreen.notNearby') : row.status,
+				action: (
+					<Button
+						size="sm"
+						aria-label={t('sendScreen.sendAgainTo', { name })}
+						onClick={() => void sender.sendAgain(to)}
+					>
+						{t('history.sendAgain')}
+					</Button>
+				),
+			}
+		})
 		const settled: ProgressRow['stage'][] = [
 			'done',
 			'failed',
@@ -455,7 +510,7 @@ export function SendPage() {
 				}
 			>
 				<RecipientProgress
-					recipients={rows}
+					recipients={shown}
 					source={{
 						title: t('sendScreen.items', { count: items.length }),
 						detail: formatFileSize(
