@@ -31,8 +31,11 @@ step cargo test -p waft-core
 step cargo test -p waft
 step pnpm bindings
 step git diff --exit-code src/core/bindings.ts
+# licences.yml; needs `cargo install cargo-deny --locked` once.
+step cargo deny check licenses
 for pkg in site services/api; do
 	step pnpm -C "$pkg" check
 	step pnpm -C "$pkg" test
 done
+step pnpm -C site build
 printf '\nAll checks passed.\n'
