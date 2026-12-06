@@ -19,6 +19,8 @@
 		"typecheck": "tsc --noEmit -p .",
 		"check:all": "bash scripts/check-all.sh",
 		"test": "vitest run",
+		"e2e:gallery": "playwright test --project gallery",
+		"e2e:transfer": "playwright test --project transfer",
 		"bindings": "cargo run -p waft --features bindings --bin export-bindings",
 		"prepare": "git config core.hooksPath .githooks || exit 0"
 	},
@@ -45,6 +47,7 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.3.11",
+		"@playwright/test": "1.65.2",
 		"@tailwindcss/vite": "^4.1.18",
 		"@tauri-apps/cli": "^2.13.0",
 		"@testing-library/react": "^16.3.0",

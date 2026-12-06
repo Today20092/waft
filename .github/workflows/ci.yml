@@ -90,6 +90,58 @@ jobs:
         working-directory: services/api
         run: pnpm install --frozen-lockfile && pnpm check && pnpm test
 
+  # Screenshots of every /__ux gallery state; fails on console errors or sideways overflow.
+  gallery:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm e2e:gallery
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gallery-screenshots
+          path: test-results
+          retention-days: 14
+
+  # Two browser clients pair and send a file through the UI, over the public relay.
+  transfer:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: node crates/waft-web/build.mjs --dev
+      - run: pnpm e2e:transfer
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: transfer-trace
+          path: test-results
+          retention-days: 14
+
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -170,7 +222,7 @@ jobs:
   # The one required check: passes when every job above passed or was skipped.
   ci-ok:
     if: always()
-    needs: [changes, ui, rust, package, android, ios]
+    needs: [changes, ui, gallery, transfer, rust, package, android, ios]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

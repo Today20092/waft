@@ -15,3 +15,7 @@ public/wasm/
 
 # Logs saved by scripts/android-debug.sh
 .waft-logs/
+
+# Playwright output (pnpm e2e:*)
+test-results/
+playwright-report/

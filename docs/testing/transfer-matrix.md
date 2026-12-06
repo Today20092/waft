@@ -41,6 +41,19 @@ Limits to know:
 - Multi-recipient covers two paired contacts. Link recipients can't be mixed with others
   (`Core::send` rejects that by design).
 
+## Automated through the UI (`e2e/transfer.spec.ts`)
+
+Two Chromium contexts on the dev server with the browser core (`pnpm e2e:transfer`, after
+`node crates/waft-web/build.mjs --dev`). CI's `transfer` job runs it on every UI or Rust change.
+Browsers are relay-only, so it sends real traffic through n0's public relay.
+
+| Case                             | Steps the test takes                                                                                   | Result           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------- |
+| Paired, relay, browser → browser | host opens Add a contact; joiner pastes the invite link; host accepts the pair request                 | pass (automated) |
+| Send to a contact, accept, save  | joiner picks a 64 KiB file, picks the contact, sends; host accepts; the download matches byte for byte | pass (automated) |
+
+The Windows ↔ browser rows below stay manual: they need the Core harness or the desktop app.
+
 ## Manual matrix
 
 Where `Ran on` says "Core harness", the Windows side was a scratch binary: `waft-core` started
@@ -135,3 +148,8 @@ are observations, not failures):
    promising browser sends of big files. #19 only addresses memory, not speed.
 3. **Android rows, real network change and two-window Windows rows** need a device or a
    desktop UI driver. Re-run those rows when the emulator tools work.
+4. **An invite made before the relay connects has no address** (found by `e2e/transfer.spec.ts`,
+   2026-12-05). In a browser, opening Add a contact in the first seconds after load shows a link
+   whose address list is empty; joining it fails with "the device closed the connection". The
+   sheet should refresh its invite once the relay is up. The test reopens the sheet until the
+   link carries an address.
