@@ -12,11 +12,12 @@ interface Props {
 
 const { title, description = site.tagline } = Astro.props
 const fullTitle = title ? `${title} · ${site.name}` : `${site.name}: send files directly`
-const canonical = new URL(Astro.url.pathname, site.url)
-const path = Astro.url.pathname.replace(/\.html$/, '')
+// Built pages are files (/privacy.html, /index.html); their public URLs are /privacy and /.
+const path = Astro.url.pathname.replace(/\.html$/, '').replace(/\/index$/, '/')
+const canonical = new URL(path, site.url)
 
 const nav = [
-	{ href: '/#how', label: 'How it works', phone: false },
+	{ href: '/how-it-works', label: 'How it works', phone: false },
 	{ href: '/#download', label: 'Download', phone: true },
 	{ href: '/whats-new', label: "What's new", phone: false },
 ]

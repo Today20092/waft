@@ -24,6 +24,9 @@ const ALLOWED: Record<string, string> = {
 // Relative colours (oklch(from var(--x) …)) and color-mix() of tokens stay allowed.
 const LITERAL =
 	/(?<![\w&/-]|href=["'])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(\s*[\d.]/gi
+// Named colours where CSS takes a colour: inside color-mix(), or as a colour property's value.
+const NAMED_COLOUR =
+	/(?:color-mix\([^;]*?|(?<![\w-])(?:color|background(?:-color)?|fill|stroke|border(?:-\w+)*|outline(?:-color)?|box-shadow|text-shadow)\s*:[^;]*?)(?<![\w-])(?:black|white|red|green|blue|yellow|orange|purple|pink|gr[ae]y|silver|navy|teal|cyan|magenta|lime|maroon|olive|aqua|fuchsia)(?![\w-])/gi
 
 function files(dir: string): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -40,19 +43,25 @@ const COMMENT = /\/\*.*?\*\/|(?<![:\w])\/\/.*$|^\s*\*\s(?!.*\{).*$/g
 
 function rawColours(source: string): string[] {
 	return source.split('\n').flatMap((line, i) => {
-		const hits = line.replace(COMMENT, '').match(LITERAL)
-		return hits ? [`${i + 1}: ${hits.join(', ')}`] : []
+		const code = line.replace(COMMENT, '')
+		const hits = [
+			...(code.match(LITERAL) ?? []),
+			...(code.match(NAMED_COLOUR) ?? []),
+		]
+		return hits.length ? [`${i + 1}: ${hits.join(', ')}`] : []
 	})
 }
 
 describe('design tokens', () => {
 	it('finds literals and leaves token references alone', () => {
 		expect(
-			rawColours('color: #fff;\nfill: rgb(0 0 0 / 0.5);\n[--c:#a1a1aa]')
-		).toHaveLength(3)
+			rawColours(
+				'color: #fff;\nfill: rgb(0 0 0 / 0.5);\n[--c:#a1a1aa]\ncolor-mix(in oklab, var(--x) 30%, black)\nbackground: white;'
+			)
+		).toHaveLength(5)
 		expect(
 			rawColours(
-				'color: var(--primary);\nhref="#add"\ncolor-mix(in oklab, var(--ink) 8%, transparent)\noklch(from var(--x) l c h)'
+				'color: var(--primary);\nhref="#add"\ncolor-mix(in oklab, var(--ink) 8%, transparent)\noklch(from var(--x) l c h)\n<p>Black and white photos</p>'
 			)
 		).toEqual([])
 	})

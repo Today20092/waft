@@ -55,6 +55,10 @@ export function downloadsOf(
 	return out
 }
 
+/** A release worth pointing a download button at: one with a platform installer, not just any file. */
+export const hasDownloads = (downloads: Release['downloads']) =>
+	Object.keys(downloads).length > 0
+
 /** The list, not /latest: /latest skips pre-releases, and the first builds are release candidates. */
 export const releasesApi = `${site.releases.replace('github.com/', 'api.github.com/repos/')}`
 
