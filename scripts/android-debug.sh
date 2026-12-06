@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and launch a debug APK on a phone over adb (USB or wireless),
 # then save logs for debugging. Usage:
-#   scripts/android-debug.sh [build|install|run|logs|shot|pull]   (default: build+install+run+logs)
+#   scripts/android-debug.sh [build|install|run|logs|shot|pull]   (default: build+install+run)
 # Env: WAFT_DEVICE=<adb serial or ip:port> picks the phone when several are attached.
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored).
 set -euo pipefail
@@ -41,6 +41,7 @@ logs() {
 	local file uid
 	file="$LOGS/logcat-$(date +%Y%m%d-%H%M%S).txt"
 	uid=$(adb shell pm list packages -U "$PKG" 2>/dev/null | tr -d '\r' | sed -n 's/.*uid://p' | head -1)
+	if [ -z "$uid" ]; then echo "$PKG is not installed: install first" >&2; exit 1; fi
 	echo "logging uid $uid to $file (Ctrl+C to stop)"
 	adb logcat -b main,system,crash -v threadtime --uid="$uid" | tee "$file"
 }
@@ -70,8 +71,9 @@ case "${1:-all}" in
 	install) install ;;
 	run) run ;;
 	logs) logs ;;
-	shot) shot ;;
+	shot) shot "${2:-}" ;;
 	pull) pull ;;
-	all) build && install && run && logs ;;
+	# No logs: it streams until Ctrl+C, so an agent would never get control back.
+	all) build && install && run ;;
 	*) echo "unknown step: $1" >&2; exit 2 ;;
 esac

@@ -584,6 +584,14 @@ pub fn run() {
     let separate_dir = std::env::var_os("WAFT_DATA_DIR")
         .filter(|_| cfg!(debug_assertions))
         .map(std::path::PathBuf::from);
+    // Its own WebView2 profile too: two instances can't share one folder.
+    #[cfg(windows)]
+    if let Some(dir) = &separate_dir
+        && std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none()
+    {
+        // SAFETY: still single-threaded; nothing else reads the environment yet.
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview")) };
+    }
 
     let app = tauri::Builder::default();
     #[cfg(desktop)]
