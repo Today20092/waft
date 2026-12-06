@@ -121,10 +121,20 @@ export function DevicesPage({
 						id: me.id,
 						name: me.name,
 						kind: IS_WEB ? 'browser' : IS_MOBILE ? 'phone' : 'computer',
-						holds,
 					}}
 					contacts={contacts}
+					sends={outbox}
 					onOpen={setOpenId}
+					onSend={onSend}
+					onCancel={(id) =>
+						void client.cancelOutbox(id).catch((error: unknown) =>
+							toastManager.add({
+								title: t('contacts.failed'),
+								description: errorMessage(error),
+								type: 'error',
+							})
+						)
+					}
 					waiting={waiting}
 					keeping={keeping}
 					meHolds={

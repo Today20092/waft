@@ -42,7 +42,7 @@ import {
 	WaftlingFace,
 	type WaftlingHandle,
 } from '@/components/waftling/Waftling'
-import type { Contact as CoreContact } from '@/core'
+import type { Contact as CoreContact, OutboxEntry } from '@/core'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
 
 export interface State {
@@ -111,6 +111,35 @@ const sampleDevices: CoreContact[] = [
 	device('Omar', { route: 'relay' }),
 	device('Mum', { online: false, route: null, deviceKind: 'tablet' }),
 ]
+/** Office PC keeps a send for Mum's offline tablet. */
+const heldDevices = sampleDevices.map((c) =>
+	c.id === 'Office PC'
+		? { ...c, holds: true, route: 'direct' as const }
+		: c.id === 'Mum'
+			? { ...c, lastSeenMs: Date.now() - 3 * 3_600_000 }
+			: c
+)
+const heldSend: OutboxEntry = {
+	id: 'held-1',
+	contact: 'Mum',
+	items: [1, 2, 3, 4].map((n) => ({
+		name: `IMG_204${n}.HEIC`,
+		size: 12_000_000,
+		files: null,
+		source: { kind: 'path', path: '' },
+	})),
+	state: {
+		kind: 'held',
+		holder: 'Office PC',
+		holderName: 'Office PC',
+		root: '',
+		copies: [],
+	},
+	createdAtMs: Date.now() - 3 * 3_600_000,
+	waitingSinceMs: Date.now() - 3 * 3_600_000,
+	note: null,
+	dropFolder: null,
+}
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
 	name: 'Ayoub',
@@ -1720,20 +1749,28 @@ export const flows: Flow[] = [
 	{
 		id: 'devices',
 		title: 'Devices map',
-		quote: 'Which of my devices are on, and how do they connect?',
+		quote: 'Can I send to them now, and where is the send that is waiting?',
 		decisions: [
 			[
-				'My devices in full, each contact folded into a bubble, lines marked direct, relay or offline.',
+				'This device in the middle; direct on the inner ring, relay further out, offline on the outer one.',
 				'Tap a device',
-				'Tap a bubble to open it; tap again to fold it.',
+				'Swipe the sheet down.',
+			],
+			[
+				'A held send as an arrow from the desktop keeping it to who it waits for.',
+				'Show route',
+				'Close the route, or cancel the send.',
 			],
 		],
-		counts: { today: 'No map.', proposed: 'One screen.' },
+		counts: {
+			today: 'Map of cards; a held send is a dot.',
+			proposed: 'Waiting send → its route: 1 tap.',
+		},
 		gaps: ['Holder settings need the core; see the app.'],
 		states: [
 			{
 				id: 'map',
-				label: 'Map',
+				label: 'At rest',
 				screen: (
 					<ScreenShell title="Devices" nav="contacts">
 						<DevicesMap
@@ -1746,62 +1783,70 @@ export const flows: Flow[] = [
 			},
 			{
 				id: 'held',
-				label: 'Held, waiting',
-				screen: (
-					<ScreenShell title="Devices" nav="contacts">
-						<DevicesMap
-							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
-							contacts={sampleDevices}
-							onOpen={() => {}}
-							waiting={new Set(['iPad'])}
-							meHolds="Holds · 2.1 of 10 GB"
-						/>
-					</ScreenShell>
-				),
-			},
-			{
-				id: 'two-copies',
-				label: 'Two copies',
-				screen: (
-					<ScreenShell title="Devices" nav="contacts">
-						<DevicesMap
-							me={{ id: 'me', name: 'MacBook', kind: 'computer', holds: true }}
-							contacts={sampleDevices.map((c) =>
-								c.id === 'Office PC' ? { ...c, holds: true } : c
-							)}
-							onOpen={() => {}}
-							waiting={new Set(['iPad'])}
-							keeping={new Set(['Office PC'])}
-							meHolds="Holds · 2.1 of 10 GB"
-						/>
-						<StatusNotice tone="info" title="Held on MacBook and Office PC">
-							Delivers when iPad is online.
-						</StatusNotice>
-					</ScreenShell>
-				),
-			},
-			{
-				id: 'take-here',
-				label: 'Take it here?',
+				label: 'A send on its way',
 				screen: (
 					<ScreenShell title="Devices" nav="contacts">
 						<DevicesMap
 							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
-							contacts={sampleDevices}
+							contacts={heldDevices}
+							sends={[heldSend]}
+							waiting={new Set(['Mum'])}
+							keeping={new Set(['Office PC'])}
+							meHolds="2.1 of 10 GB"
 							onOpen={() => {}}
 						/>
-						{/* The live prompt is a modal drawer; it would cover the gallery. */}
-						<StatusNotice
-							tone="info"
-							title="A send for iPad is waiting. Take it here instead?"
-						>
-							<div className="flex gap-2">
-								<Button size="sm">Take it here</Button>
-								<Button size="sm" variant="ghost">
-									Leave it
-								</Button>
-							</div>
-						</StatusNotice>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'route',
+				label: 'Its route',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={heldDevices}
+							sends={[heldSend]}
+							waiting={new Set(['Mum'])}
+							keeping={new Set(['Office PC'])}
+							onOpen={() => {}}
+							onCancel={() => {}}
+							initialRoute="held-1"
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'device',
+				label: 'A device tapped',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={heldDevices}
+							sends={[heldSend]}
+							onOpen={() => {}}
+							onSend={() => {}}
+							initialSelected="Office PC"
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'crowded',
+				label: 'Many contacts',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={[
+								...sampleDevices,
+								...['Lina', 'Yusuf', 'Hana', 'Zaid', 'Noor'].map((n, i) =>
+									device(n, { online: i % 2 === 0 })
+								),
+							]}
+							onOpen={() => {}}
+						/>
 					</ScreenShell>
 				),
 			},
