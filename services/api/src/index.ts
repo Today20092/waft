@@ -17,6 +17,7 @@ import {
 	readJson,
 	verifySignature,
 } from './logic.ts'
+import { register, STALE_MS, unregister, wake } from './push.ts'
 
 export interface Env {
 	DB: D1Database
@@ -39,6 +40,8 @@ export interface Env {
 	WEBHOOK_SECRET: string
 	TURNSTILE_SECRET: string
 	CF_ANALYTICS_TOKEN?: string
+	/** The FCM sender's service-account key (JSON), for push wake-up (ADR 0016). */
+	FCM_SERVICE_ACCOUNT: string
 }
 
 const CORS = {
@@ -451,6 +454,15 @@ async function webhook(request: Request, env: Env) {
 	return new Response('sent')
 }
 
+const PUSH: Record<
+	string,
+	(body: unknown, env: Env) => Promise<{ status: number; body: unknown }>
+> = {
+	'/push/register': register,
+	'/push/unregister': unregister,
+	'/push/wake': (body, env) => wake(body, env),
+}
+
 export default {
 	async fetch(request, env, ctx) {
 		const { pathname } = new URL(request.url)
@@ -460,6 +472,13 @@ export default {
 			return feedback(request, env)
 		if (request.method === 'POST' && pathname === '/ping')
 			return ping(request, env)
+		if (request.method === 'POST' && Object.hasOwn(PUSH, pathname)) {
+			const { status, body } = await PUSH[pathname](
+				await readJson(request, 8_000),
+				env
+			)
+			return json(body, status)
+		}
 		if (request.method === 'GET' && pathname === '/ideas')
 			return ideas(request, env, ctx)
 		if (pathname === '/inbox') return inbox(request, env)
@@ -475,6 +494,10 @@ export default {
 	async scheduled(_event, env) {
 		await env.DB.prepare('DELETE FROM replies WHERE created < ?')
 			.bind(Date.now() - 365 * 86_400_000)
+			.run()
+		// Push IDs no phone refreshed for 270 days (ADR 0016).
+		await env.DB.prepare('DELETE FROM push WHERE updated < ?')
+			.bind(Date.now() - STALE_MS)
 			.run()
 	},
 } satisfies ExportedHandler<Env>
