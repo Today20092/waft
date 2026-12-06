@@ -38,20 +38,20 @@ Researched 2026-12-06 against Waft `main` at `df187bb`, wry 0.58.2 and tauri-run
 
 ### Moments and what fires them
 
-| Moment | Where it fires |
-| --- | --- |
-| Button tap | `[data-slot="button"]` in `src/components/ui/button.tsx`; press style at `src/index.css:142` |
-| Toggle | `src/components/ui/switch.tsx`, used by the Settings rows (`settings.tsx:441`) and Face Studio |
-| Send started | `sender.send(...)` in `src/routes/send.tsx:167`; core `Transfer { change: started, direction: "send" }` |
-| Transfer done | `Transfer { change: finished, outcome: completed }`; per recipient `recipient { state: done }` |
-| Transfer failed | `finished { outcome: failed }` or `recipient { state: failed }` |
-| Declined, cancelled, expired | `finished { outcome: declined, cancelled or expired }`; per recipient `recipient { state: declined }` |
-| Incoming request | `IncomingOffer` (not when `declined`), then `Questions`; sheet `src/components/sections/IncomingRequestSheet.tsx` |
-| Decline and undo | Undo button `src/components/sections/CorePrompts.tsx:190` (`prompts.undoDecline()`); the decline waits 5 s before the sender hears (commit `6423107`) |
-| Pair request | `PairRequest { incoming: true }` |
-| Pairing done | No dedicated event. `PairWaiting` shows the code, and `Contacts` then gains an entry. Toasts in `AddContactSheet.tsx:272-287` (open question) |
-| Link or code ready | `linkReady`, `wormholeCodeReady` |
-| Copy | `src/components/sections/CopyButton.tsx` |
+| Moment                       | Where it fires                                                                                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Button tap                   | `[data-slot="button"]` in `src/components/ui/button.tsx`; press style at `src/index.css:142`                                                          |
+| Toggle                       | `src/components/ui/switch.tsx`, used by the Settings rows (`settings.tsx:441`) and Face Studio                                                        |
+| Send started                 | `sender.send(...)` in `src/routes/send.tsx:167`; core `Transfer { change: started, direction: "send" }`                                               |
+| Transfer done                | `Transfer { change: finished, outcome: completed }`; per recipient `recipient { state: done }`                                                        |
+| Transfer failed              | `finished { outcome: failed }` or `recipient { state: failed }`                                                                                       |
+| Declined, cancelled, expired | `finished { outcome: declined, cancelled or expired }`; per recipient `recipient { state: declined }`                                                 |
+| Incoming request             | `IncomingOffer` (not when `declined`), then `Questions`; sheet `src/components/sections/IncomingRequestSheet.tsx`                                     |
+| Decline and undo             | Undo button `src/components/sections/CorePrompts.tsx:190` (`prompts.undoDecline()`); the decline waits 5 s before the sender hears (commit `6423107`) |
+| Pair request                 | `PairRequest { incoming: true }`                                                                                                                      |
+| Pairing done                 | No dedicated event. `PairWaiting` shows the code, and `Contacts` then gains an entry. Toasts in `AddContactSheet.tsx:272-287` (open question)         |
+| Link or code ready           | `linkReady`, `wormholeCodeReady`                                                                                                                      |
+| Copy                         | `src/components/sections/CopyButton.tsx`                                                                                                              |
 
 ## 2. The hyperframes sound library
 
@@ -61,15 +61,15 @@ Researched 2026-12-06 against Waft `main` at `df187bb`, wry 0.58.2 and tauri-run
 
 The README there lists the sources and licences. It has about 3,480 files and takes 40 GB, most of it Sonniss WAVs plus a CLAP model cache.
 
-| Folder | Contents | Licence | Can Waft ship it? |
-| --- | --- | --- | --- |
-| `kenney/interface-sounds` | 100 OGG, 1.1 MB: `click_001-005`, `tick_*`, `select_001-008`, `switch_001-007`, `toggle_001-004`, `pluck_001-002`, `drop_001-004`, `glass_001-006`, `confirmation_001-004`, `error_001-008`, `question_*`, `open/close_*`, `maximize/minimize_*`, `back_*`, `bong_001` (about 4-21 KB each) | CC0 1.0 (`kenney/interface-sounds/License.txt`: "free to use in personal, educational and commercial projects", credit optional) | **Yes** |
-| `kenney/ui-audio` | 52 OGG, 547 KB: `click1-5`, `mouseclick1`, `mouserelease1`, `rollover1-6`, `switch1-38` | CC0 (`kenney/ui-audio/License.txt`) | **Yes** |
-| `kenney/impact-sounds` | 130 OGG: `impactSoft_*`, `impactGlass_light_*`, `impactWood_light_*`, footsteps and more | CC0 (`kenney/impact-sounds/License.txt`) | **Yes** |
-| `sonniss-gdc/2024`, `/2026` | 609 and 347 WAV (27.5 GB+ and 7.47 GB+), including a Rogue Waves "Kawaii UI" pack (`takes/CARTOON/POP/...KawaiiUI...wav`) | Sonniss GDC bundle licence | **No** (see below) |
-| `takes/<UCS category>/` | Every take cut from the above and renamed, e.g. `takes/USER INTERFACE/{ALERT,CLICK,DATA,...}`: 34 files, 4 of them Kenney | Same as the source | Only the Kenney-derived takes |
+| Folder                      | Contents                                                                                                                                                                                                                                                                                    | Licence                                                                                                                          | Can Waft ship it?             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `kenney/interface-sounds`   | 100 OGG, 1.1 MB: `click_001-005`, `tick_*`, `select_001-008`, `switch_001-007`, `toggle_001-004`, `pluck_001-002`, `drop_001-004`, `glass_001-006`, `confirmation_001-004`, `error_001-008`, `question_*`, `open/close_*`, `maximize/minimize_*`, `back_*`, `bong_001` (about 4-21 KB each) | CC0 1.0 (`kenney/interface-sounds/License.txt`: "free to use in personal, educational and commercial projects", credit optional) | **Yes**                       |
+| `kenney/ui-audio`           | 52 OGG, 547 KB: `click1-5`, `mouseclick1`, `mouserelease1`, `rollover1-6`, `switch1-38`                                                                                                                                                                                                     | CC0 (`kenney/ui-audio/License.txt`)                                                                                              | **Yes**                       |
+| `kenney/impact-sounds`      | 130 OGG: `impactSoft_*`, `impactGlass_light_*`, `impactWood_light_*`, footsteps and more                                                                                                                                                                                                    | CC0 (`kenney/impact-sounds/License.txt`)                                                                                         | **Yes**                       |
+| `sonniss-gdc/2024`, `/2026` | 609 and 347 WAV (27.5 GB+ and 7.47 GB+), including a Rogue Waves "Kawaii UI" pack (`takes/CARTOON/POP/...KawaiiUI...wav`)                                                                                                                                                                   | Sonniss GDC bundle licence                                                                                                       | **No** (see below)            |
+| `takes/<UCS category>/`     | Every take cut from the above and renamed, e.g. `takes/USER INTERFACE/{ALERT,CLICK,DATA,...}`: 34 files, 4 of them Kenney                                                                                                                                                                   | Same as the source                                                                                                               | Only the Kenney-derived takes |
 
-- **Sonniss is out.** Apps may *use* the sounds "synchronized within the Licensee's project", but the licence forbids supplying them "as files", "whether ... unmodified, modified or re-designed" ([sonniss.com/gdc-bundle-license](https://sonniss.com/gdc-bundle-license/), clauses c and d). Waft's repo is public and MIT/Apache, so committing the files would supply them as files to anyone, under a licence Sonniss never granted. hyperframes' own note says the same: "Don't commit Sonniss or Fairlight files to shared folders" (`references/tools/sound-effects.md:74`).
+- **Sonniss is out.** Apps may _use_ the sounds "synchronized within the Licensee's project", but the licence forbids supplying them "as files", "whether ... unmodified, modified or re-designed" ([sonniss.com/gdc-bundle-license](https://sonniss.com/gdc-bundle-license/), clauses c and d). Waft's repo is public and MIT/Apache, so committing the files would supply them as files to anyone, under a licence Sonniss never granted. hyperframes' own note says the same: "Don't commit Sonniss or Fairlight files to shared folders" (`references/tools/sound-effects.md:74`).
 - **Kenney CC0 is clean.** CC0 waives all rights, so the sounds can live in an MIT/Apache repo and binary. CC0 isn't one of the code licences in `deny.toml`, but that file covers Cargo crates, not assets. Precedent for a credited third-party asset: `public/emoji/LICENSE` and `src/assets/fonts/OFL.txt`. Add `public/sounds/LICENSE.txt` naming Kenney and CC0 (optional, but good provenance).
 
 ### b. `.agents/skills/media-use/audio/assets/sfx` (an identical copy is in `.claude/skills/...`)
@@ -84,15 +84,15 @@ The README there lists the sources and licences. It has about 3,480 files and ta
 
 ### Kenney sounds that fit "calm, airy, playful" (audition first)
 
-| Use | Candidates (interface-sounds unless noted) |
-| --- | --- |
-| Tap on a primary button | `click_002`, `tick_002`, `select_001`; ui-audio `click3` |
-| Toggle on and off | `toggle_001` / `toggle_002`, or `switch_002` / `switch_003` |
-| Send started | `pluck_001`, `drop_002`, or a soft whoosh: impact-sounds `impactSoft_medium_000` |
-| Transfer done | `confirmation_001` or `glass_002` |
-| Incoming request | `question_001` or `glass_004` (only when Waft is in front) |
-| Failed | `error_004` (short, soft); avoid the harsh `error_00x` |
-| Decline or undo | `back_001` / `minimize_007` for a decline, `maximize_007` for an undo |
+| Use                     | Candidates (interface-sounds unless noted)                                       |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| Tap on a primary button | `click_002`, `tick_002`, `select_001`; ui-audio `click3`                         |
+| Toggle on and off       | `toggle_001` / `toggle_002`, or `switch_002` / `switch_003`                      |
+| Send started            | `pluck_001`, `drop_002`, or a soft whoosh: impact-sounds `impactSoft_medium_000` |
+| Transfer done           | `confirmation_001` or `glass_002`                                                |
+| Incoming request        | `question_001` or `glass_004` (only when Waft is in front)                       |
+| Failed                  | `error_004` (short, soft); avoid the harsh `error_00x`                           |
+| Decline or undo         | `back_001` / `minimize_007` for a decline, `maximize_007` for an undo            |
 
 ## 3. How to play short UI sounds
 
@@ -125,13 +125,13 @@ The README there lists the sources and licences. It has about 3,480 files and ta
 
 ### Libraries
 
-| Option | Licence | Size | Maintenance | Fit |
-| --- | --- | --- | --- | --- |
-| [howler.js](https://github.com/goldfire/howler.js) 2.2.4 | MIT | 9.7 kB gzip ([bundlephobia](https://bundlephobia.com/package/howler@2.2.4)) | Last release Sept 2023; repo pushed Nov 2025; 419 open issues | Web Audio with HTML5 fallback, sprites, and a silent auto-unlock on first touch (`Howler.autoUnlock`, [docs](https://github.com/goldfire/howler.js#autounlock)). More than Waft needs. |
-| [use-sound](https://github.com/joshwcomeau/use-sound) 5.0.0 | MIT | "<1kb ... ~10kb loaded async" (README), depends on howler ^2.2.4 | Release Feb 2025 | One Howl per hook call, `soundEnabled`, `volume`, `interrupt`, `sprite` options. Per-component hooks don't suit sounds driven by core events. |
-| [ZzFX](https://github.com/KilledByAPixel/ZzFX) 1.4.0 | MIT | "Less than 1 kilobyte when compressed" (README) | Release Oct 2026 | Synthesises sounds from a parameter array: no files, no licence question. It sounds game-like, so it needs tuning to sound "airy". |
-| Hand-rolled Web Audio | n/a | about 40 lines | ours | The decode-once / play-many pattern above. Fits the project rule against adding a dependency for a few lines. |
-| Tauri-side (Rust `rodio`) | n/a | native | n/a | Not needed: one web path covers every shell and the web build. |
+| Option                                                      | Licence | Size                                                                        | Maintenance                                                   | Fit                                                                                                                                                                                    |
+| ----------------------------------------------------------- | ------- | --------------------------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [howler.js](https://github.com/goldfire/howler.js) 2.2.4    | MIT     | 9.7 kB gzip ([bundlephobia](https://bundlephobia.com/package/howler@2.2.4)) | Last release Sept 2023; repo pushed Nov 2025; 419 open issues | Web Audio with HTML5 fallback, sprites, and a silent auto-unlock on first touch (`Howler.autoUnlock`, [docs](https://github.com/goldfire/howler.js#autounlock)). More than Waft needs. |
+| [use-sound](https://github.com/joshwcomeau/use-sound) 5.0.0 | MIT     | "<1kb ... ~10kb loaded async" (README), depends on howler ^2.2.4            | Release Feb 2025                                              | One Howl per hook call, `soundEnabled`, `volume`, `interrupt`, `sprite` options. Per-component hooks don't suit sounds driven by core events.                                          |
+| [ZzFX](https://github.com/KilledByAPixel/ZzFX) 1.4.0        | MIT     | "Less than 1 kilobyte when compressed" (README)                             | Release Oct 2026                                              | Synthesises sounds from a parameter array: no files, no licence question. It sounds game-like, so it needs tuning to sound "airy".                                                     |
+| Hand-rolled Web Audio                                       | n/a     | about 40 lines                                                              | ours                                                          | The decode-once / play-many pattern above. Fits the project rule against adding a dependency for a few lines.                                                                          |
+| Tauri-side (Rust `rodio`)                                   | n/a     | native                                                                      | n/a                                                           | Not needed: one web path covers every shell and the web build.                                                                                                                         |
 
 ### UX guidance
 
@@ -179,19 +179,19 @@ Use haptics "consistently", "to complement other feedback", "short haptics that 
 
 ### Waft events → haptics
 
-| Event (`CoreEvent`) | Haptic | Notes |
-| --- | --- | --- |
-| `transfer` `finished { outcome: completed }` | `notificationFeedback('success')` | Once per transfer, not per recipient |
-| `transfer` `finished { outcome: failed }` | `notificationFeedback('error')` | |
-| `transfer` `recipient { state: failed }` while others still run | none | The transfer's final outcome covers it |
-| `transfer` `finished { outcome: declined }` (my send was declined) | `notificationFeedback('warning')` | |
-| `transfer` `finished { outcome: expired }` | `notificationFeedback('warning')` | Link or held send ran out |
-| `transfer` `finished { outcome: cancelled }` | none | The user did it |
-| `incomingOffer` (not `declined`), app in front | `impactFeedback('medium')` | When Waft is in the background, the OS notification already vibrates |
-| `pairRequest { incoming: true }`, app in front | `impactFeedback('light')` | |
-| Pairing done (`Contacts` gains an entry after `PairWaiting`) | `notificationFeedback('success')` | No dedicated event yet (open question) |
-| Accept, Decline or Undo tap in `IncomingRequestSheet` | `selectionFeedback()` | Optional; tied to the user's own tap |
-| A `CoreError` shown to the user from a command (toast `type: 'error'`) | `notificationFeedback('error')` | Only for errors from a user action |
+| Event (`CoreEvent`)                                                    | Haptic                            | Notes                                                                |
+| ---------------------------------------------------------------------- | --------------------------------- | -------------------------------------------------------------------- |
+| `transfer` `finished { outcome: completed }`                           | `notificationFeedback('success')` | Once per transfer, not per recipient                                 |
+| `transfer` `finished { outcome: failed }`                              | `notificationFeedback('error')`   |                                                                      |
+| `transfer` `recipient { state: failed }` while others still run        | none                              | The transfer's final outcome covers it                               |
+| `transfer` `finished { outcome: declined }` (my send was declined)     | `notificationFeedback('warning')` |                                                                      |
+| `transfer` `finished { outcome: expired }`                             | `notificationFeedback('warning')` | Link or held send ran out                                            |
+| `transfer` `finished { outcome: cancelled }`                           | none                              | The user did it                                                      |
+| `incomingOffer` (not `declined`), app in front                         | `impactFeedback('medium')`        | When Waft is in the background, the OS notification already vibrates |
+| `pairRequest { incoming: true }`, app in front                         | `impactFeedback('light')`         |                                                                      |
+| Pairing done (`Contacts` gains an entry after `PairWaiting`)           | `notificationFeedback('success')` | No dedicated event yet (open question)                               |
+| Accept, Decline or Undo tap in `IncomingRequestSheet`                  | `selectionFeedback()`             | Optional; tied to the user's own tap                                 |
+| A `CoreError` shown to the user from a command (toast `type: 'error'`) | `notificationFeedback('error')`   | Only for errors from a user action                                   |
 
 ### Separate from sounds, or shared?
 
