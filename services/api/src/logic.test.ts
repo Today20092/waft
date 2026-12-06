@@ -12,6 +12,7 @@ import {
 	parseFeedback,
 	parsePing,
 	plainTitle,
+	readJson,
 	roundBytes,
 	TEN_MB,
 	verifySignature,
@@ -270,4 +271,32 @@ test('downloads by release: oldest first, skips releases without a version', () 
 			{ version: '0.2.0', published: '2026-12-03T00:00:00Z', downloads: 5 },
 		]
 	)
+})
+
+// A chunked body (no Content-Length) stops being read once it passes the limit.
+const chunked = (...parts: string[]) =>
+	new Request('https://x/', {
+		method: 'POST',
+		body: new ReadableStream({
+			start(c) {
+				for (const p of parts) c.enqueue(new TextEncoder().encode(p))
+				c.close()
+			},
+		}),
+		duplex: 'half',
+	} as RequestInit)
+
+test('readJson caps a chunked body and parses one under the limit', async () => {
+	assert.deepEqual(await readJson(chunked('{"a":', '1}'), 10), { a: 1 })
+	assert.equal(
+		await readJson(chunked('{"a":"', 'x'.repeat(20), '"}'), 10),
+		undefined
+	)
+	assert.equal(await readJson(chunked('not json'), 10), undefined)
+	const big = new Request('https://x/', {
+		method: 'POST',
+		body: '{}',
+		headers: { 'content-length': '99' },
+	})
+	assert.equal(await readJson(big, 10), undefined)
 })

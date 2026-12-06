@@ -3,6 +3,8 @@
 #   pnpm check:all
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# Checked up front so a long run does not fail at the licence step.
+command -v cargo-deny >/dev/null || { echo "check:all needs cargo-deny: run \`cargo install cargo-deny --locked\`" >&2; exit 1; }
 
 # ring needs clang for wasm; CI's Linux runner has it on PATH.
 llvm="C:/Program Files/LLVM/bin"
@@ -31,8 +33,11 @@ step cargo test -p waft-core
 step cargo test -p waft
 step pnpm bindings
 step git diff --exit-code src/core/bindings.ts
+# licences.yml.
+step cargo deny check licenses
 for pkg in site services/api; do
 	step pnpm -C "$pkg" check
 	step pnpm -C "$pkg" test
 done
+step pnpm -C site build
 printf '\nAll checks passed.\n'

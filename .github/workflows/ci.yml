@@ -16,32 +16,34 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # Which parts a PR touched; main runs everything. Skipped jobs count as passed in `ci-ok`.
+  # Which parts a PR, or a push to main, touched. Skipped jobs count as passed in `ci-ok`.
   changes:
     runs-on: ubuntu-latest
     outputs:
-      ui: ${{ github.event_name == 'push' || steps.ui.outputs.ui == 'true' }}
-      rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust == 'true' }}
-      android: ${{ github.event_name == 'push' || steps.filter.outputs.android == 'true' }}
-      ios: ${{ github.event_name == 'push' || steps.filter.outputs.ios == 'true' }}
+      ui: ${{ steps.ui.outputs.ui == 'true' }}
+      rust: ${{ steps.filter.outputs.rust == 'true' }}
+      android: ${{ steps.filter.outputs.android == 'true' }}
+      ios: ${{ steps.filter.outputs.ios == 'true' }}
     steps:
       - uses: actions/checkout@v4
       # Two steps: predicate-quantifier applies to every filter in a step.
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          # On a push, what the push changed (on a PR this is ignored).
+          base: ${{ github.event.before }}
           filters: |
             rust:
-              - '{crates,src-tauri}/**'
+              - '{crates,src-tauri,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,rust-toolchain.toml}'
               - 'src/core/bindings.ts'
               - '.github/workflows/ci.yml'
             android:
-              - '{crates,src-tauri}/**'
+              - '{crates,src-tauri,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - '.github/workflows/ci.yml'
             ios:
-              - '{crates,src-tauri,src}/**'
+              - '{crates,src-tauri,src,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - 'scripts/ios*'
               - '.github/workflows/{ci,ios}.yml'
@@ -56,6 +58,7 @@ jobs:
       - uses: dorny/paths-filter@v3
         id: ui
         with:
+          base: ${{ github.event.before }}
           predicate-quantifier: every
           filters: |
             ui:
@@ -179,7 +182,8 @@ jobs:
 
   # Release packages build on main and in release.yml, not on PRs.
   package:
-    if: github.event_name == 'push'
+    needs: changes
+    if: github.event_name == 'push' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.rust == 'true')
     uses: ./.github/workflows/package.yml
 
   # Builds for the iOS Simulator and uploads screenshots (docs/ios.md).

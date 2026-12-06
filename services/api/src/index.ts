@@ -14,6 +14,7 @@ import {
 	lastFullWeek,
 	parseFeedback,
 	parsePing,
+	readJson,
 	verifySignature,
 } from './logic.ts'
 
@@ -69,17 +70,6 @@ const github = (env: Env, path: string, init: RequestInit = {}) =>
 			...init.headers,
 		},
 	})
-
-async function readJson(request: Request, limit: number): Promise<unknown> {
-	if (Number(request.headers.get('content-length')) > limit) return undefined
-	const text = await request.text()
-	if (text.length > limit) return undefined
-	try {
-		return JSON.parse(text)
-	} catch {
-		return undefined
-	}
-}
 
 async function turnstileOk(env: Env, token: string | undefined, ip: string) {
 	if (!token) return false
