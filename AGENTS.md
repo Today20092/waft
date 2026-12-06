@@ -56,6 +56,7 @@ Cargo never deletes old builds, and each worktree builds its own copy of the wor
 - Rust: `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Browser core: `cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings` (test dependencies don't build for wasm, so no `--all-targets`). ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/llvm-ar.exe"`.
 - Browser build: `pnpm build:wasm` (or `pnpm build:web`) needs `wasm-bindgen` CLI **0.2.130**, matching the crate: `export WASM_BINDGEN=C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`. Delete `public/wasm` afterwards; it is build output.
+- Licence check: `pnpm check:all` runs `cargo deny check licenses`, so install cargo-deny once: `cargo install cargo-deny --locked`.
 - Proving a UI, transfer or phone change works (screenshots, a real send, a second instance): read `.claude/skills/run-waft/SKILL.md`. `pnpm e2e:gallery` screenshots every `/__ux` state; `pnpm e2e:transfer` pairs two browsers and sends a file.
 - App: `pnpm tauri dev`. A second instance on the same PC (two-device tests): a debug build with `WAFT_DATA_DIR=<empty folder>` gets its own state and device key and skips the single-instance guard.
 
