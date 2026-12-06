@@ -1,5 +1,5 @@
 import { FolderSimpleIcon } from '@phosphor-icons/react'
-import { Fragment, type ReactNode, useId } from 'react'
+import { type ReactNode, useId } from 'react'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { useTranslation } from '@/i18n'
@@ -110,7 +110,6 @@ export function DropFolderSection({
 	onRemove,
 	onResume,
 	onPause,
-	onUnsend,
 }: {
 	name: string
 	folders: DropFolderView[]
@@ -118,7 +117,6 @@ export function DropFolderSection({
 	onRemove: (id: string) => void
 	onResume: (id: string) => void
 	onPause: (id: string, paused: boolean) => void
-	onUnsend: (id: string, file: { path: string; name: string }) => void
 }) {
 	const { t } = useTranslation()
 	const status = useStatus(name)
@@ -131,50 +129,30 @@ export function DropFolderSection({
 			) : (
 				<ul className="m-0 flex list-none flex-col gap-3 p-0">
 					{folders.map((f) => (
-						<Fragment key={f.id}>
-							<FolderRow label={f.path} detail={status(f)} live>
-								{f.declined ? (
+						<FolderRow key={f.id} label={f.path} detail={status(f)} live>
+							{f.declined ? (
+								<RowButton
+									label={t('dropFolder.resumeLabel', { name, path: f.path })}
+									onClick={() => onResume(f.id)}
+								>
+									{t('dropFolder.resume')}
+								</RowButton>
+							) : (
+								<>
+									<Switch
+										checked={!f.paused}
+										onCheckedChange={(on) => onPause(f.id, !on)}
+										aria-label={t('dropFolder.sendLabel', { path: f.path })}
+									/>
 									<RowButton
-										label={t('dropFolder.resumeLabel', { name, path: f.path })}
-										onClick={() => onResume(f.id)}
+										label={t('dropFolder.removeLabel', { path: f.path })}
+										onClick={() => onRemove(f.id)}
 									>
-										{t('dropFolder.resume')}
+										{t('dropFolder.remove')}
 									</RowButton>
-								) : (
-									<>
-										<Switch
-											checked={!f.paused}
-											onCheckedChange={(on) => onPause(f.id, !on)}
-											aria-label={t('dropFolder.sendLabel', { path: f.path })}
-										/>
-										<RowButton
-											label={t('dropFolder.removeLabel', { path: f.path })}
-											onClick={() => onRemove(f.id)}
-										>
-											{t('dropFolder.remove')}
-										</RowButton>
-									</>
-								)}
-							</FolderRow>
-							{!f.declined &&
-								!f.paused &&
-								f.pending?.map((p) => (
-									<li
-										key={p.path}
-										className="flex items-center gap-3 rounded-2xl bg-background py-1 pr-1 pl-4"
-									>
-										<span className="min-w-0 flex-1 break-all text-sm">
-											{t('dropFolder.sendingFile', { file: p.name, name })}
-										</span>
-										<RowButton
-											label={t('dropFolder.unsendLabel', { file: p.name })}
-											onClick={() => onUnsend(f.id, p)}
-										>
-											{t('dropFolder.unsend')}
-										</RowButton>
-									</li>
-								))}
-						</Fragment>
+								</>
+							)}
+						</FolderRow>
 					))}
 				</ul>
 			)}

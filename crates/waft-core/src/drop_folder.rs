@@ -346,8 +346,9 @@ mod watch {
     struct Watched {
         /// Each file as it was last sent, or when watching began.
         sent: SentRecord,
-        /// `sent` as last kept in storage: without the files still waiting.
-        saved: SentRecord,
+        /// `sent` as last kept in storage, without the files still waiting;
+        /// `None` until kept once, so a new starting record is always saved.
+        saved: Option<SentRecord>,
         /// Files changed since, with when their current stamp was first seen.
         changing: HashMap<PathBuf, (Stamp, Instant)>,
         /// New files waiting out [`UNSEND`].
@@ -399,19 +400,27 @@ mod watch {
                 pending.retain(|p| folders.iter().any(|f| f.id == p.folder));
             });
             // Paused ones keep their state, so files saved meanwhile go on resume.
-            for folder in folders.into_iter().filter(|f| !f.declined && !f.paused) {
+            for folder in folders {
+                if folder.declined || folder.paused {
+                    // Waiting files restart their delay on resume, so they can
+                    // still be unsent once their notice shows again.
+                    if let Some(state) = watched.get_mut(&folder.id) {
+                        let at = Instant::now() + UNSEND;
+                        state.waiting.values_mut().for_each(|w| w.at = at);
+                    }
+                    continue;
+                }
                 // An unreadable folder (a drive unplugged) waits until it is back.
                 let Some(files) = scan(Path::new(&folder.path)) else {
                     continue;
                 };
                 // From the kept record, so files saved while Waft was closed go now.
                 let state = watched.entry(folder.id.clone()).or_insert_with(|| {
-                    let sent = inner.drop_folders.sent(&folder.id).unwrap_or_else(|| {
-                        // A folder added before records were kept: start from now.
-                        baseline(files.clone())
-                    });
+                    let saved = inner.drop_folders.sent(&folder.id);
+                    // A folder added before records were kept: start from now.
+                    let sent = saved.clone().unwrap_or_else(|| baseline(files.clone()));
                     Watched {
-                        saved: SentRecord::new(),
+                        saved,
                         sent,
                         changing: HashMap::new(),
                         waiting: HashMap::new(),
@@ -470,9 +479,9 @@ mod watch {
                     }
                 }
                 let keep = state.to_keep();
-                if keep != state.saved {
+                if state.saved.as_ref() != Some(&keep) {
                     match inner.drop_folders.save_sent(&folder.id, keep.clone()) {
-                        Ok(()) => state.saved = keep,
+                        Ok(()) => state.saved = Some(keep),
                         Err(e) => tracing::warn!("couldn't keep a Drop folder's record: {e}"),
                     }
                 }
@@ -659,7 +668,7 @@ mod watch {
             let t0 = Instant::now();
             let mut state = Watched {
                 sent: SentRecord::new(),
-                saved: SentRecord::new(),
+                saved: None,
                 changing: HashMap::new(),
                 waiting: HashMap::new(),
             };
@@ -706,7 +715,7 @@ mod watch {
             // Both deleted, then the same bytes saved much later: they go again.
             let mut state = Watched {
                 sent,
-                saved: SentRecord::new(),
+                saved: None,
                 changing: HashMap::new(),
                 waiting: HashMap::new(),
             };
@@ -726,7 +735,7 @@ mod watch {
             let mut state = Watched {
                 sent: SentRecord::new(),
                 changing: HashMap::from([(b.clone(), (stamp, Instant::now()))]),
-                saved: SentRecord::new(),
+                saved: None,
                 waiting: HashMap::new(),
             };
             record(

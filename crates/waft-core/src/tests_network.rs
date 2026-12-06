@@ -5002,6 +5002,72 @@ async fn a_paused_drop_folder_sends_nothing_then_the_files_saved_meanwhile_go_on
     b.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_waiting_when_its_folder_pauses_can_still_be_unsent_after_resuming() {
+    let (a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let dir = drop_folder(&b, &a.id()).await;
+    let id = b.core.drop_folders()[0].id.clone();
+
+    std::fs::write(dir.join("oops.txt"), b"wrong file").unwrap();
+    b.until(|core| !core.drop_folder_pending().is_empty()).await;
+    b.core.set_drop_folder_paused(&id, true).unwrap();
+    // Paused for longer than the unsend delay.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    b.core.set_drop_folder_paused(&id, false).unwrap();
+    // Past a watcher tick: its delay starts again, so it hasn't gone yet.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let pending = b.core.drop_folder_pending();
+    assert_eq!(pending.len(), 1, "still waiting after resume");
+    b.core
+        .unsend_drop_file(&pending[0].folder, &pending[0].path)
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(received_names(&a).is_empty());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_drop_folder_without_a_record_still_catches_up_after_restarts() {
+    let (mut a, b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let dir = drop_folder(&b, &a.id()).await;
+
+    // As a folder added before records were kept: no record in storage.
+    let Device {
+        core,
+        platform,
+        storage,
+        ..
+    } = b;
+    core.shutdown().await;
+    drop(core);
+    storage.save("drop_folders_sent", "{}").unwrap();
+    // The watcher builds a starting record from the empty folder and keeps it.
+    let b = Device::open(platform, storage).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let Device {
+        core,
+        platform,
+        storage,
+        ..
+    } = b;
+    core.shutdown().await;
+    drop(core);
+
+    std::fs::write(dir.join("while-closed.txt"), b"saved while closed").unwrap();
+    let b = Device::open(platform, storage).await;
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("while-closed.txt"), b"saved while closed");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// The next offer this device is asked about.
 async fn offered(a: &mut Device) -> IncomingOffer {
     a.wait(|e| match e {

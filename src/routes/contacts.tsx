@@ -6,7 +6,6 @@ import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
-import { unsendDropFile } from '@/components/sections/DropFolderNotices'
 import {
 	AcceptedDropFolders,
 	DropFolderSection,
@@ -433,9 +432,6 @@ export function ContactDetailPage({
 					onResume={(id) => void client.resumeDropFolder(id).catch(fail)}
 					onPause={(id, paused) =>
 						void client.setDropFolderPaused(id, paused).catch(fail)
-					}
-					onUnsend={(folder, file) =>
-						unsendDropFile(client, { folder, ...file })
 					}
 				/>
 			)}
