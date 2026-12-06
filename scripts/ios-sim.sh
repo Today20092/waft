@@ -85,8 +85,18 @@ tap() {
 }
 
 # Opens a URL the way a tapped link would (waft://… or a file:// URL).
+# A cold start sometimes times out in CI (#194): wait for the Simulator to
+# finish booting, then try up to 3 times.
 open() {
-	xcrun simctl openurl "$(sim)" "$1"
+	local id try
+	id=$(sim)
+	xcrun simctl bootstatus "$id" >/dev/null
+	for try in 1 2 3; do
+		xcrun simctl openurl "$id" "$1" && break
+		[ "$try" -lt 3 ] || exit 1
+		echo "openurl failed (try $try), retrying" >&2
+		sleep 5
+	done
 	sleep "${WAFT_SETTLE:-5}"
 }
 
