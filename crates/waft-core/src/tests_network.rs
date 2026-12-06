@@ -3775,6 +3775,42 @@ async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
     }
 }
 
+/// An unreachable contact's entry goes between queued and delivering while it
+/// waits; after a lost "Done" the retry still offers the same sealed send, so
+/// the recipient gets it once (#162, #209).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_done_then_a_delivery_retry_still_delivers_once() {
+    let (mut a, h, mut r) = online_but_cut_off(true).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+    let lose = &h.core.inner.lose_hold_done;
+    lose.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let body = b"done lost, tried again";
+    let entry = send_unreachable(&mut a, &r_id, "again.txt", body).await;
+    a.until(|_| !lose.load(std::sync::atomic::Ordering::SeqCst))
+        .await;
+    // A delivery try runs while the holding loop looks, then the entry is queued again.
+    let ai = &a.core.inner;
+    let transfer = TransferId("a try that ended".into());
+    ai.outbox
+        .set_state(&entry.id, OutboxState::Delivering { transfer });
+    ai.hold_wake.notify_one();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ai.outbox.set_state(&entry.id, OutboxState::Queued);
+
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("again.txt"), body);
+    // Sealed again, a second offer would wait on a name conflict and never end.
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(received(&r), 1, "delivered twice");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A "no" is final: a send the recipient declined is never handed to a holder,
 /// even after failed connections (#162).
 #[tokio::test(flavor = "multi_thread")]
@@ -4215,6 +4251,45 @@ async fn two_own_holders_keep_a_copy_each_and_deliver_once() {
         .count();
     assert_eq!(sent, 1, "the sender sees one outcome");
     for d in [a, h1, h2, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The holder's "Done" is lost after it pulled the send: the retry hands it the
+/// same sealed send, which it already has, so it is held and delivered once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_done_reply_still_holds_and_delivers_once() {
+    let mut a = Device::start("Alpha").await;
+    let h = own_holder(&mut a, "Holder").await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    h.core
+        .inner
+        .lose_hold_done
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = b"done got lost";
+    send_held(&mut a, &r_id, "lost.txt", body).await;
+    assert!(
+        !h.core
+            .inner
+            .lose_hold_done
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    assert_eq!(h.core.inner.held.list().len(), 1, "held twice");
+
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("lost.txt"), body);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(received(&r), 1, "delivered twice");
+    for d in [a, h, r] {
         d.core.shutdown().await;
     }
 }

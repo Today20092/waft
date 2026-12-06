@@ -301,7 +301,7 @@ impl Outbox {
             .collect()
     }
 
-    fn set_state(&self, id: &OutboxId, state: OutboxState) {
+    pub(crate) fn set_state(&self, id: &OutboxId, state: OutboxState) {
         let _ = self.change(|entries| {
             if let Some(e) = entries.iter_mut().find(|e| &e.id == id) {
                 e.state = state;
