@@ -126,6 +126,12 @@ const items: Item[] = [
 const sel = () => (
 	<SelectionCard title="1 folder, 3 files" total="1.6 GB" items={items} />
 )
+/** The same selection as the Sending screen's route source. */
+const source = {
+	title: '4 items',
+	detail: '1.6 GB',
+	files: items.map((i) => ({ name: i.name, folder: i.kind === 'folder' })),
+}
 /** Primary action; its label morphs as the state changes (Send → Sending → Sent). */
 const P = (label: string) => (
 	<Button size="lg">
@@ -279,17 +285,33 @@ export const flows: Flow[] = [
 				screen: (
 					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
 						<RecipientProgress
+							source={source}
 							recipients={[
-								{ contact: myPhone, value: 72, status: '38 MB/s · ~10 s left' },
+								{
+									contact: myPhone,
+									value: 72,
+									status: '3 of 4 · On local network · 38 MB/s',
+									stage: 'moving',
+									file: 2,
+								},
 								{
 									contact: sara,
 									value: 31,
-									status: 'via relay · 9 MB/s · ~1 min',
+									status: '2 of 4 · Via relay · 900 KB/s',
+									stage: 'moving',
+									file: 1,
+									relay: true,
+								},
+								{
+									contact: omar,
+									value: 0,
+									status: 'Waiting for them to accept',
+									stage: 'asking',
 								},
 							]}
 						/>
 						<p className="text-center text-muted-foreground text-xs">
-							You can close this screen — it keeps going.
+							You can leave this screen. Sending keeps going.
 						</p>
 					</ScreenShell>
 				),
@@ -309,24 +331,33 @@ export const flows: Flow[] = [
 						}
 					>
 						<RecipientProgress
+							source={source}
 							recipients={[
 								{
 									contact: myPhone,
 									value: 100,
 									status: 'Delivered',
 									tone: 'success',
+									stage: 'done',
 								},
 								{
 									contact: omar,
 									value: 44,
-									status: 'No data for 12 s — progress saved',
-									tone: 'warning',
+									status: 'Stopped before it finished',
+									tone: 'error',
+									stage: 'failed',
 								},
 								{
 									contact: mum,
 									value: 0,
-									status: 'Offline — in your outbox',
-									tone: 'default',
+									status: 'Held on Office PC: delivers when Mum is online',
+									stage: 'held',
+								},
+								{
+									contact: { ...sara, presence: 'offline' },
+									value: 0,
+									status: 'Waiting for them to come online',
+									stage: 'offline',
 								},
 							]}
 						/>

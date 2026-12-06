@@ -4,21 +4,30 @@ import {
 	type ExternalItems,
 	errorMessage,
 	type OutboxEntry,
+	type OutboxId,
 	type Recipient,
 	recipientKey,
 	type SendItem,
 	type TransferId,
 	useClient,
+	useOutbox,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
 
-/** One recipient of the current send: its transfer once started (shared by all of them), or why it didn't start. */
+/**
+ * One recipient of the current send: its transfer once started (shared by all
+ * of them), why it didn't start, or, for an offline contact, its Outbox entry
+ * (and that entry's own transfer while it delivers).
+ */
 export type SendAttempt = {
 	recipient: Recipient
 	transfer?: TransferId
 	error?: string
+	outbox?: OutboxId
+	/** The entry left the Outbox. */
+	gone?: boolean
 }
 
 /** The selection, the sends started from it, and the link and code shares. */
@@ -34,6 +43,38 @@ export function useSender(onExternal?: () => void) {
 	sent.current = attempts !== null || link !== null || code !== null
 	const external = useRef(onExternal)
 	external.current = onExternal
+
+	// An offline contact's send follows its Outbox entry: a try at delivering
+	// is its own transfer, which a failure puts back in the queue. Once the
+	// entry goes, its last try (or, for a held send, the transfer the core
+	// records under the entry's id) says how it ended. An entry only counts as
+	// gone once it was seen: the list can lag the send that queued it.
+	const outbox = useOutbox().data
+	const seen = useRef(new Set<OutboxId>())
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the Outbox already moved on
+	useEffect(() => {
+		if (!outbox) return
+		for (const e of outbox) seen.current.add(e.id)
+		setAttempts((current) => {
+			let changed = false
+			const next = current?.map((a) => {
+				if (!a.outbox || a.gone || !seen.current.has(a.outbox)) return a
+				const state = outbox.find((e) => e.id === a.outbox)?.state
+				// shortcut: a held end's transfer arrives just after the entry goes, so its row may read Cancelled for a frame; record the end before the entry leaves if that shows.
+				const follow: SendAttempt = !state
+					? { ...a, gone: true, transfer: a.transfer ?? a.outbox }
+					: {
+							...a,
+							transfer:
+								state.kind === 'delivering' ? state.transfer : undefined,
+						}
+				if (follow.transfer === a.transfer && follow.gone === a.gone) return a
+				changed = true
+				return follow
+			})
+			return changed ? (next ?? null) : current
+		})
+	}, [outbox, attempts])
 
 	const pick = useCallback(
 		async (kind: 'files' | 'media' | 'folder', add: boolean) => {
@@ -112,20 +153,28 @@ export function useSender(onExternal?: () => void) {
 
 	/**
 	 * Sends to every recipient as one transfer. The core puts offline
-	 * contacts in the Outbox instead; their entries are returned.
+	 * contacts in the Outbox instead; their entries are returned, and their
+	 * rows follow those entries.
 	 */
 	const send = useCallback(
 		async (recipients: Recipient[]): Promise<OutboxEntry[]> => {
 			setAttempts(recipients.map((recipient) => ({ recipient })))
 			try {
 				const { transfer, queued } = await client.send(items, recipients)
-				const waiting = new Set(queued.map((entry) => entry.contact))
-				const now = recipients.filter(
-					(r) => r.kind !== 'contact' || !waiting.has(r.id)
+				const waiting = new Map(
+					queued.map((entry) => [entry.contact, entry.id])
 				)
 				setAttempts(
-					transfer && now.length
-						? now.map((recipient) => ({ recipient, transfer }))
+					transfer || queued.length
+						? recipients.map((recipient) => {
+								const outbox =
+									recipient.kind === 'contact'
+										? waiting.get(recipient.id)
+										: undefined
+								return outbox
+									? { recipient, outbox }
+									: { recipient, transfer: transfer ?? undefined }
+							})
 						: null
 				)
 				return queued
@@ -167,8 +216,9 @@ export function useSender(onExternal?: () => void) {
 	const cancel = useCallback(
 		async (which: SendAttempt[]) => {
 			await Promise.allSettled(
+				// Offline contacts' sends stay in the Outbox, where they're cancelled.
 				which.flatMap((a) =>
-					a.transfer ? [client.cancelTransfer(a.transfer)] : []
+					a.transfer && !a.outbox ? [client.cancelTransfer(a.transfer)] : []
 				)
 			)
 		},

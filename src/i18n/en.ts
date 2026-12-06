@@ -62,10 +62,10 @@ export const en = {
 	'sendScreen.someoneWithLink': 'Someone with the link',
 	'sendScreen.stop': 'Stop sharing',
 	'sendScreen.stopSharing': 'Stop sharing',
-	'sendScreen.queued': "{name} is offline. It'll send when they're back.",
 	'sendScreen.queuedOffline':
 		"That device is offline. It'll send when it's back.",
 	'sendScreen.sending': 'Sending',
+	'sendScreen.fileOf': '{n} of {count} · {status}',
 	'sendScreen.sent': 'Sent',
 	'sendScreen.sendMore': 'Send more',
 	'sendScreen.cancel': 'Cancel',

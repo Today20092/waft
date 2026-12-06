@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { applyProgress, applySnapshot, type Contact, type Route } from '@/core'
 import {
+	fileAt,
 	folderLabel,
 	isDeclined,
 	percent,
@@ -49,6 +50,27 @@ function running(route: Route) {
 	)
 	return state.t as NonNullable<typeof state.t>
 }
+
+describe('fileAt', () => {
+	it('names the file the moved bytes have reached, in send order', () => {
+		const sizes = [10, 100, 1, 30]
+		expect(fileAt(sizes, 0, 141)).toBe(0)
+		expect(fileAt(sizes, 9, 141)).toBe(0)
+		expect(fileAt(sizes, 10, 141)).toBe(1)
+		expect(fileAt(sizes, 110, 141)).toBe(2)
+		expect(fileAt(sizes, 141, 141)).toBe(3)
+	})
+
+	it('reads a sealed send by share, since its total is a little bigger', () => {
+		expect(fileAt([50, 50], 59, 120)).toBe(0)
+		expect(fileAt([50, 50], 61, 120)).toBe(1)
+	})
+
+	it('stays on the first file before any total is known', () => {
+		expect(fileAt([5, 5], 0, 0)).toBe(0)
+		expect(fileAt([], 0, 0)).toBe(0)
+	})
+})
 
 describe('percent', () => {
 	it('rounds down, and says 0 with nothing to move', () => {

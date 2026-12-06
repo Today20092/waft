@@ -204,7 +204,7 @@ impl Inner {
                 },
             };
             let to = Recipient::Contact { id: entry.contact };
-            self.record_held_end(entry.items, to, outcome);
+            self.record_held_end(entry.id, entry.items, to, outcome);
         }
         let _ = wire::write(&mut send, &Reply::Done).await;
     }
