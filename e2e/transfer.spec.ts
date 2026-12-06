@@ -34,21 +34,14 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 	const host = await client(browser)
 	const joiner = await client(browser)
 
-	// shortcut: an invite made before the relay connects has no address, so reopen until it has
-	// one; drop this once the sheet refreshes its invite when the relay comes up.
-	let link = ''
-	await expect(async () => {
-		await host.keyboard.press('Escape')
-		await host.getByRole('button', { name: 'Add a contact' }).click()
-		link =
-			(await host
-				.getByRole('dialog')
-				.getByText(/^https:\/\/usewaft\.app\/pair#/)
-				.textContent({ timeout: 5_000 })) ?? ''
-		expect(addrs(link), 'the invite link has no relay address yet').not.toEqual(
-			[]
-		)
-	}).toPass({ timeout: 60_000, intervals: [3_000] })
+	// Opened right after page load: the core waits for the relay before showing a link (#192).
+	await host.getByRole('button', { name: 'Add a contact' }).click()
+	const link =
+		(await host
+			.getByRole('dialog')
+			.getByText(/^https:\/\/usewaft\.app\/pair#/)
+			.textContent({ timeout: 30_000 })) ?? ''
+	expect(addrs(link), 'the invite link has no relay address').not.toEqual([])
 
 	await joiner.getByRole('button', { name: 'Add a contact' }).click()
 	await joiner

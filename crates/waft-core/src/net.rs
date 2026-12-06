@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use iroh::endpoint::{Connection, QuicTransportConfig, presets};
 use iroh::protocol::Router;
-use iroh::{Endpoint, EndpointId, RelayMode, SecretKey, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::provider::events::{
@@ -256,6 +256,27 @@ pub(crate) fn relay_mode() -> RelayMode {
 /// when none comes online (an offline LAN).
 pub(crate) async fn wait_for_relay(endpoint: &Endpoint) {
     let _ = n0_future::time::timeout(RELAY_WAIT, endpoint.online()).await;
+}
+
+/// How long an invite waits for this device to have an address a peer can dial.
+const ADDR_WAIT: Duration = Duration::from_secs(20);
+
+/// This endpoint's address once it carries a route a peer can dial: a browser
+/// has none until its home relay connects, and a link without one can't be joined.
+pub(crate) async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr> {
+    let mut addrs = iroh::Watcher::stream(endpoint.watch_addr());
+    let found = n0_future::time::timeout(ADDR_WAIT, async {
+        while let Some(addr) = addrs.next().await {
+            if !addr.addrs.is_empty() {
+                return Some(addr);
+            }
+        }
+        None
+    })
+    .await;
+    found.ok().flatten().ok_or_else(|| {
+        CoreError::network("this device can't be reached yet; check the internet connection")
+    })
 }
 
 /// Loads this device's key, creating it on first run.

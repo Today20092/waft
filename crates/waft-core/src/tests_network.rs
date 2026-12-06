@@ -465,6 +465,11 @@ async fn paired_as(kind: DeviceKind) -> (Device, Device) {
 async fn pair(a: &mut Device, b: &Device) {
     let invite = a.core.create_invite_link().await.unwrap();
     assert_eq!(invite.code.len(), 9, "XXXX-XXXX");
+    // A link without a route can't be joined (#192): the core waits for one first.
+    assert_ne!(
+        link_payload(&invite.url)["addr"]["addrs"],
+        serde_json::json!([])
+    );
     let host = async {
         let request = a
             .wait(|e| match e {

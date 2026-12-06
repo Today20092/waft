@@ -3,7 +3,8 @@ import { defineConfig } from '@playwright/test'
 // End-to-end proof for UI and transfer changes (.claude/skills/run-waft/SKILL.md).
 //   pnpm e2e:gallery   every /__ux state, light and dark, phone and desktop
 //   pnpm e2e:transfer  two browser clients pair and send (needs public/wasm)
-const port = 4317
+// E2E_PORT: another worktree may already hold the default.
+const port = Number(process.env.E2E_PORT) || 4317
 
 export default defineConfig({
 	testDir: 'e2e',
