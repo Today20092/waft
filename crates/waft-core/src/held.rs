@@ -3,22 +3,26 @@
 //! The records persist here; the data lives in the blob store under a
 //! `waft-held-<id>` tag, so dropping a record and its tag lets GC remove it.
 //! A full holder refuses a new send; it never evicts an older one (decision 3).
+//! However a held send ends, [`HeldStore::end`] closes it in one call.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tokio::sync::Notify;
 
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
-use crate::platform::{Storage, load_json, lock, save_json};
+use crate::platform::{DeviceKind, Platform, Storage, load_json, lock, save_json};
+use crate::wire::HeldOutcome;
 
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
 const RECEIVED: &str = "held_received";
 /// How many held sends a recipient remembers having, to answer repeat offers.
 const RECEIVED_KEEP: usize = 500;
-pub(crate) const HELD_TAG: &str = "waft-held-";
+const HELD_TAG: &str = "waft-held-";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Whose send it is: one of the user's own devices, or a contact's.
@@ -79,12 +83,40 @@ pub(crate) struct Notice {
     pub to: String,
     pub root: String,
     pub for_device: String,
-    pub outcome: crate::wire::HeldOutcome,
+    pub outcome: HeldOutcome,
+}
+
+/// Which held sends [`HeldStore::end`] ends.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Which<'a> {
+    /// One send, whoever it is for (the holder removed it).
+    Id(&'a str),
+    /// One send held for one device.
+    For(&'a str, &'a str),
+    /// Everything held for or from a removed device or contact (decision 9).
+    /// That device hears nothing.
+    Device(&'a str),
+    /// Everything past its expiry at this time, in ms.
+    ExpiredBy(u64),
+}
+
+/// The blob store tag that keeps a held send's data.
+pub(crate) fn tag(id: &str, for_device: &str) -> String {
+    format!("{HELD_TAG}{id}-{for_device}")
 }
 
 pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
     events: crate::event::EventBus,
+    platform: Arc<dyn Platform>,
+    /// The store held sends' data lives in.
+    blobs: iroh_blobs::api::Store,
+    /// Where that store is; `None`: the platform's data dir, or memory.
+    dir: Option<PathBuf>,
+    /// The chosen held-sends folder isn't there (an unplugged drive).
+    pub(crate) missing: bool,
+    /// Wakes the holding loop: a send arrived or ended.
+    pub(crate) wake: Arc<Notify>,
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
     /// Recipient side: held sends this device already has, by root.
@@ -94,13 +126,25 @@ pub(crate) struct HeldStore {
 }
 
 impl HeldStore {
-    pub(crate) fn load(storage: Arc<dyn Storage>, events: crate::event::EventBus) -> Self {
+    pub(crate) fn load(
+        storage: Arc<dyn Storage>,
+        events: crate::event::EventBus,
+        platform: Arc<dyn Platform>,
+        blobs: iroh_blobs::api::Store,
+        dir: Option<PathBuf>,
+        missing: bool,
+    ) -> Self {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
         let received = load_json(storage.as_ref(), RECEIVED);
         Self {
             storage,
             events,
+            platform,
+            blobs,
+            dir,
+            missing,
+            wake: Arc::default(),
             items: Mutex::new(items),
             notices: Mutex::new(notices),
             received: Mutex::new(received),
@@ -206,20 +250,12 @@ impl HeldStore {
     }
 
     /// Keeps one notice for each of `removed`'s senders, unless one of
-    /// `except` is the sender (it removed the send itself, or was removed).
-    pub(crate) fn tell(
-        &self,
-        removed: &[HeldSend],
-        outcome: crate::wire::HeldOutcome,
-        except: &[&str],
-    ) {
+    /// `except` is the sender (it was removed).
+    fn tell(&self, removed: &[HeldSend], outcome: HeldOutcome, except: &[&str]) {
         let mut notices = lock(&self.notices);
         let mut next = notices.clone();
         // Delivered or declined, the other copy goes too (decision 9).
-        let ended = matches!(
-            outcome,
-            crate::wire::HeldOutcome::Delivered | crate::wire::HeldOutcome::Declined
-        );
+        let ended = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
         for h in removed {
             let copies = h.copies.iter().filter(|_| ended);
             for to in std::iter::once(&h.from_device).chain(copies) {
@@ -292,24 +328,87 @@ impl HeldStore {
         Ok(held)
     }
 
-    /// Drops every entry past its expiry; returns them.
-    pub(crate) fn sweep(&self, now_ms: u64) -> Result<Vec<HeldSend>> {
-        self.remove(|h| h.expires_at_ms <= now_ms)
+    /// Ends the held sends `which` picks, whatever the reason: drops their
+    /// records, queues their senders' notice of `notice` (`None`: the sender
+    /// knows already, or there is nobody to tell), wakes the holding loop and
+    /// frees their data. Returns what ended.
+    pub(crate) async fn end(
+        &self,
+        which: Which<'_>,
+        notice: Option<HeldOutcome>,
+    ) -> Result<Vec<HeldSend>> {
+        let ended = self.close(which, notice)?;
+        free(&self.blobs, &ended).await;
+        Ok(ended)
     }
 
-    /// Drops one entry; returns it, or nothing if it isn't held.
-    pub(crate) fn drop_one(&self, id: &str) -> Result<Vec<HeldSend>> {
-        self.remove(|h| h.id == id)
+    /// [`Self::end`] for a caller that can't wait: the data is freed in the
+    /// background.
+    pub(crate) fn end_soon(&self, which: Which<'_>, notice: Option<HeldOutcome>) {
+        match self.close(which, notice) {
+            Ok(ended) if !ended.is_empty() => {
+                let blobs = self.blobs.clone();
+                n0_future::task::spawn(async move { free(&blobs, &ended).await });
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("a held send didn't end: {e}"),
+        }
     }
 
-    /// Drops one send held for one device (delivered, declined, cancelled).
-    pub(crate) fn drop_for(&self, id: &str, for_device: &str) -> Result<Vec<HeldSend>> {
-        self.remove(|h| h.id == id && h.for_device == for_device)
+    fn close(&self, which: Which<'_>, notice: Option<HeldOutcome>) -> Result<Vec<HeldSend>> {
+        let ended = match which {
+            Which::Id(id) => self.remove(|h| h.id == id),
+            Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
+            Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
+            Which::ExpiredBy(now) => self.remove(|h| h.expires_at_ms <= now),
+        }?;
+        if ended.is_empty() {
+            return Ok(ended);
+        }
+        if let Some(outcome) = notice {
+            let except = match which {
+                Which::Device(d) => vec![d],
+                _ => Vec::new(),
+            };
+            self.tell(&ended, outcome, &except);
+        }
+        self.wake.notify_one();
+        Ok(ended)
     }
 
-    /// Drops everything held for or from a removed device or contact (decision 9).
-    pub(crate) fn drop_device(&self, device: &str) -> Result<Vec<HeldSend>> {
-        self.remove(|h| h.for_device == device || h.from_device == device)
+    /// Drops what expired by `now`; its senders hear "Expired: not delivered".
+    pub(crate) async fn expire(&self, now: u64) {
+        if let Err(e) = self
+            .end(Which::ExpiredBy(now), Some(HeldOutcome::Expired))
+            .await
+        {
+            tracing::warn!("held sweep: {e}");
+        }
+    }
+
+    /// `None` unless this is a desktop; else the storage limit's ceiling: the
+    /// free space where held sends live.
+    pub(crate) fn max(&self) -> Option<u64> {
+        (self.platform.device_kind() == DeviceKind::Computer).then(|| {
+            let free = match &self.dir {
+                Some(dir) => crate::transfer::free_space(dir),
+                None => self.platform.free_space(),
+            };
+            free.unwrap_or(u64::MAX)
+        })
+    }
+
+    /// What the holder settings show, after dropping what expired.
+    pub(crate) async fn holding(&self) -> Holding {
+        self.expire(now_ms()).await;
+        let max = self.max();
+        Holding {
+            available: max.is_some(),
+            items: self.list(),
+            used_bytes: self.used(),
+            max_limit_bytes: max.filter(|m| *m != u64::MAX),
+            folder_missing: self.missing,
+        }
     }
 
     fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Vec<HeldSend>> {
@@ -332,13 +431,10 @@ impl HeldStore {
 }
 
 /// Lets the blob store collect what the removed entries kept.
-pub(crate) async fn release(blobs: &iroh_blobs::api::Store, removed: &[HeldSend]) {
+async fn free(blobs: &iroh_blobs::api::Store, removed: &[HeldSend]) {
     for held in removed {
         // Best effort: an orphaned tag is cleared by the next drop of the same id.
-        let _ = blobs
-            .tags()
-            .delete(format!("{HELD_TAG}{}-{}", held.id, held.for_device))
-            .await;
+        let _ = blobs.tags().delete(tag(&held.id, &held.for_device)).await;
     }
 }
 
@@ -410,9 +506,63 @@ async fn copy_blob(
 }
 
 impl HeldStore {
-    /// Remembers `dir`, the store a move leaves, to delete on a later start.
-    pub(crate) fn leave_store(&self, dir: &std::path::Path) -> Result<()> {
-        save_json(self.storage.as_ref(), OLD_STORE, &dir.to_string_lossy())
+    /// Copies held sends into a store in `dir` (`None`: the app's own folder)
+    /// and remembers this store to delete on a later start. Refused when the
+    /// drive lacks room for what is held. A send that can't be copied ends as
+    /// removed. Returns whether there was anything to move; the caller records
+    /// the folder.
+    pub(crate) async fn move_to(&self, dir: Option<&str>) -> Result<bool> {
+        if self.max().is_none() {
+            return Err(CoreError::invalid("only desktops can hold sends"));
+        }
+        let data = self
+            .platform
+            .data_dir()
+            .ok_or_else(|| CoreError::unimplemented("held sends in another folder"))?;
+        let target = match dir {
+            Some(d) if d.trim().is_empty() => {
+                return Err(CoreError::invalid("the folder is empty"));
+            }
+            Some(d) => {
+                std::fs::create_dir_all(d).map_err(CoreError::storage)?;
+                std::path::Path::new(d).join(crate::net::HELD_STORE)
+            }
+            None => data.join("blobs"),
+        };
+        if Some(&target) == self.dir.as_ref() {
+            return Ok(false);
+        }
+        let parent = target.parent().unwrap_or(&target);
+        if crate::transfer::free_space(parent).is_some_and(|free| free < self.used()) {
+            return Err(CoreError::invalid(
+                "that drive hasn't room for what is held",
+            ));
+        }
+        let (to, keep) = crate::net::open_store(Some(target), None).await?;
+        let mut lost = Vec::new();
+        for held in self.list() {
+            let tag = tag(&held.id, &held.for_device);
+            let copied = match held.id.parse() {
+                // A missing folder has nothing to copy: its sends are lost.
+                Ok(root) if !self.missing => copy_held(&self.blobs, &to, root, tag).await,
+                _ => Err(CoreError::storage("not there")),
+            };
+            if copied.is_err() {
+                lost.push(held);
+            }
+        }
+        let _ = to.sync_db().await;
+        let _ = to.shutdown().await;
+        drop(keep);
+        for held in &lost {
+            let _ = self
+                .end(Which::Id(&held.id), Some(HeldOutcome::Removed))
+                .await;
+        }
+        if let Some(old) = &self.dir {
+            save_json(self.storage.as_ref(), OLD_STORE, &old.to_string_lossy())?;
+        }
+        Ok(true)
     }
 }
 
@@ -439,12 +589,58 @@ mod tests {
 
     const GB: u64 = 1 << 30;
 
+    struct Desktop;
+
+    impl Platform for Desktop {
+        fn default_device_name(&self) -> String {
+            String::new()
+        }
+        fn load_secret(&self, _: &str) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn store_secret(&self, _: &str, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn notify(&self, _: crate::platform::Notification) {}
+        fn keep_alive(&self, _: bool) {}
+    }
+
+    fn load(storage: Arc<MemoryStorage>, blobs: &iroh_blobs::store::mem::MemStore) -> HeldStore {
+        let events = crate::event::EventBus::new();
+        HeldStore::load(
+            storage,
+            events,
+            Arc::new(Desktop),
+            (**blobs).clone(),
+            None,
+            false,
+        )
+    }
+
     fn store() -> (HeldStore, Arc<MemoryStorage>) {
         let storage = Arc::new(MemoryStorage::default());
-        (
-            HeldStore::load(storage.clone(), crate::event::EventBus::new()),
-            storage,
-        )
+        let blobs = iroh_blobs::store::mem::MemStore::new();
+        (load(storage.clone(), &blobs), storage)
+    }
+
+    /// A store holding `a` from "phone" for "laptop" and a copy of its data.
+    async fn holding_data() -> (HeldStore, iroh_blobs::store::mem::MemStore) {
+        let blobs = iroh_blobs::store::mem::MemStore::new();
+        let s = load(Arc::new(MemoryStorage::default()), &blobs);
+        admit(&s, "a", "laptop", 1).unwrap();
+        let data = blobs
+            .add_bytes(b"sealed".to_vec())
+            .temp_tag()
+            .await
+            .unwrap();
+        let held = iroh_blobs::HashAndFormat::raw(data.hash());
+        blobs.tags().set(tag("a", "laptop"), held).await.unwrap();
+        (s, blobs)
+    }
+
+    async fn tags(blobs: &iroh_blobs::store::mem::MemStore) -> usize {
+        use n0_future::StreamExt;
+        blobs.tags().list().await.unwrap().count().await
     }
 
     fn admit(s: &HeldStore, id: &str, for_device: &str, size: u64) -> Result<HeldSend> {
@@ -461,8 +657,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn refuses_when_full_and_keeps_what_it_holds() {
+    #[tokio::test]
+    async fn refuses_when_full_and_keeps_what_it_holds() {
         let (s, _) = store();
         admit(&s, "a", "laptop", 6 * GB).unwrap();
         assert!(admit(&s, "b", "laptop", 5 * GB).is_err());
@@ -471,46 +667,109 @@ mod tests {
         assert_eq!(s.used(), 10 * GB);
     }
 
-    #[test]
-    fn sweep_drops_only_expired() {
+    #[tokio::test]
+    async fn sweep_drops_only_expired() {
         let (s, _) = store();
         let held = admit(&s, "a", "laptop", 1).unwrap();
         assert!(held.expires_at_ms >= now_ms() + 7 * DAY_MS - 1000);
-        assert!(s.sweep(now_ms()).unwrap().is_empty());
-        let gone = s.sweep(held.expires_at_ms).unwrap();
+        let expired = |now| s.end(Which::ExpiredBy(now), Some(HeldOutcome::Expired));
+        assert!(expired(now_ms()).await.unwrap().is_empty());
+        assert!(s.notices().is_empty());
+        let gone = expired(held.expires_at_ms).await.unwrap();
         assert_eq!(gone, vec![held]);
         assert!(s.list().is_empty());
     }
 
-    #[test]
-    fn drops_one_and_by_device() {
+    #[tokio::test]
+    async fn drops_one_and_by_device() {
         let (s, _) = store();
         admit(&s, "a", "laptop", 1).unwrap();
         admit(&s, "b", "laptop", 1).unwrap();
         admit(&s, "c", "tablet", 1).unwrap();
-        assert_eq!(s.drop_one("a").unwrap().len(), 1);
-        assert!(s.drop_one("a").unwrap().is_empty());
-        assert_eq!(s.drop_device("laptop").unwrap().len(), 1);
+        let one = || s.end(Which::Id("a"), None);
+        assert_eq!(one().await.unwrap().len(), 1);
+        assert!(one().await.unwrap().is_empty());
+        let device = s.end(Which::Device("laptop"), None).await.unwrap();
+        assert_eq!(device.len(), 1);
         assert_eq!(s.list()[0].id, "c");
     }
 
-    #[test]
-    fn every_change_tells_the_ui() {
+    #[tokio::test]
+    async fn every_change_tells_the_ui() {
         let (s, _) = store();
         let mut rx = s.events.subscribe();
         let held = admit(&s, "a", "laptop", 1).unwrap();
         assert_eq!(rx.try_recv().unwrap(), CoreEvent::Held(vec![held]));
-        s.drop_one("a").unwrap();
+        s.end(Which::Id("a"), None).await.unwrap();
         assert_eq!(rx.try_recv().unwrap(), CoreEvent::Held(vec![]));
     }
 
-    #[test]
-    fn persists() {
+    #[tokio::test]
+    async fn persists() {
         let (s, storage) = store();
         let held = admit(&s, "a", "laptop", 5).unwrap();
-        let again = HeldStore::load(storage, crate::event::EventBus::new());
+        let again = load(storage, &iroh_blobs::store::mem::MemStore::new());
         assert_eq!(again.list(), vec![held]);
         assert_eq!(again.used(), 5);
+    }
+
+    #[tokio::test]
+    async fn an_ended_send_leaves_no_data_and_tells_its_sender() {
+        for outcome in [
+            HeldOutcome::Delivered,
+            HeldOutcome::Declined,
+            HeldOutcome::Expired,
+            HeldOutcome::Removed,
+        ] {
+            let (s, blobs) = holding_data().await;
+            assert_eq!(tags(&blobs).await, 1);
+            let woken = s.wake.notified();
+            let which = match outcome {
+                HeldOutcome::Expired => Which::ExpiredBy(u64::MAX),
+                HeldOutcome::Removed => Which::Id("a"),
+                _ => Which::For("a", "laptop"),
+            };
+            assert_eq!(s.end(which, Some(outcome)).await.unwrap().len(), 1);
+            assert!(s.list().is_empty());
+            assert_eq!(tags(&blobs).await, 0, "{outcome:?} left its data");
+            let notice = Notice {
+                to: "phone".into(),
+                root: "a".into(),
+                for_device: "laptop".into(),
+                outcome,
+            };
+            assert_eq!(s.notices(), vec![notice]);
+            // The holding loop hears of it.
+            tokio::time::timeout(std::time::Duration::from_secs(1), woken)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ending_the_sender_knows_of_tells_nobody() {
+        // Cancelled by its sender, or failed to arrive.
+        let (s, blobs) = holding_data().await;
+        s.end(Which::For("a", "laptop"), None).await.unwrap();
+        assert!(s.notices().is_empty());
+        assert_eq!(tags(&blobs).await, 0);
+
+        // Its sender was removed: nobody to tell.
+        let (s, blobs) = holding_data().await;
+        let removed = Some(HeldOutcome::Removed);
+        s.end(Which::Device("phone"), removed).await.unwrap();
+        assert!(s.notices().is_empty());
+        assert_eq!(tags(&blobs).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_delivered_send_tells_the_other_holder_too() {
+        let (s, _) = holding_data().await;
+        assert!(s.set_copies("a", "laptop", "phone", vec!["desk".into()]));
+        let delivered = Some(HeldOutcome::Delivered);
+        s.end(Which::For("a", "laptop"), delivered).await.unwrap();
+        let to: Vec<_> = s.notices().into_iter().map(|n| n.to).collect();
+        assert_eq!(to, ["phone", "desk"]);
     }
 
     #[tokio::test]

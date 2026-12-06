@@ -4192,7 +4192,7 @@ async fn a_lost_done_then_a_delivery_retry_still_delivers_once() {
     let transfer = TransferId("a try that ended".into());
     ai.outbox
         .set_state(&entry.id, OutboxState::Delivering { transfer });
-    ai.hold_wake.notify_one();
+    ai.held.wake.notify_one();
     tokio::time::sleep(Duration::from_secs(1)).await;
     ai.outbox.set_state(&entry.id, OutboxState::Queued);
 
@@ -4457,7 +4457,7 @@ async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
 
     // Kept past its time.
     send_held(&mut a, &b_id, "three.txt", b"3").await;
-    h.core.inner.expire_held(u64::MAX).await;
+    h.core.inner.held.expire(u64::MAX).await;
     h.until(held_here(0)).await;
     assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Expired);
     assert_eq!(a.core.history()[0].route, Some(Route::Held));
@@ -5028,7 +5028,8 @@ async fn a_take_it_here_prompt_goes_once_delivered_elsewhere() {
     h.core
         .inner
         .held
-        .drop_for(&held.id, &held.for_device)
+        .end(held::Which::For(&held.id, &held.for_device), None)
+        .await
         .unwrap();
     tokio::time::timeout(
         Duration::from_secs(3),

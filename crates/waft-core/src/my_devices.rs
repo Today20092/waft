@@ -278,7 +278,9 @@ impl Inner {
         // A device removed from the group: what this device holds for it goes.
         for entry in self.group.entries() {
             if !entry.member && changed.contains(&entry.id) {
-                self.drop_held_device(&entry.id);
+                let removed = Some(wire::HeldOutcome::Removed);
+                self.held
+                    .end_soon(crate::held::Which::Device(&entry.id), removed);
             }
         }
         if added {

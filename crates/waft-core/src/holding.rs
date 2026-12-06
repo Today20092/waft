@@ -23,7 +23,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::CoreEvent;
-use crate::held::{self, HELD_TAG, HeldFor, HeldSend};
+use crate::held::{self, HeldFor, HeldSend, Which};
 use crate::outbox::{HeldCopy, OutboxEntry, OutboxId, OutboxState};
 use crate::platform::lock;
 use crate::transfer::{Content, HandOff, Recipient, TransferOutcome, Withdrawn, declined};
@@ -68,7 +68,7 @@ impl Inner {
         if self.node.held_missing {
             return None;
         }
-        self.holder_max()?;
+        self.held.max()?;
         if for_device == self.node.device_id() {
             return None;
         }
@@ -137,14 +137,14 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
             return;
         }
-        let tag = format!("{HELD_TAG}{}-{}", msg.root, msg.for_device);
+        let tag = held::tag(&msg.root, &msg.for_device);
         let pulled = match wire::write(&mut send, &Reply::Accepted).await {
             Ok(()) => self.pull_held(peer, msg.addr, root, msg.size, tag).await,
             Err(e) => Err(e),
         };
         let reply = match pulled {
             Ok(()) => {
-                self.hold_wake.notify_one();
+                self.held.wake.notify_one();
                 #[cfg(test)]
                 if self.lose_hold_done.swap(false, Ordering::SeqCst) {
                     return;
@@ -153,11 +153,8 @@ impl Inner {
             }
             Err(e) => {
                 log::warn!("a held send didn't arrive: {e}");
-                let removed = self
-                    .held
-                    .drop_for(&msg.root, &msg.for_device)
-                    .unwrap_or_default();
-                held::release(&self.node.store, &removed).await;
+                let which = Which::For(&msg.root, &msg.for_device);
+                let _ = self.held.end(which, None).await;
                 Reply::Failed {
                     reason: "failed".into(),
                 }
@@ -181,8 +178,7 @@ impl Inner {
                 && h.from_device == conn.remote_id().to_string()
         });
         if theirs {
-            let removed = self.held.drop_for(&root, &for_device).unwrap_or_default();
-            held::release(&self.node.store, &removed).await;
+            let _ = self.held.end(Which::For(&root, &for_device), None).await;
         }
         let _ = wire::write(&mut send, &Reply::Done).await;
     }
@@ -205,8 +201,7 @@ impl Inner {
             .into_iter()
             .find(|h| h.id == root && h.for_device == for_device && h.copies.contains(&holder));
         if copy.is_some() {
-            let removed = self.held.drop_for(&root, &for_device).unwrap_or_default();
-            held::release(&self.node.store, &removed).await;
+            let _ = self.held.end(Which::For(&root, &for_device), None).await;
         }
         let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
         if let Some(entry) = self.outbox.take_held(&holder, &root, &for_device, last) {
@@ -222,21 +217,6 @@ impl Inner {
             self.record_held_end(entry.id, entry.items, to, outcome);
         }
         let _ = wire::write(&mut send, &Reply::Done).await;
-    }
-
-    /// Drops what this device holds for or from a removed device or contact;
-    /// the other senders hear "removed".
-    pub(crate) fn drop_held_device(self: &Arc<Self>, device: &str) {
-        let Ok(removed) = self.held.drop_device(device) else {
-            return;
-        };
-        if removed.is_empty() {
-            return;
-        }
-        self.held.tell(&removed, HeldOutcome::Removed, &[device]);
-        self.hold_wake.notify_one();
-        let inner = self.clone();
-        n0_future::task::spawn(async move { held::release(&inner.node.store, &removed).await });
     }
 
     /// Offers one held send; on its end, drops it and queues the sender's notice.
@@ -305,13 +285,8 @@ impl Inner {
         }
         match ended {
             Ok(outcome) => {
-                let removed = self
-                    .held
-                    .drop_for(&held.id, &held.for_device)
-                    .unwrap_or_default();
-                self.held.tell(&removed, outcome, &[]);
-                held::release(&self.node.store, &removed).await;
-                self.hold_wake.notify_one();
+                let which = Which::For(&held.id, &held.for_device);
+                let _ = self.held.end(which, Some(outcome)).await;
                 true
             }
             Err(e) => {
@@ -547,7 +522,7 @@ impl Inner {
 pub(crate) async fn run_holding(inner: Weak<Inner>) {
     let Some((mut rx, wake)) = inner
         .upgrade()
-        .map(|i| (i.events.subscribe(), i.hold_wake.clone()))
+        .map(|i| (i.events.subscribe(), i.held.wake.clone()))
     else {
         return;
     };
@@ -578,7 +553,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         }
         // The first tick fires at once, so these also run at startup.
         crate::transfer::store::sweep_partials(&this.node.inbox).await;
-        this.sweep_held().await;
+        this.held.expire(crate::history::now_ms()).await;
         let contacts = this.contacts.list();
         let online_now: Vec<String> = contacts
             .iter()
