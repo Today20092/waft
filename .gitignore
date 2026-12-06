@@ -19,3 +19,6 @@ public/wasm/
 # Playwright output (pnpm e2e:*)
 test-results/
 playwright-report/
+
+# Per-checkout cargo hash (.githooks/post-checkout)
+.cargo/worktree.toml

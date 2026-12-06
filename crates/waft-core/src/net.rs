@@ -595,7 +595,7 @@ pub(crate) mod mdns {
 /// new port) was found only through n0's DNS, on the internet, and tests
 /// timed out whenever that lookup was slow.
 #[cfg(test)]
-mod test_lan {
+pub(crate) mod test_lan {
     use std::sync::LazyLock;
 
     use iroh::address_lookup::{
@@ -608,7 +608,7 @@ mod test_lan {
     static BOOK: LazyLock<MemoryLookup> = LazyLock::new(MemoryLookup::new);
 
     #[derive(Debug)]
-    pub(super) struct Lan;
+    pub(crate) struct Lan;
 
     #[derive(Debug)]
     struct Entry(EndpointId);

@@ -128,11 +128,22 @@ async fn an_announcement_is_listed_and_answered() {
     assert_eq!(addr(), port);
 
     // The answer: `POST /register` with this device's info, over TLS pinned to
-    // the announced fingerprint.
-    let (tcp, _) = tokio::time::timeout(WAIT, peer.accept())
-        .await
-        .unwrap()
-        .unwrap();
+    // the announced fingerprint. Other tests' Cores announce on this machine
+    // too and can fill Alpha's lookup slots; a busy device answers the next
+    // announcement, so the phone announces again until answered, as LocalSend does.
+    let tcp = tokio::time::timeout(WAIT, async {
+        loop {
+            tokio::select! {
+                accepted = peer.accept() => break accepted.unwrap().0,
+                () = tokio::time::sleep(Duration::from_secs(1)) => a
+                    .core
+                    .inner
+                    .localsend_heard(&announcement(port, "https"), LOCALHOST),
+            }
+        }
+    })
+    .await
+    .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(phone.server_config().unwrap());
     let mut conn = acceptor.accept(tcp).await.unwrap();
     let mut request = Vec::new();
