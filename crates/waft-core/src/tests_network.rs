@@ -701,7 +701,10 @@ async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
         a.conflict().await;
         a.core.cancel_transfer(&got).unwrap();
         assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
-        assert_eq!(a.core.inner.partial_downloads().await, vec![]);
+        assert_eq!(
+            crate::transfer::store::partials(&a.core.inner.node.inbox).await,
+            vec![]
+        );
     }
     assert_eq!(a.downloaded("note.txt"), b"old");
 
@@ -1188,6 +1191,63 @@ async fn the_same_file_received_again_after_moving_the_first_copy_arrives_whole(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_receives_into_one_folder_never_pick_the_same_name() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    std::fs::write(a.downloads_dir().join("photo.jpg"), "old").unwrap();
+    let mut got = Vec::new();
+    for body in ["one", "two"] {
+        let mut item = b.file(&format!("{body}.jpg"), body.as_bytes());
+        item.name = "photo.jpg".into();
+        let (_, url) = b.share(item).await;
+        let ticket = Offer { ticket: url };
+        got.push(
+            a.core
+                .receive(ticket, ReceiveSink::DownloadDir)
+                .await
+                .unwrap(),
+        );
+    }
+    // Both find "photo.jpg" taken: keep both. The second question waits for
+    // the first answer; were both asked at once, both answers would number
+    // at once and pick the same name.
+    let first = a.conflict().await.transfer;
+    let both = tokio::time::timeout(
+        Duration::from_secs(2),
+        a.wait(|e| match e {
+            CoreEvent::Questions(q) => q
+                .conflicts
+                .iter()
+                .find(|c| c.transfer != first)
+                .map(|c| c.transfer.clone()),
+            _ => None,
+        }),
+    )
+    .await;
+    a.core.resolve_conflict(&first, false).unwrap();
+    let second = match both {
+        Ok(second) => second,
+        Err(_) => a.conflict().await.transfer,
+    };
+    a.core.resolve_conflict(&second, false).unwrap();
+    for id in &got {
+        a.until(|c| {
+            c.history()
+                .iter()
+                .any(|h| &h.id == id && h.outcome == TransferOutcome::Completed)
+        })
+        .await;
+    }
+    let mut saved = [a.downloaded("photo (1).jpg"), a.downloaded("photo (2).jpg")];
+    saved.sort();
+    assert_eq!(saved, [b"one".to_vec(), b"two".to_vec()]);
+    assert_eq!(a.downloaded("photo.jpg"), b"old");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_browser_receive_streams_each_file_into_the_sink() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
@@ -1271,7 +1331,9 @@ async fn an_online_contact_sees_a_new_name_at_once() {
 
     // Also once both have dialed each other again after a restart.
     let b = b.restart().await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let a_id = a.id();
+    b.until(|core| contact_of(core, &a_id).is_some_and(|c| c.online))
+        .await;
     let patch = SettingsPatch {
         device_name: Some("Again".into()),
         ..Default::default()
@@ -2985,7 +3047,10 @@ async fn either_side_can_cancel_mid_way() {
     );
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
     assert!(!a.platform.downloads.path().join("one.bin").exists());
-    assert_eq!(a.core.inner.partial_downloads().await, vec![]);
+    assert_eq!(
+        crate::transfer::store::partials(&a.core.inner.node.inbox).await,
+        vec![]
+    );
 
     // The sender cancels: the receiver's download ends without a file.
     let item = b.big_file("two.bin", 128);
@@ -3072,7 +3137,7 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
 
-    let kept = a.core.inner.partial_downloads().await;
+    let kept = crate::transfer::store::partials(&a.core.inner.node.inbox).await;
     assert_eq!(kept.len(), 1, "the partial download is kept");
     let have = a
         .core
@@ -4108,7 +4173,10 @@ async fn two_own_holders_keep_a_copy_each_and_deliver_once() {
     // Back on, the first holder hears it ended and drops its copy, unoffered.
     let h1 = h1.restart().await;
     h1.until(|core| core.inner.held.list().is_empty()).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Any offer it began before hearing has ended, on both sides.
+    for d in [&h1, &r] {
+        d.until(|core| !core.busy()).await;
+    }
     assert_eq!(received(&r), 1, "delivered twice");
     let sent = a
         .core
@@ -4337,7 +4405,12 @@ async fn another_of_my_devices_can_take_a_held_send() {
     assert_eq!(held_ended(&a, &phone_id).await, TransferOutcome::Completed);
 
     let phone = phone.restart().await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The holder sees the phone back with nothing left to offer it.
+    h.until(|core| contact_of(core, &phone_id).is_some_and(|c| c.online))
+        .await;
+    for d in [&a, &h, &phone] {
+        d.until(|core| !core.busy()).await;
+    }
     assert_eq!(received(&phone), 0, "delivered twice");
     for d in [a, h, laptop, phone] {
         d.core.shutdown().await;

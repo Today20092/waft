@@ -311,6 +311,27 @@ async fn a_hand_written_client_follows_the_upload_api() {
         .expect("fails at once, not after the idle timeout");
     assert!(matches!(failed, TransferOutcome::Failed { .. }));
 
+    // Accepted, but bigger than the disk: refused up front (403), as the
+    // other carriers refuse it.
+    let vast = json!({ "info": sender_info(), "files": {
+        "v": { "id": "v", "fileName": "vast.bin", "size": u64::MAX / 2, "fileType": "application/octet-stream" }
+    }});
+    let asked = {
+        let (server, body) = (server.clone(), vast.to_string());
+        tokio::spawn(async move {
+            let (status, _) = raw_post(&phone, &server, port, prepare, body.as_bytes()).await;
+            (phone, status)
+        })
+    };
+    let offer = next_offer(&mut b).await;
+    b.core.respond_to_offer(&offer.id, true).unwrap();
+    let (phone, status) = asked.await.unwrap();
+    assert_eq!(status, 403);
+    assert!(matches!(
+        b.finished(&offer.id).await,
+        TransferOutcome::Failed { error } if error.to_string().contains("not enough free space")
+    ));
+
     // A folder arrives as relative names, verified, into the Download folder.
     let digest = |data: &[u8]| {
         use sha2::Digest;
