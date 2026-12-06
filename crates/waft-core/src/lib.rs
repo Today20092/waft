@@ -236,7 +236,7 @@ impl Core {
     /// per-Recipient state; offline Contacts wait in the Outbox instead. A
     /// `Link` or `Wormhole` Recipient must be the only one.
     pub async fn send(&self, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<Sent> {
-        self.inner.send_or_queue(items, to).await
+        self.inner.send_or_queue(items, to, None).await
     }
 
     /// One Recipient that is reachable now: the Transfer's id.
@@ -299,7 +299,7 @@ impl Core {
     pub fn accept_offer_into(&self, id: &TransferId, folder: String) -> Result<()> {
         let _rt = self.rt();
         if folder.is_empty() {
-            return Err(CoreError::invalid("no folder"));
+            return Err(CoreError::invalid("Choose a folder to save into"));
         }
         let sink = ReceiveSink::Directory { path: folder };
         self.inner.transfers.respond_into(id, sink)
@@ -426,7 +426,7 @@ impl Core {
     pub(crate) fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
         let _rt = self.rt();
         self.inner.usable_contact(&contact)?;
-        let entry = self.inner.outbox.enqueue(contact, items)?;
+        let entry = self.inner.outbox.enqueue(contact, items, None)?;
         // Delivery runs on presence changes; re-announce so an online contact gets it now.
         self.inner
             .events
@@ -527,7 +527,7 @@ impl Core {
             return Err(CoreError::invalid("only sent rows can be sent again"));
         }
         self.inner
-            .send_or_queue(entry.sources, entry.recipients)
+            .send_or_queue(entry.sources, entry.recipients, None)
             .await
     }
 

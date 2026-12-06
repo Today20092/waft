@@ -4723,11 +4723,25 @@ async fn declining_a_drop_folder_pauses_it_and_one_off_sends_still_ask() {
     a.core.respond_to_offer(&offer.id, true).unwrap();
     assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
 
+    // An entry queued for it waits too, and goes once it is tried again.
+    let item = b.file("queued.txt", b"queued");
+    (b.core.inner.outbox)
+        .enqueue(a.id(), vec![item], Some(id.clone()))
+        .unwrap();
+    (b.core.inner.events).emit(CoreEvent::Contacts(b.core.contacts()));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(b.core.outbox()[0].state, OutboxState::Queued);
+
     // Tried again: what was saved meanwhile goes, and it asks again.
     b.core.resume_drop_folder(&id).unwrap();
-    let offer = offered(&mut a).await;
-    assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
-    assert_eq!(offer.items[0].name, "two.txt");
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let offer = offered(&mut a).await;
+        assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
+        names.push(offer.items[0].name.clone());
+    }
+    names.sort();
+    assert_eq!(names, ["queued.txt", "two.txt"]);
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -4761,6 +4775,32 @@ async fn stopping_an_accepted_drop_folder_makes_it_ask_again() {
             .accepted_drop_folders
             .is_empty()
     );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
+    let (mut a, mut b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+
+    // Two prompts left open fill this sender's place; the third is refused
+    // without anyone saying no.
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+        offered(&mut a).await;
+    }
+    std::fs::write(dir.join("three.txt"), b"three").unwrap();
+    b.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            change: TransferChange::Finished { outcome },
+            ..
+        }) => Some(outcome.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(!b.core.drop_folders()[0].declined);
 
     a.core.shutdown().await;
     b.core.shutdown().await;

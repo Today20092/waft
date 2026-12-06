@@ -28,7 +28,7 @@ export interface IncomingRequest {
 }
 
 /** The sheet's title for `request`. */
-export function useRequestTitle(request: IncomingRequest | null) {
+function useRequestTitle(request: IncomingRequest | null) {
 	const { t } = useTranslation()
 	const name = request?.sender.name ?? ''
 	if (request?.insteadOf)

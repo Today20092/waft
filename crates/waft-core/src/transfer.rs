@@ -738,10 +738,12 @@ impl Inner {
 
     /// [`Self::send`] to the Recipients reachable now; each offline Contact
     /// gets an Outbox entry instead. Nothing is queued if the send can't start.
+    /// `drop_folder`: the Drop folder it comes from, which its offers name.
     pub(crate) async fn send_or_queue(
         self: &Arc<Self>,
         items: Vec<SendItem>,
         to: Vec<Recipient>,
+        drop_folder: Option<crate::wire::DropTag>,
     ) -> Result<crate::Sent> {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
@@ -769,7 +771,9 @@ impl Inner {
             None
         } else {
             self.peers_of(&now)?;
-            Some(Arc::new(self.import(&items).await?))
+            let mut content = self.import(&items).await?;
+            content.drop_folder = drop_folder.clone();
+            Some(Arc::new(content))
         };
         // Started first: if it can't start, nothing is queued either.
         let transfer = content
@@ -777,7 +781,10 @@ impl Inner {
             .transpose()?;
         let queued = offline
             .into_iter()
-            .map(|contact| self.outbox.enqueue(contact, items.clone()))
+            .map(|contact| {
+                let folder = drop_folder.as_ref().map(|t| t.id.clone());
+                self.outbox.enqueue(contact, items.clone(), folder)
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok(crate::Sent { transfer, queued })
     }
@@ -816,10 +823,6 @@ impl Inner {
                     let ended = inner
                         .deliver(task_id, content, recipient.clone(), cancel, report)
                         .await;
-                    let drop_folder = content.drop_folder.as_ref().map(|t| t.id.clone());
-                    if let (Ok(End::Declined), Some(folder)) = (&ended, &drop_folder) {
-                        inner.drop_folders.declined(folder);
-                    }
                     let Recipient::Contact { id } = &recipient else {
                         return ended;
                     };
@@ -827,7 +830,11 @@ impl Inner {
                         Err(End::Unreachable(error)) if queue_unreachable => {
                             let entry = inner
                                 .outbox
-                                .enqueue_from(id.clone(), items.clone(), drop_folder)
+                                .enqueue(
+                                    id.clone(),
+                                    items.clone(),
+                                    content.drop_folder.as_ref().map(|t| t.id.clone()),
+                                )
                                 .map_err(|e| {
                                     log::warn!("couldn't queue an unreachable send: {e}");
                                     End::Failed(error)
@@ -1308,16 +1315,26 @@ impl Inner {
         };
         let held_at = held_root.as_deref();
         let left = &left;
-        let carry = |sink: Option<ReceiveSink>, cancel| async move {
+        let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
+            let asked_drop = approving.is_some();
             if let (Some(sink), Some(tag), Recipient::Contact { id }) = (&sink, approving, &from) {
                 self.accept_drop_folder(id, tag, sink.clone());
             }
             let Some(sink) = sink else {
+                let gone = left.load(std::sync::atomic::Ordering::Relaxed);
                 // A holder that stopped waiting offers it again: no row each time.
-                if held_at.is_some() && left.load(std::sync::atomic::Ordering::Relaxed) {
+                if held_at.is_some() && gone {
                     self.history.forget(id);
                 }
-                let _ = wire::write(&mut send, &Reply::Refused).await;
+                // A person's no to a Drop folder pauses it; a sender that
+                // names one understands the reply (#159).
+                let said_no = asked_drop && !gone && !*cancel.borrow();
+                let reply = if said_no {
+                    Reply::Declined
+                } else {
+                    Reply::Refused
+                };
+                let _ = wire::write(&mut send, &reply).await;
                 return End::Cancelled;
             };
             let end = match wire::write(&mut send, &Reply::Accepted).await {

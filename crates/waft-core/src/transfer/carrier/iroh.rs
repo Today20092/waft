@@ -89,6 +89,14 @@ impl Inner {
         {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(End::Declined),
+            Reply::Declined => {
+                if let Some(tag) = &content.drop_folder
+                    && let Err(e) = self.drop_folders.set_declined(&tag.id, true)
+                {
+                    log::warn!("couldn't pause a declined Drop folder: {e}");
+                }
+                return Ok(End::Declined);
+            }
             other => return Err(receiver_stopped(other).into()),
         }
         report.report(Step::Transferring);

@@ -95,9 +95,9 @@ impl DropFolders {
             .map(DropFolder::tag)
     }
 
-    /// The receiver said no to a send from `id`: pause it.
-    pub(crate) fn declined(&self, id: &str) {
-        let _ = self.set_declined(id, true);
+    /// Whether its receiver said no, so nothing goes until it is resumed.
+    pub(crate) fn is_declined(&self, id: &str) -> bool {
+        lock(&self.list).iter().any(|f| f.id == id && f.declined)
     }
 
     pub(crate) fn set_declined(&self, id: &str, declined: bool) -> Result<()> {
@@ -199,34 +199,15 @@ impl Inner {
 
     /// Stops accepting `contact`'s Drop folder `id`: its next send asks again.
     pub(crate) fn stop_drop_folder(&self, contact: &ContactId, id: &str) -> Result<()> {
-        let known = self
-            .contacts
-            .get(contact)
-            .is_some_and(|c| c.accepted_drop_folders.iter().any(|a| a.id == id));
-        if !known {
+        let mut removed = false;
+        self.contacts.update(contact, |c| {
+            let before = c.accepted_drop_folders.len();
+            c.accepted_drop_folders.retain(|a| a.id != id);
+            removed = c.accepted_drop_folders.len() != before;
+        })?;
+        if !removed {
             return Err(CoreError::not_found("drop folder"));
         }
-        self.contacts
-            .update(contact, |c| c.accepted_drop_folders.retain(|a| a.id != id))
-    }
-
-    /// Sends files settled in `folder`, or queues them while its contact is
-    /// offline; either way its offer names the folder.
-    #[cfg(not(target_family = "wasm"))]
-    async fn send_drop(self: &Arc<Self>, folder: &DropFolder, paths: Vec<String>) -> Result<()> {
-        let items = self.describe(paths).await?;
-        let contact = &folder.contact;
-        if !self.usable_contact(contact)?.online {
-            self.outbox
-                .enqueue_from(contact.clone(), items, Some(folder.id.clone()))?;
-            return Ok(());
-        }
-        let mut content = self.import(&items).await?;
-        content.drop_folder = Some(folder.tag());
-        let to = vec![crate::Recipient::Contact {
-            id: contact.clone(),
-        }];
-        self.send_imported(Arc::new(content), items, to, true)?;
         Ok(())
     }
 }
@@ -289,8 +270,18 @@ mod watch {
                     continue;
                 }
                 let inner = inner.clone();
+                let to = vec![crate::Recipient::Contact {
+                    id: folder.contact.clone(),
+                }];
                 n0_future::task::spawn(async move {
-                    if let Err(e) = inner.send_drop(&folder, ready).await {
+                    let sent = match inner.describe(ready).await {
+                        Ok(items) => inner
+                            .send_or_queue(items, to, Some(folder.tag()))
+                            .await
+                            .map(drop),
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = sent {
                         tracing::warn!("drop folder send: {e}");
                     }
                 });

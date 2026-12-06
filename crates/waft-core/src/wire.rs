@@ -247,16 +247,35 @@ impl From<UncheckedDropTag> for DropTag {
 pub(crate) enum Reply {
     Hello(Profile),
     Refused,
-    PairHello { pake: Vec<u8> },
-    Reveal { pake: Vec<u8>, proof: [u8; 32] },
-    Confirm { proof: [u8; 32], profile: Profile },
-    Paired { accepted: bool },
+    /// The person said no to an offer from a Drop folder; sent only to an
+    /// offer that named one, so older senders never see it (#159).
+    Declined,
+    PairHello {
+        pake: Vec<u8>,
+    },
+    Reveal {
+        pake: Vec<u8>,
+        proof: [u8; 32],
+    },
+    Confirm {
+        proof: [u8; 32],
+        profile: Profile,
+    },
+    Paired {
+        accepted: bool,
+    },
     Located(EndpointAddr),
     Accepted,
-    Progress { done: u64 },
+    Progress {
+        done: u64,
+    },
     Done,
-    Failed { reason: String },
-    MyDeviceAnswer { confirmed: bool },
+    Failed {
+        reason: String,
+    },
+    MyDeviceAnswer {
+        confirmed: bool,
+    },
 }
 
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
