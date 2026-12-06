@@ -51,6 +51,9 @@ export const commands = {
 	removeDropFolder: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("remove_drop_folder", { id }, options)),
 	resumeDropFolder: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resume_drop_folder", { id }, options)),
 	stopDropFolder: (contact: ContactId, id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("stop_drop_folder", { contact, id }, options)),
+	setDropFolderPaused: (id: string, paused: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_drop_folder_paused", { id, paused }, options)),
+	listDropFolderPending: (options?: InvokeOptions) => __TAURI_INVOKE<PendingDropFile[]>("list_drop_folder_pending", undefined, options),
+	unsendDropFile: (folder: string, path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("unsend_drop_file", { folder, path }, options)),
 	acceptOfferInto: (id: TransferId, folder: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("accept_offer_into", { id, folder }, options)),
 	resend: (id: TransferId, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id }, options)),
 	/**
@@ -315,7 +318,12 @@ export type CoreEvent_Deserialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Deserialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "dropFolders"; data: DropFolder_Deserialize[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
+{ kind: "nearbyUnavailable"; data?: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Deserialize[] } | { kind: "dropFolders"; data: DropFolder_Deserialize[] } | 
+/**
+ *  New Drop folder files waiting a moment before they go, which
+ *  `unsend_drop_file` can still skip.
+ */
+{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Deserialize[] } | { kind: "settings"; data: Settings_Deserialize } | 
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -349,7 +357,12 @@ export type CoreEvent_Serialize =
  */
 { kind: "pairWaiting"; data: PairWaiting } | { kind: "nearby"; data: NearbyDevice_Serialize[] } | 
 /**  Why Nearby can't run here; `None` once it runs again. */
-{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "dropFolders"; data: DropFolder_Serialize[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
+{ kind: "nearbyUnavailable"; data: NearbyUnavailable | null } | { kind: "outbox"; data: OutboxEntry_Serialize[] } | { kind: "dropFolders"; data: DropFolder_Serialize[] } | 
+/**
+ *  New Drop folder files waiting a moment before they go, which
+ *  `unsend_drop_file` can still skip.
+ */
+{ kind: "dropFolderPending"; data: PendingDropFile[] } | { kind: "history"; data: HistoryEntry_Serialize[] } | { kind: "settings"; data: Settings_Serialize } | 
 /**
  *  What this device holds for others changed: admitted, delivered,
  *  dropped or expired. Usage and the limit come from `holding`.
@@ -417,6 +430,8 @@ export type DropFolder_Deserialize = {
 	contact: ContactId,
 	/**  The receiver said no: nothing goes until [`crate::Core::resume_drop_folder`]. */
 	declined?: boolean,
+	/**  Its owner paused it: nothing goes, and files saved meanwhile go on resume. */
+	paused?: boolean,
 };
 
 /**  A folder whose new files are sent to `contact` once they stop changing. */
@@ -427,6 +442,8 @@ export type DropFolder_Serialize = {
 	contact: ContactId,
 	/**  The receiver said no: nothing goes until [`crate::Core::resume_drop_folder`]. */
 	declined: boolean,
+	/**  Its owner paused it: nothing goes, and files saved meanwhile go on resume. */
+	paused: boolean,
 };
 
 /**
@@ -911,6 +928,15 @@ export type PairRequest_Serialize = {
 export type PairWaiting = {
 	deviceId: string,
 	code: string,
+};
+
+/**  A new file a Drop folder sends once its unsend delay ends, unless unsent. */
+export type PendingDropFile = {
+	/**  The Drop folder's id. */
+	folder: string,
+	path: string,
+	/**  Its file name, for "Sending report.pdf to Sara". */
+	name: string,
 };
 
 export type Permission = "notifications" | "localNetwork";

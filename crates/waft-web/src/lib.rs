@@ -475,6 +475,15 @@ impl WaftCore {
                     &from_js::<ContactId>(arg("contact"))?,
                     &from_js::<String>(arg("id"))?,
                 )),
+                "set_drop_folder_paused" => settle(core.set_drop_folder_paused(
+                    &from_js::<String>(arg("id"))?,
+                    from_js::<bool>(arg("paused"))?,
+                )),
+                "list_drop_folder_pending" => settle(Ok(core.drop_folder_pending())),
+                "unsend_drop_file" => settle(core.unsend_drop_file(
+                    &from_js::<String>(arg("folder"))?,
+                    &from_js::<String>(arg("path"))?,
+                )),
                 "accept_offer_into" => settle(core.accept_offer_into(
                     &from_js::<TransferId>(arg("id"))?,
                     from_js::<String>(arg("folder"))?,

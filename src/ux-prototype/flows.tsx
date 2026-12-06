@@ -1531,13 +1531,14 @@ export const flows: Flow[] = [
 							onAdd={() => {}}
 							onRemove={() => {}}
 							onResume={() => {}}
+							onPause={() => {}}
 						/>
 					</ScreenShell>
 				),
 			},
 			{
 				id: 'watching',
-				label: 'Watching a folder',
+				label: 'Up to date',
 				screen: (
 					<ScreenShell title="Sara" nav="contacts">
 						<DropFolderSection
@@ -1546,6 +1547,76 @@ export const flows: Flow[] = [
 							onAdd={() => {}}
 							onRemove={() => {}}
 							onResume={() => {}}
+							onPause={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'sending',
+				label: 'Sending, with Unsend',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<DropFolderSection
+							name="Sara"
+							folders={[
+								{
+									id: 'scans',
+									path: '~/Documents/Scans',
+									pending: [
+										{
+											path: '~/Documents/Scans/report.pdf',
+											name: 'report.pdf',
+										},
+										{
+											path: '~/Documents/Scans/receipt.jpg',
+											name: 'receipt.jpg',
+										},
+										{
+											path: '~/Documents/Scans/invoice.pdf',
+											name: 'invoice.pdf',
+										},
+									],
+								},
+							]}
+							onAdd={() => {}}
+							onRemove={() => {}}
+							onResume={() => {}}
+							onPause={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'paused',
+				label: 'Paused',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<DropFolderSection
+							name="Sara"
+							folders={[
+								{ id: 'scans', path: '~/Documents/Scans', paused: true },
+							]}
+							onAdd={() => {}}
+							onRemove={() => {}}
+							onResume={() => {}}
+							onPause={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'holding',
+				label: 'Waiting for the receiver',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<DropFolderSection
+							name="Sara"
+							folders={[{ id: 'scans', path: '~/Documents/Scans', holding: 3 }]}
+							onAdd={() => {}}
+							onRemove={() => {}}
+							onResume={() => {}}
+							onPause={() => {}}
 						/>
 					</ScreenShell>
 				),
@@ -1563,6 +1634,7 @@ export const flows: Flow[] = [
 							onAdd={() => {}}
 							onRemove={() => {}}
 							onResume={() => {}}
+							onPause={() => {}}
 						/>
 					</ScreenShell>
 				),

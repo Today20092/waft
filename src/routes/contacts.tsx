@@ -19,8 +19,10 @@ import {
 	errorMessage,
 	useClient,
 	useContacts,
+	useDropFolderPending,
 	useDropFolders,
 	useMyDevice,
+	useOutbox,
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
@@ -267,9 +269,17 @@ export function ContactDetailPage({
 	const [removing, setRemoving] = useState(false)
 	const [confirmBlock, setConfirmBlock] = useState(false)
 	const [confirmRemove, setConfirmRemove] = useState(false)
-	const dropFolders = useDropFolders().data?.filter(
-		(f) => f.contact === device.id
-	)
+	const pending = useDropFolderPending().data ?? []
+	const outbox = useOutbox().data ?? []
+	const dropFolders = useDropFolders()
+		.data?.filter((f) => f.contact === device.id)
+		.map((f) => ({
+			...f,
+			pending: pending.filter((p) => p.folder === f.id),
+			holding: outbox
+				.filter((e) => e.dropFolder === f.id)
+				.reduce((n, e) => n + e.items.length, 0),
+		}))
 	const addDropFolder = async () => {
 		const path = await client.pickFolder().catch(fail)
 		if (path) await client.addDropFolder(device.id, path).catch(fail)
@@ -420,6 +430,9 @@ export function ContactDetailPage({
 					onAdd={() => void addDropFolder()}
 					onRemove={(id) => void client.removeDropFolder(id).catch(fail)}
 					onResume={(id) => void client.resumeDropFolder(id).catch(fail)}
+					onPause={(id, paused) =>
+						void client.setDropFolderPaused(id, paused).catch(fail)
+					}
 				/>
 			)}
 			{device.acceptedDropFolders.length > 0 && (

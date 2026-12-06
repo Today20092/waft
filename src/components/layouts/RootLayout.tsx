@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { CorePrompts } from '@/components/sections/CorePrompts'
 import { CrashPrompt } from '@/components/sections/CrashPrompt'
+import { DropFolderNotices } from '@/components/sections/DropFolderNotices'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { FeedbackProvider } from '@/components/sections/FeedbackSheet'
 import { SetupSheet } from '@/components/sections/SetupSheet'
@@ -64,6 +65,7 @@ export function RootLayout() {
 						<MotionConfig transition={spring.snappy} reducedMotion="user">
 							<FeedbackProvider>
 								<CorePrompts />
+								<DropFolderNotices />
 								{!setupShowing && <CrashPrompt />}
 								{!setupShowing && <UsageConsent />}
 								<ExternalLinks />

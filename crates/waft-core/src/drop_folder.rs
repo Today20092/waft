@@ -9,6 +9,9 @@
 //!
 //! What each folder has sent is kept (#160), so files saved while Waft was
 //! closed go on the next start, and nothing goes twice.
+//!
+//! New files wait a moment before they go, so a mistake can be unsent, and the
+//! owner can pause a folder (#161).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,6 +56,9 @@ pub struct DropFolder {
     /// The receiver said no: nothing goes until [`crate::Core::resume_drop_folder`].
     #[serde(default)]
     pub declined: bool,
+    /// Its owner paused it: nothing goes, and files saved meanwhile go on resume.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 impl DropFolder {
@@ -66,6 +72,17 @@ impl DropFolder {
                 .map_or_else(|| self.path.clone(), |n| n.to_string_lossy().into_owned()),
         }
     }
+}
+
+/// A new file a Drop folder sends once its unsend delay ends, unless unsent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDropFile {
+    /// The Drop folder's id.
+    pub folder: String,
+    pub path: String,
+    /// Its file name, for "Sending report.pdf to Sara".
+    pub name: String,
 }
 
 /// A contact's Drop folder this device said yes to; its sends save into `save_to`.
@@ -84,6 +101,9 @@ pub(crate) struct DropFolders {
     list: Mutex<Vec<DropFolder>>,
     /// Each folder's [`SentRecord`], by folder id.
     sent: Mutex<HashMap<String, SentRecord>>,
+    /// Files waiting out their unsend delay; not kept, as the watcher finds
+    /// them again after a restart.
+    pending: Mutex<Vec<PendingDropFile>>,
 }
 
 impl DropFolders {
@@ -91,6 +111,7 @@ impl DropFolders {
         Self {
             list: Mutex::new(load_json(storage.as_ref(), KEY)),
             sent: Mutex::new(load_json(storage.as_ref(), SENT_KEY)),
+            pending: Mutex::default(),
             storage,
             events,
         }
@@ -135,18 +156,56 @@ impl DropFolders {
             .map(DropFolder::tag)
     }
 
-    /// Whether its receiver said no, so nothing goes until it is resumed.
-    pub(crate) fn is_declined(&self, id: &str) -> bool {
-        lock(&self.list).iter().any(|f| f.id == id && f.declined)
+    /// Whether its receiver said no or its owner paused it, so nothing goes.
+    pub(crate) fn is_stopped(&self, id: &str) -> bool {
+        lock(&self.list)
+            .iter()
+            .any(|f| f.id == id && (f.declined || f.paused))
     }
 
-    pub(crate) fn set_declined(&self, id: &str, declined: bool) -> Result<()> {
+    fn edit(&self, id: &str, f: impl FnOnce(&mut DropFolder)) -> Result<()> {
         self.change(|list| {
             let folder = list
                 .iter_mut()
                 .find(|f| f.id == id)
                 .ok_or_else(|| CoreError::not_found("drop folder"))?;
-            folder.declined = declined;
+            f(folder);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn set_declined(&self, id: &str, declined: bool) -> Result<()> {
+        self.edit(id, |f| f.declined = declined)
+    }
+
+    pub(crate) fn set_paused(&self, id: &str, paused: bool) -> Result<()> {
+        self.edit(id, |f| f.paused = paused)
+    }
+
+    pub(crate) fn pending(&self) -> Vec<PendingDropFile> {
+        lock(&self.pending).clone()
+    }
+
+    /// Changes the waiting files and, if that changed them, tells the UI.
+    fn pending_change<T>(&self, f: impl FnOnce(&mut Vec<PendingDropFile>) -> T) -> T {
+        let mut pending = lock(&self.pending);
+        let before = pending.clone();
+        let out = f(&mut pending);
+        if *pending != before {
+            self.events
+                .emit(CoreEvent::DropFolderPending(pending.clone()));
+        }
+        out
+    }
+
+    /// Skips a waiting file: it stays in the folder, and goes again only once edited.
+    pub(crate) fn unsend(&self, folder: &str, path: &str) -> Result<()> {
+        self.pending_change(|pending| {
+            let before = pending.len();
+            pending.retain(|p| !(p.folder == folder && p.path == path));
+            if pending.len() == before {
+                return Err(CoreError::not_found("waiting file"));
+            }
             Ok(())
         })
     }
@@ -189,6 +248,7 @@ impl Inner {
             path,
             contact: contact.clone(),
             declined: false,
+            paused: false,
         };
         self.drop_folders.change(|list| {
             list.push(folder.clone());
@@ -272,20 +332,58 @@ mod watch {
     use std::sync::Weak;
     use std::time::{Duration, Instant, SystemTime};
 
-    use super::{Sent, SentRecord};
+    use super::{PendingDropFile, Sent, SentRecord};
     use crate::Inner;
 
     /// How long a file's size and modified time must hold before it goes.
     const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 800 } else { 3000 });
     const TICK: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 1000 });
+    /// How long a new file waits, so it can be unsent.
+    const UNSEND: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 10_000 });
 
     type Stamp = (u64, SystemTime);
 
     struct Watched {
-        /// Each file as it was last sent, or when watching began; kept in storage.
+        /// Each file as it was last sent, or when watching began.
         sent: SentRecord,
+        /// `sent` as last kept in storage, without the files still waiting;
+        /// `None` until kept once, so a new starting record is always saved.
+        saved: Option<SentRecord>,
         /// Files changed since, with when their current stamp was first seen.
         changing: HashMap<PathBuf, (Stamp, Instant)>,
+        /// New files waiting out [`UNSEND`].
+        waiting: HashMap<PathBuf, Waiting>,
+    }
+
+    struct Waiting {
+        /// When it goes.
+        at: Instant,
+        /// Its record entry before, put back if it doesn't go.
+        before: Option<Sent>,
+        /// Shown in the UI's list, from which Unsend takes it.
+        listed: bool,
+    }
+
+    impl Watched {
+        /// `sent` without the files still waiting, so they go after a restart.
+        fn to_keep(&self) -> SentRecord {
+            let mut keep = self.sent.clone();
+            for (path, w) in &self.waiting {
+                put_back(&mut keep, path, w.before.clone());
+            }
+            keep
+        }
+    }
+
+    fn put_back(record: &mut SentRecord, path: &Path, before: Option<Sent>) {
+        match before {
+            Some(entry) => record.insert(path.to_owned(), entry),
+            None => record.remove(path),
+        };
+    }
+
+    fn lossy(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
     }
 
     /// Polls every Drop folder, and sends what settled in one tick as one send.
@@ -298,31 +396,39 @@ mod watch {
             let Some(inner) = inner.upgrade() else { return };
             let folders = inner.drop_folders.list();
             watched.retain(|id, _| folders.iter().any(|f| &f.id == id));
+            (inner.drop_folders).pending_change(|pending| {
+                pending.retain(|p| folders.iter().any(|f| f.id == p.folder));
+            });
             // Paused ones keep their state, so files saved meanwhile go on resume.
-            for folder in folders.into_iter().filter(|f| !f.declined) {
+            for folder in folders {
+                if folder.declined || folder.paused {
+                    // Waiting files restart their delay on resume, so they can
+                    // still be unsent once their notice shows again.
+                    if let Some(state) = watched.get_mut(&folder.id) {
+                        let at = Instant::now() + UNSEND;
+                        state.waiting.values_mut().for_each(|w| w.at = at);
+                    }
+                    continue;
+                }
                 // An unreadable folder (a drive unplugged) waits until it is back.
                 let Some(files) = scan(Path::new(&folder.path)) else {
                     continue;
                 };
                 // From the kept record, so files saved while Waft was closed go now.
                 let state = watched.entry(folder.id.clone()).or_insert_with(|| {
-                    let sent = inner.drop_folders.sent(&folder.id).unwrap_or_else(|| {
-                        // A folder added before records were kept: start from now.
-                        let sent = baseline(files.clone());
-                        if let Err(e) = inner.drop_folders.save_sent(&folder.id, sent.clone()) {
-                            tracing::warn!("couldn't keep a Drop folder's record: {e}");
-                        }
-                        sent
-                    });
+                    let saved = inner.drop_folders.sent(&folder.id);
+                    // A folder added before records were kept: start from now.
+                    let sent = saved.clone().unwrap_or_else(|| baseline(files.clone()));
                     Watched {
+                        saved,
                         sent,
                         changing: HashMap::new(),
+                        waiting: HashMap::new(),
                     }
                 });
                 let present: HashSet<PathBuf> = files.keys().cloned().collect();
                 let ready = settled(state, files, Instant::now());
                 let before = state.sent.clone();
-                let mut new = Vec::new();
                 if !ready.is_empty() {
                     // Hashing reads whole files, so it runs off the async threads.
                     // Only changed files get here: an unchanged stamp skips hashing.
@@ -334,19 +440,30 @@ mod watch {
                     })
                     .await
                     .unwrap_or_default();
-                    new = record(&mut state.sent, hashed, &present);
+                    let now = Instant::now();
+                    for path in record(&mut state.sent, hashed, &present) {
+                        let path = PathBuf::from(path);
+                        // Edited while waiting: it waits again from now.
+                        let at = now + UNSEND;
+                        match state.waiting.get_mut(&path) {
+                            Some(w) => w.at = at,
+                            None => {
+                                let before = before.get(&path).cloned();
+                                let listed = false;
+                                state.waiting.insert(path, Waiting { at, before, listed });
+                            }
+                        }
+                    }
                 }
                 forget_deleted(state, &present);
-                if new.is_empty() && state.sent == before {
-                    continue;
-                }
-                if !new.is_empty() {
+                if let Some(due) = due(&inner, &folder.id, state, &present) {
                     // Awaited here, not spawned: the record is kept only once the
                     // send is started or queued. Import time delays the next scan.
                     let to = vec![crate::Recipient::Contact {
                         id: folder.contact.clone(),
                     }];
-                    let sent = match inner.describe(new).await {
+                    let paths = due.iter().map(|(path, _)| lossy(path)).collect();
+                    let sent = match inner.describe(paths).await {
                         Ok(items) => inner
                             .send_or_queue(items, to, Some(folder.tag()))
                             .await
@@ -356,15 +473,64 @@ mod watch {
                     if let Err(e) = sent {
                         // Unrecorded, so the files settle and go again later.
                         tracing::warn!("drop folder send: {e}");
-                        state.sent = before;
-                        continue;
+                        for (path, entry) in due {
+                            put_back(&mut state.sent, &path, entry);
+                        }
                     }
                 }
-                if let Err(e) = inner.drop_folders.save_sent(&folder.id, state.sent.clone()) {
-                    tracing::warn!("couldn't keep a Drop folder's record: {e}");
+                let keep = state.to_keep();
+                if state.saved.as_ref() != Some(&keep) {
+                    match inner.drop_folders.save_sent(&folder.id, keep.clone()) {
+                        Ok(()) => state.saved = Some(keep),
+                        Err(e) => tracing::warn!("couldn't keep a Drop folder's record: {e}"),
+                    }
                 }
             }
         }
+    }
+
+    /// Lists the folder's new waiting files for the UI, and takes those whose
+    /// delay is over; unsent and deleted ones stop waiting. `None` when none
+    /// is due.
+    fn due(
+        inner: &Inner,
+        folder: &str,
+        state: &mut Watched,
+        present: &HashSet<PathBuf>,
+    ) -> Option<Vec<(PathBuf, Option<Sent>)>> {
+        let now = Instant::now();
+        let waiting = &mut state.waiting;
+        let mut due = Vec::new();
+        inner.drop_folders.pending_change(|pending| {
+            let listed: HashSet<String> = (pending.iter())
+                .filter(|p| p.folder == folder)
+                .map(|p| p.path.clone())
+                .collect();
+            // Unsent once off the list: its record stays, so it goes again
+            // only once edited.
+            waiting.retain(|path, w| {
+                present.contains(path) && (!w.listed || listed.contains(&lossy(path)))
+            });
+            for (path, w) in waiting.iter_mut().filter(|(_, w)| !w.listed) {
+                w.listed = true;
+                pending.push(PendingDropFile {
+                    folder: folder.to_owned(),
+                    path: lossy(path),
+                    name: path
+                        .file_name()
+                        .map_or_else(|| lossy(path), |n| n.to_string_lossy().into_owned()),
+                });
+            }
+            waiting.retain(|path, w| {
+                let go = w.at <= now;
+                if go {
+                    due.push((path.clone(), w.before.take()));
+                }
+                !go
+            });
+            pending.retain(|p| p.folder != folder || waiting.contains_key(Path::new(&p.path)));
+        });
+        (!due.is_empty()).then_some(due)
     }
 
     /// The files whose stamp differs from the record and has held for [`SETTLE`].
@@ -502,7 +668,9 @@ mod watch {
             let t0 = Instant::now();
             let mut state = Watched {
                 sent: SentRecord::new(),
+                saved: None,
                 changing: HashMap::new(),
+                waiting: HashMap::new(),
             };
             let stamp = |size| HashMap::from([(path.clone(), (size, SystemTime::UNIX_EPOCH))]);
             assert!(settled(&mut state, stamp(1), t0).is_empty(), "new: wait");
@@ -547,7 +715,9 @@ mod watch {
             // Both deleted, then the same bytes saved much later: they go again.
             let mut state = Watched {
                 sent,
+                saved: None,
                 changing: HashMap::new(),
+                waiting: HashMap::new(),
             };
             forget_deleted(&mut state, &HashSet::new());
             assert!(state.sent.is_empty(), "deleted files drop out");
@@ -565,6 +735,8 @@ mod watch {
             let mut state = Watched {
                 sent: SentRecord::new(),
                 changing: HashMap::from([(b.clone(), (stamp, Instant::now()))]),
+                saved: None,
+                waiting: HashMap::new(),
             };
             record(
                 &mut state.sent,
