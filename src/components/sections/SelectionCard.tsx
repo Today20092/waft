@@ -7,8 +7,12 @@ import {
 	ImageIcon,
 	MusicNoteIcon,
 	VideoIcon,
+	XIcon,
 } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
+import { useRef, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { useTranslation } from '@/i18n'
 import { cn } from '@/lib/utils'
 
 // Colour-coded type tiles: recognisable at a glance in a short list.
@@ -87,17 +91,36 @@ export interface Item {
 	detail?: string
 }
 
-/** What is being sent or received: count, total, and the first few items. */
+/**
+ * What is being sent or received: count, total, and the first few items.
+ * With `onClear` and `onRemove`, the person can drop all or some of them.
+ */
 export function SelectionCard({
 	title,
 	total,
 	items,
+	onClear,
+	onRemove,
 }: {
 	title: string
 	total: string
 	items: Item[]
+	onClear?: () => void
+	onRemove?: (index: number) => void
 }) {
-	const shown = items.slice(0, 3)
+	const { t } = useTranslation()
+	const [expanded, setExpanded] = useState(false)
+	const shown = expanded ? items : items.slice(0, 3)
+	const hidden = items.length - shown.length
+	const list = useRef<HTMLUListElement>(null)
+	// The pressed × goes with its row: keep keyboard focus on the row that took its place.
+	const removeAt = (i: number) => {
+		onRemove?.(i)
+		requestAnimationFrame(() => {
+			const xs = list.current?.querySelectorAll<HTMLElement>('[data-remove]')
+			xs?.[Math.min(i, xs.length - 1)]?.focus()
+		})
+	}
 	return (
 		<motion.section
 			initial={{ opacity: 0, y: 16, scale: 0.97 }}
@@ -110,12 +133,25 @@ export function SelectionCard({
 					<div className="font-medium text-sm">{title}</div>
 					<div className="text-muted-foreground text-xs">{total}</div>
 				</div>
+				{onClear && (
+					// Words, not a ×: a × here would read as one more row's remove.
+					<Button
+						variant="ghost"
+						size="sm"
+						className="-mr-2 text-muted-foreground"
+						aria-label={t('sendScreen.clear')}
+						onClick={onClear}
+					>
+						{t('sendScreen.clearShort')}
+					</Button>
+				)}
 			</header>
-			<ul className="pb-2">
-				{shown.map(({ name, size, kind, detail }) => {
+			<ul ref={list} className="pb-2">
+				{shown.map(({ name, size, kind, detail }, i) => {
 					return (
 						<li
-							key={name}
+							// biome-ignore lint/suspicious/noArrayIndexKey: names can repeat and rows hold no state
+							key={`${i}:${name}`}
 							className="flex items-center gap-3 px-4 py-1.5 text-sm"
 						>
 							<TypeTile name={name} folder={kind === 'folder'} />
@@ -124,12 +160,34 @@ export function SelectionCard({
 								{detail ? `${detail} · ` : ''}
 								{size}
 							</span>
+							{onRemove && (
+								<Button
+									variant="ghost"
+									size="icon-xl"
+									className="-my-1.5 -mr-2 text-muted-foreground"
+									aria-label={t('sendScreen.removeItem', { name })}
+									data-remove
+									onClick={() => removeAt(i)}
+								>
+									<XIcon />
+								</Button>
+							)}
 						</li>
 					)
 				})}
-				{items.length > shown.length && (
-					<li className="px-4 py-1.5 text-muted-foreground text-xs">
-						+ {items.length - shown.length} more
+				{items.length > 3 && (
+					<li className="px-2">
+						<Button
+							variant="ghost"
+							size="sm"
+							className="text-muted-foreground"
+							aria-expanded={expanded}
+							onClick={() => setExpanded(!expanded)}
+						>
+							{expanded
+								? t('sendScreen.showFewer')
+								: t('sendScreen.more', { count: hidden })}
+						</Button>
 					</li>
 				)}
 			</ul>

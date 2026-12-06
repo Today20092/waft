@@ -67,7 +67,7 @@ export function DropTarget({
 				)}
 			</p>
 			<div className="flex gap-2">
-				<Button size="sm" variant="outline" onClick={onFiles}>
+				<Button size="sm" variant="outline" onClick={onFiles} data-pick-files>
 					{t('sendScreen.files')}
 				</Button>
 				<Button size="sm" variant="outline" onClick={onFolder}>

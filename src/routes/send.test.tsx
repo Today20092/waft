@@ -425,3 +425,88 @@ describe('the Sending screen', () => {
 		expect(cancelOutbox).not.toHaveBeenCalled()
 	})
 })
+
+describe('changing what to send', () => {
+	afterEach(() => {
+		cleanup()
+		vi.restoreAllMocks()
+	})
+
+	const file = (name: string) => ({
+		name,
+		size: 1,
+		source: { kind: 'path', path: name },
+	})
+
+	async function choosing(shell: Partial<WaftClient> = {}) {
+		const client = {
+			onEvent: () => () => {},
+			onExternalItems: () => () => {},
+			listTransfers: async () => [],
+			takeExternalItems: async () => ({
+				items: ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(file),
+				to: null,
+			}),
+			listContacts: async () => [],
+			listNearby: async () => [],
+			listOutbox: async () => [],
+			firewallBlocksWaft: async () => false,
+			...shell,
+		} as unknown as WaftClient
+		render(
+			<MemoryRouter>
+				<CoreProvider client={client}>
+					<TransfersProvider>
+						<SenderProvider>
+							<SendPage />
+						</SenderProvider>
+					</TransfersProvider>
+				</CoreProvider>
+			</MemoryRouter>
+		)
+		await screen.findByText('4 items')
+	}
+
+	it('stops a live link share, which would still serve a removed file', async () => {
+		const cancelTransfer = vi.fn(async (_id: string) => null)
+		await choosing({
+			send: async () => ({ transfer: 'link1', queued: [], missing: [] }),
+			cancelTransfer,
+		} as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'Share a link' }))
+		await act(async () => {})
+		// Closing the drawer (a swipe, or Escape) leaves the link live.
+		fireEvent.keyDown(document.activeElement ?? document.body, {
+			key: 'Escape',
+		})
+		fireEvent.click(await screen.findByRole('button', { name: 'Remove a.txt' }))
+		await act(async () => {})
+		expect(cancelTransfer).toHaveBeenCalledWith('link1')
+	})
+
+	it('removes one item, including those under "more"', async () => {
+		await choosing()
+		expect(button('Remove d.txt')).toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: '+ 1 more' }))
+		fireEvent.click(screen.getByRole('button', { name: 'Remove b.txt' }))
+		expect(screen.getByText('3 items')).toBeTruthy()
+		expect(text(/^b\.txt$/)).toBeNull()
+		expect(text(/^d\.txt$/)).toBeTruthy()
+	})
+
+	it('clears the selection, and Undo brings it back', async () => {
+		const { toastManager } = await import('@/components/ui/toast')
+		const add = vi.spyOn(toastManager, 'add').mockReturnValue('toast')
+		await choosing()
+		fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+		expect(text(/items$/)).toBeNull()
+		const toast = add.mock.calls[0]?.[0]
+		expect(toast?.title).toBe('Selection cleared')
+		act(() =>
+			toast?.actionProps?.onClick?.(
+				{} as Parameters<NonNullable<typeof toast.actionProps.onClick>>[0]
+			)
+		)
+		expect(screen.getByText('4 items')).toBeTruthy()
+	})
+})
