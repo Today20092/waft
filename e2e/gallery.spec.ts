@@ -22,7 +22,7 @@ for (const [view, size] of Object.entries(views)) {
 			const errors = watchConsole(page)
 			await page.setViewportSize(size)
 			await page.goto(`/__ux?view=${view}`)
-			const flowPicker = page.getByLabel('Flow')
+			const flowPicker = page.getByLabel('Flow', { exact: true })
 			await expect(flowPicker).toBeVisible({ timeout: 30_000 })
 			const flows = await flowPicker
 				.locator('option')

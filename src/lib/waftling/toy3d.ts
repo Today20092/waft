@@ -1,0 +1,722 @@
+// The 3D Waftling: the same recipe built as a soft vinyl toy and lit live.
+// Imported lazily, so three.js loads only where a 3D face is on screen.
+import {
+	ACESFilmicToneMapping,
+	BoxGeometry,
+	BufferAttribute,
+	CatmullRomCurve3,
+	CircleGeometry,
+	Color,
+	ConeGeometry,
+	CylinderGeometry,
+	DirectionalLight,
+	DoubleSide,
+	ExtrudeGeometry,
+	Group,
+	HemisphereLight,
+	IcosahedronGeometry,
+	type Material,
+	Mesh,
+	MeshBasicMaterial,
+	MeshPhysicalMaterial,
+	type MeshPhysicalMaterialParameters,
+	MeshStandardMaterial,
+	type Object3D,
+	PCFSoftShadowMap,
+	PerspectiveCamera,
+	Raycaster,
+	Scene,
+	Shape,
+	SphereGeometry,
+	SRGBColorSpace,
+	TorusGeometry,
+	TubeGeometry,
+	Vector3,
+	WebGLRenderer,
+} from 'three'
+import { faceFor, inkFor } from './flat'
+import { animate, type Rig } from './loop'
+import { BODY_COLORS, INK } from './palette'
+import { Body } from './physics'
+import type { Mood, Recipe } from './recipe'
+
+const TAU = Math.PI * 2
+const PI = Math.PI
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
+const C = (hex: string) => new Color(hex)
+/** Filmic tone mapping pales pastels, so 3D bodies start from a richer version of the swatch. */
+function rich(hex: string) {
+	const c = new Color(hex)
+	const o = { h: 0, s: 0, l: 0 }
+	c.getHSL(o, SRGBColorSpace)
+	return c.setHSL(
+		o.h,
+		Math.min(1, o.s * 1.15 + 0.12),
+		o.l * 0.8,
+		SRGBColorSpace
+	)
+}
+const physical = (color: Color, o: MeshPhysicalMaterialParameters = {}) =>
+	new MeshPhysicalMaterial({
+		color,
+		roughness: 0.5,
+		clearcoat: 0.3,
+		clearcoatRoughness: 0.45,
+		...o,
+	})
+
+let unitSphere: SphereGeometry | undefined
+const sphere = () => {
+	unitSphere ??= new SphereGeometry(1, 32, 24)
+	return unitSphere
+}
+// Round lumps for the puff body, spread evenly over the sphere.
+const BUMPS = Array.from({ length: 12 }, (_, i) => {
+	const y = 1 - ((i + 0.5) / 12) * 2
+	const r = Math.sqrt(1 - y * y)
+	const a = i * 2.39996
+	return [r * Math.cos(a), y, r * Math.sin(a)] as const
+})
+
+function heart(k: number) {
+	const s = new Shape()
+	s.moveTo(0, -7 * k)
+	s.bezierCurveTo(-10 * k, 0, -9 * k, 9 * k, -3.5 * k, 8 * k)
+	s.bezierCurveTo(-1.5 * k, 7.6 * k, 0, 6 * k, 0, 4.5 * k)
+	s.bezierCurveTo(0, 6 * k, 1.5 * k, 7.6 * k, 3.5 * k, 8 * k)
+	s.bezierCurveTo(9 * k, 9 * k, 10 * k, 0, 0, -7 * k)
+	return s
+}
+
+type Uniforms = { uT: { value: number }; uW: { value: number } }
+type Toy = Group & { userData: { eyes: Group[]; extra: Group | null } }
+
+function bodyGeometry(kind: Recipe['body']) {
+	const geo = new SphereGeometry(1, 112, 84)
+	const p = geo.attributes.position
+	const v = new Vector3()
+	for (let i = 0; i < p.count; i++) {
+		v.fromBufferAttribute(p, i)
+		let { x, y, z } = v
+		if (kind === 'puff') {
+			let f = 1
+			for (const b of BUMPS) {
+				const d = x * b[0] + y * b[1] + z * b[2]
+				if (d > 0.62) {
+					const u = (d - 0.62) / 0.38
+					f += 0.075 * u * u * (3 - 2 * u)
+				}
+			}
+			x *= f
+			y *= f * 0.95
+			z *= f
+		} else if (kind === 'bean') {
+			const q = (e: number) => Math.sign(e) * Math.abs(e) ** 0.62
+			x = q(x) * 0.9
+			y = q(y) * 1.08
+			z = q(z) * 0.86
+		} else if (kind === 'drop') {
+			if (y > 0) {
+				const k = 1 - 0.6 * y * y
+				x *= k
+				z *= k
+				y += 0.6 * y ** 4
+			}
+		} else if (kind === 'mochi') {
+			x *= 1.3
+			z *= 1.12
+			y *= 0.84
+			if (y < -0.45) y = -0.45 + (y + 0.45) * 0.25
+		} else {
+			const f =
+				1 +
+				0.07 * Math.sin(2 * x + 3 * y + 1) +
+				0.05 * Math.sin(3 * z - 2 * y + 2)
+			x *= f
+			y *= f
+			z *= f * 0.95
+		}
+		p.setXYZ(i, x, y, z)
+	}
+	geo.computeBoundingBox()
+	geo.translate(0, -(geo.boundingBox?.min.y ?? -1), 0)
+	geo.computeBoundingBox()
+	geo.computeVertexNormals()
+	return geo
+}
+
+function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
+	const S = sphere()
+	const G = new Group() as Toy
+	const col = rich(BODY_COLORS[r.color])
+	const geo = bodyGeometry(r.body)
+	const H = geo.boundingBox?.max.y ?? 2
+	// Lighter on top, a touch deeper underneath, like light through soft vinyl.
+	const light = col.clone().lerp(C(INK.white), 0.22)
+	const deep = col.clone().lerp(C(INK.deep), 0.16)
+	const p = geo.attributes.position
+	const colors = new Float32Array(p.count * 3)
+	const tc = new Color()
+	for (let i = 0; i < p.count; i++) {
+		const h = p.getY(i) / H
+		tc.copy(deep)
+			.lerp(col, Math.min(1, h * 1.7))
+			.lerp(light, Math.max(0, h - 0.62) * 1.8)
+		colors.set([tc.r, tc.g, tc.b], i * 3)
+	}
+	geo.setAttribute('color', new BufferAttribute(colors, 3))
+	const skin = new MeshPhysicalMaterial({
+		vertexColors: true,
+		roughness: 0.5,
+		clearcoat: 0.25,
+		clearcoatRoughness: 0.45,
+		sheen: 0.3,
+		sheenRoughness: 0.6,
+		sheenColor: light,
+		emissive: col.clone().multiplyScalar(0.14),
+	})
+	// Jelly: the body sways in the shader after a landing.
+	skin.onBeforeCompile = (sh) => {
+		sh.uniforms.uT = U.uT
+		sh.uniforms.uW = U.uW
+		sh.vertexShader = `uniform float uT;uniform float uW;\n${sh.vertexShader.replace(
+			'#include <begin_vertex>',
+			'#include <begin_vertex>\nfloat hh=position.y;transformed.x+=sin(hh*5.0+uT*14.0)*uW*hh;transformed.z+=cos(hh*4.0+uT*11.0)*uW*hh*.7;'
+		)}`
+	}
+	const body = new Mesh(geo, skin)
+	G.add(body)
+	body.updateMatrixWorld()
+
+	const ray = new Raycaster()
+	const front = (x: number, y: number) => {
+		ray.set(new Vector3(x, y, 6), new Vector3(0, 0, -1))
+		const h = ray.intersectObject(body)[0]
+		return h?.face ? { p: h.point.clone(), n: h.face.normal.clone() } : null
+	}
+	const topY = () => {
+		ray.set(new Vector3(0, 9, 0), new Vector3(0, -1, 0))
+		return ray.intersectObject(body)[0]?.point.y ?? H
+	}
+	const halfWidth = (y: number) => {
+		ray.set(new Vector3(6, y, 0), new Vector3(-1, 0, 0))
+		return ray.intersectObject(body)[0]?.point.x ?? 0.8
+	}
+	const place = (o: Object3D, x: number, y: number, off = 0) => {
+		const h = front(x, y)
+		if (!h) return
+		o.position.copy(h.p).addScaledVector(h.n, off)
+		o.lookAt(h.p.clone().addScaledVector(h.n, 2))
+		G.add(o)
+	}
+
+	const top = topY()
+	const eyeY = r.body === 'drop' ? H * 0.4 : H * 0.52
+	const hw = halfWidth(eyeY)
+	const ex = hw * 0.36
+	const mouthY = eyeY - 0.36
+	const face = faceFor(r, mood)
+	const kinds =
+		face.eyes === 'wink' ? (['dot', 'happy'] as const) : [face.eyes, face.eyes]
+	const ink = inkFor(r)
+	const inkMat = physical(C(ink), {
+		roughness: 0.12,
+		clearcoat: 1,
+		clearcoatRoughness: 0.05,
+	})
+	const white = new MeshBasicMaterial({ color: C(INK.white) })
+	const glint = (g: Group, x: number, y: number, z: number, s: number) => {
+		const m = new Mesh(S, white)
+		m.scale.setScalar(s)
+		m.position.set(x, y, z)
+		g.add(m)
+	}
+
+	const eyes: Group[] = []
+	kinds.forEach((k, i) => {
+		const g = new Group()
+		if (k === 'dot' || k === 'sparkle') {
+			const b = k === 'sparkle' ? 1.3 : 1
+			const e = new Mesh(S, inkMat)
+			e.scale.set(0.12 * b, 0.15 * b, 0.06)
+			g.add(e)
+			glint(g, 0.042 * b, 0.054 * b, 0.055, 0.036 * b)
+			glint(g, -0.036 * b, -0.05 * b, 0.055, 0.016 * b)
+		} else if (k === 'big') {
+			const w = new Mesh(S, physical(C(INK.white), { roughness: 0.2 }))
+			w.scale.set(0.15, 0.17, 0.06)
+			g.add(w)
+			const pupil = new Mesh(S, inkMat)
+			pupil.scale.set(0.075, 0.075, 0.04)
+			pupil.position.z = 0.045
+			g.add(pupil)
+			glint(g, 0.025, 0.03, 0.085, 0.022)
+		} else if (k === 'heart') {
+			const shape = new ExtrudeGeometry(heart(0.013), {
+				depth: 0.03,
+				bevelEnabled: true,
+				bevelSize: 0.015,
+				bevelThickness: 0.015,
+				bevelSegments: 3,
+			})
+			g.add(
+				new Mesh(
+					shape,
+					physical(C(INK.heart), { roughness: 0.25, clearcoat: 1 })
+				)
+			)
+			glint(g, -0.04, 0.05, 0.06, 0.018)
+		} else {
+			const up = k === 'happy'
+			const arc = new CatmullRomCurve3([
+				new Vector3(-0.09, up ? -0.02 : 0.02, 0),
+				new Vector3(0, up ? 0.06 : -0.045, 0),
+				new Vector3(0.09, up ? -0.02 : 0.02, 0),
+			])
+			g.add(new Mesh(new TubeGeometry(arc, 24, 0.024, 10), inkMat))
+		}
+		place(g, (i ? 1 : -1) * ex, eyeY, 0.005)
+		eyes.push(g)
+	})
+
+	const lip = physical(C(INK.mouth), { roughness: 0.35 })
+	if (face.mouth === 'smile' || face.mouth === 'cat') {
+		const pts: Vector3[] = []
+		const w = face.mouth === 'cat' ? 0.13 : 0.11
+		for (let i = 0; i <= 16; i++) {
+			const u = (i / 16) * 2 - 1
+			const y =
+				face.mouth === 'cat'
+					? mouthY - 0.045 * Math.abs(Math.sin(u * PI))
+					: mouthY - 0.07 * (1 - u * u)
+			const h = front(u * w, y)
+			if (h) pts.push(h.p.addScaledVector(h.n, 0.012))
+		}
+		if (pts.length > 2)
+			G.add(
+				new Mesh(
+					new TubeGeometry(new CatmullRomCurve3(pts), 40, 0.022, 10),
+					inkMat
+				)
+			)
+	} else if (face.mouth === 'o') {
+		const o = new Mesh(S, lip)
+		o.scale.set(0.045, 0.058, 0.025)
+		place(o, 0, mouthY - 0.02)
+	} else {
+		const s = new Shape()
+		s.moveTo(-0.12, 0)
+		s.lineTo(0.12, 0)
+		s.quadraticCurveTo(0, face.mouth === 'grin' ? -0.26 : -0.3, -0.12, 0)
+		const m = new Group()
+		m.add(
+			new Mesh(
+				new ExtrudeGeometry(s, {
+					depth: 0.02,
+					bevelEnabled: true,
+					bevelSize: 0.012,
+					bevelThickness: 0.01,
+					bevelSegments: 2,
+				}),
+				lip
+			)
+		)
+		if (face.mouth === 'open') {
+			const tongue = new Mesh(S, physical(C(INK.tongue), { roughness: 0.4 }))
+			tongue.scale.set(0.055, 0.03, 0.02)
+			tongue.position.set(0, -0.09, 0.03)
+			m.add(tongue)
+		} else {
+			const teeth = new Mesh(
+				new BoxGeometry(0.19, 0.03, 0.02),
+				physical(C(INK.white), { roughness: 0.3 })
+			)
+			teeth.position.set(0, -0.02, 0.03)
+			m.add(teeth)
+		}
+		place(m, 0, mouthY + 0.02, -0.004)
+	}
+
+	if (r.cheeks)
+		for (const s of [-1, 1]) {
+			const c = new Mesh(
+				new CircleGeometry(0.085, 24),
+				new MeshStandardMaterial({
+					color: C(INK.cheek),
+					transparent: true,
+					opacity: 0.5,
+					depthWrite: false,
+					roughness: 0.8,
+				})
+			)
+			c.scale.y = 0.62
+			place(c, s * hw * 0.6, eyeY - 0.17, 0.01)
+		}
+
+	const A = new Group()
+	A.position.y = top
+	switch (r.extra) {
+		case 'sprout': {
+			const stem = new Mesh(
+				new CylinderGeometry(0.025, 0.035, 0.32, 10),
+				physical(C(INK.stem))
+			)
+			stem.position.y = 0.12
+			A.add(stem)
+			for (const [s, c] of [
+				[-1, INK.leaf],
+				[1, INK.leafLight],
+			] as const) {
+				const leaf = new Mesh(S, physical(C(c), { roughness: 0.45 }))
+				leaf.scale.set(0.2, 0.035, 0.09)
+				leaf.position.set(s * 0.15, 0.3, 0)
+				leaf.rotation.z = s * 0.45
+				A.add(leaf)
+			}
+			break
+		}
+		case 'seed': {
+			const fluff = physical(C(INK.white), { roughness: 0.4 })
+			const stem = new Mesh(new CylinderGeometry(0.012, 0.016, 0.38, 8), fluff)
+			stem.position.y = 0.17
+			A.add(stem)
+			const tip = new Vector3(0, 0.36, 0)
+			const up = new Vector3(0, 1, 0)
+			for (let i = 0; i < 18; i++) {
+				const y = 0.2 + 0.8 * (i / 18)
+				const rr = Math.sqrt(1 - y * y)
+				const dir = new Vector3(
+					rr * Math.cos(i * 2.4),
+					y,
+					rr * Math.sin(i * 2.4)
+				)
+				const filament = new Mesh(
+					new CylinderGeometry(0.006, 0.006, 0.2, 5),
+					fluff
+				)
+				filament.position.copy(tip).addScaledVector(dir, 0.1)
+				filament.quaternion.setFromUnitVectors(up, dir)
+				A.add(filament)
+				const dot = new Mesh(S, fluff)
+				dot.scale.setScalar(0.02)
+				dot.position.copy(tip).addScaledVector(dir, 0.2)
+				A.add(dot)
+			}
+			const husk = new Mesh(S, physical(C(INK.seedHusk)))
+			husk.scale.set(0.03, 0.05, 0.03)
+			husk.position.y = 0.01
+			A.add(husk)
+			break
+		}
+		case 'beanie': {
+			const w = Math.max(0.45, halfWidth(top - 0.35) * 1.08)
+			const knit = physical(C(INK.beanie), {
+				roughness: 0.85,
+				sheen: 1,
+				sheenColor: C(INK.white),
+			})
+			const cap = new Mesh(
+				new SphereGeometry(w, 48, 24, 0, TAU, 0, PI / 2),
+				knit
+			)
+			cap.position.y = -0.38
+			cap.scale.y = 0.85
+			A.add(cap)
+			const band = new Mesh(
+				new TorusGeometry(w, 0.085, 16, 64),
+				physical(C(INK.beanieBand), { roughness: 0.85 })
+			)
+			band.rotation.x = PI / 2
+			band.position.y = -0.36
+			A.add(band)
+			const pom = new Mesh(
+				new IcosahedronGeometry(0.15, 3),
+				physical(C(INK.white), { roughness: 0.9, sheen: 1 })
+			)
+			pom.position.y = w * 0.85 - 0.3
+			A.add(pom)
+			break
+		}
+		case 'crown': {
+			const gold = physical(C(INK.gold), {
+				metalness: 1,
+				roughness: 0.22,
+				clearcoat: 0.5,
+				side: DoubleSide,
+			})
+			const ring = new Mesh(
+				new CylinderGeometry(0.3, 0.33, 0.13, 40, 1, true),
+				gold
+			)
+			ring.position.y = 0.02
+			A.add(ring)
+			for (let i = 0; i < 6; i++) {
+				const a = (i / 6) * TAU
+				const point = new Mesh(new ConeGeometry(0.06, 0.18, 12), gold)
+				point.position.set(Math.cos(a) * 0.3, 0.17, Math.sin(a) * 0.3)
+				A.add(point)
+				const gem = new Mesh(
+					S,
+					physical(C(i % 2 ? INK.gemAlt : INK.gem), {
+						roughness: 0.1,
+						clearcoat: 1,
+					})
+				)
+				gem.scale.setScalar(0.035)
+				gem.position.set(Math.cos(a) * 0.325, 0.02, Math.sin(a) * 0.325)
+				A.add(gem)
+			}
+			A.position.y = top - 0.06
+			break
+		}
+		case 'flower': {
+			const fl = new Group()
+			for (let i = 0; i < 5; i++) {
+				const a = (i / 5) * TAU
+				const petal = new Mesh(S, physical(C(INK.petal), { roughness: 0.5 }))
+				petal.scale.set(0.075, 0.075, 0.035)
+				petal.position.set(Math.cos(a) * 0.075, Math.sin(a) * 0.075, 0)
+				fl.add(petal)
+			}
+			const middle = new Mesh(S, physical(C(INK.gold)))
+			middle.scale.set(0.05, 0.05, 0.04)
+			middle.position.z = 0.02
+			fl.add(middle)
+			place(fl, halfWidth(top - 0.3) * 0.6, top - 0.28, 0.02)
+			break
+		}
+		case 'headphones': {
+			const rr = halfWidth(eyeY) + 0.06
+			const band = new Mesh(
+				new TorusGeometry(rr, 0.05, 16, 64, PI),
+				physical(C(INK.headband), { roughness: 0.4 })
+			)
+			band.position.y = eyeY
+			band.scale.y = (top - eyeY + 0.08) / rr
+			G.add(band)
+			for (const s of [-1, 1]) {
+				const cup = new Mesh(
+					new CylinderGeometry(0.16, 0.16, 0.12, 32),
+					physical(C(INK.cup), { roughness: 0.35, clearcoat: 0.6 })
+				)
+				cup.rotation.z = PI / 2
+				cup.position.set(s * rr, eyeY, 0)
+				G.add(cup)
+			}
+			break
+		}
+		case 'glasses': {
+			const frame = physical(C(ink), { roughness: 0.2, clearcoat: 1 })
+			for (const s of [-1, 1]) {
+				const h = front(s * ex, eyeY)
+				if (!h) continue
+				const ring = new Mesh(new TorusGeometry(0.15, 0.022, 12, 40), frame)
+				ring.position.copy(h.p).addScaledVector(h.n, 0.07)
+				ring.lookAt(ring.position.clone().add(h.n))
+				G.add(ring)
+				const lens = new Mesh(
+					new CircleGeometry(0.15, 32),
+					new MeshPhysicalMaterial({
+						color: C(INK.white),
+						transparent: true,
+						opacity: 0.18,
+						roughness: 0,
+						clearcoat: 1,
+					})
+				)
+				lens.position.copy(ring.position)
+				lens.quaternion.copy(ring.quaternion)
+				G.add(lens)
+			}
+			const mid = front(0, eyeY + 0.03)
+			if (mid) {
+				const bridge = new Mesh(
+					new CylinderGeometry(0.015, 0.015, Math.max(0.05, ex * 2 - 0.3), 8),
+					frame
+				)
+				bridge.rotation.z = PI / 2
+				bridge.position.copy(mid.p).addScaledVector(mid.n, 0.08)
+				G.add(bridge)
+			}
+			break
+		}
+	}
+	if (A.children.length) G.add(A)
+	G.traverse((o) => {
+		if (o instanceof Mesh) o.castShadow = true
+	})
+	G.userData = { eyes, extra: A.children.length ? A : null }
+	return G
+}
+
+function dispose(g: Object3D) {
+	g.traverse((o) => {
+		if (!(o instanceof Mesh)) return
+		if (o.geometry !== unitSphere) o.geometry.dispose()
+		for (const m of ([] as Material[]).concat(o.material)) m.dispose()
+	})
+}
+
+/** keep: hold the last frame so it can be copied into a picture. */
+type Options = { keep?: boolean }
+
+class Stage {
+	renderer: WebGLRenderer
+	scene = new Scene()
+	camera: PerspectiveCamera
+	U: Uniforms = { uT: { value: 0 }, uW: { value: 0 } }
+	toy?: Toy
+	constructor(
+		public canvas: HTMLCanvasElement,
+		o: Options
+	) {
+		const r = new WebGLRenderer({
+			canvas,
+			antialias: true,
+			alpha: true,
+			preserveDrawingBuffer: !!o.keep,
+		})
+		r.setPixelRatio(Math.min(devicePixelRatio, 2))
+		r.toneMapping = ACESFilmicToneMapping
+		r.shadowMap.enabled = true
+		r.shadowMap.type = PCFSoftShadowMap
+		this.renderer = r
+		this.camera = new PerspectiveCamera(28, 1, 0.1, 50)
+		this.camera.position.set(0, 0.7, 7.6)
+		this.camera.lookAt(0, 0.28, 0)
+		// Intensities are physical since three r155; ×π matches the legacy look this was tuned with.
+		const s = this.scene
+		s.add(new HemisphereLight(C(INK.white), C(INK.hemiGround), 0.75 * PI))
+		const key = new DirectionalLight(C(INK.keyLight), 1.45 * PI)
+		key.position.set(2.6, 4.2, 3.4)
+		key.castShadow = true
+		key.shadow.mapSize.set(1024, 1024)
+		key.shadow.radius = 6
+		Object.assign(key.shadow.camera, {
+			near: 1,
+			far: 15,
+			left: -3,
+			right: 3,
+			top: 3,
+			bottom: -3,
+		})
+		key.shadow.bias = -0.0006
+		s.add(key)
+		const rim = new DirectionalLight(C(INK.rimLight), 0.95 * PI)
+		rim.position.set(-3.5, 2.5, -3)
+		s.add(rim)
+		const fill = new DirectionalLight(C(INK.fillLight), 0.25 * PI)
+		fill.position.set(-3, 0, 3)
+		s.add(fill)
+	}
+	set(r: Recipe, mood: Mood) {
+		if (this.toy) {
+			this.scene.remove(this.toy)
+			dispose(this.toy)
+		}
+		this.toy = build(r, mood, this.U)
+		this.toy.position.y = -1.05
+		this.scene.add(this.toy)
+	}
+	size(w: number, h: number) {
+		this.renderer.setSize(w, h, false)
+		this.camera.aspect = w / h
+		this.camera.updateProjectionMatrix()
+	}
+	render() {
+		this.renderer.render(this.scene, this.camera)
+	}
+	destroy() {
+		if (this.toy) dispose(this.toy)
+		this.renderer.dispose()
+		this.renderer.forceContextLoss()
+	}
+}
+
+/** A live 3D Waftling inside `host`. */
+export class ToyRig implements Rig {
+	body = new Body()
+	visible = true
+	private stage: Stage
+	private recipe: Recipe
+	private yaw = { x: 0, v: 0 }
+	private stop: () => void
+	private resize: ResizeObserver
+
+	constructor(
+		public host: HTMLElement,
+		recipe: Recipe,
+		mood: Mood = 'none',
+		o: Options = {}
+	) {
+		const canvas = document.createElement('canvas')
+		canvas.style.cssText = 'width:100%;height:100%;display:block'
+		host.replaceChildren(canvas)
+		this.stage = new Stage(canvas, o)
+		this.body.mood = mood
+		this.recipe = recipe
+		this.set(recipe)
+		this.resize = new ResizeObserver(() => {
+			if (host.clientWidth && host.clientHeight)
+				this.stage.size(host.clientWidth, host.clientHeight)
+			this.draw(0)
+		})
+		this.resize.observe(host)
+		this.stop = animate(this)
+	}
+
+	set(recipe: Recipe) {
+		this.recipe = recipe
+		this.body.feel = recipe.feel
+		this.body.energy = recipe.energy
+		this.stage.set(recipe, this.body.mood)
+		this.draw(0)
+	}
+
+	mood(mood: Mood) {
+		this.body.setMood(mood)
+		this.stage.set(this.recipe, mood)
+	}
+
+	draw(dt: number) {
+		const b = this.body
+		const toy = this.stage.toy
+		if (!toy) return
+		this.stage.U.uT.value = b.t
+		this.stage.U.uW.value = b.wob * 1.6
+		toy.position.y = -1.05 - b.y * 0.0042
+		toy.scale.set(b.sx, b.sy, b.sx)
+		if (dt) {
+			this.yaw.v += (-40 * (this.yaw.x - b.look.x * 0.35) - 9 * this.yaw.v) * dt
+			this.yaw.x += this.yaw.v * dt
+		}
+		toy.rotation.set(b.look.y * 0.12, this.yaw.x, (-b.lean.x * PI) / 180)
+		for (const e of toy.userData.eyes) e.scale.y = clamp(b.blink, 0.05, 1)
+		if (toy.userData.extra)
+			toy.userData.extra.rotation.z = ((-b.extra.x * PI) / 180) * 0.8
+		this.stage.render()
+	}
+
+	destroy() {
+		this.stop()
+		this.resize.disconnect()
+		this.stage.destroy()
+		this.host.replaceChildren()
+	}
+}
+
+/** The 3D Waftling at rest, drawn once on a transparent canvas (for the saved picture). */
+export function toyPicture(r: Recipe, size: number): HTMLCanvasElement {
+	const canvas = document.createElement('canvas')
+	const stage = new Stage(canvas, { keep: true })
+	stage.renderer.setPixelRatio(1)
+	stage.size(size, size)
+	stage.set(r, 'none')
+	if (stage.toy) stage.toy.rotation.y = -0.2
+	stage.render()
+	const out = document.createElement('canvas')
+	out.width = out.height = size
+	out.getContext('2d')?.drawImage(canvas, 0, 0)
+	stage.destroy()
+	return out
+}
