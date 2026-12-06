@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use std::sync::Arc;
 
@@ -132,7 +132,18 @@ pub struct AppPlatform {
     presence: AtomicBool,
     /// What the Android service was last told: (presence, transfer).
     service_running: Mutex<(bool, bool)>,
+    /// Counts push wakes; the newest one's window keeps the service up.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    woken: AtomicU64,
+    woken_now: AtomicBool,
 }
+
+/// Where a Contact's push ID is woken (ADR 0016).
+const WAKE_URL: &str = "https://api.usewaft.app/push/wake";
+/// How long a push wake keeps the background service up, so the offer that
+/// follows it can arrive and be answered.
+#[cfg(target_os = "android")]
+const WAKE_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl AppPlatform {
     /// `separate_secrets` keeps secrets in `data_dir` instead of the keychain,
@@ -146,7 +157,25 @@ impl AppPlatform {
             transfer_active: AtomicBool::new(false),
             presence: AtomicBool::new(false),
             service_running: Mutex::new((false, false)),
+            woken: AtomicU64::new(0),
+            woken_now: AtomicBool::new(false),
         }
+    }
+
+    /// A push wake arrived: stay reachable for [`WAKE_WINDOW`].
+    #[cfg(target_os = "android")]
+    pub fn hold_awake(self: &Arc<Self>) {
+        let this_wake = self.woken.fetch_add(1, Ordering::SeqCst) + 1;
+        self.woken_now.store(true, Ordering::SeqCst);
+        self.update_background();
+        let platform = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(WAKE_WINDOW).await;
+            if platform.woken.load(Ordering::SeqCst) == this_wake {
+                platform.woken_now.store(false, Ordering::SeqCst);
+                platform.update_background();
+            }
+        });
     }
 
     /// Keeps the device reachable in the background (Android foreground
@@ -158,7 +187,7 @@ impl AppPlatform {
 
     fn update_background(&self) {
         let want = (
-            self.presence.load(Ordering::SeqCst),
+            self.presence.load(Ordering::SeqCst) || self.woken_now.load(Ordering::SeqCst),
             self.transfer_active.load(Ordering::SeqCst),
         );
         let mut running = self
@@ -462,6 +491,27 @@ impl Platform for AppPlatform {
     fn keep_alive(&self, active: bool) {
         self.transfer_active.store(active, Ordering::SeqCst);
         self.update_background();
+    }
+
+    #[cfg(target_os = "android")]
+    fn push_id(&self) -> Option<String> {
+        mobile::push_id()
+    }
+
+    fn wake(&self, push_id: String) {
+        tauri::async_runtime::spawn(async move {
+            static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> =
+                std::sync::OnceLock::new();
+            let client = CLIENT.get_or_init(|| crate::usage::client().ok());
+            let Some(client) = client else { return };
+            let body = serde_json::json!({ "id": push_id });
+            match client.post(WAKE_URL).json(&body).send().await {
+                Ok(response) if response.status().is_success() => {}
+                // 429 (woken in the last minute) and 404 (push turned off) are expected.
+                Ok(response) => log::info!("push wake: {}", response.status()),
+                Err(err) => log::warn!("push wake not sent: {err}"),
+            }
+        });
     }
 
     #[cfg(desktop)]

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "369994959935",
+    "project_id": "waft-play-publisher",
+    "storage_bucket": "waft-play-publisher.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:369994959935:android:2a0b6587b4b471ef8ebc8a",
+        "android_client_info": {
+          "package_name": "app.usewaft.android"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCuvbxO6rLN13ib-gOonmOi2mbLAeEJJ_w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -63,6 +63,11 @@ class PickArgs {
 }
 
 @InvokeArg
+class PushArgs {
+  var enabled: Boolean = false
+}
+
+@InvokeArg
 class ActiveArgs {
   var active: Boolean = false
   var transfer: Boolean = false
@@ -148,6 +153,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   override fun load(webView: WebView) {
+    WakeService.coreRunning = true
     val callback = object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) = networkChanged()
       override fun onLost(network: Network) = networkChanged()
@@ -916,6 +922,19 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         isAppearanceLightNavigationBars = !dark
       }
     }
+  }
+
+  /** This phone's push ID (ADR 0016), or null without Google Play Services. */
+  @Command
+  fun pushId(invoke: Invoke) {
+    invoke.resolve(JSObject().put("id", Push.id(activity) ?: JSONObject.NULL))
+  }
+
+  /** Wake by push turned on or off: registers or unregisters the push ID. */
+  @Command
+  fun setPush(invoke: Invoke) {
+    Push.setEnabled(activity, invoke.parseArgs(PushArgs::class.java).enabled)
+    invoke.resolve()
   }
 
   @Command
