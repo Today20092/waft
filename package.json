@@ -22,7 +22,7 @@
 		"e2e:gallery": "playwright test --project gallery",
 		"e2e:transfer": "playwright test --project transfer",
 		"bindings": "cargo run -p waft --features bindings --bin export-bindings",
-		"prepare": "git config core.hooksPath .githooks || exit 0"
+		"prepare": "git config core.hooksPath .githooks && sh .githooks/post-checkout || exit 0"
 	},
 	"engines": {
 		"node": ">=22.12.0"

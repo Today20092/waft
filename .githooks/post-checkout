@@ -1,8 +1,9 @@
 #!/bin/sh
 # Gives this checkout its own build of the workspace crates in the shared CARGO_TARGET_DIR.
-# Cargo hashes workspace crates by their path relative to the workspace, so without this two
-# worktrees build to the same files and one can run the other's tests. A distinct
-# codegen-units value changes only these crates' hash; dependencies stay shared.
+# Cargo hashes workspace and vendor/ crates by their path relative to the workspace, so without
+# this two worktrees build to the same files: each switch rebuilds them, and one can run the
+# other's tests. A distinct codegen-units value changes only these crates' hash; crates.io
+# dependencies stay shared.
 # .cargo/config.toml includes the file this writes. Runs on `git worktree add`; run it by hand
 # (sh .githooks/post-checkout) in a checkout made before it existed.
 root=$(git rev-parse --show-toplevel) || exit 0
@@ -22,7 +23,7 @@ done
 {
 	echo "# Written by .githooks/post-checkout for $root; not tracked."
 	for profile in dev release; do
-		for crate in waft-core waft-web waft; do
+		for crate in waft-core waft-web waft iroh-blobs swarm-discovery; do
 			printf '[profile.%s.package.%s]\ncodegen-units = %s\n' "$profile" "$crate" "$n"
 		done
 	done

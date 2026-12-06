@@ -47,7 +47,7 @@ Set these first; one target dir is shared to save space on C:. Keep incremental 
 export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target RUST_TEST_THREADS=8
 ```
 
-Cargo never deletes old builds, and each worktree builds its own copy of the workspace crates (dependencies are shared). A daily Windows task, `Waft prune cargo target`, runs `C:/Users/User/.cache/waft-tools/prune-target.py`, which deletes build units untouched for 24 h. To free space sooner, run it with a shorter age: `python C:/Users/User/.cache/waft-tools/prune-target.py 6`.
+Cargo never deletes old builds. Each checkout builds its own copy of the workspace and `vendor/` crates (dependencies are shared): `.githooks/post-checkout` writes `.cargo/worktree.toml` on `git worktree add` (and `pnpm install` writes it too), so worktrees don't rebuild over each other. A checkout without that file shares builds with other such checkouts; run `sh .githooks/post-checkout` once. A daily Windows task, `Waft prune cargo target`, runs `C:/Users/User/.cache/waft-tools/prune-target.py`, which deletes build units untouched for 24 h. To free space sooner, run it with a shorter age: `python C:/Users/User/.cache/waft-tools/prune-target.py 6`.
 
 **Docs-only changes merge at once, without asking.** A branch that changes only Markdown files or `docs/` (never `docs/brand/`), such as research notes, needs no checks: the pre-push hook skips them, and you open the PR and merge it straight away with `gh pr merge <n> --squash --admin`, without waiting for CI. Leave out `--delete-branch`: it can switch the shared checkout.
 
