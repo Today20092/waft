@@ -4,6 +4,7 @@ import { Outlet } from 'react-router-dom'
 import { CorePrompts } from '@/components/sections/CorePrompts'
 import { CrashPrompt } from '@/components/sections/CrashPrompt'
 import { DropFolderNotices } from '@/components/sections/DropFolderNotices'
+import { EventSounds } from '@/components/sections/EventSounds'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { FeedbackProvider } from '@/components/sections/FeedbackSheet'
 import { SetupSheet } from '@/components/sections/SetupSheet'
@@ -60,6 +61,7 @@ export function RootLayout() {
 					{/* Top, not bottom: the bottom holds each screen's main buttons and the tab bar, and a toast there covered them. */}
 					<ToastProvider position="top-center">
 						<ThemeSync />
+						<EventSounds />
 						<KeepFocusInView />
 						{/* One default spring for every motion component; reduced motion keeps fades, drops movement. */}
 						<MotionConfig transition={spring.snappy} reducedMotion="user">

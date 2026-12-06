@@ -14,6 +14,7 @@ const settings: Settings = {
 	theme: 'system',
 	accent: 'periwinkle',
 	notifications: true,
+	sounds: true,
 	autoAcceptFromMyDevices: true,
 	photo: null,
 	face: null,

@@ -69,6 +69,8 @@ pub struct Settings {
     pub theme: Theme,
     pub accent: Accent,
     pub notifications: bool,
+    /// Short sounds for a send starting, finishing or failing and an offer arriving.
+    pub sounds: bool,
     /// Accept files from my own devices without asking.
     pub auto_accept_from_my_devices: bool,
     /// The profile photo contacts see: an image data URL (~256px), or `None`.
@@ -113,6 +115,7 @@ impl Default for Settings {
             theme: Theme::default(),
             accent: Accent::default(),
             notifications: true,
+            sounds: true,
             auto_accept_from_my_devices: true,
             photo: None,
             face: None,
@@ -138,6 +141,7 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub accent: Option<Accent>,
     pub notifications: Option<bool>,
+    pub sounds: Option<bool>,
     pub auto_accept_from_my_devices: Option<bool>,
     /// A new photo as an image data URL; an empty string removes it.
     pub photo: Option<String>,
@@ -257,6 +261,9 @@ impl SettingsStore {
         }
         if let Some(v) = patch.notifications {
             next.notifications = v;
+        }
+        if let Some(v) = patch.sounds {
+            next.sounds = v;
         }
         if let Some(v) = patch.auto_accept_from_my_devices {
             next.auto_accept_from_my_devices = v;
@@ -403,6 +410,7 @@ mod tests {
         let settings = SettingsStore::load(storage, EventBus::new());
         assert_eq!(settings.get().theme, Theme::Dark);
         assert!(settings.get().notifications);
+        assert!(settings.get().sounds);
         // Existing installs get automatic updates on (issue #163).
         assert!(settings.get().install_updates_automatically);
     }

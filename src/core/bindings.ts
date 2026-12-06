@@ -1198,6 +1198,7 @@ export type SettingsPatch_Deserialize = {
 	theme?: Theme | null,
 	accent?: Accent | null,
 	notifications?: boolean | null,
+	sounds?: boolean | null,
 	autoAcceptFromMyDevices?: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo?: string | null,
@@ -1222,6 +1223,7 @@ export type SettingsPatch_Serialize = {
 	theme: Theme | null,
 	accent: Accent | null,
 	notifications: boolean | null,
+	sounds: boolean | null,
 	autoAcceptFromMyDevices: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo: string | null,
@@ -1246,6 +1248,8 @@ export type Settings_Deserialize = {
 	theme?: Theme,
 	accent?: Accent,
 	notifications?: boolean,
+	/**  Short sounds for a send starting, finishing or failing and an offer arriving. */
+	sounds?: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices?: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
@@ -1293,6 +1297,8 @@ export type Settings_Serialize = {
 	theme: Theme,
 	accent: Accent,
 	notifications: boolean,
+	/**  Short sounds for a send starting, finishing or failing and an offer arriving. */
+	sounds: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
