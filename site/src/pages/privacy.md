@@ -6,7 +6,7 @@ description: What Waft collects and where your files go.
 updated: 3 December 2026
 ---
 
-Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one, and its developer never receives your files or your contacts. It sends us something only when you choose to: a report you write, a crash report you agree to send, or an anonymous daily count you allow. This page covers the Waft apps for Windows, macOS, Linux and Android, the web version and this website.
+Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one, and its developer never receives your files or your contacts. It sends us something only when you choose to: a report you write, a crash report you agree to send, or an anonymous daily note of whether your sends worked, if you choose to share it. This page covers the Waft apps for Windows, macOS, Linux and Android, the web version and this website.
 
 ## Your files
 
@@ -32,9 +32,9 @@ If Waft closes unexpectedly, it saves a short crash note on your device. The nex
 
 Reports are stored as issues in a private GitHub repository that only the developer can read. Some are later made public on usewaft.app/ideas, after anything personal is removed. If you leave an email address, it's stored separately from your report, used once to tell you when your request is done, and then deleted. Addresses that are never used are deleted after a year.
 
-## Anonymous daily count
+## Whether your sends work
 
-After your first transfer, Waft asks once whether it may send a tiny anonymous count each day. It sends nothing unless you tap Allow, and you can turn it off any time in Settings, which also shows exactly what is sent. The count holds your platform, the app version, whether it's the first count this week, and yesterday's number of finished and failed transfers and total data sent (rounded to 10 MB), split by how they connected. It has no ID, so counts can't be linked to each other or to you. We store only daily totals, never your IP address, and use them to see whether Waft works and to publish the numbers on usewaft.app/stats. The web version sends no count.
+The next time you open Waft after your first transfer, it asks once whether to share whether your sends work. It sends nothing unless you tap Share, and you can turn it off any time in Settings ("Share whether sends work"), which also shows exactly what is sent. Once a day at most, it sends a short anonymous report that holds your platform, the app version, whether it's the first report this week, and yesterday's number of finished and failed transfers and total data sent (rounded to 10 MB), split by how they connected. It has no ID, so reports can't be linked to each other or to you. We store only daily totals, never your IP address, and use them to see whether Waft works and to publish the numbers on usewaft.app/stats. The web version sends no report.
 
 ## Permissions on Android
 

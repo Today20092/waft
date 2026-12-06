@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -38,20 +39,12 @@ const PLATFORM_NAMES: Record<string, string> = {
 	linux: 'Linux',
 }
 
-/** "See what's sent": the next anonymous count in plain words, and its exact JSON. */
-export function UsageSheet({
-	open,
-	onClose,
-}: {
-	open: boolean
-	onClose: () => void
-}) {
-	const { t } = useTranslation()
+/** The next daily report, fetched while `active`: the ask and the sheet both read it. */
+function useUsageReport(active: boolean): UsageReport | null {
 	const client = useClient()
 	const [report, setReport] = useState<UsageReport | null>(null)
-
 	useEffect(() => {
-		if (!open) return
+		if (!active) return
 		let current = true
 		client.usagePreview().then(
 			(found) => current && setReport(found),
@@ -60,7 +53,20 @@ export function UsageSheet({
 		return () => {
 			current = false
 		}
-	}, [client, open])
+	}, [client, active])
+	return report
+}
+
+/** "See exactly what's sent": the next anonymous report in plain words, and its exact JSON. */
+export function UsageSheet({
+	open,
+	onClose,
+}: {
+	open: boolean
+	onClose: () => void
+}) {
+	const { t } = useTranslation()
+	const report = useUsageReport(open)
 
 	const os = platform()
 	const ways = report
@@ -160,23 +166,51 @@ function Row({ label, value }: { label: string; value: string }) {
 	)
 }
 
+/** Which launch saw the first completed transfer; the ask waits for a later one. */
+const FIRST_SEND_KEY = 'waft.usage.firstSendLaunch'
+/** This app start: the page's load time, which a relaunch changes. */
+const launch = () => String(performance.timeOrigin)
+
+function firstSendLaunch(): string | null {
+	try {
+		return localStorage.getItem(FIRST_SEND_KEY)
+	} catch {
+		return null
+	}
+}
+
+function rememberFirstSend() {
+	try {
+		if (!localStorage.getItem(FIRST_SEND_KEY))
+			localStorage.setItem(FIRST_SEND_KEY, launch())
+	} catch {
+		// Storage refused: no ask, which is the safe side of consent.
+	}
+}
+
 /**
- * Asks once, after the first completed transfer, whether to send the
- * anonymous daily count. The app only: the web build never sends it.
+ * Asks once whether to send the anonymous daily report: on the home screen,
+ * at the launch after the first completed transfer, never over its result.
+ * The app only: the web build never sends it.
  */
 export function UsageConsent() {
 	const { t } = useTranslation()
 	const client = useClient()
 	const { data: settings } = useSettings()
 	const { data: history } = useHistory()
+	const home = useLocation().pathname === '/'
 	const [later, setLater] = useState(false)
 	const [seeing, setSeeing] = useState(false)
 
+	const unanswered = IS_TAURI && settings?.usageCounts === null
+	const sent = !!history?.some((entry) => entry.outcome.kind === 'completed')
+	useEffect(() => {
+		if (unanswered && sent) rememberFirstSend()
+	}, [unanswered, sent])
+	const first = firstSendLaunch()
 	const ask =
-		IS_TAURI &&
-		!later &&
-		settings?.usageCounts === null &&
-		!!history?.some((entry) => entry.outcome.kind === 'completed')
+		unanswered && sent && home && !later && first !== null && first !== launch()
+	const report = useUsageReport(ask)
 
 	const answer = (allow: boolean) => {
 		setLater(true)
@@ -203,7 +237,12 @@ export function UsageConsent() {
 						<DrawerTitle>{t('usage.askTitle')}</DrawerTitle>
 						<DrawerDescription>{t('usage.askBody')}</DrawerDescription>
 					</DrawerHeader>
-					<DrawerPanel>
+					<DrawerPanel className="flex flex-col items-start gap-3">
+						{report && (
+							<p className="text-muted-foreground text-sm">
+								{t('usage.today', { ok: report.ok, failed: report.failed })}
+							</p>
+						)}
 						<Button
 							variant="link"
 							className="h-auto p-0"
@@ -217,7 +256,7 @@ export function UsageConsent() {
 							{t('usage.noThanks')}
 						</Button>
 						<Button size="lg" onClick={() => answer(true)}>
-							{t('usage.allow')}
+							{t('usage.share')}
 						</Button>
 					</DrawerFooter>
 				</DrawerPopup>

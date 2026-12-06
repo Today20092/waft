@@ -60,4 +60,4 @@
 
 **Open at login**: desktop only. Waft starts when the user signs in, hidden in the tray, so Contacts can reach it. The OS keeps this switch (it is not in Settings), so turning it off in Task Manager or System Settings shows in Waft too. In code: `autostart`.
 
-**Anonymous daily count**: at most one tiny report a day, only after the person allows it (Settings `usageCounts`): completed and failed sends since the last count, how they connected (`Method`) and bytes sent, rounded to 10 MiB, plus platform and version. No install ID, names, files or contacts. The core derives it from History; the desktop and Android shell sends it; the web app never does. In code: `usage`, `UsageReport`.
+**Anonymous daily count**: at most one tiny report a day, only after the person shares it ("Share whether sends work"; Settings `usageCounts`): completed and failed sends since the last count, how they connected (`Method`) and bytes sent, rounded to 10 MiB, plus platform and version. No install ID, names, files or contacts. The core derives it from History; the desktop and Android shell sends it; the web app never does. In code: `usage`, `UsageReport`.
