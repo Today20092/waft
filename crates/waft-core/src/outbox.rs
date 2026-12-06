@@ -374,9 +374,17 @@ impl Outbox {
 /// When an entry may be tried again: the first try is immediate, then the wait
 /// doubles from 1 minute to 1 hour after each failure. The contact coming back
 /// cuts a wait short once; again only after a wait has run out.
-#[derive(Default)]
-struct Backoff {
-    next: HashMap<OutboxId, Wait>,
+/// Also paces the wakes of an offline Contact, keyed by its id (ADR 0016).
+struct Backoff<K = OutboxId> {
+    next: HashMap<K, Wait>,
+}
+
+impl<K> Default for Backoff<K> {
+    fn default() -> Self {
+        Self {
+            next: HashMap::new(),
+        }
+    }
 }
 
 struct Wait {
@@ -385,10 +393,10 @@ struct Wait {
     cut_short: bool,
 }
 
-impl Backoff {
+impl<K: Eq + std::hash::Hash + Clone> Backoff<K> {
     /// Whether to try `id` now. The caller must then try it: saying yes to a
     /// contact that `came_back` uses up its early retry.
-    fn take(&mut self, id: &OutboxId, now: Instant, came_back: bool) -> bool {
+    fn take(&mut self, id: &K, now: Instant, came_back: bool) -> bool {
         let Some(wait) = self.next.get_mut(id) else {
             return true;
         };
@@ -402,7 +410,7 @@ impl Backoff {
         true
     }
 
-    fn failed(&mut self, id: &OutboxId, now: Instant) {
+    fn failed(&mut self, id: &K, now: Instant) {
         let last = self.next.get(id);
         let length = last.map_or(RETRY_FIRST, |w| (w.length * 2).min(RETRY_MAX));
         let wait = Wait {
@@ -419,12 +427,12 @@ impl Backoff {
         ends.filter(|ends| *ends > time).min()
     }
 
-    fn forget(&mut self, id: &OutboxId) {
+    fn forget(&mut self, id: &K) {
         self.next.remove(id);
     }
 
     /// Drops entries that left the Outbox.
-    fn retain(&mut self, keep: impl Fn(&OutboxId) -> bool) {
+    fn retain(&mut self, keep: impl Fn(&K) -> bool) {
         self.next.retain(|id, _| keep(id));
     }
 }
@@ -441,6 +449,8 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
     // Imported once per entry and kept between tries.
     let mut imported: HashMap<OutboxId, Arc<Content>> = HashMap::new();
     let mut backoff = Backoff::default();
+    // When each offline Contact with queued entries may be woken again.
+    let mut wakes: Backoff<ContactId> = Backoff::default();
     // Entries whose contact came back while a delivery was running: that
     // delivery may fail on the old connection, and the return still counts.
     let mut returned: HashSet<OutboxId> = HashSet::new();
@@ -533,6 +543,22 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             let back = online.contains(&entry.contact) && !online_before.contains(&entry.contact);
             if back && matches!(entry.state, OutboxState::Delivering { .. }) {
                 returned.insert(entry.id.clone());
+            }
+        }
+        // An offline Contact that gave a push ID is woken (ADR 0016): at once,
+        // then once per Outbox backoff window; online again starts over.
+        let waiting = |c: &ContactId| {
+            !online.contains(c)
+                && (entries.iter()).any(|e| &e.contact == c && e.state == OutboxState::Queued)
+        };
+        wakes.retain(waiting);
+        for contact in this.contacts.list() {
+            let Some(push_id) = contact.push_id.filter(|_| !contact.blocked) else {
+                continue;
+            };
+            if waiting(&contact.id) && wakes.take(&contact.id, now, false) {
+                wakes.failed(&contact.id, now);
+                this.platform.wake(push_id);
             }
         }
         for entry in this.outbox.due(&online) {

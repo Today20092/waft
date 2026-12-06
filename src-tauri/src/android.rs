@@ -514,3 +514,58 @@ pub fn start_hotspot() -> waft_core::Result<crate::hotspot::Hotspot> {
 pub fn stop_hotspot() -> waft_core::Result<()> {
     call::<serde_json::Value>("stopHotspot", ()).map(|_| ())
 }
+
+#[derive(Deserialize)]
+struct PushId {
+    id: Option<String>,
+}
+
+/// This phone's push ID (ADR 0016), or `None` without Google Play Services.
+/// Asked once: the ID never changes and Play Services rarely come or go.
+pub fn push_id() -> Option<String> {
+    static ID: OnceLock<Option<String>> = OnceLock::new();
+    ID.get_or_init(|| match call::<PushId>("pushId", ()) {
+        Ok(push) => push.id,
+        Err(err) => {
+            log::warn!("push ID: {err}");
+            None
+        }
+    })
+    .clone()
+}
+
+#[derive(Serialize)]
+struct PushArgs {
+    enabled: bool,
+}
+
+/// Registers this phone's push ID with api.usewaft.app (Wake by push on), or
+/// unregisters it.
+pub fn set_push(enabled: bool) {
+    if let Err(err) = call::<serde_json::Value>("setPush", PushArgs { enabled }) {
+        log::warn!("Wake by push: {err}");
+    }
+}
+
+static ON_WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// What a push wake does besides redialling Contacts: the shell keeps the
+/// background service up for a while.
+pub fn on_wake(hook: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_WAKE.set(Box::new(hook));
+}
+
+/// Called by `WakeService` when a push wake arrives while the core runs:
+/// Contacts are dialled again, so a waiting offer arrives.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WakeService_nativeWake(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    if let Some(hook) = ON_WAKE.get() {
+        hook();
+    }
+    if let Some(core) = CORE.get().cloned() {
+        tauri::async_runtime::spawn(async move { core.network_changed().await });
+    }
+}

@@ -3,7 +3,7 @@
 layout: ../layouts/ProseLayout.astro
 title: Privacy policy
 description: What Waft collects and where your files go.
-updated: 3 December 2026
+updated: 6 December 2026
 ---
 
 Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one, and its developer never receives your files or your contacts. It sends us something only when you choose to: a report you write, a crash report you agree to send, or an anonymous daily note of whether your sends worked, if you choose to share it. This page covers the Waft apps for Windows, macOS, Linux and Android, the web version and this website.
@@ -39,6 +39,10 @@ The next time you open Waft after your first transfer, it asks once whether to s
 ## Permissions on Android
 
 Waft asks for access to the local network (to find nearby devices), notifications (to tell you about incoming files) and, when you choose to, files and photos you pick to send. It runs a background service only while it's set to stay reachable.
+
+## Waking Waft on Android
+
+To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files. Only your contacts get the random ID that wakes your phone. Our server (api.usewaft.app) keeps that ID with the token Google gave your phone, deletes them when you turn off **Wake by push** in Settings or after 270 days unused, and lets each ID be woken at most once a minute. It keeps no record of who sent a wake, and never stores your IP address. With Wake by push off, or on a phone without Google Play services, Waft uses its background service instead.
 
 ## Updates
 

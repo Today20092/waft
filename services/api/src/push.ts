@@ -1,0 +1,209 @@
+// Push wake-up (ADR 0016): a phone registers its push ID with its FCM token, and a
+// Contact's Outbox asks to wake that push ID. The wake is an empty high-priority FCM
+// data message. No IP addresses are stored and tokens are never logged.
+
+export interface PushEnv {
+	DB: D1Database
+	/** The service-account key (JSON) with only the FCM sender role. */
+	FCM_SERVICE_ACCOUNT: string
+}
+
+export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>
+export type Result = { status: number; body: unknown }
+
+/** Push IDs and keys: random, URL-safe base64, as the app makes them. */
+const ID = /^[A-Za-z0-9_-]{16,64}$/
+const MAX_TOKEN = 4096
+export const WAKE_EVERY_MS = 60_000
+/** FCM treats a token unused for 270 days as stale; so does the daily cron. */
+export const STALE_MS = 270 * 86_400_000
+const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging'
+const TOKEN_URL = 'https://oauth2.googleapis.com/token'
+
+const ok: Result = { status: 200, body: { ok: true } }
+const bad = (error: string, status = 400): Result => ({
+	status,
+	body: { error },
+})
+
+function field(body: unknown, name: string): string | undefined {
+	const value = (body as Record<string, unknown> | undefined)?.[name]
+	return typeof value === 'string' ? value : undefined
+}
+
+async function sha256(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest(
+		'SHA-256',
+		new TextEncoder().encode(text)
+	)
+	return Array.from(new Uint8Array(digest), (b) =>
+		b.toString(16).padStart(2, '0')
+	).join('')
+}
+
+/** Saves or refreshes a push ID's token. Only the key that first registered the ID may change it. */
+export async function register(body: unknown, env: PushEnv): Promise<Result> {
+	const id = field(body, 'id')
+	const key = field(body, 'key')
+	const token = field(body, 'token')
+	if (!id || !ID.test(id) || !key || !ID.test(key)) return bad('id')
+	if (!token || token.length > MAX_TOKEN) return bad('token')
+	const row = await env.DB.prepare(
+		`INSERT INTO push (id, key_hash, token, updated) VALUES (?1, ?2, ?3, ?4)
+		 ON CONFLICT (id) DO UPDATE SET token = ?3, updated = ?4 WHERE key_hash = ?2
+		 RETURNING id`
+	)
+		.bind(id, await sha256(key), token, Date.now())
+		.first()
+	return row ? ok : bad('key', 403)
+}
+
+/** Forgets a push ID (Wake by push turned off). */
+export async function unregister(body: unknown, env: PushEnv): Promise<Result> {
+	const id = field(body, 'id')
+	const key = field(body, 'key')
+	if (!id || !ID.test(id) || !key || !ID.test(key)) return bad('id')
+	await env.DB.prepare('DELETE FROM push WHERE id = ?1 AND key_hash = ?2')
+		.bind(id, await sha256(key))
+		.run()
+	return ok
+}
+
+/** Wakes a push ID's phone, at most once a minute. */
+export async function wake(
+	body: unknown,
+	env: PushEnv,
+	fetcher: Fetcher = fetch
+): Promise<Result> {
+	const id = field(body, 'id')
+	if (!id || !ID.test(id)) return bad('id')
+	const now = Date.now()
+	// One conditional update both checks and takes the minute, so two wakes can't race.
+	const row = await env.DB.prepare(
+		'UPDATE push SET woken = ?2 WHERE id = ?1 AND woken <= ?3 RETURNING token'
+	)
+		.bind(id, now, now - WAKE_EVERY_MS)
+		.first<{ token: string }>()
+	if (!row) {
+		const known = await env.DB.prepare(
+			'SELECT 1 AS known FROM push WHERE id = ?1'
+		)
+			.bind(id)
+			.first()
+		return known ? bad('slow_down', 429) : bad('unknown', 404)
+	}
+	const sent = await sendWake(env, row.token, fetcher)
+	if (sent === 'gone') {
+		await env.DB.prepare('DELETE FROM push WHERE id = ?1').bind(id).run()
+		return bad('unknown', 404)
+	}
+	return sent === 'sent' ? ok : bad('unavailable', 502)
+}
+
+async function sendWake(
+	env: PushEnv,
+	token: string,
+	fetcher: Fetcher
+): Promise<'sent' | 'gone' | 'failed'> {
+	try {
+		const account = serviceAccount(env)
+		const res = await fetcher(
+			`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`,
+			{
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${await accessToken(env, fetcher)}`,
+					'Content-Type': 'application/json',
+				},
+				// The only field is a constant: no names, files or sender.
+				body: JSON.stringify({
+					message: {
+						token,
+						data: { wake: '1' },
+						android: { priority: 'HIGH', ttl: '300s' },
+					},
+				}),
+			}
+		)
+		if (res.ok) return 'sent'
+		// FCM answers 404 (UNREGISTERED) for an uninstalled app or a dropped token.
+		if (res.status === 404) return 'gone'
+		console.error('fcm send failed', res.status)
+		return 'failed'
+	} catch (e) {
+		console.error('fcm send failed', e instanceof Error ? e.message : 'error')
+		return 'failed'
+	}
+}
+
+interface ServiceAccount {
+	client_email: string
+	private_key: string
+	project_id: string
+}
+
+function serviceAccount(env: PushEnv): ServiceAccount {
+	return JSON.parse(env.FCM_SERVICE_ACCOUNT) as ServiceAccount
+}
+
+let cached: { token: string; until: number } | undefined
+
+/** Forgets the cached OAuth token (tests). */
+export function forgetAccessToken() {
+	cached = undefined
+}
+
+const base64url = (bytes: Uint8Array) =>
+	btoa(String.fromCharCode(...bytes))
+		.replace(/\+/g, '-')
+		.replace(/\//g, '_')
+		.replace(/=+$/, '')
+
+/** An OAuth token for FCM, minted from the service-account key (an RS256 JWT) and cached until near its expiry. */
+export async function accessToken(
+	env: PushEnv,
+	fetcher: Fetcher = fetch
+): Promise<string> {
+	const now = Date.now()
+	if (cached && cached.until > now + 60_000) return cached.token
+	const account = serviceAccount(env)
+	const iat = Math.floor(now / 1000)
+	const text = (value: unknown) =>
+		base64url(new TextEncoder().encode(JSON.stringify(value)))
+	const unsigned = `${text({ alg: 'RS256', typ: 'JWT' })}.${text({
+		iss: account.client_email,
+		scope: SCOPE,
+		aud: TOKEN_URL,
+		iat,
+		exp: iat + 3600,
+	})}`
+	const pem = account.private_key.replace(/-----[^-]+-----|\s/g, '')
+	const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0))
+	const key = await crypto.subtle.importKey(
+		'pkcs8',
+		der,
+		{ name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+		false,
+		['sign']
+	)
+	const signature = await crypto.subtle.sign(
+		'RSASSA-PKCS1-v1_5',
+		key,
+		new TextEncoder().encode(unsigned)
+	)
+	const res = await fetcher(TOKEN_URL, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+		body: new URLSearchParams({
+			grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+			assertion: `${unsigned}.${base64url(new Uint8Array(signature))}`,
+		}),
+	})
+	if (!res.ok) throw new Error(`oauth token: ${res.status}`)
+	const { access_token, expires_in } = (await res.json()) as {
+		access_token: string
+		expires_in: number
+	}
+	cached = { token: access_token, until: now + expires_in * 1000 }
+	return access_token
+}

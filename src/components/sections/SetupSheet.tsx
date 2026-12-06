@@ -13,7 +13,7 @@ import {
 import type { Access, Permission, Permissions } from '@/core'
 import { usePermissions } from '@/core'
 import { useTranslation } from '@/i18n'
-import { IS_TAURI } from '@/lib/platform'
+import { IS_ANDROID, IS_TAURI } from '@/lib/platform'
 
 const ROWS = [
 	{ key: 'notifications', Icon: BellIcon },
@@ -145,6 +145,11 @@ export function SetupSheet({
 				<DrawerPanel>
 					{permissions && (
 						<PermissionList permissions={permissions} onAsk={ask} />
+					)}
+					{IS_ANDROID && (
+						<p className="mt-3 px-1 text-muted-foreground text-xs">
+							{t('setup.wakeByPush')}
+						</p>
 					)}
 				</DrawerPanel>
 				<DrawerFooter className="*:rounded-full">

@@ -24,6 +24,7 @@ const settings: Settings = {
 	holdKeepDays: 7,
 	heldDir: null,
 	installUpdatesAutomatically: true,
+	wakeByPush: true,
 }
 
 describe('unwrap', () => {

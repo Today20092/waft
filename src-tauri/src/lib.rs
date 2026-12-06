@@ -721,6 +721,12 @@ pub fn run() {
                 Err(err) => return Err(err.into()),
             };
             platform.set_presence(core.wants_presence());
+            #[cfg(target_os = "android")]
+            {
+                android::set_push(core.settings().wake_by_push);
+                let woken = platform.clone();
+                android::on_wake(move || woken.hold_awake());
+            }
             usage::spawn(core.clone());
             #[cfg(desktop)]
             updater::spawn(app.handle().clone(), core.clone());
@@ -743,6 +749,8 @@ pub fn run() {
             let mut events = core.subscribe();
             let handle = app.handle().clone();
             let watched = core.clone();
+            #[cfg(target_os = "android")]
+            let mut wake_by_push = core.settings().wake_by_push;
             tauri::async_runtime::spawn(async move {
                 use tokio::sync::broadcast::error::RecvError;
                 loop {
@@ -754,6 +762,10 @@ pub fn run() {
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Settings(settings) = &event {
                                 android::set_theme(settings.theme);
+                                if settings.wake_by_push != wake_by_push {
+                                    wake_by_push = settings.wake_by_push;
+                                    android::set_push(wake_by_push);
+                                }
                             }
                             #[cfg(target_os = "ios")]
                             if let CoreEvent::Settings(settings) = &event {

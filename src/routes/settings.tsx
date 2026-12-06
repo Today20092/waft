@@ -459,6 +459,18 @@ export function SettingsPage() {
 				patch({ notifications: on && !refused })
 			},
 		},
+		// Only Android wakes by push (ADR 0016); without Play services it stays always-on.
+		...(IS_ANDROID
+			? [
+					{
+						kind: 'toggle',
+						label: t('settingsScreen.wakeByPush'),
+						description: t('settingsScreen.wakeByPushHint'),
+						on: settings.wakeByPush,
+						onChange: (on) => patch({ wakeByPush: on }),
+					} satisfies Setting,
+				]
+			: []),
 	]
 
 	return (

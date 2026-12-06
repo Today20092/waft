@@ -50,6 +50,10 @@ pub(crate) struct Profile {
     /// A desktop that holds sends from its contacts, to anyone (ADR 0013).
     #[serde(default, skip_serializing_if = "is_false")]
     pub holds_contacts: bool,
+    /// The push ID that wakes this device when it's closed (ADR 0016). Only
+    /// Contacts get it: `Inner::profile` leaves it out, `contact_profile` adds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -68,6 +72,8 @@ struct UncheckedProfile {
     holds_mine: bool,
     #[serde(default)]
     holds_contacts: bool,
+    #[serde(default)]
+    push: Option<String>,
 }
 
 impl From<UncheckedProfile> for Profile {
@@ -84,8 +90,18 @@ impl From<UncheckedProfile> for Profile {
             seals: raw.seals,
             holds_mine: raw.holds_mine,
             holds_contacts: raw.holds_contacts,
+            push: raw.push.filter(|p| valid_push_id(p)),
         }
     }
+}
+
+/// A push ID as phones make them: 16 to 64 URL-safe base64 characters, as
+/// api.usewaft.app accepts.
+fn valid_push_id(id: &str) -> bool {
+    (16..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -393,6 +409,19 @@ mod tests {
     }
 
     #[test]
+    fn a_push_id_is_kept_only_when_it_looks_like_one() {
+        let read = |push: &str| {
+            let json = serde_json::json!({ "name": "x", "photo": null, "push": push });
+            serde_json::from_value::<Profile>(json).unwrap().push
+        };
+        let id = "AbCd-_0123456789xyz";
+        assert_eq!(read(id).as_deref(), Some(id));
+        assert_eq!(read("short"), None);
+        assert_eq!(read("has spaces in it, quite long"), None);
+        assert_eq!(read(&"a".repeat(65)), None);
+    }
+
+    #[test]
     fn a_profile_kind_round_trips_and_an_unknown_one_is_a_computer() {
         use crate::DeviceKind::*;
         for kind in [Phone, Tablet, Computer, Browser] {
@@ -403,6 +432,7 @@ mod tests {
                 seals: false,
                 holds_mine: false,
                 holds_contacts: false,
+                push: None,
             })
             .unwrap();
             assert_eq!(serde_json::from_str::<Profile>(&sent).unwrap().kind, kind);

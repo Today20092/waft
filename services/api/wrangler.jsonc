@@ -1,5 +1,5 @@
 {
-	// api.usewaft.app: feedback, crash reports, the anonymous daily count and /stats (docs/feedback.md).
+	// api.usewaft.app: feedback, crash reports, the anonymous daily count, /stats and push wake-up (docs/feedback.md).
 	"name": "waft-api",
 	"main": "src/index.ts",
 	"account_id": "de011be818652cd288a0b1d934502de3",
@@ -38,6 +38,7 @@
 		"PLAY_INSTALLS": "0",
 		"WEB_ANALYTICS_SITE_TAG": "7e82c8934279446b8b7353fe9f028fbc"
 	}
-	// Secrets (wrangler secret put): WEBHOOK_SECRET, TURNSTILE_SECRET, CF_ANALYTICS_TOKEN, and
+	// Secrets (wrangler secret put): WEBHOOK_SECRET, TURNSTILE_SECRET, CF_ANALYTICS_TOKEN,
+	// FCM_SERVICE_ACCOUNT (push wake-up, ADR 0016), and
 	// either GITHUB_TOKEN (files issues directly) or INBOX_SECRET (queues them for the inbox workflow).
 }

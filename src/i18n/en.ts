@@ -499,6 +499,9 @@ export const en = {
 	'settingsScreen.autoAcceptHint':
 		'Files from your own devices arrive without asking.',
 	'settingsScreen.notifications': 'Notifications',
+	'settingsScreen.wakeByPush': 'Wake by push',
+	'settingsScreen.wakeByPushHint':
+		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files. Off: Waft keeps a “ready to receive” notification instead.',
 	'settingsScreen.saveTo': 'Save received files to',
 	'settingsScreen.saveToOther': 'Other folder…',
 	'settingsScreen.permissions': 'Permissions',
@@ -506,6 +509,8 @@ export const en = {
 	'setup.description':
 		'Waft works without these, but you could miss files or send slower.',
 	'setup.later': 'Not now',
+	'setup.wakeByPush':
+		'Contacts can reach you while Waft is closed: Google delivers an empty signal that wakes it, with no names or files. Turn off Wake by push in Settings.',
 	'setup.done': 'Done',
 	'permissions.notifications': 'Notifications',
 	'permissions.notificationsWhy':

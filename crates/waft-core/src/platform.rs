@@ -101,6 +101,18 @@ pub trait Platform: Send + Sync {
     fn download_dir(&self) -> Option<PathBuf> {
         None
     }
+
+    /// The push ID that wakes this device when it's closed (ADR 0016):
+    /// Android with Play Services; `None` where push can't wake it.
+    fn push_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Asks api.usewaft.app to wake the device behind a Contact's push ID.
+    /// Best effort, without waiting: failures are the adapter's to log.
+    fn wake(&self, push_id: String) {
+        let _ = push_id;
+    }
 }
 
 /// An item opened for sending.

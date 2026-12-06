@@ -46,6 +46,8 @@
 
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 
+**Push ID**: a random name an Android phone gives only its Contacts, so their Outbox can ask api.usewaft.app to wake it through Google's push service when it is closed (ADR 0016). Not the push service's own token, which only the server knows. **Wake by push** is the setting that turns it on.
+
 **Drop folder**: a folder on a desktop whose new files go to one Contact or My device by themselves, through the Outbox while it is offline. Its offers name it by a stable id and its folder name (`OfferMsg.drop_folder`). In code: `drop_folder`, `DropFolder`.
 
 **Accepted Drop folder**: a contact's Drop folder the receiver said yes to: its later sends arrive unasked, into the folder chosen then. It is kept on the Contact (`Contact.accepted_drop_folders`), and only that contact's offers naming that id skip the ask. Stop (`stop_drop_folder`), blocking or forgetting the contact takes the yes back.

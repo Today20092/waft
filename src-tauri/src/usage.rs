@@ -50,7 +50,7 @@ pub fn spawn(core: Arc<Core>) {
 
 /// Built on webpki roots and ring, as iroh's relay client is, so Android
 /// needs no platform verifier set up.
-fn client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
+pub(crate) fn client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
