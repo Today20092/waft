@@ -29,7 +29,12 @@ pub const CONTROL_ALPN: &[u8] = b"waft/control/1";
 const DEVICE_KEY: &str = "device-key";
 /// How long an invited recipient may start fetching after being invited.
 const GUEST_TTL: Duration = Duration::from_secs(60 * 60);
-const GC_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Tests sweep often, so an offer that waits for its answer meets a sweep.
+const GC_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(5 * 60)
+};
 /// How long a send waits for a relay before using direct addresses only.
 /// Tests' relay never answers (see `relay_mode`), so waiting there only slows them.
 pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {

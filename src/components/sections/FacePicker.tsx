@@ -22,7 +22,9 @@ import {
 	SunIcon,
 } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { FaceStudio } from '@/components/sections/FaceStudio'
+import { Segmented } from '@/components/sections/Segmented'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -34,6 +36,10 @@ import {
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
+import {
+	WaftlingFace,
+	type WaftlingHandle,
+} from '@/components/waftling/Waftling'
 import { useTranslation } from '@/i18n'
 import {
 	BACKGROUNDS,
@@ -46,6 +52,14 @@ import {
 } from '@/lib/faces'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
+import { recipePicture } from '@/lib/waftling/picture'
+import {
+	DEFAULT_RECIPE,
+	type Mood,
+	parseRecipe,
+	type Recipe,
+	serialize,
+} from '@/lib/waftling/recipe'
 
 // Fluent Emoji Flat, © Microsoft, MIT: https://github.com/microsoft/fluentui-emoji
 // (public/emoji, from scripts/fluent-emoji.mjs).
@@ -101,12 +115,13 @@ const swatchImages = () => {
 	return swatches
 }
 
-/** Build a face: an emoji or your initials, on a background, with a live preview. */
+/** Build a face: a Waftling character, or an emoji, icon or your initials on a background, with a live preview. */
 export function FacePicker({
 	open,
 	onOpenChange,
 	name,
 	seed,
+	face,
 	onPick,
 }: {
 	open: boolean
@@ -115,9 +130,26 @@ export function FacePicker({
 	name: string
 	/** My device id, which picks the background it opens on. */
 	seed: string
-	onPick: (photo: string) => void
+	/** My saved Waftling (Settings.face), to keep editing it. */
+	face?: string | null
+	/** The picture contacts see, and the Waftling recipe behind it ('' for none). */
+	onPick: (photo: string, face: string) => void
 }) {
 	const { t } = useTranslation()
+	const [tab, setTab] = useState<'character' | 'emoji'>('character')
+	const [recipe, setRecipe] = useState<Recipe>(
+		() => parseRecipe(face) ?? DEFAULT_RECIPE
+	)
+	const live = useRef<WaftlingHandle>(null)
+	const calm = useRef<ReturnType<typeof setTimeout>>()
+	// A played reaction runs for a moment, then the preview settles back to calm.
+	const play = (mood: Mood | 'hop') => {
+		if (mood === 'hop') return live.current?.hop()
+		live.current?.react(mood)
+		clearTimeout(calm.current)
+		calm.current = setTimeout(() => live.current?.react('none'), 2600)
+	}
+	useEffect(() => () => clearTimeout(calm.current), [])
 	const [index, setIndex] = useState<Index>()
 	const [swatchUrls, setSwatchUrls] = useState<string[]>([])
 	const [query, setQuery] = useState('')
@@ -202,7 +234,9 @@ export function FacePicker({
 		content.kind === 'emoji' && content.url === url
 	const save = async () => {
 		try {
-			onPick(await renderFace(content, bg))
+			if (tab === 'character')
+				onPick(await recipePicture(recipe), serialize(recipe))
+			else onPick(await renderFace(content, bg), '')
 			onOpenChange(false)
 		} catch {
 			toastManager.add({ title: t('contacts.failed'), type: 'error' })
@@ -214,148 +248,186 @@ export function FacePicker({
 			<DrawerPopup showBar className="h-[88dvh]">
 				<DrawerHeader className="items-center gap-3">
 					<DrawerTitle>{t('contacts.pickFace')}</DrawerTitle>
-					<motion.img
-						key={preview}
-						src={preview}
-						alt={t('contacts.face.preview')}
-						initial={{ scale: 0.92 }}
-						animate={{ scale: 1 }}
-						transition={spring.bouncy}
-						className="size-24 rounded-full bg-muted ring-1 ring-border"
-					/>
-					<fieldset className="-mx-6 flex min-w-0 border-0 w-[calc(100%+3rem)] gap-2 overflow-x-auto px-6 py-1 [scrollbar-width:none]">
-						<legend className="sr-only">{t('contacts.face.background')}</legend>
-						{BACKGROUNDS.map((b, i) => (
-							<button
-								key={b.id}
-								type="button"
-								aria-pressed={bg.id === b.id}
-								aria-label={t('contacts.face.backgroundOption', { n: i + 1 })}
-								onClick={() => setBg(b)}
-								className={cn(
-									'size-9 shrink-0 overflow-hidden rounded-full ring-offset-2 ring-offset-background transition-shadow focus-visible:outline-2 focus-visible:outline-ring',
-									bg.id === b.id ? 'ring-2 ring-primary' : 'ring-1 ring-border'
-								)}
-							>
-								{swatchUrls[i] && (
-									<img src={swatchUrls[i]} alt="" className="size-full" />
-								)}
-							</button>
-						))}
-					</fieldset>
-					<div className="relative w-full">
-						<MagnifyingGlassIcon className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 size-4 text-muted-foreground" />
-						<Input
-							type="search"
-							className="rounded-full ps-6"
-							value={query}
-							onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-								setQuery(e.target.value)
-							}
-							placeholder={t('contacts.face.search')}
-							aria-label={t('contacts.face.search')}
-							enterKeyHint="search"
+					{tab === 'character' ? (
+						<WaftlingFace
+							ref={live}
+							recipe={recipe}
+							interactive
+							label={t('contacts.face.preview')}
+							className="size-28 shadow-lg ring-4 ring-background"
 						/>
-					</div>
+					) : (
+						<motion.img
+							key={preview}
+							src={preview}
+							alt={t('contacts.face.preview')}
+							initial={{ scale: 0.92 }}
+							animate={{ scale: 1 }}
+							transition={spring.bouncy}
+							className="size-28 rounded-full bg-muted ring-1 ring-border"
+						/>
+					)}
+					<Segmented
+						value={tab}
+						options={['character', 'emoji'] as const}
+						label={(k) => t(`face.tab.${k}`)}
+						name={t('face.kind')}
+						onChange={setTab}
+					/>
+					{tab === 'emoji' && (
+						<>
+							<fieldset className="-mx-6 flex min-w-0 border-0 w-[calc(100%+3rem)] gap-2 overflow-x-auto px-6 py-1 [scrollbar-width:none]">
+								<legend className="sr-only">
+									{t('contacts.face.background')}
+								</legend>
+								{BACKGROUNDS.map((b, i) => (
+									<button
+										key={b.id}
+										type="button"
+										aria-pressed={bg.id === b.id}
+										aria-label={t('contacts.face.backgroundOption', {
+											n: i + 1,
+										})}
+										onClick={() => setBg(b)}
+										className={cn(
+											'size-9 shrink-0 overflow-hidden rounded-full ring-offset-2 ring-offset-background transition-shadow focus-visible:outline-2 focus-visible:outline-ring',
+											bg.id === b.id
+												? 'ring-2 ring-primary'
+												: 'ring-1 ring-border'
+										)}
+									>
+										{swatchUrls[i] && (
+											<img src={swatchUrls[i]} alt="" className="size-full" />
+										)}
+									</button>
+								))}
+							</fieldset>
+							<div className="relative w-full">
+								<MagnifyingGlassIcon className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 size-4 text-muted-foreground" />
+								<Input
+									type="search"
+									className="rounded-full ps-6"
+									value={query}
+									onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+										setQuery(e.target.value)
+									}
+									placeholder={t('contacts.face.search')}
+									aria-label={t('contacts.face.search')}
+									enterKeyHint="search"
+								/>
+							</div>
+						</>
+					)}
 				</DrawerHeader>
 				<DrawerPanel className="pt-2">
-					{!query && (
-						<button
-							type="button"
-							aria-pressed={content.kind === 'initials'}
-							onClick={() => setContent({ kind: 'initials', text: initials })}
-							className={cn(
-								'mb-4 flex w-full items-center gap-3 rounded-2xl p-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring',
-								content.kind === 'initials' ? 'bg-primary/15' : 'bg-muted/60'
+					{tab === 'character' && (
+						<FaceStudio recipe={recipe} onChange={setRecipe} onPlay={play} />
+					)}
+					{tab === 'emoji' && (
+						<>
+							{!query && (
+								<button
+									type="button"
+									aria-pressed={content.kind === 'initials'}
+									onClick={() =>
+										setContent({ kind: 'initials', text: initials })
+									}
+									className={cn(
+										'mb-4 flex w-full items-center gap-3 rounded-2xl p-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring',
+										content.kind === 'initials'
+											? 'bg-primary/15'
+											: 'bg-muted/60'
+									)}
+								>
+									<span
+										className="grid size-10 place-items-center rounded-full font-semibold"
+										style={{ background: bg.colors[0], color: inkFor(bg) }}
+									>
+										{initials}
+									</span>
+									{t('contacts.face.initials')}
+								</button>
 							)}
-						>
-							<span
-								className="grid size-10 place-items-center rounded-full font-semibold"
-								style={{ background: bg.colors[0], color: inkFor(bg) }}
-							>
-								{initials}
-							</span>
-							{t('contacts.face.initials')}
-						</button>
-					)}
-					{!query && (
-						<section className="mb-4">
-							<h3 className="mb-2 font-medium text-muted-foreground text-xs">
-								{t('contacts.face.icons')}
-							</h3>
-							<div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1">
-								{Object.entries(ICONS).map(([name, Icon]) => {
-									const picked =
-										content.kind === 'icon' && content.name === name
-									return (
-										<button
-											key={name}
-											type="button"
-											aria-label={name}
-											aria-pressed={picked}
-											onClick={(e) => {
-												// The drawn icon's own markup (Phosphor sets xmlns) is what the canvas draws.
-												const svg =
-													e.currentTarget.querySelector('svg')?.outerHTML
-												if (svg) setContent({ kind: 'icon', name, svg })
-											}}
-											className={cn(
-												'grid aspect-square place-items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-												picked ? 'bg-primary/20' : 'hover:bg-muted'
-											)}
-										>
-											<Icon weight="duotone" size={28} />
-										</button>
-									)
-								})}
-							</div>
-						</section>
-					)}
-					{!index && (
-						<p className="text-muted-foreground text-sm">
-							{t('contacts.face.loading')}
-						</p>
-					)}
-					{sections.map((s) => (
-						<section key={s.title} className="mb-4">
-							{s.title && (
-								<h3 className="mb-2 font-medium text-muted-foreground text-xs">
-									{s.title}
-								</h3>
+							{!query && (
+								<section className="mb-4">
+									<h3 className="mb-2 font-medium text-muted-foreground text-xs">
+										{t('contacts.face.icons')}
+									</h3>
+									<div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1">
+										{Object.entries(ICONS).map(([name, Icon]) => {
+											const picked =
+												content.kind === 'icon' && content.name === name
+											return (
+												<button
+													key={name}
+													type="button"
+													aria-label={name}
+													aria-pressed={picked}
+													onClick={(e) => {
+														// The drawn icon's own markup (Phosphor sets xmlns) is what the canvas draws.
+														const svg =
+															e.currentTarget.querySelector('svg')?.outerHTML
+														if (svg) setContent({ kind: 'icon', name, svg })
+													}}
+													className={cn(
+														'grid aspect-square place-items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+														picked ? 'bg-primary/20' : 'hover:bg-muted'
+													)}
+												>
+													<Icon weight="duotone" size={28} />
+												</button>
+											)
+										})}
+									</div>
+								</section>
 							)}
-							{s.items.length === 0 ? (
+							{!index && (
 								<p className="text-muted-foreground text-sm">
-									{t('contacts.face.noMatch')}
+									{t('contacts.face.loading')}
 								</p>
-							) : (
-								<div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1">
-									{s.items.map(([slug]) => {
-										const url = emojiUrl(slug)
-										return (
-											<button
-												key={slug}
-												type="button"
-												aria-label={label(slug)}
-												aria-pressed={isPicked(url)}
-												onClick={() => setContent({ kind: 'emoji', url })}
-												className={cn(
-													'grid aspect-square place-items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-													isPicked(url) ? 'bg-primary/20' : 'hover:bg-muted'
-												)}
-											>
-												<img
-													src={url}
-													alt=""
-													loading="lazy"
-													className="size-3/4"
-												/>
-											</button>
-										)
-									})}
-								</div>
 							)}
-						</section>
-					))}
+							{sections.map((s) => (
+								<section key={s.title} className="mb-4">
+									{s.title && (
+										<h3 className="mb-2 font-medium text-muted-foreground text-xs">
+											{s.title}
+										</h3>
+									)}
+									{s.items.length === 0 ? (
+										<p className="text-muted-foreground text-sm">
+											{t('contacts.face.noMatch')}
+										</p>
+									) : (
+										<div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1">
+											{s.items.map(([slug]) => {
+												const url = emojiUrl(slug)
+												return (
+													<button
+														key={slug}
+														type="button"
+														aria-label={label(slug)}
+														aria-pressed={isPicked(url)}
+														onClick={() => setContent({ kind: 'emoji', url })}
+														className={cn(
+															'grid aspect-square place-items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+															isPicked(url) ? 'bg-primary/20' : 'hover:bg-muted'
+														)}
+													>
+														<img
+															src={url}
+															alt=""
+															loading="lazy"
+															className="size-3/4"
+														/>
+													</button>
+												)
+											})}
+										</div>
+									)}
+								</section>
+							))}
+						</>
+					)}
 				</DrawerPanel>
 				<DrawerFooter>
 					<Button

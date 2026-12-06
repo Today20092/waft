@@ -1082,6 +1082,8 @@ export type SettingsPatch_Deserialize = {
 	autoAcceptFromMyDevices?: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo?: string | null,
+	/**  A new Waftling recipe (at most 2 KB); an empty string removes it. */
+	face?: string | null,
 	usageCounts?: boolean | null,
 	holdForMyDevices?: boolean | null,
 	holdForContacts?: boolean | null,
@@ -1103,6 +1105,8 @@ export type SettingsPatch_Serialize = {
 	autoAcceptFromMyDevices: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo: string | null,
+	/**  A new Waftling recipe (at most 2 KB); an empty string removes it. */
+	face: string | null,
 	usageCounts: boolean | null,
 	holdForMyDevices: boolean | null,
 	holdForContacts: boolean | null,
@@ -1125,6 +1129,12 @@ export type Settings_Deserialize = {
 	autoAcceptFromMyDevices?: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
 	photo?: string | null,
+	/**
+	 *  The Waftling character behind `photo`, as the UI's JSON recipe, so it
+	 *  can be edited again and drawn live on this device. Contacts only get
+	 *  the photo. `None` when the photo is anything else.
+	 */
+	face?: string | null,
 	/**
 	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
 	 *  No thanks / off (`false`).
@@ -1161,6 +1171,12 @@ export type Settings_Serialize = {
 	autoAcceptFromMyDevices: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
 	photo: string | null,
+	/**
+	 *  The Waftling character behind `photo`, as the UI's JSON recipe, so it
+	 *  can be edited again and drawn live on this device. Contacts only get
+	 *  the photo. `None` when the photo is anything else.
+	 */
+	face: string | null,
 	/**
 	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
 	 *  No thanks / off (`false`).

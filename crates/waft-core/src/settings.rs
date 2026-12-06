@@ -73,6 +73,10 @@ pub struct Settings {
     pub auto_accept_from_my_devices: bool,
     /// The profile photo contacts see: an image data URL (~256px), or `None`.
     pub photo: Option<String>,
+    /// The Waftling character behind `photo`, as the UI's JSON recipe, so it
+    /// can be edited again and drawn live on this device. Contacts only get
+    /// the photo. `None` when the photo is anything else.
+    pub face: Option<String>,
     /// The anonymous daily count: `None` until asked, then Allow (`true`) or
     /// No thanks / off (`false`).
     pub usage_counts: Option<bool>,
@@ -92,6 +96,8 @@ pub struct Settings {
 }
 
 pub(crate) const GB: u64 = 1 << 30;
+/// A Waftling recipe is a few hundred bytes of JSON; this leaves room to grow.
+const MAX_FACE_BYTES: usize = 2048;
 pub(crate) const MIN_HOLD_LIMIT: u64 = GB;
 pub(crate) const KEEP_DAYS: std::ops::RangeInclusive<u32> = 1..=30;
 
@@ -106,6 +112,7 @@ impl Default for Settings {
             notifications: true,
             auto_accept_from_my_devices: true,
             photo: None,
+            face: None,
             usage_counts: None,
             hold_for_my_devices: false,
             hold_for_contacts: false,
@@ -130,6 +137,8 @@ pub struct SettingsPatch {
     pub auto_accept_from_my_devices: Option<bool>,
     /// A new photo as an image data URL; an empty string removes it.
     pub photo: Option<String>,
+    /// A new Waftling recipe (at most 2 KB); an empty string removes it.
+    pub face: Option<String>,
     pub usage_counts: Option<bool>,
     pub hold_for_my_devices: Option<bool>,
     pub hold_for_contacts: Option<bool>,
@@ -211,6 +220,8 @@ impl SettingsStore {
             return Err(CoreError::invalid("download folder is empty"));
         }
         if let Some(photo) = patch.photo {
+            // A new picture drops the old recipe unless the same patch sends the recipe behind it.
+            next.face = None;
             if photo.is_empty() {
                 next.photo = None;
             } else if !text::valid_photo(&photo) {
@@ -220,6 +231,12 @@ impl SettingsStore {
             } else {
                 next.photo = Some(photo);
             }
+        }
+        if let Some(face) = patch.face {
+            if face.len() > MAX_FACE_BYTES {
+                return Err(CoreError::invalid("a face recipe is at most 2 KB"));
+            }
+            next.face = (!face.is_empty()).then_some(face);
         }
         if let Some(v) = patch.discoverability {
             next.discoverability = v;
@@ -329,6 +346,26 @@ mod tests {
         assert!(matches!(err, CoreError::InvalidInput { .. }));
         assert_eq!(settings.get(), Settings::default());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn face_is_stored_cleared_and_capped() {
+        let (settings, _, _) = store();
+        let set = |face: &str| SettingsPatch {
+            face: Some(face.into()),
+            ..Default::default()
+        };
+        let next = settings.patch(set(r#"{"v":1}"#), None).unwrap();
+        assert_eq!(next.face.as_deref(), Some(r#"{"v":1}"#));
+        assert!(settings.patch(set(&"x".repeat(2049)), None).is_err());
+        assert_eq!(settings.patch(set(""), None).unwrap().face, None);
+        // Another picture, sent without a recipe, drops the one it replaces.
+        settings.patch(set(r#"{"v":1}"#), None).unwrap();
+        let photo_only = SettingsPatch {
+            photo: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(settings.patch(photo_only, None).unwrap().face, None);
     }
 
     #[test]

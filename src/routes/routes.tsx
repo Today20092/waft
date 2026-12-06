@@ -3,7 +3,6 @@ import { RootLayout } from '@/components/layouts/RootLayout'
 import { ContactsPage } from './contacts'
 import { DevicesPage } from './devices'
 import { HistoryPage } from './history'
-import { MePage } from './me'
 import { NotFoundPage } from './notfound'
 import { OutboxPage } from './outbox'
 import { ReceivePage } from './receive'
@@ -40,7 +39,11 @@ export const router = createBrowserRouter([
 			// A pairing link opened in the browser (usewaft.app/pair#…): Contacts, with the pair prompt over it.
 			{ path: 'pair', Component: ContactsRoute },
 			{ path: 'devices', Component: DevicesRoute },
-			{ path: 'me', Component: MePage },
+			// The profile carries the Waftling's renderer and studio: loaded when opened.
+			{
+				path: 'me',
+				lazy: async () => ({ Component: (await import('./me')).MePage }),
+			},
 			{ path: 'outbox', Component: OutboxPage },
 			{ path: 'settings/*', Component: SettingsPage },
 		],

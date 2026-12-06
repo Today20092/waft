@@ -24,6 +24,7 @@ import {
 	RecipientProgress,
 } from '@/components/sections/RecipientProgress'
 import { RelayHint } from '@/components/sections/RelayHint'
+import { Segmented } from '@/components/sections/Segmented'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
 import { ShareCode, ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
@@ -773,24 +774,17 @@ function ShareTabs({
 	onChange: (tab: 'link' | 'code') => void
 }) {
 	const { t } = useTranslation()
-	const tabs = [
-		['link', t('sendScreen.tabLink'), LinkIcon],
-		['code', t('sendScreen.tabCode'), KeyIcon],
-	] as const
+	const tabs = {
+		link: [t('sendScreen.tabLink'), LinkIcon],
+		code: [t('sendScreen.tabCode'), KeyIcon],
+	} as const
 	return (
-		<div className="flex gap-1 rounded-full bg-muted p-1">
-			{tabs.map(([k, label, TabIcon]) => (
-				<button
-					key={k}
-					type="button"
-					aria-pressed={k === tab}
-					onClick={() => onChange(k)}
-					className="flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-muted-foreground text-sm aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm"
-				>
-					<TabIcon className="size-4" />
-					{label}
-				</button>
-			))}
-		</div>
+		<Segmented
+			value={tab}
+			options={['link', 'code'] as const}
+			label={(k) => tabs[k][0]}
+			icon={(k) => tabs[k][1]}
+			onChange={onChange}
+		/>
 	)
 }

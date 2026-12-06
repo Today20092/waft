@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
@@ -7,10 +7,19 @@ import { PhotoCropper } from '@/components/sections/PhotoCropper'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
-import { errorMessage, useClient, useContacts, useMyDevice } from '@/core'
+import { useReactions } from '@/components/waftling/reactions'
+import { WaftlingFace } from '@/components/waftling/Waftling'
+import {
+	errorMessage,
+	useClient,
+	useContacts,
+	useMyDevice,
+	useSettings,
+} from '@/core'
 import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
+import { parseRecipe } from '@/lib/waftling/recipe'
 import { contactStatus } from './contacts'
 
 // The face library is big; it loads the first time someone opens it.
@@ -36,6 +45,13 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
+	const myFace = useSettings().data?.face ?? null
+	// My Waftling is shown live here; contacts see its picture.
+	const myWaftling = useMemo(
+		() => (myPhoto ? parseRecipe(myFace) : null),
+		[myPhoto, myFace]
+	)
+	const myMood = useReactions(!!myWaftling?.reactions)
 	const mine = contacts.filter((d) => d.kind === 'myDevice' && !d.blocked)
 
 	const saveName = async (deviceName: string) => {
@@ -57,9 +73,10 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	}
 
 	// A data URL from the face picker or the cropper; an empty string removes the photo.
-	const savePhoto = async (photo: string) => {
+	// `face` is the Waftling behind the picture; any other photo clears it.
+	const savePhoto = async (photo: string, face = '') => {
 		try {
-			await client.patchSettings({ photo })
+			await client.patchSettings({ photo, face })
 		} catch {
 			toastManager.add({ title: t('contacts.photoFailed'), type: 'error' })
 		}
@@ -77,16 +94,26 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 			}
 		>
 			<div className="flex flex-col items-center gap-2 py-2">
-				<ContactFace
-					contact={{
-						name: myName || '?',
-						photo: myPhoto,
-						presence: 'mine',
-						seed: me?.id,
-					}}
-					size={88}
-					showLabel={false}
-				/>
+				{myWaftling ? (
+					<WaftlingFace
+						recipe={myWaftling}
+						mood={myMood}
+						interactive
+						label={myName}
+						className="size-22 shadow-md"
+					/>
+				) : (
+					<ContactFace
+						contact={{
+							name: myName || '?',
+							photo: myPhoto,
+							presence: 'mine',
+							seed: me?.id,
+						}}
+						size={88}
+						showLabel={false}
+					/>
+				)}
 				{editing ? (
 					<form
 						className="flex w-full gap-2"
@@ -178,7 +205,8 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 							onOpenChange={setPickingFace}
 							name={myName}
 							seed={me?.id ?? myName}
-							onPick={(photo) => void savePhoto(photo)}
+							face={myFace}
+							onPick={(photo, face) => void savePhoto(photo, face)}
 						/>
 					</Suspense>
 				)}
