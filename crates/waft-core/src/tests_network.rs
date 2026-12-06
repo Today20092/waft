@@ -638,6 +638,30 @@ async fn pairing_by_short_code_works_without_a_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_offer_keeps_its_list_of_files_from_the_gc() {
+    let (mut a, mut b) = paired().await;
+    let sent = b
+        .core
+        .send_one(
+            vec![b.file("late.txt", b"still here")],
+            Recipient::Contact { id: a.id() },
+        )
+        .await
+        .unwrap();
+    let offer = a.offered().await;
+    // Several inbox sweeps pass while the offer waits (it used to fail with
+    // "encode error" once one deleted the listing).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("late.txt"), b"still here");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_untrusted_offer_waits_and_replace_overwrites() {
     let (mut a, mut b) = paired().await;
     std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
@@ -3559,7 +3583,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
                 .blob_conn(Some((inner.node.endpoint.id(), inner.node.endpoint.addr())))
                 .await
                 .unwrap();
-            let files = ci.fetch_files(&ci.node.store, &conn, root).await.unwrap();
+            let (files, _listing) = ci.fetch_files(&ci.node.store, &conn, root).await.unwrap();
             let names: Vec<_> = files.iter().map(|(n, _)| n.as_str()).collect();
             assert_eq!(names, ["0", "1"], "names stay sealed");
             ci.node

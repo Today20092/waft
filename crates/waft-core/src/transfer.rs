@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use iroh::endpoint::{Connection, SendStream};
 use iroh::{EndpointAddr, EndpointId};
+use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::ticket::BlobTicket;
 use iroh_blobs::{BlobFormat, Hash};
@@ -1003,11 +1004,13 @@ impl Inner {
         .await
         .map_err(|_| CoreError::network("the sender didn't answer"))?
         .map_err(CoreError::network)?;
-        let (items, total) = self.fetch_listing(&conn, ticket.hash()).await?;
+        let (items, total, listing) = self.fetch_listing(&conn, ticket.hash()).await?;
         let receive = self.begin_receive(Recipient::Link, items)?;
         let id = receive.id.clone();
         let (inner, task_id) = (self.clone(), id.clone());
         n0_future::task::spawn(async move {
+            // The listing stays tagged until the receive is over.
+            let _listing = listing;
             let (inner, id) = (&inner, &task_id);
             let carry = |sink: Option<ReceiveSink>, cancel| async move {
                 let Some(sink) = sink else {
@@ -1143,19 +1146,14 @@ impl Inner {
         }
         let listed = async {
             let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
-            let files = self.fetch_files(&self.node.inbox, &conn, root).await?;
-            // An offer can wait minutes for its answer; the inbox's GC would
-            // delete an unprotected listing, failing the receive when accepted.
-            // shortcut: a declined offer's tag (its metadata only) stays until
-            // the weekly sweep; release it on decline if that ever matters.
-            Partial::new(root).keep(&self.node.inbox).await?;
+            let (files, listing) = self.fetch_files(&self.node.inbox, &conn, root).await?;
             let opened = match &offer.sealed {
                 Some(sealed) => Some(self.open_sealed(sealed, root, &files)?),
                 None => None,
             };
-            Ok::<_, CoreError>((files, opened))
+            Ok::<_, CoreError>((files, opened, listing))
         };
-        let (files, opened) = listed
+        let (files, opened, listing) = listed
             .await
             .inspect_err(|e| log::warn!("offer refused: couldn't read its list of files: {e}"))
             .ok()?;
@@ -1210,6 +1208,7 @@ impl Inner {
             addr: offer.addr,
             opened,
             instead_of,
+            listing,
         })
     }
 
@@ -1282,6 +1281,7 @@ impl Inner {
             addr,
             opened,
             instead_of,
+            listing: _listing,
         }) = self.check_offer(peer, offer).await
         else {
             self.end_held_receive(held_root.as_deref(), false);
@@ -2025,6 +2025,9 @@ struct CheckedOffer {
     addr: EndpointAddr,
     opened: Option<crate::seal::Opened>,
     instead_of: Option<String>,
+    /// Keeps the listing from the inbox's GC while the offer waits for its
+    /// answer; dropped with the offer, whichever way it ends.
+    listing: TempTag,
 }
 
 /// Where a receive fetches from.

@@ -10,6 +10,7 @@ use bao_tree::io::BaoContentItem;
 use iroh::endpoint::{Connection, SendStream};
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
+use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::get::fsm::{BlobContentNext, ConnectedNext, EndBlobNext};
 use iroh_blobs::provider::events::{
@@ -273,23 +274,22 @@ impl Inner {
         &self,
         conn: &Connection,
         root: Hash,
-    ) -> Result<(Vec<ItemSummary>, u64)> {
-        let files = self.fetch_files(&self.node.inbox, conn, root).await?;
-        // The listing must outlive the inbox's GC until the receive starts.
-        crate::transfer::store::Partial::new(root)
-            .keep(&self.node.inbox)
-            .await?;
-        top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
-            .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))
+    ) -> Result<(Vec<ItemSummary>, u64, TempTag)> {
+        let (files, listing) = self.fetch_files(&self.node.inbox, conn, root).await?;
+        let (items, total) = top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
+            .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))?;
+        Ok((items, total, listing))
     }
 
-    /// Every file of a shared collection, with its verified size.
+    /// Every file of a shared collection, with its verified size, and the
+    /// temp tag that keeps its listing from the store's GC while it's held: an
+    /// offer can wait minutes for its answer, and the GC runs every five.
     pub(crate) async fn fetch_files(
         &self,
         store: &iroh_blobs::api::Store,
         conn: &Connection,
         root: Hash,
-    ) -> Result<Vec<(String, u64)>> {
+    ) -> Result<(Vec<(String, u64)>, TempTag)> {
         let (seq, sizes) =
             iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
                 .await
@@ -297,6 +297,12 @@ impl Inner {
         if seq.get(0).is_none() || sizes[0] > MAX_META {
             return Err(CoreError::invalid("this share's list of files is unusable"));
         }
+        // Tagged before it arrives, so no GC falls between fetching and using it.
+        let listing = store
+            .tags()
+            .temp_tag(HashAndFormat::hash_seq(root))
+            .await
+            .map_err(CoreError::storage)?;
         // The hash sequence and its first child, the names, in one request on the
         // root: a link only opens requests for its root.
         let request = iroh_blobs::protocol::GetRequest::builder()
@@ -321,7 +327,7 @@ impl Inner {
             safe_relative_path(name)?;
             files.push((name.clone(), *size));
         }
-        Ok(files)
+        Ok((files, listing))
     }
 
     /// A blob connection to the sender over the warm route, falling back to the
@@ -615,7 +621,8 @@ impl Inner {
         tag: String,
     ) -> Result<()> {
         let conn = self.blob_conn(Some((from, addr))).await?;
-        let files = self.fetch_files(&self.node.store, &conn, root).await?;
+        // The listing's temp tag guards it until the named tag below takes over.
+        let (files, _listing) = self.fetch_files(&self.node.store, &conn, root).await?;
         if files.iter().map(|(_, s)| *s).sum::<u64>() != size {
             return Err(CoreError::invalid("the send isn't the size it said"));
         }
