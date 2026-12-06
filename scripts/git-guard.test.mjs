@@ -18,6 +18,14 @@ describe('git guard hook', () => {
 			'git push --no-verify',
 			'git push -u origin feat/x --no-verify',
 			'cargo fmt && git push --no-verify origin HEAD',
+			'git add -u',
+			'git add --update src',
+			'git add :/',
+			'git -C repo add -u',
+			'git commit -a -m x',
+			'git commit -am "x"',
+			'git commit --all -m x',
+			'git status && git commit -am x',
 		]) {
 			expect(guard(command), command).toBe(2)
 		}
@@ -29,6 +37,13 @@ describe('git guard hook', () => {
 			'git push -u origin feat/x',
 			'git commit -m "skip --no-verify talk"',
 			'git log --oneline',
+			'git add ./src/a.ts',
+			'git commit -m "x"',
+			'git commit --amend --no-edit',
+			'git commit -m x -S',
+			'git commit -m "fix -a parsing"',
+			"git commit -m 'use -am'",
+			'git commit -m "say \\"-a\\" here; and -am"',
 		]) {
 			expect(guard(command), command).toBe(0)
 		}

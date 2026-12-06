@@ -3,8 +3,13 @@
 const RULES = [
 	[
 		// Other threads share this checkout, and the brand thread owns docs/brand/ and src-tauri/icons/.
-		/\bgit\s+(?:-C\s+\S+\s+)?add\b[^;&|\n]*?\s(?:-A|--all|\.)(?=\s|$|[;&|])/,
+		/\bgit\s+(?:-C\s+\S+\s+)?add\b[^;&|\n]*?\s(?:-A|--all|\.|-u|--update|:\/)(?=\s|$|[;&|])/,
 		"Stage explicit paths (git add <path>): a broad add sweeps in other threads' files, such as docs/brand/ and src-tauri/icons/.",
+	],
+	[
+		// commit -a, -am, --all stage every tracked change, like a broad add.
+		/\bgit\s+(?:-C\s+\S+\s+)?commit\b[^;&|\n]*?\s(?:--all|-[a-zA-Z]*a[a-zA-Z]*)(?=\s|$|[;&|])/,
+		"Stage explicit paths (git add <path>), then commit without -a: it sweeps in every tracked change, including other threads' files.",
 	],
 	[
 		/\bgit\s+(?:-C\s+\S+\s+)?push\b[^;&|\n]*?\s--no-verify\b/,
@@ -15,7 +20,9 @@ const RULES = [
 let input = ''
 for await (const chunk of process.stdin) input += chunk
 const command = JSON.parse(input).tool_input?.command ?? ''
-const broken = RULES.find(([pattern]) => pattern.test(command))
+// Quoted text (a -m message) is dropped first, so prose like "fix -a parsing" passes.
+const unquoted = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')
+const broken = RULES.find(([pattern]) => pattern.test(unquoted))
 if (broken) {
 	console.error(broken[1])
 	process.exit(2)
