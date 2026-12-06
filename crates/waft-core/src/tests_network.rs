@@ -3697,8 +3697,14 @@ async fn a_declined_send_is_never_handed_to_a_holder() {
         !a.core.inner.outbox.unreachable(&entry.id),
         "one miss so far"
     );
-    let got = r.incoming().await;
-    r.core.respond_to_offer(&got, false).unwrap();
+    // Answer once the offer is asked: `Started` comes before the answer slot.
+    let offer = r
+        .wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            _ => None,
+        })
+        .await;
+    r.core.respond_to_offer(&offer.id, false).unwrap();
     // Dropped: with the entry gone, no holder can take it later.
     a.until(|core| core.outbox().is_empty()).await;
     assert!(h.core.holding().await.items.is_empty(), "nothing was held");
