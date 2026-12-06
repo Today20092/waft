@@ -377,7 +377,7 @@ impl Device {
     /// not [`Self::incoming`]: `Started` comes before an offer takes an answer.
     pub(crate) async fn offered(&mut self) -> IncomingOffer {
         self.wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
+            CoreEvent::IncomingOffer(o) if !o.declined => Some(o.clone()),
             _ => None,
         })
         .await
@@ -795,6 +795,84 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         b.finished(&sent).await,
         TransferOutcome::Failed { .. }
     ));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// The sender's next word on `sent`: declined (`Some(Declined)`), or how it
+/// finished without ever being told it was declined.
+async fn told(b: &mut Device, sent: &TransferId) -> std::result::Result<(), TransferOutcome> {
+    b.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent { id, change }) if id == sent => match change {
+            TransferChange::Recipient {
+                state: RecipientState::Declined,
+                ..
+            } => Some(Ok(())),
+            TransferChange::Finished { outcome } => Some(Err(outcome.clone())),
+            _ => None,
+        },
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decline_undone_in_its_window_can_still_be_accepted() {
+    let (mut a, mut b) = paired().await;
+    *crate::platform::lock(&a.core.inner.transfers.undo_window) = Duration::from_secs(30);
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b
+        .core
+        .send_one(vec![b.file("oops.txt", b"x")], to)
+        .await
+        .unwrap();
+    let offer = a.offered().await;
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+    // Held: the offer stays, shown as declined, and the sender still waits.
+    a.wait(|e| matches!(e, CoreEvent::IncomingOffer(o) if o.declined).then_some(()))
+        .await;
+    assert!(a.core.questions().offers[0].declined);
+    a.core.undo_decline(&offer.id).unwrap();
+    // Back exactly as it was.
+    assert_eq!(a.offered().await, offer);
+    assert_eq!(a.core.questions().offers, vec![offer.clone()]);
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(told(&mut b, &sent).await, Err(TransferOutcome::Completed));
+    assert_eq!(a.downloaded("oops.txt"), b"x");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
+    let (mut a, mut b) = paired().await;
+    let window = Duration::from_secs(2);
+    *crate::platform::lock(&a.core.inner.transfers.undo_window) = window;
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b
+        .core
+        .send_one(vec![b.file("no.txt", b"x")], to)
+        .await
+        .unwrap();
+    let offer = a.offered().await;
+    let declined_at = std::time::Instant::now();
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(told(&mut b, &sent).await, Ok(()));
+    assert!(declined_at.elapsed() >= window, "told inside the window");
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Declined);
+    // Too late now.
+    assert!(a.core.undo_decline(&offer.id).is_err());
+    // Its notification turned into "Declined · Undo", then went away.
+    let id = offer.id.clone();
+    a.until(|_| {
+        let notes = a.platform.notes.lock().unwrap();
+        notes.contains(&Notification::OfferDeclined { id: id.clone() })
+            && notes.contains(&Notification::OfferClosed { id: id.clone() })
+    })
+    .await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -5217,7 +5295,7 @@ async fn an_empty_drop_folder_without_a_record_still_catches_up_after_restarts()
 /// The next offer this device is asked about.
 async fn offered(a: &mut Device) -> IncomingOffer {
     a.wait(|e| match e {
-        CoreEvent::IncomingOffer(o) => Some(o.clone()),
+        CoreEvent::IncomingOffer(o) if !o.declined => Some(o.clone()),
         _ => None,
     })
     .await

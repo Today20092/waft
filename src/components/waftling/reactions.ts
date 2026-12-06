@@ -4,7 +4,9 @@ import type { Mood } from '@/lib/waftling/recipe'
 
 /** The mood a core event shows on my face, or null for none. */
 export function moodFor(event: CoreEvent): Mood | null {
-	if (event.kind === 'incomingOffer') return 'excited'
+	// Not for a decline held for its undo window.
+	if (event.kind === 'incomingOffer')
+		return event.data.declined ? null : 'excited'
 	if (event.kind === 'pairRequest') return event.data.incoming ? 'happy' : null
 	if (event.kind !== 'transfer' || event.data.change.kind !== 'finished')
 		return null

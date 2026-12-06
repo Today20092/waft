@@ -507,6 +507,7 @@ impl WaftCore {
                     &from_js::<TransferId>(arg("id"))?,
                     from_js::<bool>(arg("accept"))?,
                 )),
+                "undo_decline" => settle(core.undo_decline(&from_js::<TransferId>(arg("id"))?)),
                 "respond_to_pair_request" => settle(core.respond_to_pair_request(
                     &from_js::<PairRequestId>(arg("id"))?,
                     from_js::<bool>(arg("accept"))?,

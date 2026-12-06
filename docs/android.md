@@ -44,6 +44,10 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 
 Play Console: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
 
+## Offer notifications
+
+An offer's notification has Accept and Decline (`src-tauri/src/platform.rs`). Decline holds for 5 s in the core: the same notification (one id per offer) turns into "Declined" with an Undo button, Undo brings the offer back, and when the window ends the sender is told and the notification goes. The shell skips notifications while Waft is in front, so test with Waft in the background: send from a second device, Decline from the shade, Undo, then Accept; the transfer must complete and the sender must never show Declined. **Not yet checked on a phone** (#222), including whether Android brings Waft forward on a button tap, which would hide the "Declined" notification behind the in-app sheet.
+
 ## Offline network
 
 Settings → Send without Wi-Fi, or "No Wi-Fi?" under Nearby, hosts a LocalOnlyHotspot (`WaftPlugin.startHotspot`, Android 8+) and shows a standard `WIFI:` QR code, so any phone camera, Android or iPhone, joins without Waft code (issue #165). Android 13+ asks for Nearby devices (`NEARBY_WIFI_DEVICES`, `neverForLocation`); 8 to 12 ask for location and need Location on. iroh's sockets listen on every interface, and swarm-discovery adds the `swlan0` interface when it appears, so nothing in the core changes.

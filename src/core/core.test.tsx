@@ -197,6 +197,45 @@ describe('usePrompts', () => {
 		expect(result.current.pair?.id).toBe('b')
 	})
 
+	it('holds a decline for Undo, then a second no tells the sender', async () => {
+		const { client, emit } = fakeClient()
+		vi.mocked(client.questions).mockResolvedValue(none)
+		const respond = vi.fn(async () => null)
+		const undo = vi.fn(async () => null)
+		Object.assign(client, { respondToOffer: respond, undoDecline: undo })
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		const offer = {
+			id: 't1',
+			from: 'c1',
+			items: [],
+			sender: null,
+			insteadOf: null,
+			dropFolder: null,
+			declined: false,
+		}
+		act(() => emit(questions({ offers: [offer] })))
+		// A double tap on Decline: held once, shown declined before the core says so.
+		const { respondToOffer } = result.current
+		await act(async () => {
+			await respondToOffer(false)
+			await respondToOffer(false)
+		})
+		expect(respond).toHaveBeenCalledTimes(1)
+		expect(result.current.offer?.declined).toBe(true)
+		act(() => emit(questions({ offers: [{ ...offer, declined: true }] })))
+		await act(() => result.current.undoDecline())
+		expect(undo).toHaveBeenCalledWith('t1')
+		// Back before the core's echo, and still declined-able.
+		expect(result.current.offer?.declined).toBe(false)
+		await act(() => result.current.respondToOffer(false))
+		await act(() => result.current.respondToOffer(false))
+		expect(respond).toHaveBeenCalledTimes(3)
+		expect(result.current.offer).toBeUndefined()
+	})
+
 	it('closes whatever the core closed', () => {
 		const { emit, result } = setup()
 		act(() =>
@@ -211,6 +250,7 @@ describe('usePrompts', () => {
 							sender: null,
 							insteadOf: null,
 							dropFolder: null,
+							declined: false,
 						},
 					],
 					conflicts: [{ transfer: 't2', names: ['a.txt'] }],

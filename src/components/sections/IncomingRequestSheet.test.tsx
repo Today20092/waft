@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 
 const request = {
@@ -17,15 +17,41 @@ describe('an incoming offer', () => {
 			<IncomingRequestSheet
 				request={{ ...request, unverified: true }}
 				onRespond={() => {}}
+				onUndo={() => {}}
 			/>
 		)
 		expect(screen.queryByText(/Not in your contacts/)).not.toBeNull()
 	})
 
 	it('does not for a contact', () => {
-		render(<IncomingRequestSheet request={request} onRespond={() => {}} />)
+		render(
+			<IncomingRequestSheet
+				request={request}
+				onRespond={() => {}}
+				onUndo={() => {}}
+			/>
+		)
 		expect(screen.queryByText('Sam wants to send you files')).not.toBeNull()
 		expect(screen.queryByText('Trip')).not.toBeNull()
 		expect(screen.queryByText(/Not in your contacts/)).toBeNull()
+	})
+
+	it('once declined, says so aloud and offers only Undo, focused', () => {
+		const onUndo = vi.fn()
+		render(
+			<IncomingRequestSheet
+				request={{ ...request, declined: true }}
+				onRespond={() => {}}
+				onUndo={onUndo}
+			/>
+		)
+		expect(screen.getByRole('status').textContent).toBe(
+			'You declined Trip. Sam is told in a few seconds.'
+		)
+		expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+		const undo = screen.getByRole('button', { name: 'Undo' })
+		expect(document.activeElement).toBe(undo)
+		fireEvent.click(undo)
+		expect(onUndo).toHaveBeenCalledOnce()
 	})
 })

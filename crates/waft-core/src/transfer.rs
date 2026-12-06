@@ -19,7 +19,7 @@ use iroh_blobs::ticket::BlobTicket;
 use iroh_blobs::{BlobFormat, Hash};
 #[cfg(not(target_family = "wasm"))]
 use n0_future::time::Instant;
-use n0_future::time::timeout;
+use n0_future::time::{sleep, timeout};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 #[cfg(not(target_family = "wasm"))]
@@ -59,6 +59,9 @@ pub(crate) use target::Target;
 const LINK_PREFIX: &str = "https://usewaft.app/receive#";
 /// How long a link share serves before it stops by itself.
 pub(crate) const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a decline can be undone before the sender is told.
+#[cfg_attr(test, allow(dead_code))]
+const UNDO_WINDOW: Duration = Duration::from_secs(5);
 /// The most a browser sends at once: about 1.5 GB.
 const BROWSER_SEND_MAX: u64 = 1_500_000_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -223,6 +226,10 @@ pub struct IncomingOffer {
     /// that folder's later sends arrive unasked (#159).
     #[serde(default)]
     pub drop_folder: Option<String>,
+    /// Declined, and the sender is told once the undo window ends
+    /// (`Core::undo_decline` takes it back until then).
+    #[serde(default)]
+    pub declined: bool,
 }
 
 /// The sender as shown to the person asked. A contact is shown by the name and
@@ -300,6 +307,8 @@ struct Running {
     /// Device ids, as recipients name them.
     peers: Vec<String>,
     answer: Option<oneshot::Sender<Option<ReceiveSink>>>,
+    /// Set while a decline waits out its undo window.
+    undo: Option<oneshot::Sender<()>>,
     conflict: Option<oneshot::Sender<bool>>,
 }
 
@@ -323,6 +332,9 @@ pub(crate) struct Transfers {
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
+    /// Tests set the undo window; it is none unless they do.
+    #[cfg(test)]
+    pub(crate) undo_window: Mutex<Duration>,
 }
 
 /// A place among the offers allowed to wait; freed when dropped.
@@ -361,6 +373,8 @@ impl Transfers {
             inbox_leases: Leases::default(),
             #[cfg(test)]
             link_lifetime: Mutex::new(LINK_LIFETIME),
+            #[cfg(test)]
+            undo_window: Mutex::new(Duration::ZERO),
         }
     }
 
@@ -369,6 +383,13 @@ impl Transfers {
         return *lock(&self.link_lifetime);
         #[cfg(not(test))]
         LINK_LIFETIME
+    }
+
+    fn undo_window(&self) -> Duration {
+        #[cfg(test)]
+        return *lock(&self.undo_window);
+        #[cfg(not(test))]
+        UNDO_WINDOW
     }
 
     /// Registers a transfer before its `Started` event; the receiver fires on cancel.
@@ -387,6 +408,7 @@ impl Transfers {
                 cancel,
                 peers,
                 answer: None,
+                undo: None,
                 conflict: None,
             },
         );
@@ -447,6 +469,16 @@ impl Transfers {
         Ok(())
     }
 
+    /// Takes back a decline still in its undo window: the offer is asked again.
+    pub(crate) fn undo_decline(&self, id: &TransferId) -> Result<()> {
+        let undo = lock(&self.running)
+            .get_mut(id)
+            .and_then(|r| r.undo.take())
+            .ok_or_else(|| CoreError::invalid("Too late to undo: the sender was told"))?;
+        let _ = undo.send(());
+        Ok(())
+    }
+
     /// Accepts an offer into `sink`: a folder chosen for it (tests: the
     /// browser's sink on desktop).
     pub(crate) fn respond_into(&self, id: &TransferId, sink: ReceiveSink) -> Result<()> {
@@ -493,6 +525,14 @@ impl Transfers {
         let (tx, rx) = oneshot::channel();
         if let Some(r) = lock(&self.running).get_mut(id) {
             r.answer = Some(tx);
+        }
+        rx
+    }
+
+    fn wait_undo(&self, id: &TransferId) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        if let Some(r) = lock(&self.running).get_mut(id) {
+            r.undo = Some(tx);
         }
         rx
     }
@@ -650,6 +690,7 @@ impl Transfers {
                     sender,
                     instead_of,
                     drop_folder,
+                    declined: false,
                 };
                 self.ask(offer, slot, gone, &mut cancel).await
             }
@@ -668,7 +709,8 @@ impl Transfers {
         self.change(&id, TransferChange::Finished { outcome });
     }
 
-    /// Asks the user about `offer`.
+    /// Asks the user about `offer`. A decline is held for the undo window
+    /// before it counts; Accept is not delayed.
     /// `Err(true)`: the user declined; `Err(false)`: cancelled, or the sender
     /// gave up first (`gone`).
     async fn ask(
@@ -678,18 +720,54 @@ impl Transfers {
         gone: impl Future,
         cancel: &mut watch::Receiver<bool>,
     ) -> std::result::Result<ReceiveSink, bool> {
-        let answer = self.wait_answer(&offer.id);
+        let mut answer = self.wait_answer(&offer.id);
         // Now counted as waiting for an answer.
         drop(slot);
         let id = offer.id.clone();
         self.events
             .questions_change(|q| q.offers.push(offer.clone()));
-        self.events.emit(CoreEvent::IncomingOffer(offer));
-        let sink = tokio::select! {
-            a = answer => a.map_err(|_| false).and_then(|a| a.ok_or(true)),
-            _ = gone => Err(false),
-            () = cancelled(cancel) => Err(false),
+        self.events.emit(CoreEvent::IncomingOffer(offer.clone()));
+        let show = |declined: bool| {
+            let offer = IncomingOffer {
+                declined,
+                ..offer.clone()
+            };
+            self.events.questions_change(|q| {
+                if let Some(o) = q.offers.iter_mut().find(|o| o.id == offer.id) {
+                    *o = offer.clone();
+                }
+            });
+            self.events.emit(CoreEvent::IncomingOffer(offer));
         };
+        let mut gone = std::pin::pin!(gone);
+        let sink = loop {
+            let answered = tokio::select! {
+                a = &mut answer => a.map_err(|_| false),
+                _ = &mut gone => Err(false),
+                () = cancelled(cancel) => Err(false),
+            };
+            match answered {
+                Ok(Some(sink)) => break Ok(sink),
+                Err(end) => break Err(end),
+                Ok(None) => {}
+            }
+            // Declined: the sender keeps waiting until the window ends. Accept
+            // or Decline again inside it answer at once.
+            answer = self.wait_answer(&id);
+            let undo = self.wait_undo(&id);
+            show(true);
+            tokio::select! {
+                a = &mut answer => break a.map_err(|_| false).and_then(|a| a.ok_or(true)),
+                Ok(()) = undo => show(false),
+                () = sleep(self.undo_window()) => break Err(true),
+                _ = &mut gone => break Err(false),
+                () = cancelled(cancel) => break Err(false),
+            }
+        };
+        if let Some(r) = lock(&self.running).get_mut(&id) {
+            r.answer = None;
+            r.undo = None;
+        }
         self.events
             .questions_change(|q| q.offers.retain(|o| o.id != id));
         sink
@@ -2474,7 +2552,9 @@ mod tests {
 
     async fn asked(events: &mut tokio::sync::broadcast::Receiver<CoreEvent>) -> IncomingOffer {
         loop {
-            if let CoreEvent::IncomingOffer(offer) = events.recv().await.unwrap() {
+            if let CoreEvent::IncomingOffer(offer) = events.recv().await.unwrap()
+                && !offer.declined
+            {
                 return offer;
             }
         }

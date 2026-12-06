@@ -43,6 +43,7 @@ export const commands = {
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
 	usagePreview: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport>("usage_preview", undefined, options),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
+	undoDecline: (id: TransferId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("undo_decline", { id }, options)),
 	respondToPairRequest: (id: PairRequestId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_pair_request", { id, accept }, options)),
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
 	nearbyUnavailable: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyUnavailable | null>("nearby_unavailable", undefined, options),
@@ -688,6 +689,11 @@ export type IncomingOffer_Deserialize = {
 	 *  that folder's later sends arrive unasked (#159).
 	 */
 	dropFolder?: string | null,
+	/**
+	 *  Declined, and the sender is told once the undo window ends
+	 *  (`Core::undo_decline` takes it back until then).
+	 */
+	declined?: boolean,
 };
 
 /**
@@ -711,6 +717,11 @@ export type IncomingOffer_Serialize = {
 	 *  that folder's later sends arrive unasked (#159).
 	 */
 	dropFolder: string | null,
+	/**
+	 *  Declined, and the sender is told once the undo window ends
+	 *  (`Core::undo_decline` takes it back until then).
+	 */
+	declined: boolean,
 };
 
 /**
@@ -798,7 +809,14 @@ export type Notification_Deserialize =
  *  `name` is `None` when the sender isn't a contact. `id` lets the
  *  notification answer the offer (`Core::respond_to_offer`).
  */
-{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number } | 
+/**
+ *  `id`'s offer was declined; its notification offers Undo
+ *  (`Core::undo_decline`) until the sender is told.
+ */
+{ key: "offerDeclined"; id: TransferId } | 
+/**  `id`'s offer ended: its notification, if still shown, goes. */
+{ key: "offerClosed"; id: TransferId } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
 /**
  *  A send's id, so the notification can send it again
  *  (`Core::resend`); `None` for a receive.
@@ -814,7 +832,14 @@ export type Notification_Serialize =
  *  `name` is `None` when the sender isn't a contact. `id` lets the
  *  notification answer the offer (`Core::respond_to_offer`).
  */
-{ key: "incomingOffer"; id: TransferId; name: string | null; count: number } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+{ key: "incomingOffer"; id: TransferId; name: string | null; count: number } | 
+/**
+ *  `id`'s offer was declined; its notification offers Undo
+ *  (`Core::undo_decline`) until the sender is told.
+ */
+{ key: "offerDeclined"; id: TransferId } | 
+/**  `id`'s offer ended: its notification, if still shown, goes. */
+{ key: "offerClosed"; id: TransferId } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
 /**
  *  A send's id, so the notification can send it again
  *  (`Core::resend`); `None` for a receive.

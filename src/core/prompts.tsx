@@ -42,7 +42,23 @@ export function usePrompts() {
 	const offerKey = (o: { id: string }) => `offer:${o.id}`
 	const pairKey = (p: { id: string }) => `pair:${p.id}`
 	const conflictKey = (c: { transfer: string }) => `conflict:${c.transfer}`
-	const offer = open(questions?.offers, offerKey)
+	// Declined or undone here, ahead of the core's echo, so the sheet never
+	// closes in between. A first decline only holds it (`declined`) until the
+	// core's undo window ends; Undo or a final answer comes after.
+	const [declining] = useState(() => new Map<string, boolean>())
+	const offers = questions?.offers.map((o) => ({
+		...o,
+		declined: declining.get(o.id) ?? o.declined,
+	}))
+	const offer = open(offers, offerKey)
+	const hold = (declined: boolean, send: (id: string) => Promise<null>) => {
+		// The map, not this render's offer: a double tap holds once.
+		if (!offer || (declining.get(offer.id) ?? offer.declined) === declined)
+			return null
+		declining.set(offer.id, declined)
+		rerender()
+		return send(offer.id)
+	}
 	const pair = open(questions?.pairRequests, pairKey)
 	const conflict = open(questions?.conflicts, conflictKey)
 
@@ -51,7 +67,10 @@ export function usePrompts() {
 		pair,
 		conflict,
 		respondToOffer: (accept: boolean) =>
-			answer(offer, offerKey, (o) => client.respondToOffer(o.id, accept)),
+			!accept && offer && !offer.declined
+				? hold(true, (id) => client.respondToOffer(id, false))
+				: answer(offer, offerKey, (o) => client.respondToOffer(o.id, accept)),
+		undoDecline: () => hold(false, (id) => client.undoDecline(id)),
 		acceptOfferInto: (folder: string) =>
 			answer(offer, offerKey, (o) => client.acceptOfferInto(o.id, folder)),
 		respondToPair: (accept: boolean) =>

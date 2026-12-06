@@ -312,6 +312,13 @@ impl Core {
         self.inner.transfers.respond(id, accept)
     }
 
+    /// Takes back a decline in its few seconds before the sender is told
+    /// (the offer shows `declined`): the offer is asked again as it was.
+    pub fn undo_decline(&self, id: &TransferId) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.transfers.undo_decline(id)
+    }
+
     /// Accepts an offer from `questions` into `folder`. For a Drop folder's
     /// first send, its later sends save there too.
     pub fn accept_offer_into(&self, id: &TransferId, folder: String) -> Result<()> {

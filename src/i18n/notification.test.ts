@@ -56,4 +56,9 @@ describe('notificationText', () => {
 	])('words %o', (note, title, body) => {
 		expect(notificationText(note)).toEqual({ title, body })
 	})
+
+	it('shows nothing for a declined or closed offer', () => {
+		expect(notificationText({ key: 'offerDeclined', id: 't' })).toBeNull()
+		expect(notificationText({ key: 'offerClosed', id: 't' })).toBeNull()
+	})
 })
