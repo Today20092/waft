@@ -128,7 +128,7 @@ export async function createWasmClient(): Promise<WaftClient> {
 	return {
 		...(methods as Omit<
 			WaftClient,
-			'onEvent' | 'onExternalItems' | 'onExternalLink'
+			'onEvent' | 'onExternalItems' | 'onExternalLink' | 'onUpdate'
 		>),
 		...browserShell,
 		onEvent(listener) {
@@ -138,5 +138,6 @@ export async function createWasmClient(): Promise<WaftClient> {
 		// Drops reach the page directly (useFileDrop); nothing is shared in.
 		onExternalItems: () => () => {},
 		onExternalLink: () => () => {},
+		onUpdate: () => () => {},
 	}
 }

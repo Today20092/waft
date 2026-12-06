@@ -16,7 +16,7 @@ export function createTauriClient(): WaftClient {
 	return {
 		...(methods as Omit<
 			WaftClient,
-			'onEvent' | 'onExternalItems' | 'onExternalLink'
+			'onEvent' | 'onExternalItems' | 'onExternalLink' | 'onUpdate'
 		>),
 		onEvent(listener) {
 			const stop = events.coreUpdate.listen((event) =>
@@ -36,6 +36,14 @@ export function createTauriClient(): WaftClient {
 		},
 		onExternalLink(listener) {
 			const stop = events.externalLink.listen((event) =>
+				listener(event.payload)
+			)
+			return () => {
+				stop.then((unlisten) => unlisten())
+			}
+		},
+		onUpdate(listener) {
+			const stop = events.updateChanged.listen((event) =>
 				listener(event.payload)
 			)
 			return () => {

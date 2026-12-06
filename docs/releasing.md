@@ -26,18 +26,20 @@ Repo secrets only: `WAFT_KEYSTORE_BASE64` (`base64 -w0 <keystore>`), `WAFT_KEYST
 
 ## Updates
 
-Each install updates the way its platform expects. Settings → About shows the version and either "Up to date" or the update; the desktop and sideloaded Android apps also say so in a toast at launch.
+Each install updates the way its platform expects. Settings → About shows the version and either "Up to date" or the update.
 
-| Installed from                        | How it updates                                                                                                              |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Windows installer, winget, Chocolatey | In place: "Restart to update" runs the new NSIS installer.                                                                  |
-| macOS `.dmg`, Homebrew                | In place: the app bundle is swapped. The cask sets `auto_updates`, so `brew upgrade` leaves it alone.                       |
-| Linux AppImage                        | In place: the AppImage file is replaced.                                                                                    |
-| Linux `.deb`                          | In place: the new `.deb` is installed with `dpkg` after a password prompt.                                                  |
-| Android, Google Play                  | Play updates it; the app never checks.                                                                                      |
-| Android APK, Obtainium                | The app reads the feed and, when a newer version exists, "Download" opens the latest release. Obtainium updates on its own. |
-| iPhone (planned)                      | The App Store.                                                                                                              |
-| Browser                               | Always the deployed version.                                                                                                |
+The desktop app checks the feed at launch and every 6 hours while it runs, even hidden in the tray, and downloads a newer version in the background, verifying its signature before anything installs. With **Install updates automatically** on (the default, in Settings → About; a core `Settings` field), it installs once Waft has been idle for 5 minutes: the window closed to the tray or minimized, and `Core::busy()` false (no running transfer, open link or code share, question waiting for an answer, Outbox delivery, or held send moving). It then relaunches as it was, in the tray, and the next window open shows "Updated to Waft X" once. `update-attempt.json` in the app data folder records each install; after two failed installs of one version it waits for "Try again". With the setting off, or where it can't install unattended, the toast and "Restart to update" do it on request. Sideloaded Android apps say so in a toast at launch.
+
+| Installed from                        | How it updates                                                                                                                                                                                                             |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows installer, winget, Chocolatey | In place, by itself when idle: the new NSIS installer runs silently (`installMode: quiet`, per user, no UAC prompt). An install under Program Files can't, so the setting is disabled there and "Restart to update" stays. |
+| macOS `.dmg`, Homebrew                | In place, by itself when idle: the app bundle is swapped. The cask sets `auto_updates`, so `brew upgrade` leaves it alone.                                                                                                 |
+| Linux AppImage                        | In place, by itself when idle: the AppImage file is replaced.                                                                                                                                                              |
+| Linux `.deb`                          | In place, on request only: the new `.deb` is installed with `dpkg` after a password prompt, so the setting is disabled.                                                                                                    |
+| Android, Google Play                  | Play updates it; the app never checks.                                                                                                                                                                                     |
+| Android APK, Obtainium                | The app reads the feed and, when a newer version exists, "Download" opens the latest release. Obtainium updates on its own.                                                                                                |
+| iPhone (planned)                      | The App Store.                                                                                                                                                                                                             |
+| Browser                               | Always the deployed version.                                                                                                                                                                                               |
 
 All of these read one feed, `https://github.com/Today20092/waft/releases/latest/download/latest.json`. GitHub's `/releases/latest/` skips drafts and pre-releases, so nobody is offered an rc, and nothing changes until a draft is published. While only pre-releases exist the feed is a 404, which the app treats as "no answer" and shows nothing.
 

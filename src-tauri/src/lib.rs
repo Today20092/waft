@@ -464,7 +464,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .events(collect_events![
             CoreUpdate,
             external::ExternalItems,
-            external::ExternalLink
+            external::ExternalLink,
+            updater::UpdateChanged
         ])
         // The browser build words notifications in the page.
         .typ::<waft_core::Notification>()
@@ -586,19 +587,26 @@ pub fn run() {
     let app = app.plugin(ios::init());
     app.invoke_handler(builder.invoke_handler())
         .setup(move |app| {
-            // The window starts hidden (tauri.conf.json) so a login launch stays in the tray.
-            #[cfg(desktop)]
-            if let Some(window) = app.get_webview_window("main")
-                && !autostart::started_hidden()
-            {
-                let _ = window.show();
-            }
             builder.mount_events(app);
             let separate = separate_dir.is_some();
             let data_dir = match separate_dir {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,
             };
+            #[cfg(desktop)]
+            {
+                let updates =
+                    updater::Updates::load(app.package_info().version.to_string(), &data_dir);
+                // The window starts hidden (tauri.conf.json) so a login launch,
+                // or a relaunch after an update installed from the tray, stays there.
+                if let Some(window) = app.get_webview_window("main")
+                    && !autostart::started_hidden()
+                    && !updates.relaunched_hidden()
+                {
+                    let _ = window.show();
+                }
+                app.manage(updates);
+            }
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
             let platform = Arc::new(platform::AppPlatform::new(
@@ -630,6 +638,8 @@ pub fn run() {
             };
             platform.set_presence(wants_presence(&core));
             usage::spawn(core.clone());
+            #[cfg(desktop)]
+            updater::spawn(app.handle().clone(), core.clone());
             // CI's iOS job compares this across a relaunch (the key must persist).
             log::info!("started as device {}", core.my_device().id);
             // Debug builds: WAFT_OPEN=/me opens that screen first, so CI can

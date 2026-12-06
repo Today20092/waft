@@ -54,7 +54,10 @@
 			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ0QjUwRUU3MzU2QzE3NTQKUldSVUYydzE1dzYxMUNvSnFTRFNsSk5SNjNLMnk1ZkJscnpJU2s0VzV5VThrZHBIT3lEbzJtTXIK",
 			"endpoints": [
 				"https://github.com/Today20092/waft/releases/latest/download/latest.json"
-			]
+			],
+			"windows": {
+				"installMode": "quiet"
+			}
 		}
 	}
 }

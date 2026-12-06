@@ -6,7 +6,7 @@ import {
 	useEffect,
 	useState,
 } from 'react'
-import { IS_TAURI } from '@/lib/platform'
+import { IS_ANDROID, IS_TAURI } from '@/lib/platform'
 import { errorMessage, type WaftClient } from './client'
 import { createTauriClient } from './tauri-adapter'
 import type { CoreEvent, HistoryEntry, Settings, UpdateInfo } from './types'
@@ -143,24 +143,28 @@ export function useMyDevice() {
 const updateChecks = new WeakMap<WaftClient, Promise<UpdateInfo | null>>()
 
 /**
- * The update check, once per app run, shared by the launch notice and
- * Settings. Null until it answers, where nothing is checked (a browser tab,
- * a Play or App Store install), or when the feed can't be reached.
+ * The update, shared by the launch notice and Settings. Desktop keeps it
+ * current from the shell, which checks every few hours; Android reads the
+ * feed once per app run. Null until it answers, where nothing is checked (a
+ * browser tab, a Play or App Store install), or when the feed can't be reached.
  */
 export function useUpdate(): UpdateInfo | null {
 	const client = useClient()
 	const [update, setUpdate] = useState<UpdateInfo | null>(null)
 	useEffect(() => {
 		if (!IS_TAURI) return
-		let check = updateChecks.get(client)
+		let current = true
+		const stop = client.onUpdate((found) => current && setUpdate(found))
+		// Android's check is a network call; desktop's only reads the shell's state.
+		let check = IS_ANDROID ? updateChecks.get(client) : undefined
 		if (!check) {
 			check = client.checkForUpdate().catch(() => null)
-			updateChecks.set(client, check)
+			if (IS_ANDROID) updateChecks.set(client, check)
 		}
-		let current = true
-		void check.then((found) => current && setUpdate(found))
+		void check.then((found) => current && setUpdate((now) => now ?? found))
 		return () => {
 			current = false
+			stop()
 		}
 	}, [client])
 	return update

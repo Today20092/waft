@@ -86,6 +86,9 @@ pub struct Settings {
     /// Desktops only: the folder held sends live in; `None` is the app's own
     /// folder. Changed through `move_held_dir`, never a patch (issue #178).
     pub held_dir: Option<String>,
+    /// Desktops only: install a downloaded update when Waft is idle and
+    /// restart in the background. Phones and the browser ignore it.
+    pub install_updates_automatically: bool,
 }
 
 pub(crate) const GB: u64 = 1 << 30;
@@ -109,6 +112,7 @@ impl Default for Settings {
             hold_limit_bytes: 10 * GB,
             hold_keep_days: 7,
             held_dir: None,
+            install_updates_automatically: true,
         }
     }
 }
@@ -133,6 +137,7 @@ pub struct SettingsPatch {
     pub hold_limit_bytes: Option<u64>,
     /// 1 to 30.
     pub hold_keep_days: Option<u32>,
+    pub install_updates_automatically: Option<bool>,
 }
 
 pub(crate) struct SettingsStore {
@@ -236,6 +241,9 @@ impl SettingsStore {
         }
         if let Some(v) = patch.usage_counts {
             next.usage_counts = Some(v);
+        }
+        if let Some(v) = patch.install_updates_automatically {
+            next.install_updates_automatically = v;
         }
         if next == *current {
             return Ok(next);
@@ -350,6 +358,8 @@ mod tests {
         let settings = SettingsStore::load(storage, EventBus::new());
         assert_eq!(settings.get().theme, Theme::Dark);
         assert!(settings.get().notifications);
+        // Existing installs get automatic updates on (issue #163).
+        assert!(settings.get().install_updates_automatically);
     }
 
     #[test]

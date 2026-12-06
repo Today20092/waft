@@ -10,6 +10,7 @@
 //! [`HeldStore`]: crate::held::HeldStore
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -43,6 +44,22 @@ const HOLD_RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(12 * 60)
 };
+
+/// Counts one piece of holding work for [`crate::Core::busy`] while it lives.
+struct HoldWork(Arc<AtomicUsize>);
+
+impl HoldWork {
+    fn start(inner: &Inner) -> Self {
+        inner.hold_work.fetch_add(1, Ordering::SeqCst);
+        Self(inner.hold_work.clone())
+    }
+}
+
+impl Drop for HoldWork {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 impl Inner {
     /// Whether this desktop holds a send from `from` for `for_device`, and
@@ -78,6 +95,7 @@ impl Inner {
         msg: HoldMsg,
         mut send: SendStream,
     ) {
+        let _work = HoldWork::start(self);
         let peer = conn.remote_id();
         let from = peer.to_string();
         let group = match (msg.root.parse::<Hash>(), net::parse_id(&msg.for_device)) {
@@ -576,6 +594,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             let (this, busy, retry, wake) =
                 (this.clone(), busy.clone(), retry.clone(), wake.clone());
             n0_future::task::spawn(async move {
+                let work = HoldWork::start(&this);
                 let done = match job {
                     Job::Deliver(held) => this.deliver_held(held).await,
                     Job::Notice(notice) => this.send_notice(notice).await,
@@ -601,6 +620,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
                     retry.insert(key.clone(), (Instant::now() + wait, was_offline));
                 }
                 drop(retry);
+                drop(work);
                 lock(&busy).remove(&key);
                 // A device that came online while this ran is tried now.
                 if !done {

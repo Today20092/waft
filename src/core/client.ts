@@ -1,6 +1,6 @@
 import { t } from '@/i18n'
 import type { commands } from './bindings'
-import type { CoreError, CoreEvent, ExternalItems } from './types'
+import type { CoreError, CoreEvent, ExternalItems, UpdateInfo } from './types'
 
 type Commands = typeof commands
 
@@ -33,6 +33,11 @@ export type WaftClient = {
 	 * QR code). Returns the unsubscribe function.
 	 */
 	onExternalLink(listener: (url: string) => void): () => void
+	/**
+	 * Calls `listener` each time the desktop update changes: found,
+	 * downloaded, failed. Returns the unsubscribe function.
+	 */
+	onUpdate(listener: (update: UpdateInfo) => void): () => void
 }
 
 /** A failed core call. `error.kind` says what went wrong. */
