@@ -211,6 +211,13 @@ export const en = {
 	'contacts.myDeviceWaiting':
 		'Waiting for {name}. Open Waft there and tap It’s mine. Turn off to cancel.',
 	'contacts.myDeviceAsked': '{name} says it’s your device. Turn on to confirm.',
+	'dropFolder.title': 'Drop folder',
+	'dropFolder.hint':
+		'Choose a folder, and every file you save into it goes to {name} by itself.',
+	'dropFolder.add': 'Send files saved in a folder…',
+	'dropFolder.watching': 'New files saved here go to {name}.',
+	'dropFolder.remove': 'Remove',
+	'dropFolder.removeLabel': 'Stop sending files saved in {path}',
 	'devices.title': 'Devices',
 	'devices.mapLabel': 'Map of your devices and contacts',
 	'devices.legend': 'Line styles',

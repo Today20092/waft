@@ -113,6 +113,7 @@ const loadSettings = (c: WaftClient) => c.getSettings()
 const loadContacts = (c: WaftClient) => c.listContacts()
 const loadNearby = (c: WaftClient) => c.listNearby()
 const loadOutbox = (c: WaftClient) => c.listOutbox()
+const loadDropFolders = (c: WaftClient) => c.listDropFolders()
 const loadHistory = (c: WaftClient) =>
 	c.listHistory() as Promise<HistoryEntry[]>
 
@@ -121,6 +122,7 @@ export const useSettings = () =>
 export const useContacts = () => useLive('contacts', loadContacts)
 export const useNearby = () => useLive('nearby', loadNearby)
 export const useOutbox = () => useLive('outbox', loadOutbox)
+export const useDropFolders = () => useLive('dropFolders', loadDropFolders)
 export const useHistory = () => useLive('history', loadHistory)
 const loadNearbyUnavailable = (c: WaftClient) => c.nearbyUnavailable()
 /** Why Nearby can't run here, or null while it runs. */

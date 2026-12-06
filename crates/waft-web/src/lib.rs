@@ -460,6 +460,14 @@ impl WaftCore {
                 "list_outbox" => settle(Ok(core.outbox())),
                 "cancel_outbox" => settle(core.cancel_outbox(&from_js::<OutboxId>(arg("id"))?)),
                 "keep_outbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg("id"))?)),
+                "list_drop_folders" => settle(Ok(core.drop_folders())),
+                "add_drop_folder" => settle(core.add_drop_folder(
+                    &from_js::<ContactId>(arg("contact"))?,
+                    from_js::<String>(arg("path"))?,
+                )),
+                "remove_drop_folder" => {
+                    settle(core.remove_drop_folder(&from_js::<String>(arg("id"))?))
+                }
                 "list_history" => settle(Ok(core.history())),
                 "clear_history" => settle(core.clear_history()),
                 "diagnostics" => settle(Ok(core.diagnostics())),

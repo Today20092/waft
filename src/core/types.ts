@@ -10,6 +10,7 @@ export type {
 	Direction,
 	Discoverability,
 	DownloadDir,
+	DropFolder,
 	HeldFor,
 	HeldSend,
 	IncomingOffer,

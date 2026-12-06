@@ -25,9 +25,9 @@ use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
-    FileStorage, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable,
-    Offer, OutboxEntry, OutboxId, PairRequestId, Questions, ReceiveSink, Recipient, SendItem, Sent,
-    Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
+    DropFolder, FileStorage, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice,
+    NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId, Questions, ReceiveSink,
+    Recipient, SendItem, Sent, Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -211,6 +211,24 @@ fn cancel_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
 #[specta::specta]
 fn keep_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.keep_outbox(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn list_drop_folders(core: CoreState<'_>) -> Vec<DropFolder> {
+    core.drop_folders()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn add_drop_folder(core: CoreState<'_>, contact: ContactId, path: String) -> Result<DropFolder> {
+    core.add_drop_folder(&contact, path)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn remove_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
+    core.remove_drop_folder(&id)
 }
 
 #[tauri::command]
@@ -443,6 +461,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             resolve_conflict,
             nearby_unavailable,
             keep_outbox,
+            list_drop_folders,
+            add_drop_folder,
+            remove_drop_folder,
             resend,
             pick_files,
             pick_folder,

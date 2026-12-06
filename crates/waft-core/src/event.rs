@@ -5,6 +5,7 @@ use specta::Type;
 use tokio::sync::broadcast;
 
 use crate::contacts::Contact;
+use crate::drop_folder::DropFolder;
 use crate::held::HeldSend;
 use crate::history::HistoryEntry;
 use crate::nearby::{NearbyDevice, NearbyUnavailable};
@@ -39,6 +40,7 @@ pub enum CoreEvent {
     /// Why Nearby can't run here; `None` once it runs again.
     NearbyUnavailable(Option<NearbyUnavailable>),
     Outbox(Vec<OutboxEntry>),
+    DropFolders(Vec<DropFolder>),
     History(Vec<HistoryEntry>),
     Settings(Settings),
     /// What this device holds for others changed: admitted, delivered,

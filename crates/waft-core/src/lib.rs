@@ -7,6 +7,7 @@
 mod contacts;
 mod control;
 mod diagnostics;
+mod drop_folder;
 mod error;
 mod event;
 mod held;
@@ -40,6 +41,7 @@ use tokio::sync::broadcast;
 
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
+pub use drop_folder::DropFolder;
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
 pub use held::{HeldFor, HeldSend, Holding};
@@ -106,6 +108,7 @@ pub(crate) struct Inner {
     #[cfg(not(target_family = "wasm"))]
     wormhole: wormhole::Wormhole,
     outbox: outbox::Outbox,
+    drop_folders: drop_folder::DropFolders,
     usage: usage::Usage,
     /// Wakes the holding loop: a send arrived or ended.
     hold_wake: Arc<tokio::sync::Notify>,
@@ -140,6 +143,7 @@ impl Core {
             #[cfg(not(target_family = "wasm"))]
             wormhole: wormhole::Wormhole::new(),
             usage: usage::Usage::load(storage.clone()),
+            drop_folders: drop_folder::DropFolders::load(storage.clone(), events.clone()),
             outbox: outbox::Outbox::load(storage, events.clone()),
             hold_wake: Arc::default(),
             history,
@@ -161,6 +165,8 @@ impl Core {
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(localsend::run(weak.clone()));
+        #[cfg(not(target_family = "wasm"))]
+        n0_future::task::spawn(drop_folder::run(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(nearby::run_discovery(weak));
         Ok(Self {
@@ -341,7 +347,7 @@ impl Core {
         self.inner.contacts.forget(id)?;
         self.inner.drop_peer(id);
         self.inner.drop_held_device(&id.0);
-        Ok(())
+        self.inner.drop_folders.forget_contact(id)
     }
 
     // Nearby
@@ -418,6 +424,25 @@ impl Core {
     pub fn keep_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
         self.inner.outbox.keep(id)
+    }
+
+    // Drop folders (#158)
+
+    pub fn drop_folders(&self) -> Vec<DropFolder> {
+        self.inner.drop_folders.list()
+    }
+
+    /// Sends each file saved into `path` from now on to `contact` (a Contact or
+    /// My device), once it stops changing. Desktop only.
+    pub fn add_drop_folder(&self, contact: &ContactId, path: String) -> Result<DropFolder> {
+        let _rt = self.rt();
+        self.inner.add_drop_folder(contact, path)
+    }
+
+    /// Stops watching; what was already sent stays sent.
+    pub fn remove_drop_folder(&self, id: &str) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.drop_folders.remove(id)
     }
 
     // History
