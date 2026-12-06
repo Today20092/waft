@@ -36,6 +36,11 @@ pub fn send_again() -> String {
     t("notify.sendAgain")
 }
 
+/// The label of a declined offer's Undo button.
+pub fn undo() -> String {
+    t("notify.undo")
+}
+
 /// The title and body to show. Each message has at most one placeholder, so a
 /// peer's name is never read as another one.
 pub fn text(note: &Notification) -> (String, String) {
@@ -51,6 +56,12 @@ pub fn text(note: &Notification) -> (String, String) {
             let title = t("notify.incomingOffer.title").replace("{name}", &name);
             (title, items(*count))
         }
+        Notification::OfferDeclined { .. } => (
+            t("notify.offerDeclined.title"),
+            t("notify.offerDeclined.body"),
+        ),
+        // Never shown: it takes the offer's notification away.
+        Notification::OfferClosed { .. } => (String::new(), String::new()),
         Notification::PairRequest { name } => (
             t("notify.pairRequest.title"),
             t("notify.pairRequest.body").replace("{name}", name),
@@ -96,6 +107,7 @@ mod tests {
     #[test]
     fn every_key_is_worded_from_the_ui_strings() {
         assert_eq!(offer_actions(), ("Accept".into(), "Decline".into()));
+        assert_eq!(super::undo(), "Undo");
         let failed = |error| Notification::TransferFailed {
             error,
             resend: None,
@@ -119,6 +131,13 @@ mod tests {
                 },
                 "A nearby device wants to send you files",
                 "3 items",
+            ),
+            (
+                Notification::OfferDeclined {
+                    id: TransferId("t".into()),
+                },
+                "Declined",
+                "The sender is told in a few seconds.",
             ),
             (
                 // A peer's name is text, never a template.

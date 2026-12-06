@@ -157,6 +157,15 @@ pub enum Notification {
         name: Option<String>,
         count: u32,
     },
+    /// `id`'s offer was declined; its notification offers Undo
+    /// (`Core::undo_decline`) until the sender is told.
+    OfferDeclined {
+        id: TransferId,
+    },
+    /// `id`'s offer ended: its notification, if still shown, goes.
+    OfferClosed {
+        id: TransferId,
+    },
     PairRequest {
         name: String,
     },

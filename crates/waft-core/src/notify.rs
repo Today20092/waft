@@ -1,7 +1,7 @@
 //! System notifications: an incoming offer, a pair request, a finished
 //! transfer. Follows the event stream, like History, and respects Settings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 
 use tokio::sync::broadcast::error::RecvError;
@@ -17,6 +17,8 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
     };
     // Direction and item count of each running transfer.
     let mut running: HashMap<TransferId, (Direction, u32)> = HashMap::new();
+    // Offers that showed a notification, to take it away when they end.
+    let mut offered: HashSet<TransferId> = HashSet::new();
     loop {
         let event = match rx.recv().await {
             Ok(event) => event,
@@ -25,6 +27,9 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         };
         let Some(this) = inner.upgrade() else { return };
         let note = match event {
+            CoreEvent::IncomingOffer(offer) if offer.declined => {
+                Some(Notification::OfferDeclined { id: offer.id })
+            }
             CoreEvent::IncomingOffer(offer) => Some(Notification::IncomingOffer {
                 id: offer.id,
                 // A stranger is named as the offer sheet names it, not "a nearby device".
@@ -44,6 +49,10 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                     None
                 }
                 TransferChange::Finished { outcome } => {
+                    if offered.remove(&id) {
+                        this.platform
+                            .notify(Notification::OfferClosed { id: id.clone() });
+                    }
                     running
                         .remove(&id)
                         .and_then(|(direction, count)| match (direction, outcome) {
@@ -74,6 +83,9 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         if let Some(note) = note
             && this.settings.get().notifications
         {
+            if let Notification::IncomingOffer { id, .. } = &note {
+                offered.insert(id.clone());
+            }
             this.platform.notify(note);
         }
     }
@@ -151,15 +163,22 @@ mod tests {
                 incoming,
             })
         };
+        let offer = IncomingOffer {
+            id: TransferId("offer".into()),
+            from: ContactId("stranger".into()),
+            items: vec![],
+            sender: None,
+            instead_of: None,
+            drop_folder: None,
+            declined: false,
+        };
         for event in [
+            CoreEvent::IncomingOffer(offer.clone()),
             CoreEvent::IncomingOffer(IncomingOffer {
-                id: TransferId("offer".into()),
-                from: ContactId("stranger".into()),
-                items: vec![],
-                sender: None,
-                instead_of: None,
-                drop_folder: None,
+                declined: true,
+                ..offer
             }),
+            finished("offer", TransferOutcome::Declined),
             pair_request("Bravo", true),
             pair_request("Mine", false),
             started("in", Direction::Receive),
@@ -183,6 +202,12 @@ mod tests {
                 id: TransferId("offer".into()),
                 name: None,
                 count: 0,
+            },
+            Notification::OfferDeclined {
+                id: TransferId("offer".into()),
+            },
+            Notification::OfferClosed {
+                id: TransferId("offer".into()),
             },
             Notification::PairRequest {
                 name: "Bravo".into(),

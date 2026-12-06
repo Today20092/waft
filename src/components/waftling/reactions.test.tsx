@@ -17,7 +17,9 @@ const finished = (kind: string) =>
 
 describe('face reactions', () => {
 	it('ties each mood to what Waft did', () => {
-		expect(moodFor({ kind: 'incomingOffer' } as CoreEvent)).toBe('excited')
+		expect(
+			moodFor({ kind: 'incomingOffer', data: { declined: false } } as CoreEvent)
+		).toBe('excited')
 		expect(
 			moodFor({ kind: 'pairRequest', data: { incoming: true } } as CoreEvent)
 		).toBe('happy')
@@ -52,7 +54,7 @@ describe('face reactions', () => {
 
 		act(() => {
 			emit({ kind: 'questions', data: { ...none, offers: [offer] } })
-			emit({ kind: 'incomingOffer' } as CoreEvent)
+			emit({ kind: 'incomingOffer', data: { declined: false } } as CoreEvent)
 		})
 		expect(result.current).toBe('none')
 

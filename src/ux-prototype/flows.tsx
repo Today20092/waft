@@ -25,7 +25,10 @@ import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { FaceStudio } from '@/components/sections/FaceStudio'
 import { HistoryList } from '@/components/sections/HistoryList'
-import { IncomingRequestDetails } from '@/components/sections/IncomingRequestSheet'
+import {
+	DeclinedOffer,
+	IncomingRequestDetails,
+} from '@/components/sections/IncomingRequestSheet'
 import { NearbyFallback } from '@/components/sections/NearbyFallback'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
@@ -1134,6 +1137,24 @@ export const flows: Flow[] = [
 							{S('Decline')}
 							{P('Accept')}
 						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'declined',
+				label: 'Declined · Undo (5 s before Sara is told)',
+				screen: (
+					<SheetPreview title="Declined" behind={sendIdle}>
+						<DeclinedOffer
+							request={{
+								sender: sara,
+								title: '1 folder, 3 files',
+								totalSize: 1_600_000_000,
+								savesTo: 'Downloads/Waft',
+								declined: true,
+							}}
+							onUndo={() => {}}
+						/>
 					</SheetPreview>
 				),
 			},

@@ -26,6 +26,8 @@ export interface IncomingRequest {
 	insteadOf?: string
 	/** The sender's Drop folder it comes from: a yes covers its later files. */
 	dropFolder?: string
+	/** Declined, and the sender is told in a few seconds unless undone. */
+	declined?: boolean
 }
 
 /** "Always save {name}'s files here", offered once a folder is picked for this receive. */
@@ -38,6 +40,7 @@ export interface AlwaysSaveHere {
 function useRequestTitle(request: IncomingRequest | null) {
 	const { t } = useTranslation()
 	const name = request?.sender.name ?? ''
+	if (request?.declined) return t('incomingRequest.declined')
 	if (request?.insteadOf)
 		return t('incomingRequest.insteadOf', { device: request.insteadOf })
 	if (request?.dropFolder)
@@ -46,6 +49,33 @@ function useRequestTitle(request: IncomingRequest | null) {
 			folder: request.dropFolder,
 		})
 	return t('incomingRequest.title', { name })
+}
+
+/**
+ * A declined offer's few seconds before the sender is told: what was
+ * declined, said aloud, and Undo, which takes focus so it is one key away.
+ */
+export function DeclinedOffer({
+	request,
+	onUndo,
+}: {
+	request: IncomingRequest
+	onUndo: () => void
+}) {
+	const { t } = useTranslation()
+	return (
+		<div className="flex flex-col gap-3">
+			<p role="status" className="m-0 text-muted-foreground text-sm">
+				{t('incomingRequest.declinedNote', {
+					name: request.sender.name,
+					title: request.title,
+				})}
+			</p>
+			<Button size="lg" className="rounded-full" autoFocus onClick={onUndo}>
+				{t('incomingRequest.undo')}
+			</Button>
+		</div>
+	)
 }
 
 /** Who is sending what, and where it will land. */
@@ -116,11 +146,14 @@ export function IncomingRequestDetails({
 export function IncomingRequestSheet({
 	request,
 	onRespond,
+	onUndo,
 	onChooseFolder,
 	alwaysSaveHere,
 }: {
 	request: IncomingRequest | null
+	/** Declining a declined offer tells the sender now. */
 	onRespond: (accepted: boolean) => void
+	onUndo: () => void
 	onChooseFolder?: () => void
 	alwaysSaveHere?: AlwaysSaveHere
 }) {
@@ -141,26 +174,36 @@ export function IncomingRequestSheet({
 					<DrawerTitle>{title}</DrawerTitle>
 				</DrawerHeader>
 				<DrawerPanel>
-					{invite && (
-						<IncomingRequestDetails
-							request={invite}
-							onChooseFolder={onChooseFolder}
-							alwaysSaveHere={alwaysSaveHere}
-						/>
+					{invite?.declined ? (
+						<DeclinedOffer request={invite} onUndo={onUndo} />
+					) : (
+						invite && (
+							<IncomingRequestDetails
+								request={invite}
+								onChooseFolder={onChooseFolder}
+								alwaysSaveHere={alwaysSaveHere}
+							/>
+						)
 					)}
 				</DrawerPanel>
-				<DrawerFooter className="flex-row *:flex-1 *:rounded-full">
-					<Button size="lg" variant="secondary" onClick={() => respond(false)}>
-						{invite?.insteadOf
-							? t('incomingRequest.leaveIt')
-							: t('receiver.declineInvite')}
-					</Button>
-					<Button size="lg" onClick={() => respond(true)}>
-						{invite?.insteadOf
-							? t('incomingRequest.takeHere')
-							: t('receiver.acceptInvite')}
-					</Button>
-				</DrawerFooter>
+				{!invite?.declined && (
+					<DrawerFooter className="flex-row *:flex-1 *:rounded-full">
+						<Button
+							size="lg"
+							variant="secondary"
+							onClick={() => respond(false)}
+						>
+							{invite?.insteadOf
+								? t('incomingRequest.leaveIt')
+								: t('receiver.declineInvite')}
+						</Button>
+						<Button size="lg" onClick={() => respond(true)}>
+							{invite?.insteadOf
+								? t('incomingRequest.takeHere')
+								: t('receiver.acceptInvite')}
+						</Button>
+					</DrawerFooter>
+				)}
 			</DrawerPopup>
 		</Drawer>
 	)

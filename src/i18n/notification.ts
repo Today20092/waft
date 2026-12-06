@@ -15,6 +15,10 @@ export function notificationText(note: Notification) {
 				}),
 				body: t('notify.items', { count: note.count }),
 			}
+		// The browser shows no buttons, so no Undo, and can't take one back.
+		case 'offerDeclined':
+		case 'offerClosed':
+			return null
 		case 'pairRequest':
 			return {
 				title: t('notify.pairRequest.title'),

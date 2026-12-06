@@ -148,6 +148,7 @@ export function CorePrompts() {
 							savesTo,
 							insteadOf: offer.insteadOf ?? undefined,
 							dropFolder: offer.dropFolder ?? undefined,
+							declined: offer.declined,
 						}
 					: null
 			}
@@ -186,6 +187,7 @@ export function CorePrompts() {
 				if (accept) void prepareSaveFolder()
 				fail(prompts.respondToOffer(accept))
 			}}
+			onUndo={() => fail(prompts.undoDecline())}
 		/>
 	)
 }

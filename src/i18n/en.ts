@@ -147,6 +147,10 @@ export const en = {
 	'incomingRequest.title': '{name} wants to send you files',
 	'incomingRequest.files': { one: '{count} file', other: '{count} files' },
 	'incomingRequest.savesTo': 'Saves to {path}',
+	'incomingRequest.declined': 'Declined',
+	'incomingRequest.declinedNote':
+		'You declined {title}. {name} is told in a few seconds.',
+	'incomingRequest.undo': 'Undo',
 	'incomingRequest.insteadOf':
 		'A send for {device} is waiting. Take it here instead?',
 	'incomingRequest.leaveIt': 'Leave it',

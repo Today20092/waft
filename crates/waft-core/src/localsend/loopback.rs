@@ -78,7 +78,7 @@ fn sender_info() -> Value {
 async fn next_offer(device: &mut Device) -> IncomingOffer {
     device
         .wait(|e| match e {
-            CoreEvent::IncomingOffer(offer) => Some(offer.clone()),
+            CoreEvent::IncomingOffer(offer) if !offer.declined => Some(offer.clone()),
             _ => None,
         })
         .await

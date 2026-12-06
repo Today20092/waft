@@ -19,10 +19,12 @@ const KEYCHAIN_SERVICE: &str = "app.usewaft";
 const OFFER_ACTIONS: &str = "offer";
 /// The action type of a failed send's notification: a Send again button.
 const RESEND_ACTIONS: &str = "resend";
+/// The action type of a declined offer's notification: one Undo button.
+const DECLINED_ACTIONS: &str = "declined";
 
-/// Lets an offer's notification answer it: its buttons accept or decline, and
-/// a tap opens the window, where the offer's sheet waits. A failed send's
-/// button sends it again to whoever missed it.
+/// Lets an offer's notification answer it: its buttons accept or decline (and
+/// then undo), and a tap opens the window, where the offer's sheet waits. A
+/// failed send's button sends it again to whoever missed it.
 pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
     let handle = app.clone();
     let result = app.notification().on_action(move |done| {
@@ -40,11 +42,16 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
             });
             return;
         }
-        let Some((id, accept)) = offer_answer(done.action_id()) else {
+        let Some((id, button)) = offer_answer(done.action_id()) else {
             return;
         };
+        let result = match button {
+            Button::Accept => core.respond_to_offer(&id, true),
+            Button::Decline => core.respond_to_offer(&id, false),
+            Button::Undo => core.undo_decline(&id),
+        };
         // Not found: answered in the app first, or the sender gave up.
-        if let Err(err) = core.respond_to_offer(&id, accept) {
+        if let Err(err) = result {
             log::info!("offer from a notification: {err}");
         }
     });
@@ -77,15 +84,38 @@ fn resend_actions(id: &TransferId) -> ActionType {
         .build()
 }
 
-/// The offer a button answers, and whether it accepts.
-fn offer_answer(action_id: &str) -> Option<(TransferId, bool)> {
+/// The Undo button of `id`'s notification once declined.
+fn declined_actions(id: &TransferId) -> ActionType {
+    ActionType::builder(DECLINED_ACTIONS)
+        .actions(vec![
+            Action::builder(format!("undo:{}", id.0), notification_text::undo()).build(),
+        ])
+        .build()
+}
+
+/// One notification per offer: declining or undoing replaces it in place.
+fn offer_notification_id(id: &TransferId) -> i32 {
+    id.0.bytes()
+        .fold(17i32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()))
+}
+
+#[derive(Debug, PartialEq)]
+enum Button {
+    Accept,
+    Decline,
+    Undo,
+}
+
+/// The offer a button answers, and how.
+fn offer_answer(action_id: &str) -> Option<(TransferId, Button)> {
     let (action, id) = action_id.split_once(':')?;
-    let accept = match action {
-        "accept" => true,
-        "decline" => false,
+    let button = match action {
+        "accept" => Button::Accept,
+        "decline" => Button::Decline,
+        "undo" => Button::Undo,
         _ => return None,
     };
-    Some((TransferId(id.to_owned()), accept))
+    Some((TransferId(id.to_owned()), button))
 }
 
 pub struct AppPlatform {
@@ -380,6 +410,11 @@ impl Platform for AppPlatform {
     }
 
     fn notify(&self, notification: Notification) {
+        let notifications = self.app.notification();
+        if let Notification::OfferClosed { id } = &notification {
+            let _ = notifications.remove_active(vec![offer_notification_id(id)]);
+            return;
+        }
         // The user is looking at the app; the UI already shows it.
         #[cfg(mobile)]
         let focused = mobile::is_foreground();
@@ -393,20 +428,28 @@ impl Platform for AppPlatform {
             return;
         }
         let (title, body) = notification_text::text(&notification);
-        let notifications = self.app.notification();
         let mut builder = notifications.builder().title(title).body(body);
         // Registered again for each offer: a notification takes its buttons, and
         // so the offer's id, when it is shown.
         let actions = match &notification {
-            Notification::IncomingOffer { id, .. } => Some((offer_actions(id), OFFER_ACTIONS)),
+            Notification::IncomingOffer { id, .. } => {
+                Some((Some(id), offer_actions(id), OFFER_ACTIONS))
+            }
+            Notification::OfferDeclined { id } => {
+                Some((Some(id), declined_actions(id), DECLINED_ACTIONS))
+            }
             Notification::TransferFailed {
                 resend: Some(id), ..
-            } => Some((resend_actions(id), RESEND_ACTIONS)),
+            } => Some((None, resend_actions(id), RESEND_ACTIONS)),
             _ => None,
         };
-        if let Some((actions, type_id)) = actions {
+        if let Some((offer, actions, kind)) = actions {
+            // An offer keeps one notification, which declining or undoing replaces.
+            if let Some(id) = offer {
+                builder = builder.id(offer_notification_id(id));
+            }
             match notifications.register_action_types(vec![actions]) {
-                Ok(()) => builder = builder.action_type_id(type_id),
+                Ok(()) => builder = builder.action_type_id(kind),
                 Err(err) => log::warn!("notification actions unavailable: {err}"),
             }
         }
@@ -502,8 +545,15 @@ mod tests {
             }))
             .unwrap();
         let t1 = TransferId("t1".into());
-        assert_eq!(offer_answer(done.action_id()), Some((t1.clone(), true)));
-        assert_eq!(offer_answer("decline:t1"), Some((t1, false)));
+        assert_eq!(
+            offer_answer(done.action_id()),
+            Some((t1.clone(), Button::Accept))
+        );
+        assert_eq!(
+            offer_answer("decline:t1"),
+            Some((t1.clone(), Button::Decline))
+        );
+        assert_eq!(offer_answer("undo:t1"), Some((t1, Button::Undo)));
         assert_eq!(offer_answer("tap"), None);
         assert_eq!(offer_answer("dismiss:t1"), None);
     }

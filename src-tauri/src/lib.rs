@@ -283,6 +283,12 @@ fn respond_to_offer(core: CoreState<'_>, id: TransferId, accept: bool) -> Result
 
 #[tauri::command]
 #[specta::specta]
+fn undo_decline(core: CoreState<'_>, id: TransferId) -> Result<()> {
+    core.undo_decline(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
 fn respond_to_pair_request(core: CoreState<'_>, id: PairRequestId, accept: bool) -> Result<()> {
     core.respond_to_pair_request(&id, accept)
 }
@@ -497,6 +503,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             diagnostics,
             usage_preview,
             respond_to_offer,
+            undo_decline,
             respond_to_pair_request,
             resolve_conflict,
             nearby_unavailable,
