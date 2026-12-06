@@ -3608,6 +3608,119 @@ async fn a_send_to_a_device_that_just_stopped_is_held() {
     }
 }
 
+/// Alpha with its own holder Bravo, paired with Romeo, who shows online but
+/// whom Alpha can't connect to for a send (#162).
+async fn online_but_cut_off(holder_holds: bool) -> (Device, Device, Device) {
+    let (mut a, h) = paired().await;
+    holds(&h, holder_holds, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds == holder_holds))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online))
+        .await;
+    let peer = crate::net::parse_id(&r_id.0).unwrap();
+    crate::platform::lock(&a.core.inner.cut_off).insert(peer);
+    (a, h, r)
+}
+
+/// A send to Romeo, who shows online; it lands in the Outbox (#173).
+async fn send_unreachable(a: &mut Device, to: &ContactId, name: &str, body: &[u8]) -> OutboxEntry {
+    let file = a.file(name, body);
+    let sent = a
+        .core
+        .send(vec![file], vec![Recipient::Contact { id: to.clone() }])
+        .await
+        .unwrap();
+    assert!(sent.queued.is_empty(), "online, so sent at once: {sent:?}");
+    a.until(|core| !core.outbox().is_empty()).await;
+    a.core.outbox().remove(0)
+}
+
+/// A contact who shows online but can't be reached from here gets the send
+/// through my own holder, which can reach them (#162).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
+    let (mut a, h, mut r) = online_but_cut_off(true).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+
+    let body = b"through my desktop";
+    let entry = send_unreachable(&mut a, &r_id, "via.txt", body).await;
+    let held = |core: &Core| {
+        core.outbox()
+            .into_iter()
+            .find(|e| e.id == entry.id && matches!(e.state, OutboxState::Held { .. }))
+    };
+    a.until(|core| held(core).is_some()).await;
+    let entry = held(&a.core).unwrap();
+    assert!(
+        contact_of(&a.core, &r_id).unwrap().online,
+        "Romeo still shows online"
+    );
+    let note = entry.note.expect("the row says why it is held");
+    assert!(
+        note.contains("Couldn't reach Romeo") && note.contains("Bravo"),
+        "{note}"
+    );
+
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("via.txt"), body);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A "no" is final: a send the recipient declined is never handed to a holder,
+/// even after failed connections (#162).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_send_is_never_handed_to_a_holder() {
+    let (mut a, h, mut r) = online_but_cut_off(true).await;
+    let r_id = r.id();
+    let entry = send_unreachable(&mut a, &r_id, "no.txt", b"no thanks").await;
+    assert!(
+        !a.core.inner.outbox.unreachable(&entry.id),
+        "one miss so far"
+    );
+    // Romeo is reachable again for the retry, and says no.
+    crate::platform::lock(&a.core.inner.cut_off).clear();
+    let got = r.incoming().await;
+    r.core.respond_to_offer(&got, false).unwrap();
+    a.until(|core| core.outbox().is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(a.core.outbox().is_empty(), "{:?}", a.core.outbox());
+    assert!(h.core.holding().await.items.is_empty(), "nothing was held");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// With no holder willing, a send to an unreachable contact stays queued and
+/// keeps retrying, as before (#162).
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_willing_holder_an_unreachable_send_stays_queued() {
+    let (mut a, h, r) = online_but_cut_off(false).await;
+    let r_id = r.id();
+    let entry = send_unreachable(&mut a, &r_id, "wait.txt", b"still here").await;
+    a.until(|core| core.inner.outbox.unreachable(&entry.id))
+        .await;
+    // Long enough for the holding loop to look (HOLD_TICK, HOLD_RETRY: 5 s).
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let [entry] = &a.core.outbox()[..] else {
+        panic!("one entry: {:?}", a.core.outbox())
+    };
+    assert_eq!(entry.state, OutboxState::Queued);
+    assert!(h.core.holding().await.items.is_empty());
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// My desktop turning holding on after my devices were shared still reaches my
 /// contacts: the device they know relays the change (found by hand, #128).
 #[tokio::test(flavor = "multi_thread")]

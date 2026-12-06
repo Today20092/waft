@@ -814,13 +814,16 @@ impl Inner {
                     };
                     match ended {
                         Err(End::Unreachable(error)) if queue_unreachable => {
-                            inner
-                                .outbox
-                                .enqueue(id.clone(), items.clone())
-                                .map_err(|e| {
-                                    log::warn!("couldn't queue an unreachable send: {e}");
-                                    End::Failed(error)
-                                })?;
+                            let entry =
+                                inner
+                                    .outbox
+                                    .enqueue(id.clone(), items.clone())
+                                    .map_err(|e| {
+                                        log::warn!("couldn't queue an unreachable send: {e}");
+                                        End::Failed(error)
+                                    })?;
+                            // This try counts towards handing it to a holder (#162).
+                            inner.outbox.missed(&entry.id);
                             if to.len() == 1 {
                                 inner.history.forget(task_id);
                             }
