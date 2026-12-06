@@ -41,7 +41,7 @@ use tokio::sync::broadcast;
 
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
-pub use drop_folder::{AcceptedDropFolder, DropFolder, PendingDropFile};
+pub use drop_folder::{AcceptedDropFolder, DropFolder, DropFolderStatus, PendingDropFile};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
 pub use held::{HeldFor, HeldSend, Holding};
@@ -108,7 +108,7 @@ pub(crate) struct Inner {
     #[cfg(not(target_family = "wasm"))]
     wormhole: wormhole::Wormhole,
     outbox: outbox::Outbox,
-    drop_folders: drop_folder::DropFolders,
+    drop_folders: Arc<drop_folder::DropFolders>,
     usage: usage::Usage,
     /// Wakes the holding loop: a send arrived or ended.
     hold_wake: Arc<tokio::sync::Notify>,
@@ -140,6 +140,10 @@ impl Core {
             transfers.inbox_leases = transfers.leases.clone();
         }
         let contacts = contacts::Contacts::load(storage.clone(), events.clone());
+        let drop_folders = Arc::new(drop_folder::DropFolders::load(
+            storage.clone(),
+            events.clone(),
+        ));
         let inner = Arc::new(Inner {
             group: my_devices::Group::load(storage.clone(), &contacts),
             contacts,
@@ -153,8 +157,8 @@ impl Core {
             #[cfg(not(target_family = "wasm"))]
             wormhole: wormhole::Wormhole::new(),
             usage: usage::Usage::load(storage.clone()),
-            drop_folders: drop_folder::DropFolders::load(storage.clone(), events.clone()),
-            outbox: outbox::Outbox::load(storage, events.clone()),
+            outbox: outbox::Outbox::load(storage, events.clone(), drop_folders.clone()),
+            drop_folders,
             hold_wake: Arc::default(),
             hold_work: Arc::default(),
             #[cfg(test)]

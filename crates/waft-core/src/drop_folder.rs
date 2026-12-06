@@ -23,6 +23,7 @@ use specta::Type;
 
 use crate::contacts::{Contact, ContactId};
 use crate::event::{CoreEvent, EventBus};
+use crate::outbox::OutboxEntry;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{ReceiveSink, TransferId};
 use crate::wire::DropTag;
@@ -59,6 +60,28 @@ pub struct DropFolder {
     /// Its owner paused it: nothing goes, and files saved meanwhile go on resume.
     #[serde(default)]
     pub paused: bool,
+    /// Worked out each time the list is read, never loaded.
+    #[serde(skip_deserializing)]
+    pub status: DropFolderStatus,
+}
+
+/// How a Drop folder is doing, the most pressing first; the UI only words it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DropFolderStatus {
+    /// Its receiver said no.
+    Declined,
+    Paused,
+    /// New files waiting out their unsend delay.
+    Sending {
+        count: u32,
+    },
+    /// Files the Outbox keeps until the receiver is back.
+    Holding {
+        count: u32,
+    },
+    #[default]
+    UpToDate,
 }
 
 impl DropFolder {
@@ -104,6 +127,8 @@ pub(crate) struct DropFolders {
     /// Files waiting out their unsend delay; not kept, as the watcher finds
     /// them again after a restart.
     pending: Mutex<Vec<PendingDropFile>>,
+    /// Files the Outbox keeps for each folder, by folder id.
+    holding: Mutex<HashMap<String, u32>>,
 }
 
 impl DropFolders {
@@ -112,13 +137,58 @@ impl DropFolders {
             list: Mutex::new(load_json(storage.as_ref(), KEY)),
             sent: Mutex::new(load_json(storage.as_ref(), SENT_KEY)),
             pending: Mutex::default(),
+            holding: Mutex::default(),
             storage,
             events,
         }
     }
 
     pub(crate) fn list(&self) -> Vec<DropFolder> {
-        lock(&self.list).clone()
+        self.view(&lock(&self.list))
+    }
+
+    /// `list` with each folder's status. Locks `pending` then `holding`.
+    fn view(&self, list: &[DropFolder]) -> Vec<DropFolder> {
+        let pending = lock(&self.pending);
+        let holding = lock(&self.holding);
+        let status = |f: &DropFolder| {
+            let waiting = pending.iter().filter(|p| p.folder == f.id).count() as u32;
+            let held = holding.get(&f.id).copied().unwrap_or(0);
+            match () {
+                () if f.declined => DropFolderStatus::Declined,
+                () if f.paused => DropFolderStatus::Paused,
+                () if waiting > 0 => DropFolderStatus::Sending { count: waiting },
+                () if held > 0 => DropFolderStatus::Holding { count: held },
+                () => DropFolderStatus::UpToDate,
+            }
+        };
+        let with_status = |f: &DropFolder| DropFolder {
+            status: status(f),
+            ..f.clone()
+        };
+        list.iter().map(with_status).collect()
+    }
+
+    /// Runs `f` and tells the UI if that changed a folder's status.
+    fn refresh<T>(&self, f: impl FnOnce() -> T) -> T {
+        let before = self.list();
+        let out = f();
+        let after = self.list();
+        if after != before {
+            self.events.emit(CoreEvent::DropFolders(after));
+        }
+        out
+    }
+
+    /// Counts the files the Outbox keeps for each folder.
+    pub(crate) fn outbox_changed(&self, entries: &[OutboxEntry]) {
+        let mut held = HashMap::new();
+        for e in entries {
+            if let Some(id) = &e.drop_folder {
+                *held.entry(id.clone()).or_default() += e.items.len() as u32;
+            }
+        }
+        self.refresh(|| *lock(&self.holding) = held);
     }
 
     /// Changes the list, saves it and tells the UI; nothing changes if saving fails.
@@ -128,7 +198,7 @@ impl DropFolders {
         f(&mut next)?;
         save_json(self.storage.as_ref(), KEY, &next)?;
         *list = next;
-        self.events.emit(CoreEvent::DropFolders(list.clone()));
+        self.events.emit(CoreEvent::DropFolders(self.view(&list)));
         Ok(())
     }
 
@@ -188,14 +258,17 @@ impl DropFolders {
 
     /// Changes the waiting files and, if that changed them, tells the UI.
     fn pending_change<T>(&self, f: impl FnOnce(&mut Vec<PendingDropFile>) -> T) -> T {
-        let mut pending = lock(&self.pending);
-        let before = pending.clone();
-        let out = f(&mut pending);
-        if *pending != before {
-            self.events
-                .emit(CoreEvent::DropFolderPending(pending.clone()));
-        }
-        out
+        // `refresh` locks `list` before `pending`, so `pending` is unlocked by then.
+        self.refresh(|| {
+            let mut pending = lock(&self.pending);
+            let before = pending.clone();
+            let out = f(&mut pending);
+            if *pending != before {
+                self.events
+                    .emit(CoreEvent::DropFolderPending(pending.clone()));
+            }
+            out
+        })
     }
 
     /// Skips a waiting file: it stays in the folder, and goes again only once edited.
@@ -249,6 +322,7 @@ impl Inner {
             contact: contact.clone(),
             declined: false,
             paused: false,
+            status: DropFolderStatus::UpToDate,
         };
         self.drop_folders.change(|list| {
             list.push(folder.clone());

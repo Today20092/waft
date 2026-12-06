@@ -422,6 +422,15 @@ export type DownloadDir =
 /**  A folder whose new files are sent to `contact` once they stop changing. */
 export type DropFolder = DropFolder_Serialize | DropFolder_Deserialize;
 
+/**  How a Drop folder is doing, the most pressing first; the UI only words it. */
+export type DropFolderStatus = 
+/**  Its receiver said no. */
+{ kind: "declined" } | { kind: "paused" } | 
+/**  New files waiting out their unsend delay. */
+{ kind: "sending"; count: number } | 
+/**  Files the Outbox keeps until the receiver is back. */
+{ kind: "holding"; count: number } | { kind: "upToDate" };
+
 /**  A folder whose new files are sent to `contact` once they stop changing. */
 export type DropFolder_Deserialize = {
 	/**  Stable across restarts, so a receiver can tell Drop folders apart (#159). */
@@ -444,6 +453,8 @@ export type DropFolder_Serialize = {
 	declined: boolean,
 	/**  Its owner paused it: nothing goes, and files saved meanwhile go on resume. */
 	paused: boolean,
+	/**  Worked out each time the list is read, never loaded. */
+	status: DropFolderStatus,
 };
 
 /**
