@@ -479,7 +479,11 @@ mod watch {
             if name.starts_with('.') || name.starts_with("~$") || partial {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
+            // Not entry.metadata(): on Windows the directory entry's size and
+            // time lag behind a file still open for writing.
+            let Ok(meta) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
             if meta.is_file() {
                 let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 files.insert(entry.path(), (meta.len(), modified));
