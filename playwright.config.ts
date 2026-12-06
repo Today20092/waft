@@ -20,6 +20,11 @@ export default defineConfig({
 	},
 	projects: [
 		{ name: 'gallery', testMatch: 'gallery.spec.ts' },
-		{ name: 'transfer', testMatch: 'transfer.spec.ts' },
+		// One retry in CI: the test crosses n0's public relay, which can blip.
+		{
+			name: 'transfer',
+			testMatch: 'transfer.spec.ts',
+			retries: process.env.CI ? 1 : 0,
+		},
 	],
 })

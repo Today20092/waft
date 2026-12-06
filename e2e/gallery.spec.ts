@@ -38,7 +38,9 @@ for (const [view, size] of Object.entries(views)) {
 			let shots = 0
 			for (const flow of flows) {
 				await flowPicker.selectOption(flow)
-				const frames = page.locator(`section#${flow} [data-frame="${view}"]`)
+				const frames = page.locator(
+					`section[id="${flow}"] [data-frame="${view}"]`
+				)
 				await expect(frames.first()).toBeVisible()
 				for (const frame of await frames.all()) {
 					const state = await frame.evaluate((el) => el.closest('figure')?.id)

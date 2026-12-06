@@ -16,8 +16,9 @@ step() { printf '\n== %s\n' "$*"; "$@"; }
 step pnpm lint
 step pnpm typecheck
 step pnpm test
+# Needs Chromium once: pnpm exec playwright install chromium.
 step pnpm e2e:gallery
-# The transfer test needs the browser core; CI builds it, locally run `pnpm build:wasm` first.
+# The transfer test needs a fresh browser core; CI builds it, locally run `pnpm build:wasm` first (an old public/wasm tests old code).
 if [[ -f public/wasm/waft_web.js ]]; then
 	step pnpm e2e:transfer
 else
