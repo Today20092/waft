@@ -16,6 +16,7 @@ const settings: Settings = {
 	notifications: true,
 	autoAcceptFromMyDevices: true,
 	photo: null,
+	face: null,
 	usageCounts: null,
 	holdForMyDevices: false,
 	holdForContacts: false,

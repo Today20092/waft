@@ -146,6 +146,58 @@
 	}
 }
 
+/* Waftling skies: a base colour and three glows that drift (colours come from
+   src/lib/waftling/palette.ts as --s0…--s3). Still under reduced motion. */
+.waft-sky {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	background: var(--s0);
+}
+.waft-sky > i {
+	position: absolute;
+	width: 95%;
+	height: 95%;
+	border-radius: 50%;
+	background: radial-gradient(closest-side, var(--c), transparent);
+}
+.waft-sky > i:nth-child(1) {
+	--c: var(--s1);
+	left: -30%;
+	top: -35%;
+}
+.waft-sky > i:nth-child(2) {
+	--c: var(--s2);
+	right: -35%;
+	top: -5%;
+}
+.waft-sky > i:nth-child(3) {
+	--c: var(--s3);
+	left: 5%;
+	bottom: -45%;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.waft-sky:not([data-still]) > i {
+		animation: waft-drift 14s ease-in-out infinite alternate;
+	}
+	.waft-sky:not([data-still]) > i:nth-child(2) {
+		animation-duration: 17s;
+		animation-delay: -6s;
+	}
+	.waft-sky:not([data-still]) > i:nth-child(3) {
+		animation-duration: 20s;
+		animation-delay: -11s;
+	}
+}
+@keyframes waft-drift {
+	50% {
+		transform: translate(18%, 14%) scale(1.18);
+	}
+	100% {
+		transform: translate(-12%, 22%) scale(0.9);
+	}
+}
+
 /* Reduced motion: drop spatial movement case by case and keep colour and
    opacity changes (a blanket 0.01ms rule makes some animations jumpier and
    freezes loading spinners). Toasts and motion/react handle themselves. */
