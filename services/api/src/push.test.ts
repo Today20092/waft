@@ -117,7 +117,7 @@ test('unregister: needs the key', async () => {
 test('wake: sends one empty high-priority message, then waits a minute', async () => {
 	await register({ id: ID, key: KEY, token: 'fcm-token' }, env)
 	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 200)
-	const send = calls.find((c) => c.url.includes('fcm.googleapis.com'))
+	const send = calls.find((c) => new URL(c.url).host === 'fcm.googleapis.com')
 	assert.ok(send)
 	assert.equal(
 		send.url,
