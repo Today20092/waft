@@ -385,7 +385,12 @@ impl Inner {
     /// An endpoint whose key the short code derives, published to DNS and mDNS
     /// so the joiner can find this device by the code alone.
     async fn start_rendezvous(&self, code: &str) -> Result<Router> {
-        let builder = Endpoint::builder(presets::N0)
+        // Tests find it in memory like every test endpoint, not through mDNS that drops packets under load.
+        #[cfg(test)]
+        let builder = Endpoint::builder(presets::Minimal).address_lookup(net::test_lan::Lan);
+        #[cfg(not(test))]
+        let builder = Endpoint::builder(presets::N0);
+        let builder = builder
             .relay_mode(net::relay_mode())
             .transport_config(
                 iroh::endpoint::QuicTransportConfig::builder()
@@ -394,7 +399,7 @@ impl Inner {
                     .build(),
             )
             .secret_key(rendezvous_key(code));
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(test, target_family = "wasm")))]
         let builder = builder.address_lookup(
             iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(net::mdns::SERVICE),
         );
