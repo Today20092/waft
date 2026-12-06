@@ -31,7 +31,7 @@ export const SKIES = {
 export const INK = {
 	eye: '#1f2244',
 	eyeOnDark: '#ffffff',
-	white: '#ffffff',
+	paper: '#ffffff',
 	shade: '#1a0f4a',
 	deep: '#3a2a6a',
 	ground: '#0a0b2a',
@@ -62,7 +62,7 @@ export const INK = {
 } as const
 
 /** Mix `hex` toward `to` by `t` (0–1). */
-export function mix(hex: string, t: number, to: string = INK.white): string {
+export function mix(hex: string, t: number, to: string = INK.paper): string {
 	const parse = (h: string) =>
 		[1, 3, 5].map((i) => Number.parseInt(h.slice(i, i + 2), 16))
 	const a = parse(hex)

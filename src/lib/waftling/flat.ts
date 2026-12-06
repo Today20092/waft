@@ -64,7 +64,7 @@ function bodyPath(g: Geom, wob: number, phase: number, n = 56): string {
 
 type EyeKind = Recipe['eyes'] | 'big' | 'heart'
 function eye(kind: EyeKind, ink: string): string {
-	const W = INK.white
+	const W = INK.paper
 	switch (kind) {
 		case 'dot':
 			return `<g class="pu"><ellipse rx="7" ry="8.6" fill="${ink}"/><circle cx="2.6" cy="-3.2" r="2.6" fill="${W}"/><circle cx="-2.4" cy="3" r="1.1" fill="${W}" opacity=".8"/></g>`
@@ -95,7 +95,7 @@ function mouth(kind: Recipe['mouth'], ink: string): string {
 		case 'o':
 			return `<ellipse cx="60" cy="${y + 2}" rx="2.8" ry="3.4" fill="${ink}"/>`
 		default:
-			return `<path d="M52 ${y} H68 Q60 ${y + 11} 52 ${y} Z" fill="${ink}" stroke="${ink}" stroke-width="1.2" stroke-linejoin="round"/><path d="M54.5 ${y + 1.2} H65.5" stroke="${INK.white}" stroke-width="2" stroke-linecap="round"/>`
+			return `<path d="M52 ${y} H68 Q60 ${y + 11} 52 ${y} Z" fill="${ink}" stroke="${ink}" stroke-width="1.2" stroke-linejoin="round"/><path d="M54.5 ${y + 1.2} H65.5" stroke="${INK.paper}" stroke-width="2" stroke-linecap="round"/>`
 	}
 }
 
@@ -115,12 +115,12 @@ function extra(
 				const a = ((-160 + i * 23) * Math.PI) / 180
 				const x = (61 + Math.cos(a) * 8).toFixed(1)
 				const y = (t - 15 + Math.sin(a) * 8).toFixed(1)
-				s += `<path d="M61 ${t - 15} L${x} ${y}" stroke="${ink}" stroke-width="1.3" stroke-linecap="round" opacity=".8"/><circle cx="${x}" cy="${y}" r="1.3" fill="${INK.white}" stroke="${ink}" stroke-width=".6"/>`
+				s += `<path d="M61 ${t - 15} L${x} ${y}" stroke="${ink}" stroke-width="1.3" stroke-linecap="round" opacity=".8"/><circle cx="${x}" cy="${y}" r="1.3" fill="${INK.paper}" stroke="${ink}" stroke-width=".6"/>`
 			}
 			return s
 		}
 		case 'beanie':
-			return `<path d="M33 ${t + 14} Q33 ${t - 8} 60 ${t - 8} Q87 ${t - 8} 87 ${t + 14} Z" fill="${INK.beanie}"/><path d="M40 ${t - 2} V${t + 12} M48 ${t - 6} V${t + 12} M56 ${t - 8} V${t + 12} M64 ${t - 8} V${t + 12} M72 ${t - 6} V${t + 12} M80 ${t - 2} V${t + 12}" stroke="${INK.beanieRib}" stroke-width="1.6"/><rect x="30" y="${t + 9}" width="60" height="9" rx="4.5" fill="${INK.beanieBand}"/><circle cx="60" cy="${t - 10}" r="5.5" fill="${INK.white}"/>`
+			return `<path d="M33 ${t + 14} Q33 ${t - 8} 60 ${t - 8} Q87 ${t - 8} 87 ${t + 14} Z" fill="${INK.beanie}"/><path d="M40 ${t - 2} V${t + 12} M48 ${t - 6} V${t + 12} M56 ${t - 8} V${t + 12} M64 ${t - 8} V${t + 12} M72 ${t - 6} V${t + 12} M80 ${t - 2} V${t + 12}" stroke="${INK.beanieRib}" stroke-width="1.6"/><rect x="30" y="${t + 9}" width="60" height="9" rx="4.5" fill="${INK.beanieBand}"/><circle cx="60" cy="${t - 10}" r="5.5" fill="${INK.paper}"/>`
 		case 'crown':
 			return `<path d="M43 ${t + 3} L45 ${t - 12} L52.5 ${t - 4} L60 ${t - 15} L67.5 ${t - 4} L75 ${t - 12} L77 ${t + 3} Z" fill="${INK.gold}" stroke="${INK.goldEdge}" stroke-width="1.4" stroke-linejoin="round"/><circle cx="60" cy="${t - 3}" r="2.2" fill="${INK.gem}"/><circle cx="50" cy="${t - 1}" r="1.6" fill="${INK.gemAlt}"/><circle cx="70" cy="${t - 1}" r="1.6" fill="${INK.gemAlt}"/>`
 		case 'flower': {
@@ -134,7 +134,7 @@ function extra(
 		case 'headphones':
 			return `<path d="M30 ${e + 2} A30 32 0 0 1 90 ${e + 2}" stroke="${INK.headband}" stroke-width="5" fill="none" stroke-linecap="round"/><rect x="22" y="${e - 6}" width="11" height="20" rx="5" fill="${INK.cup}"/><rect x="87" y="${e - 6}" width="11" height="20" rx="5" fill="${INK.cup}"/>`
 		case 'glasses':
-			return `<circle cx="48" cy="${e}" r="9" fill="${INK.white}" fill-opacity=".25" stroke="${ink}" stroke-width="2.2"/><circle cx="72" cy="${e}" r="9" fill="${INK.white}" fill-opacity=".25" stroke="${ink}" stroke-width="2.2"/><path d="M57 ${e} Q60 ${e - 3} 63 ${e}" stroke="${ink}" stroke-width="2.2" fill="none"/>`
+			return `<circle cx="48" cy="${e}" r="9" fill="${INK.paper}" fill-opacity=".25" stroke="${ink}" stroke-width="2.2"/><circle cx="72" cy="${e}" r="9" fill="${INK.paper}" fill-opacity=".25" stroke="${ink}" stroke-width="2.2"/><path d="M57 ${e} Q60 ${e - 3} 63 ${e}" stroke="${ink}" stroke-width="2.2" fill="none"/>`
 		default:
 			return ''
 	}
@@ -174,10 +174,10 @@ export function flatSVG(r: Recipe, mood: Mood = 'none'): string {
 	const eyes =
 		f.eyes === 'wink' ? (['dot', 'happy'] as const) : [f.eyes, f.eyes]
 	const d = bodyPath(g, 0, 0)
-	return `<svg xmlns="${NS}" viewBox="0 0 200 200" width="200" height="200" aria-hidden="true"><defs><radialGradient id="g${id}" cx=".36" cy=".26" r=".9"><stop offset="0" stop-color="${mix(col, 0.5)}"/><stop offset=".55" stop-color="${col}"/><stop offset="1" stop-color="${mix(col, 0.25, INK.deep)}"/></radialGradient><linearGradient id="l${id}" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="${INK.white}" stop-opacity=".7"/><stop offset=".45" stop-color="${INK.white}" stop-opacity="0"/></linearGradient><radialGradient id="s${id}" cx="${(100 + g.hw * 0.6) / 200}" cy="${(GROUND + 6) / 200}" r=".42"><stop offset="0" stop-color="${INK.shade}" stop-opacity=".26"/><stop offset="1" stop-color="${INK.shade}" stop-opacity="0"/></radialGradient><clipPath id="c${id}"><path class="cp" d="${d}"/></clipPath></defs>
+	return `<svg xmlns="${NS}" viewBox="0 0 200 200" width="200" height="200" aria-hidden="true"><defs><radialGradient id="g${id}" cx=".36" cy=".26" r=".9"><stop offset="0" stop-color="${mix(col, 0.5)}"/><stop offset=".55" stop-color="${col}"/><stop offset="1" stop-color="${mix(col, 0.25, INK.deep)}"/></radialGradient><linearGradient id="l${id}" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="${INK.paper}" stop-opacity=".7"/><stop offset=".45" stop-color="${INK.paper}" stop-opacity="0"/></linearGradient><radialGradient id="s${id}" cx="${(100 + g.hw * 0.6) / 200}" cy="${(GROUND + 6) / 200}" r=".42"><stop offset="0" stop-color="${INK.shade}" stop-opacity=".26"/><stop offset="1" stop-color="${INK.shade}" stop-opacity="0"/></radialGradient><clipPath id="c${id}"><path class="cp" d="${d}"/></clipPath></defs>
 <ellipse class="sh" cx="100" cy="${GROUND + 1}" rx="${(44 * g.hw) / 56}" ry="6" fill="${INK.ground}" opacity=".28"/>
 <g class="root"><path class="bd" d="${d}" fill="url(#g${id})"/><g clip-path="url(#c${id})"><rect width="200" height="200" fill="url(#s${id})"/><path class="rim" d="${d}" fill="none" stroke="url(#l${id})" stroke-width="7"/></g>
-<ellipse cx="${hx}" cy="${hy}" rx="${g.hw * 0.22}" ry="${g.hw * 0.12}" fill="${INK.white}" opacity=".45" transform="rotate(-30 ${hx} ${hy})"/>
+<ellipse cx="${hx}" cy="${hy}" rx="${g.hw * 0.22}" ry="${g.hw * 0.12}" fill="${INK.paper}" opacity=".45" transform="rotate(-30 ${hx} ${hy})"/>
 ${r.cheeks ? `<ellipse cx="${100 - g.hw * 0.62}" cy="${g.ey + 15}" rx="9" ry="5.5" fill="${INK.cheek}" opacity=".42"/><ellipse cx="${100 + g.hw * 0.62}" cy="${g.ey + 15}" rx="9" ry="5.5" fill="${INK.cheek}" opacity=".42"/>` : ''}
 <g class="e0" transform="translate(${100 - g.ex} ${g.ey})">${eye(eyes[0], ink)}</g><g class="e1" transform="translate(${100 + g.ex} ${g.ey})">${eye(eyes[1], ink)}</g>
 <g class="mo"><g transform="translate(${100 - 60 * 1.55} ${g.ey + 21}) scale(1.55)">${mouth(f.mouth, ink)}</g></g>
@@ -307,7 +307,7 @@ export class FlatRig implements Rig {
 			let vy = -50 - Math.random() * 40
 			let life = 1.6
 			if (kind === 'heart')
-				el.innerHTML = `<path d="M0 6 C-9 0 -8 -8 -3 -7 C-1 -6.6 0 -5 0 -4 C0 -5 1 -6.6 3 -7 C8 -8 9 0 0 6Z" fill="${INK.gem}" stroke="${INK.white}" stroke-width="1.2"/>`
+				el.innerHTML = `<path d="M0 6 C-9 0 -8 -8 -3 -7 C-1 -6.6 0 -5 0 -4 C0 -5 1 -6.6 3 -7 C8 -8 9 0 0 6Z" fill="${INK.gem}" stroke="${INK.paper}" stroke-width="1.2"/>`
 			if (kind === 'spark') {
 				el.innerHTML = `<path d="M0 -7 L1.6 -1.6 L7 0 L1.6 1.6 L0 7 L-1.6 1.6 L-7 0 L-1.6 -1.6Z" fill="${INK.spark}"/>`
 				vx = (Math.random() - 0.5) * 240
@@ -315,7 +315,7 @@ export class FlatRig implements Rig {
 				life = 0.9
 			}
 			if (kind === 'z') {
-				el.innerHTML = `<text font-weight="800" font-size="${13 + Math.random() * 6}" fill="${INK.white}">z</text>`
+				el.innerHTML = `<text font-weight="800" font-size="${13 + Math.random() * 6}" fill="${INK.paper}">z</text>`
 				x = 100 + g.hw * 0.55
 				vx = 18
 				vy = -28

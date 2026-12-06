@@ -1,5 +1,6 @@
 import { PlayIcon, ShuffleIcon } from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
+import { Segmented } from '@/components/sections/Segmented'
 import { Switch } from '@/components/ui/switch'
 import { Sky } from '@/components/waftling/Waftling'
 import { useTranslation } from '@/i18n'
@@ -61,39 +62,6 @@ function Row({
 			<div className="-mx-6 flex gap-2 overflow-x-auto px-6 pb-1 [scrollbar-width:none]">
 				{children}
 			</div>
-		</fieldset>
-	)
-}
-
-/** A segmented choice for a few short options. */
-export function Segmented<T extends string>({
-	value,
-	options,
-	label,
-	name,
-	onChange,
-}: {
-	value: T
-	options: readonly T[]
-	label: (v: T) => string
-	/** What the group chooses, for screen readers. */
-	name?: string
-	onChange: (v: T) => void
-}) {
-	return (
-		<fieldset className="m-0 grid w-full min-w-0 auto-cols-fr grid-flow-col gap-1 rounded-full border-0 bg-muted/60 p-1">
-			{name && <legend className="sr-only">{name}</legend>}
-			{options.map((o) => (
-				<button
-					key={o}
-					type="button"
-					aria-pressed={value === o}
-					onClick={() => onChange(o)}
-					className="min-h-9 rounded-full px-3 font-medium text-muted-foreground text-sm transition-colors focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
-				>
-					{label(o)}
-				</button>
-			))}
 		</fieldset>
 	)
 }

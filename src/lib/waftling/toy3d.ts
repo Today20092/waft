@@ -152,7 +152,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	const geo = bodyGeometry(r.body)
 	const H = geo.boundingBox?.max.y ?? 2
 	// Lighter on top, a touch deeper underneath, like light through soft vinyl.
-	const light = col.clone().lerp(C(INK.white), 0.22)
+	const light = col.clone().lerp(C(INK.paper), 0.22)
 	const deep = col.clone().lerp(C(INK.deep), 0.16)
 	const p = geo.attributes.position
 	const colors = new Float32Array(p.count * 3)
@@ -224,7 +224,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 		clearcoat: 1,
 		clearcoatRoughness: 0.05,
 	})
-	const white = new MeshBasicMaterial({ color: C(INK.white) })
+	const white = new MeshBasicMaterial({ color: C(INK.paper) })
 	const glint = (g: Group, x: number, y: number, z: number, s: number) => {
 		const m = new Mesh(S, white)
 		m.scale.setScalar(s)
@@ -243,7 +243,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			glint(g, 0.042 * b, 0.054 * b, 0.055, 0.036 * b)
 			glint(g, -0.036 * b, -0.05 * b, 0.055, 0.016 * b)
 		} else if (k === 'big') {
-			const w = new Mesh(S, physical(C(INK.white), { roughness: 0.2 }))
+			const w = new Mesh(S, physical(C(INK.paper), { roughness: 0.2 }))
 			w.scale.set(0.15, 0.17, 0.06)
 			g.add(w)
 			const pupil = new Mesh(S, inkMat)
@@ -329,7 +329,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 		} else {
 			const teeth = new Mesh(
 				new BoxGeometry(0.19, 0.03, 0.02),
-				physical(C(INK.white), { roughness: 0.3 })
+				physical(C(INK.paper), { roughness: 0.3 })
 			)
 			teeth.position.set(0, -0.02, 0.03)
 			m.add(teeth)
@@ -376,7 +376,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			break
 		}
 		case 'seed': {
-			const fluff = physical(C(INK.white), { roughness: 0.4 })
+			const fluff = physical(C(INK.paper), { roughness: 0.4 })
 			const stem = new Mesh(new CylinderGeometry(0.012, 0.016, 0.38, 8), fluff)
 			stem.position.y = 0.17
 			A.add(stem)
@@ -413,7 +413,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			const knit = physical(C(INK.beanie), {
 				roughness: 0.85,
 				sheen: 1,
-				sheenColor: C(INK.white),
+				sheenColor: C(INK.paper),
 			})
 			const cap = new Mesh(
 				new SphereGeometry(w, 48, 24, 0, TAU, 0, PI / 2),
@@ -431,7 +431,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			A.add(band)
 			const pom = new Mesh(
 				new IcosahedronGeometry(0.15, 3),
-				physical(C(INK.white), { roughness: 0.9, sheen: 1 })
+				physical(C(INK.paper), { roughness: 0.9, sheen: 1 })
 			)
 			pom.position.y = w * 0.85 - 0.3
 			A.add(pom)
@@ -518,7 +518,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 				const lens = new Mesh(
 					new CircleGeometry(0.19, 32),
 					new MeshPhysicalMaterial({
-						color: C(INK.white),
+						color: C(INK.paper),
 						transparent: true,
 						opacity: 0.18,
 						roughness: 0,
@@ -592,7 +592,7 @@ class Stage {
 		this.camera.lookAt(0, 0.28, 0)
 		// Intensities are physical since three r155; ×π matches the legacy look this was tuned with.
 		const s = this.scene
-		s.add(new HemisphereLight(C(INK.white), C(INK.hemiGround), 0.75 * PI))
+		s.add(new HemisphereLight(C(INK.paper), C(INK.hemiGround), 0.75 * PI))
 		const key = new DirectionalLight(C(INK.keyLight), 1.45 * PI)
 		key.position.set(2.6, 4.2, 3.4)
 		key.castShadow = true

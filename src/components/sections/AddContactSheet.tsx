@@ -30,6 +30,7 @@ import { CopyButton } from './CopyButton'
 import { InviteField } from './InviteField'
 import { NearbyFallback } from './NearbyFallback'
 import { VerificationSheet } from './PairRequestSheet'
+import { Segmented } from './Segmented'
 import { SettingsList } from './SettingsList'
 import { ShareLink } from './ShareLink'
 import { StatusNotice } from './StatusNotice'
@@ -239,41 +240,20 @@ function AddTabs({
 	onChange: (t: Tab) => void
 }) {
 	const { t } = useTranslation()
-	const buttons = useRef(new Map<Tab, HTMLButtonElement>())
-	useEffect(() => {
-		if (focusSelected) buttons.current.get(tab)?.focus()
-	}, [tab, focusSelected])
-	const tabs = [
-		['qr', t('contacts.add.tabQr'), QrCodeIcon],
-		['nearby', t('contacts.add.tabNearby'), WifiHighIcon],
-		['link', t('contacts.add.tabLink'), LinkIcon],
-	] as const
+	const tabs = {
+		qr: [t('contacts.add.tabQr'), QrCodeIcon],
+		nearby: [t('contacts.add.tabNearby'), WifiHighIcon],
+		link: [t('contacts.add.tabLink'), LinkIcon],
+	} as const
 	return (
-		<div className="flex gap-1 rounded-full bg-muted p-1">
-			{tabs.map(([k, label, Icon]) => (
-				<button
-					key={k}
-					ref={(el) => {
-						if (el) buttons.current.set(k, el)
-					}}
-					type="button"
-					aria-pressed={k === tab}
-					onClick={() => onChange(k)}
-					className="relative isolate flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-muted-foreground text-sm transition-colors aria-pressed:font-medium aria-pressed:text-foreground"
-				>
-					{/* The thumb slides to the picked tab instead of jumping. */}
-					{k === tab && (
-						<motion.span
-							aria-hidden
-							layoutId="add-contact-tab"
-							className="absolute inset-0 -z-10 rounded-full bg-background shadow-sm"
-						/>
-					)}
-					<Icon className="size-4" />
-					{label}
-				</button>
-			))}
-		</div>
+		<Segmented
+			value={tab}
+			options={['qr', 'nearby', 'link'] as const}
+			label={(k) => tabs[k][0]}
+			icon={(k) => tabs[k][1]}
+			focusSelected={focusSelected}
+			onChange={onChange}
+		/>
 	)
 }
 

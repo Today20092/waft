@@ -23,7 +23,8 @@ import {
 } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { FaceStudio, Segmented } from '@/components/sections/FaceStudio'
+import { FaceStudio } from '@/components/sections/FaceStudio'
+import { Segmented } from '@/components/sections/Segmented'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
