@@ -51,6 +51,7 @@ import { useTranslation } from '@/i18n'
 import {
 	fileAt,
 	formatFileSize,
+	isDeclined,
 	percent,
 	routeStatus,
 	toFace,
@@ -289,29 +290,22 @@ export function SendPage() {
 				}
 			// Offline: the Outbox keeps it, maybe on a holder, until they're back.
 			if (attempt.outbox && !attempt.transfer) {
-				const entry = outbox.find((e) => e.id === attempt.outbox)
-				if (entry?.state.kind === 'held')
+				const state = outbox.find((e) => e.id === attempt.outbox)?.state
+				if (state?.kind === 'held')
 					return {
 						contact,
 						value: 0,
 						status: t('outboxScreen.held', {
-							holder: entry.state.holderName,
+							holder: state.holderName,
 							name: contact.name,
 						}),
 						stage: 'held',
-					}
-				if (attempt.left)
-					return {
-						contact,
-						value: 0,
-						status: t('history.status.cancelled'),
-						stage: 'declined',
 					}
 				return {
 					contact,
 					value: 0,
 					status: t(
-						entry?.state.kind === 'stale'
+						state?.kind === 'stale'
 							? 'outboxScreen.stale'
 							: 'outboxScreen.waitingOnline'
 					),
@@ -322,17 +316,25 @@ export function SendPage() {
 				? transfers[attempt.transfer]
 				: undefined
 			if (!transfer)
-				return {
-					contact,
-					value: 0,
-					status: t('sendScreen.asking'),
-					stage: 'asking',
-				}
+				return attempt.gone
+					? {
+							contact,
+							value: 0,
+							status: t('history.status.cancelled'),
+							stage: 'declined',
+						}
+					: {
+							contact,
+							value: 0,
+							status: t('sendScreen.asking'),
+							stage: 'asking',
+						}
 			const key = sender.keyOf(recipient)
 			const state = transfer.states[key]
 			const moved = transfer.progress[key]
 			const value = moved ? percent(moved.done, moved.total) : 0
-			if (state?.kind === 'declined')
+			const outcome = transfer.outcome
+			if (state?.kind === 'declined' || (outcome && isDeclined(outcome)))
 				return {
 					contact,
 					value: 0,
@@ -340,15 +342,28 @@ export function SendPage() {
 					tone: 'error',
 					stage: 'declined',
 				}
-			if (transfer.outcome?.kind === 'failed' || state?.kind === 'failed')
+			if (outcome?.kind === 'failed' || state?.kind === 'failed')
 				return {
 					contact,
 					value,
-					status: t('sendScreen.peerFailed'),
+					// A held send's end says why: the holder removed it, say.
+					status:
+						outcome?.kind === 'failed' && transfer.route === 'held'
+							? describeError(outcome.error)
+							: t('sendScreen.peerFailed'),
 					tone: 'error',
 					stage: 'failed',
 				}
-			if (state?.kind === 'done')
+			// A held send's end has an outcome but no state of its own.
+			if (outcome?.kind === 'expired')
+				return {
+					contact,
+					value: 0,
+					status: t('history.status.heldExpired'),
+					tone: 'error',
+					stage: 'failed',
+				}
+			if (state?.kind === 'done' || (!state && outcome?.kind === 'completed'))
 				return {
 					contact,
 					value: 100,
@@ -366,7 +381,11 @@ export function SendPage() {
 					value,
 					status:
 						files.length > 1
-							? `${t('sendScreen.fileOf', { n: file + 1, count: files.length })} · ${status}`
+							? t('sendScreen.fileOf', {
+									n: file + 1,
+									count: files.length,
+									status,
+								})
 							: status,
 					stage: 'moving',
 					file,

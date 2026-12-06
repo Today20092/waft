@@ -1,6 +1,6 @@
 import { ArchiveIcon } from '@phosphor-icons/react'
 import { animate, motion, useReducedMotion } from 'motion/react'
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SlidingNumber } from '@/components/motion/sliding-number'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
@@ -53,7 +53,8 @@ const TRUNK = 14
 const GUTTER = 56
 const FACE = 48
 const STOP = 38
-const branch = (end: number) => `M${TRUNK} 0 C${TRUNK} 14 18 24 28 24 H${end}`
+const branch = (end: number, y = 0) =>
+	`M${TRUNK} ${y} C${TRUNK} ${y + 14} 18 ${y + 24} 28 ${y + 24} H${end}`
 
 /**
  * One row per recipient: face with a progress ring, rolling percent, what's
@@ -84,6 +85,7 @@ export function RecipientProgress({
 					>
 						{source && (
 							<RouteLine
+								last={i === recipients.length - 1}
 								stage={r.stage ?? 'asking'}
 								relay={r.relay}
 								file={source.files[r.file ?? 0] ?? source.files[0]}
@@ -120,7 +122,6 @@ export function RecipientProgress({
 								key={r.status}
 								initial={{ opacity: 0, y: 4 }}
 								animate={{ opacity: 1, y: 0 }}
-								aria-live="polite"
 								className={cn(
 									source ? 'line-clamp-2' : 'truncate',
 									'text-xs',
@@ -131,6 +132,12 @@ export function RecipientProgress({
 							</motion.div>
 							{r.hint && (
 								<p className="text-muted-foreground text-xs">{r.hint}</p>
+							)}
+							{source && (
+								<Announce
+									stage={r.stage}
+									text={`${r.contact.name}: ${r.status}`}
+								/>
 							)}
 						</div>
 						{r.stage !== 'held' &&
@@ -150,6 +157,23 @@ export function RecipientProgress({
 				))}
 			</ul>
 		</div>
+	)
+}
+
+/**
+ * Tells a screen reader each new stage once ("Sam: Delivered"), not every
+ * file or speed change in between.
+ */
+function Announce({ stage, text }: { stage?: Stage; text: string }) {
+	const [said, say] = useState(text)
+	const latest = useRef(text)
+	latest.current = text
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new stage is news
+	useEffect(() => say(latest.current), [stage])
+	return (
+		<span aria-live="polite" className="sr-only">
+			{said}
+		</span>
 	)
 }
 
@@ -187,11 +211,13 @@ function SourceRow({ source }: { source: Source }) {
 }
 
 function RouteLine({
+	last,
 	stage,
 	relay,
 	file,
 	index,
 }: {
+	last: boolean
 	stage: Stage
 	relay?: boolean
 	file?: Source['files'][number]
@@ -207,11 +233,17 @@ function RouteLine({
 	const stroke = stage === 'done' ? 'var(--success)' : 'var(--primary)'
 	return (
 		<>
-			{/* The trunk's stretch from the row above (or the source) down to this branch. */}
+			{/* The trunk from the row above (or the source) to this branch, and on to the next row. */}
 			<span
 				aria-hidden="true"
-				className="absolute -top-4 border-border border-l-2 border-dotted"
-				style={{ left: TRUNK - 1, height: 'calc(50% - 8px)' }}
+				className={cn(
+					'absolute -top-4 border-border border-l-2 border-dotted',
+					!last && 'bottom-0'
+				)}
+				style={{
+					left: TRUNK - 1,
+					height: last ? 'calc(50% - 8px)' : undefined,
+				}}
 			/>
 			<svg
 				aria-hidden="true"
@@ -310,9 +342,10 @@ function Flight({ file, to }: { file: Source['files'][number]; to: number }) {
 		const row = el?.parentElement
 		if (!el || !p || !row || typeof p.getTotalLength !== 'function') return
 		const mid = row.offsetHeight / 2
+		// Down the trunk from the row above, then the row's own branch.
 		p.setAttribute(
 			'd',
-			`M${TRUNK} ${mid - 40} V${mid - 24} C${TRUNK} ${mid - 10} 18 ${mid} 28 ${mid} H${to}`
+			`M${TRUNK} ${mid - 40} V${mid - 24} ${branch(to, mid - 24)}`
 		)
 		const length = p.getTotalLength()
 		const place = (v: number) => {

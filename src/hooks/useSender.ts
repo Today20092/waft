@@ -19,15 +19,15 @@ import { IS_TAURI } from '@/lib/platform'
 /**
  * One recipient of the current send: its transfer once started (shared by all
  * of them), why it didn't start, or, for an offline contact, its Outbox entry
- * (and that entry's own transfer once it delivers).
+ * (and that entry's own transfer while it delivers).
  */
 export type SendAttempt = {
 	recipient: Recipient
 	transfer?: TransferId
 	error?: string
 	outbox?: OutboxId
-	/** The Outbox entry went without delivering: cancelled there. */
-	left?: boolean
+	/** The entry left the Outbox. */
+	gone?: boolean
 }
 
 /** The selection, the sends started from it, and the link and code shares. */
@@ -44,27 +44,37 @@ export function useSender(onExternal?: () => void) {
 	const external = useRef(onExternal)
 	external.current = onExternal
 
-	// An offline contact's send delivers later as its own transfer: follow it,
-	// so the row keeps it after the Outbox entry goes. An entry only counts as
+	// An offline contact's send follows its Outbox entry: a try at delivering
+	// is its own transfer, which a failure puts back in the queue. Once the
+	// entry goes, its last try (or, for a held send, the transfer the core
+	// records under the entry's id) says how it ended. An entry only counts as
 	// gone once it was seen: the list can lag the send that queued it.
 	const outbox = useOutbox().data
 	const seen = useRef(new Set<OutboxId>())
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the Outbox already moved on
 	useEffect(() => {
 		if (!outbox) return
+		for (const e of outbox) seen.current.add(e.id)
 		setAttempts((current) => {
-			if (!current?.some((a) => a.outbox && !a.transfer && !a.left))
-				return current
-			return current.map((a) => {
-				if (!a.outbox || a.transfer || a.left) return a
-				const entry = outbox.find((e) => e.id === a.outbox)
-				if (!entry) return seen.current.has(a.outbox) ? { ...a, left: true } : a
-				seen.current.add(a.outbox)
-				return entry.state.kind === 'delivering'
-					? { ...a, transfer: entry.state.transfer }
-					: a
+			let changed = false
+			const next = current?.map((a) => {
+				if (!a.outbox || a.gone || !seen.current.has(a.outbox)) return a
+				const state = outbox.find((e) => e.id === a.outbox)?.state
+				// shortcut: a held end's transfer arrives just after the entry goes, so its row may read Cancelled for a frame; record the end before the entry leaves if that shows.
+				const follow: SendAttempt = !state
+					? { ...a, gone: true, transfer: a.transfer ?? a.outbox }
+					: {
+							...a,
+							transfer:
+								state.kind === 'delivering' ? state.transfer : undefined,
+						}
+				if (follow.transfer === a.transfer && follow.gone === a.gone) return a
+				changed = true
+				return follow
 			})
+			return changed ? (next ?? null) : current
 		})
-	}, [outbox])
+	}, [outbox, attempts])
 
 	const pick = useCallback(
 		async (kind: 'files' | 'media' | 'folder', add: boolean) => {
@@ -206,8 +216,9 @@ export function useSender(onExternal?: () => void) {
 	const cancel = useCallback(
 		async (which: SendAttempt[]) => {
 			await Promise.allSettled(
+				// Offline contacts' sends stay in the Outbox, where they're cancelled.
 				which.flatMap((a) =>
-					a.transfer ? [client.cancelTransfer(a.transfer)] : []
+					a.transfer && !a.outbox ? [client.cancelTransfer(a.transfer)] : []
 				)
 			)
 		},

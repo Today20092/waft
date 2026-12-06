@@ -69,7 +69,8 @@ async function sending(shell: Partial<WaftClient> = {}) {
 	)
 	await wait(0)
 	fireEvent.click(screen.getByRole('button', { name: /Sam/ }))
-	fireEvent.click(screen.getByRole('button', { name: 'Send to Sam' }))
+	;(shell as { onPick?: () => void }).onPick?.()
+	fireEvent.click(screen.getByRole('button', { name: /^Send to / }))
 	await wait(0)
 	// The core's snapshot of the one transfer, sent whole after each change.
 	let status: TransferStatus = {
@@ -287,48 +288,140 @@ describe('the Sending screen', () => {
 		expect(text(/^2 of 2 · Sending$/)).not.toBeNull()
 	})
 
-	it('keeps an offline contact on screen until a holder delivers it', async () => {
-		const entry = {
-			id: 'o1',
-			contact: 'sam',
-			items: [],
-			createdAtMs: 0,
-		}
-		const send = await sending({
+	const entry = { id: 'o1', contact: 'sam', items: [], createdAtMs: 0 }
+	const queued = () =>
+		sending({
 			send: async () => ({
 				transfer: null,
 				queued: [{ ...entry, state: { kind: 'queued' } }],
 			}),
 		} as unknown as Partial<WaftClient>)
-		expect(text(/Waiting for them to come online/)).not.toBeNull()
-		expect(screen.getByRole('heading', { name: 'Sending' })).toBeTruthy()
-
-		send.emit({
+	const outbox = (state: object | null) =>
+		({
 			kind: 'outbox',
+			data: state ? [{ ...entry, state }] : [],
+		}) as unknown as CoreEvent
+
+	/** The core's record of how a held send ended, under the entry's id. */
+	const heldEnd = (outcome: object) =>
+		({
+			kind: 'transfers',
 			data: [
 				{
-					...entry,
-					state: {
-						kind: 'held',
-						holder: 'pc',
-						holderName: 'Office PC',
-						root: 'r',
-					},
+					id: entry.id,
+					direction: 'send',
+					items: [],
+					recipients: [sam],
+					done: 0,
+					total: 0,
+					states: {},
+					progress: {},
+					routes: {},
+					route: 'held',
+					link: null,
+					linkExpiresAtMs: null,
+					wormholeCode: null,
+					outcome,
 				},
 			],
-		} as unknown as CoreEvent)
+		}) as unknown as CoreEvent
+
+	it('keeps an offline contact on screen until a holder delivers it', async () => {
+		const send = await queued()
+		expect(text(/^Waiting for them to come online/)).not.toBeNull()
+		expect(screen.getByRole('heading', { name: 'Sending' })).toBeTruthy()
+
+		send.emit(
+			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
+		)
 		expect(
-			text(/Held on Office PC: delivers when Sam is online/)
+			text(/^Held on Office PC: delivers when Sam is online/)
 		).not.toBeNull()
 
-		// Sam is back: the Outbox delivers it as its own transfer, then lets the entry go.
-		send.emit({
-			kind: 'outbox',
-			data: [{ ...entry, state: { kind: 'delivering', transfer: 't1' } }],
-		} as unknown as CoreEvent)
-		send.emit({ kind: 'outbox', data: [] } as unknown as CoreEvent)
-		send.deliver()
+		// The holder delivered: the entry goes and the core records its end.
+		send.emit(outbox(null))
+		send.emit(heldEnd({ kind: 'completed' }))
 		expect(text(/^Delivered$/)).not.toBeNull()
 		expect(screen.getByRole('heading', { name: 'Sent' })).toBeTruthy()
+	})
+
+	it.each([
+		[
+			'declined',
+			{
+				kind: 'failed',
+				error: { kind: 'invalidInput', reason: 'the recipient declined' },
+			},
+			/^Declined/,
+		],
+		['expired', { kind: 'expired' }, /^Expired: not delivered$/],
+		[
+			'removed',
+			{
+				kind: 'failed',
+				error: {
+					kind: 'invalidInput',
+					reason: 'Not delivered: the holder removed it',
+				},
+			},
+			/^Not delivered: the holder removed it$/,
+		],
+	])('shows a held send that ended %s', async (_, outcome, words) => {
+		const send = await queued()
+		send.emit(
+			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
+		)
+		send.emit(outbox(null))
+		send.emit(heldEnd(outcome))
+		expect(text(words)).not.toBeNull()
+	})
+
+	it('goes back to waiting when a delivery fails and the Outbox queues it again', async () => {
+		const send = await queued()
+		send.emit(outbox({ kind: 'queued' }))
+		send.emit(outbox({ kind: 'delivering', transfer: 't1' }))
+		expect(text(/^Sam: Sending$/)).not.toBeNull()
+
+		send.emit(outbox({ kind: 'queued' }))
+		expect(text(/^Waiting for them to come online/)).not.toBeNull()
+	})
+
+	it('says Cancelled when the send leaves the Outbox without ending', async () => {
+		const send = await queued()
+		send.emit(
+			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
+		)
+		send.emit(outbox(null))
+		expect(text(/^Cancelled$/)).not.toBeNull()
+	})
+
+	it('cancels the sends under way and leaves offline ones in the Outbox', async () => {
+		const cancelTransfer = vi.fn(async () => null)
+		const cancelOutbox = vi.fn(async () => null)
+		await sending({
+			listContacts: async () =>
+				['Sam', 'Ana'].map((name) => ({
+					id: name.toLowerCase(),
+					name,
+					kind: 'person',
+					trusted: false,
+					blocked: false,
+					pairedAtMs: 0,
+					online: name === 'Sam',
+				})),
+			send: async () => ({
+				transfer: 't1',
+				queued: [{ ...entry, contact: 'ana', state: { kind: 'queued' } }],
+			}),
+			cancelTransfer,
+			cancelOutbox,
+			// Pick Ana too before sending.
+			onPick: () =>
+				fireEvent.click(screen.getByRole('button', { name: /Ana/ })),
+		} as unknown as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		expect(cancelTransfer).toHaveBeenCalledWith('t1')
+		expect(cancelOutbox).not.toHaveBeenCalled()
 	})
 })

@@ -3544,6 +3544,8 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     assert_eq!(r.downloaded("away.txt"), body);
     h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    // Its end carries the entry's id, so the Sending screen can follow it there.
+    assert_eq!(a.core.history()[0].id.0, entry.id.0);
     for d in [a, h, r] {
         d.core.shutdown().await;
     }

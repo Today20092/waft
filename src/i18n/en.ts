@@ -65,7 +65,7 @@ export const en = {
 	'sendScreen.queuedOffline':
 		"That device is offline. It'll send when it's back.",
 	'sendScreen.sending': 'Sending',
-	'sendScreen.fileOf': '{n} of {count}',
+	'sendScreen.fileOf': '{n} of {count} · {status}',
 	'sendScreen.sent': 'Sent',
 	'sendScreen.sendMore': 'Send more',
 	'sendScreen.cancel': 'Cancel',

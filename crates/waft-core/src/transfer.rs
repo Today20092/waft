@@ -32,6 +32,7 @@ use crate::event::{CoreEvent, EventBus};
 use crate::history::History;
 use crate::nearby::is_localsend;
 use crate::net;
+use crate::outbox::OutboxId;
 use crate::platform::{FileSink, Platform, lock, random_bytes};
 use crate::settings::{Discoverability, DownloadDir};
 use crate::text::safe_relative_path;
@@ -1361,13 +1362,16 @@ impl Inner {
     }
 
     /// A held send ended (ADR 0013): History gets its row, as a send to `to`.
+    /// The row's transfer takes the Outbox entry's id, so the screen that
+    /// followed the entry can follow it to its end.
     pub(crate) fn record_held_end(
         &self,
+        entry: OutboxId,
         items: Vec<SendItem>,
         to: Recipient,
         outcome: TransferOutcome,
     ) {
-        let id = TransferId::random();
+        let id = TransferId(entry.0);
         let summaries = items
             .iter()
             .map(|i| ItemSummary {
