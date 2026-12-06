@@ -168,7 +168,7 @@ impl Core {
             sweeper.sweep_held().await;
         });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
-        n0_future::task::spawn(outbox::run_delivery(weak.clone()));
+        n0_future::task::spawn(outbox::run_delivery(weak.clone(), outbox::retry_tick()));
         n0_future::task::spawn(holding::run_holding(weak.clone()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]

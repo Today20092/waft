@@ -719,6 +719,21 @@ impl Transfers {
     }
 }
 
+/// Checks `to` names somebody, and that a link share or a Wormhole code is
+/// its only Recipient.
+fn alone_if_link_or_code(to: &[Recipient]) -> Result<()> {
+    if to.is_empty() {
+        return Err(CoreError::invalid("nobody to send to"));
+    }
+    if to.len() > 1 && to.contains(&Recipient::Link) {
+        return Err(CoreError::invalid("a link share goes on its own"));
+    }
+    if to.len() > 1 && to.contains(&Recipient::Wormhole) {
+        return Err(CoreError::invalid("a Wormhole code goes on its own"));
+    }
+    Ok(())
+}
+
 impl Inner {
     /// Sends to `to` whatever their presence: tests dial Contacts before
     /// presence reports them online.
@@ -748,18 +763,18 @@ impl Inner {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
         }
-        if to.is_empty() {
-            return Err(CoreError::invalid("nobody to send to"));
+        // The same device twice would get two offers racing for one folder.
+        let mut unique: Vec<Recipient> = Vec::new();
+        for recipient in to {
+            if !unique.contains(&recipient) {
+                unique.push(recipient);
+            }
         }
+        // On the whole list: a Link or code beside an offline Contact is refused too.
+        alone_if_link_or_code(&unique)?;
         let mut offline: Vec<ContactId> = Vec::new();
         let mut now = Vec::new();
-        for recipient in to {
-            // The same device twice would get two offers racing for one folder.
-            if now.contains(&recipient)
-                || matches!(&recipient, Recipient::Contact { id } if offline.contains(id))
-            {
-                continue;
-            }
+        for recipient in unique {
             match &recipient {
                 Recipient::Contact { id } if !self.usable_contact(id)?.online => {
                     offline.push(id.clone())
@@ -786,6 +801,11 @@ impl Inner {
                 self.outbox.enqueue(contact, items.clone(), folder)
             })
             .collect::<Result<Vec<_>>>()?;
+        if !queued.is_empty() {
+            // Delivery runs on presence changes; a Contact that came online
+            // during the import would otherwise wait for the retry tick.
+            self.events.emit(CoreEvent::Contacts(self.contacts.list()));
+        }
         Ok(crate::Sent { transfer, queued })
     }
 
@@ -858,15 +878,7 @@ impl Inner {
     /// The devices `to` names, after checking the list makes sense and that
     /// each one can be reached.
     fn peers_of(&self, to: &[Recipient]) -> Result<Vec<String>> {
-        if to.is_empty() {
-            return Err(CoreError::invalid("nobody to send to"));
-        }
-        if to.len() > 1 && to.contains(&Recipient::Link) {
-            return Err(CoreError::invalid("a link share goes on its own"));
-        }
-        if to.len() > 1 && to.contains(&Recipient::Wormhole) {
-            return Err(CoreError::invalid("a Wormhole code goes on its own"));
-        }
+        alone_if_link_or_code(to)?;
         let mut peers = Vec::new();
         for recipient in to {
             if let Some((peer, _)) = self.carrier(recipient)? {

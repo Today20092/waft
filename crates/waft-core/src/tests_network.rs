@@ -25,6 +25,8 @@ pub(crate) struct TestPlatform {
     sunk: Arc<Mutex<Sunk>>,
     /// Whether a VPN takes the local network, as Android reports.
     vpn: std::sync::atomic::AtomicBool,
+    /// When set, the next item read waits for it: an import that takes a while.
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 /// A `FileSink` that keeps what it is given, and the largest piece it got.
@@ -151,6 +153,7 @@ impl TestPlatform {
             notes: Mutex::default(),
             sunk: Arc::default(),
             vpn: Default::default(),
+            gate: Mutex::default(),
         })
     }
 }
@@ -188,7 +191,11 @@ impl Platform for TestPlatform {
 
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
+        let gate = self.gate.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             match source {
                 // `tree:<name>` stands in for an Android tree: a folder only
                 // the platform lists, of two `mem:` files.
@@ -1740,6 +1747,102 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// A link or a Wormhole code goes on its own, even beside a Contact that is
+/// offline (which would otherwise only be queued).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_or_code_beside_an_offline_contact_is_refused() {
+    let (a, b) = paired().await;
+    let a_id = a.id();
+    a.core.set_contact_blocked(&b.id(), true).unwrap();
+    seen_offline(&b, &a_id).await;
+
+    for (alone, error) in [
+        (Recipient::Link, "a link share goes on its own"),
+        (Recipient::Wormhole, "a Wormhole code goes on its own"),
+    ] {
+        let to = vec![alone, Recipient::Contact { id: a_id.clone() }];
+        let sent = b.core.send(vec![b.file("x.txt", b"x")], to).await;
+        let err = sent.expect_err("refused");
+        assert!(err.to_string().contains(error), "{err}");
+    }
+    assert!(b.core.outbox().is_empty(), "nothing queued");
+    assert!(b.core.history().is_empty(), "nothing started");
+
+    // The same Link twice is one Link, not a Link beside somebody.
+    let twice = vec![Recipient::Link, Recipient::Link];
+    let sent = b.core.send(vec![b.file("y.txt", b"y")], twice).await;
+    let sent = sent.expect("a repeated Link is deduplicated");
+    assert!(
+        sent.transfer.is_some() && sent.queued.is_empty(),
+        "{sent:?}"
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A Contact that comes online while a send is still importing gets its
+/// Outbox entry at once, not at the next retry tick.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_back_during_the_import_gets_its_entry_at_once() {
+    // No tick during the test: only the wake after queuing can deliver in time.
+    crate::outbox::TEST_RETRY_TICK.set(Duration::from_secs(600));
+    let (mut a, mut b) = paired().await;
+    let mut c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    for device in [&b, &c] {
+        device.core.set_contact_trusted(&a.id(), true).unwrap();
+    }
+    let (b_id, c_id) = (b.id(), c.id());
+    let online = |id: &ContactId, want: bool| {
+        let id = id.clone();
+        move |core: &Core| contact_of(core, &id).is_some_and(|c| c.online == want)
+    };
+    a.until(online(&b_id, true)).await;
+    c.core.set_contact_blocked(&a.id(), true).unwrap();
+    a.until(online(&c_id, false)).await;
+
+    // `c` comes back while the import waits; only then does the import end.
+    let (open, gate) = tokio::sync::oneshot::channel();
+    *a.platform.gate.lock().unwrap() = Some(gate);
+    let to = vec![
+        Recipient::Contact { id: b_id.clone() },
+        Recipient::Contact { id: c_id.clone() },
+    ];
+    let file = a.file("late.txt", b"late");
+    let back = async {
+        c.core.set_contact_blocked(&a.id(), false).unwrap();
+        c.core.set_contact_trusted(&a.id(), true).unwrap();
+        a.until(online(&c_id, true)).await;
+        open.send(()).unwrap();
+    };
+    let (sent, ()) = tokio::join!(a.core.send(vec![file], to), back);
+    let sent = sent.unwrap();
+    let [entry] = &sent.queued[..] else {
+        panic!("c was offline when the send began: {sent:?}")
+    };
+
+    // The tick is 10 minutes away: only the wake after queuing starts it.
+    let delivering = |core: &Core| {
+        !core
+            .outbox()
+            .iter()
+            .any(|e| e.id == entry.id && e.state == OutboxState::Queued)
+    };
+    tokio::time::timeout(Duration::from_secs(1), a.until(delivering))
+        .await
+        .expect("delivery started without waiting for the tick");
+    let got = c.incoming().await;
+    assert_eq!(c.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(c.downloaded("late.txt"), b"late");
+    let got = b.incoming().await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Completed);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
 }
 
 /// A bare endpoint, standing in for a hostile or fake peer.
