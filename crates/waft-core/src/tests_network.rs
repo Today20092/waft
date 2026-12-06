@@ -1034,6 +1034,45 @@ async fn a_link_share_stops_serving_when_it_expires() {
     b.core.shutdown().await;
 }
 
+// Issue #187: ending a link used to shut down the store every send serves from.
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_still_work_after_a_link_share_ends() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    *crate::platform::lock(&b.core.inner.transfers.link_lifetime) =
+        std::time::Duration::from_secs(1);
+    let first = b
+        .core
+        .send_one(vec![b.file("a.txt", b"hi")], Recipient::Link)
+        .await
+        .unwrap();
+    assert_eq!(b.finished(&first).await, TransferOutcome::Expired);
+    *crate::platform::lock(&b.core.inner.transfers.link_lifetime) =
+        std::time::Duration::from_secs(30);
+    let second = b
+        .core
+        .send_one(vec![b.file("b.txt", b"again")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::LinkReady { url, .. },
+            }) if *id == second => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_downloaded_link_share_completes_when_it_expires() {
     let mut a = Device::start("Alpha").await;

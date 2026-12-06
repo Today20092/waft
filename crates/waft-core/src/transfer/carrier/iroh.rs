@@ -166,7 +166,10 @@ impl Inner {
         let router = Router::builder(endpoint.clone())
             .accept(
                 iroh_blobs::ALPN,
-                iroh_blobs::BlobsProtocol::new(&self.node.store, Some(events)),
+                Lent(iroh_blobs::BlobsProtocol::new(
+                    &self.node.store,
+                    Some(events),
+                )),
             )
             .spawn();
         // Never fail because no relay came online: the ticket then carries direct addresses.
@@ -694,6 +697,18 @@ impl<F: FnOnce()> Drop for Defer<F> {
         if let Some(f) = self.0.take() {
             f();
         }
+    }
+}
+
+/// Serves the node's store on another router without owning it. iroh-blobs'
+/// handler shuts its store down with the router, which stopped every later
+/// send once a link ended (#187); the node's own router still does that.
+#[derive(Debug, Clone)]
+struct Lent(iroh_blobs::BlobsProtocol);
+
+impl iroh::protocol::ProtocolHandler for Lent {
+    async fn accept(&self, conn: Connection) -> Result<(), iroh::protocol::AcceptError> {
+        self.0.accept(conn).await
     }
 }
 
