@@ -21,6 +21,8 @@ describe('git guard hook', () => {
 			'git add -u',
 			'git add --update src',
 			'git add :/',
+			'git add "."',
+			'git push origin "--no-verify"',
 			'git -C repo add -u',
 			'git commit -a -m x',
 			'git commit -am "x"',
@@ -43,6 +45,7 @@ describe('git guard hook', () => {
 			'git commit -m x -S',
 			'git commit -m "fix -a parsing"',
 			"git commit -m 'use -am'",
+			'git commit --message="fix -a parsing"',
 			'git commit -m "say \\"-a\\" here; and -am"',
 		]) {
 			expect(guard(command), command).toBe(0)
