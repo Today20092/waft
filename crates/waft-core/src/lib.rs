@@ -117,6 +117,8 @@ pub(crate) struct Inner {
     /// Devices a send can't connect to, though presence still shows them online.
     #[cfg(test)]
     cut_off: std::sync::Mutex<std::collections::HashSet<iroh::EndpointId>>,
+    /// Names receives chose and are still saving, so two never pick one.
+    reservations: transfer::Reservations,
 }
 
 impl Core {
@@ -154,6 +156,7 @@ impl Core {
             hold_work: Arc::default(),
             #[cfg(test)]
             cut_off: std::sync::Mutex::default(),
+            reservations: Default::default(),
             history,
             node,
             events,
@@ -162,11 +165,6 @@ impl Core {
         inner.node.serve(control::Control(Arc::downgrade(&inner)));
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
-        let sweeper = inner.clone();
-        n0_future::task::spawn(async move {
-            sweeper.sweep_partials().await;
-            sweeper.sweep_held().await;
-        });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
         n0_future::task::spawn(outbox::run_delivery(weak.clone()));
         n0_future::task::spawn(holding::run_holding(weak.clone()));

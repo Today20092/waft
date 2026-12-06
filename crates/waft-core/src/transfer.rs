@@ -41,7 +41,7 @@ use crate::wire::{self, OfferMsg, Reply};
 mod carrier;
 mod content;
 mod status;
-mod store;
+pub(crate) mod store;
 mod target;
 use carrier::iroh::RECEIVER_CANCELLED;
 pub(crate) use carrier::iroh::{HandOff, Withdrawn};
@@ -49,6 +49,7 @@ use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 pub use status::{Bytes, TransferStatus};
 use store::{Leases, Partial};
+pub(crate) use target::Reservations;
 pub(crate) use target::Target;
 
 /// Link and QR shares. The site serves the web app at this path, so a browser
@@ -1478,6 +1479,10 @@ impl Inner {
                 let _ = answer.try_send(false);
                 return End::Cancelled;
             };
+            if let Err(e) = inner.check_room(&sink, total) {
+                let _ = answer.try_send(false);
+                return End::Failed(e);
+            }
             if answer.try_send(true).is_err() {
                 return End::Cancelled;
             }
@@ -1596,7 +1601,8 @@ impl Inner {
                         // store is memory, so the data never lands in it.
                         (ReceiveSink::Browser, Some(out)) => {
                             let ask = |taken| self.ask_conflict(id, taken, flag.clone());
-                            let files = target::names(&target, files, ask).await?;
+                            let (files, _reserved) =
+                                target::names(&target, files, ask, &self.reservations).await?;
                             self.stream_blobs(&fetch, &files, key, &**out, &report, sender)
                                 .await?;
                             None
@@ -1642,17 +1648,6 @@ impl Inner {
             files.push((name.clone(), *hash));
         }
         Ok(files)
-    }
-
-    /// Drops partial downloads nobody resumed within a week.
-    pub(crate) async fn sweep_partials(&self) {
-        store::sweep_partials(&self.node.inbox).await;
-    }
-
-    /// The partial downloads kept, by content.
-    #[cfg(test)]
-    pub(crate) async fn partial_downloads(&self) -> Vec<iroh_blobs::HashAndFormat> {
-        store::partials(&self.node.inbox).await
     }
 
     /// The destination `sink` names for a receive of `files` files: what the
@@ -1703,7 +1698,8 @@ impl Inner {
         cancel: watch::Receiver<bool>,
     ) -> Ended<Option<String>> {
         let ask = |taken| self.ask_conflict(id, taken, cancel);
-        let files = target::names(target, files, ask).await?;
+        // Reserved until saved: another receive into this folder numbers past them.
+        let (files, _reserved) = target::names(target, files, ask, &self.reservations).await?;
         Ok(target
             .save(&self.node.inbox, &self.transfers.inbox_leases, files, key)
             .await?)
