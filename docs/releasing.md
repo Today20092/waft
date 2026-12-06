@@ -16,7 +16,7 @@ Another thread may be releasing already. First run `gh release list --limit 5` a
    - tags the commit it built as `v<version>` and pushes the tag;
    - opens a draft release with the files and generated notes.
 3. Check the draft. Add a `## What's new` section at the top with 2–4 `- ` bullets written for users (usewaft.app/whats-new shows only those).
-4. Publish it, then run `pnpm deploy` in `site` so the page picks it up.
+4. Publish it, then deploy the site so the page picks it up: from a worktree at an up-to-date `origin/main`, with `WASM_BINDGEN` set (AGENTS.md, Build and test) and Wrangler logged in (`pnpm -C site exec wrangler whoami`), run `pnpm -C site deploy`. It builds the web app for `/receive` first, then the site, then uploads both.
 
 If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v<version>`) and run it again. An rc and its final release share an Android version code, so Google Play accepts only one of them.
 

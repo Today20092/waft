@@ -1,7 +1,9 @@
 // Adds the web app (the repo's `pnpm build:web` output in ../dist) to the
 // built site: its page becomes /receive, where share links open, and /pair,
 // where pairing links open (QR codes scanned without Waft installed). Its
-// files sit beside the site's. Site files win where both have one.
+// files sit beside the site's, merged file by file: the site's copy wins
+// where both have one (its favicon, its .well-known/assetlinks.json).
+// `pnpm deploy` builds the web app first, so /receive never ships stale.
 // shortcut: the web app's other routes (/history, /settings…) work only by
 // in-app navigation; a reload there gets the site's 404. Give it its own
 // path prefix if people start bookmarking them.
@@ -18,8 +20,8 @@ if (!existsSync(join(app, 'index.html')) || !existsSync(join(app, 'wasm'))) {
 }
 for (const name of readdirSync(app)) {
 	const to = join(out, name === 'index.html' ? 'receive.html' : name)
-	if (existsSync(to) && name !== 'assets') continue
-	cpSync(join(app, name), to, { recursive: true })
+	// force: false keeps the site's file wherever both builds have one.
+	cpSync(join(app, name), to, { recursive: true, force: false })
 }
 cpSync(join(app, 'index.html'), join(out, 'pair.html'))
 console.log('Added the web app at /receive and /pair.')

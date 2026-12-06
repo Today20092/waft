@@ -46,7 +46,3 @@ One page width (`.wide`, `--page-width` 72rem, `--gutter` either side) for every
 - Icons: add a name to the extraction list (see the comment in `data/icons.ts`), re-extract, and render it with `<Icon>`.
 - Motion uses the springs in `global.css` (`--spring-smooth`, `--spring-snappy`, `--spring-bouncy`, sampled from the app's `src/lib/motion.ts`). Put movement inside `@media (prefers-reduced-motion: no-preference)` so the static frame is the default, and give anything that loops longer than 5 s a pause button.
 - Section-scoped styles reach child components (`scopedStyleStrategy: 'class'` in `astro.config.mjs`), so a section may style the `<Icon class="…">` it renders.
-
-## Deviations from the standard
-
-- `SendDemo.astro` sits in `components/` with one caller because the scene is a self-contained animation.
