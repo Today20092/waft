@@ -117,8 +117,8 @@ pub(crate) struct Inner {
     /// Devices a send can't connect to, though presence still shows them online.
     #[cfg(test)]
     cut_off: std::sync::Mutex<std::collections::HashSet<iroh::EndpointId>>,
-    /// One per receive folder, held from choosing names to saving.
-    save_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Names receives chose and are still saving, so two never pick one.
+    reservations: transfer::Reservations,
 }
 
 impl Core {
@@ -156,7 +156,7 @@ impl Core {
             hold_work: Arc::default(),
             #[cfg(test)]
             cut_off: std::sync::Mutex::default(),
-            save_locks: Default::default(),
+            reservations: Default::default(),
             history,
             node,
             events,

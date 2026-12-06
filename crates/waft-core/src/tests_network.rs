@@ -1192,7 +1192,7 @@ async fn the_same_file_received_again_after_moving_the_first_copy_arrives_whole(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_receives_into_one_folder_never_pick_the_same_name() {
-    let mut a = Device::start("Alpha").await;
+    let a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
     std::fs::write(a.downloads_dir().join("photo.jpg"), "old").unwrap();
     let mut got = Vec::new();
@@ -1208,28 +1208,12 @@ async fn two_receives_into_one_folder_never_pick_the_same_name() {
                 .unwrap(),
         );
     }
-    // Both find "photo.jpg" taken: keep both. The second question waits for
-    // the first answer; were both asked at once, both answers would number
-    // at once and pick the same name.
-    let first = a.conflict().await.transfer;
-    let both = tokio::time::timeout(
-        Duration::from_secs(2),
-        a.wait(|e| match e {
-            CoreEvent::Questions(q) => q
-                .conflicts
-                .iter()
-                .find(|c| c.transfer != first)
-                .map(|c| c.transfer.clone()),
-            _ => None,
-        }),
-    )
-    .await;
-    a.core.resolve_conflict(&first, false).unwrap();
-    let second = match both {
-        Ok(second) => second,
-        Err(_) => a.conflict().await.transfer,
-    };
-    a.core.resolve_conflict(&second, false).unwrap();
+    // Both find "photo.jpg" taken and ask at once; keep both, answered back
+    // to back, so both choose names at once.
+    a.until(|c| c.questions().conflicts.len() == 2).await;
+    for id in &got {
+        a.core.resolve_conflict(id, false).unwrap();
+    }
     for id in &got {
         a.until(|c| {
             c.history()
@@ -1242,6 +1226,38 @@ async fn two_receives_into_one_folder_never_pick_the_same_name() {
     saved.sort();
     assert_eq!(saved, [b"one".to_vec(), b"two".to_vec()]);
     assert_eq!(a.downloaded("photo.jpg"), b"old");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_into_a_folder_saves_while_another_waits_on_its_question() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    std::fs::write(a.downloads_dir().join("photo.jpg"), "old").unwrap();
+    let (_, url) = b.share(b.file("photo.jpg", b"new")).await;
+    let asking = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.conflict().await.transfer, asking);
+
+    // Same folder, question still open: this one saves anyway.
+    let (_, url) = b.share(b.file("other.txt", b"meanwhile")).await;
+    let other = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&other).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("other.txt"), b"meanwhile");
+    assert_eq!(a.core.questions().conflicts.len(), 1);
+
+    a.core.resolve_conflict(&asking, false).unwrap();
+    assert_eq!(a.finished(&asking).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("photo (1).jpg"), b"new");
 
     a.core.shutdown().await;
     b.core.shutdown().await;
