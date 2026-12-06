@@ -10,10 +10,12 @@ import {
 } from '@/components/sections/SetupSheet'
 import {
 	applyUpdate,
+	installsByItself,
 	updateActionKey,
 } from '@/components/sections/UpdateNotice'
 import { UsageSheet } from '@/components/sections/UsageCount'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import {
 	type Accent,
@@ -73,15 +75,79 @@ const THEME_LABELS = {
 
 /**
  * A newer version, once the feed has one: installed in place on desktop,
- * downloaded on Android outside Play. The check fails quietly: offline, or
- * before the first stable release has published a feed.
+ * by itself when Waft is idle if `automatic`, downloaded on Android outside
+ * Play. The check fails quietly: offline, or before the first stable release
+ * has published a feed.
  */
-function UpdateRow({ update }: { update: UpdateInfo | null }) {
+function UpdateRow({
+	update,
+	automatic,
+}: {
+	update: UpdateInfo | null
+	automatic: boolean
+}) {
 	const { t } = useTranslation()
 	const client = useClient()
 	const [installing, setInstalling] = useState(false)
 
 	if (!update?.available) return null
+	const { version, state } = update
+	if (state?.kind === 'failed') {
+		return (
+			<div className={ROW}>
+				<span role="status" className="min-w-0 flex-1">
+					<span className="block font-medium text-sm">
+						{t('settingsScreen.updateCouldNot', { version })}
+					</span>
+					<span className="block text-muted-foreground text-xs">
+						{state.reason}
+					</span>
+				</span>
+				<Button
+					size="sm"
+					variant="outline"
+					className="rounded-full"
+					onClick={() => void client.installUpdate().catch(() => {})}
+				>
+					{t('settingsScreen.updateTryAgain')}
+				</Button>
+			</div>
+		)
+	}
+	if (installsByItself(update, automatic) && state) {
+		return (
+			<div className={ROW}>
+				<span role="status" className="font-medium text-sm">
+					{state.kind === 'ready'
+						? t('settingsScreen.updateReady', { version })
+						: t('settingsScreen.updateDownloading', { version })}
+				</span>
+				{state.kind === 'ready' && (
+					<Button
+						size="sm"
+						variant="ghost"
+						className="rounded-full"
+						disabled={installing}
+						onClick={() => {
+							setInstalling(true)
+							client.installUpdate().catch((e) => {
+								setInstalling(false)
+								toastManager.add({
+									title: t('settingsScreen.updateFailed'),
+									description: errorMessage(e),
+									type: 'error',
+								})
+							})
+						}}
+					>
+						{installing
+							? t('settingsScreen.updating')
+							: t('settingsScreen.updateRestartNow')}
+					</Button>
+				)}
+			</div>
+		)
+	}
 	const install = () => {
 		// A download only opens the browser, so the button stays usable.
 		if (!update.downloadUrl) setInstalling(true)
@@ -202,10 +268,20 @@ const ACCENT_LABELS = {
 	violet: 'settingsScreen.accentViolet',
 } as const satisfies Record<Accent, string>
 
-/** Version and project links. */
-function About() {
+/** Version, updates and project links. */
+function About({
+	automatic,
+	onAutomatic,
+}: {
+	/** Install updates automatically; undefined until Settings load. */
+	automatic: boolean | undefined
+	onAutomatic: (on: boolean) => void
+}) {
 	const { t } = useTranslation()
 	const update = useUpdate()
+	// Desktop only: phones and the browser update another way.
+	const desktop = IS_TAURI && !IS_MOBILE && automatic !== undefined
+	const manualOnly = update?.manualOnly ?? null
 	return (
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
 			<div className={ROW}>
@@ -217,7 +293,25 @@ function About() {
 					{update && !update.available && ` · ${t('settingsScreen.upToDate')}`}
 				</span>
 			</div>
-			<UpdateRow update={update} />
+			<UpdateRow update={update} automatic={automatic ?? false} />
+			{desktop && (
+				<div className={ROW}>
+					<span className="min-w-0 flex-1">
+						<span className="block font-medium text-sm">
+							{t('settingsScreen.installAutomatically')}
+						</span>
+						<span className="block text-muted-foreground text-xs">
+							{manualOnly ?? t('settingsScreen.installAutomaticallyHint')}
+						</span>
+					</span>
+					<Switch
+						checked={automatic && !manualOnly}
+						disabled={!!manualOnly}
+						onCheckedChange={onAutomatic}
+						aria-label={t('settingsScreen.installAutomatically')}
+					/>
+				</div>
+			)}
 			{IS_WEB && (
 				<div className="px-4 py-3.5">
 					<p className="text-muted-foreground text-sm">
@@ -436,7 +530,10 @@ export function SettingsPage() {
 				<UsageSheet open={seeingUsage} onClose={() => setSeeingUsage(false)} />
 			</Group>
 			<Group label={t('settingsScreen.about')}>
-				<About />
+				<About
+					automatic={settings?.installUpdatesAutomatically}
+					onAutomatic={(on) => patch({ installUpdatesAutomatically: on })}
+				/>
 			</Group>
 		</ScreenShell>
 	)

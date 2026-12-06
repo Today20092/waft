@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
+import type { UpdateInfo } from '@/core/types'
 import { SettingsPage } from './settings'
 
 // The installed app: desktop unless a test says otherwise.
@@ -24,24 +25,32 @@ const settle = () => act(async () => {})
 // jsdom has no PointerEvent; Base UI's Switch builds one on click.
 globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
 
-const newer = (version: string, downloadUrl: string | null = null) => ({
+const newer = (
+	version: string,
+	downloadUrl: string | null = null,
+	more: Partial<UpdateInfo> = {}
+): UpdateInfo => ({
 	version,
 	available: true,
 	downloadUrl,
+	state: null,
+	manualOnly: null,
+	justUpdated: false,
+	...more,
 })
 
 async function openSettings(
-	update: {
-		version: string
-		available: boolean
-		downloadUrl: string | null
-	} | null,
+	update: UpdateInfo | null,
 	installUpdate = vi.fn(async () => null),
-	setOpenAtLogin = vi.fn(async (on: boolean) => on)
+	setOpenAtLogin = vi.fn(async (on: boolean) => on),
+	installUpdatesAutomatically?: boolean
 ) {
 	const checkForUpdate = vi.fn(async () => update)
+	const patchSettings = vi.fn(async () => ({}))
 	const client = {
 		onEvent: () => () => {},
+		onUpdate: () => () => {},
+		patchSettings,
 		getSettings: async () => ({
 			discoverability: 'everyone',
 			downloadDir: { kind: 'default' },
@@ -49,6 +58,7 @@ async function openSettings(
 			notifications: true,
 			theme: 'system',
 			accent: 'periwinkle',
+			installUpdatesAutomatically,
 		}),
 		permissions: async () => ({ notifications: 'granted', localNetwork: null }),
 		checkForUpdate,
@@ -73,7 +83,7 @@ async function openSettings(
 		</CoreProvider>
 	)
 	await settle()
-	return { checkForUpdate, installUpdate, setOpenAtLogin }
+	return { checkForUpdate, installUpdate, setOpenAtLogin, patchSettings }
 }
 
 describe('Settings updates', () => {
@@ -92,11 +102,7 @@ describe('Settings updates', () => {
 	})
 
 	it('says when Waft is up to date', async () => {
-		await openSettings({
-			version: '0.8.0',
-			available: false,
-			downloadUrl: null,
-		})
+		await openSettings(newer('0.8.0', null, { available: false }))
 
 		expect(screen.getByText(/Up to date/)).not.toBeNull()
 		expect(screen.queryByText(/Update available/)).toBeNull()
@@ -123,6 +129,99 @@ describe('Settings updates', () => {
 			screen.queryByRole('button', { name: 'Restart to update' })
 		).toBeNull()
 		expect(installUpdate).not.toHaveBeenCalled()
+	})
+
+	it('says a downloaded update installs by itself, with a quiet restart', async () => {
+		const { installUpdate } = await openSettings(
+			newer('9.9.0', null, { state: { kind: 'ready' } }),
+			undefined,
+			undefined,
+			true
+		)
+
+		expect(screen.getByText(/9\.9\.0 is ready/)).not.toBeNull()
+		expect(
+			screen.queryByRole('button', { name: 'Restart to update' })
+		).toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: 'Restart now' }))
+		expect(installUpdate).toHaveBeenCalledOnce()
+	})
+
+	it('shows the download while it runs', async () => {
+		await openSettings(
+			newer('9.9.0', null, { state: { kind: 'downloading' } }),
+			undefined,
+			undefined,
+			true
+		)
+
+		expect(screen.getByText('Downloading Waft 9.9.0…')).not.toBeNull()
+		expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+	})
+
+	it('keeps the restart flow when the setting is off', async () => {
+		const { patchSettings } = await openSettings(
+			newer('9.9.0', null, { state: { kind: 'ready' } }),
+			undefined,
+			undefined,
+			true
+		)
+		const toggle = screen.getByRole('switch', {
+			name: 'Install updates automatically',
+		})
+		fireEvent.click(toggle)
+		expect(patchSettings).toHaveBeenCalledWith({
+			installUpdatesAutomatically: false,
+		})
+		cleanup()
+
+		await openSettings(
+			newer('9.9.0', null, { state: { kind: 'ready' } }),
+			undefined,
+			undefined,
+			false
+		)
+		expect(
+			screen.getByRole('button', { name: 'Restart to update' })
+		).not.toBeNull()
+	})
+
+	it('offers to try again after a failed update', async () => {
+		const { installUpdate } = await openSettings(
+			newer('9.9.0', null, {
+				state: { kind: 'failed', reason: 'signature mismatch' },
+			}),
+			undefined,
+			undefined,
+			true
+		)
+
+		expect(screen.getByText("Couldn't update to Waft 9.9.0")).not.toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+		expect(installUpdate).toHaveBeenCalledOnce()
+	})
+
+	it('disables the setting where installing needs an administrator', async () => {
+		const reason =
+			'Installed from a package, which needs an administrator to update.'
+		await openSettings(
+			newer('9.9.0', null, { state: { kind: 'ready' }, manualOnly: reason }),
+			undefined,
+			undefined,
+			true
+		)
+
+		const toggle = screen.getByRole('switch', {
+			name: 'Install updates automatically',
+		})
+		expect(
+			toggle.getAttribute('aria-disabled') ??
+				toggle.getAttribute('data-disabled')
+		).not.toBeNull()
+		expect(screen.getByText(reason)).not.toBeNull()
+		expect(
+			screen.getByRole('button', { name: 'Restart to update' })
+		).not.toBeNull()
 	})
 
 	it('shows no update state where nothing is checked', async () => {

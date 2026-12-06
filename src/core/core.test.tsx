@@ -22,6 +22,7 @@ const settings: Settings = {
 	holdLimitBytes: 10 * 2 ** 30,
 	holdKeepDays: 7,
 	heldDir: null,
+	installUpdatesAutomatically: true,
 }
 
 describe('unwrap', () => {

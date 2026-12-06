@@ -643,6 +643,8 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
     assert_eq!(offer.items[0].name, "note.txt");
     // A page that missed the event still finds it.
     assert_eq!(a.core.questions().offers, vec![offer.clone()]);
+    // An offer waiting for its answer holds back an automatic update (#163).
+    assert!(a.core.busy() && b.core.busy());
     a.core.respond_to_offer(&offer.id, true).unwrap();
     // Answered (here, or from its notification): its sheet closes.
     a.wait(|e| matches!(e, CoreEvent::Questions(q) if q.offers.is_empty()).then_some(()))
@@ -673,6 +675,7 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         .await;
     let row = a.core.history().into_iter().find(|h| h.id == got).unwrap();
     assert_eq!(row.outcome, TransferOutcome::Declined);
+    assert!(!a.core.busy(), "nothing runs once both sends ended");
     assert!(a.core.diagnostics().recent_errors.is_empty());
     assert!(matches!(
         b.finished(&sent).await,

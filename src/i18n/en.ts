@@ -454,6 +454,17 @@ export const en = {
 	'settingsScreen.upToDate': 'Up to date',
 	'settingsScreen.updating': 'Updating…',
 	'settingsScreen.updateFailed': "Couldn't update",
+	'settingsScreen.updateDownloading': 'Downloading Waft {version}…',
+	'settingsScreen.updateReady':
+		'Waft {version} is ready. It installs when Waft is idle.',
+	'settingsScreen.updateRestartNow': 'Restart now',
+	'settingsScreen.updateCouldNot': "Couldn't update to Waft {version}",
+	'settingsScreen.updateTryAgain': 'Try again',
+	'settingsScreen.updated': 'Updated to Waft {version}',
+	'settingsScreen.whatsNew': "What's new",
+	'settingsScreen.installAutomatically': 'Install updates automatically',
+	'settingsScreen.installAutomaticallyHint':
+		"Waft installs updates when it's idle and restarts in the background.",
 	'webPromo.notice':
 		'This is the web version. The app can find devices nearby and send faster.',
 	'webPromo.linksLabel': 'Project links',

@@ -112,6 +112,8 @@ pub(crate) struct Inner {
     usage: usage::Usage,
     /// Wakes the holding loop: a send arrived or ended.
     hold_wake: Arc<tokio::sync::Notify>,
+    /// Holding work running now: sealing and handing off, pulling, delivering.
+    hold_work: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Core {
@@ -146,6 +148,7 @@ impl Core {
             drop_folders: drop_folder::DropFolders::load(storage.clone(), events.clone()),
             outbox: outbox::Outbox::load(storage, events.clone()),
             hold_wake: Arc::default(),
+            hold_work: Arc::default(),
             history,
             node,
             events,
@@ -250,6 +253,27 @@ impl Core {
     /// Every question waiting for the user: offers, pair requests, conflicts.
     pub fn questions(&self) -> Questions {
         self.inner.events.questions()
+    }
+
+    /// Whether restarting now would cut something off: a running Transfer
+    /// (an open link or code share counts), a question waiting for an
+    /// answer, an Outbox delivery, or a held send moving. Queued, stale and
+    /// held Outbox entries persist, so they don't count.
+    pub fn busy(&self) -> bool {
+        let questions = self.questions();
+        self.transfers().iter().any(|t| t.outcome.is_none())
+            || !questions.offers.is_empty()
+            || !questions.pair_requests.is_empty()
+            || !questions.conflicts.is_empty()
+            || self
+                .outbox()
+                .iter()
+                .any(|e| matches!(e.state, OutboxState::Delivering { .. }))
+            || self
+                .inner
+                .hold_work
+                .load(std::sync::atomic::Ordering::SeqCst)
+                > 0
     }
 
     /// Cancels a running transfer, or declines an incoming offer.

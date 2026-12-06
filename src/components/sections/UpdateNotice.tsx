@@ -1,8 +1,16 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
-import { type UpdateInfo, useClient, useUpdate, type WaftClient } from '@/core'
+import {
+	type UpdateInfo,
+	useClient,
+	useSettings,
+	useUpdate,
+	type WaftClient,
+} from '@/core'
 import { useTranslation } from '@/i18n'
 import { openInBrowser } from '@/lib/platform'
+
+const WHATS_NEW = 'https://usewaft.app/whats-new'
 
 /**
  * Installs a desktop update in place and restarts, or opens the download page
@@ -19,14 +27,31 @@ export const updateActionKey = (update: UpdateInfo) =>
 		? ('settingsScreen.updateDownload' as const)
 		: ('settingsScreen.updateRestart' as const)
 
-/** Says at launch that a newer version is ready, so nobody has to open Settings to find out. */
+/**
+ * Whether the update installs by itself when Waft is idle: a desktop install
+ * that can update unattended, with the setting on.
+ */
+export const installsByItself = (update: UpdateInfo, automatic: boolean) =>
+	!update.downloadUrl && !update.manualOnly && automatic
+
+/**
+ * Says a newer version is ready when someone has to act on it, so nobody has
+ * to open Settings to find out; and, once, that Waft updated itself. An
+ * update that installs by itself, or failed, stays in Settings.
+ */
 export function UpdateNotice() {
 	const client = useClient()
 	const update = useUpdate()
+	const { data: settings } = useSettings()
 	const { t } = useTranslation()
+	const [told] = useState(() => new Set<string>())
 
 	useEffect(() => {
-		if (!update?.available) return
+		if (!update?.available || !settings) return
+		if (update.state?.kind === 'failed') return
+		if (installsByItself(update, settings.installUpdatesAutomatically)) return
+		if (told.has(update.version)) return
+		told.add(update.version)
 		toastManager.add({
 			title: t('settingsScreen.updateAvailable', { version: update.version }),
 			timeout: 10_000,
@@ -41,7 +66,28 @@ export function UpdateNotice() {
 					}),
 			},
 		})
-	}, [client, update, t])
+	}, [client, update, settings, t, told])
+
+	useEffect(() => {
+		if (!update?.justUpdated) return
+		const version = update.version
+		// A relaunch from the tray runs hidden: wait for the window to open.
+		const show = () => {
+			if (document.visibilityState !== 'visible' || told.has('updated')) return
+			told.add('updated')
+			toastManager.add({
+				title: t('settingsScreen.updated', { version }),
+				timeout: 10_000,
+				actionProps: {
+					children: t('settingsScreen.whatsNew'),
+					onClick: () => void openInBrowser(WHATS_NEW),
+				},
+			})
+		}
+		show()
+		document.addEventListener('visibilitychange', show)
+		return () => document.removeEventListener('visibilitychange', show)
+	}, [update, t, told])
 
 	return null
 }

@@ -89,14 +89,16 @@ export const commands = {
 	 */
 	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
 	/**
-	 *  Whether the feed has a newer version, or `None` where this install isn't
-	 *  checked (Play, the App Store). Failing to reach the feed is an error the
-	 *  UI ignores: offline, or before the first stable release publishes one.
+	 *  Where the update stands, or `None` where this install isn't checked (Play,
+	 *  the App Store) and, on desktop, until the first check answers. Failing to
+	 *  reach the feed is an error the UI ignores: offline, or before the first
+	 *  stable release publishes one.
 	 */
 	checkForUpdate: (options?: InvokeOptions) => typedError<UpdateInfo_Serialize | null, CoreError>(__TAURI_INVOKE("check_for_update", undefined, options)),
 	/**
-	 *  Downloads the newer version, verifies its signature, installs it and
-	 *  restarts. The installer needs the same key as the one in `tauri.conf.json`.
+	 *  "Restart to update" and "Restart now": installs the downloaded update and
+	 *  restarts, downloading it first if it isn't yet. After a failure, "Try
+	 *  again": lets the next idle moment install it, or checks again now.
 	 */
 	installUpdate: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("install_update", undefined, options)),
 	/**  Whether Waft opens when the user signs in. Always false on phones. */
@@ -117,6 +119,7 @@ export const events = {
 	coreUpdate: makeEvent<CoreUpdate_Serialize, CoreUpdate_Deserialize>("core-update"),
 	externalItems: makeEvent<ExternalItems_Serialize, ExternalItems_Deserialize>("external-items"),
 	externalLink: makeEvent<ExternalLink, ExternalLink>("external-link"),
+	updateChanged: makeEvent<UpdateChanged_Serialize, UpdateChanged_Deserialize>("update-changed"),
 };
 
 /* Types */
@@ -1014,6 +1017,7 @@ export type SettingsPatch_Deserialize = {
 	holdLimitBytes?: number | null,
 	/**  1 to 30. */
 	holdKeepDays?: number | null,
+	installUpdatesAutomatically?: boolean | null,
 };
 
 /**  A partial update. Fields left `None` keep their value. */
@@ -1034,6 +1038,7 @@ export type SettingsPatch_Serialize = {
 	holdLimitBytes: number | null,
 	/**  1 to 30. */
 	holdKeepDays: number | null,
+	installUpdatesAutomatically: boolean | null,
 };
 
 export type Settings_Deserialize = {
@@ -1065,6 +1070,11 @@ export type Settings_Deserialize = {
 	 *  folder. Changed through `move_held_dir`, never a patch (issue #178).
 	 */
 	heldDir?: string | null,
+	/**
+	 *  Desktops only: install a downloaded update when Waft is idle and
+	 *  restart in the background. Phones and the browser ignore it.
+	 */
+	installUpdatesAutomatically?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -1096,6 +1106,11 @@ export type Settings_Serialize = {
 	 *  folder. Changed through `move_held_dir`, never a patch (issue #178).
 	 */
 	heldDir: string | null,
+	/**
+	 *  Desktops only: install a downloaded update when Waft is idle and
+	 *  restart in the background. Phones and the browser ignore it.
+	 */
+	installUpdatesAutomatically: boolean,
 };
 
 /**  One device in a contact's My devices, as they shared it. */
@@ -1197,6 +1212,15 @@ export type TransferStatus_Serialize = {
 	outcome: TransferOutcome | null,
 };
 
+/**  The update changed: found, downloaded, failed or installed. */
+export type UpdateChanged = UpdateChanged_Serialize | UpdateChanged_Deserialize;
+
+/**  The update changed: found, downloaded, failed or installed. */
+export type UpdateChanged_Deserialize = UpdateInfo_Deserialize;
+
+/**  The update changed: found, downloaded, failed or installed. */
+export type UpdateChanged_Serialize = UpdateInfo_Serialize;
+
 /**  The feed's answer: the newest version, and whether it's newer than this one. */
 export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;
 
@@ -1208,6 +1232,15 @@ export type UpdateInfo_Deserialize = {
 	available: boolean,
 	/**  Set when the update is downloaded by hand rather than installed in place. */
 	downloadUrl?: string | null,
+	/**  Desktop, while `available`: where the in-place update stands. */
+	state?: UpdateState | null,
+	/**
+	 *  Desktop: why updates can't install by themselves on this install (a
+	 *  `.deb`, an install for all users), so the setting is off and disabled.
+	 */
+	manualOnly?: string | null,
+	/**  This run is the first since Waft updated itself to `version`. */
+	justUpdated: boolean,
 };
 
 /**  The feed's answer: the newest version, and whether it's newer than this one. */
@@ -1218,7 +1251,26 @@ export type UpdateInfo_Serialize = {
 	available: boolean,
 	/**  Set when the update is downloaded by hand rather than installed in place. */
 	downloadUrl: string | null,
+	/**  Desktop, while `available`: where the in-place update stands. */
+	state: UpdateState | null,
+	/**
+	 *  Desktop: why updates can't install by themselves on this install (a
+	 *  `.deb`, an install for all users), so the setting is off and disabled.
+	 */
+	manualOnly: string | null,
+	/**  This run is the first since Waft updated itself to `version`. */
+	justUpdated: boolean,
 };
+
+/**  An in-place update, from download to install. */
+export type UpdateState = { kind: "downloading" } | 
+/**  Downloaded and its signature verified: installing only restarts. */
+{ kind: "ready" } | 
+/**
+ *  The download, the signature or the install failed; the current
+ *  version keeps running and the next check tries again.
+ */
+{ kind: "failed"; reason: string };
 
 /**
  *  What one daily count contains. Field names are the API's (`/ping`), so the
