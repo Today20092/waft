@@ -117,6 +117,9 @@ pub(crate) struct Inner {
     /// Devices a send can't connect to, though presence still shows them online.
     #[cfg(test)]
     cut_off: std::sync::Mutex<std::collections::HashSet<iroh::EndpointId>>,
+    /// Tests: the holder's next "Done" to a hand-off is never sent.
+    #[cfg(test)]
+    lose_hold_done: std::sync::atomic::AtomicBool,
 }
 
 impl Core {
@@ -154,6 +157,8 @@ impl Core {
             hold_work: Arc::default(),
             #[cfg(test)]
             cut_off: std::sync::Mutex::default(),
+            #[cfg(test)]
+            lose_hold_done: Default::default(),
             history,
             node,
             events,
