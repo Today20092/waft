@@ -17,10 +17,14 @@ import { CodeCompare } from '@/components/sections/CodeCompare'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
 import { DevicesMap } from '@/components/sections/DevicesMap'
-import { DropFolderSection } from '@/components/sections/DropFolderSection'
+import {
+	AcceptedDropFolders,
+	DropFolderSection,
+} from '@/components/sections/DropFolderSection'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { HistoryList } from '@/components/sections/HistoryList'
+import { IncomingRequestDetails } from '@/components/sections/IncomingRequestSheet'
 import { NearbyFallback } from '@/components/sections/NearbyFallback'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
@@ -56,6 +60,7 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	id,
 	name: id,
 	kind: 'person',
+	acceptedDropFolders: [],
 	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
@@ -126,6 +131,12 @@ const items: Item[] = [
 const sel = () => (
 	<SelectionCard title="1 folder, 3 files" total="1.6 GB" items={items} />
 )
+/** The same selection as the Sending screen's route source. */
+const source = {
+	title: '4 items',
+	detail: '1.6 GB',
+	files: items.map((i) => ({ name: i.name, folder: i.kind === 'folder' })),
+}
 /** Primary action; its label morphs as the state changes (Send → Sending → Sent). */
 const P = (label: string) => (
 	<Button size="lg">
@@ -279,17 +290,33 @@ export const flows: Flow[] = [
 				screen: (
 					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
 						<RecipientProgress
+							source={source}
 							recipients={[
-								{ contact: myPhone, value: 72, status: '38 MB/s · ~10 s left' },
+								{
+									contact: myPhone,
+									value: 72,
+									status: '3 of 4 · On local network · 38 MB/s',
+									stage: 'moving',
+									file: 2,
+								},
 								{
 									contact: sara,
 									value: 31,
-									status: 'via relay · 9 MB/s · ~1 min',
+									status: '2 of 4 · Via relay · 900 KB/s',
+									stage: 'moving',
+									file: 1,
+									relay: true,
+								},
+								{
+									contact: omar,
+									value: 0,
+									status: 'Waiting for them to accept',
+									stage: 'asking',
 								},
 							]}
 						/>
 						<p className="text-center text-muted-foreground text-xs">
-							You can close this screen — it keeps going.
+							You can leave this screen. Sending keeps going.
 						</p>
 					</ScreenShell>
 				),
@@ -309,24 +336,33 @@ export const flows: Flow[] = [
 						}
 					>
 						<RecipientProgress
+							source={source}
 							recipients={[
 								{
 									contact: myPhone,
 									value: 100,
 									status: 'Delivered',
 									tone: 'success',
+									stage: 'done',
 								},
 								{
 									contact: omar,
 									value: 44,
-									status: 'No data for 12 s — progress saved',
-									tone: 'warning',
+									status: 'Stopped before it finished',
+									tone: 'error',
+									stage: 'failed',
 								},
 								{
 									contact: mum,
 									value: 0,
-									status: 'Offline — in your outbox',
-									tone: 'default',
+									status: 'Held on Office PC: delivers when Mum is online',
+									stage: 'held',
+								},
+								{
+									contact: { ...sara, presence: 'offline' },
+									value: 0,
+									status: 'Waiting for them to come online',
+									stage: 'offline',
 								},
 							]}
 						/>
@@ -1439,6 +1475,11 @@ export const flows: Flow[] = [
 				'Send files saved in a folder…',
 				'Remove stops it; what was sent stays sent.',
 			],
+			[
+				'The receiver says yes once; later files from that folder arrive unasked.',
+				'Accept, or Save somewhere else…',
+				'Stop on the sender’s page makes the next one ask again.',
+			],
 		],
 		counts: { today: 'Pick and send each file.', proposed: 'Set up once.' },
 		gaps: ['Desktop only; phones and the browser don’t show it.'],
@@ -1453,6 +1494,7 @@ export const flows: Flow[] = [
 							folders={[]}
 							onAdd={() => {}}
 							onRemove={() => {}}
+							onResume={() => {}}
 						/>
 					</ScreenShell>
 				),
@@ -1467,6 +1509,62 @@ export const flows: Flow[] = [
 							folders={[{ id: 'scans', path: '~/Documents/Scans' }]}
 							onAdd={() => {}}
 							onRemove={() => {}}
+							onResume={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'declined',
+				label: 'Receiver declined',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<DropFolderSection
+							name="Sara"
+							folders={[
+								{ id: 'scans', path: '~/Documents/Scans', declined: true },
+							]}
+							onAdd={() => {}}
+							onRemove={() => {}}
+							onResume={() => {}}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'asked',
+				label: 'Receiver: asked once',
+				screen: (
+					<SheetPreview title="Sara wants to keep sending you files from Scans">
+						<IncomingRequestDetails
+							request={{
+								sender: sara,
+								title: 'receipt.pdf',
+								totalSize: 182_000,
+								savesTo: 'Downloads',
+								dropFolder: 'Scans',
+							}}
+							onChooseFolder={() => {}}
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Decline')}
+							{P('Accept')}
+						</div>
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'accepted',
+				label: 'Receiver: accepted folders',
+				screen: (
+					<ScreenShell title="Sara" nav="contacts">
+						<AcceptedDropFolders
+							name="Sara"
+							folders={[
+								{ id: 'scans', name: 'Scans', savesTo: 'Tax 2026' },
+								{ id: 'photos', name: 'Camera', savesTo: 'Downloads' },
+							]}
+							onStop={() => {}}
 						/>
 					</ScreenShell>
 				),

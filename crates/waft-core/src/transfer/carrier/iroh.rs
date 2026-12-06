@@ -53,6 +53,12 @@ impl Inner {
         guests.invite(content.root, peer);
         let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
         report.report(Step::Connecting);
+        #[cfg(test)]
+        if crate::platform::lock(&self.cut_off).contains(&peer) {
+            return Err(End::Unreachable(CoreError::network(
+                "couldn't connect to the device",
+            )));
+        }
         let conn = self.control_conn(peer).await.map_err(End::Unreachable)?;
         // Gone before it answered: the connection closed, not a slow answer.
         let gone = |error| match conn.close_reason() {
@@ -73,6 +79,7 @@ impl Inner {
             sealed: content.sealed.clone().map(Box::new),
             held: false,
             for_device: None,
+            drop_folder: content.drop_folder.clone(),
         });
         wire::write(&mut send, &offer).await.map_err(gone)?;
         report.report(Step::Waiting);
@@ -82,6 +89,14 @@ impl Inner {
         {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(End::Declined),
+            Reply::Declined => {
+                if let Some(tag) = &content.drop_folder
+                    && let Err(e) = self.drop_folders.set_declined(&tag.id, true)
+                {
+                    log::warn!("couldn't pause a declined Drop folder: {e}");
+                }
+                return Ok(End::Declined);
+            }
             other => return Err(receiver_stopped(other).into()),
         }
         report.report(Step::Transferring);
@@ -641,6 +656,7 @@ impl Inner {
             sealed: Some(Box::new(header)),
             held: true,
             for_device,
+            drop_folder: None,
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {

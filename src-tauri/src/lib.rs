@@ -7,6 +7,7 @@ mod autostart;
 mod crash;
 mod external;
 mod firewall;
+mod hotspot;
 #[cfg(target_os = "ios")]
 mod ios;
 mod notification_text;
@@ -233,6 +234,24 @@ fn remove_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
 
 #[tauri::command]
 #[specta::specta]
+fn resume_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
+    core.resume_drop_folder(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn stop_drop_folder(core: CoreState<'_>, contact: ContactId, id: String) -> Result<()> {
+    core.stop_drop_folder(&contact, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn accept_offer_into(core: CoreState<'_>, id: TransferId, folder: String) -> Result<()> {
+    core.accept_offer_into(&id, folder)
+}
+
+#[tauri::command]
+#[specta::specta]
 fn respond_to_offer(core: CoreState<'_>, id: TransferId, accept: bool) -> Result<()> {
     core.respond_to_offer(&id, accept)
 }
@@ -414,11 +433,6 @@ fn take_external_link() -> Option<String> {
     link
 }
 
-/// Android keeps a foreground service while this device should stay reachable.
-fn wants_presence(core: &Core) -> bool {
-    !core.contacts().is_empty() || core.settings().discoverability == Discoverability::Everyone
-}
-
 /// The command and event list. The wasm build mirrors these names in
 /// `crates/waft-web/src/lib.rs`.
 fn specta_builder() -> Builder<tauri::Wry> {
@@ -464,6 +478,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_drop_folders,
             add_drop_folder,
             remove_drop_folder,
+            resume_drop_folder,
+            stop_drop_folder,
+            accept_offer_into,
             resend,
             pick_files,
             pick_folder,
@@ -475,6 +492,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::open_firewall_settings,
             permissions::permissions,
             permissions::ask_permission,
+            hotspot::start_hotspot,
+            hotspot::stop_hotspot,
             updater::check_for_update,
             updater::install_update,
             autostart::open_at_login,
@@ -657,7 +676,7 @@ pub fn run() {
                 #[cfg(mobile)]
                 Err(err) => return Err(err.into()),
             };
-            platform.set_presence(wants_presence(&core));
+            platform.set_presence(core.wants_presence());
             usage::spawn(core.clone());
             #[cfg(desktop)]
             updater::spawn(app.handle().clone(), core.clone());
@@ -686,7 +705,7 @@ pub fn run() {
                     match events.recv().await {
                         Ok(event) => {
                             if matches!(event, CoreEvent::Contacts(_) | CoreEvent::Settings(_)) {
-                                platform.set_presence(wants_presence(&watched));
+                                platform.set_presence(watched.wants_presence());
                             }
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Settings(settings) = &event {

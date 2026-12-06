@@ -56,11 +56,19 @@ pub enum UpdateState {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct UpdateChanged(pub UpdateInfo);
 
-/// Every updater failure (a bad feed, a failed download, a signature that
-/// doesn't verify) is reported to the UI as a network error.
+/// Reaching the feed or the download failed: a network error.
 #[cfg(any(desktop, target_os = "android"))]
 fn update_failed(error: impl std::fmt::Display) -> CoreError {
     CoreError::Network {
+        reason: error.to_string(),
+    }
+}
+
+/// A signature that doesn't verify or an install that fails: not the
+/// network, so the UI doesn't send someone to check their connection.
+#[cfg(desktop)]
+fn install_failed(error: impl std::fmt::Display) -> CoreError {
+    CoreError::Platform {
         reason: error.to_string(),
     }
 }
@@ -146,7 +154,7 @@ mod desktop {
     use tokio::sync::Notify;
     use waft_core::Core;
 
-    use super::{Result, UpdateChanged, UpdateInfo, UpdateState, update_failed};
+    use super::{Result, UpdateChanged, UpdateInfo, UpdateState, install_failed, update_failed};
 
     /// How often a running app looks for a newer version.
     const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -348,7 +356,7 @@ mod desktop {
     fn install(app: &AppHandle, hidden: bool) -> Result<()> {
         let updates = app.state::<Updates>();
         let Some((update, bytes)) = lock(&updates.ready).clone() else {
-            return Err(update_failed("no update is downloaded"));
+            return Err(install_failed("no update is downloaded"));
         };
         {
             let mut attempt = lock(&updates.attempt);
@@ -374,7 +382,7 @@ mod desktop {
             log::warn!("the update to {} didn't install: {e}", update.version);
             let reason = e.to_string();
             updates.set(app, update.version, Some(UpdateState::Failed { reason }));
-            return Err(update_failed(e));
+            return Err(install_failed(e));
         }
         app.restart();
     }
@@ -409,10 +417,15 @@ mod desktop {
                 else {
                     return Err(update_failed("no newer version"));
                 };
+                // The download also verifies the signature.
                 let bytes = update
                     .download(|_, _| {}, || {})
                     .await
-                    .map_err(update_failed)?;
+                    .map_err(|e| match e {
+                        tauri_plugin_updater::Error::Reqwest(_)
+                        | tauri_plugin_updater::Error::Network(_) => update_failed(e),
+                        e => install_failed(e),
+                    })?;
                 *lock(&updates.ready) = Some((update, Arc::new(bytes)));
                 install(app, false)
             }
@@ -450,7 +463,12 @@ mod desktop {
                     // A transfer may have started since the line above.
                     && !core.busy()
                 {
-                    let _ = install(&app, true);
+                    // Only a window closed to the tray comes back hidden; a
+                    // minimized one comes back on screen.
+                    let hidden = app
+                        .get_webview_window("main")
+                        .is_none_or(|w| !w.is_visible().unwrap_or(true));
+                    let _ = install(&app, hidden);
                     idle_since = None;
                 }
                 tokio::select! {

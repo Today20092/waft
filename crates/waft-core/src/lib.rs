@@ -41,7 +41,7 @@ use tokio::sync::broadcast;
 
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
-pub use drop_folder::DropFolder;
+pub use drop_folder::{AcceptedDropFolder, DropFolder};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
 pub use held::{HeldFor, HeldSend, Holding};
@@ -114,6 +114,12 @@ pub(crate) struct Inner {
     hold_wake: Arc<tokio::sync::Notify>,
     /// Holding work running now: sealing and handing off, pulling, delivering.
     hold_work: Arc<std::sync::atomic::AtomicUsize>,
+    /// Devices a send can't connect to, though presence still shows them online.
+    #[cfg(test)]
+    cut_off: std::sync::Mutex<std::collections::HashSet<iroh::EndpointId>>,
+    /// Tests: the holder's next "Done" to a hand-off is never sent.
+    #[cfg(test)]
+    lose_hold_done: std::sync::atomic::AtomicBool,
 }
 
 impl Core {
@@ -149,6 +155,10 @@ impl Core {
             outbox: outbox::Outbox::load(storage, events.clone()),
             hold_wake: Arc::default(),
             hold_work: Arc::default(),
+            #[cfg(test)]
+            cut_off: std::sync::Mutex::default(),
+            #[cfg(test)]
+            lose_hold_done: Default::default(),
             history,
             node,
             events,
@@ -163,7 +173,7 @@ impl Core {
             sweeper.sweep_held().await;
         });
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
-        n0_future::task::spawn(outbox::run_delivery(weak.clone()));
+        n0_future::task::spawn(outbox::run_delivery(weak.clone(), outbox::retry_tick()));
         n0_future::task::spawn(holding::run_holding(weak.clone()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
@@ -231,7 +241,7 @@ impl Core {
     /// per-Recipient state; offline Contacts wait in the Outbox instead. A
     /// `Link` or `Wormhole` Recipient must be the only one.
     pub async fn send(&self, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<Sent> {
-        self.inner.send_or_queue(items, to).await
+        self.inner.send_or_queue(items, to, None).await
     }
 
     /// One Recipient that is reachable now: the Transfer's id.
@@ -276,6 +286,14 @@ impl Core {
                 > 0
     }
 
+    /// Whether this device should stay reachable in the background (Android
+    /// keeps a foreground service for it): someone may send to it, so a
+    /// Contact that isn't blocked, or Nearby open to everyone.
+    pub fn wants_presence(&self) -> bool {
+        self.contacts().iter().any(|c| !c.blocked)
+            || self.settings().discoverability == Discoverability::Everyone
+    }
+
     /// Cancels a running transfer, or declines an incoming offer.
     pub fn cancel_transfer(&self, id: &TransferId) -> Result<()> {
         let _rt = self.rt();
@@ -287,6 +305,17 @@ impl Core {
     pub fn respond_to_offer(&self, id: &TransferId, accept: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.respond(id, accept)
+    }
+
+    /// Accepts an offer from `questions` into `folder`. For a Drop folder's
+    /// first send, its later sends save there too.
+    pub fn accept_offer_into(&self, id: &TransferId, folder: String) -> Result<()> {
+        let _rt = self.rt();
+        if folder.is_empty() {
+            return Err(CoreError::invalid("Choose a folder to save into"));
+        }
+        let sink = ReceiveSink::Directory { path: folder };
+        self.inner.transfers.respond_into(id, sink)
     }
 
     /// Answers a conflict from `questions`: replace the old files, or keep both.
@@ -410,7 +439,7 @@ impl Core {
     pub(crate) fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
         let _rt = self.rt();
         self.inner.usable_contact(&contact)?;
-        let entry = self.inner.outbox.enqueue(contact, items)?;
+        let entry = self.inner.outbox.enqueue(contact, items, None)?;
         // Delivery runs on presence changes; re-announce so an online contact gets it now.
         self.inner
             .events
@@ -469,6 +498,20 @@ impl Core {
         self.inner.drop_folders.remove(id)
     }
 
+    /// Sends from a Drop folder its receiver declined again: files saved
+    /// meanwhile go now, and the receiver is asked once more.
+    pub fn resume_drop_folder(&self, id: &str) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.drop_folders.set_declined(id, false)
+    }
+
+    /// Stops accepting `contact`'s Drop folder `id` (from its
+    /// `accepted_drop_folders`): its next send asks again.
+    pub fn stop_drop_folder(&self, contact: &ContactId, id: &str) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.stop_drop_folder(contact, id)
+    }
+
     // History
 
     pub fn history(&self) -> Vec<HistoryEntry> {
@@ -497,7 +540,7 @@ impl Core {
             return Err(CoreError::invalid("only sent rows can be sent again"));
         }
         self.inner
-            .send_or_queue(entry.sources, entry.recipients)
+            .send_or_queue(entry.sources, entry.recipients, None)
             .await
     }
 

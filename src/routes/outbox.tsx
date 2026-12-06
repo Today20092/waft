@@ -78,7 +78,9 @@ export function OutboxPage() {
 		if (send.state.kind === 'delivering')
 			return [t('outboxScreen.sendingSoon'), 'muted']
 		if (send.state.kind === 'stale') return [t('outboxScreen.stale'), 'warning']
-		if (send.state.kind === 'held')
+		if (send.state.kind === 'held') {
+			// Held although the contact shows online: the core says why.
+			if (send.note) return [send.note, 'muted']
 			return [
 				send.state.copies[0]
 					? t('outboxScreen.heldTwice', {
@@ -92,6 +94,7 @@ export function OutboxPage() {
 						}),
 				'muted',
 			]
+		}
 		if (send.note) return [send.note, 'warning']
 		return [t('outboxScreen.waitingOnline'), 'muted']
 	}

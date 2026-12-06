@@ -25,6 +25,8 @@ pub(crate) struct Content {
     referenced: Vec<Referenced>,
     /// The header of a sealed send (ADR 0012): `root` is then its ciphertext.
     pub(crate) sealed: Option<crate::seal::Sealed>,
+    /// The Drop folder it comes from, named in the offer (#159).
+    pub(crate) drop_folder: Option<crate::wire::DropTag>,
 }
 
 /// A file sent from where it lies, and how it looked when imported.
@@ -136,6 +138,7 @@ impl Inner {
             _lease: lease,
             referenced,
             sealed: None,
+            drop_folder: None,
         })
     }
 
@@ -180,6 +183,7 @@ impl Inner {
             // The store holds its own ciphertext; the sources no longer matter.
             referenced: Vec::new(),
             sealed: Some(sealed),
+            drop_folder: content.drop_folder.clone(),
         })
     }
 }

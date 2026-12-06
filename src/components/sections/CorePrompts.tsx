@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
+	useClient,
 	useContacts,
 	useNearby,
 	usePrompts,
@@ -11,7 +12,7 @@ import {
 import { useTranslation } from '@/i18n'
 import { saveFolderName } from '@/lib/browser-save'
 import { folderLabel, itemsTitle, toFace } from '@/lib/format'
-import { IS_WEB } from '@/lib/platform'
+import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
 import { prepareSaveFolder } from './prepareSaveFolder'
@@ -21,6 +22,7 @@ import { ReceiveConflictSheet } from './ReceiveConflictSheet'
 export function CorePrompts() {
 	const { t } = useTranslation()
 	const prompts = usePrompts()
+	const client = useClient()
 	const contacts = useContacts().data ?? []
 	const nearby = useNearby().data ?? []
 	const settings = useSettings().data
@@ -115,8 +117,18 @@ export function CorePrompts() {
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,
 							insteadOf: offer.insteadOf ?? undefined,
+							dropFolder: offer.dropFolder ?? undefined,
 						}
 					: null
+			}
+			// A Drop folder's files can go somewhere of their own (desktop).
+			onChooseFolder={
+				offer?.dropFolder && IS_TAURI && !IS_MOBILE
+					? async () => {
+							const path = await client.pickFolder().catch(() => null)
+							if (path) fail(prompts.acceptOfferInto(path))
+						}
+					: undefined
 			}
 			onRespond={(accept) => {
 				if (accept) void prepareSaveFolder()

@@ -44,6 +44,12 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 
 Play Console: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
 
+## Offline network
+
+Settings → Send without Wi-Fi, or "No Wi-Fi?" under Nearby, hosts a LocalOnlyHotspot (`WaftPlugin.startHotspot`, Android 8+) and shows a standard `WIFI:` QR code, so any phone camera, Android or iPhone, joins without Waft code (issue #165). Android 13+ asks for Nearby devices (`NEARBY_WIFI_DEVICES`, `neverForLocation`); 8 to 12 ask for location and need Location on. iroh's sockets listen on every interface, and swarm-discovery adds the `swlan0` interface when it appears, so nothing in the core changes.
+
+Tested on the S25 (2026-12-06): the hotspot starts beside the phone's Wi-Fi without dropping it, the QR decodes to the live name and password, and Stop removes `swlan0`. **Not yet tested: a second device joining and sending.** Known risk: an Android phone that joins while it still has mobile data keeps mobile data as its default network, and its unbound sockets may then miss the hotspot subnet; with no data (the offline case) the hotspot becomes the default.
+
 ## Release signing
 
 `pnpm tauri android build --apk` writes to `.../apk/universal/release/`. It signs (`app-universal-release.apk`) when these are set, and otherwise writes `app-universal-release-unsigned.apk`: `WAFT_KEYSTORE_PATH` (absolute), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. Each is read from the environment, else from the same name in `src-tauri/gen/android/keystore.properties` (git-ignored; forward slashes in paths). Check a signed APK with `"$ANDROID_HOME/build-tools/<version>/apksigner.bat" verify --print-certs <apk>`.

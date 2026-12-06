@@ -25,6 +25,8 @@ pub(crate) struct TestPlatform {
     sunk: Arc<Mutex<Sunk>>,
     /// Whether a VPN takes the local network, as Android reports.
     vpn: std::sync::atomic::AtomicBool,
+    /// When set, the next item read waits for it: an import that takes a while.
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 /// A `FileSink` that keeps what it is given, and the largest piece it got.
@@ -151,6 +153,7 @@ impl TestPlatform {
             notes: Mutex::default(),
             sunk: Arc::default(),
             vpn: Default::default(),
+            gate: Mutex::default(),
         })
     }
 }
@@ -188,7 +191,11 @@ impl Platform for TestPlatform {
 
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
     fn read_item(&self, source: ItemSource) -> BoxFuture<Result<ItemData>> {
+        let gate = self.gate.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             match source {
                 // `tree:<name>` stands in for an Android tree: a folder only
                 // the platform lists, of two `mem:` files.
@@ -361,6 +368,16 @@ impl Device {
                         ..
                     },
             }) => Some(id.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// The next offer this device is asked about. Answer offers from this,
+    /// not [`Self::incoming`]: `Started` comes before an offer takes an answer.
+    pub(crate) async fn offered(&mut self) -> IncomingOffer {
+        self.wait(|e| match e {
+            CoreEvent::IncomingOffer(o) => Some(o.clone()),
             _ => None,
         })
         .await
@@ -633,12 +650,7 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
         )
         .await
         .unwrap();
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(offer.from, b.id());
     assert_eq!(offer.items[0].name, "note.txt");
     // A page that missed the event still finds it.
@@ -793,6 +805,7 @@ async fn raw_offer_stream(
         sealed: None,
         held: false,
         for_device: None,
+        drop_folder: None,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -844,12 +857,7 @@ async fn a_forged_offer_is_refused() {
 
     // The truth is asked about, with the verified list and a local id.
     let asked = async {
-        let offer = a
-            .wait(|e| match e {
-                CoreEvent::IncomingOffer(o) => Some(o.clone()),
-                _ => None,
-            })
-            .await;
+        let offer = a.offered().await;
         a.core.respond_to_offer(&offer.id, false).unwrap();
         offer
     };
@@ -887,12 +895,7 @@ async fn an_offer_says_who_sent_it() {
         Some(profile("Your bank")),
     )
     .await;
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(
         offer.sender,
         Some(OfferSender {
@@ -915,12 +918,7 @@ async fn an_offer_says_who_sent_it() {
         .send_one(vec![b.file("hi.txt", b"hi")], to)
         .await
         .unwrap();
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(
         offer.sender,
         Some(OfferSender {
@@ -1689,6 +1687,19 @@ async fn a_folder_the_platform_lists_is_one_item() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_unblocked_contacts_or_open_nearby_keep_presence() {
+    let (a, b) = paired().await;
+    // Test devices start with Nearby for contacts only.
+    assert!(a.core.wants_presence(), "a paired contact keeps it");
+    a.core.set_contact_blocked(&b.id(), true).unwrap();
+    assert!(!a.core.wants_presence(), "a blocked contact doesn't");
+    a.core
+        .set_discoverability(Discoverability::Everyone)
+        .unwrap();
+    assert!(a.core.wants_presence(), "Nearby for everyone does");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_outbox_delivers_when_the_contact_comes_back() {
     let (mut a, mut b) = paired().await;
     let (a_id, b_id) = (a.id(), b.id());
@@ -1736,6 +1747,102 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// A link or a Wormhole code goes on its own, even beside a Contact that is
+/// offline (which would otherwise only be queued).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_or_code_beside_an_offline_contact_is_refused() {
+    let (a, b) = paired().await;
+    let a_id = a.id();
+    a.core.set_contact_blocked(&b.id(), true).unwrap();
+    seen_offline(&b, &a_id).await;
+
+    for (alone, error) in [
+        (Recipient::Link, "a link share goes on its own"),
+        (Recipient::Wormhole, "a Wormhole code goes on its own"),
+    ] {
+        let to = vec![alone, Recipient::Contact { id: a_id.clone() }];
+        let sent = b.core.send(vec![b.file("x.txt", b"x")], to).await;
+        let err = sent.expect_err("refused");
+        assert!(err.to_string().contains(error), "{err}");
+    }
+    assert!(b.core.outbox().is_empty(), "nothing queued");
+    assert!(b.core.history().is_empty(), "nothing started");
+
+    // The same Link twice is one Link, not a Link beside somebody.
+    let twice = vec![Recipient::Link, Recipient::Link];
+    let sent = b.core.send(vec![b.file("y.txt", b"y")], twice).await;
+    let sent = sent.expect("a repeated Link is deduplicated");
+    assert!(
+        sent.transfer.is_some() && sent.queued.is_empty(),
+        "{sent:?}"
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A Contact that comes online while a send is still importing gets its
+/// Outbox entry at once, not at the next retry tick.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_back_during_the_import_gets_its_entry_at_once() {
+    // No tick during the test: only the wake after queuing can deliver in time.
+    crate::outbox::TEST_RETRY_TICK.set(Duration::from_secs(600));
+    let (mut a, mut b) = paired().await;
+    let mut c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    for device in [&b, &c] {
+        device.core.set_contact_trusted(&a.id(), true).unwrap();
+    }
+    let (b_id, c_id) = (b.id(), c.id());
+    let online = |id: &ContactId, want: bool| {
+        let id = id.clone();
+        move |core: &Core| contact_of(core, &id).is_some_and(|c| c.online == want)
+    };
+    a.until(online(&b_id, true)).await;
+    c.core.set_contact_blocked(&a.id(), true).unwrap();
+    a.until(online(&c_id, false)).await;
+
+    // `c` comes back while the import waits; only then does the import end.
+    let (open, gate) = tokio::sync::oneshot::channel();
+    *a.platform.gate.lock().unwrap() = Some(gate);
+    let to = vec![
+        Recipient::Contact { id: b_id.clone() },
+        Recipient::Contact { id: c_id.clone() },
+    ];
+    let file = a.file("late.txt", b"late");
+    let back = async {
+        c.core.set_contact_blocked(&a.id(), false).unwrap();
+        c.core.set_contact_trusted(&a.id(), true).unwrap();
+        a.until(online(&c_id, true)).await;
+        open.send(()).unwrap();
+    };
+    let (sent, ()) = tokio::join!(a.core.send(vec![file], to), back);
+    let sent = sent.unwrap();
+    let [entry] = &sent.queued[..] else {
+        panic!("c was offline when the send began: {sent:?}")
+    };
+
+    // The tick is 10 minutes away: only the wake after queuing starts it.
+    let delivering = |core: &Core| {
+        !core
+            .outbox()
+            .iter()
+            .any(|e| e.id == entry.id && e.state == OutboxState::Queued)
+    };
+    tokio::time::timeout(Duration::from_secs(1), a.until(delivering))
+        .await
+        .expect("delivery started without waiting for the tick");
+    let got = c.incoming().await;
+    assert_eq!(c.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(c.downloaded("late.txt"), b"late");
+    let got = b.incoming().await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Completed);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
 }
 
 /// A bare endpoint, standing in for a hostile or fake peer.
@@ -2931,12 +3038,7 @@ async fn a_device_in_nearby_sends_after_its_receiver_accepts() {
         )
         .await
         .unwrap();
-    let offer = a
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = a.offered().await;
     assert_eq!(offer.from, b_id);
     assert!(!a.platform.downloads.path().join("hi.txt").exists());
     a.core.respond_to_offer(&offer.id, true).unwrap();
@@ -3399,12 +3501,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
                 false,
             )
             .unwrap();
-        let offer = a
-            .wait(|e| match e {
-                CoreEvent::IncomingOffer(o) => Some(o.clone()),
-                _ => None,
-            })
-            .await;
+        let offer = a.offered().await;
         // The prompt shows the real names and sizes, from the signed header.
         assert_eq!(offer.items[0].name, big_name);
         assert_eq!(offer.items[0].size, big.len() as u64);
@@ -3544,6 +3641,8 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     assert_eq!(r.downloaded("away.txt"), body);
     h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    // Its end carries the entry's id, so the Sending screen can follow it there.
+    assert_eq!(a.core.history()[0].id.0, entry.id.0);
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
@@ -3594,7 +3693,7 @@ async fn a_send_to_a_device_that_just_stopped_is_held() {
     let mut r = r.restart().await;
     // An offer withdrawn before the answer is offered again: take the live one.
     let got = loop {
-        let got = r.incoming().await;
+        let got = r.offered().await.id;
         if r.core.respond_to_offer(&got, true).is_ok() {
             break got;
         }
@@ -3603,6 +3702,160 @@ async fn a_send_to_a_device_that_just_stopped_is_held() {
     assert_eq!(r.downloaded("late.txt"), body);
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
     assert!(!failed(&a.core), "{:?}", a.core.history());
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Alpha with its own holder Bravo, paired with Romeo, who shows online but
+/// whom Alpha can't connect to for a send (#162).
+async fn online_but_cut_off(holder_holds: bool) -> (Device, Device, Device) {
+    let (mut a, h) = paired().await;
+    holds(&h, holder_holds, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds == holder_holds))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online))
+        .await;
+    let peer = crate::net::parse_id(&r_id.0).unwrap();
+    crate::platform::lock(&a.core.inner.cut_off).insert(peer);
+    (a, h, r)
+}
+
+/// A send to Romeo, who shows online; it lands in the Outbox (#173).
+async fn send_unreachable(a: &mut Device, to: &ContactId, name: &str, body: &[u8]) -> OutboxEntry {
+    let file = a.file(name, body);
+    let sent = a
+        .core
+        .send(vec![file], vec![Recipient::Contact { id: to.clone() }])
+        .await
+        .unwrap();
+    assert!(sent.queued.is_empty(), "online, so sent at once: {sent:?}");
+    a.until(|core| !core.outbox().is_empty()).await;
+    a.core.outbox().remove(0)
+}
+
+/// A contact who shows online but can't be reached from here gets the send
+/// through my own holder, which can reach them (#162).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
+    let (mut a, h, mut r) = online_but_cut_off(true).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+
+    let body = b"through my desktop";
+    let entry = send_unreachable(&mut a, &r_id, "via.txt", body).await;
+    let held = |core: &Core| {
+        core.outbox()
+            .into_iter()
+            .find(|e| e.id == entry.id && matches!(e.state, OutboxState::Held { .. }))
+    };
+    a.until(|core| held(core).is_some()).await;
+    let entry = held(&a.core).unwrap();
+    assert!(
+        contact_of(&a.core, &r_id).unwrap().online,
+        "Romeo still shows online"
+    );
+    let note = entry.note.expect("the row says why it is held");
+    assert!(
+        note.contains("Couldn't reach Romeo") && note.contains("Bravo"),
+        "{note}"
+    );
+
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("via.txt"), body);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// An unreachable contact's entry goes between queued and delivering while it
+/// waits; after a lost "Done" the retry still offers the same sealed send, so
+/// the recipient gets it once (#162, #209).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_done_then_a_delivery_retry_still_delivers_once() {
+    let (mut a, h, mut r) = online_but_cut_off(true).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+    let lose = &h.core.inner.lose_hold_done;
+    lose.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let body = b"done lost, tried again";
+    let entry = send_unreachable(&mut a, &r_id, "again.txt", body).await;
+    a.until(|_| !lose.load(std::sync::atomic::Ordering::SeqCst))
+        .await;
+    // A delivery try runs while the holding loop looks, then the entry is queued again.
+    let ai = &a.core.inner;
+    let transfer = TransferId("a try that ended".into());
+    ai.outbox
+        .set_state(&entry.id, OutboxState::Delivering { transfer });
+    ai.hold_wake.notify_one();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ai.outbox.set_state(&entry.id, OutboxState::Queued);
+
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("again.txt"), body);
+    // Sealed again, a second offer would wait on a name conflict and never end.
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(received(&r), 1, "delivered twice");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A "no" is final: a send the recipient declined is never handed to a holder,
+/// even after failed connections (#162).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_send_is_never_handed_to_a_holder() {
+    let (a, h, mut r) = online_but_cut_off(true).await;
+    let r_id = r.id();
+    // An entry with one failed connection behind it, and Romeo reachable for
+    // the one retry. Set up by hand: a real miss raced the retry loop, which
+    // could count a second miss before the cut-off lifted and hold the send.
+    crate::platform::lock(&a.core.inner.cut_off).clear();
+    let entry = a
+        .core
+        .enqueue(r_id.clone(), vec![a.file("no.txt", b"no thanks")])
+        .unwrap();
+    a.core.inner.outbox.missed(&entry.id);
+    assert!(
+        !a.core.inner.outbox.unreachable(&entry.id),
+        "one miss so far"
+    );
+    let offer = r.offered().await;
+    r.core.respond_to_offer(&offer.id, false).unwrap();
+    // Dropped: with the entry gone, no holder can take it later.
+    a.until(|core| core.outbox().is_empty()).await;
+    assert!(h.core.holding().await.items.is_empty(), "nothing was held");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// With no holder willing, a send to an unreachable contact stays queued and
+/// keeps retrying, as before (#162).
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_willing_holder_an_unreachable_send_stays_queued() {
+    let (mut a, h, r) = online_but_cut_off(false).await;
+    let r_id = r.id();
+    let entry = send_unreachable(&mut a, &r_id, "wait.txt", b"still here").await;
+    a.until(|core| core.inner.outbox.unreachable(&entry.id))
+        .await;
+    // Long enough for the holding loop to look (HOLD_TICK, HOLD_RETRY: 5 s).
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let [entry] = &a.core.outbox()[..] else {
+        panic!("one entry: {:?}", a.core.outbox())
+    };
+    assert_eq!(entry.state, OutboxState::Queued);
+    assert!(h.core.holding().await.items.is_empty());
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
@@ -3759,12 +4012,7 @@ async fn a_contacts_desktop_holds_my_send_for_anyone() {
     send_held(&mut a, &r_id, "hi.txt", b"hello").await;
     let mut r = r.restart().await;
     // Not trusted: Romeo is asked, naming Alpha (the signer), not the holder.
-    let offer = r
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = r.offered().await;
     assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
     assert_eq!(offer.items[0].name, "hi.txt");
     r.core.respond_to_offer(&offer.id, true).unwrap();
@@ -4007,6 +4255,45 @@ async fn two_own_holders_keep_a_copy_each_and_deliver_once() {
     }
 }
 
+/// The holder's "Done" is lost after it pulled the send: the retry hands it the
+/// same sealed send, which it already has, so it is held and delivered once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_done_reply_still_holds_and_delivers_once() {
+    let mut a = Device::start("Alpha").await;
+    let h = own_holder(&mut a, "Holder").await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    h.core
+        .inner
+        .lose_hold_done
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = b"done got lost";
+    send_held(&mut a, &r_id, "lost.txt", body).await;
+    assert!(
+        !h.core
+            .inner
+            .lose_hold_done
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    assert_eq!(h.core.inner.held.list().len(), 1, "held twice");
+
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("lost.txt"), body);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(received(&r), 1, "delivered twice");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A repeat offer of a send already received is answered without asking, and
 /// one during the receive is told "not now".
 #[tokio::test(flavor = "multi_thread")]
@@ -4207,12 +4494,7 @@ async fn another_of_my_devices_can_take_a_held_send() {
     let phone_id = phone.id();
     send_held(&mut a, &phone_id, "either.txt", b"wherever you are").await;
     let mut laptop = laptop.restart().await;
-    let offer = laptop
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = laptop.offered().await;
     assert_eq!(offer.instead_of.as_deref(), Some("Phone"));
     assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
     laptop.core.respond_to_offer(&offer.id, true).unwrap();
@@ -4263,12 +4545,7 @@ async fn ci_serves_a_link_to_the_simulator() {
 /// The laptop's prompt for a send held for my phone; nobody answers it.
 async fn take_it_here_waiting(laptop: Device) -> (Device, IncomingOffer) {
     let mut laptop = laptop.restart().await;
-    let offer = laptop
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let offer = laptop.offered().await;
     assert_eq!(offer.instead_of.as_deref(), Some("Phone"));
     (laptop, offer)
 }
@@ -4284,15 +4561,9 @@ async fn the_device_a_held_send_is_for_is_offered_it_as_soon_as_it_is_back() {
     let mut phone = phone.restart().await;
     h.until(|core| contact_of(core, &phone_id).is_some_and(|c| c.online))
         .await;
-    let to_phone = tokio::time::timeout(
-        Duration::from_secs(3),
-        phone.wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        }),
-    )
-    .await
-    .expect("the phone is offered it at once");
+    let to_phone = tokio::time::timeout(Duration::from_secs(3), phone.offered())
+        .await
+        .expect("the phone is offered it at once");
     assert_eq!(to_phone.instead_of, None);
     laptop
         .until(|core| core.questions().offers.iter().all(|o| o.id != offer.id))
@@ -4320,22 +4591,10 @@ async fn a_busy_target_is_waited_for_not_routed_around() {
         .await;
     let late = laptop.core.respond_to_offer(&offer.id, true).unwrap_err();
     assert!(late.to_string().contains("taken or withdrawn"), "{late}");
-    let again = tokio::time::timeout(
-        Duration::from_secs(4),
-        laptop.wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        }),
-    )
-    .await;
+    let again = tokio::time::timeout(Duration::from_secs(4), laptop.offered()).await;
     assert!(again.is_err(), "the laptop was asked again: {again:?}");
     phone.core.inner.held.end_receiving(&root, false);
-    let to_phone = phone
-        .wait(|e| match e {
-            CoreEvent::IncomingOffer(o) => Some(o.clone()),
-            _ => None,
-        })
-        .await;
+    let to_phone = phone.offered().await;
     phone.core.respond_to_offer(&to_phone.id, true).unwrap();
     assert_eq!(
         phone.finished(&to_phone.id).await,
@@ -4510,12 +4769,181 @@ async fn a_drop_folder_file_reaches_an_offline_contact_through_the_outbox() {
     seen_offline(&b, &a_id).await;
     std::fs::write(dir.join("later.txt"), b"queued").unwrap();
     b.until(|core| core.outbox().len() == 1).await;
+    // Its offer will name the folder, so an accepted one stays unasked.
+    assert_eq!(
+        b.core.outbox()[0].drop_folder,
+        Some(b.core.drop_folders()[0].id.clone())
+    );
 
     a.core.set_contact_blocked(&b_id, false).unwrap();
     a.core.set_contact_trusted(&b_id, true).unwrap();
     let got = a.incoming().await;
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("later.txt"), b"queued");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// The next offer this device is asked about.
+async fn offered(a: &mut Device) -> IncomingOffer {
+    a.wait(|e| match e {
+        CoreEvent::IncomingOffer(o) => Some(o.clone()),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_asks_once_then_its_files_arrive_unasked_where_chosen() {
+    let (mut a, b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
+    let chosen = a.data_dir().join("From B");
+    std::fs::create_dir_all(&chosen).unwrap();
+    a.core
+        .accept_offer_into(&offer.id, chosen.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read(chosen.join("one.txt")).unwrap(), b"first");
+    let accepted = contact_of(&a.core, &b.id()).unwrap().accepted_drop_folders;
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].id, b.core.drop_folders()[0].id);
+    assert_eq!(accepted[0].name, "Scans");
+
+    // Unasked from now on: nobody answers, and it still completes.
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read(chosen.join("two.txt")).unwrap(), b"second");
+
+    // A one-off send from the same contact is still asked.
+    let item = b.file("once.txt", b"one-off");
+    b.core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder, None);
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Declined);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declining_a_drop_folder_pauses_it_and_one_off_sends_still_ask() {
+    let (mut a, b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+    let id = b.core.drop_folders()[0].id.clone();
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Declined);
+    b.until(|core| core.drop_folders()[0].declined).await;
+    assert!(
+        contact_of(&a.core, &b.id())
+            .unwrap()
+            .accepted_drop_folders
+            .is_empty()
+    );
+
+    // Paused: a file saved now waits, and a one-off send is asked as usual.
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let item = b.file("once.txt", b"one-off");
+    b.core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder, None, "nothing from the paused folder");
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+
+    // An entry queued for it waits too, and goes once it is tried again.
+    let item = b.file("queued.txt", b"queued");
+    (b.core.inner.outbox)
+        .enqueue(a.id(), vec![item], Some(id.clone()))
+        .unwrap();
+    (b.core.inner.events).emit(CoreEvent::Contacts(b.core.contacts()));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(b.core.outbox()[0].state, OutboxState::Queued);
+
+    // Tried again: what was saved meanwhile goes, and it asks again.
+    b.core.resume_drop_folder(&id).unwrap();
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let offer = offered(&mut a).await;
+        assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
+        names.push(offer.items[0].name.clone());
+    }
+    names.sort();
+    assert_eq!(names, ["queued.txt", "two.txt"]);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_an_accepted_drop_folder_makes_it_ask_again() {
+    let (mut a, b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+    let id = b.core.drop_folders()[0].id.clone();
+
+    std::fs::write(dir.join("one.txt"), b"first").unwrap();
+    let offer = offered(&mut a).await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("one.txt"), b"first");
+
+    a.core.stop_drop_folder(&b.id(), &id).unwrap();
+    assert!(a.core.stop_drop_folder(&b.id(), &id).is_err());
+    std::fs::write(dir.join("two.txt"), b"second").unwrap();
+    let offer = offered(&mut a).await;
+    assert_eq!(offer.drop_folder.as_deref(), Some("Scans"));
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+
+    // Blocking forgets the yes too.
+    a.core.set_contact_blocked(&b.id(), true).unwrap();
+    assert!(
+        contact_of(&a.core, &b.id())
+            .unwrap()
+            .accepted_drop_folders
+            .is_empty()
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
+    let (mut a, mut b) = paired().await;
+    let dir = drop_folder(&b, &a.id()).await;
+
+    // Two prompts left open fill this sender's place; the third is refused
+    // without anyone saying no.
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+        offered(&mut a).await;
+    }
+    std::fs::write(dir.join("three.txt"), b"three").unwrap();
+    b.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            change: TransferChange::Finished { outcome },
+            ..
+        }) => Some(outcome.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(!b.core.drop_folders()[0].declined);
 
     a.core.shutdown().await;
     b.core.shutdown().await;

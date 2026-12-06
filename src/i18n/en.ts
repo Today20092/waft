@@ -62,10 +62,10 @@ export const en = {
 	'sendScreen.someoneWithLink': 'Someone with the link',
 	'sendScreen.stop': 'Stop sharing',
 	'sendScreen.stopSharing': 'Stop sharing',
-	'sendScreen.queued': "{name} is offline. It'll send when they're back.",
 	'sendScreen.queuedOffline':
 		"That device is offline. It'll send when it's back.",
 	'sendScreen.sending': 'Sending',
+	'sendScreen.fileOf': '{n} of {count} · {status}',
 	'sendScreen.sent': 'Sent',
 	'sendScreen.sendMore': 'Send more',
 	'sendScreen.cancel': 'Cancel',
@@ -142,6 +142,11 @@ export const en = {
 		'A send for {device} is waiting. Take it here instead?',
 	'incomingRequest.leaveIt': 'Leave it',
 	'incomingRequest.takeHere': 'Take it here',
+	'incomingRequest.dropFolderTitle':
+		'{name} wants to keep sending you files from {folder}',
+	'incomingRequest.dropFolderNote':
+		'Accept, and files {name} saves into {folder} arrive without asking. You can stop this on {name}’s page.',
+	'incomingRequest.chooseFolder': 'Save somewhere else…',
 	'incomingRequest.unverified':
 		'Not in your contacts. Anyone nearby can use any name.',
 
@@ -218,6 +223,13 @@ export const en = {
 	'dropFolder.watching': 'New files saved here go to {name}.',
 	'dropFolder.remove': 'Remove',
 	'dropFolder.removeLabel': 'Stop sending files saved in {path}',
+	'dropFolder.declined': '{name} declined. Nothing is sent from here.',
+	'dropFolder.resume': 'Try again',
+	'dropFolder.resumeLabel': 'Ask {name} again about {path}',
+	'dropFolder.acceptedTitle': 'Folders {name} sends you',
+	'dropFolder.acceptedSavesTo': 'Arrive without asking, in {path}.',
+	'dropFolder.stop': 'Stop',
+	'dropFolder.stopLabel': 'Ask again before files from {folder} arrive',
 	'devices.title': 'Devices',
 	'devices.mapLabel': 'Map of your devices and contacts',
 	'devices.legend': 'Line styles',
@@ -544,4 +556,23 @@ export const en = {
 	'usage.anonymous': "No names, files, contacts or ID. Can't be linked to you.",
 	'usage.exact': 'The exact message',
 	'usage.privacy': 'Privacy policy',
+	'offline.setting': 'Send without Wi-Fi',
+	'offline.settingHint':
+		'Make a Wi-Fi network on this phone for a device beside you.',
+	'offline.open': 'No Wi-Fi? Make a network here',
+	'offline.title': 'Send without Wi-Fi',
+	'offline.description':
+		'This phone makes its own Wi-Fi network. It needs no internet or mobile data.',
+	'offline.step1': 'Start the network here.',
+	'offline.step2': 'Scan the code with the other device’s camera to join it.',
+	'offline.step3': 'Open Waft on both and send as usual.',
+	'offline.start': 'Start network',
+	'offline.stop': 'Stop network',
+	'offline.failed': 'Couldn’t start the network',
+	'offline.scan': 'Scan with the other device’s camera to join.',
+	'offline.qrLabel': 'QR code to join the Wi-Fi network {name}',
+	'offline.name': 'Network',
+	'offline.password': 'Password',
+	'offline.then':
+		'Once it’s joined, it shows in Nearby. The network stays on until you stop it.',
 } as const satisfies Record<string, string | { one: string; other: string }>

@@ -102,6 +102,10 @@ pub struct Contact {
     /// A desktop that holds sends from its contacts, to anyone.
     #[serde(default)]
     pub holds_for_contacts: bool,
+    /// The contact's Drop folders this device said yes to: their sends
+    /// arrive unasked (#159). Blocking clears them; forgetting drops them.
+    #[serde(default)]
+    pub accepted_drop_folders: Vec<crate::drop_folder::AcceptedDropFolder>,
 }
 
 impl Contact {
@@ -128,6 +132,7 @@ impl Contact {
             seals: false,
             holds: false,
             holds_for_contacts: false,
+            accepted_drop_folders: Vec::new(),
         }
     }
 }
@@ -210,6 +215,7 @@ impl Contacts {
             if blocked {
                 c.trusted = false;
                 c.online = false;
+                c.accepted_drop_folders.clear();
             }
         })
     }
@@ -670,6 +676,7 @@ mod tests {
             seals: false,
             holds: false,
             holds_for_contacts: false,
+            accepted_drop_folders: Vec::new(),
         }
     }
 

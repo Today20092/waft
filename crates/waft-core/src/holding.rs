@@ -24,9 +24,9 @@ use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::CoreEvent;
 use crate::held::{self, HELD_TAG, HeldFor, HeldSend};
-use crate::outbox::{HeldCopy, OutboxEntry, OutboxState};
+use crate::outbox::{HeldCopy, OutboxEntry, OutboxId, OutboxState};
 use crate::platform::lock;
-use crate::transfer::{HandOff, Recipient, TransferOutcome, Withdrawn, declined};
+use crate::transfer::{Content, HandOff, Recipient, TransferOutcome, Withdrawn, declined};
 use crate::wire::{self, HeldOutcome, HoldMsg, Reply, Request};
 use crate::{Inner, net};
 
@@ -38,7 +38,7 @@ const HOLD_TICK: Duration = if cfg!(test) {
 };
 /// How often a held offer waiting for its answer checks whether to withdraw.
 const WITHDRAW_CHECK: Duration = Duration::from_secs(1);
-/// How long a queued send waits before it is sealed and offered to holders again.
+/// How long a queued send waits before it is offered to holders again.
 const HOLD_RETRY: Duration = if cfg!(test) {
     Duration::from_secs(5)
 } else {
@@ -110,17 +110,28 @@ impl Inner {
             return;
         };
         let settings = self.settings.get();
-        let admitted = self.held.admit(
-            msg.root.clone(),
-            from,
-            msg.for_device.clone(),
-            msg.size,
-            group,
-            settings.hold_keep_days,
-            settings.hold_limit_bytes,
-            Some(*msg.sealed),
-            msg.also.clone(),
-        );
+        // A retry after a lost "Done": already ours, so pull (a no-op) and answer again.
+        let again =
+            self.held.list().iter().any(|h| {
+                h.id == msg.root && h.for_device == msg.for_device && h.from_device == from
+            });
+        let admitted = if again {
+            Ok(())
+        } else {
+            self.held
+                .admit(
+                    msg.root.clone(),
+                    from,
+                    msg.for_device.clone(),
+                    msg.size,
+                    group,
+                    settings.hold_keep_days,
+                    settings.hold_limit_bytes,
+                    Some(*msg.sealed),
+                    msg.also.clone(),
+                )
+                .map(drop)
+        };
         if admitted.is_err() {
             let reason = "full".into();
             let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
@@ -134,6 +145,10 @@ impl Inner {
         let reply = match pulled {
             Ok(()) => {
                 self.hold_wake.notify_one();
+                #[cfg(test)]
+                if self.lose_hold_done.swap(false, Ordering::SeqCst) {
+                    return;
+                }
                 Reply::Done
             }
             Err(e) => {
@@ -204,7 +219,7 @@ impl Inner {
                 },
             };
             let to = Recipient::Contact { id: entry.contact };
-            self.record_held_end(entry.items, to, outcome);
+            self.record_held_end(entry.id, entry.items, to, outcome);
         }
         let _ = wire::write(&mut send, &Reply::Done).await;
     }
@@ -401,11 +416,16 @@ impl Inner {
             .collect()
     }
 
-    /// Seals a queued send for its offline recipient and hands it to the
-    /// first holder that takes it, and, when that is one of the sender's or
+    /// Seals a queued send for its offline recipient, once per entry (kept in
+    /// `sealed` between tries, so a retry offers the same root), and hands it
+    /// to the first holder that takes it, and, when that is one of the sender's or
     /// recipient's own, to a second own holder (decision 7). Nothing to do
     /// when there's no holder.
-    async fn hold_queued(self: &Arc<Self>, entry: OutboxEntry) -> Result<()> {
+    async fn hold_queued(
+        self: &Arc<Self>,
+        entry: OutboxEntry,
+        sealed: &Mutex<HashMap<OutboxId, Arc<Content>>>,
+    ) -> Result<()> {
         let to = self.usable_contact(&entry.contact)?;
         let holders = self.holders_for(&to);
         if holders.is_empty() {
@@ -413,11 +433,19 @@ impl Inner {
         }
         let for_device = net::parse_id(&to.id.0)?;
         let also = self.other_devices(&to);
-        let content = self.import(&entry.items).await?;
-        let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
-            .chain(also.iter().copied())
-            .collect();
-        let content = self.seal_content(content, &sealed_for).await?;
+        let cached = lock(sealed).get(&entry.id).cloned();
+        let content = match cached {
+            Some(content) => content,
+            None => {
+                let content = self.import(&entry.items).await?;
+                let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
+                    .chain(also.iter().copied())
+                    .collect();
+                let content = Arc::new(self.seal_content(content, &sealed_for).await?);
+                lock(sealed).insert(entry.id.clone(), content.clone());
+                content
+            }
+        };
         let also: Vec<String> = also.iter().map(ToString::to_string).collect();
         let mut taken: Vec<(EndpointId, String)> = Vec::new();
         let mut full = None;
@@ -455,13 +483,20 @@ impl Inner {
                 holder_name: name.clone(),
             })
             .collect();
+        // Held although the contact shows online: say why (#162).
+        let note = to.online.then(|| {
+            format!(
+                "Couldn't reach {} from this device, so {holder_name} is delivering it",
+                to.name
+            )
+        });
         let state = OutboxState::Held {
             holder: ContactId(holder.to_string()),
             holder_name,
             root: root.clone(),
             copies,
         };
-        if !self.outbox.set_held(&entry.id, state) {
+        if !self.outbox.set_held(&entry.id, state, note) {
             // Cancelled or delivered meanwhile: the copies go too.
             for (h, _) in &taken {
                 self.cancel_held(*h, root.clone(), to.id.0.clone());
@@ -522,6 +557,11 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
     // device was offline then: coming online since skips the wait.
     let retry: Arc<Mutex<HashMap<String, (Instant, bool)>>> = Arc::default();
     let mut online: Vec<String> = Vec::new();
+    // Each entry's sealed send, kept in the store until it is held or leaves the
+    // Outbox (an unreachable contact's entry goes between queued and delivering).
+    // shortcut: in memory, so a restart seals again under a new root; persist
+    // the header and a tag if a Done lost just before a restart matters.
+    let sealed: Arc<Mutex<HashMap<OutboxId, Arc<Content>>>> = Arc::default();
     loop {
         tokio::select! {
             event = rx.recv() => match event {
@@ -567,10 +607,19 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             let key = format!("notice {} {} {}", notice.to, notice.root, notice.for_device);
             jobs.push((key, notice.to.clone(), Job::Notice(notice)));
         }
-        for entry in this.outbox.list() {
+        let entries = this.outbox.list();
+        lock(&sealed).retain(|id, _| {
+            entries
+                .iter()
+                .any(|e| &e.id == id && !matches!(e.state, OutboxState::Held { .. }))
+        });
+        for entry in entries {
             let contact = contacts.iter().find(|c| c.id == entry.contact);
+            // Offline, or online but out of reach from here (#162).
             let holdable = entry.state == OutboxState::Queued
-                && contact.is_some_and(|c| c.seals && !c.blocked && !c.online);
+                && contact.is_some_and(|c| {
+                    c.seals && !c.blocked && (!c.online || this.outbox.unreachable(&entry.id))
+                });
             if holdable {
                 let key = format!("hold {}", entry.id.0);
                 jobs.push((key, String::new(), Job::Hold(entry)));
@@ -591,18 +640,23 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             if !lock(&busy).insert(key.clone()) {
                 continue;
             }
-            let (this, busy, retry, wake) =
-                (this.clone(), busy.clone(), retry.clone(), wake.clone());
+            let (this, busy, retry, wake, sealed) = (
+                this.clone(),
+                busy.clone(),
+                retry.clone(),
+                wake.clone(),
+                sealed.clone(),
+            );
             n0_future::task::spawn(async move {
                 let work = HoldWork::start(&this);
                 let done = match job {
                     Job::Deliver(held) => this.deliver_held(held).await,
                     Job::Notice(notice) => this.send_notice(notice).await,
                     Job::Hold(entry) => {
-                        if let Err(e) = this.hold_queued(entry).await {
+                        if let Err(e) = this.hold_queued(entry, &sealed).await {
                             log::debug!("a queued send wasn't held: {e}");
                         }
-                        // Held or not, sealing again waits a while.
+                        // Held or not, offering again waits a while.
                         false
                     }
                 };

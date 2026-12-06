@@ -33,3 +33,17 @@ Consequences:
 
 - The second copy is pulled from the sender during the same hand-off, not from the first holder later: a second own holder that comes online after the sender went offline gets no copy.
 - If the other holder is off when the send is delivered, its copy goes when it hears the notice, or when it next offers and the recipient answers it has it. A different device that collected it doesn't count: the target could still be offered the second copy in that window.
+
+## Addendum: a contact who shows online but can't be reached (2026-12-06)
+
+A queued send also goes to a holder when its contact shows online but this device fails to connect to them two times in a row (#162). Example: a phone on a network or VPN that blocks both the direct path and the relay, while your desktop reaches the contact well.
+
+- **What counts:** a delivery try that ends with a network error (could not connect, no answer, or the connection broke). A direct send whose contact went away before it answered (#173) counts as the first. Any other failure, such as busy, starts the count again. A declined or cancelled send leaves the Outbox, so a holder never sees it.
+- **Same path as offline:** the same holder order, sealed send, hand-off, delivery and endings as above. With no willing holder the entry stays queued and backs off as before.
+- **One copy:** once held, the holder owns delivery and this device stops trying directly. Cancel still sends `HoldCancel`.
+- **Says why:** the entry's `note` reads "Couldn't reach Sara from this device, so Desktop is delivering it", and the Outbox row shows it in place of the usual "Held on …".
+
+Consequences:
+
+- The count lives in memory: after a restart it starts again, so the first tries go direct.
+- A receiver that fails mid-send for its own reasons also reports a network error, so it counts too. A holder then retries the send, which costs a copy on the holder but loses nothing.

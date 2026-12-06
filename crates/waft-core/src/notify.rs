@@ -155,6 +155,7 @@ mod tests {
                 items: vec![],
                 sender: None,
                 instead_of: None,
+                drop_folder: None,
             }),
             pair_request("Bravo", true),
             pair_request("Mine", false),

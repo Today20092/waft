@@ -18,6 +18,8 @@
 
 **Nearby**: unpaired Waft and LocalSend devices on the same local network. Waft devices are found by mDNS, LocalSend devices by LocalSend's multicast announcements; both share one list.
 
+**Offline network**: a Wi-Fi network without internet that an Android phone hosts (`startLocalOnlyHotspot`), for devices that share no network. The other device joins it by scanning a Wi-Fi QR code with its camera; Nearby and direct transfers then run over it unchanged. In code: `start_hotspot`, `Hotspot`.
+
 **LocalSend device**: a Nearby device running LocalSend. It can send and receive, never be paired; its offers always ask. In code: `NearbyApp::LocalSend`.
 
 **Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN. LocalSend devices see this device, and can send to it, only with `everyone`.
@@ -43,6 +45,12 @@
 **Held send**: a sealed send a holder keeps for one device until it is delivered, expires, or is removed; the sender's Outbox shows it as held. In code: `HeldSend`, `OutboxState::Held`. When one of the sender's or recipient's own desktops takes it, a second own desktop keeps a copy too (`HeldSend.copies`), and another of the recipient's devices may collect it instead (`IncomingOffer.insteadOf`).
 
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
+
+**Drop folder**: a folder on a desktop whose new files go to one Contact or My device by themselves, through the Outbox while it is offline. Its offers name it by a stable id and its folder name (`OfferMsg.drop_folder`). In code: `drop_folder`, `DropFolder`.
+
+**Accepted Drop folder**: a contact's Drop folder the receiver said yes to: its later sends arrive unasked, into the folder chosen then. It is kept on the Contact (`Contact.accepted_drop_folders`), and only that contact's offers naming that id skip the ask. Stop (`stop_drop_folder`), blocking or forgetting the contact takes the yes back.
+
+**Declined Drop folder**: a Drop folder whose receiver said no (`Reply::Declined`, sent only for an explicit no, never for a refusal like too many offers waiting). The sender pauses it (`DropFolder.declined`): nothing goes, and its Outbox entries wait, until Try again (`resume_drop_folder`) sends what was saved meanwhile and asks again.
 
 **History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.
 
