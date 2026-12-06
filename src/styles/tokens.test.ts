@@ -36,7 +36,7 @@ function files(dir: string): string[] {
 
 // Comments can name issues (#128), which read like hex colours; colours in comments paint nothing.
 // `//` after a colon or letter is a URL, and a `* ` line holding `{` is a CSS rule, not JSDoc.
-const COMMENT = /\/\*.*?\*\/|<!--.*?-->|(?<![:\w])\/\/.*$|^\s*\*\s(?!.*\{).*$/g
+const COMMENT = /\/\*.*?\*\/|(?<![:\w])\/\/.*$|^\s*\*\s(?!.*\{).*$/g
 
 function rawColours(source: string): string[] {
 	return source.split('\n').flatMap((line, i) => {
@@ -59,9 +59,7 @@ describe('design tokens', () => {
 
 	it('reads issue numbers in comments as issues, not colours', () => {
 		expect(
-			rawColours(
-				'// see #128\n/* #164 */ x\n * Fixes #128.\n{/* #128 */}\n<!-- #128 -->'
-			)
+			rawColours('// see #128\n/* #164 */ x\n * Fixes #128.\n{/* #128 */}')
 		).toEqual([])
 		expect(
 			rawColours(
