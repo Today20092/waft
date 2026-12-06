@@ -36,21 +36,25 @@ import {
 	DrawerPopup,
 	DrawerTitle,
 } from '@/components/ui/drawer'
-import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
 	type CoreError,
 	describeError,
 	type SendItem,
-	type TransferView,
 	useContacts,
 	useNearby,
+	useOutbox,
 	useTransfers,
 } from '@/core'
 import { useFileDrop } from '@/hooks/useFileDrop'
-import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
-import { formatFileSize, percent, routeStatus, toFace } from '@/lib/format'
+import {
+	fileAt,
+	formatFileSize,
+	percent,
+	routeStatus,
+	toFace,
+} from '@/lib/format'
 import { spring } from '@/lib/motion'
 import { IS_TAURI } from '@/lib/platform'
 
@@ -79,11 +83,6 @@ function toItem(
 	}
 }
 
-/** A row's state is final: delivered, declined, failed or never started. */
-function isSettled(attempt: SendAttempt, transfer: TransferView | undefined) {
-	return !!attempt.error || !!transfer?.outcome
-}
-
 /** Someone to send to: a contact, or a LocalSend device in Nearby. */
 interface Target {
 	id: string
@@ -99,6 +98,7 @@ export function SendPage() {
 	const sender = useSenderContext()
 	const { items, attempts, link, code } = sender
 	const transfers = useTransfers()
+	const outbox = useOutbox().data ?? []
 
 	// Favourites first, then my own devices, then online contacts.
 	const allContacts = useContacts().data
@@ -157,23 +157,14 @@ export function SendPage() {
 	const send = async (ids: string[]) => {
 		if (!ids.length || !items.length) return
 		const chosen = ids.map(byId).filter((d): d is Target => !!d)
-		// Offline contacts come back queued: the core sends once they're online.
-		const queued = await sender.send(
+		// Offline contacts come back queued: their rows say what the Outbox does.
+		await sender.send(
 			chosen.map((d) =>
 				d.contact
 					? ({ kind: 'contact', id: d.id } as const)
 					: ({ kind: 'nearby', deviceId: d.id } as const)
 			)
 		)
-		for (const entry of queued) {
-			toastManager.add({
-				title: t('sendScreen.queued', {
-					name: byId(entry.contact)?.name ?? t('history.row.unknownDevice'),
-				}),
-				type: 'info',
-			})
-		}
-		if (queued.length === chosen.length) finish()
 	}
 
 	// Face-first: picking files after a face sends after a short Undo window.
@@ -274,6 +265,11 @@ export function SendPage() {
 
 	// ---------- sending to contacts ----------
 	if (attempts) {
+		const files = items.map((item) => ({
+			name: item.name,
+			folder: item.files != null,
+		}))
+		const sizes = items.map((item) => item.size)
 		const rows: ProgressRow[] = attempts.map((attempt) => {
 			const recipient = attempt.recipient
 			const d =
@@ -284,12 +280,54 @@ export function SendPage() {
 						: undefined
 			const contact = d?.face ?? { name: t('history.row.unknownDevice') }
 			if (attempt.error)
-				return { contact, value: 0, status: attempt.error, tone: 'error' }
+				return {
+					contact,
+					value: 0,
+					status: attempt.error,
+					tone: 'error',
+					stage: 'failed',
+				}
+			// Offline: the Outbox keeps it, maybe on a holder, until they're back.
+			if (attempt.outbox && !attempt.transfer) {
+				const entry = outbox.find((e) => e.id === attempt.outbox)
+				if (entry?.state.kind === 'held')
+					return {
+						contact,
+						value: 0,
+						status: t('outboxScreen.held', {
+							holder: entry.state.holderName,
+							name: contact.name,
+						}),
+						stage: 'held',
+					}
+				if (attempt.left)
+					return {
+						contact,
+						value: 0,
+						status: t('history.status.cancelled'),
+						stage: 'declined',
+					}
+				return {
+					contact,
+					value: 0,
+					status: t(
+						entry?.state.kind === 'stale'
+							? 'outboxScreen.stale'
+							: 'outboxScreen.waitingOnline'
+					),
+					stage: 'offline',
+				}
+			}
 			const transfer = attempt.transfer
 				? transfers[attempt.transfer]
 				: undefined
 			if (!transfer)
-				return { contact, value: 0, status: t('sendScreen.asking') }
+				return {
+					contact,
+					value: 0,
+					status: t('sendScreen.asking'),
+					stage: 'asking',
+				}
 			const key = sender.keyOf(recipient)
 			const state = transfer.states[key]
 			const moved = transfer.progress[key]
@@ -300,6 +338,7 @@ export function SendPage() {
 					value: 0,
 					status: t('sendScreen.declined'),
 					tone: 'error',
+					stage: 'declined',
 				}
 			if (transfer.outcome?.kind === 'failed' || state?.kind === 'failed')
 				return {
@@ -307,6 +346,7 @@ export function SendPage() {
 					value,
 					status: t('sendScreen.peerFailed'),
 					tone: 'error',
+					stage: 'failed',
 				}
 			if (state?.kind === 'done')
 				return {
@@ -314,22 +354,43 @@ export function SendPage() {
 					value: 100,
 					status: t('sendScreen.delivered'),
 					tone: 'success',
+					stage: 'done',
 				}
 			if (state?.kind === 'transferring') {
+				const route = routeStatus(transfer)
+				// shortcut: assumes files arrive in send order, which iroh does; LocalSend may not, so its rows could name the wrong one.
+				const file = moved ? fileAt(sizes, moved.done, moved.total) : 0
+				const status = route ?? t('sendScreen.sending')
 				return {
 					contact,
 					value,
-					status: routeStatus(transfer) ?? t('sendScreen.sending'),
+					status:
+						files.length > 1
+							? `${t('sendScreen.fileOf', { n: file + 1, count: files.length })} · ${status}`
+							: status,
+					stage: 'moving',
+					file,
+					relay: !!route && transfer.routes[key] === 'relay',
 				}
 			}
 			return {
 				contact,
 				value: 0,
 				status: t('sendScreen.waitingAccept'),
+				stage: 'asking',
 			}
 		})
-		const done = attempts.every((a) =>
-			isSettled(a, a.transfer ? transfers[a.transfer] : undefined)
+		const settled: ProgressRow['stage'][] = [
+			'done',
+			'failed',
+			'declined',
+			'offline',
+			'held',
+		]
+		const done = rows.every((r) => settled.includes(r.stage))
+		// Settled, but still on its way: it isn't "Sent" yet.
+		const waiting = rows.some(
+			(r) => r.stage === 'offline' || r.stage === 'held'
 		)
 		// The first failure, for "Report this" once every row has settled.
 		const failure = attempts
@@ -356,7 +417,7 @@ export function SendPage() {
 			})
 		return (
 			<ScreenShell
-				title={t(done ? 'sendScreen.sent' : 'sendScreen.sending')}
+				title={t(done && !waiting ? 'sendScreen.sent' : 'sendScreen.sending')}
 				action={
 					done ? (
 						<Button size="lg" onClick={finish}>
@@ -373,14 +434,23 @@ export function SendPage() {
 					)
 				}
 			>
-				<RecipientProgress recipients={rows} />
+				<RecipientProgress
+					recipients={rows}
+					source={{
+						title: t('sendScreen.items', { count: items.length }),
+						detail: formatFileSize(
+							items.reduce((sum, item) => sum + item.size, 0)
+						),
+						files,
+					}}
+				/>
 				{done && failure && (
 					<div className="flex justify-center">
 						<ReportThis what="send" error={failure} />
 					</div>
 				)}
 				{relayed && <RelayHint />}
-				{!done && (
+				{(!done || waiting) && (
 					<p className="text-center text-muted-foreground text-xs">
 						{t('sendScreen.keepsGoing')}
 					</p>

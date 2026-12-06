@@ -1,7 +1,21 @@
-import { motion } from 'motion/react'
+import { ArchiveIcon } from '@phosphor-icons/react'
+import { animate, motion, useReducedMotion } from 'motion/react'
+import { useLayoutEffect, useRef } from 'react'
 import { SlidingNumber } from '@/components/motion/sliding-number'
+import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
+import { TypeTile } from './SelectionCard'
+
+/** Where one recipient's send is, as its route draws it. */
+export type Stage =
+	| 'asking'
+	| 'moving'
+	| 'done'
+	| 'failed'
+	| 'declined'
+	| 'offline'
+	| 'held'
 
 export interface Recipient {
 	contact: Contact
@@ -11,6 +25,19 @@ export interface Recipient {
 	/** Secondary line, e.g. why a transfer is slow and what to try. */
 	hint?: string
 	tone?: 'default' | 'warning' | 'error' | 'success'
+	/** With a `source`: the route's state. */
+	stage?: Stage
+	/** With a `source`: the bytes go through a relay, drawn as a stop. */
+	relay?: boolean
+	/** With a `source`: which of its files is on its way now. */
+	file?: number
+}
+
+/** What a send carries; given, each row draws its route from it. */
+export interface Source {
+	title: string
+	detail: string
+	files: { name: string; folder?: boolean }[]
 }
 
 const toneText = {
@@ -20,55 +47,302 @@ const toneText = {
 	success: 'text-success-foreground',
 }
 
-/** One row per recipient: face with a progress ring, rolling percent, what's happening. */
-export function RecipientProgress({ recipients }: { recipients: Recipient[] }) {
+// The route's geometry, in px: the trunk runs down the source's tiles, each
+// branch curves off it into the face, which starts at the gutter's edge.
+const TRUNK = 14
+const GUTTER = 56
+const FACE = 48
+const STOP = 38
+const branch = (end: number) => `M${TRUNK} 0 C${TRUNK} 14 18 24 28 24 H${end}`
+
+/**
+ * One row per recipient: face with a progress ring, rolling percent, what's
+ * happening. With a `source`, each row also draws the route to that person:
+ * dotted while asking, a file travelling it once they accept (one per file,
+ * as each starts), mint once it lands, broken if it drops.
+ */
+export function RecipientProgress({
+	recipients,
+	source,
+}: {
+	recipients: Recipient[]
+	source?: Source
+}) {
 	return (
-		<ul className="flex flex-col gap-3">
-			{recipients.map((r, i) => (
-				<motion.li
-					key={r.contact.name + r.contact.device}
-					// Rows arrive one after another, so the eye can follow them down.
-					initial={{ opacity: 0, y: 12 }}
-					animate={{ opacity: 1, y: 0 }}
-					transition={{ delay: i * 0.05 }}
-					className="flex items-center gap-3"
-				>
-					<ContactFace
-						contact={r.contact}
-						size={52}
-						progress={r.value}
-						tone={r.tone}
-						showLabel={false}
-					/>
-					<div className="min-w-0 flex-1">
-						<div className="truncate font-medium text-sm">
-							{r.contact.name}
-							{r.contact.device && (
-								<span className="text-muted-foreground">
-									{' '}
-									· {r.contact.device}
-								</span>
+		<div className="flex flex-col gap-4">
+			{source && <SourceRow source={source} />}
+			<ul className={cn('flex flex-col', source ? 'gap-4' : 'gap-3')}>
+				{recipients.map((r, i) => (
+					<motion.li
+						key={r.contact.name + r.contact.device}
+						// Rows arrive one after another, so the eye can follow them down.
+						initial={{ opacity: 0, y: 12 }}
+						animate={{ opacity: 1, y: 0 }}
+						transition={{ delay: i * 0.05 }}
+						className="relative flex items-center gap-3"
+						style={source ? { paddingLeft: GUTTER } : undefined}
+					>
+						{source && (
+							<RouteLine
+								stage={r.stage ?? 'asking'}
+								relay={r.relay}
+								file={source.files[r.file ?? 0] ?? source.files[0]}
+								index={r.file ?? 0}
+							/>
+						)}
+						<span
+							className={cn(
+								'transition-[opacity,filter] duration-300',
+								(r.stage === 'asking' || r.stage === 'held') && 'opacity-60',
+								r.stage === 'declined' && 'opacity-40 grayscale'
+							)}
+						>
+							<ContactFace
+								contact={r.contact}
+								size={source ? FACE : 52}
+								progress={r.stage === 'held' ? undefined : r.value}
+								tone={r.tone}
+								showLabel={false}
+							/>
+						</span>
+						<div className="min-w-0 flex-1">
+							<div className="truncate font-medium text-sm">
+								{r.contact.name}
+								{r.contact.device && (
+									<span className="text-muted-foreground">
+										{' '}
+										· {r.contact.device}
+									</span>
+								)}
+							</div>
+							{/* Keyed by text: each new status rises in, so the change is noticed. */}
+							<motion.div
+								key={r.status}
+								initial={{ opacity: 0, y: 4 }}
+								animate={{ opacity: 1, y: 0 }}
+								aria-live="polite"
+								className={cn(
+									source ? 'line-clamp-2' : 'truncate',
+									'text-xs',
+									toneText[r.tone ?? 'default']
+								)}
+							>
+								{r.status}
+							</motion.div>
+							{r.hint && (
+								<p className="text-muted-foreground text-xs">{r.hint}</p>
 							)}
 						</div>
-						{/* Keyed by text: each new status rises in, so the change is noticed. */}
-						<motion.div
-							key={r.status}
-							initial={{ opacity: 0, y: 4 }}
-							animate={{ opacity: 1, y: 0 }}
-							className={cn('truncate text-xs', toneText[r.tone ?? 'default'])}
-						>
-							{r.status}
-						</motion.div>
-						{r.hint && (
-							<p className="text-muted-foreground text-xs">{r.hint}</p>
-						)}
-					</div>
-					<span className="flex items-baseline font-semibold text-lg tabular-nums">
-						<SlidingNumber value={r.value} />
-						<span className="text-muted-foreground text-xs">%</span>
+						{r.stage !== 'held' &&
+							r.stage !== 'offline' &&
+							r.stage !== 'declined' && (
+								<span
+									className={cn(
+										'flex items-baseline font-semibold text-lg tabular-nums',
+										r.stage === 'done' && 'text-muted-foreground'
+									)}
+								>
+									<SlidingNumber value={r.value} />
+									<span className="text-muted-foreground text-xs">%</span>
+								</span>
+							)}
+					</motion.li>
+				))}
+			</ul>
+		</div>
+	)
+}
+
+/** The files being sent, fanned like a hand of cards, where the trunk starts. */
+function SourceRow({ source }: { source: Source }) {
+	const shown = source.files.slice(0, 3)
+	const mid = (shown.length - 1) / 2
+	return (
+		<div className="flex items-center gap-3">
+			<span className="relative grid size-7 shrink-0 place-items-center">
+				{shown.map((f, i) => (
+					<span
+						// biome-ignore lint/suspicious/noArrayIndexKey: names can repeat across folders
+						key={i}
+						className="absolute rounded-lg bg-background shadow-sm ring-2 ring-background"
+						style={{
+							transform: `translateX(${(i - mid) * 7}px) rotate(${(i - mid) * 10}deg)`,
+						}}
+					>
+						<TypeTile
+							name={f.name}
+							folder={f.folder}
+							className="size-7 rounded-lg"
+							iconClassName="size-4"
+						/>
 					</span>
-				</motion.li>
-			))}
-		</ul>
+				))}
+			</span>
+			<div className="min-w-0">
+				<div className="truncate font-medium text-sm">{source.title}</div>
+				<div className="text-muted-foreground text-xs">{source.detail}</div>
+			</div>
+		</div>
+	)
+}
+
+function RouteLine({
+	stage,
+	relay,
+	file,
+	index,
+}: {
+	stage: Stage
+	relay?: boolean
+	file?: Source['files'][number]
+	index: number
+}) {
+	const reduce = useReducedMotion()
+	const drawn =
+		stage === 'moving' || stage === 'done' || stage === 'held'
+			? stage === 'held'
+				? branch(STOP - 9)
+				: branch(GUTTER - 6)
+			: undefined
+	const stroke = stage === 'done' ? 'var(--success)' : 'var(--primary)'
+	return (
+		<>
+			{/* The trunk's stretch from the row above (or the source) down to this branch. */}
+			<span
+				aria-hidden="true"
+				className="absolute -top-4 border-border border-l-2 border-dotted"
+				style={{ left: TRUNK - 1, height: 'calc(50% - 8px)' }}
+			/>
+			<svg
+				aria-hidden="true"
+				width={GUTTER}
+				height={24}
+				className="absolute left-0 overflow-visible"
+				style={{ top: 'calc(50% - 24px)' }}
+			>
+				<path
+					d={branch(GUTTER - 6)}
+					fill="none"
+					strokeWidth={2}
+					strokeLinecap="round"
+					strokeDasharray="0 7"
+					className={cn(
+						// Dots walk toward them while we knock; they stop when they answer.
+						stage === 'asking' && 'motion-safe:animate-route-march',
+						stage === 'declined' || stage === 'offline'
+							? 'stroke-border'
+							: 'stroke-primary/50'
+					)}
+				/>
+				{drawn && (
+					<motion.path
+						key={stage === 'held' ? 'held' : 'line'}
+						d={drawn}
+						fill="none"
+						stroke={stroke}
+						strokeWidth={2.5}
+						strokeLinecap="round"
+						initial={reduce ? false : { pathLength: 0 }}
+						animate={{ pathLength: 1 }}
+						transition={spring.smooth}
+						style={{ transition: 'stroke 0.35s' }}
+					/>
+				)}
+				{stage === 'failed' && (
+					// Broken: the line it had, with gaps.
+					<path
+						d={branch(GUTTER - 6)}
+						fill="none"
+						stroke="var(--destructive)"
+						strokeWidth={2.5}
+						strokeLinecap="round"
+						strokeDasharray="6 5"
+					/>
+				)}
+				{relay && stage !== 'failed' && (
+					<circle
+						cx={STOP}
+						cy={24}
+						r={3.5}
+						fill="var(--background)"
+						stroke={stroke}
+						strokeWidth={2}
+					/>
+				)}
+				{stage === 'held' && (
+					<g transform={`translate(${STOP} 24)`}>
+						<circle
+							r={9}
+							fill="var(--background)"
+							stroke="var(--border)"
+							strokeWidth={2}
+						/>
+						<ArchiveIcon
+							x={-6}
+							y={-6}
+							width={12}
+							height={12}
+							weight="fill"
+							className="text-foreground"
+						/>
+					</g>
+				)}
+			</svg>
+			{!reduce && file && (stage === 'moving' || stage === 'held') && (
+				<Flight
+					// A new file starting sends a new tile down the route.
+					key={stage === 'held' ? 'held' : index}
+					file={file}
+					to={stage === 'held' ? STOP : GUTTER + FACE / 2}
+				/>
+			)}
+		</>
+	)
+}
+
+/** One file's tile, travelling the trunk and the branch on the smooth spring, landing in `to`. */
+function Flight({ file, to }: { file: Source['files'][number]; to: number }) {
+	const tile = useRef<HTMLSpanElement>(null)
+	const path = useRef<SVGPathElement>(null)
+	useLayoutEffect(() => {
+		const el = tile.current
+		const p = path.current
+		const row = el?.parentElement
+		if (!el || !p || !row || typeof p.getTotalLength !== 'function') return
+		const mid = row.offsetHeight / 2
+		p.setAttribute(
+			'd',
+			`M${TRUNK} ${mid - 40} V${mid - 24} C${TRUNK} ${mid - 10} 18 ${mid} 28 ${mid} H${to}`
+		)
+		const length = p.getTotalLength()
+		const place = (v: number) => {
+			const at = p.getPointAtLength(v * length)
+			// It shrinks into the face as it lands, and goes.
+			const scale = v > 0.8 ? 1 - (v - 0.8) * 2.5 : 1
+			el.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -50%) scale(${scale})`
+			el.style.opacity = String(v > 0.92 ? (1 - v) / 0.08 : 1)
+		}
+		place(0)
+		const run = animate(0, 1, { ...spring.smooth, onUpdate: place })
+		return () => run.stop()
+	}, [to])
+	return (
+		<>
+			<svg aria-hidden="true" width={0} height={0} className="absolute">
+				<path ref={path} />
+			</svg>
+			<span
+				ref={tile}
+				aria-hidden="true"
+				className="pointer-events-none absolute top-0 left-0 z-10 rounded-lg bg-background opacity-0 shadow-sm"
+			>
+				<TypeTile
+					name={file.name}
+					folder={file.folder}
+					className="size-6 rounded-lg"
+					iconClassName="size-3.5"
+				/>
+			</span>
+		</>
 	)
 }

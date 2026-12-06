@@ -52,6 +52,17 @@
 	--animate-toast-error-odd: toast-error-odd 0.28s cubic-bezier(0.5, 1, 0.89, 1);
 	--animate-toast-error-even: toast-error-even 0.28s
 		cubic-bezier(0.5, 1, 0.89, 1);
+	/* A send's dotted route walking toward someone while it asks them. */
+	--animate-route-march: route-march 0.9s linear infinite;
+
+	@keyframes route-march {
+		from {
+			stroke-dashoffset: 14;
+		}
+		to {
+			stroke-dashoffset: 0;
+		}
+	}
 
 	@keyframes toast-success-odd {
 		30% {

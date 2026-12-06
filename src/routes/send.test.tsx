@@ -51,6 +51,7 @@ async function sending(shell: Partial<WaftClient> = {}) {
 			},
 		],
 		listNearby: async () => [],
+		listOutbox: async () => [],
 		send: async () => ({ transfer: 't1', queued: [] }),
 		firewallBlocksWaft: async () => false,
 		...shell,
@@ -98,6 +99,18 @@ async function sending(shell: Partial<WaftClient> = {}) {
 		route: (route: Route) =>
 			publish({ route, routes: { 'contact:sam': route } }),
 		finish: () => publish({ outcome: { kind: 'completed' } }),
+		progress: (done: number, total: number) =>
+			publish({ done, total, progress: { 'contact:sam': { done, total } } }),
+		deliver: () =>
+			publish({
+				states: { 'contact:sam': { kind: 'done' } },
+				outcome: { kind: 'completed' },
+			}),
+		/** Any other core event, such as the Outbox changing. */
+		emit: (event: CoreEvent) =>
+			act(() => {
+				for (const listener of listeners) listener(event)
+			}),
 	}
 }
 
@@ -224,6 +237,7 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 			}),
 			listContacts: async () => [],
 			listNearby: async () => [],
+			listOutbox: async () => [],
 			send,
 			firewallBlocksWaft: async () => false,
 		} as unknown as WaftClient
@@ -243,5 +257,78 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 			[{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } }],
 			[sam]
 		)
+	})
+})
+
+describe('the Sending screen', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		cleanup()
+		vi.useRealTimers()
+	})
+
+	const two = async () => ({
+		items: [
+			{ name: 'a.jpg', size: 10, source: { kind: 'path', path: 'a.jpg' } },
+			{ name: 'b.mp4', size: 30, source: { kind: 'path', path: 'b.mp4' } },
+		],
+		to: null,
+	})
+
+	it('says which file is on its way', async () => {
+		const send = await sending({
+			takeExternalItems: two,
+		} as unknown as Partial<WaftClient>)
+		send.progress(5, 40)
+		expect(text(/^1 of 2 · Sending$/)).not.toBeNull()
+		send.progress(15, 40)
+		expect(text(/^2 of 2 · Sending$/)).not.toBeNull()
+	})
+
+	it('keeps an offline contact on screen until a holder delivers it', async () => {
+		const entry = {
+			id: 'o1',
+			contact: 'sam',
+			items: [],
+			createdAtMs: 0,
+		}
+		const send = await sending({
+			send: async () => ({
+				transfer: null,
+				queued: [{ ...entry, state: { kind: 'queued' } }],
+			}),
+		} as unknown as Partial<WaftClient>)
+		expect(text(/Waiting for them to come online/)).not.toBeNull()
+		expect(screen.getByRole('heading', { name: 'Sending' })).toBeTruthy()
+
+		send.emit({
+			kind: 'outbox',
+			data: [
+				{
+					...entry,
+					state: {
+						kind: 'held',
+						holder: 'pc',
+						holderName: 'Office PC',
+						root: 'r',
+					},
+				},
+			],
+		} as unknown as CoreEvent)
+		expect(
+			text(/Held on Office PC: delivers when Sam is online/)
+		).not.toBeNull()
+
+		// Sam is back: the Outbox delivers it as its own transfer, then lets the entry go.
+		send.emit({
+			kind: 'outbox',
+			data: [{ ...entry, state: { kind: 'delivering', transfer: 't1' } }],
+		} as unknown as CoreEvent)
+		send.emit({ kind: 'outbox', data: [] } as unknown as CoreEvent)
+		send.deliver()
+		expect(text(/^Delivered$/)).not.toBeNull()
+		expect(screen.getByRole('heading', { name: 'Sent' })).toBeTruthy()
 	})
 })

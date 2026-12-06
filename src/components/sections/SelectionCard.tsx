@@ -44,7 +44,17 @@ const types = [
 		tint: 'bg-blue-500/12 text-blue-600 dark:text-blue-400',
 	},
 ]
-function TypeTile({ name, folder }: { name: string; folder?: boolean }) {
+export function TypeTile({
+	name,
+	folder,
+	className,
+	iconClassName,
+}: {
+	name: string
+	folder?: boolean
+	className?: string
+	iconClassName?: string
+}) {
 	const ext = name.split('.').pop()?.toLowerCase() ?? ''
 	const t = folder
 		? {
@@ -59,10 +69,11 @@ function TypeTile({ name, folder }: { name: string; folder?: boolean }) {
 		<span
 			className={cn(
 				'grid size-8 shrink-0 place-items-center rounded-xl',
-				t.tint
+				t.tint,
+				className
 			)}
 		>
-			<t.Icon weight="fill" className="size-4.5" />
+			<t.Icon weight="fill" className={cn('size-4.5', iconClassName)} />
 		</span>
 	)
 }

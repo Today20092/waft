@@ -26,6 +26,23 @@ export function percent(done: number, total: number): number {
 	return total > 0 ? Math.floor((done / total) * 100) : 0
 }
 
+/**
+ * Which item is moving when `done` of `total` bytes have moved, given the
+ * items' sizes in send order. iroh fetches a send's files one after another in
+ * that order, so the byte count says which one is on its way.
+ */
+export function fileAt(sizes: number[], done: number, total: number): number {
+	const sum = sizes.reduce((a, b) => a + b, 0)
+	// A sealed send is a little bigger than its files, so compare shares, not bytes.
+	const moved = total > 0 ? (done / total) * sum : 0
+	let end = 0
+	for (let i = 0; i < sizes.length; i++) {
+		end += sizes[i]
+		if (moved < end) return i
+	}
+	return Math.max(0, sizes.length - 1)
+}
+
 const KINDS = ['phone', 'tablet', 'browser'] as const
 
 /** A kind from a newer version, or none from an older one, reads as a computer. */

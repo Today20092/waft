@@ -4,21 +4,30 @@ import {
 	type ExternalItems,
 	errorMessage,
 	type OutboxEntry,
+	type OutboxId,
 	type Recipient,
 	recipientKey,
 	type SendItem,
 	type TransferId,
 	useClient,
+	useOutbox,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
 
-/** One recipient of the current send: its transfer once started (shared by all of them), or why it didn't start. */
+/**
+ * One recipient of the current send: its transfer once started (shared by all
+ * of them), why it didn't start, or, for an offline contact, its Outbox entry
+ * (and that entry's own transfer once it delivers).
+ */
 export type SendAttempt = {
 	recipient: Recipient
 	transfer?: TransferId
 	error?: string
+	outbox?: OutboxId
+	/** The Outbox entry went without delivering: cancelled there. */
+	left?: boolean
 }
 
 /** The selection, the sends started from it, and the link and code shares. */
@@ -34,6 +43,28 @@ export function useSender(onExternal?: () => void) {
 	sent.current = attempts !== null || link !== null || code !== null
 	const external = useRef(onExternal)
 	external.current = onExternal
+
+	// An offline contact's send delivers later as its own transfer: follow it,
+	// so the row keeps it after the Outbox entry goes. An entry only counts as
+	// gone once it was seen: the list can lag the send that queued it.
+	const outbox = useOutbox().data
+	const seen = useRef(new Set<OutboxId>())
+	useEffect(() => {
+		if (!outbox) return
+		setAttempts((current) => {
+			if (!current?.some((a) => a.outbox && !a.transfer && !a.left))
+				return current
+			return current.map((a) => {
+				if (!a.outbox || a.transfer || a.left) return a
+				const entry = outbox.find((e) => e.id === a.outbox)
+				if (!entry) return seen.current.has(a.outbox) ? { ...a, left: true } : a
+				seen.current.add(a.outbox)
+				return entry.state.kind === 'delivering'
+					? { ...a, transfer: entry.state.transfer }
+					: a
+			})
+		})
+	}, [outbox])
 
 	const pick = useCallback(
 		async (kind: 'files' | 'media' | 'folder', add: boolean) => {
@@ -112,20 +143,28 @@ export function useSender(onExternal?: () => void) {
 
 	/**
 	 * Sends to every recipient as one transfer. The core puts offline
-	 * contacts in the Outbox instead; their entries are returned.
+	 * contacts in the Outbox instead; their entries are returned, and their
+	 * rows follow those entries.
 	 */
 	const send = useCallback(
 		async (recipients: Recipient[]): Promise<OutboxEntry[]> => {
 			setAttempts(recipients.map((recipient) => ({ recipient })))
 			try {
 				const { transfer, queued } = await client.send(items, recipients)
-				const waiting = new Set(queued.map((entry) => entry.contact))
-				const now = recipients.filter(
-					(r) => r.kind !== 'contact' || !waiting.has(r.id)
+				const waiting = new Map(
+					queued.map((entry) => [entry.contact, entry.id])
 				)
 				setAttempts(
-					transfer && now.length
-						? now.map((recipient) => ({ recipient, transfer }))
+					transfer || queued.length
+						? recipients.map((recipient) => {
+								const outbox =
+									recipient.kind === 'contact'
+										? waiting.get(recipient.id)
+										: undefined
+								return outbox
+									? { recipient, outbox }
+									: { recipient, transfer: transfer ?? undefined }
+							})
 						: null
 				)
 				return queued
