@@ -3035,6 +3035,50 @@ async fn one_send_reaches_two_contacts() {
     }
 }
 
+/// One Recipient that can't be reached fails only its own leg (#218).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_contact_fails_only_its_own_leg() {
+    let (mut a, mut b) = paired().await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    b.core.set_contact_trusted(&a.id(), true).unwrap();
+    a.core.set_contact_blocked(&c.id(), true).unwrap();
+    let b_id = b.id();
+    a.until(move |core: &Core| core.contacts().iter().any(|c| c.id == b_id && c.online))
+        .await;
+
+    let blocked = Recipient::Contact { id: c.id() };
+    let to = vec![Recipient::Contact { id: b.id() }, blocked.clone()];
+    let sent = a
+        .core
+        .send(vec![a.file("one.txt", b"for one")], to)
+        .await
+        .expect("the reachable Contact still gets it");
+    let sent = sent.transfer.unwrap();
+    let failed = a
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change:
+                    TransferChange::Recipient {
+                        recipient,
+                        state: RecipientState::Failed { .. },
+                    },
+            }) if *id == sent => Some(recipient.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(failed, blocked);
+    let got = b.incoming().await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.downloaded("one.txt"), b"for one");
+    assert_eq!(a.finished(&sent).await, TransferOutcome::Completed);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
 /// Nearby is for devices that aren't contacts: the receiver is asked, and
 /// nothing is saved until its user accepts.
 #[tokio::test(flavor = "multi_thread")]
