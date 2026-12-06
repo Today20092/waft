@@ -505,3 +505,12 @@ pub fn ask_permission(
 ) -> waft_core::Result<crate::permissions::Permissions> {
     call("askPermission", PermissionArgs { permission })
 }
+
+/// Starts the offline network; Android shows its permission dialog first.
+pub fn start_hotspot() -> waft_core::Result<crate::hotspot::Hotspot> {
+    call("startHotspot", ())
+}
+
+pub fn stop_hotspot() -> waft_core::Result<()> {
+    call::<serde_json::Value>("stopHotspot", ()).map(|_| ())
+}

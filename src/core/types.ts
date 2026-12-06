@@ -48,6 +48,7 @@ import type {
 	ExternalItems_Serialize,
 	HistoryEntry_Serialize,
 	Holding_Serialize,
+	Hotspot_Serialize,
 	NearbyDevice_Serialize,
 	OutboxEntry_Serialize,
 	PairRequest_Serialize,
@@ -67,6 +68,7 @@ export type SharedDevice = SharedDevice_Serialize
 export type ExternalItems = ExternalItems_Serialize
 export type HistoryEntry = HistoryEntry_Serialize
 export type Holding = Holding_Serialize
+export type Hotspot = Hotspot_Serialize
 export type NearbyDevice = NearbyDevice_Serialize
 export type OutboxEntry = OutboxEntry_Serialize
 export type PairRequest = PairRequest_Serialize

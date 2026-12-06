@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { useFeedback } from '@/components/sections/FeedbackSheet'
+import { OfflineNetworkSheet } from '@/components/sections/OfflineNetworkSheet'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
 	needsAttention,
@@ -32,7 +33,7 @@ import {
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
 import { folderLabel } from '@/lib/format'
-import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
+import { IS_ANDROID, IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
 
@@ -350,6 +351,7 @@ export function SettingsPage() {
 	const openAtLogin = useOpenAtLogin()
 	const openFeedback = useFeedback()
 	const [seeingUsage, setSeeingUsage] = useState(false)
+	const [offline, setOffline] = useState(false)
 
 	const patch = (value: SettingsPatch) =>
 		void client.patchSettings(value).catch((e) =>
@@ -425,6 +427,17 @@ export function SettingsPage() {
 			})),
 			onChange: (value) => patch({ discoverability: value as Discoverability }),
 		},
+		...(IS_ANDROID
+			? [
+					{
+						kind: 'value',
+						label: t('offline.setting'),
+						description: t('offline.settingHint'),
+						value: '',
+						onClick: () => setOffline(true),
+					} satisfies Setting,
+				]
+			: []),
 		{
 			kind: 'toggle',
 			label: t('settingsScreen.autoAccept'),
@@ -452,6 +465,12 @@ export function SettingsPage() {
 		<ScreenShell title={t('settingsScreen.title')} nav="settings">
 			<Group label={t('settingsScreen.receiving')}>
 				<SettingsList rows={receiving} />
+				{IS_ANDROID && (
+					<OfflineNetworkSheet
+						open={offline}
+						onClose={() => setOffline(false)}
+					/>
+				)}
 			</Group>
 			{/* Only while something is off: the app can't revoke a permission, only the system can. */}
 			{IS_TAURI && permissions && needsAttention(permissions) && (

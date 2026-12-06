@@ -88,6 +88,10 @@ export const commands = {
 	 *  the settings page, the UI checks again when it comes back.
 	 */
 	askPermission: (permission: Permission, options?: InvokeOptions) => typedError<Permissions_Serialize, CoreError>(__TAURI_INVOKE("ask_permission", { permission }, options)),
+	/**  Starts this phone's offline network, or returns the one already running. */
+	startHotspot: (options?: InvokeOptions) => typedError<Hotspot_Serialize, CoreError>(__TAURI_INVOKE("start_hotspot", undefined, options)),
+	/**  Stops this phone's offline network, if it runs. */
+	stopHotspot: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("stop_hotspot", undefined, options)),
 	/**
 	 *  Where the update stands, or `None` where this install isn't checked (Play,
 	 *  the App Store) and, on desktop, until the first check answers. Failing to
@@ -540,6 +544,24 @@ export type Holding_Serialize = {
 	 *  is paused until it is back. Its sends are kept.
 	 */
 	folderMissing: boolean,
+};
+
+export type Hotspot = Hotspot_Serialize | Hotspot_Deserialize;
+
+export type Hotspot_Deserialize = {
+	ssid: string,
+	/**  `None` for an open network. */
+	password?: string | null,
+	/**  WPA3 only, so the QR code says `SAE` instead of `WPA`. */
+	wpa3Only: boolean,
+};
+
+export type Hotspot_Serialize = {
+	ssid: string,
+	/**  `None` for an open network. */
+	password: string | null,
+	/**  WPA3 only, so the QR code says `SAE` instead of `WPA`. */
+	wpa3Only: boolean,
 };
 
 /**

@@ -24,6 +24,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -115,6 +116,12 @@ class PermissionArgs {
   permissions = [
     Permission(strings = ["android.permission.POST_NOTIFICATIONS"], alias = "notifications"),
     Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "localNetwork"),
+    // Hosting the offline network: Android 13+ asks for nearby Wi-Fi devices, older ones for location.
+    Permission(strings = ["android.permission.NEARBY_WIFI_DEVICES"], alias = "nearbyWifi"),
+    Permission(
+      strings = ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"],
+      alias = "location",
+    ),
   ]
 )
 class WaftPlugin(private val activity: Activity) : Plugin(activity) {
@@ -157,6 +164,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    hotspot?.close()
+    hotspot = null
     networkCallback?.let {
       activity.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
     }
@@ -802,6 +811,87 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     activity.startActivity(intent)
   }
 
+  /** The offline network this phone hosts, while it runs. */
+  private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
+
+  private val hotspotAlias get() = if (Build.VERSION.SDK_INT >= 33) "nearbyWifi" else "location"
+
+  /**
+   * Hosts a Wi-Fi network without internet (Android 8+), for two devices that
+   * share no network: the other one joins it from a QR code, and Nearby and
+   * direct transfers run over it. Resolves its name, password and security.
+   */
+  @Command
+  fun startHotspot(invoke: Invoke) {
+    if (Build.VERSION.SDK_INT < 26) return invoke.reject("This needs Android 8 or later.")
+    hotspot?.let { return invoke.resolve(hotspotInfo(it)) }
+    when (access(hotspotAlias)) {
+      "granted" -> openHotspot(invoke)
+      "ask" -> requestPermissionForAlias(hotspotAlias, invoke, "hotspotAnswered")
+      else -> {
+        openPermissionSettings(hotspotAlias)
+        invoke.reject(HOTSPOT_PERMISSION)
+      }
+    }
+  }
+
+  @PermissionCallback
+  private fun hotspotAnswered(invoke: Invoke) {
+    if (access(hotspotAlias) == "granted") openHotspot(invoke) else invoke.reject(HOTSPOT_PERMISSION)
+  }
+
+  private fun openHotspot(invoke: Invoke) {
+    val wifi = activity.applicationContext.getSystemService(WifiManager::class.java)
+    try {
+      wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+        override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+          hotspot = reservation
+          // Not the default network, so no callback fires: rebind iroh to the new interface.
+          networkChanged()
+          invoke.resolve(hotspotInfo(reservation))
+        }
+
+        // shortcut: the UI isn't told when Android or the user stops it; it finds out on the next start.
+        override fun onStopped() {
+          hotspot = null
+          networkChanged()
+        }
+
+        override fun onFailed(reason: Int) = invoke.reject(
+          if (reason == ERROR_INCOMPATIBLE_MODE) "Turn off this phone's hotspot or tethering, then try again."
+          else "Android couldn't start the network (error $reason)."
+        )
+      }, handler)
+    } catch (e: Exception) {
+      // Android 8 to 12 also want Location turned on.
+      invoke.reject(e.message ?: "Android couldn't start the network.")
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun hotspotInfo(reservation: WifiManager.LocalOnlyHotspotReservation) = JSObject().apply {
+    if (Build.VERSION.SDK_INT >= 30) {
+      val config = reservation.softApConfiguration
+      put("ssid", config.ssid)
+      put("password", config.passphrase)
+      // SoftApConfiguration.SECURITY_TYPE_WPA3_SAE: WPA3 only.
+      put("wpa3Only", config.securityType == 3)
+    } else {
+      val config = reservation.wifiConfiguration
+      put("ssid", config?.SSID?.removeSurrounding("\""))
+      put("password", config?.preSharedKey?.removeSurrounding("\""))
+      put("wpa3Only", false)
+    }
+  }
+
+  @Command
+  fun stopHotspot(invoke: Invoke) {
+    hotspot?.close()
+    hotspot = null
+    networkChanged()
+    invoke.resolve()
+  }
+
   /** The app's theme setting: "light", "dark" or "system". */
   private var theme = "system"
 
@@ -878,5 +968,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   companion object {
     /** Android 16+'s runtime permission for the local network. */
     const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+
+    const val HOTSPOT_PERMISSION = "Allow Waft to find nearby devices, then try again."
   }
 }

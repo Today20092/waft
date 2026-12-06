@@ -18,6 +18,8 @@
 
 **Nearby**: unpaired Waft and LocalSend devices on the same local network. Waft devices are found by mDNS, LocalSend devices by LocalSend's multicast announcements; both share one list.
 
+**Offline network**: a Wi-Fi network without internet that an Android phone hosts (`startLocalOnlyHotspot`), for devices that share no network. The other device joins it by scanning a Wi-Fi QR code with its camera; Nearby and direct transfers then run over it unchanged. In code: `start_hotspot`, `Hotspot`.
+
 **LocalSend device**: a Nearby device running LocalSend. It can send and receive, never be paired; its offers always ask. In code: `NearbyApp::LocalSend`.
 
 **Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN. LocalSend devices see this device, and can send to it, only with `everyone`.
