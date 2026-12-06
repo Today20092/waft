@@ -220,7 +220,21 @@ export const en = {
 	'dropFolder.hint':
 		'Choose a folder, and every file you save into it goes to {name} by itself.',
 	'dropFolder.add': 'Send files saved in a folder…',
-	'dropFolder.watching': 'New files saved here go to {name}.',
+	'dropFolder.upToDate': 'Up to date. New files saved here go to {name}.',
+	'dropFolder.sending': {
+		one: 'Sending {count} file',
+		other: 'Sending {count} files',
+	},
+	'dropFolder.holding': {
+		one: 'Waiting for {name}: your desktop is holding {count} file',
+		other: 'Waiting for {name}: your desktop is holding {count} files',
+	},
+	'dropFolder.paused': 'Paused. Files saved now go when you turn it back on.',
+	'dropFolder.sendLabel': 'Send files saved in {path}',
+	'dropFolder.sendingFile': 'Sending {file} to {name}',
+	'dropFolder.unsend': 'Unsend',
+	'dropFolder.unsendLabel': 'Don’t send {file}; it stays in the folder',
+	'dropFolder.unsendLate': '{file} had already gone.',
 	'dropFolder.remove': 'Remove',
 	'dropFolder.removeLabel': 'Stop sending files saved in {path}',
 	'dropFolder.declined': '{name} declined. Nothing is sent from here.',

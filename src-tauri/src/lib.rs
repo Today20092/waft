@@ -27,8 +27,9 @@ use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
     DropFolder, FileStorage, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice,
-    NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId, Questions, ReceiveSink,
-    Recipient, SendItem, Sent, Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
+    NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId, PendingDropFile, Questions,
+    ReceiveSink, Recipient, SendItem, Sent, Settings, SettingsPatch, TransferId, TransferStatus,
+    UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -242,6 +243,24 @@ fn resume_drop_folder(core: CoreState<'_>, id: String) -> Result<()> {
 #[specta::specta]
 fn stop_drop_folder(core: CoreState<'_>, contact: ContactId, id: String) -> Result<()> {
     core.stop_drop_folder(&contact, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn set_drop_folder_paused(core: CoreState<'_>, id: String, paused: bool) -> Result<()> {
+    core.set_drop_folder_paused(&id, paused)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn list_drop_folder_pending(core: CoreState<'_>) -> Vec<PendingDropFile> {
+    core.drop_folder_pending()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn unsend_drop_file(core: CoreState<'_>, folder: String, path: String) -> Result<()> {
+    core.unsend_drop_file(&folder, &path)
 }
 
 #[tauri::command]
@@ -480,6 +499,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             remove_drop_folder,
             resume_drop_folder,
             stop_drop_folder,
+            set_drop_folder_paused,
+            list_drop_folder_pending,
+            unsend_drop_file,
             accept_offer_into,
             resend,
             pick_files,

@@ -12,6 +12,7 @@ export {
 	useClient,
 	useContacts,
 	useCoreEvents,
+	useDropFolderPending,
 	useDropFolders,
 	useHistory,
 	useMyDevice,

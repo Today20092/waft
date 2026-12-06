@@ -41,7 +41,7 @@ use tokio::sync::broadcast;
 
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
-pub use drop_folder::{AcceptedDropFolder, DropFolder};
+pub use drop_folder::{AcceptedDropFolder, DropFolder, PendingDropFile};
 pub use error::{CoreError, Result};
 pub use event::{CoreEvent, Questions};
 pub use held::{HeldFor, HeldSend, Holding};
@@ -501,6 +501,23 @@ impl Core {
     pub fn resume_drop_folder(&self, id: &str) -> Result<()> {
         let _rt = self.rt();
         self.inner.drop_folders.set_declined(id, false)
+    }
+
+    /// Pauses or resumes sending from a Drop folder; files saved while paused
+    /// go once it resumes.
+    pub fn set_drop_folder_paused(&self, id: &str, paused: bool) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.drop_folders.set_paused(id, paused)
+    }
+
+    /// New files waiting a moment before they go (#161).
+    pub fn drop_folder_pending(&self) -> Vec<PendingDropFile> {
+        self.inner.drop_folders.pending()
+    }
+
+    /// Skips a waiting file: it stays in the folder, and goes only if edited later.
+    pub fn unsend_drop_file(&self, folder: &str, path: &str) -> Result<()> {
+        self.inner.drop_folders.unsend(folder, path)
     }
 
     /// Stops accepting `contact`'s Drop folder `id` (from its

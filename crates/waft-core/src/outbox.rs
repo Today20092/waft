@@ -526,8 +526,8 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             }
         }
         for entry in this.outbox.due(&online) {
-            // A no paused its Drop folder: kept until the sender tries again.
-            if (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_declined(id)) {
+            // A no or Pause stopped its Drop folder: kept until it resumes.
+            if (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id)) {
                 continue;
             }
             let came_back = !online_before.contains(&entry.contact) || returned.contains(&entry.id);

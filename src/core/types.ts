@@ -26,6 +26,7 @@ export type {
 	OutboxState,
 	PairRequestId,
 	PairWaiting,
+	PendingDropFile,
 	Permission,
 	ReceiveConflict,
 	ReceiveSink,

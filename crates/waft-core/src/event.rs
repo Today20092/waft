@@ -5,7 +5,7 @@ use specta::Type;
 use tokio::sync::broadcast;
 
 use crate::contacts::Contact;
-use crate::drop_folder::DropFolder;
+use crate::drop_folder::{DropFolder, PendingDropFile};
 use crate::held::HeldSend;
 use crate::history::HistoryEntry;
 use crate::nearby::{NearbyDevice, NearbyUnavailable};
@@ -41,6 +41,9 @@ pub enum CoreEvent {
     NearbyUnavailable(Option<NearbyUnavailable>),
     Outbox(Vec<OutboxEntry>),
     DropFolders(Vec<DropFolder>),
+    /// New Drop folder files waiting a moment before they go, which
+    /// `unsend_drop_file` can still skip.
+    DropFolderPending(Vec<PendingDropFile>),
     History(Vec<HistoryEntry>),
     Settings(Settings),
     /// What this device holds for others changed: admitted, delivered,
