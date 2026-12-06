@@ -14,6 +14,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::Inner;
 use crate::contacts::ContactId;
+use crate::drop_folder::DropFolders;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
@@ -113,13 +114,19 @@ pub(crate) struct Outbox {
     storage: Arc<dyn Storage>,
     events: EventBus,
     entries: Mutex<Vec<OutboxEntry>>,
+    /// Told of every change, for each folder's status.
+    drop_folders: Arc<DropFolders>,
     /// Failed connections in a row per queued entry. Not saved: after a
     /// restart the count starts again.
     misses: Mutex<HashMap<OutboxId, u8>>,
 }
 
 impl Outbox {
-    pub(crate) fn load(storage: Arc<dyn Storage>, events: EventBus) -> Self {
+    pub(crate) fn load(
+        storage: Arc<dyn Storage>,
+        events: EventBus,
+        drop_folders: Arc<DropFolders>,
+    ) -> Self {
         let mut entries: Vec<OutboxEntry> = load_json(storage.as_ref(), KEY);
         // A delivery interrupted by a restart goes back to the queue.
         for entry in &mut entries {
@@ -130,9 +137,11 @@ impl Outbox {
                 entry.waiting_since_ms = entry.created_at_ms;
             }
         }
+        drop_folders.outbox_changed(&entries);
         Self {
             storage,
             events,
+            drop_folders,
             entries: Mutex::new(entries),
             misses: Mutex::default(),
         }
@@ -356,6 +365,7 @@ impl Outbox {
         *entries = next.clone();
         drop(entries);
         lock(&self.misses).retain(|id, _| next.iter().any(|e| &e.id == id));
+        self.drop_folders.outbox_changed(&next);
         self.events.emit(CoreEvent::Outbox(next));
         Ok(())
     }
@@ -584,6 +594,13 @@ mod tests {
     use crate::transfer::{ItemSource, TransferEvent};
     use crate::{Contact, Core, DeviceKind, Discoverability, Notification, Platform};
 
+    fn no_folders() -> Arc<DropFolders> {
+        Arc::new(DropFolders::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+        ))
+    }
+
     /// Counts how often the core reads an item, which it does once per import.
     #[derive(Default)]
     struct CountingPlatform {
@@ -793,12 +810,12 @@ mod tests {
     #[test]
     fn enqueue_persists_and_cancel_removes() {
         let storage = Arc::new(MemoryStorage::default());
-        let outbox = Outbox::load(storage.clone(), EventBus::new());
+        let outbox = Outbox::load(storage.clone(), EventBus::new(), no_folders());
         let entry = outbox
             .enqueue(ContactId("c".into()), vec![item()], None)
             .unwrap();
         assert_eq!(
-            Outbox::load(storage.clone(), EventBus::new()).list(),
+            Outbox::load(storage.clone(), EventBus::new(), no_folders()).list(),
             vec![entry.clone()]
         );
         assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
@@ -806,10 +823,47 @@ mod tests {
         assert!(outbox.cancel(&entry.id).is_err());
     }
 
+    /// A Drop folder says what the Outbox holds for it, and that it is paused.
+    #[test]
+    fn drop_folder_status_follows_the_outbox() {
+        use crate::drop_folder::{DropFolder, DropFolderStatus};
+        let storage = Arc::new(MemoryStorage::default());
+        let folder = DropFolder {
+            id: "f".into(),
+            path: "Scans".into(),
+            contact: ContactId("c".into()),
+            declined: false,
+            paused: false,
+            status: DropFolderStatus::UpToDate,
+        };
+        save_json(storage.as_ref(), "drop_folders", &vec![folder]).unwrap();
+        let folders = Arc::new(DropFolders::load(storage.clone(), EventBus::new()));
+        let status = || folders.list()[0].status;
+        let outbox = Outbox::load(storage, EventBus::new(), folders.clone());
+        assert_eq!(status(), DropFolderStatus::UpToDate);
+
+        let entry = (outbox.enqueue(
+            ContactId("c".into()),
+            vec![item(), item()],
+            Some("f".into()),
+        ))
+        .unwrap();
+        assert_eq!(status(), DropFolderStatus::Holding { count: 2 });
+        folders.set_paused("f", true).unwrap();
+        assert_eq!(status(), DropFolderStatus::Paused);
+        folders.set_paused("f", false).unwrap();
+        outbox.cancel(&entry.id).unwrap();
+        assert_eq!(status(), DropFolderStatus::UpToDate);
+    }
+
     /// Kept twice, a send closes once: when delivered, or when both copies ended.
     #[test]
     fn a_send_kept_twice_ends_once() {
-        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let outbox = Outbox::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+            no_folders(),
+        );
         let held = || OutboxState::Held {
             holder: ContactId("h1".into()),
             holder_name: "One".into(),
@@ -881,7 +935,11 @@ mod tests {
     /// failure, or a success, starts the count again (#162).
     #[test]
     fn failed_connections_in_a_row_make_an_entry_unreachable() {
-        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let outbox = Outbox::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+            no_folders(),
+        );
         let entry = outbox
             .enqueue(ContactId("c".into()), vec![item()], None)
             .unwrap();
@@ -911,13 +969,21 @@ mod tests {
 
     #[test]
     fn rejects_empty_sends() {
-        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let outbox = Outbox::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+            no_folders(),
+        );
         assert!(outbox.enqueue(ContactId("c".into()), vec![], None).is_err());
     }
 
     #[test]
     fn goes_stale_after_a_week_until_kept() {
-        let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+        let outbox = Outbox::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+            no_folders(),
+        );
         let c = ContactId("c".into());
         let entry = outbox.enqueue(c.clone(), vec![item()], None).unwrap();
         outbox
@@ -938,7 +1004,11 @@ mod tests {
             TransferOutcome::Failed { error: declined() },
             TransferOutcome::Cancelled,
         ] {
-            let outbox = Outbox::load(Arc::new(MemoryStorage::default()), EventBus::new());
+            let outbox = Outbox::load(
+                Arc::new(MemoryStorage::default()),
+                EventBus::new(),
+                no_folders(),
+            );
             let entry = outbox
                 .enqueue(ContactId("c".into()), vec![item()], None)
                 .unwrap();
@@ -957,7 +1027,7 @@ mod tests {
     #[test]
     fn a_restart_requeues_deliveries_and_a_failure_retries() {
         let storage = Arc::new(MemoryStorage::default());
-        let outbox = Outbox::load(storage.clone(), EventBus::new());
+        let outbox = Outbox::load(storage.clone(), EventBus::new(), no_folders());
         let entry = outbox
             .enqueue(ContactId("c".into()), vec![item()], None)
             .unwrap();
@@ -968,7 +1038,7 @@ mod tests {
                 transfer: t.clone(),
             },
         );
-        let reloaded = Outbox::load(storage, EventBus::new());
+        let reloaded = Outbox::load(storage, EventBus::new(), no_folders());
         assert_eq!(reloaded.list()[0].state, OutboxState::Queued);
 
         let failed = TransferOutcome::Failed {

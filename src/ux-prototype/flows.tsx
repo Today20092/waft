@@ -1581,7 +1581,13 @@ export const flows: Flow[] = [
 					<ScreenShell title="Sara" nav="contacts">
 						<DropFolderSection
 							name="Sara"
-							folders={[{ id: 'scans', path: '~/Documents/Scans' }]}
+							folders={[
+								{
+									id: 'scans',
+									path: '~/Documents/Scans',
+									status: { kind: 'upToDate' },
+								},
+							]}
 							onAdd={() => {}}
 							onRemove={() => {}}
 							onResume={() => {}}
@@ -1601,20 +1607,7 @@ export const flows: Flow[] = [
 								{
 									id: 'scans',
 									path: '~/Documents/Scans',
-									pending: [
-										{
-											path: '~/Documents/Scans/report.pdf',
-											name: 'report.pdf',
-										},
-										{
-											path: '~/Documents/Scans/receipt.jpg',
-											name: 'receipt.jpg',
-										},
-										{
-											path: '~/Documents/Scans/invoice.pdf',
-											name: 'invoice.pdf',
-										},
-									],
+									status: { kind: 'sending', count: 3 },
 								},
 							]}
 							onAdd={() => {}}
@@ -1633,7 +1626,11 @@ export const flows: Flow[] = [
 						<DropFolderSection
 							name="Sara"
 							folders={[
-								{ id: 'scans', path: '~/Documents/Scans', paused: true },
+								{
+									id: 'scans',
+									path: '~/Documents/Scans',
+									status: { kind: 'paused' },
+								},
 							]}
 							onAdd={() => {}}
 							onRemove={() => {}}
@@ -1650,7 +1647,13 @@ export const flows: Flow[] = [
 					<ScreenShell title="Sara" nav="contacts">
 						<DropFolderSection
 							name="Sara"
-							folders={[{ id: 'scans', path: '~/Documents/Scans', holding: 3 }]}
+							folders={[
+								{
+									id: 'scans',
+									path: '~/Documents/Scans',
+									status: { kind: 'holding', count: 3 },
+								},
+							]}
 							onAdd={() => {}}
 							onRemove={() => {}}
 							onResume={() => {}}
@@ -1667,7 +1670,11 @@ export const flows: Flow[] = [
 						<DropFolderSection
 							name="Sara"
 							folders={[
-								{ id: 'scans', path: '~/Documents/Scans', declined: true },
+								{
+									id: 'scans',
+									path: '~/Documents/Scans',
+									status: { kind: 'declined' },
+								},
 							]}
 							onAdd={() => {}}
 							onRemove={() => {}}

@@ -2,6 +2,7 @@ import { FolderSimpleIcon } from '@phosphor-icons/react'
 import { type ReactNode, useId } from 'react'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
+import type { DropFolder } from '@/core'
 import { useTranslation } from '@/i18n'
 
 /** A titled card on a contact's page. */
@@ -78,27 +79,24 @@ function RowButton({
 }
 
 /** A Drop folder as its contact's page shows it. */
-export type DropFolderView = {
-	id: string
-	path: string
-	declined?: boolean
-	paused?: boolean
-	/** New files waiting a moment before they go, which Unsend can skip. */
-	pending?: { path: string; name: string }[]
-	/** Files the Outbox keeps here until the receiver is back. */
-	holding?: number
-}
+export type DropFolderView = Pick<DropFolder, 'id' | 'path' | 'status'>
 
-/** The folder's state in plain words, most pressing first. */
+/** The folder's status, which the core works out, in plain words. */
 function useStatus(name: string) {
 	const { t } = useTranslation()
-	return (f: DropFolderView) => {
-		if (f.declined) return t('dropFolder.declined', { name })
-		if (f.paused) return t('dropFolder.paused')
-		if (f.pending?.length)
-			return t('dropFolder.sending', { count: f.pending.length })
-		if (f.holding) return t('dropFolder.holding', { name, count: f.holding })
-		return t('dropFolder.upToDate', { name })
+	return ({ status }: DropFolderView) => {
+		switch (status.kind) {
+			case 'declined':
+				return t('dropFolder.declined', { name })
+			case 'paused':
+				return t('dropFolder.paused')
+			case 'sending':
+				return t('dropFolder.sending', { count: status.count })
+			case 'holding':
+				return t('dropFolder.holding', { name, count: status.count })
+			case 'upToDate':
+				return t('dropFolder.upToDate', { name })
+		}
 	}
 }
 
@@ -130,7 +128,7 @@ export function DropFolderSection({
 				<ul className="m-0 flex list-none flex-col gap-3 p-0">
 					{folders.map((f) => (
 						<FolderRow key={f.id} label={f.path} detail={status(f)} live>
-							{f.declined ? (
+							{f.status.kind === 'declined' ? (
 								<RowButton
 									label={t('dropFolder.resumeLabel', { name, path: f.path })}
 									onClick={() => onResume(f.id)}
@@ -140,7 +138,7 @@ export function DropFolderSection({
 							) : (
 								<>
 									<Switch
-										checked={!f.paused}
+										checked={f.status.kind !== 'paused'}
 										onCheckedChange={(on) => onPause(f.id, !on)}
 										aria-label={t('dropFolder.sendLabel', { path: f.path })}
 									/>
