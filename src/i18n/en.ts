@@ -544,4 +544,23 @@ export const en = {
 	'usage.anonymous': "No names, files, contacts or ID. Can't be linked to you.",
 	'usage.exact': 'The exact message',
 	'usage.privacy': 'Privacy policy',
+	'offline.setting': 'Send without Wi-Fi',
+	'offline.settingHint':
+		'Make a Wi-Fi network on this phone for a device beside you.',
+	'offline.open': 'No Wi-Fi? Make a network here',
+	'offline.title': 'Send without Wi-Fi',
+	'offline.description':
+		'This phone makes its own Wi-Fi network. It needs no internet or mobile data.',
+	'offline.step1': 'Start the network here.',
+	'offline.step2': 'Scan the code with the other device’s camera to join it.',
+	'offline.step3': 'Open Waft on both and send as usual.',
+	'offline.start': 'Start network',
+	'offline.stop': 'Stop network',
+	'offline.failed': 'Couldn’t start the network',
+	'offline.scan': 'Scan with the other device’s camera to join.',
+	'offline.qrLabel': 'QR code to join the Wi-Fi network {name}',
+	'offline.name': 'Network',
+	'offline.password': 'Password',
+	'offline.then':
+		'Once it’s joined, it shows in Nearby. The network stays on until you stop it.',
 } as const satisfies Record<string, string | { one: string; other: string }>

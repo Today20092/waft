@@ -1,5 +1,8 @@
+import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
+import { IS_ANDROID } from '@/lib/platform'
+import { OfflineNetworkSheet } from './OfflineNetworkSheet'
 import { StatusNotice } from './StatusNotice'
 
 type Action = { label: string; onClick: () => void }
@@ -25,6 +28,7 @@ export function NearbyFallback({
 	secondary?: Action
 }) {
 	const { t } = useTranslation()
+	const [offline, setOffline] = useState(false)
 	const reasons = [
 		t('contacts.add.nearbyReasonWifi'),
 		t('contacts.add.nearbyReasonOpen'),
@@ -69,7 +73,16 @@ export function NearbyFallback({
 						{secondary.label}
 					</Button>
 				)}
+				{/* No shared Wi-Fi at all: an Android phone can make one. */}
+				{IS_ANDROID && (
+					<Button variant="ghost" onClick={() => setOffline(true)}>
+						{t('offline.open')}
+					</Button>
+				)}
 			</div>
+			{IS_ANDROID && (
+				<OfflineNetworkSheet open={offline} onClose={() => setOffline(false)} />
+			)}
 		</div>
 	)
 }

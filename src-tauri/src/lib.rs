@@ -7,6 +7,7 @@ mod autostart;
 mod crash;
 mod external;
 mod firewall;
+mod hotspot;
 #[cfg(target_os = "ios")]
 mod ios;
 mod notification_text;
@@ -475,6 +476,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             firewall::open_firewall_settings,
             permissions::permissions,
             permissions::ask_permission,
+            hotspot::start_hotspot,
+            hotspot::stop_hotspot,
             updater::check_for_update,
             updater::install_update,
             autostart::open_at_login,
