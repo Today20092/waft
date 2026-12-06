@@ -10,7 +10,7 @@ import {
 	QrCodeIcon,
 	WifiHighIcon,
 } from '@phosphor-icons/react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
 import { CodeCompare } from '@/components/sections/CodeCompare'
@@ -20,6 +20,7 @@ import { DevicesMap } from '@/components/sections/DevicesMap'
 import { DropFolderSection } from '@/components/sections/DropFolderSection'
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
+import { FaceStudio } from '@/components/sections/FaceStudio'
 import { HistoryList } from '@/components/sections/HistoryList'
 import { NearbyFallback } from '@/components/sections/NearbyFallback'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
@@ -33,7 +34,12 @@ import { Waiting } from '@/components/sections/Waiting'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import {
+	WaftlingFace,
+	type WaftlingHandle,
+} from '@/components/waftling/Waftling'
 import type { Contact as CoreContact } from '@/core'
+import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
 
 export interface State {
 	id: string
@@ -219,6 +225,36 @@ const sendWithUndo = (
 )
 
 // ---------- flows ----------
+/** The face picker's Character tab, inline: the real one is a modal drawer. */
+function StudioPreview({ start = DEFAULT_RECIPE }: { start?: Recipe }) {
+	const [recipe, setRecipe] = useState(start)
+	const live = useRef<WaftlingHandle>(null)
+	return (
+		<SheetPreview title="Pick a face" behind={sendIdle}>
+			<div className="flex justify-center">
+				<WaftlingFace
+					ref={live}
+					recipe={recipe}
+					interactive
+					label="Preview"
+					className="size-28 shadow-lg ring-4 ring-background"
+				/>
+			</div>
+			<div className="-mx-5 overflow-y-auto px-5">
+				<div className="px-1">
+					<FaceStudio
+						recipe={recipe}
+						onChange={setRecipe}
+						onPlay={(m) =>
+							m === 'hop' ? live.current?.hop() : live.current?.react(m)
+						}
+					/>
+				</div>
+			</div>
+		</SheetPreview>
+	)
+}
+
 export const flows: Flow[] = [
 	{
 		id: 'send',
@@ -1590,6 +1626,60 @@ export const flows: Flow[] = [
 							</div>
 						</StatusNotice>
 					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'face',
+		title: 'Make my face',
+		quote: 'I want a face that feels like mine, without spending ages on it.',
+		decisions: [
+			[
+				'Ready-made faces to start from.',
+				'Tap one',
+				'Shuffle again, or tap another.',
+			],
+			[
+				'Each part shown on my own character.',
+				'Tap a body, eyes, mouth or extra',
+				'Tap the old one back.',
+			],
+			[
+				'How each feel moves, drawn as its curve.',
+				'Tap a feel; the preview hops',
+				'Tap another feel.',
+			],
+			[
+				'What each reaction is for.',
+				'Play it on the preview',
+				'Turn reactions off.',
+			],
+		],
+		counts: {
+			today: 'Pick an emoji, then a colour: 2 taps.',
+			proposed: 'Tap a ready face, Save: 2 taps.',
+		},
+		gaps: [
+			'Do people find Motion, or stop at Look?',
+			'Is 3D too heavy on older phones?',
+		],
+		states: [
+			{ id: 'studio', label: 'Character studio', screen: <StudioPreview /> },
+			{
+				id: 'studio-3d',
+				label: 'Character studio in 3D',
+				screen: (
+					<StudioPreview
+						start={{
+							...DEFAULT_RECIPE,
+							style: '3d',
+							body: 'mochi',
+							color: 'mint',
+							extra: 'headphones',
+							sky: 'lagoon',
+						}}
+					/>
 				),
 			},
 		],
