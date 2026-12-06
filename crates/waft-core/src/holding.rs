@@ -576,6 +576,8 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         if this.node.endpoint.is_closed() {
             return;
         }
+        // The first tick fires at once, so these also run at startup.
+        crate::transfer::store::sweep_partials(&this.node.inbox).await;
         this.sweep_held().await;
         let contacts = this.contacts.list();
         let online_now: Vec<String> = contacts
