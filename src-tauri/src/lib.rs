@@ -414,11 +414,6 @@ fn take_external_link() -> Option<String> {
     link
 }
 
-/// Android keeps a foreground service while this device should stay reachable.
-fn wants_presence(core: &Core) -> bool {
-    !core.contacts().is_empty() || core.settings().discoverability == Discoverability::Everyone
-}
-
 /// The command and event list. The wasm build mirrors these names in
 /// `crates/waft-web/src/lib.rs`.
 fn specta_builder() -> Builder<tauri::Wry> {
@@ -657,7 +652,7 @@ pub fn run() {
                 #[cfg(mobile)]
                 Err(err) => return Err(err.into()),
             };
-            platform.set_presence(wants_presence(&core));
+            platform.set_presence(core.wants_presence());
             usage::spawn(core.clone());
             #[cfg(desktop)]
             updater::spawn(app.handle().clone(), core.clone());
@@ -686,7 +681,7 @@ pub fn run() {
                     match events.recv().await {
                         Ok(event) => {
                             if matches!(event, CoreEvent::Contacts(_) | CoreEvent::Settings(_)) {
-                                platform.set_presence(wants_presence(&watched));
+                                platform.set_presence(watched.wants_presence());
                             }
                             #[cfg(target_os = "android")]
                             if let CoreEvent::Settings(settings) = &event {
