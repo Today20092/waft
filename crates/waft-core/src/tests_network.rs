@@ -2030,7 +2030,7 @@ async fn an_offline_contact_with_a_push_id_is_woken_once_per_window() {
     crate::outbox::TEST_RETRY_TICK.set(Duration::from_millis(200));
     let mut a = Device::start("Alpha").await;
     *a.platform.push.lock().unwrap() = Some(PUSH.into());
-    let mut b = Device::start("Bravo").await;
+    let b = Device::start("Bravo").await;
     pair(&mut a, &b).await;
     let (a_id, b_id) = (a.id(), b.id());
     let push_of_a = |core: &Core| {
