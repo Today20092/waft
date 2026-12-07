@@ -71,7 +71,13 @@ export function DeclinedOffer({
 					title: request.title,
 				})}
 			</p>
-			<Button size="lg" className="rounded-full" autoFocus onClick={onUndo}>
+			<Button
+				size="lg"
+				className="rounded-full"
+				autoFocus
+				data-tap
+				onClick={onUndo}
+			>
 				{t('incomingRequest.undo')}
 			</Button>
 		</div>
@@ -191,13 +197,14 @@ export function IncomingRequestSheet({
 						<Button
 							size="lg"
 							variant="secondary"
+							data-tap
 							onClick={() => respond(false)}
 						>
 							{invite?.insteadOf
 								? t('incomingRequest.leaveIt')
 								: t('receiver.declineInvite')}
 						</Button>
-						<Button size="lg" onClick={() => respond(true)}>
+						<Button size="lg" data-tap onClick={() => respond(true)}>
 							{invite?.insteadOf
 								? t('incomingRequest.takeHere')
 								: t('receiver.acceptInvite')}

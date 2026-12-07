@@ -2,7 +2,7 @@
 // Only the Android and iOS apps compile the plugin in, so nothing else loads it.
 import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
-export type Haptic = 'success' | 'warning' | 'error' | 'impact'
+export type Haptic = 'success' | 'warning' | 'error' | 'impact' | 'selection'
 
 /** One send to five recipients can finish five times: buzz once. */
 const REPEAT_MS = 100
@@ -21,7 +21,9 @@ export function buzz(haptic: Haptic): void {
 		.then((h) =>
 			haptic === 'impact'
 				? h.impactFeedback('medium')
-				: h.notificationFeedback(haptic)
+				: haptic === 'selection'
+					? h.selectionFeedback()
+					: h.notificationFeedback(haptic)
 		)
 		// A phone without a vibrator just stays still.
 		.catch(() => {})

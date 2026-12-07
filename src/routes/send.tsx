@@ -661,6 +661,7 @@ export function SendPage() {
 							<Button
 								size="lg"
 								disabled={!picked.length}
+								data-tap
 								onClick={() => send(picked)}
 							>
 								<TextMorph as="span">{sendLabel}</TextMorph>
