@@ -687,9 +687,14 @@ pub fn run() {
     #[cfg(desktop)]
     let app = match separate_dir {
         Some(_) => app,
-        // A second launch focuses the running window instead.
-        None => app.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            tray::show_window(app)
+        // A second launch focuses the running window instead, and hands over
+        // what it was opened with ("Send with Waft" in Explorer).
+        None => app.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            tray::show_window(app);
+            external::open_paths(
+                app,
+                external::paths_from_args(args, std::path::Path::new(&cwd)),
+            );
         })),
     };
     let app = app
@@ -718,6 +723,13 @@ pub fn run() {
         })
         .setup(move |app| {
             builder.mount_events(app);
+            #[cfg(desktop)]
+            if let Ok(cwd) = std::env::current_dir() {
+                external::open_paths(
+                    app.handle(),
+                    external::paths_from_args(std::env::args(), &cwd),
+                );
+            }
             let separate = separate_dir.is_some();
             let data_dir = match separate_dir {
                 Some(dir) => dir,
@@ -874,7 +886,11 @@ pub fn run() {
                 ios::attach(core.clone());
                 ios::set_theme(core.settings().theme);
             }
+            #[cfg(desktop)]
+            let started = core.clone();
             app.manage(core);
+            #[cfg(desktop)]
+            external::core_started(app.handle(), started);
             Ok(())
         })
         .build(tauri::generate_context!())

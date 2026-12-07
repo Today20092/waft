@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Send with Waft" in Explorer's right-click menu, for files and folders.
+     The same keys as the NSIS installer's hooks.nsh; uninstalling removes them. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="SendWithWaft" Guid="6F0F3E1C-3B0B-4C55-9E1A-2A7F5B8D4C21">
+        <RegistryKey Root="HKMU" Key="Software\Classes\*\shell\Waft">
+          <RegistryValue Type="string" Value="Send with Waft" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLDIR]waft.exe&quot;,0" />
+          <RegistryValue Name="MultiSelectModel" Type="string" Value="Player" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]waft.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\Directory\shell\Waft">
+          <RegistryValue Type="string" Value="Send with Waft" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLDIR]waft.exe&quot;,0" />
+          <RegistryValue Name="MultiSelectModel" Type="string" Value="Player" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]waft.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>
