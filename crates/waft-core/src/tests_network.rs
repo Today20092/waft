@@ -5871,3 +5871,49 @@ async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
+
+/// Connections each step opens, summed over both devices. Every new QUIC
+/// connection costs a handshake (at least one round trip), so these counts are
+/// what `pnpm bench counts` holds to a budget (bench/budgets.json).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "pnpm bench counts runs it"]
+async fn bench_counts() {
+    let opened = |devices: &[&Device]| -> u64 {
+        devices
+            .iter()
+            .map(|d| {
+                d.core
+                    .inner
+                    .node
+                    .endpoint
+                    .metrics()
+                    .socket
+                    .num_conns_opened
+                    .get()
+            })
+            .sum()
+    };
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    pair(&mut a, &b).await;
+    let pair_conns = opened(&[&a, &b]);
+
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let item = b.file("hello.txt", b"hello");
+    let sent = b
+        .core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    let send_conns = opened(&[&a, &b]) - pair_conns;
+
+    println!(
+        "BENCH {}",
+        serde_json::json!({ "counts.pair.connections": pair_conns, "counts.send.connections": send_conns })
+    );
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}

@@ -50,6 +50,7 @@ jobs:
             updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           pnpm tauri build --target universal-apple-darwin --bundles app,dmg "${updater[@]}"
+      - run: pnpm bench desktop
       - name: Check and launch the app
         run: bash scripts/smoke-macos.sh target/universal-apple-darwin/release/bundle/dmg/*.dmg
       - uses: actions/upload-artifact@v4
@@ -92,6 +93,7 @@ jobs:
             updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           pnpm tauri build --bundles appimage,deb "${updater[@]}"
+      - run: pnpm bench desktop
       - name: Install the .deb
         run: |
           sudo apt-get install -y ./target/release/bundle/deb/*.deb xvfb dbus gnome-keyring libsecret-tools

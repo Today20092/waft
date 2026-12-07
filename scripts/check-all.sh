@@ -18,6 +18,9 @@ step() { printf '\n== %s\n' "$*"; "$@"; }
 step pnpm lint
 step pnpm typecheck
 step pnpm test
+# Size and connection budgets (bench/budgets.json); CI also checks wasm, desktop and android after building them.
+step pnpm build
+step pnpm bench web counts
 # Needs Chromium once: pnpm exec playwright install chromium.
 step pnpm e2e:gallery
 # The transfer test needs a fresh browser core (an old public/wasm tests old code), so build it, then delete the output.

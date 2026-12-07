@@ -1,7 +1,7 @@
 // Builds the browser core into public/wasm, where the web app loads it from.
 // `--dev` skips optimisation for a faster first build.
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const dev = process.argv.includes('--dev')
@@ -56,3 +56,5 @@ run(bindgen, [
 	'public/wasm',
 	join(targetDir, target, dev ? 'debug' : 'release', 'waft_web.wasm'),
 ])
+// pnpm bench measures only a release build.
+writeFileSync('public/wasm/profile.txt', dev ? 'dev' : 'release')
