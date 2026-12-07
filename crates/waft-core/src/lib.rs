@@ -113,8 +113,6 @@ pub(crate) struct Inner {
     outbox: outbox::Outbox,
     drop_folders: Arc<drop_folder::DropFolders>,
     usage: usage::Usage,
-    /// Wakes the holding loop: a send arrived or ended.
-    hold_wake: Arc<tokio::sync::Notify>,
     /// Holding work running now: sealing and handing off, pulling, delivering.
     hold_work: Arc<std::sync::atomic::AtomicUsize>,
     /// Devices a send can't connect to, though presence still shows them online.
@@ -151,7 +149,14 @@ impl Core {
             group: my_devices::Group::load(storage.clone(), &contacts),
             contacts,
             settings,
-            held: held::HeldStore::load(storage.clone(), events.clone()),
+            held: held::HeldStore::load(
+                storage.clone(),
+                events.clone(),
+                platform.clone(),
+                node.store.clone(),
+                node.store_dir.clone(),
+                node.held_missing,
+            ),
             transfers,
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
@@ -162,7 +167,6 @@ impl Core {
             usage: usage::Usage::load(storage.clone()),
             outbox: outbox::Outbox::load(storage, events.clone(), drop_folders.clone()),
             drop_folders,
-            hold_wake: Arc::default(),
             hold_work: Arc::default(),
             #[cfg(test)]
             cut_off: std::sync::Mutex::default(),
@@ -422,7 +426,10 @@ impl Core {
         self.inner.leave_my_device(id)?;
         self.inner.contacts.forget(id)?;
         self.inner.drop_peer(id);
-        self.inner.drop_held_device(&id.0);
+        let removed = Some(wire::HeldOutcome::Removed);
+        self.inner
+            .held
+            .end_soon(held::Which::Device(&id.0), removed);
         self.inner.drop_folders.forget_contact(id)
     }
 
@@ -624,26 +631,14 @@ impl Core {
 
     /// What this device holds for others, and the storage limit's ceiling.
     pub async fn holding(&self) -> Holding {
-        self.inner.sweep_held().await;
-        let max = self.inner.holder_max();
-        Holding {
-            available: max.is_some(),
-            items: self.inner.held.list(),
-            used_bytes: self.inner.held.used(),
-            max_limit_bytes: max.filter(|m| *m != u64::MAX),
-            folder_missing: self.inner.node.held_missing,
-        }
+        self.inner.held.holding().await
     }
 
     /// Drops one held send; its data goes with it, and its sender hears
     /// "Not delivered: the holder removed it".
     pub async fn drop_held(&self, id: String) -> Result<()> {
-        let removed = self.inner.held.drop_one(&id)?;
-        self.inner
-            .held
-            .tell(&removed, wire::HeldOutcome::Removed, &[]);
-        self.inner.hold_wake.notify_one();
-        held::release(&self.inner.node.store, &removed).await;
+        let removed = Some(wire::HeldOutcome::Removed);
+        self.inner.held.end(held::Which::Id(&id), removed).await?;
         Ok(())
     }
 
@@ -651,65 +646,16 @@ impl Core {
     /// into a store there and records the folder. The shell restarts the app
     /// to use it. Refused when the drive lacks room for what is held.
     pub async fn move_held_dir(&self, dir: Option<String>) -> Result<()> {
-        let inner = &self.inner;
-        if inner.holder_max().is_none() {
-            return Err(CoreError::invalid("only desktops can hold sends"));
+        if self.inner.held.move_to(dir.as_deref()).await? {
+            self.inner.settings.set_held_dir(dir)?;
         }
-        let data = inner
-            .platform
-            .data_dir()
-            .ok_or_else(|| CoreError::unimplemented("held sends in another folder"))?;
-        let target = match &dir {
-            Some(d) if d.trim().is_empty() => {
-                return Err(CoreError::invalid("the folder is empty"));
-            }
-            Some(d) => {
-                std::fs::create_dir_all(d).map_err(CoreError::storage)?;
-                std::path::Path::new(d).join(net::HELD_STORE)
-            }
-            None => data.join("blobs"),
-        };
-        if Some(&target) == inner.node.store_dir.as_ref() {
-            return Ok(());
-        }
-        let parent = target.parent().unwrap_or(&target);
-        if transfer::free_space(parent).is_some_and(|free| free < inner.held.used()) {
-            return Err(CoreError::invalid(
-                "that drive hasn't room for what is held",
-            ));
-        }
-        let (to, keep) = net::open_store(Some(target), None).await?;
-        let from = &inner.node.store;
-        let mut lost = Vec::new();
-        for held in inner.held.list() {
-            let tag = format!("{}{}-{}", held::HELD_TAG, held.id, held.for_device);
-            let copied = match held.id.parse() {
-                // A missing folder has nothing to copy: its sends are lost.
-                Ok(root) if !inner.node.held_missing => held::copy_held(from, &to, root, tag).await,
-                _ => Err(CoreError::storage("not there")),
-            };
-            if copied.is_err() {
-                lost.push(held);
-            }
-        }
-        let _ = to.sync_db().await;
-        let _ = to.shutdown().await;
-        drop(keep);
-        for held in &lost {
-            if let Ok(removed) = inner.held.drop_one(&held.id) {
-                inner.held.tell(&removed, wire::HeldOutcome::Removed, &[]);
-            }
-        }
-        if let Some(old) = &inner.node.store_dir {
-            inner.held.leave_store(old)?;
-        }
-        inner.settings.set_held_dir(dir)
+        Ok(())
     }
 
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let _rt = self.rt();
         let before = self.inner.settings.get();
-        let settings = self.inner.settings.patch(patch, self.inner.holder_max())?;
+        let settings = self.inner.settings.patch(patch, self.inner.held.max())?;
         if settings.usage_counts == Some(true) && before.usage_counts != Some(true) {
             self.inner.usage.start(history::now_ms());
         }
@@ -737,35 +683,6 @@ impl Core {
 }
 
 impl Inner {
-    /// `None` unless this is a desktop; else the storage limit's ceiling.
-    fn holder_max(&self) -> Option<u64> {
-        (self.platform.device_kind() == DeviceKind::Computer).then(|| {
-            let free = match &self.node.store_dir {
-                Some(dir) => transfer::free_space(dir),
-                None => self.platform.free_space(),
-            };
-            free.unwrap_or(u64::MAX)
-        })
-    }
-
-    async fn sweep_held(&self) {
-        self.expire_held(history::now_ms()).await;
-    }
-
-    /// Drops what expired by `now`; its senders hear "Expired: not delivered".
-    async fn expire_held(&self, now: u64) {
-        match self.held.sweep(now) {
-            Ok(removed) => {
-                if !removed.is_empty() {
-                    self.held.tell(&removed, wire::HeldOutcome::Expired, &[]);
-                    self.hold_wake.notify_one();
-                }
-                held::release(&self.node.store, &removed).await;
-            }
-            Err(e) => tracing::warn!("held sweep: {e}"),
-        }
-    }
-
     fn device_name(&self) -> String {
         let name = self.settings.get().device_name;
         if name.is_empty() {
@@ -778,7 +695,7 @@ impl Inner {
     /// What this device tells other devices about itself.
     fn profile(&self) -> wire::Profile {
         let settings = self.settings.get();
-        let holder = self.holder_max().is_some() && !self.node.held_missing;
+        let holder = self.held.max().is_some() && !self.held.missing;
         wire::Profile {
             name: self.device_name(),
             kind: self.platform.device_kind(),

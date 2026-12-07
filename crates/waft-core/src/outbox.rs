@@ -483,7 +483,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 deliveries.remove(&event.id);
                 this.outbox.finished(&event.id, outcome);
                 if this.outbox.unreachable(&entry) {
-                    this.hold_wake.notify_one();
+                    this.held.wake.notify_one();
                 }
                 if *outcome == TransferOutcome::Completed {
                     backoff.forget(&entry);
