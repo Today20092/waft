@@ -114,6 +114,7 @@ const groups = {
 		explain:
 			'twiggy top -n 20 public/wasm/waft_web_bg.wasm (cargo install twiggy) shows what takes the space.',
 		ready: () =>
+			existsSync('public/wasm/waft_web_bg.wasm') &&
 			existsSync('public/wasm/profile.txt') &&
 			readFileSync('public/wasm/profile.txt', 'utf8') === 'release',
 		measure: () => ({
@@ -244,6 +245,14 @@ function main(argv) {
 		)
 		return 1
 	}
+	// Without the budgets every metric would pass as new.
+	if (!existsSync(BUDGETS)) {
+		console.error(
+			`${BUDGETS} is missing. Restore it: git checkout -- ${BUDGETS}`
+		)
+		return 1
+	}
+	const budgets = JSON.parse(readFileSync(BUDGETS, 'utf8'))
 	const run = named.length ? named : Object.keys(groups)
 	let failed = false
 	const measured = {}
@@ -266,14 +275,6 @@ function main(argv) {
 			console.log(group.details())
 	}
 
-	// Without the budgets every metric would pass as new.
-	if (!existsSync(BUDGETS)) {
-		console.error(
-			`${BUDGETS} is missing. Restore it: git checkout -- ${BUDGETS}`
-		)
-		return 1
-	}
-	const budgets = JSON.parse(readFileSync(BUDGETS, 'utf8'))
 	if (reason && failed) {
 		console.error('Nothing accepted: build the missing output first.')
 		return 1
