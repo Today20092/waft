@@ -41,6 +41,44 @@ pub fn undo() -> String {
     t("notify.undo")
 }
 
+/// The title of the notification shown while transfers run: `sending` is
+/// `None` when both ways run, `name` the one peer when there is one. Its body
+/// is [`progress_body`].
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn progress_title(sending: Option<bool>, name: Option<&str>) -> String {
+    match (sending, name) {
+        (None, _) => t("notify.sendingAndReceiving"),
+        (Some(true), Some(name)) => t("notify.sendingTo").replace("{name}", name),
+        (Some(false), Some(name)) => t("notify.receivingFrom").replace("{name}", name),
+        (Some(true), None) => t("notify.sending"),
+        (Some(false), None) => t("notify.receiving"),
+    }
+}
+
+/// `12 MB of 40 MB`, in the units the app shows.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn progress_body(done: u64, total: u64) -> String {
+    t("notify.progress")
+        .replace("{done}", &file_size(done))
+        .replace("{total}", &file_size(total))
+}
+
+/// 1536 -> "1.5 KB", as `formatFileSize` in `src/lib/format.ts`.
+fn file_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{value:.0} B"),
+        _ if value < 10.0 => format!("{value:.1} {}", UNITS[unit]),
+        _ => format!("{value:.0} {}", UNITS[unit]),
+    }
+}
+
 /// The title and body to show. Each message has at most one placeholder, so a
 /// peer's name is never read as another one.
 pub fn text(note: &Notification) -> (String, String) {
@@ -108,6 +146,24 @@ mod tests {
     fn every_key_is_worded_from_the_ui_strings() {
         assert_eq!(offer_actions(), ("Accept".into(), "Decline".into()));
         assert_eq!(super::undo(), "Undo");
+        assert_eq!(
+            super::progress_title(Some(true), Some("Desk")),
+            "Sending to Desk"
+        );
+        assert_eq!(
+            super::progress_title(Some(false), Some("{name}")),
+            "Receiving from {name}"
+        );
+        assert_eq!(super::progress_title(Some(false), None), "Receiving");
+        assert_eq!(
+            super::progress_title(None, Some("Desk")),
+            "Sending and receiving"
+        );
+        assert_eq!(super::progress_body(0, 1536), "0 B of 1.5 KB");
+        assert_eq!(
+            super::progress_body(61_865_984, 300_000_000),
+            "59 MB of 286 MB"
+        );
         let failed = |error| Notification::TransferFailed {
             error,
             resend: None,

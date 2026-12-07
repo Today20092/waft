@@ -70,6 +70,62 @@ pub fn set_background_service(active: bool, transfer: bool) -> bool {
 }
 
 #[derive(Serialize)]
+struct ProgressArgs {
+    title: String,
+    body: String,
+    done: u64,
+    total: u64,
+}
+
+/// Shows the running transfers on the foreground service's notification, at
+/// most once a second, so someone who left the app sees the send go on.
+pub fn show_progress(core: &Core) {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use waft_core::{Direction, Recipient};
+
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let running: Vec<_> = core
+        .transfers()
+        .into_iter()
+        .filter(|t| t.outcome.is_none())
+        .collect();
+    let Some(first) = running.first() else { return };
+    let sending = first.direction == Direction::Send;
+    let sending = running
+        .iter()
+        .all(|t| (t.direction == Direction::Send) == sending)
+        .then_some(sending);
+    // A peer's name only when one transfer goes to or comes from one contact.
+    let name = match (running.as_slice(), first.recipients.as_slice()) {
+        ([_], [Recipient::Contact { id }]) => core
+            .contacts()
+            .into_iter()
+            .find(|c| c.id == *id)
+            .map(|c| c.name),
+        _ => None,
+    };
+    let done: u64 = running.iter().map(|t| t.done).sum();
+    let total: u64 = running.iter().map(|t| t.total).sum();
+    let args = ProgressArgs {
+        title: crate::notification_text::progress_title(sending, name.as_deref()),
+        body: crate::notification_text::progress_body(done, total),
+        done,
+        total,
+    };
+    if let Err(err) = call::<serde_json::Value>("setTransferProgress", args) {
+        eprintln!("waft: transfer progress: {err}");
+    }
+}
+
+#[derive(Serialize)]
 struct ThemeArgs {
     theme: &'static str,
 }

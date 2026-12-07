@@ -75,6 +75,14 @@ class ActiveArgs {
 }
 
 @InvokeArg
+class ProgressArgs {
+  var title: String = ""
+  var body: String = ""
+  var done: Long = 0
+  var total: Long = 0
+}
+
+@InvokeArg
 class ThemeArgs {
   var theme: String = "system"
 }
@@ -984,6 +992,14 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       pendingService = intent
       invoke.reject(e.message ?: "background service refused")
     }
+  }
+
+  @Command
+  fun setTransferProgress(invoke: Invoke) {
+    val args = invoke.parseArgs(ProgressArgs::class.java)
+    // On the main thread, like the service's own start, so the two can't interleave.
+    activity.runOnUiThread { PresenceService.showProgress(activity, args.title, args.body, args.done, args.total) }
+    invoke.resolve()
   }
 
   /// A service start Android refused while the app was in the background.
