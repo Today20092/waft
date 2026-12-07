@@ -128,7 +128,8 @@ pub(crate) struct Outbox {
     /// Failed connections in a row per queued entry. Not saved: after a
     /// restart the count starts again.
     misses: Mutex<HashMap<OutboxId, u8>>,
-    /// Wakes the delivery loop: an entry was queued.
+    /// Wakes the delivery loop: an entry was queued for a Contact that may
+    /// have come online meanwhile.
     pub(crate) wake: Arc<tokio::sync::Notify>,
 }
 
@@ -189,8 +190,6 @@ impl Outbox {
             entries.push(entry.clone());
             Ok(())
         })?;
-        // Its Contact may have come online meanwhile: look now, not on the tick.
-        self.wake.notify_one();
         Ok(entry)
     }
 

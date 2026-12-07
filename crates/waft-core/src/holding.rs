@@ -398,10 +398,15 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             if offline(&device) || lock(&busy).contains(&key) {
                 continue;
             }
-            let came_online = online.contains(&device) && !before.contains(&device);
-            if !lock(&retry).take(&key, now, came_online) {
+            let mut retry_at = lock(&retry);
+            // Its device coming online always skips the wait, not only once.
+            if online.contains(&device) && !before.contains(&device) {
+                retry_at.forget(&key);
+            }
+            if !retry_at.take(&key, now, false) {
                 continue;
             }
+            drop(retry_at);
             lock(&busy).insert(key.clone());
             let (this, busy, retry, wake) =
                 (this.clone(), busy.clone(), retry.clone(), wake.clone());

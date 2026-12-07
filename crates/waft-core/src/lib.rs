@@ -469,7 +469,10 @@ impl Core {
     pub(crate) fn enqueue(&self, contact: ContactId, items: Vec<SendItem>) -> Result<OutboxEntry> {
         let _rt = self.rt();
         self.inner.usable_contact(&contact)?;
-        self.inner.outbox.enqueue(contact, items, None)
+        let entry = self.inner.outbox.enqueue(contact, items, None)?;
+        // An online contact gets it now, not on the tick.
+        self.inner.outbox.wake.notify_one();
+        Ok(entry)
     }
 
     /// Removes an entry, cancelling its delivery if one is running, and
