@@ -15,6 +15,7 @@ const settings: Settings = {
 	accent: 'periwinkle',
 	notifications: true,
 	sounds: true,
+	haptics: true,
 	autoAcceptFromMyDevices: true,
 	photo: null,
 	face: null,

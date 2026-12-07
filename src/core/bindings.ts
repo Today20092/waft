@@ -1199,6 +1199,7 @@ export type SettingsPatch_Deserialize = {
 	accent?: Accent | null,
 	notifications?: boolean | null,
 	sounds?: boolean | null,
+	haptics?: boolean | null,
 	autoAcceptFromMyDevices?: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo?: string | null,
@@ -1224,6 +1225,7 @@ export type SettingsPatch_Serialize = {
 	accent: Accent | null,
 	notifications: boolean | null,
 	sounds: boolean | null,
+	haptics: boolean | null,
 	autoAcceptFromMyDevices: boolean | null,
 	/**  A new photo as an image data URL; an empty string removes it. */
 	photo: string | null,
@@ -1250,6 +1252,8 @@ export type Settings_Deserialize = {
 	notifications?: boolean,
 	/**  Short sounds for a send starting, finishing or failing and an offer arriving. */
 	sounds?: boolean,
+	/**  Phone haptics for a transfer finishing and an offer arriving (Android and iOS only). */
+	haptics?: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices?: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */
@@ -1299,6 +1303,8 @@ export type Settings_Serialize = {
 	notifications: boolean,
 	/**  Short sounds for a send starting, finishing or failing and an offer arriving. */
 	sounds: boolean,
+	/**  Phone haptics for a transfer finishing and an offer arriving (Android and iOS only). */
+	haptics: boolean,
 	/**  Accept files from my own devices without asking. */
 	autoAcceptFromMyDevices: boolean,
 	/**  The profile photo contacts see: an image data URL (~256px), or `None`. */

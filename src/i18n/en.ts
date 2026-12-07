@@ -529,6 +529,9 @@ export const en = {
 	'settingsScreen.sounds': 'Sounds',
 	'settingsScreen.soundsHint':
 		'A soft sound when a send starts, finishes or fails, and when something arrives.',
+	'settingsScreen.haptics': 'Haptics',
+	'settingsScreen.hapticsHint':
+		'A buzz when a transfer finishes, fails or is turned down, and when something arrives.',
 	'settingsScreen.wakeByPush': 'Wake by push',
 	'settingsScreen.wakeByPushHint':
 		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files. Off: Waft keeps a “ready to receive” notification instead.',

@@ -6,6 +6,11 @@ const transfer = (change: object) =>
 	({ kind: 'transfer', data: { id: 't', change } }) as CoreEvent
 const finished = (kind: string) =>
 	transfer({ kind: 'finished', outcome: { kind } })
+const failed = (reason: string) =>
+	transfer({
+		kind: 'finished',
+		outcome: { kind: 'failed', error: { kind: 'invalidInput', reason } },
+	})
 
 describe('event cues', () => {
 	it('plays a sound for a send, an arrival, a finish and a failure', () => {
@@ -14,9 +19,9 @@ describe('event cues', () => {
 		})
 		expect(
 			cueFor({ kind: 'incomingOffer', data: { declined: false } } as CoreEvent)
-		).toEqual({ sound: 'incoming' })
-		expect(cueFor(finished('completed'))).toEqual({ sound: 'done' })
-		expect(cueFor(finished('failed'))).toEqual({ sound: 'failed' })
+		).toMatchObject({ sound: 'incoming' })
+		expect(cueFor(finished('completed'))).toMatchObject({ sound: 'done' })
+		expect(cueFor(failed('no route'))).toMatchObject({ sound: 'failed' })
 	})
 
 	it('stays quiet for everything else', () => {
@@ -33,7 +38,35 @@ describe('event cues', () => {
 		).toBeNull()
 		expect(cueFor(finished('cancelled'))).toBeNull()
 		expect(cueFor(finished('declined'))).toBeNull()
-		expect(cueFor(finished('expired'))).toBeNull()
+		expect(cueFor(finished('expired'))?.sound).toBeUndefined()
 		expect(cueFor({ kind: 'contacts', data: [] } as CoreEvent)).toBeNull()
+	})
+})
+
+describe('haptic cues', () => {
+	it('buzzes for a finish, a failure, a turned-down or expired send and an arrival', () => {
+		expect(cueFor(finished('completed'))?.haptic).toBe('success')
+		expect(cueFor(failed('no route'))?.haptic).toBe('error')
+		expect(cueFor(failed('the recipient declined'))?.haptic).toBe('warning')
+		expect(cueFor(finished('expired'))?.haptic).toBe('warning')
+		expect(
+			cueFor({ kind: 'incomingOffer', data: { declined: false } } as CoreEvent)
+				?.haptic
+		).toBe('impact')
+	})
+
+	it('stays still for what the user did and for each recipient', () => {
+		expect(cueFor(finished('cancelled'))).toBeNull()
+		// I turned the offer down myself.
+		expect(cueFor(finished('declined'))).toBeNull()
+		expect(
+			cueFor({ kind: 'incomingOffer', data: { declined: true } } as CoreEvent)
+		).toBeNull()
+		expect(
+			cueFor(transfer({ kind: 'started', direction: 'send' }))?.haptic
+		).toBeUndefined()
+		expect(
+			cueFor(transfer({ kind: 'recipient', state: { kind: 'failed' } }))
+		).toBeNull()
 	})
 })

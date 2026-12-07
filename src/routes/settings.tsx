@@ -466,6 +466,18 @@ export function SettingsPage() {
 			on: settings.sounds,
 			onChange: (on) => patch({ sounds: on }),
 		},
+		// The haptics plugin exists only in the phone apps.
+		...(IS_TAURI && IS_MOBILE
+			? [
+					{
+						kind: 'toggle',
+						label: t('settingsScreen.haptics'),
+						description: t('settingsScreen.hapticsHint'),
+						on: settings.haptics,
+						onChange: (on) => patch({ haptics: on }),
+					} satisfies Setting,
+				]
+			: []),
 		// Only Android wakes by push (ADR 0016); without Play services it stays always-on.
 		...(IS_ANDROID
 			? [
