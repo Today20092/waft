@@ -57,6 +57,13 @@ const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
 /// Failed connections in a row after which a send to a contact who shows
 /// online goes to a holder, as if the contact were offline (#162).
 const MISSES_TO_HOLD: u8 = 2;
+/// How long a send to an offline Contact that can be woken waits for the wake
+/// before it goes to a holder (ADR 0013, "wake first, then hold").
+const WAKE_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(4)
+} else {
+    Duration::from_secs(45)
+};
 /// How long a queued send waits before it is offered to holders again.
 const HOLD_RETRY: Duration = if cfg!(test) {
     Duration::from_secs(5)
@@ -474,6 +481,21 @@ impl<K: Eq + std::hash::Hash + Clone> Backoff<K> {
         ends.filter(|ends| *ends > time).min()
     }
 
+    /// Makes `id` wait until `ends`; a failure after it waits as usual.
+    pub(crate) fn wait_until(&mut self, id: &K, ends: Instant) {
+        let wait = Wait {
+            ends,
+            length: self.first,
+            cut_short: false,
+        };
+        self.next.insert(id.clone(), wait);
+    }
+
+    /// Whether `id` has a wait, ended or not.
+    pub(crate) fn contains(&self, id: &K) -> bool {
+        self.next.contains_key(id)
+    }
+
     pub(crate) fn forget(&mut self, id: &K) {
         self.next.remove(id);
     }
@@ -667,13 +689,22 @@ impl Inner {
         let also: Vec<String> = also.iter().map(ToString::to_string).collect();
         let mut taken: Vec<(EndpointId, String)> = Vec::new();
         let mut full = None;
+        // Whether the first holder that took it can wake the recipient too.
+        let mut waking = false;
         for (holder, name, own) in holders {
             // A contact's desktop keeps the only copy; a second one is own.
             if taken.len() == 2 || (!taken.is_empty() && !own) {
                 break;
             }
-            match self.hand_off(holder, &content, for_device, &also).await {
+            // Only the recipient's or the sender's own holders learn its push ID.
+            let push = to.push_id.clone().filter(|_| own);
+            let pushed = push.is_some();
+            match self
+                .hand_off(holder, &content, for_device, &also, push)
+                .await
+            {
                 Ok(HandOff::Held) => {
+                    waking |= taken.is_empty() && pushed;
                     taken.push((holder, name));
                     if !own {
                         break;
@@ -702,12 +733,17 @@ impl Inner {
             })
             .collect();
         // Held although the contact shows online: say why (#162).
-        let note = to.online.then(|| {
-            format!(
+        let note = if to.online {
+            Some(format!(
                 "Couldn't reach {} from this device, so {holder_name} is delivering it",
                 to.name
-            )
-        });
+            ))
+        } else {
+            waking.then(|| {
+                let name = &to.name;
+                format!("Held on {holder_name} · {holder_name} keeps waking {name}'s phone")
+            })
+        };
         let state = OutboxState::Held {
             holder: ContactId(holder.to_string()),
             holder_name,
@@ -778,8 +814,14 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
     // When each entry may be offered to holders again, and the hand-offs running.
     let holds = Arc::new(Mutex::new(Backoff::new(HOLD_RETRY, HOLD_RETRY)));
     let holding: Arc<Mutex<HashSet<OutboxId>>> = Arc::default();
-    // When each offline Contact with queued entries may be woken again.
+    // When each offline Contact with queued or held entries may be woken again.
     let mut wakes: Backoff<ContactId> = Backoff::default();
+    // Entries whose hand-off waited for a wake, and Contacts such a wait didn't
+    // bring online since they were last online: their sends skip the wait.
+    let mut waited: HashSet<OutboxId> = HashSet::new();
+    let mut unwoken: HashSet<ContactId> = HashSet::new();
+    // Entries whose first hand-off try ended: until then the app stays awake.
+    let tried: Arc<Mutex<HashSet<OutboxId>>> = Arc::default();
     // Entries whose contact came back while a delivery was running: that
     // delivery may fail on the old connection, and the return still counts.
     let mut returned: HashSet<OutboxId> = HashSet::new();
@@ -872,6 +914,8 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         backoff.retain(|id| entries.iter().any(|e| &e.id == id));
         lock(&holds).retain(|id| entries.iter().any(|e| &e.id == id));
         returned.retain(|id| entries.iter().any(|e| &e.id == id));
+        waited.retain(|id| entries.iter().any(|e| &e.id == id));
+        lock(&tried).retain(|id| entries.iter().any(|e| &e.id == id));
         let contacts = this.contacts.list().into_iter();
         let online_now = contacts.filter(|c| c.online && !c.blocked).map(|c| c.id);
         let online_before = std::mem::replace(&mut online, online_now.collect());
@@ -881,11 +925,16 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 returned.insert(entry.id.clone());
             }
         }
+        unwoken.retain(|c| !online.contains(c));
         // An offline Contact that gave a push ID is woken (ADR 0016): at once,
-        // then once per Outbox backoff window; online again starts over.
+        // then once per Outbox backoff window; online again starts over. A
+        // held send keeps waking it too, whatever its holder does.
         let waiting = |c: &ContactId| {
             !online.contains(c)
-                && (entries.iter()).any(|e| &e.contact == c && e.state == OutboxState::Queued)
+                && (entries.iter()).any(|e| {
+                    &e.contact == c
+                        && matches!(e.state, OutboxState::Queued | OutboxState::Held { .. })
+                })
         };
         wakes.retain(waiting);
         for contact in this.contacts.list() {
@@ -925,21 +974,52 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                     deliveries.insert(transfer.clone(), entry.id.clone());
                     this.outbox
                         .set_state(&entry.id, OutboxState::Delivering { transfer });
+                    // It went direct: a note about waking or holding is stale.
+                    if waited.remove(&entry.id) || entry.note.is_some() {
+                        this.outbox.set_note(&entry.id, None);
+                    }
                 }
                 Err(_) => backoff.failed(&entry.id, now),
             }
         }
-        for entry in this.outbox.holdable(&this.contacts.list()) {
-            if lock(&holding).contains(&entry.id) || !lock(&holds).take(&entry.id, now, false) {
+        let contacts = this.contacts.list();
+        let holdable = this.outbox.holdable(&contacts);
+        // Kept awake until each send held, went direct or had its first try.
+        let fresh = (holdable.iter()).any(|e| !lock(&tried).contains(&e.id));
+        this.transfers.keep_awake_for_outbox(fresh);
+        for entry in holdable {
+            if lock(&holding).contains(&entry.id) {
                 continue;
             }
+            let contact = contacts.iter().find(|c| c.id == entry.contact);
+            let name = contact.map_or("", |c| c.name.as_str());
+            // Wake first, then hold: a Contact that can be woken gets a while
+            // to come online and take the send direct.
+            let wakeable = contact.is_some_and(|c| !c.online && c.push_id.is_some())
+                && !unwoken.contains(&entry.contact);
+            if wakeable && !lock(&holds).contains(&entry.id) {
+                lock(&holds).wait_until(&entry.id, now + WAKE_WAIT);
+                waited.insert(entry.id.clone());
+                this.outbox
+                    .set_note(&entry.id, Some(format!("Waking {name}…")));
+                continue;
+            }
+            if !lock(&holds).take(&entry.id, now, false) {
+                continue;
+            }
+            if waited.remove(&entry.id) {
+                unwoken.insert(entry.contact.clone());
+                let note = format!("{name}'s phone didn't wake (Waft may be closed)");
+                this.outbox.set_note(&entry.id, Some(note));
+            }
             lock(&holding).insert(entry.id.clone());
-            let (this, cache, holds, holding, wake) = (
+            let (this, cache, holds, holding, wake, tried) = (
                 this.clone(),
                 cache.clone(),
                 holds.clone(),
                 holding.clone(),
                 wake.clone(),
+                tried.clone(),
             );
             n0_future::task::spawn(async move {
                 let work = crate::holding::HoldWork::start(&this);
@@ -949,6 +1029,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 }
                 // Held or not, offering again waits a while.
                 lock(&holds).failed(&id, Instant::now());
+                lock(&tried).insert(id.clone());
                 drop(work);
                 lock(&holding).remove(&id);
                 wake.notify_one();

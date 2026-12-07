@@ -31,6 +31,8 @@ pub(crate) struct TestPlatform {
     push: Mutex<Option<String>>,
     /// The push IDs this device asked to wake: the fake push seam.
     wakes: Mutex<Vec<String>>,
+    /// Each call to keep the app running, in order.
+    awake: Mutex<Vec<bool>>,
     /// The next picked-folder receive stops after this many bytes: failing
     /// (`false`) or hanging until cancelled (`true`). Taken once it stops.
     sink_stop: Arc<Mutex<Option<(u64, bool)>>>,
@@ -208,6 +210,7 @@ impl TestPlatform {
             gate: Mutex::default(),
             push: Mutex::default(),
             wakes: Mutex::default(),
+            awake: Mutex::default(),
             sink_stop: Arc::default(),
         })
     }
@@ -299,7 +302,9 @@ impl Platform for TestPlatform {
         })
     }
 
-    fn keep_alive(&self, _: bool) {}
+    fn keep_alive(&self, on: bool) {
+        self.awake.lock().unwrap().push(on);
+    }
 
     /// The browser's page (no folder), and Android's picked folders (`content://`
     /// stands in for a tree URI, written into `downloads`).
@@ -4221,6 +4226,116 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     }
 }
 
+const ROMEO_PUSH: &str = "push-id-of-romeo-0123";
+
+/// Alpha with its own holder Bravo, and Romeo, a Contact who gave a push ID
+/// and is now off (ADR 0013, "wake first, then hold").
+async fn holder_and_wakeable_contact() -> (Device, Device, Device) {
+    let (mut a, h) = paired().await;
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    let r = Device::start("Romeo").await;
+    *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    (a, h, r)
+}
+
+fn note_of(core: &Core) -> Option<String> {
+    core.outbox().first().and_then(|e| e.note.clone())
+}
+
+/// A send to an offline phone that can be woken waits for the wake before a
+/// holder takes it; the holder then wakes it too, and the next send to the
+/// phone that didn't wake skips the wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
+    let (mut a, h, r) = holder_and_wakeable_contact().await;
+    let r_id = r.id();
+    let sent = a
+        .core
+        .send(
+            vec![a.file("first.txt", b"first")],
+            vec![Recipient::Contact { id: r_id.clone() }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.queued.len(), 1);
+    a.until(|core| note_of(core).as_deref() == Some("Waking Romeo…"))
+        .await;
+    assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        a.core.outbox()[0].state,
+        OutboxState::Queued,
+        "still waiting"
+    );
+    assert!(h.core.holding().await.items.is_empty());
+
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
+        .await;
+    assert_eq!(
+        note_of(&a.core).as_deref(),
+        Some("Held on Bravo · Bravo keeps waking Romeo's phone")
+    );
+    // The holder wakes Romeo too, and the sender stays awake only meanwhile.
+    h.until(|_| {
+        h.platform
+            .wakes
+            .lock()
+            .unwrap()
+            .contains(&ROMEO_PUSH.to_string())
+    })
+    .await;
+    let awake = a.platform.awake.lock().unwrap().clone();
+    assert_eq!(awake.first(), Some(&true), "{awake:?}");
+    assert_eq!(awake.last(), Some(&false), "{awake:?}");
+
+    // Romeo didn't wake: the next send goes to the holder without the wait.
+    let started = std::time::Instant::now();
+    send_held(&mut a, &r_id, "second.txt", b"second").await;
+    assert!(started.elapsed() < Duration::from_secs(3), "no wait");
+
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A woken phone that comes online during the wait gets the send direct, and
+/// no holder is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_woken_phone_that_comes_online_in_the_wait_gets_the_send_direct() {
+    let (a, h, r) = holder_and_wakeable_contact().await;
+    let r_id = r.id();
+    let sent = a
+        .core
+        .send(
+            vec![a.file("direct.txt", b"straight to you")],
+            vec![Recipient::Contact { id: r_id.clone() }],
+        )
+        .await
+        .unwrap();
+    a.until(|core| note_of(core).as_deref() == Some("Waking Romeo…"))
+        .await;
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("direct.txt"), b"straight to you");
+    a.until(|core| core.outbox().is_empty()).await;
+    assert!(h.core.holding().await.items.is_empty(), "no holder asked");
+    // A held send's end would carry the entry's id; a direct one has its own.
+    assert_ne!(a.core.history()[0].id.0, sent.queued[0].id.0, "sent direct");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A send made just after the recipient stopped, while it still looked online,
 /// goes to the Outbox and is held instead of failing (#173).
 #[tokio::test(flavor = "multi_thread")]
@@ -4675,7 +4790,7 @@ async fn a_holder_refuses_strangers_switched_off_groups_and_sends_that_dont_fit(
         async move {
             tokio::time::timeout(WAIT, async {
                 loop {
-                    if let Ok(answer) = inner.hand_off(h_key, &content, r_key, &[]).await {
+                    if let Ok(answer) = inner.hand_off(h_key, &content, r_key, &[], None).await {
                         return answer;
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -5320,7 +5435,7 @@ async fn a_holder_that_never_answers_is_given_up_on_quickly() {
     // Under the 5 s a stalled holder held it up before.
     let asked = tokio::time::timeout(
         Duration::from_millis(4500),
-        inner.hand_off(fake.id(), &content, r.id(), &[]),
+        inner.hand_off(fake.id(), &content, r.id(), &[], None),
     )
     .await
     .expect("given up on within seconds");

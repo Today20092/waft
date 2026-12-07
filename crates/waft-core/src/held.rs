@@ -75,6 +75,9 @@ struct Record {
     /// The recipient's other devices, which may collect it (decision 8).
     #[serde(default)]
     also: Vec<String>,
+    /// The recipient's push ID, to wake it (ADR 0013, "wake first, then hold").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<String>,
 }
 
 /// How a held send ended, for its sender, kept until the sender hears it.
@@ -166,6 +169,18 @@ impl HeldStore {
             .iter()
             .find(|r| r.send.id == id && r.send.for_device == for_device)
             .and_then(|r| r.header.clone())
+    }
+
+    /// The push ID that wakes the device a held send is for, if its sender gave one.
+    pub(crate) fn push(&self, id: &str, for_device: &str) -> Option<String> {
+        lock(&self.items)
+            .iter()
+            .find(|r| r.send.id == id && r.send.for_device == for_device)
+            .and_then(|r| r.push.clone())
+    }
+
+    pub(crate) fn set_push(&self, id: &str, for_device: &str, push: String) {
+        self.edit(id, for_device, |r| r.push = Some(push));
     }
 
     /// The devices a held send may go to: its own first, then the recipient's
@@ -323,6 +338,7 @@ impl HeldStore {
             send: held.clone(),
             header,
             also,
+            push: None,
         });
         self.commit(&mut items, next)?;
         Ok(held)

@@ -688,6 +688,7 @@ impl Inner {
         content: &Content,
         for_device: EndpointId,
         also: &[String],
+        push: Option<String>,
     ) -> Result<HandOff> {
         let sealed = content
             .sealed
@@ -708,6 +709,7 @@ impl Inner {
             sealed: Box::new(sealed),
             addr: self.node.endpoint.addr(),
             also: also.to_vec(),
+            push,
         });
         wire::write(&mut send, &hold).await?;
         match wire::read_within(&mut recv, HOLD_ANSWER)
