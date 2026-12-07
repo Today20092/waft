@@ -113,7 +113,9 @@ const groups = {
 			'pnpm build:wasm (a release build: a --dev build is several times larger)',
 		explain:
 			'twiggy top -n 20 public/wasm/waft_web_bg.wasm (cargo install twiggy) shows what takes the space.',
-		ready: () => existsSync('public/wasm/waft_web_bg.wasm'),
+		ready: () =>
+			existsSync('public/wasm/profile.txt') &&
+			readFileSync('public/wasm/profile.txt', 'utf8') === 'release',
 		measure: () => ({
 			'wasm.raw': bytes(statSync('public/wasm/waft_web_bg.wasm').size),
 			'wasm.br': bytes(brotli('public/wasm/waft_web_bg.wasm')),
@@ -264,9 +266,14 @@ function main(argv) {
 			console.log(group.details())
 	}
 
-	const budgets = existsSync(BUDGETS)
-		? JSON.parse(readFileSync(BUDGETS, 'utf8'))
-		: {}
+	// Without the budgets every metric would pass as new.
+	if (!existsSync(BUDGETS)) {
+		console.error(
+			`${BUDGETS} is missing. Restore it: git checkout -- ${BUDGETS}`
+		)
+		return 1
+	}
+	const budgets = JSON.parse(readFileSync(BUDGETS, 'utf8'))
 	if (reason && failed) {
 		console.error('Nothing accepted: build the missing output first.')
 		return 1
