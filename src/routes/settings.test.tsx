@@ -41,6 +41,7 @@ const newer = (
 	state: null,
 	manualOnly: null,
 	justUpdated: false,
+	overdue: false,
 	...more,
 })
 

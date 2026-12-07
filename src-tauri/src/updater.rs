@@ -2,7 +2,8 @@
 //! `tauri.conf.json` (docs/releasing.md): it checks at launch and every few
 //! hours, downloads and verifies a newer version in the background, and,
 //! with "Install updates automatically" on, installs it when Waft is idle and
-//! relaunches the way it was running (issue #163). Android asks the same feed
+//! relaunches the way it was running (issue #163). Quitting installs a ready
+//! update too, without a relaunch (issue #265). Android asks the same feed
 //! only when the app wasn't installed by Play, which updates its own installs,
 //! and points at the download. iOS (the App Store) and the web are never checked.
 //!
@@ -36,6 +37,9 @@ pub struct UpdateInfo {
     pub manual_only: Option<String>,
     /// This run is the first since Waft updated itself to `version`.
     pub just_updated: bool,
+    /// Desktop: the update has been `Ready` for two days without installing by
+    /// itself (the window never left the screen), so someone has to act on it.
+    pub overdue: bool,
 }
 
 /// An in-place update, from download to install.
@@ -116,6 +120,7 @@ fn compare(current: semver::Version, latest: semver::Version) -> UpdateInfo {
         state: None,
         manual_only: None,
         just_updated: false,
+        overdue: false,
     }
 }
 
@@ -139,17 +144,17 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
 }
 
 #[cfg(desktop)]
-pub use desktop::{Updates, spawn};
+pub use desktop::{Updates, install_on_quit, spawn};
 
 #[cfg(desktop)]
 mod desktop {
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     use serde::{Deserialize, Serialize};
     use tauri::{AppHandle, Manager};
-    use tauri_plugin_updater::{Update, UpdaterExt};
+    use tauri_plugin_updater::{Update, Updater, UpdaterExt};
     use tauri_specta::Event;
     use tokio::sync::Notify;
     use waft_core::Core;
@@ -162,6 +167,11 @@ mod desktop {
     const TICK: Duration = Duration::from_secs(30);
     /// How long Waft must be idle before an update installs by itself.
     const IDLE_FOR: Duration = Duration::from_secs(5 * 60);
+    /// A `Ready` update still not installed after this long is shown as a
+    /// "Restart to update" notice even with automatic installs on.
+    const OVERDUE_AFTER: Duration = Duration::from_secs(48 * 60 * 60);
+    /// The longest quitting waits for the core to close its endpoint.
+    const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
     /// Failed installs of one version before it waits for "Try again".
     const MAX_TRIES: u32 = 2;
     /// Written before each install, so a relaunch knows what happened.
@@ -170,10 +180,13 @@ mod desktop {
     /// The last install started: of which version, how many times, and
     /// whether Waft was in the tray (so the relaunch stays there).
     #[derive(Debug, Default, Serialize, Deserialize)]
+    #[serde(default)]
     struct Attempt {
         version: String,
         tries: u32,
         hidden: bool,
+        /// The install relaunched Waft; a quit-time install didn't.
+        relaunch: bool,
     }
 
     /// The desktop updater's state, managed by the app.
@@ -181,12 +194,16 @@ mod desktop {
         current: String,
         attempt_path: PathBuf,
         attempt: Mutex<Attempt>,
-        /// This run started in the tray because an automatic install relaunched it.
-        relaunched_hidden: bool,
+        /// An install relaunched this run: whether it starts in the tray.
+        relaunched_hidden: Option<bool>,
         just_updated: bool,
         info: Mutex<Option<UpdateInfo>>,
-        /// The downloaded, verified update.
-        ready: Mutex<Option<(Update, Arc<Vec<u8>>)>>,
+        /// Where downloaded updates are kept until installed.
+        cache_dir: PathBuf,
+        /// The downloaded, verified update, and its file in `cache_dir`.
+        ready: Mutex<Option<(Update, PathBuf)>>,
+        /// Which version became `Ready`, and when.
+        ready_since: Mutex<Option<(String, Instant)>>,
         /// "Try again": check now.
         retry: Notify,
     }
@@ -194,7 +211,7 @@ mod desktop {
     impl Updates {
         /// Reads what the last install left: this run is either the updated
         /// version (it worked) or still the old one (it didn't).
-        pub fn load(current: String, data_dir: &std::path::Path) -> Self {
+        pub fn load(current: String, data_dir: &Path, cache_dir: PathBuf) -> Self {
             let attempt_path = data_dir.join(ATTEMPT);
             let attempt: Attempt = std::fs::read(&attempt_path)
                 .ok()
@@ -210,6 +227,12 @@ mod desktop {
                     attempt.tries
                 );
             }
+            // This version started: its own download, and older ones, are done with.
+            if let Ok(now) = semver::Version::parse(&current) {
+                prune_cache(&cache_dir, |v| {
+                    semver::Version::parse(v).is_ok_and(|v| v > now)
+                });
+            }
             // Just updated: this is the newest version, so "Updated to" shows
             // even before the first check answers.
             let info = just_updated.then(|| UpdateInfo {
@@ -219,9 +242,10 @@ mod desktop {
                 state: None,
                 manual_only: manual_only(),
                 just_updated: true,
+                overdue: false,
             });
             Self {
-                relaunched_hidden: just_updated && attempt.hidden,
+                relaunched_hidden: (just_updated && attempt.relaunch).then_some(attempt.hidden),
                 current,
                 attempt_path,
                 attempt: Mutex::new(if just_updated {
@@ -231,15 +255,18 @@ mod desktop {
                 }),
                 just_updated,
                 info: Mutex::new(info),
+                cache_dir,
                 ready: Mutex::new(None),
+                ready_since: Mutex::new(None),
                 retry: Notify::new(),
             }
         }
 
-        /// An automatic install relaunched this run from the tray, so its
-        /// window stays hidden.
-        pub fn relaunched_hidden(&self) -> bool {
-            self.relaunched_hidden
+        /// Whether this run starts in the tray. A relaunch after an update
+        /// follows how Waft was running then, not the arguments it was
+        /// started with, which a login launch's `--hidden` would leak into.
+        pub fn start_hidden(&self, started_hidden: bool) -> bool {
+            self.relaunched_hidden.unwrap_or(started_hidden)
         }
 
         pub(super) fn info(&self) -> Option<UpdateInfo> {
@@ -256,6 +283,19 @@ mod desktop {
         }
 
         fn set(&self, app: &AppHandle, version: String, state: Option<UpdateState>) {
+            let overdue = {
+                let mut since = lock(&self.ready_since);
+                match (&state, since.as_ref()) {
+                    (Some(UpdateState::Ready), Some((v, _))) if *v == version => {}
+                    (Some(UpdateState::Ready), _) => {
+                        *since = Some((version.clone(), Instant::now()));
+                    }
+                    _ => *since = None,
+                }
+                since
+                    .as_ref()
+                    .is_some_and(|(_, at)| is_overdue(at.elapsed()))
+            };
             let info = UpdateInfo {
                 available: version != self.current,
                 version,
@@ -263,9 +303,20 @@ mod desktop {
                 state,
                 manual_only: manual_only(),
                 just_updated: self.just_updated,
+                overdue,
             };
             *lock(&self.info) = Some(info.clone());
             let _ = UpdateChanged(info).emit(app);
+        }
+
+        /// Tells the UI once a `Ready` update has waited too long.
+        fn announce_overdue(&self, app: &AppHandle) {
+            let due = lock(&self.ready_since)
+                .as_ref()
+                .is_some_and(|(_, at)| is_overdue(at.elapsed()));
+            if let Some(info) = self.info().filter(|i| due && !i.overdue) {
+                self.set(app, info.version, info.state);
+            }
         }
 
         fn state(&self) -> Option<UpdateState> {
@@ -278,7 +329,13 @@ mod desktop {
     }
 
     /// Why this install can't update without an administrator, if it can't.
+    /// Worked out once: it only changes if the install is moved or re-permitted.
     fn manual_only() -> Option<String> {
+        static ANSWER: OnceLock<Option<String>> = OnceLock::new();
+        ANSWER.get_or_init(manual_only_now).clone()
+    }
+
+    fn manual_only_now() -> Option<String> {
         #[cfg(target_os = "linux")]
         {
             use tauri::utils::{config::BundleType, platform::bundle_type};
@@ -286,6 +343,24 @@ mod desktop {
                 return Some(
                     "Installed from a package, which needs an administrator to update.".into(),
                 );
+            }
+            // An AppImage is replaced in its own folder.
+            if let Some(dir) = std::env::var_os("APPIMAGE")
+                .and_then(|file| Path::new(&file).parent().map(Path::to_path_buf))
+                && !writable(&dir)
+            {
+                return Some(READ_ONLY.into());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // `Waft.app/Contents/MacOS/waft`: the plugin swaps the bundle in
+            // its folder, and asks for an administrator password if it can't.
+            let exe = std::env::current_exe().ok()?;
+            if let Some(dir) = exe.ancestors().nth(4)
+                && !writable(dir)
+            {
+                return Some(READ_ONLY.into());
             }
         }
         #[cfg(windows)]
@@ -305,10 +380,114 @@ mod desktop {
         None
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const READ_ONLY: &str =
+        "Installed in a folder this account can't change, which needs an administrator to update.";
+
+    /// Whether this user can create files in `dir` (permission bits alone
+    /// miss ACLs and read-only mounts).
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    fn writable(dir: &Path) -> bool {
+        let probe = dir.join(format!(".waft-write-test-{}", std::process::id()));
+        let made = std::fs::File::create_new(&probe).is_ok();
+        let _ = std::fs::remove_file(probe);
+        made
+    }
+
+    /// Whether an update may install without anyone asking. Debug builds
+    /// never do: a minimized `pnpm tauri dev` must not install the released
+    /// app over itself.
+    fn installs_unattended(
+        debug: bool,
+        automatic: bool,
+        manual_only: bool,
+        ready: bool,
+        busy: bool,
+    ) -> bool {
+        !debug && automatic && !manual_only && ready && !busy
+    }
+
+    fn is_overdue(ready_for: Duration) -> bool {
+        ready_for >= OVERDUE_AFTER
+    }
+
+    /// `update-<version>.<extension>`: one downloaded update.
+    fn cache_path(dir: &Path, version: &str, url: &tauri::Url) -> PathBuf {
+        let ext = Path::new(url.path())
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("bin");
+        dir.join(format!("update-{version}.{ext}"))
+    }
+
+    /// Writes a downloaded, verified update so a half-written file is never
+    /// taken for a whole one.
+    fn store(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let part = path.with_extension("part");
+        std::fs::write(&part, bytes)?;
+        std::fs::rename(part, path)
+    }
+
+    /// Deletes every cached update whose version `keep` doesn't want.
+    fn prune_cache(dir: &Path, keep: impl Fn(&str) -> bool) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let version = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("update-"))
+                .and_then(|n| n.rsplit_once('.'))
+                .map(|(version, _)| version);
+            if version.is_some_and(|v| !keep(v)) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// The updater, with the core closed before the Windows installer ends
+    /// this process. Without `relaunch` the installer doesn't reopen Waft.
+    fn updater(app: &AppHandle, relaunch: bool) -> tauri_plugin_updater::Result<Updater> {
+        let handle = app.clone();
+        app.updater_builder()
+            .restart_after_install(relaunch)
+            .on_before_exit(move || stop_core(&handle))
+            .build()
+    }
+
+    /// The installer exits the process (`process::exit`), which skips
+    /// `RunEvent::Exit`, so close the endpoint here and peers see a clean disconnect.
+    fn stop_core(app: &AppHandle) {
+        let Some(core) = app.try_state::<Arc<Core>>() else {
+            return;
+        };
+        let core = core.inner().clone();
+        // A plain thread: this may run on the async runtime, which can't block.
+        let _ = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(tokio::time::timeout(SHUTDOWN_WAIT, core.shutdown()))
+        })
+        .join();
+    }
+
+    /// The downloaded file for `update`, downloading it first unless an
+    /// earlier run already did. The download verifies the signature.
+    async fn fetch(dir: &Path, update: &Update) -> tauri_plugin_updater::Result<PathBuf> {
+        let path = cache_path(dir, &update.version, &update.download_url);
+        if !path.is_file() {
+            store(&path, &update.download(|_, _| {}, || {}).await?)?;
+        }
+        prune_cache(dir, |v| v == update.version);
+        Ok(path)
+    }
+
     /// Checks the feed and downloads a newer version, verifying its signature.
     async fn check(app: &AppHandle) {
         let updates = app.state::<Updates>();
-        let found = match app.updater().map_err(update_failed) {
+        let found = match updater(app, true).map_err(update_failed) {
             Ok(updater) => updater.check().await.map_err(update_failed),
             Err(e) => Err(e),
         };
@@ -330,9 +509,11 @@ mod desktop {
             .as_ref()
             .is_some_and(|(u, _)| u.version == version);
         if !downloaded {
-            updates.set(app, version.clone(), Some(UpdateState::Downloading));
-            match update.download(|_, _| {}, || {}).await {
-                Ok(bytes) => *lock(&updates.ready) = Some((update, Arc::new(bytes))),
+            if !cache_path(&updates.cache_dir, &version, &update.download_url).is_file() {
+                updates.set(app, version.clone(), Some(UpdateState::Downloading));
+            }
+            match fetch(&updates.cache_dir, &update).await {
+                Ok(path) => *lock(&updates.ready) = Some((update, path)),
                 Err(e) => {
                     log::warn!("the update to {version} failed: {e}");
                     let reason = e.to_string();
@@ -351,12 +532,29 @@ mod desktop {
         updates.set(app, version, Some(state));
     }
 
-    /// Installs the downloaded update and restarts. On Windows the installer
-    /// takes over and this process exits inside `install`.
-    fn install(app: &AppHandle, hidden: bool) -> Result<()> {
+    /// Installs the downloaded update, and restarts if `relaunch`. On Windows
+    /// the installer takes over and this process exits inside `install`.
+    fn install(app: &AppHandle, hidden: bool, relaunch: bool) -> Result<()> {
         let updates = app.state::<Updates>();
-        let Some((update, bytes)) = lock(&updates.ready).clone() else {
+        let Some((update, path)) = lock(&updates.ready).clone() else {
             return Err(install_failed("no update is downloaded"));
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                // Gone (cleared cache): the next check downloads it again.
+                *lock(&updates.ready) = None;
+                updates.retry.notify_one();
+                return Err(install_failed(e));
+            }
+        };
+        // The downloaded copy relaunches Waft on Windows; fetch the same
+        // release as one that doesn't.
+        #[cfg(windows)]
+        let update = if relaunch {
+            update
+        } else {
+            without_relaunch(app, &update)?
         };
         {
             let mut attempt = lock(&updates.attempt);
@@ -368,6 +566,7 @@ mod desktop {
             }
             attempt.tries += 1;
             attempt.hidden = hidden;
+            attempt.relaunch = relaunch;
             if let Err(e) = serde_json::to_vec(&*attempt)
                 .map_err(|e| e.to_string())
                 .and_then(|json| {
@@ -378,13 +577,59 @@ mod desktop {
             }
         }
         log::info!("installing the update to {}", update.version);
-        if let Err(e) = update.install(bytes.as_slice()) {
+        if let Err(e) = update.install(bytes) {
             log::warn!("the update to {} didn't install: {e}", update.version);
+            // A signature that doesn't verify means a bad file: download again.
+            if matches!(
+                e,
+                tauri_plugin_updater::Error::Minisign(_)
+                    | tauri_plugin_updater::Error::Base64(_)
+                    | tauri_plugin_updater::Error::SignatureUtf8(_)
+            ) {
+                let _ = std::fs::remove_file(&path);
+                *lock(&updates.ready) = None;
+            }
             let reason = e.to_string();
             updates.set(app, update.version, Some(UpdateState::Failed { reason }));
             return Err(install_failed(e));
         }
-        app.restart();
+        if relaunch {
+            app.restart();
+        }
+        *lock(&updates.ready) = None;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn without_relaunch(app: &AppHandle, update: &Update) -> Result<Update> {
+        let updater = updater(app, false).map_err(update_failed)?;
+        let found = std::thread::spawn(move || tauri::async_runtime::block_on(updater.check()))
+            .join()
+            .map_err(|_| update_failed("the update check panicked"))?
+            .map_err(update_failed)?;
+        found
+            .filter(|found| found.version == update.version)
+            .ok_or_else(|| update_failed("the update changed"))
+    }
+
+    /// Quitting installs a ready update, without reopening Waft: the app is
+    /// closing anyway, so it costs nothing. Skipped while something is
+    /// running, when updates are manual, and in debug builds.
+    pub fn install_on_quit(app: &AppHandle) {
+        let (Some(core), Some(updates)) =
+            (app.try_state::<Arc<Core>>(), app.try_state::<Updates>())
+        else {
+            return;
+        };
+        if installs_unattended(
+            cfg!(debug_assertions),
+            core.settings().install_updates_automatically,
+            manual_only().is_some(),
+            updates.state() == Some(UpdateState::Ready),
+            core.busy(),
+        ) {
+            let _ = install(app, false, false);
+        }
     }
 
     pub(super) async fn install_now(app: &AppHandle) -> Result<()> {
@@ -405,11 +650,10 @@ mod desktop {
                 }
                 Ok(())
             }
-            (_, Some(_)) => install(app, false),
+            (_, Some(_)) => install(app, false, true),
             // Still downloading: fetch it now rather than wait.
             _ => {
-                let Some(update) = app
-                    .updater()
+                let Some(update) = updater(app, true)
                     .map_err(update_failed)?
                     .check()
                     .await
@@ -418,16 +662,15 @@ mod desktop {
                     return Err(update_failed("no newer version"));
                 };
                 // The download also verifies the signature.
-                let bytes = update
-                    .download(|_, _| {}, || {})
+                let path = fetch(&updates.cache_dir, &update)
                     .await
                     .map_err(|e| match e {
                         tauri_plugin_updater::Error::Reqwest(_)
                         | tauri_plugin_updater::Error::Network(_) => update_failed(e),
                         e => install_failed(e),
                     })?;
-                *lock(&updates.ready) = Some((update, Arc::new(bytes)));
-                install(app, false)
+                *lock(&updates.ready) = Some((update, path));
+                install(app, false, true)
             }
         }
     }
@@ -455,20 +698,23 @@ mod desktop {
                 idle_since =
                     (away(&app) && !core.busy()).then(|| idle_since.unwrap_or_else(Instant::now));
                 let updates = app.state::<Updates>();
-                let wanted = core.settings().install_updates_automatically
-                    && manual_only().is_none()
-                    && updates.state() == Some(UpdateState::Ready);
-                if wanted
-                    && idle_since.is_some_and(|since| since.elapsed() >= IDLE_FOR)
+                updates.announce_overdue(&app);
+                if idle_since.is_some_and(|since| since.elapsed() >= IDLE_FOR)
                     // A transfer may have started since the line above.
-                    && !core.busy()
+                    && installs_unattended(
+                        cfg!(debug_assertions),
+                        core.settings().install_updates_automatically,
+                        manual_only().is_some(),
+                        updates.state() == Some(UpdateState::Ready),
+                        core.busy(),
+                    )
                 {
                     // Only a window closed to the tray comes back hidden; a
                     // minimized one comes back on screen.
                     let hidden = app
                         .get_webview_window("main")
                         .is_none_or(|w| !w.is_visible().unwrap_or(true));
-                    let _ = install(&app, hidden);
+                    let _ = install(&app, hidden, true);
                     idle_since = None;
                 }
                 tokio::select! {
@@ -477,6 +723,82 @@ mod desktop {
                 }
             }
         });
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn scratch(name: &str) -> PathBuf {
+            let dir =
+                std::env::temp_dir().join(format!("waft-updater-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        #[test]
+        fn quit_installs_only_a_ready_unattended_update_with_nothing_busy() {
+            // debug, automatic, manual_only, ready, busy
+            assert!(installs_unattended(false, true, false, true, false));
+            assert!(!installs_unattended(true, true, false, true, false));
+            assert!(!installs_unattended(false, false, false, true, false));
+            assert!(!installs_unattended(false, true, true, true, false));
+            assert!(!installs_unattended(false, true, false, false, false));
+            assert!(!installs_unattended(false, true, false, true, true));
+        }
+
+        #[test]
+        fn an_update_is_overdue_after_two_days() {
+            assert!(!is_overdue(Duration::from_secs(48 * 3600 - 1)));
+            assert!(is_overdue(Duration::from_secs(48 * 3600)));
+        }
+
+        #[test]
+        fn the_cache_keeps_the_file_for_reuse_and_drops_the_rest() {
+            let dir = scratch("cache");
+            let url: tauri::Url = "https://example.com/Waft_0.9.1_x64-setup.exe"
+                .parse()
+                .unwrap();
+            let path = cache_path(&dir, "0.9.1", &url);
+            assert_eq!(path.file_name().unwrap(), "update-0.9.1.exe");
+            assert!(!path.is_file());
+            store(&path, b"installer").unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"installer");
+            let old = dir.join("update-0.9.0.exe");
+            std::fs::write(&old, b"old").unwrap();
+            let other = dir.join("notes.txt");
+            std::fs::write(&other, b"keep").unwrap();
+            // A newer version replaces the older download; unrelated files stay.
+            prune_cache(&dir, |v| v == "0.9.1");
+            assert!(path.is_file() && !old.exists() && other.exists());
+            // The new version starting deletes its own download.
+            prune_cache(&dir, |_| false);
+            assert!(!path.exists() && other.exists());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_folder_is_writable_only_when_files_can_be_made_in_it() {
+            let dir = scratch("writable");
+            assert!(writable(&dir));
+            assert!(!writable(&dir.join("missing")));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn only_a_relaunch_after_an_update_overrides_the_login_flag() {
+            let dir = scratch("hidden");
+            let stale = r#"{"version":"0.9.1","tries":1,"hidden":false,"relaunch":true}"#;
+            std::fs::write(dir.join("update-attempt.json"), stale).unwrap();
+            let relaunched = Updates::load("0.9.1".into(), &dir, dir.join("cache"));
+            assert!(!relaunched.start_hidden(true));
+            // A quit-time install didn't relaunch: the launch flag decides.
+            let quit = r#"{"version":"0.9.1","tries":1,"hidden":false,"relaunch":false}"#;
+            std::fs::write(dir.join("update-attempt.json"), quit).unwrap();
+            let later = Updates::load("0.9.1".into(), &dir, dir.join("cache"));
+            assert!(later.start_hidden(true));
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
