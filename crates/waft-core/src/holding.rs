@@ -389,19 +389,11 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         };
         let now = Instant::now();
         let mut jobs: Vec<(String, String, Job)> = Vec::new();
-        let held_now = this.held.list();
-        let keys: HashSet<String> = (held_now.iter())
-            .map(|h| format!("deliver {} {}", h.id, h.for_device))
-            .collect();
-        lock(&wakes).retain(|key| keys.contains(key));
-        for held in &held_now {
+        for held in this.held.list() {
             let key = format!("deliver {} {}", held.id, held.for_device);
             if !online.contains(&held.for_device) {
-                wake_held(&this, &wakes, &key, held, now, false);
+                wake_held(&this, &wakes, &key, &held, now, false);
             }
-        }
-        for held in held_now {
-            let key = format!("deliver {} {}", held.id, held.for_device);
             // The device it is for, or another of the recipient's (decision 8).
             let device = this
                 .held
@@ -416,6 +408,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             jobs.push((key, notice.to.clone(), Job::Notice(notice)));
         }
         lock(&retry).retain(|key| jobs.iter().any(|(k, ..)| k == key));
+        lock(&wakes).retain(|key| jobs.iter().any(|(k, ..)| k == key));
         for (key, device, job) in jobs {
             if offline(&device) || lock(&busy).contains(&key) {
                 continue;

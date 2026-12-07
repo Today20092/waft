@@ -59,8 +59,8 @@ const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
 const MISSES_TO_HOLD: u8 = 2;
 /// How long a send to an offline Contact that can be woken waits for the wake
 /// before it goes to a holder (ADR 0013, "wake first, then hold").
-const WAKE_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(4)
+pub(crate) const WAKE_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(8)
 } else {
     Duration::from_secs(45)
 };

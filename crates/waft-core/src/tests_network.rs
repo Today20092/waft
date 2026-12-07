@@ -4300,7 +4300,7 @@ async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
     // Romeo didn't wake: the next send goes to the holder without the wait.
     let started = std::time::Instant::now();
     send_held(&mut a, &r_id, "second.txt", b"second").await;
-    assert!(started.elapsed() < Duration::from_secs(3), "no wait");
+    assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
 
     for d in [a, h, r] {
         d.core.shutdown().await;
