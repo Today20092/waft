@@ -58,6 +58,7 @@ async function openSettings(
 			downloadDir: { kind: 'default' },
 			autoAcceptFromMyDevices: false,
 			notifications: true,
+			sounds: true,
 			theme: 'system',
 			accent: 'periwinkle',
 			installUpdatesAutomatically,
@@ -298,5 +299,19 @@ describe('Wake by push', () => {
 		await openSettings(null)
 
 		expect(toggle()).toBeNull()
+	})
+})
+
+describe('Sounds', () => {
+	afterEach(cleanup)
+
+	it('is on by default and turns off through the core', async () => {
+		const { patchSettings } = await openSettings(null)
+		const toggle = screen.getByRole('switch', { name: /Sounds/ })
+
+		expect(toggle.getAttribute('aria-checked')).toBe('true')
+		fireEvent.click(toggle)
+		await settle()
+		expect(patchSettings).toHaveBeenCalledWith({ sounds: false })
 	})
 })

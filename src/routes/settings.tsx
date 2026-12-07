@@ -459,6 +459,13 @@ export function SettingsPage() {
 				patch({ notifications: on && !refused })
 			},
 		},
+		{
+			kind: 'toggle',
+			label: t('settingsScreen.sounds'),
+			description: t('settingsScreen.soundsHint'),
+			on: settings.sounds,
+			onChange: (on) => patch({ sounds: on }),
+		},
 		// Only Android wakes by push (ADR 0016); without Play services it stays always-on.
 		...(IS_ANDROID
 			? [

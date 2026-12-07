@@ -519,6 +519,9 @@ export const en = {
 	'settingsScreen.autoAcceptHint':
 		'Files from your own devices arrive without asking.',
 	'settingsScreen.notifications': 'Notifications',
+	'settingsScreen.sounds': 'Sounds',
+	'settingsScreen.soundsHint':
+		'A soft sound when a send starts, finishes or fails, and when something arrives.',
 	'settingsScreen.wakeByPush': 'Wake by push',
 	'settingsScreen.wakeByPushHint':
 		'To wake Waft when a contact sends you something, Google delivers an empty signal. It contains no names or files. Off: Waft keeps a “ready to receive” notification instead.',
