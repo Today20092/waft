@@ -196,8 +196,15 @@ impl Inner {
         if copy.is_some() {
             let _ = self.held.end(Which::For(&root, &for_device), None).await;
         }
-        self.settle_held(&holder, &root, &for_device, outcome);
-        let _ = wire::write(&mut send, &Reply::Done).await;
+        let reply = if self.settle_held(&holder, &root, &for_device, outcome) {
+            Reply::Done
+        } else {
+            // Any other reply keeps the notice; the holder tells again.
+            Reply::Failed {
+                reason: "not held here yet".into(),
+            }
+        };
+        let _ = wire::write(&mut send, &reply).await;
     }
 
     /// Offers one held send; on its end, drops it and queues the sender's notice.
