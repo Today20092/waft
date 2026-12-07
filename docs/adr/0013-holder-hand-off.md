@@ -47,3 +47,20 @@ Consequences:
 
 - The count lives in memory: after a restart it starts again, so the first tries go direct.
 - A receiver that fails mid-send for its own reasons also reports a network error, so it counts too. A holder then retries the send, which costs a copy on the holder but loses nothing.
+
+## Addendum: wake first, then hold (2026-12-07)
+
+The Outbox used to wake an offline Contact (ADR 0016) and hand the send to a holder in the same pass. A phone that answered the wake a few seconds later still cost a full upload to the holder, and once the send was held nobody woke the recipient again: the sender wakes only `Queued` entries, and holders had no push path (#289). The order of goals: the send always arrives, then it arrives fast, then it costs little.
+
+- **Wait for the wake:** with a push ID, the sender wakes the recipient and waits up to 45 s before the hand-off. If the recipient connects in that time, the send goes direct and no holder is asked.
+- **No wait when it can't help:** with no push ID, or after a wake that didn't bring the recipient online within the 45 s since they were last online, the hand-off starts at once. That second case lives in memory.
+- **Stay awake for it:** a queued send keeps the background service up (`Platform::keep_alive`, as a Transfer does) until it went direct, was held, or the first hand-off try failed. With no holder taking it, the service may stop; the next tries run when Waft next runs.
+- **The sender keeps waking:** wakes go on while the entry is `Held` too, whenever Waft runs on the sender. The Worker's one wake a minute per push ID keeps two wakers from doubling the pushes.
+- **The holder wakes too:** `Hold.push` carries the recipient's push ID, sent only to the recipient's or the sender's own holders, never a contact's desktop. The holder wakes only the target device: 1 minute after taking the send, doubling to an hour, and again after each failed offer. The push ID goes with the held copy. Older holders ignore the field, and the sender's wakes cover them.
+- **The Outbox says what the sender knows:** "Waking Sara…", then "Sara's phone didn't wake (Waft may be closed)", then "Held on Desktop · Desktop keeps waking Sara's phone". The holder sends no progress back.
+
+Consequences:
+
+- A send to a phone that can be woken reaches it up to 45 s later than a held send could have started; in return a holder only takes sends that need holding.
+- An app that was swiped away or killed still gets only the generic notification (ADR 0016); the send waits until the recipient opens Waft or expires.
+- An own desktop learns the push ID of a Contact of its owner. The push ID can only send an empty, rate-limited wake.
