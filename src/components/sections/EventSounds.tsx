@@ -57,13 +57,28 @@ export function cueTracker() {
 	}
 }
 
-/** Plays each event's cue while the Sounds and Haptics settings are on. */
+/** Taps that click: switches and the controls marked `data-tap` (Send, Accept, Decline, Undo). */
+const TAP = '[role="switch"]:not([data-disabled]), [data-tap]'
+
+/** Plays each event's cue, and a tap cue on a few taps, while the Sounds and Haptics settings are on. */
 export function EventSounds() {
 	const settings = useSettings().data
 	const sounds = settings?.sounds ?? false
 	const haptics = settings?.haptics ?? false
 	useEffect(() => (sounds ? resumeOnGesture() : undefined), [sounds])
 	const cues = useRef(cueTracker()).current
+	useEffect(() => {
+		if (!sounds && !haptics) return
+		// Clicks only, so never on hover; keyboard activation clicks too.
+		const onClick = (event: MouseEvent) => {
+			if (!(event.target instanceof Element && event.target.closest(TAP)))
+				return
+			if (sounds) play('tap')
+			if (haptics) buzz('selection')
+		}
+		window.addEventListener('click', onClick, { capture: true })
+		return () => window.removeEventListener('click', onClick, { capture: true })
+	}, [sounds, haptics])
 	useCoreEvents((event) => {
 		const cue = cues(event)
 		if (!cue || !(sounds || haptics)) return

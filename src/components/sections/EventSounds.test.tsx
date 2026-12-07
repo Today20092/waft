@@ -1,6 +1,24 @@
-import { describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import type { CoreEvent } from '@/core'
-import { cueFor, cueTracker } from './EventSounds'
+import { cueFor, cueTracker, EventSounds } from './EventSounds'
+
+const settings = vi.hoisted(() => ({ sounds: true, haptics: true }))
+vi.mock('@/core', () => ({
+	useSettings: () => ({ data: settings }),
+	useCoreEvents: () => {},
+}))
+const cues = vi.hoisted(() => ({ play: vi.fn(), buzz: vi.fn() }))
+vi.mock('@/lib/sounds', () => ({
+	play: cues.play,
+	resumeOnGesture: () => () => {},
+}))
+vi.mock('@/lib/haptics', () => ({ buzz: cues.buzz }))
+
+// jsdom has no PointerEvent; Base UI's Switch builds one on click.
+globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
 
 const transfer = (change: object) =>
 	({ kind: 'transfer', data: { id: 't', change } }) as CoreEvent
@@ -85,5 +103,60 @@ describe('a decline', () => {
 		expect(cues(declined)).toEqual({ sound: 'failed', haptic: 'warning' })
 		cues(transfer({ kind: 'started', direction: 'receive' }))
 		expect(cues(declined)).toBeNull()
+	})
+})
+
+describe('tap cues', () => {
+	afterEach(() => {
+		cleanup()
+		vi.clearAllMocks()
+		settings.sounds = true
+		settings.haptics = true
+	})
+
+	const page = () =>
+		render(
+			<>
+				<EventSounds />
+				<Switch aria-label="Sounds" />
+				<Switch aria-label="Locked" disabled />
+				<Button data-tap>Send</Button>
+				<Button>Share link</Button>
+			</>
+		)
+
+	it('ticks and buzzes for a switch and a marked button', () => {
+		page()
+		fireEvent.click(screen.getByRole('switch', { name: 'Sounds' }))
+		fireEvent.click(screen.getByText('Send'))
+		expect(cues.play).toHaveBeenCalledTimes(2)
+		expect(cues.play).toHaveBeenCalledWith('tap')
+		expect(cues.buzz).toHaveBeenCalledTimes(2)
+		expect(cues.buzz).toHaveBeenCalledWith('selection')
+	})
+
+	it('stays quiet for ordinary buttons, disabled switches and hover', () => {
+		page()
+		fireEvent.click(screen.getByText('Share link'))
+		fireEvent.click(screen.getByRole('switch', { name: 'Locked' }))
+		fireEvent.pointerOver(screen.getByText('Send'))
+		expect(cues.play).not.toHaveBeenCalled()
+		expect(cues.buzz).not.toHaveBeenCalled()
+	})
+
+	it('follows the Sounds and Haptics settings on their own', () => {
+		settings.sounds = false
+		page()
+		fireEvent.click(screen.getByText('Send'))
+		expect(cues.play).not.toHaveBeenCalled()
+		expect(cues.buzz).toHaveBeenCalledWith('selection')
+		cleanup()
+		vi.clearAllMocks()
+		settings.sounds = true
+		settings.haptics = false
+		page()
+		fireEvent.click(screen.getByText('Send'))
+		expect(cues.play).toHaveBeenCalledWith('tap')
+		expect(cues.buzz).not.toHaveBeenCalled()
 	})
 })

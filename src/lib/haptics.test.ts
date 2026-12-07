@@ -12,6 +12,7 @@ vi.mock('@/lib/platform', () => ({
 const plugin = vi.hoisted(() => ({
 	notificationFeedback: vi.fn(async () => ({ status: 'ok' })),
 	impactFeedback: vi.fn(async () => ({ status: 'ok' })),
+	selectionFeedback: vi.fn(async () => ({ status: 'ok' })),
 }))
 vi.mock('@tauri-apps/plugin-haptics', () => plugin)
 
@@ -29,7 +30,9 @@ describe('buzz', () => {
 		buzz('success')
 		buzz('success')
 		buzz('impact')
+		buzz('selection')
 		await vi.waitFor(() => expect(plugin.impactFeedback).toHaveBeenCalled())
+		await vi.waitFor(() => expect(plugin.selectionFeedback).toHaveBeenCalled())
 		expect(plugin.notificationFeedback).toHaveBeenCalledTimes(1)
 		expect(plugin.notificationFeedback).toHaveBeenCalledWith('success')
 		expect(plugin.impactFeedback).toHaveBeenCalledWith('medium')

@@ -9,5 +9,6 @@ Waft transcoded them from OGG to mono 64 kbps MP3 and renamed them:
   done.mp3      confirmation_003.ogg
   failed.mp3    error_008.ogg
   incoming.mp3  glass_001.ogg
+  tap.mp3       tick_002.ogg
 
 Thank you, Kenney.
