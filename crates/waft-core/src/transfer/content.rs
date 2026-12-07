@@ -169,7 +169,7 @@ impl Inner {
     /// Holding (ADR 0013) seals, then hands the send to a holder.
     pub(crate) async fn seal_content(
         &self,
-        content: Content,
+        content: &Content,
         recipients: &[iroh::EndpointId],
     ) -> Result<Content> {
         let store = &self.node.store;

@@ -883,11 +883,6 @@ impl Inner {
                 self.outbox.enqueue(contact, items.clone(), folder)
             })
             .collect::<Result<Vec<_>>>()?;
-        if !queued.is_empty() {
-            // Delivery runs on presence changes; a Contact that came online
-            // during the import would otherwise wait for the retry tick.
-            self.events.emit(CoreEvent::Contacts(self.contacts.list()));
-        }
         Ok(crate::Sent {
             transfer,
             queued,

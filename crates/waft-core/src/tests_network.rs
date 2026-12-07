@@ -3854,7 +3854,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
         let items = vec![b.file(&big_name, &big), b.file(&note_name, b"")];
         let inner = &b.core.inner;
         let content = inner.import(&items).await.unwrap();
-        let content = inner.seal_content(content, &[a_key]).await.unwrap();
+        let content = inner.seal_content(&content, &[a_key]).await.unwrap();
         let (root, sealed) = (content.root, content.sealed.clone().unwrap());
 
         if round == 0 {
@@ -3914,7 +3914,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
     let c_key = net::parse_id(&c.id().0).unwrap();
     let inner = &b.core.inner;
     let content = inner.import(&[b.file("x.txt", b"x")]).await.unwrap();
-    let content = inner.seal_content(content, &[c_key]).await.unwrap();
+    let content = inner.seal_content(&content, &[c_key]).await.unwrap();
     let to = vec![Recipient::Contact { id: a.id() }];
     let sent = inner
         .send_imported(Arc::new(content), vec![], to, false)
@@ -4183,7 +4183,7 @@ async fn a_lost_done_then_a_delivery_retry_still_delivers_once() {
     let transfer = TransferId("a try that ended".into());
     ai.outbox
         .set_state(&entry.id, OutboxState::Delivering { transfer });
-    ai.held.wake.notify_one();
+    ai.outbox.wake.notify_one();
     tokio::time::sleep(Duration::from_secs(1)).await;
     ai.outbox.set_state(&entry.id, OutboxState::Queued);
 
@@ -4481,7 +4481,7 @@ async fn a_holder_refuses_strangers_switched_off_groups_and_sends_that_dont_fit(
         let item = d.file(&format!("{}.txt", TransferId::random().0), b"x");
         async move {
             let content = inner.import(&[item]).await.unwrap();
-            inner.seal_content(content, &[r_key]).await.unwrap()
+            inner.seal_content(&content, &[r_key]).await.unwrap()
         }
     };
     let ask = |d: &Device, content| {
@@ -5063,7 +5063,7 @@ async fn a_holder_that_never_answers_is_given_up_on_quickly() {
         .await
         .unwrap();
     let content = inner.import(&[a.file("h.txt", b"x")]).await.unwrap();
-    let content = inner.seal_content(content, &[r.id()]).await.unwrap();
+    let content = inner.seal_content(&content, &[r.id()]).await.unwrap();
     // Under the 5 s a stalled holder held it up before.
     let asked = tokio::time::timeout(
         Duration::from_millis(4500),
