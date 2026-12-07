@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
@@ -130,5 +131,12 @@ class PresenceService : Service() {
     const val EXTRA_PRESENCE = "presence"
     const val EXTRA_TRANSFER = "transfer"
     const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
+
+    private fun prefs(context: Context) = context.getSharedPreferences("presence", Context.MODE_PRIVATE)
+
+    /** Remembers what the core last asked for, so [UpdatedReceiver] knows after an update. */
+    fun remember(context: Context, wanted: Boolean) = prefs(context).edit().putBoolean("wanted", wanted).apply()
+
+    fun wanted(context: Context) = prefs(context).getBoolean("wanted", false)
   }
 }

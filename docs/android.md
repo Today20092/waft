@@ -72,3 +72,15 @@ keytool -genkeypair -v -keystore <folder>/waft-upload.jks -alias waft-upload -ke
 ```
 
 `site/public/.well-known/assetlinks.json` holds the release key's fingerprint for App Links; add Play's app-signing key there if Play re-signs.
+
+### Play signing key vs the GitHub APK key (issue #265)
+
+What the repo knows: `docs/play/README.md` records that on 2026-12-05 the owner uploaded Waft's own keystore to Play ("Use existing app signing key"), so Play's app-signing key has the same fingerprint as the GitHub APK (`…E7:BD:91`, the one in `assetlinks.json`). That means a GitHub APK can update a Play install and the other way round, with no uninstall, and `assetlinks.json` needs no second entry.
+
+Not verified by an agent (no Play Console access): compare App integrity → App signing → "App signing key certificate" SHA-256 in Play Console with `apksigner verify --print-certs` of a GitHub APK. Until someone does, treat the README note as the owner's word, not a check. If they differ, add Play's fingerprint to `assetlinks.json` and tell GitHub APK users on the site's download section to pick one channel.
+
+### After an APK update
+
+`UpdatedReceiver` (`ACTION_MY_PACKAGE_REPLACED`) posts "Waft was updated, open it" when presence was on (`PresenceService.wanted`, written by `setBackgroundService`). It does not start `PresenceService`: Android 12+ allows that start from this broadcast, and Android 15 blocks only `BOOT_COMPLETED` receivers from some types, but the Rust core starts only with the Activity, so a service alone would advertise a phone nobody can reach. Fully unattended return needs the core to start without the Activity; not built.
+
+Obtainium installs (`dev.imranr.obtainium*`) skip the "Download" update toast, like Play installs.
