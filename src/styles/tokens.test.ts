@@ -91,3 +91,90 @@ describe('design tokens', () => {
 		).toEqual([])
 	})
 })
+
+// WCAG contrast of the token pairs, in both themes. Text needs 4.5:1 (AA);
+// control outlines need 3:1 (1.4.11). Reads the oklch() values from tokens.css.
+type Oklch = [number, number, number]
+
+function theme(css: string, selector: string): Record<string, Oklch> {
+	const body = css.split(`${selector} {`)[1]?.split('\n}')[0] ?? ''
+	const values = body.matchAll(
+		/--([\w-]+):\s*(?:var\(--user-accent(?:-dark)?,\s*)?oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/g
+	)
+	return Object.fromEntries(
+		[...values].map(([, name, l, c, h]) => [name, [+l, +c, +h] as Oklch])
+	)
+}
+
+/** WCAG relative luminance of an oklch colour (OKLab → linear sRGB, clamped to the gamut). */
+function luminance([L, C, h]: Oklch): number {
+	const a = C * Math.cos((h * Math.PI) / 180)
+	const b = C * Math.sin((h * Math.PI) / 180)
+	const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+	const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+	const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3
+	const [r, g, bl] = [
+		4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+		-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+		-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+	].map((v) => Math.min(1, Math.max(0, v)))
+	return 0.2126 * r + 0.7152 * g + 0.0722 * bl
+}
+
+function contrast(a: Oklch, b: Oklch): number {
+	const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+	return (hi + 0.05) / (lo + 0.05)
+}
+
+const TEXT = [
+	['foreground', 'background'],
+	['foreground', 'card'],
+	['muted-foreground', 'background'],
+	['muted-foreground', 'card'],
+	['muted-foreground', 'muted'],
+	['secondary-foreground', 'secondary'],
+	['accent-foreground', 'accent'],
+	['primary-foreground', 'primary'],
+	['destructive-foreground', 'background'],
+	['destructive-foreground', 'card'],
+	['success-foreground', 'background'],
+	['success-foreground', 'card'],
+	['info-foreground', 'background'],
+	['info-foreground', 'card'],
+	['warning-foreground', 'background'],
+	['warning-foreground', 'card'],
+]
+const OUTLINES = [
+	['input', 'background'],
+	['input', 'card'],
+	['ring', 'background'],
+	['ring', 'card'],
+]
+
+describe('token contrast', () => {
+	const css = readFileSync(TOKENS, 'utf8')
+	const light = theme(css, ':root')
+	const themes = {
+		light,
+		dark: { ...light, ...theme(css, ':root[data-theme="dark"]') },
+	}
+
+	it('checks a known pair', () => {
+		expect(contrast([1, 0, 0], [0, 0, 0])).toBeCloseTo(21, 0)
+	})
+
+	for (const [name, tokens] of Object.entries(themes)) {
+		it(`passes AA for text and 3:1 for control outlines in ${name}`, () => {
+			const fails = [
+				...TEXT.map(([fg, bg]) => [fg, bg, 4.5] as const),
+				...OUTLINES.map(([fg, bg]) => [fg, bg, 3] as const),
+			].flatMap(([fg, bg, min]) => {
+				const ratio = contrast(tokens[fg], tokens[bg])
+				return ratio < min
+					? [`${fg} on ${bg}: ${ratio.toFixed(2)} < ${min}`]
+					: []
+			})
+			expect(fails).toEqual([])
+		})
+	}
+})
