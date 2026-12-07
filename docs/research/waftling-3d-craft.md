@@ -12,28 +12,28 @@ The Waftling is built in three.js at runtime, with no model files. `toy3d.ts` be
 
 ## Look: what is in place
 
-| Change | Why | Source |
-|---|---|---|
-| Blob contact shadow that shrinks and fades in the air | Contact sells that it stands on something; real shadow maps cost a depth pass a frame | HyperFrames `types/character.md`, `types/3d.md` |
-| Baked occlusion in the vertex colours (each part counts as a sphere that occludes about (r/d)² toward the normal, plus a floor term) | Soft creases under hats and around eyes, at no cost per frame; replaced the live shadow map | [vertex AO thread](https://discourse.threejs.org/t/how-would-i-begin-to-bake-lighting-ao-into-vertex-color-data/48689) |
-| `NeutralToneMapping` instead of ACES | ACES darkened and shifted the pastels; Khronos PBR Neutral keeps base colours close to the swatch | [tone mapping overview](https://discourse.threejs.org/t/tone-mapping-overview/75204), [model-viewer comparison](https://modelviewer.dev/examples/tone-mapping) |
-| `RoomEnvironment` reflections at `environmentIntensity` 0.5 | Clearcoat picks up soft window strips like a vinyl toy | HyperFrames `types/3d.md` (environment about 0.5) |
-| Fresnel rim in the emissive term (`pow(1 - N·V, 3) × 0.4`) | A thin bright edge separates the toy from its sky | [fresnel thread](https://discourse.threejs.org/t/fresnel-shader-or-similar-effect/9997) |
-| Catch lights with `toneMapped: false` | Eye glints stay pure white at 60 px | Eye-shine practice ([80.lv](https://80.lv/articles/artist-shows-how-to-create-an-eye-shine-effect-that-tracks-the-camera)) |
-| Mini-character proportions: eyes 1.3× larger, set wide and below the middle, mouth tucked under | Big low eyes read young and cute | Character design convention |
+| Change                                                                                                                               | Why                                                                                               | Source                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blob contact shadow that shrinks and fades in the air                                                                                | Contact sells that it stands on something; real shadow maps cost a depth pass a frame             | HyperFrames `types/character.md`, `types/3d.md`                                                                                                                |
+| Baked occlusion in the vertex colours (each part counts as a sphere that occludes about (r/d)² toward the normal, plus a floor term) | Soft creases under hats and around eyes, at no cost per frame; replaced the live shadow map       | [vertex AO thread](https://discourse.threejs.org/t/how-would-i-begin-to-bake-lighting-ao-into-vertex-color-data/48689)                                         |
+| `NeutralToneMapping` instead of ACES                                                                                                 | ACES darkened and shifted the pastels; Khronos PBR Neutral keeps base colours close to the swatch | [tone mapping overview](https://discourse.threejs.org/t/tone-mapping-overview/75204), [model-viewer comparison](https://modelviewer.dev/examples/tone-mapping) |
+| `RoomEnvironment` reflections at `environmentIntensity` 0.5                                                                          | Clearcoat picks up soft window strips like a vinyl toy                                            | HyperFrames `types/3d.md` (environment about 0.5)                                                                                                              |
+| Fresnel rim in the emissive term (`pow(1 - N·V, 3) × 0.4`)                                                                           | A thin bright edge separates the toy from its sky                                                 | [fresnel thread](https://discourse.threejs.org/t/fresnel-shader-or-similar-effect/9997)                                                                        |
+| Catch lights with `toneMapped: false`                                                                                                | Eye glints stay pure white at 60 px                                                               | Eye-shine practice ([80.lv](https://80.lv/articles/artist-shows-how-to-create-an-eye-shine-effect-that-tracks-the-camera))                                     |
+| Mini-character proportions: eyes 1.3× larger, set wide and below the middle, mouth tucked under                                      | Big low eyes read young and cute                                                                  | Character design convention                                                                                                                                    |
 
 ## Motion: what is in place
 
-| Change | Values |
-|---|---|
-| Mood change is a take: squash and blink, the new face swaps while the eyes are shut | Blink shuts in 0.06 s, opens in 0.14 s; face swaps at 0.06 s |
-| Eyes lead, body follows | Eyes move first; head tilt toward the look (6°); body yaw on a slower spring |
-| Hang time at the top of a hop | Gravity 800 instead of 1500 while vertical speed is under 140 |
-| Rebound after a landing | `rebound` per feel: calm 0, smooth 0.1, bouncy 0.24 of the impact speed, only above 280 |
-| Gummy base on landing | Base widens by `(sx − 1) × 1.1 × (1 − 0.6h)²` in the vertex shader |
-| Idle fidgets on a timer, never the same twice in a row | Every 4–9 s after 2 s idle: glance, wiggle, stretch; playful adds hop and a spin on the spot |
-| Excited shiver | 12 Hz, 1.2 % vertical scale |
-| Poke squish where the finger lands | Gaussian dent along the normal (normals tilted to match, or light hides it), kicked spring k 160, d 7 |
+| Change                                                                              | Values                                                                                                |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Mood change is a take: squash and blink, the new face swaps while the eyes are shut | Blink shuts in 0.06 s, opens in 0.14 s; face swaps at 0.06 s                                          |
+| Eyes lead, body follows                                                             | Eyes move first; head tilt toward the look (6°); body yaw on a slower spring                          |
+| Hang time at the top of a hop                                                       | Gravity 800 instead of 1500 while vertical speed is under 140                                         |
+| Rebound after a landing                                                             | `rebound` per feel: calm 0, smooth 0.1, bouncy 0.24 of the impact speed, only above 280               |
+| Gummy base on landing                                                               | Base widens by `(sx − 1) × 1.1 × (1 − 0.6h)²` in the vertex shader                                    |
+| Idle fidgets on a timer, never the same twice in a row                              | Every 4–9 s after 2 s idle: glance, wiggle, stretch; playful adds hop and a spin on the spot          |
+| Excited shiver                                                                      | 12 Hz, 1.2 % vertical scale                                                                           |
+| Poke squish where the finger lands                                                  | Gaussian dent along the normal (normals tilted to match, or light hides it), kicked spring k 160, d 7 |
 
 ## Next, ranked by payoff for the cost
 
@@ -47,15 +47,15 @@ The Waftling is built in three.js at runtime, with no model files. `toy3d.ts` be
 
 ## Tools
 
-| Tool | Verdict |
-|---|---|
-| [CloudAI-X threejs-skills](https://github.com/cloudai-x/threejs-skills) (MIT) | Try: 13 substantive agent skills (lighting, shaders, procedural motion, performance); thin on cute art direction |
-| [three.js `llms.txt`](https://threejs.org/docs/llms.txt) | Use as a primer; search `llms-full.txt` rather than loading it |
-| [threejs-devtools-mcp](https://github.com/DmitriyGolub/threejs-devtools-mcp) (MIT, young) | Try: lets an agent inspect the live scene and take screenshots, the loop that matters most |
-| [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) | Only if we move to modelled parts; HyperFrames rates it good at modelling, weak at animation |
-| pmndrs/postprocessing, three-custom-shader-material, maath | Not needed yet; the rim and dent are a few lines of `onBeforeCompile` |
-| WebGPU / TSL | Skip on phones for now |
-| AI 3D generators (Meshy, Tripo) | Skip for the real characters: parts don't mix, and free tiers restrict licences |
+| Tool                                                                                      | Verdict                                                                                                          |
+| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [CloudAI-X threejs-skills](https://github.com/cloudai-x/threejs-skills) (MIT)             | Try: 13 substantive agent skills (lighting, shaders, procedural motion, performance); thin on cute art direction |
+| [three.js `llms.txt`](https://threejs.org/docs/llms.txt)                                  | Use as a primer; search `llms-full.txt` rather than loading it                                                   |
+| [threejs-devtools-mcp](https://github.com/DmitriyGolub/threejs-devtools-mcp) (MIT, young) | Try: lets an agent inspect the live scene and take screenshots, the loop that matters most                       |
+| [MCP for Blender](https://github.com/ahujasid/mcp-for-blender)                            | Only if we move to modelled parts; HyperFrames rates it good at modelling, weak at animation                     |
+| pmndrs/postprocessing, three-custom-shader-material, maath                                | Not needed yet; the rim and dent are a few lines of `onBeforeCompile`                                            |
+| WebGPU / TSL                                                                              | Skip on phones for now                                                                                           |
+| AI 3D generators (Meshy, Tripo)                                                           | Skip for the real characters: parts don't mix, and free tiers restrict licences                                  |
 
 What helps an agent most is seeing its own output: a scratch page that renders every preset, and frame strips through each motion. Art direction works when it becomes numbers (proportions, colours, light angles), not adjectives.
 
