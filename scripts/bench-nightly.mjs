@@ -127,7 +127,7 @@ function main(argv) {
 			.trim()
 			.split('\n')
 			.map(JSON.parse)
-		for (const r of regressions(nights)) report(r, git)
+		for (const r of regressions(nights)) report(r, git, dir)
 	} finally {
 		// Build output: the next night builds again.
 		rmSync(join(dir, 'public/wasm'), { recursive: true, force: true })
@@ -137,7 +137,7 @@ function main(argv) {
 }
 
 /** Opens one issue per regressed timing, unless one is already open for it. */
-function report(r, git) {
+function report(r, git, dir) {
 	const title = `Bench regression: ${r.metric} is ${r.worse_pct}% worse`
 	const open = execFileSync(
 		'gh',
@@ -151,7 +151,7 @@ function report(r, git) {
 			'--json',
 			'number',
 		],
-		{ encoding: 'utf8' }
+		{ cwd: dir, encoding: 'utf8' }
 	)
 	if (JSON.parse(open).length) return
 	const commits = git('log', '--oneline', `${r.good}..${r.bad}`) || '(none)'
@@ -167,6 +167,7 @@ function report(r, git) {
 		'Find the cause: check out a commit, run `pnpm bench net --compare <the commit before>` (docs/performance.md).',
 	].join('\n')
 	execFileSync('gh', ['issue', 'create', '--title', title, '--body', body], {
+		cwd: dir,
 		stdio: 'inherit',
 	})
 }
