@@ -5,6 +5,12 @@
 		"budget": 58977350,
 		"note": "first baseline: the v0.10.0-rc.2 release asset"
 	},
+	"android.debug.apk": {
+		"unit": "bytes",
+		"baseline": 155729101,
+		"budget": 163515557,
+		"note": "first baseline: CI android job on PR #273 (152079.2 KB)"
+	},
 	"counts.pair.connections": {
 		"unit": "count",
 		"baseline": 2,
