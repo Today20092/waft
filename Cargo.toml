@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/waft-core", "crates/waft-web", "src-tauri"]
+members = ["crates/waft-core", "crates/waft-holder", "crates/waft-web", "src-tauri"]
 exclude = ["vendor"]
 resolver = "3"
 

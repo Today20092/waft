@@ -39,6 +39,13 @@ pub trait Platform: Send + Sync {
         DeviceKind::Computer
     }
 
+    /// No screen to ask on (the headless holder): a pairing through this
+    /// device's own invite link is accepted, and its device asked to join My
+    /// devices; every other pairing is refused.
+    fn headless(&self) -> bool {
+        false
+    }
+
     /// Reads a secret (the device key) from the OS secret store.
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>>;
 
