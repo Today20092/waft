@@ -1,34 +1,42 @@
-// Holds Waft's size and connection counts to the budgets in bench/budgets.json (#268).
-//   pnpm bench [group...] [--accept "<reason>"] [--explain]
-// Groups: web, wasm, desktop, android, counts. With no group it runs every group whose
-// build output exists and says how to build the rest; a named group must have its output.
-// Writes bench/results.json. Exits 1 when a metric is over its budget.
-import { execFileSync } from 'node:child_process'
+// Measures Waft's size, connection counts and speed (#268, #269).
+//   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>]
+// Groups: web, wasm, desktop, android, counts are held to bench/budgets.json (over budget
+// exits 1); net and start are timings, shown as a trend and never failing. With no group it
+// runs every group whose build output exists, except the slow net and start; a named group
+// must have its output. --compare measures web, counts and net at <ref> too, in a temporary
+// worktree, and shows each change. Writes bench/results.json.
+import { execFileSync, execSync, spawn } from 'node:child_process'
 import {
 	existsSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliCompressSync, constants } from 'node:zlib'
 
 const BUDGETS = 'bench/budgets.json'
 // A budget sits this far above its baseline, so growth since the last --accept stays small.
 const HEADROOM = 0.05
+// The groups that build what they measure, so --compare can run them at another commit.
+const SELF_BUILDING = ['web', 'counts', 'net']
+const SLOW = ['net', 'start']
 
 /** Compares measured values with their budgets; pure, so bench.test.mjs can check it. */
 export function compare(budgets, measured) {
-	return Object.entries(measured).map(([metric, { value, unit }]) => {
+	return Object.entries(measured).map(([metric, { value, unit, trend }]) => {
 		const { baseline = null, budget = null } = budgets[metric] ?? {}
-		const delta_pct = baseline
-			? round(((value - baseline) / baseline) * 100)
-			: null
+		const delta_pct = baseline ? pct(value, baseline) : null
 		const status =
 			budget === null
-				? 'new'
+				? trend
+					? 'trend'
+					: 'new'
 				: value > budget
 					? 'over'
 					: value < baseline
@@ -41,19 +49,26 @@ export function compare(budgets, measured) {
 /** Makes each measured value the new baseline, with the budget HEADROOM above it (counts get none). */
 export function accept(budgets, measured, reason) {
 	const next = { ...budgets }
-	for (const [metric, { value, unit }] of Object.entries(measured))
-		next[metric] = {
-			unit,
-			baseline: value,
-			budget: unit === 'bytes' ? Math.ceil(value * (1 + HEADROOM)) : value,
-			note: reason,
-		}
+	for (const [metric, { value, unit, trend }] of Object.entries(measured))
+		if (!trend)
+			next[metric] = {
+				unit,
+				baseline: value,
+				budget: unit === 'bytes' ? Math.ceil(value * (1 + HEADROOM)) : value,
+				note: reason,
+			}
 	return Object.fromEntries(
 		Object.entries(next).sort(([a], [b]) => a.localeCompare(b))
 	)
 }
 
-const round = (n) => Math.round(n * 10) / 10
+export const median = (samples) => {
+	const s = [...samples].sort((a, b) => a - b)
+	const mid = Math.floor(s.length / 2)
+	return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
+}
+
+const pct = (value, base) => Math.round(((value - base) / base) * 1000) / 10
 const brotli = (file) =>
 	brotliCompressSync(readFileSync(file), {
 		params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
@@ -68,6 +83,43 @@ const files = (dir, test) =>
 const targetDirs = [
 	...new Set(['target', process.env.CARGO_TARGET_DIR].filter(Boolean)),
 ]
+const onWindows = process.platform === 'win32'
+
+/** Runs one ignored bench test in crates/waft-core and returns the JSON it printed. */
+function benchTest(name, profile = []) {
+	const out = execFileSync(
+		'cargo',
+		[
+			'test',
+			'-q',
+			...profile,
+			'-p',
+			'waft-core',
+			'--lib',
+			`tests_network::${name}`,
+			'--',
+			'--ignored',
+			'--exact',
+			'--nocapture',
+		],
+		{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
+	)
+	const line = out.split('\n').find((l) => l.startsWith('BENCH '))
+	if (!line) throw new Error(`${name} printed no BENCH line:\n${out}`)
+	return JSON.parse(line.slice(6))
+}
+
+/** A timing from its samples: the median, so one slow run doesn't move it. */
+const timing = (metric, samples) => ({
+	value: median(samples),
+	unit: metric.endsWith('.ms')
+		? 'ms'
+		: metric.endsWith('mib_per_s')
+			? 'MiB/s'
+			: 'bytes',
+	trend: true,
+	samples,
+})
 
 const groups = {
 	web: {
@@ -83,20 +135,12 @@ const groups = {
 				(f) => f.endsWith('.js') && html.includes(f.split(/[\\/]/).pop())
 			)
 			const sum = (list, size) => list.reduce((n, f) => n + size(f), 0)
+			const js = assets.filter((f) => f.endsWith('.js'))
+			const css = assets.filter((f) => f.endsWith('.css'))
 			return {
 				'web.entry.js': bytes(sum(entry, brotli)),
-				'web.js': bytes(
-					sum(
-						assets.filter((f) => f.endsWith('.js')),
-						brotli
-					)
-				),
-				'web.css': bytes(
-					sum(
-						assets.filter((f) => f.endsWith('.css')),
-						brotli
-					)
-				),
+				'web.js': bytes(sum(js, brotli)),
+				'web.css': bytes(sum(css, brotli)),
 				'web.total': bytes(sum(assets, (f) => statSync(f).size)),
 			}
 		},
@@ -140,36 +184,136 @@ const groups = {
 	counts: {
 		build: 'cargo (it runs the bench_counts test in crates/waft-core)',
 		explain:
-			'cargo test -p waft-core --lib bench_counts -- --ignored --nocapture runs the scenario. Each new connection costs at least one round trip: reuse the one already open to that device.',
+			'cargo test -p waft-core --lib bench_counts -- --ignored --nocapture runs the scenario. A new connection costs at least one round trip, and so does each control message a step waits on: reuse the open connection, and fold a request into the one before it.',
 		ready: () => true,
 		measure() {
-			const out = execFileSync(
-				'cargo',
-				[
-					'test',
-					'-q',
-					'-p',
-					'waft-core',
-					'--lib',
-					'tests_network::bench_counts',
-					'--',
-					'--ignored',
-					'--exact',
-					'--nocapture',
-				],
-				{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
-			)
-			const line = out.split('\n').find((l) => l.startsWith('BENCH '))
-			if (!line) throw new Error(`bench_counts printed no BENCH line:\n${out}`)
-			const counts = JSON.parse(line.slice(6))
 			return Object.fromEntries(
-				Object.entries(counts).map(([m, value]) => [
+				Object.entries(benchTest('bench_counts')).map(([m, value]) => [
 					m,
 					{ value, unit: 'count' },
 				])
 			)
 		},
 	},
+	net: {
+		build:
+			'cargo (it runs the bench_timings test in crates/waft-core with the perf profile)',
+		ready: () => true,
+		measure() {
+			return Object.fromEntries(
+				Object.entries(benchTest('bench_timings', ['--profile', 'perf'])).map(
+					([m, samples]) => [m, timing(m, samples)]
+				)
+			)
+		},
+	},
+	start: {
+		build:
+			'pnpm build:web for the web app; pnpm tauri build --no-bundle for the desktop app',
+		ready: () => webReady() || desktopBinary() !== undefined,
+		async measure() {
+			const out = {}
+			if (webReady()) out['start.web.ms'] = timing('.ms', await webStarts(5))
+			const exe = desktopBinary()
+			if (exe)
+				out['start.desktop.ms'] = timing('.ms', await desktopStarts(exe, 5))
+			return out
+		},
+	},
+}
+
+const webReady = () =>
+	existsSync('dist/index.html') && existsSync('dist/wasm/waft_web_bg.wasm')
+
+/** Cold starts of the built web app, each in a fresh browser context: ms until the core works. */
+async function webStarts(runs) {
+	const { chromium } = await import('@playwright/test')
+	const port = Number(process.env.E2E_PORT) || 4318
+	// One command string: Windows runs pnpm through a shell.
+	const server = spawn(`pnpm exec vite preview --port ${port} --strictPort`, {
+		stdio: 'ignore',
+		shell: true,
+	})
+	const browser = await chromium.launch()
+	try {
+		const url = `http://localhost:${port}/`
+		for (let i = 0; i < 100; i++) {
+			const up = await fetch(url).then(
+				(r) => r.ok,
+				() => false
+			)
+			if (up) break
+			await new Promise((r) => setTimeout(r, 100))
+		}
+		const samples = []
+		for (let i = 0; i < runs; i++) {
+			const context = await browser.newContext()
+			const page = await context.newPage()
+			await page.goto(url)
+			const ms = await page.waitForFunction(
+				() => performance.getEntriesByName('waft:core-ready')[0]?.startTime,
+				null,
+				{ timeout: 30_000 }
+			)
+			samples.push(await ms.jsonValue())
+			await context.close()
+		}
+		return samples
+	} finally {
+		await browser.close()
+		if (onWindows)
+			execFileSync('taskkill', ['/pid', String(server.pid), '/T', '/F'], {
+				stdio: 'ignore',
+			})
+		else server.kill()
+	}
+}
+
+function desktopBinary() {
+	const name = onWindows ? 'waft.exe' : 'waft'
+	const found = {}
+	for (const dir of targetDirs) {
+		const exe = join(dir, 'release', name)
+		if (existsSync(exe)) keepNewest(found, 'exe', exe)
+	}
+	return found.exe
+}
+
+/** Cold starts of a release desktop build with its own empty state: ms until its page loads. */
+async function desktopStarts(exe, runs) {
+	const samples = []
+	for (let i = 0; i < runs; i++) {
+		const dir = mkdtempSync(join(tmpdir(), 'waft-start-'))
+		const started = performance.now()
+		const child = spawn(exe, [], {
+			env: { ...process.env, WAFT_BENCH_START: '1', WAFT_DATA_DIR: dir },
+			stdio: ['ignore', 'pipe', 'ignore'],
+		})
+		const ms = await new Promise((done, fail) => {
+			const timer = setTimeout(() => {
+				child.kill()
+				fail(new Error(`${exe} never reported ready`))
+			}, 60_000)
+			child.stdout.on('data', (d) => {
+				if (String(d).includes('BENCH ready')) {
+					clearTimeout(timer)
+					done(performance.now() - started)
+				}
+			})
+		})
+		await new Promise((r) => child.on('exit', r))
+		// WebView2's helper processes hold the folder for a moment after the app quits.
+		try {
+			rmSync(dir, {
+				recursive: true,
+				force: true,
+				maxRetries: 20,
+				retryDelay: 250,
+			})
+		} catch {}
+		samples.push(ms)
+	}
+	return samples
 }
 
 // Several builds can sit side by side (old versions, two flavours): keep the newest.
@@ -224,20 +368,68 @@ function androidFiles() {
 }
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`
-const show = (value, unit) => (unit === 'bytes' ? kb(value) : String(value))
+const show = (value, unit) =>
+	value === null || value === undefined
+		? '-'
+		: unit === 'bytes'
+			? kb(value)
+			: unit === 'ms'
+				? `${value.toFixed(0)} ms`
+				: unit === 'MiB/s'
+					? `${value.toFixed(1)} MiB/s`
+					: String(value)
 
-function main(argv) {
-	const acceptAt = argv.indexOf('--accept')
-	const reason = acceptAt >= 0 ? argv[acceptAt + 1] : undefined
-	if (acceptAt >= 0 && (!reason || reason.startsWith('--'))) {
-		console.error(
-			'--accept needs a reason: pnpm bench web --accept "three.js for the 3D faces"'
+/** Measures `names` at `ref` in a temporary worktree, with this script: { metric: value }. */
+function measureAt(ref, names) {
+	const dir = mkdtempSync(join(tmpdir(), 'waft-bench-'))
+	const out = join(dir, '..', `${dir.split(/[\\/]/).pop()}.json`)
+	const sh = (command) => execSync(command, { cwd: dir, stdio: 'inherit' })
+	execFileSync('git', ['worktree', 'add', '--detach', dir, ref], {
+		stdio: 'ignore',
+	})
+	try {
+		if (names.includes('web')) {
+			sh('pnpm install --frozen-lockfile --prefer-offline')
+			sh('pnpm build')
+		}
+		execFileSync(
+			process.execPath,
+			[fileURLToPath(import.meta.url), ...names, '--json-out', out],
+			{ cwd: dir, stdio: 'inherit' }
 		)
-		return 1
+		return JSON.parse(readFileSync(out, 'utf8'))
+	} finally {
+		execFileSync('git', ['worktree', 'remove', '--force', dir], {
+			stdio: 'ignore',
+		})
+		rmSync(out, { force: true })
 	}
-	const named = argv.filter(
-		(a, i) => !a.startsWith('--') && (acceptAt < 0 || i !== acceptAt + 1)
-	)
+}
+
+const flag = (argv, name) => {
+	const at = argv.indexOf(name)
+	return at < 0 ? undefined : (argv[at + 1] ?? '')
+}
+
+async function main(argv) {
+	const reason = flag(argv, '--accept')
+	const ref = flag(argv, '--compare')
+	const markdown = flag(argv, '--markdown')
+	const jsonOut = flag(argv, '--json-out')
+	for (const [name, value] of [
+		['--accept', reason],
+		['--compare', ref],
+		['--markdown', markdown],
+		['--json-out', jsonOut],
+	])
+		if (value !== undefined && (!value || value.startsWith('--'))) {
+			console.error(
+				`${name} needs a value, e.g. pnpm bench web --accept "three.js for the 3D faces" or --compare origin/main`
+			)
+			return 1
+		}
+	const values = new Set([reason, ref, markdown, jsonOut])
+	const named = argv.filter((a) => !a.startsWith('--') && !values.has(a))
 	const unknown = named.filter((g) => !groups[g])
 	if (unknown.length) {
 		console.error(
@@ -245,15 +437,17 @@ function main(argv) {
 		)
 		return 1
 	}
-	// Without the budgets every metric would pass as new.
-	if (!existsSync(BUDGETS)) {
+	// --json-out is how --compare runs this script at another commit, which may have no budgets yet.
+	if (!jsonOut && !existsSync(BUDGETS)) {
 		console.error(
 			`${BUDGETS} is missing. Restore it: git checkout -- ${BUDGETS}`
 		)
 		return 1
 	}
-	const budgets = JSON.parse(readFileSync(BUDGETS, 'utf8'))
-	const run = named.length ? named : Object.keys(groups)
+	const budgets = jsonOut ? {} : JSON.parse(readFileSync(BUDGETS, 'utf8'))
+	const run = named.length
+		? named
+		: Object.keys(groups).filter((g) => !SLOW.includes(g))
 	let failed = false
 	const measured = {}
 	const explain = {}
@@ -261,18 +455,31 @@ function main(argv) {
 		const group = groups[g]
 		if (!group.ready()) {
 			const message = `${g}: no build output. Build it first: ${group.build}`
-			if (named.length) {
+			if (named.length && !jsonOut) {
 				console.error(message)
 				failed = true
 			} else console.log(`skip  ${message}`)
 			continue
 		}
-		for (const [metric, m] of Object.entries(group.measure())) {
-			measured[metric] = m
-			explain[metric] = group.explain
+		try {
+			for (const [metric, m] of Object.entries(await group.measure())) {
+				measured[metric] = m
+				explain[metric] = group.explain
+			}
+		} catch (e) {
+			// The other commit may predate this group's test: it simply has no numbers.
+			if (!jsonOut) throw e
+			console.log(`skip  ${g}: ${e.message.split('\n')[0]}`)
 		}
 		if (argv.includes('--explain') && group.details)
 			console.log(group.details())
+	}
+	if (jsonOut) {
+		const numbers = Object.fromEntries(
+			Object.entries(measured).map(([m, { value }]) => [m, value])
+		)
+		writeFileSync(jsonOut, JSON.stringify(numbers))
+		return 0
 	}
 
 	if (reason && failed) {
@@ -285,13 +492,26 @@ function main(argv) {
 			`${JSON.stringify(accept(budgets, measured, reason), null, '\t')}\n`
 		)
 		console.log(
-			`Accepted ${Object.keys(measured).length} baselines into ${BUDGETS}. Commit it with the change.`
+			`Accepted the baselines into ${BUDGETS}. Commit it with the change.`
 		)
 	}
+	const base = ref
+		? measureAt(
+				ref,
+				run.filter((g) => SELF_BUILDING.includes(g))
+			)
+		: {}
 	const results = compare(
 		reason ? accept(budgets, measured, reason) : budgets,
 		measured
-	)
+	).map((r) => ({
+		...r,
+		...(ref && {
+			base: base[r.metric] ?? null,
+			vs_base_pct: base[r.metric] ? pct(r.value, base[r.metric]) : null,
+		}),
+		...(measured[r.metric].samples && { samples: measured[r.metric].samples }),
+	}))
 	writeFileSync(
 		'bench/results.json',
 		`${JSON.stringify(results, null, '\t')}\n`
@@ -302,10 +522,12 @@ function main(argv) {
 			r.delta_pct === null
 				? ''
 				: ` (${r.delta_pct >= 0 ? '+' : ''}${r.delta_pct}% on ${show(r.baseline, r.unit)})`
-		const budget =
-			r.budget === null ? 'no budget' : `budget ${show(r.budget, r.unit)}`
+		const budget = r.budget === null ? '' : `, budget ${show(r.budget, r.unit)}`
+		const vs = ref
+			? `, ${ref}: ${show(r.base, r.unit)}${r.vs_base_pct === null ? '' : ` (${r.vs_base_pct >= 0 ? '+' : ''}${r.vs_base_pct}%)`}`
+			: ''
 		console.log(
-			`${r.status.padEnd(8)} ${r.metric.padEnd(22)} ${show(r.value, r.unit).padStart(12)}${delta}, ${budget}`
+			`${r.status.padEnd(8)} ${r.metric.padEnd(24)} ${show(r.value, r.unit).padStart(12)}${delta}${budget}${vs}`
 		)
 		// A shared CARGO_TARGET_DIR can hold another branch's old build: show which file was measured.
 		const file = measured[r.metric].file
@@ -314,6 +536,7 @@ function main(argv) {
 				`${''.padEnd(9)}${file}, built ${statSync(file).mtime.toISOString().slice(0, 16)}`
 			)
 	}
+	if (markdown) writeFileSync(markdown, table(results, ref))
 	for (const r of results.filter((r) => r.status === 'over')) {
 		failed = true
 		console.error(
@@ -332,5 +555,25 @@ function main(argv) {
 	return failed ? 1 : 0
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href)
-	process.exitCode = main(process.argv.slice(2))
+/** The results as a Markdown table, for the PR comment. */
+function table(results, ref) {
+	const head = ref
+		? `| Metric | ${ref} | This change | Change | Budget |\n|---|---|---|---|---|`
+		: '| Metric | Value | Budget |\n|---|---|---|'
+	const rows = results.map((r) => {
+		const budget =
+			r.budget === null
+				? 'trend'
+				: `${show(r.budget, r.unit)}${r.status === 'over' ? ' **over**' : ''}`
+		if (!ref) return `| ${r.metric} | ${show(r.value, r.unit)} | ${budget} |`
+		const change =
+			r.vs_base_pct === null
+				? '-'
+				: `${r.vs_base_pct >= 0 ? '+' : ''}${r.vs_base_pct}%`
+		return `| ${r.metric} | ${show(r.base, r.unit)} | ${show(r.value, r.unit)} | ${change} | ${budget} |`
+	})
+	return `${head}\n${rows.join('\n')}\n`
+}
+
+if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href)
+	process.exitCode = await main(process.argv.slice(2))

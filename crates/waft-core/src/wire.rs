@@ -294,7 +294,14 @@ pub(crate) enum Reply {
     },
 }
 
+/// Control messages written in this process, for `pnpm bench counts`: its test
+/// runs alone in its process, so no other test adds to the count.
+#[cfg(test)]
+pub(crate) static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
+    #[cfg(test)]
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let body = serde_json::to_vec(msg).map_err(CoreError::network)?;
     let len = u32::try_from(body.len()).map_err(CoreError::network)?;
     send.write_all(&len.to_be_bytes()).await.map_err(closed)?;

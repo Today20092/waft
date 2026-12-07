@@ -41,6 +41,13 @@ debug = "line-tables-only"
 debug = false
 
 # Smaller shipped apps: optimise for size, link the whole program at once, drop symbols.
+# `pnpm bench net`: release speed for the timing tests, without the slow whole-program link.
+[profile.perf]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
 [profile.release]
 opt-level = "s"
 lto = true
