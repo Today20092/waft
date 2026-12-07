@@ -236,10 +236,30 @@ jobs:
           path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           if-no-files-found: error
 
+  # A raised budget (bench/budgets.json) waits for a person, so an agent's PR can't auto-merge
+  # its own growth. docs/performance.md.
+  budgets:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A raised budget waits for the budget-accepted label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          # Read the labels now, not from the event, so re-running after adding the label passes.
+          if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qx budget-accepted; then exit 0; fi
+          node scripts/bench.mjs --raised "origin/$BASE"
+
   # The one required check: passes when every job above passed or was skipped.
   ci-ok:
     if: always()
-    needs: [changes, ui, gallery, transfer, rust, package, android, ios]
+    needs:
+      [changes, ui, gallery, transfer, rust, package, android, ios, budgets]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

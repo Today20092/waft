@@ -33,12 +33,33 @@ A **budget** metric fails CI when it passes its budget in `bench/budgets.json`: 
 over their baseline, counts not at all. A **trend** metric never fails; it is a median, compared
 with the base commit.
 
+## Budgets and auto-merge
+
+A PR that raises a budget or baseline in `bench/budgets.json` turns CI's **budgets** check red
+until a person adds the `budget-accepted` label and re-runs it (`pnpm bench --raised origin/main`
+runs the same check). A lower budget, or a new metric, passes. So an agent's PR can auto-merge
+only when it doesn't make Waft bigger or chattier.
+
+## Nightly run and optimiser
+
+- `node scripts/bench-nightly.mjs` measures `origin/main` in its own worktree
+  (`~/.cache/waft-nightly`), adds a line to `~/.cache/waft-bench/history.jsonl`, and opens an
+  issue titled `Bench regression: <metric>` when a timing's last 3 nights are 25% worse than the 7
+  before them. It skips the night while cargo or rustc runs (`--force` overrides), and deletes its
+  build output afterwards. `WAFT_NIGHTLY_REF=<ref>` tries another commit without touching the
+  history. A Windows scheduled task on the owner's PC runs it; a full run took 5.5 minutes on 2026-12-07.
+- The optimiser is a scheduled agent that follows `.claude/skills/waft-optimise/SKILL.md`: one
+  measured fix per PR, at most 2 a week, auto-merge on.
+
 ## Reading a timing
 
 - `net` runs two Cores in one process on one host, in the `perf` profile (release speed, quick
   link). It shows what the code costs, not what a real network adds. Each sample is a fresh pair
   of devices; the value is the median of `BENCH_RUNS` (default 3).
 - On a shared CI runner a change under about 20% is noise. On one PC, idle, about 10%.
+- Compare numbers from one machine only. On 2026-12-07 CI's Linux runner sent 256 MiB at 308 MiB/s
+  and 10,000 files in 2.5 s; the owner's Windows PC took 80 MiB/s and 21 s for the same code.
+  That gap is itself worth chasing (file system or antivirus cost on Windows).
 - `net.discovery.ms` uses real mDNS multicast. Where multicast doesn't reach (some CI runners), the
   metric is missing, not zero.
 - `net` sizes come from `BENCH_RUNS` (default 3), `BENCH_SEND_MIB` (256) and `BENCH_FILES` (10,000). Quicker while you iterate: `BENCH_RUNS=1 BENCH_SEND_MIB=64 BENCH_FILES=1000`.

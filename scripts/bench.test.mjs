@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { accept, compare, median } from './bench.mjs'
+import { accept, compare, median, raised } from './bench.mjs'
+import { regressions } from './bench-nightly.mjs'
 
 const budgets = {
 	'web.js': { unit: 'bytes', baseline: 1000, budget: 1050 },
@@ -59,5 +60,54 @@ describe('timings', () => {
 	it('take the median, so one slow run does not move them', () => {
 		expect(median([30, 10, 900])).toBe(30)
 		expect(median([10, 20, 30, 40])).toBe(25)
+	})
+})
+
+describe('raised', () => {
+	it('names a budget or baseline that went up, not a new or lower one', () => {
+		const before = {
+			a: { baseline: 10, budget: 10 },
+			b: { baseline: 10, budget: 11 },
+		}
+		const after = {
+			a: { baseline: 11, budget: 11 },
+			b: { baseline: 9, budget: 10 },
+			c: { baseline: 5, budget: 5 },
+		}
+		expect(raised(before, after)).toEqual(['a'])
+	})
+})
+
+describe('nightly regressions', () => {
+	const nights = (values, metric = 'net.pair.ms') =>
+		values.map((v, i) => ({ commit: `c${i}`, timings: { [metric]: v } }))
+
+	it('opens one when the last 3 nights are 25% worse than the 7 before', () => {
+		const [r] = regressions(nights([20, 20, 21, 19, 20, 20, 20, 26, 25, 27]))
+		expect(r).toMatchObject({
+			metric: 'net.pair.ms',
+			before: 20,
+			now: 26,
+			worse_pct: 30,
+			good: 'c6',
+			bad: 'c9',
+		})
+	})
+
+	it('ignores one bad night and a small drift', () => {
+		expect(
+			regressions(nights([20, 20, 20, 20, 20, 20, 20, 20, 20, 60]))
+		).toEqual([])
+		expect(
+			regressions(nights([20, 20, 20, 20, 20, 20, 20, 23, 23, 23]))
+		).toEqual([])
+	})
+
+	it('reads lower speed as worse', () => {
+		const speed = nights(
+			[80, 80, 80, 80, 80, 80, 80, 50, 50, 50],
+			'net.big_send.mib_per_s'
+		)
+		expect(regressions(speed)[0].worse_pct).toBe(38)
 	})
 })
