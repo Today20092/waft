@@ -1,6 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { type CoreEvent, useCoreEvents, useSettings } from '@/core'
-import { isDeclined } from '@/lib/format'
 import { buzz, type Haptic } from '@/lib/haptics'
 import { play, resumeOnGesture, type Sound } from '@/lib/sounds'
 
@@ -9,9 +8,10 @@ export type Cue = { sound?: Sound; haptic?: Haptic }
 
 /**
  * The cue for a core event, or null for none. Once per transfer: `started`
- * and `finished` come once however many recipients a send has.
+ * and `finished` come once however many recipients a send has. `mySend`:
+ * the transfer is one this device sent.
  */
-export function cueFor(event: CoreEvent): Cue | null {
+export function cueFor(event: CoreEvent, mySend = false): Cue | null {
 	// Not for a decline held for its undo window.
 	if (event.kind === 'incomingOffer')
 		return event.data.declined ? null : { sound: 'incoming', haptic: 'impact' }
@@ -25,16 +25,35 @@ export function cueFor(event: CoreEvent): Cue | null {
 		case 'completed':
 			return { sound: 'done', haptic: 'success' }
 		case 'failed':
-			// My send was turned down: a warning, not an error.
-			return {
-				sound: 'failed',
-				haptic: isDeclined(outcome) ? 'warning' : 'error',
-			}
+			return { sound: 'failed', haptic: 'error' }
+		case 'declined':
+			// My send was turned down: a warning, not an error. An offer I turned
+			// down myself needs none.
+			return mySend ? { sound: 'failed', haptic: 'warning' } : null
 		case 'expired':
 			return { haptic: 'warning' }
-		// Cancelled, or `declined` (I turned an offer down): the user did it.
+		// Cancelled: the user did it.
 		default:
 			return null
+	}
+}
+
+/**
+ * `cueFor` over a stream of events: remembers which transfers this device
+ * started sending, to tell a decline it got from one it gave.
+ */
+export function cueTracker() {
+	const sends = new Set<string>()
+	return (event: CoreEvent): Cue | null => {
+		let mySend = false
+		if (event.kind === 'transfer') {
+			const { id, change } = event.data
+			if (change.kind === 'started' && change.direction === 'send')
+				sends.add(id)
+			mySend = sends.has(id)
+			if (change.kind === 'finished') sends.delete(id)
+		}
+		return cueFor(event, mySend)
 	}
 }
 
@@ -44,9 +63,10 @@ export function EventSounds() {
 	const sounds = settings?.sounds ?? false
 	const haptics = settings?.haptics ?? false
 	useEffect(() => (sounds ? resumeOnGesture() : undefined), [sounds])
+	const cues = useRef(cueTracker()).current
 	useCoreEvents((event) => {
-		const cue = (sounds || haptics) && cueFor(event)
-		if (!cue) return
+		const cue = cues(event)
+		if (!cue || !(sounds || haptics)) return
 		if (sounds && cue.sound) play(cue.sound)
 		if (haptics && cue.haptic) buzz(cue.haptic)
 	})

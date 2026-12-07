@@ -155,11 +155,12 @@ fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) 
     for entry in sends {
         match entry.outcome {
             TransferOutcome::Completed => {}
-            TransferOutcome::Failed { .. } => {
+            // A "no" counts as it did when the sender's side ended `Failed`.
+            TransferOutcome::Failed { .. } | TransferOutcome::Declined => {
                 r.failed = (r.failed + 1).min(MAX_COUNT);
                 continue;
             }
-            TransferOutcome::Cancelled | TransferOutcome::Expired | TransferOutcome::Declined => {
+            TransferOutcome::Cancelled | TransferOutcome::Expired => {
                 continue;
             }
         }

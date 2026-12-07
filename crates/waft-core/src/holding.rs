@@ -26,7 +26,7 @@ use crate::event::CoreEvent;
 use crate::held::{self, HeldFor, HeldSend, Which};
 use crate::outbox::{HeldCopy, OutboxEntry, OutboxId, OutboxState};
 use crate::platform::lock;
-use crate::transfer::{Content, HandOff, Recipient, TransferOutcome, Withdrawn, declined};
+use crate::transfer::{Content, HandOff, Recipient, TransferOutcome, Withdrawn};
 use crate::wire::{self, HeldOutcome, HoldMsg, Reply, Request};
 use crate::{Inner, net};
 
@@ -207,7 +207,7 @@ impl Inner {
         if let Some(entry) = self.outbox.take_held(&holder, &root, &for_device, last) {
             let outcome = match outcome {
                 HeldOutcome::Delivered => TransferOutcome::Completed,
-                HeldOutcome::Declined => TransferOutcome::Failed { error: declined() },
+                HeldOutcome::Declined => TransferOutcome::Declined,
                 HeldOutcome::Expired => TransferOutcome::Expired,
                 HeldOutcome::Removed => TransferOutcome::Failed {
                     error: CoreError::invalid("Not delivered: the holder removed it"),

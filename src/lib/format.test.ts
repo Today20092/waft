@@ -3,7 +3,6 @@ import { applyProgress, applySnapshot, type Contact, type Route } from '@/core'
 import {
 	fileAt,
 	folderLabel,
-	isDeclined,
 	percent,
 	routeStatus,
 	timeAgo,
@@ -154,15 +153,5 @@ describe('folderLabel', () => {
 	it('leaves plain paths alone', () => {
 		expect(folderLabel('C:UsersmeDownloads')).toBe('C:UsersmeDownloads')
 		expect(folderLabel('/home/me/Downloads')).toBe('/home/me/Downloads')
-	})
-})
-
-describe('isDeclined', () => {
-	it('tells a decline from other failures', () => {
-		const failed = (reason: string) =>
-			({ kind: 'failed', error: { kind: 'invalidInput', reason } }) as const
-		expect(isDeclined(failed('the recipient declined'))).toBe(true)
-		expect(isDeclined(failed('something else'))).toBe(false)
-		expect(isDeclined({ kind: 'cancelled' })).toBe(false)
 	})
 })

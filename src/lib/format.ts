@@ -4,7 +4,6 @@ import type {
 	ItemSummary,
 	Recipient,
 	Route,
-	TransferOutcome,
 	TransferView,
 } from '@/core'
 import { t } from '@/i18n'
@@ -145,15 +144,6 @@ export function folderLabel(path: string): string {
 	}
 	const colon = id.indexOf(':')
 	return id.slice(colon + 1) || id.slice(0, colon) || path
-}
-
-/** The core reports a decline as this failure (`transfer::declined`). */
-export function isDeclined(outcome: TransferOutcome): boolean {
-	return (
-		outcome.kind === 'failed' &&
-		outcome.error.kind === 'invalidInput' &&
-		outcome.error.reason === 'the recipient declined'
-	)
 }
 
 /** The id a face is picked by on the Send screen, for a contact or Nearby recipient. */

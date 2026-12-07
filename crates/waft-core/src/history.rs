@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
@@ -92,7 +92,17 @@ pub(crate) struct History {
 
 impl History {
     pub(crate) fn load(storage: Arc<dyn Storage>, events: EventBus) -> Self {
-        let entries = load_json(storage.as_ref(), KEY);
+        let mut entries: Vec<HistoryEntry> = load_json(storage.as_ref(), KEY);
+        for e in &mut entries {
+            // Rows from before a "no" was typed: the sender's side ended `Failed`.
+            if e.outcome
+                == (TransferOutcome::Failed {
+                    error: CoreError::invalid("the recipient declined"),
+                })
+            {
+                e.outcome = TransferOutcome::Declined;
+            }
+        }
         Self {
             storage,
             events,
@@ -382,5 +392,25 @@ mod tests {
         let entries = h.list();
         assert_eq!(entries.len(), MAX_ENTRIES);
         assert_eq!(entries[0].id.0, (MAX_ENTRIES + 2).to_string());
+    }
+
+    #[test]
+    fn an_old_decline_row_loads_as_declined() {
+        let (h, storage) = history();
+        h.record(&started("no"));
+        let old = TransferOutcome::Failed {
+            error: CoreError::invalid("the recipient declined"),
+        };
+        h.record(&finished("no", old));
+        h.record(&started("broke"));
+        let broke = TransferOutcome::Failed {
+            error: CoreError::network("gone"),
+        };
+        h.record(&finished("broke", broke.clone()));
+
+        let again = History::load(storage, EventBus::new());
+        let outcome = |id: &str| again.get(&TransferId(id.into())).unwrap().outcome;
+        assert_eq!(outcome("no"), TransferOutcome::Declined);
+        assert_eq!(outcome("broke"), broke);
     }
 }

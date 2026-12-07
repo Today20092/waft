@@ -346,14 +346,7 @@ describe('the Sending screen', () => {
 	})
 
 	it.each([
-		[
-			'declined',
-			{
-				kind: 'failed',
-				error: { kind: 'invalidInput', reason: 'the recipient declined' },
-			},
-			/^Declined/,
-		],
+		['declined', { kind: 'declined' }, /^Declined/],
 		['expired', { kind: 'expired' }, /^Expired: not delivered$/],
 		[
 			'removed',
@@ -423,6 +416,71 @@ describe('the Sending screen', () => {
 		await wait(0)
 		expect(cancelTransfer).toHaveBeenCalledWith('t1')
 		expect(cancelOutbox).not.toHaveBeenCalled()
+	})
+})
+
+describe('a Wormhole code share', () => {
+	afterEach(cleanup)
+
+	it('says when the person with the code declined, and offers a new code', async () => {
+		const listeners = new Set<(event: CoreEvent) => void>()
+		const client = {
+			onEvent: (listener: (event: CoreEvent) => void) => {
+				listeners.add(listener)
+				return () => listeners.delete(listener)
+			},
+			onExternalItems: () => () => {},
+			listTransfers: async () => [],
+			takeExternalItems: async () => ({
+				items: [
+					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+				],
+				to: null,
+			}),
+			listContacts: async () => [],
+			listNearby: async () => [],
+			listOutbox: async () => [],
+			send: async () => ({ transfer: 'w1', queued: [] }),
+			firewallBlocksWaft: async () => false,
+		} as unknown as WaftClient
+		render(
+			<MemoryRouter>
+				<CoreProvider client={client}>
+					<TransfersProvider>
+						<SenderProvider>
+							<SendPage />
+						</SenderProvider>
+					</TransfersProvider>
+				</CoreProvider>
+			</MemoryRouter>
+		)
+		await act(async () => {})
+		fireEvent.click(screen.getByRole('button', { name: 'Share a link' }))
+		await act(async () => {})
+		fireEvent.click(screen.getByRole('button', { name: 'Wormhole code' }))
+		await act(async () => {})
+		const status: TransferStatus = {
+			id: 'w1',
+			direction: 'send',
+			items: [{ name: 'a.txt', size: 1 }],
+			recipients: [{ kind: 'wormhole' }],
+			done: 0,
+			total: 1,
+			states: {},
+			progress: {},
+			routes: {},
+			route: null,
+			link: null,
+			linkExpiresAtMs: null,
+			wormholeCode: '7-guitar-revenge',
+			outcome: { kind: 'declined' },
+		}
+		act(() => {
+			for (const listener of listeners)
+				listener({ kind: 'transfers', data: [status] })
+		})
+		expect(screen.getByText('The recipient declined')).toBeTruthy()
+		expect(screen.getByRole('button', { name: 'New code' })).toBeTruthy()
 	})
 })
 

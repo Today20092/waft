@@ -430,10 +430,7 @@ async fn waft_sends_to_a_localsend_server_and_off_stops_it() {
         _ => None,
     })
     .await;
-    assert!(matches!(
-        a.finished(&sent).await,
-        TransferOutcome::Failed { .. }
-    ));
+    assert_eq!(a.finished(&sent).await, TransferOutcome::Declined);
 
     // Cancelled by the receiver as soon as it accepted: neither side completes.
     let sent = a.core.send_one(vec![item], to.clone()).await.unwrap();

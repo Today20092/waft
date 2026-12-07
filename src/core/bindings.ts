@@ -1389,8 +1389,9 @@ export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } |
 /**  A link share reached its time limit and stopped serving. */
 { kind: "expired" } | 
 /**
- *  The user declined an incoming offer (the sender's side still ends
- *  `Failed`: "the recipient declined", which the Outbox reads).
+ *  The user declined an incoming offer, or, on the sender's side, every
+ *  recipient said no. A send to several keeps each "no" on its leg as
+ *  `RecipientState::Declined`.
  */
 { kind: "declined" } | { kind: "failed"; error: CoreError };
 
