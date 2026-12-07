@@ -46,6 +46,8 @@ const tones = {
 	cancelled: 'muted',
 	expired: 'muted',
 	declined: 'muted',
+	heldExpired: 'muted',
+	heldRemoved: 'error',
 } as const satisfies Record<TransferOutcome['kind'], HistoryEntry['tone']>
 
 const statusKeys = {
@@ -54,14 +56,14 @@ const statusKeys = {
 	cancelled: 'history.status.cancelled',
 	expired: 'history.status.expired',
 	declined: 'history.status.declined',
+	heldExpired: 'history.status.heldExpired',
+	heldRemoved: 'history.status.failed',
 } as const
 
-/** A held send ends as "Delivered" or "Expired: not delivered" (ADR 0013). */
+/** A send a holder delivered reads "Delivered" (ADR 0013). */
 function statusKey(rec: HistoryRecord) {
 	if (rec.route === 'held' && rec.outcome.kind === 'completed')
 		return 'history.status.delivered'
-	if (rec.route === 'held' && rec.outcome.kind === 'expired')
-		return 'history.status.heldExpired'
 	return statusKeys[rec.outcome.kind]
 }
 
@@ -84,10 +86,6 @@ interface Resent {
 	error?: string
 	filesGone?: boolean
 }
-
-/** Who Send again sends to: whoever missed it, or everyone if nobody did. */
-const sendAgainTo = (rec: HistoryRecord) =>
-	rec.missed.length ? rec.missed : rec.recipients
 
 /** Declined or failed for someone: Send again sits on the row, not only in the sheet. */
 const missedBySomeone = (rec: HistoryRecord) =>
@@ -170,7 +168,7 @@ export function HistoryPage() {
 	const pickAgain = async (rec: HistoryRecord) => {
 		sender.reset()
 		if (!(await sender.pickFiles()).length) return
-		navigate('/send', { state: { sendTo: sendAgainTo(rec).map(pickId) } })
+		navigate('/send', { state: { sendTo: rec.sendAgainTo.map(pickId) } })
 	}
 
 	// Not memoised: each row's Send again reads the latest state.
@@ -190,7 +188,7 @@ export function HistoryPage() {
 				tone: tones[rec.outcome.kind],
 				onClick: () => setOpenId(rec.id),
 			}
-			const name = peerOf({ recipients: sendAgainTo(rec) }, devices, t).name
+			const name = peerOf({ recipients: rec.sendAgainTo }, devices, t).name
 			const again = resent[rec.id]
 			const next = again?.transfer ? transfers[again.transfer] : undefined
 			const sendAgainAction = {

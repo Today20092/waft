@@ -78,6 +78,8 @@ describe('haptic cues', () => {
 			sound: 'failed',
 			haptic: 'warning',
 		})
+		expect(cueFor(finished('heldRemoved'))?.haptic).toBe('error')
+		expect(cueFor(finished('heldExpired'))?.haptic).toBe('warning')
 		expect(cueFor(finished('expired'))?.haptic).toBe('warning')
 		expect(
 			cueFor({ kind: 'incomingOffer', data: { declined: false } } as CoreEvent)

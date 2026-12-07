@@ -1,43 +1,65 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
-import type { HistoryEntry, Route, TransferOutcome } from '@/core/types'
+import type {
+	HistoryEntry,
+	Recipient,
+	Route,
+	TransferOutcome,
+} from '@/core/types'
 import { HistoryPage } from './history'
 
-/** One send to Sam that ended with `outcome`. */
+const sam = { kind: 'contact', id: 'sam' } as const
+const ana = { kind: 'contact', id: 'ana' } as const
+
+/** One send that ended with `outcome`. */
 const row = (
 	id: string,
 	outcome: TransferOutcome,
-	route: Route | null = null
+	route: Route | null = null,
+	more: Partial<HistoryEntry> = {}
 ): HistoryEntry => ({
 	id,
 	direction: 'send',
 	items: [{ name: `${id}.txt`, size: 1 }],
-	recipients: [{ kind: 'contact', id: 'sam' }],
+	recipients: [sam],
 	route,
 	outcome,
 	startedAtMs: 0,
 	finishedAtMs: 0,
 	sources: [],
 	savedTo: null,
-	peerName: 'Sam',
+	peerName: null,
 	missed: [],
+	sendAgainTo: [sam],
+	...more,
 })
 
-async function showing(rows: HistoryEntry[]) {
+const contact = (id: string, name: string) => ({
+	id,
+	name,
+	kind: 'person',
+	trusted: false,
+	blocked: false,
+	pairedAtMs: 0,
+	online: true,
+})
+
+async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
 	const client = {
 		onEvent: () => () => {},
 		onExternalItems: () => () => {},
 		takeExternalItems: async () => ({ items: [], to: null }),
 		listHistory: async () => rows,
-		listContacts: async () => [],
+		listContacts: async () => [contact('sam', 'Sam'), contact('ana', 'Ana')],
 		listNearby: async () => [],
 		listOutbox: async () => [],
 		listTransfers: async () => [],
+		...shell,
 	} as unknown as WaftClient
 	render(
 		<MemoryRouter>
@@ -53,14 +75,45 @@ async function showing(rows: HistoryEntry[]) {
 	await act(async () => {})
 }
 
+const status = (title: string) =>
+	screen.getByText(title).closest('button, [role="button"], li')?.textContent
+
 describe('History rows', () => {
 	afterEach(cleanup)
 
-	it('reads a "no" from the typed outcome, direct or held', async () => {
+	it('reads how each send ended from its typed outcome', async () => {
 		await showing([
-			row('direct', { kind: 'declined' }),
-			row('held', { kind: 'declined' }, 'held'),
+			row('direct-no', { kind: 'declined' }),
+			row('held-no', { kind: 'declined' }, 'held'),
+			row('held-yes', { kind: 'completed' }, 'held'),
+			row('held-late', { kind: 'heldExpired' }, 'held'),
+			row('held-gone', { kind: 'heldRemoved' }, 'held'),
 		])
-		expect(screen.getAllByText(/^Declined/)).toHaveLength(2)
+		expect(status('direct-no.txt')).toMatch(/Declined/)
+		expect(status('held-no.txt')).toMatch(/Declined/)
+		expect(status('held-yes.txt')).toMatch(/Delivered/)
+		expect(status('held-late.txt')).toMatch(/Expired: not delivered/)
+		expect(status('held-gone.txt')).toMatch(/Failed/)
+		// Each status is its own row's.
+		expect(status('held-yes.txt')).not.toMatch(/Failed|Declined|Expired/)
+	})
+
+	it("sends again to the core's default, named on the row", async () => {
+		const resend = vi.fn(async () => ({
+			transfer: 't2',
+			queued: [],
+			missing: [],
+		}))
+		const missedByAna = row('two', { kind: 'completed' }, null, {
+			recipients: [sam, ana] as Recipient[],
+			missed: [ana],
+			sendAgainTo: [ana],
+			sources: [
+				{ name: 'two.txt', size: 1, source: { kind: 'path', path: 'two.txt' } },
+			] as HistoryEntry['sources'],
+		})
+		await showing([missedByAna], { resend } as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
+		expect(resend).toHaveBeenCalledWith('two', null)
 	})
 })

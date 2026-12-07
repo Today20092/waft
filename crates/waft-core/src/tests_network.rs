@@ -4166,13 +4166,6 @@ async fn held_ended(a: &Device, to: &ContactId) -> TransferOutcome {
     row.outcome
 }
 
-fn failed_with(outcome: TransferOutcome, words: &str) {
-    match outcome {
-        TransferOutcome::Failed { error } => assert!(error.to_string().contains(words), "{error}"),
-        other => panic!("not failed: {other:?}"),
-    }
-}
-
 /// Sender side: my desktop holds what I send until the recipient is online;
 /// it never reads it, and drops it once delivered.
 #[tokio::test(flavor = "multi_thread")]
@@ -4636,20 +4629,20 @@ async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
     send_held(&mut a, &b_id, "two.txt", b"2").await;
     let id = h.core.holding().await.items[0].id.clone();
     h.core.drop_held(id).await.unwrap();
-    failed_with(held_ended(&a, &b_id).await, "the holder removed it");
+    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::HeldRemoved);
 
     // Kept past its time.
     send_held(&mut a, &b_id, "three.txt", b"3").await;
     h.core.inner.held.expire(u64::MAX).await;
     h.until(held_here(0)).await;
-    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Expired);
+    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::HeldExpired);
     assert_eq!(a.core.history()[0].route, Some(Route::Held));
 
     // The phone leaves My devices: what the desktop held for it goes.
     send_held(&mut a, &b_id, "four.txt", b"4").await;
     h.core.set_contact_kind(&b_id, ContactKind::Person).unwrap();
     h.until(held_here(0)).await;
-    failed_with(held_ended(&a, &b_id).await, "the holder removed it");
+    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::HeldRemoved);
     for d in [a, b, h] {
         d.core.shutdown().await;
     }

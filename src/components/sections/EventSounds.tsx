@@ -29,12 +29,14 @@ export function cueFor(event: CoreEvent, mySend = false): Cue | null {
 		case 'completed':
 			return { sound: 'done', haptic: 'success' }
 		case 'failed':
+		case 'heldRemoved':
 			return { sound: 'failed', haptic: 'error' }
 		case 'declined':
 			// My send was turned down: a warning, not an error. An offer I turned
 			// down myself needs none.
 			return mySend ? { sound: 'failed', haptic: 'warning' } : null
 		case 'expired':
+		case 'heldExpired':
 			return { haptic: 'warning' }
 		// Cancelled: the user did it.
 		default:

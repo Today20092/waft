@@ -411,20 +411,20 @@ export function SendPage() {
 				return {
 					contact,
 					value,
-					// A held send's end says why: the holder removed it, say.
-					status:
-						outcome?.kind === 'failed' && transfer.route === 'held'
-							? describeError(outcome.error)
-							: t('sendScreen.peerFailed'),
+					status: t('sendScreen.peerFailed'),
 					tone: 'error',
 					stage: 'failed',
 				}
 			// A held send's end has an outcome but no state of its own.
-			if (outcome?.kind === 'expired')
+			if (outcome?.kind === 'heldExpired' || outcome?.kind === 'heldRemoved')
 				return {
 					contact,
 					value: 0,
-					status: t('history.status.heldExpired'),
+					status: t(
+						outcome.kind === 'heldExpired'
+							? 'history.status.heldExpired'
+							: 'sendScreen.heldRemoved'
+					),
 					tone: 'error',
 					stage: 'failed',
 				}

@@ -45,6 +45,19 @@ pub struct HistoryEntry {
     /// again sends to. Empty when everyone got it.
     #[serde(default)]
     pub missed: Vec<Recipient>,
+    /// Who Send again goes to by default: whoever missed it, or everyone if
+    /// nobody did. `Core::resend` without recipients uses it too.
+    #[serde(default)]
+    pub send_again_to: Vec<Recipient>,
+}
+
+/// The one copy of Send again's default.
+fn send_again_to(recipients: &[Recipient], missed: &[Recipient]) -> Vec<Recipient> {
+    if missed.is_empty() {
+        recipients.to_vec()
+    } else {
+        missed.to_vec()
+    }
 }
 
 /// What Transfer tells History beyond its events.
@@ -94,6 +107,12 @@ impl History {
     pub(crate) fn load(storage: Arc<dyn Storage>, events: EventBus) -> Self {
         let mut entries: Vec<HistoryEntry> = load_json(storage.as_ref(), KEY);
         for e in &mut entries {
+            // Rows from before Send again's default was reported.
+            e.send_again_to = send_again_to(&e.recipients, &e.missed);
+            // Rows from before a held send's expiry was typed.
+            if e.outcome == TransferOutcome::Expired && e.route == Some(Route::Held) {
+                e.outcome = TransferOutcome::HeldExpired;
+            }
             // Rows from before a "no" was typed: the sender's side ended `Failed`.
             if e.outcome
                 == (TransferOutcome::Failed {
@@ -211,6 +230,7 @@ impl History {
                         .collect(),
                 };
                 self.push(HistoryEntry {
+                    send_again_to: send_again_to(&r.recipients, &missed),
                     id: event.id.clone(),
                     direction: r.direction,
                     items: r.items,
@@ -412,5 +432,66 @@ mod tests {
         let outcome = |id: &str| again.get(&TransferId(id.into())).unwrap().outcome;
         assert_eq!(outcome("no"), TransferOutcome::Declined);
         assert_eq!(outcome("broke"), broke);
+    }
+
+    #[test]
+    fn an_old_held_expiry_row_loads_as_held_expired() {
+        let (h, storage) = history();
+        for (id, route) in [("held", Route::Held), ("link", Route::Relay)] {
+            h.record(&started(id));
+            h.record(&self::route(id, route));
+            h.record(&finished(id, TransferOutcome::Expired));
+        }
+        let again = History::load(storage, EventBus::new());
+        let outcome = |id: &str| again.get(&TransferId(id.into())).unwrap().outcome;
+        assert_eq!(outcome("held"), TransferOutcome::HeldExpired);
+        assert_eq!(outcome("link"), TransferOutcome::Expired);
+    }
+
+    #[test]
+    fn send_again_goes_to_whoever_missed_it_else_everyone() {
+        let (h, _) = history();
+        let send = |id: &str, to: &[Recipient]| {
+            h.record(&event(
+                id,
+                TransferChange::Started {
+                    direction: Direction::Send,
+                    items: Vec::new(),
+                    recipients: to.to_vec(),
+                },
+            ));
+        };
+        let (sam, ana) = (
+            Recipient::Contact {
+                id: crate::contacts::ContactId("sam".into()),
+            },
+            Recipient::Contact {
+                id: crate::contacts::ContactId("ana".into()),
+            },
+        );
+        let state = |id: &str, to: &Recipient, state| {
+            event(
+                id,
+                TransferChange::Recipient {
+                    recipient: to.clone(),
+                    state,
+                },
+            )
+        };
+        let both = [sam.clone(), ana.clone()];
+
+        send("one", &both);
+        h.record(&state("one", &sam, RecipientState::Done));
+        h.record(&state("one", &ana, RecipientState::Declined));
+        h.record(&finished("one", TransferOutcome::Completed));
+        send("all", &both);
+        for to in &both {
+            h.record(&state("all", to, RecipientState::Done));
+        }
+        h.record(&finished("all", TransferOutcome::Completed));
+
+        let to = |id: &str| h.get(&TransferId(id.into())).unwrap().send_again_to;
+        assert_eq!(to("one"), std::slice::from_ref(&ana));
+        assert_eq!(to("all"), both);
     }
 }
