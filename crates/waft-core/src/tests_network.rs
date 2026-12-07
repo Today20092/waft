@@ -31,6 +31,9 @@ pub(crate) struct TestPlatform {
     push: Mutex<Option<String>>,
     /// The push IDs this device asked to wake: the fake push seam.
     wakes: Mutex<Vec<String>>,
+    /// The next picked-folder receive stops after this many bytes: failing
+    /// (`false`) or hanging until cancelled (`true`). Taken once it stops.
+    sink_stop: Arc<Mutex<Option<(u64, bool)>>>,
 }
 
 /// A `FileSink` that keeps what it is given, and the largest piece it got.
@@ -97,6 +100,7 @@ struct TreeSink {
     dir: PathBuf,
     open: Mutex<Option<(std::fs::File, String)>>,
     appends: bool,
+    stop: Arc<Mutex<Option<(u64, bool)>>>,
 }
 
 impl TreeSink {
@@ -122,6 +126,17 @@ impl FileSink for TreeSink {
 
     fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>> {
         use std::io::Write;
+        let mut stop = self.stop.lock().unwrap();
+        if let Some((left, hang)) = *stop {
+            if (data.len() as u64) > left {
+                *stop = None;
+                if hang {
+                    return Box::pin(std::future::pending());
+                }
+                return Box::pin(async { Err(CoreError::storage("the disk is full")) });
+            }
+            *stop = Some((left - data.len() as u64, hang));
+        }
         let mut open = self.open.lock().unwrap();
         let written = open.as_mut().expect("a file is open").0.write_all(&data);
         Box::pin(async move { written.map_err(CoreError::storage) })
@@ -193,6 +208,7 @@ impl TestPlatform {
             gate: Mutex::default(),
             push: Mutex::default(),
             wakes: Mutex::default(),
+            sink_stop: Arc::default(),
         })
     }
 }
@@ -298,6 +314,7 @@ impl Platform for TestPlatform {
                 dir: self.downloads.path().to_owned(),
                 open: Mutex::default(),
                 appends: !f.contains("no-append"),
+                stop: self.sink_stop.clone(),
             })),
             Some(_) => None,
         };
@@ -3645,26 +3662,24 @@ fn save_to_tree(a: &Device, folder: &str) {
     a.core.patch_settings(patch).unwrap();
 }
 
-/// Sends `items` from `b` to `a` and cuts the connection once bytes flow;
-/// returns the send, for `resend`.
+/// Makes `a`'s next picked-folder receive stop after `bytes`: failing, or
+/// hanging until cancelled.
+fn stop_writes_after(a: &Device, bytes: u64, hang: bool) {
+    *a.platform.sink_stop.lock().unwrap() = Some((bytes, hang));
+}
+
+/// Sends `items` from `b` to `a`, whose write fails 3 MiB in; returns the
+/// send, for `resend`.
 async fn cut_off_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> TransferId {
+    stop_writes_after(a, 3 * MIB as u64, false);
     let sent = b
         .core
         .send_one(items, Recipient::Contact { id: a.id() })
         .await
         .unwrap();
     let got = a.incoming().await;
-    // Into the big file, past the small one before it.
-    while a.progress(&got).await < 4 * MIB as u64 {}
-    b.core.set_contact_blocked(&a.id(), true).unwrap();
     assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
-    b.core.set_contact_blocked(&a.id(), false).unwrap();
-    let (a_id, b_id) = (a.id(), b.id());
-    a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
-        .await;
-    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
-        .await;
     sent
 }
 
@@ -3682,7 +3697,7 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
     a.core.set_contact_trusted(&b.id(), true).unwrap();
     save_to_tree(&a, "content://tree/Waft");
     let small = b.file("first.txt", b"saved before the cut");
-    let item = b.big_file("resume.bin", 128);
+    let item = b.big_file("resume.bin", 8);
     let sent = cut_off_send(&mut a, &mut b, vec![small, item.clone()]).await;
 
     assert_eq!(a.downloaded("first.txt"), b"saved before the cut");
@@ -3724,7 +3739,7 @@ async fn a_kept_part_goes_on_cancel_and_restarts_where_it_cant_append() {
     let (mut a, mut b) = paired().await;
     a.core.set_contact_trusted(&b.id(), true).unwrap();
     save_to_tree(&a, "content://tree/no-append");
-    let item = b.big_file("resume.bin", 128);
+    let item = b.big_file("resume.bin", 8);
     let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
     assert!(part_len(&a, "resume.bin").is_some_and(|n| n > 0));
 
@@ -3738,6 +3753,7 @@ async fn a_kept_part_goes_on_cancel_and_restarts_where_it_cant_append() {
     std::fs::remove_file(a.platform.downloads.path().join("resume.bin")).unwrap();
     let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
     assert!(part_len(&a, "resume.bin").is_some());
+    stop_writes_after(&a, 2 * MIB as u64, true);
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
     a.progress(&got).await;
