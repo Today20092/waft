@@ -300,7 +300,9 @@ export function SendPage() {
 			? codeOutcome.error.kind === 'wrongCode'
 				? t('sendScreen.codeWrong')
 				: describeError(codeOutcome.error)
-			: undefined)
+			: codeOutcome?.kind === 'declined'
+				? t('sendScreen.codeDeclined')
+				: undefined)
 	const codeFailure =
 		code?.error ??
 		(codeOutcome?.kind === 'failed' ? codeOutcome.error : undefined)

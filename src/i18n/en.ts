@@ -80,6 +80,7 @@ export const en = {
 	'sendScreen.waitingAccept': 'Waiting for them to accept',
 	'sendScreen.delivered': 'Delivered',
 	'sendScreen.declined': 'Declined',
+	'sendScreen.codeDeclined': 'The recipient declined',
 	'sendScreen.sendAgainTo': 'Send again to {name}',
 	'sendScreen.notNearby': 'Not nearby right now',
 	'sendScreen.filesGone': 'These files are gone.',
