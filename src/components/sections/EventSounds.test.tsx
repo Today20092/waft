@@ -1,14 +1,18 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
+import { ToastProvider, toastManager } from '@/components/ui/toast'
 import type { CoreEvent } from '@/core'
-import { cueFor, cueTracker, EventSounds } from './EventSounds'
+import { cueFor, cueTracker, EventSounds, pairingTracker } from './EventSounds'
 
 const settings = vi.hoisted(() => ({ sounds: true, haptics: true }))
+const core = vi.hoisted(() => ({ emit: (_: CoreEvent) => {} }))
 vi.mock('@/core', () => ({
 	useSettings: () => ({ data: settings }),
-	useCoreEvents: () => {},
+	useCoreEvents: (listener: (e: CoreEvent) => void) => {
+		core.emit = listener
+	},
 }))
 const cues = vi.hoisted(() => ({ play: vi.fn(), buzz: vi.fn() }))
 vi.mock('@/lib/sounds', () => ({
@@ -19,6 +23,11 @@ vi.mock('@/lib/haptics', () => ({ buzz: cues.buzz }))
 
 // jsdom has no PointerEvent; Base UI's Switch builds one on click.
 globalThis.PointerEvent ??= MouseEvent as typeof PointerEvent
+
+const pairRequest = (deviceId: string, incoming: boolean) =>
+	({ kind: 'pairRequest', data: { deviceId, incoming } }) as CoreEvent
+const contacts = (...ids: string[]) =>
+	({ kind: 'contacts', data: ids.map((id) => ({ id })) }) as CoreEvent
 
 const transfer = (change: object) =>
 	({ kind: 'transfer', data: { id: 't', change } }) as CoreEvent
@@ -116,13 +125,13 @@ describe('tap cues', () => {
 
 	const page = () =>
 		render(
-			<>
+			<ToastProvider>
 				<EventSounds />
 				<Switch aria-label="Sounds" />
 				<Switch aria-label="Locked" disabled />
 				<Button data-tap>Send</Button>
 				<Button>Share link</Button>
-			</>
+			</ToastProvider>
 		)
 
 	it('ticks and buzzes for a switch and a marked button', () => {
@@ -158,5 +167,60 @@ describe('tap cues', () => {
 		fireEvent.click(screen.getByText('Send'))
 		expect(cues.play).toHaveBeenCalledWith('tap')
 		expect(cues.buzz).not.toHaveBeenCalled()
+	})
+})
+
+describe('pairing and error cues', () => {
+	afterEach(() => {
+		cleanup()
+		vi.clearAllMocks()
+	})
+
+	it('gives a light tap for a pair request from someone else only', () => {
+		expect(cueFor(pairRequest('d', true))).toEqual({ haptic: 'light' })
+		expect(cueFor(pairRequest('d', false))).toBeNull()
+	})
+
+	it('calls a pairing done once, when the asking device becomes a contact', () => {
+		const paired = pairingTracker()
+		expect(paired(contacts('a'))).toBe(false)
+		expect(paired(pairRequest('b', true))).toBe(false)
+		// Some other contact change while pairing still waits.
+		expect(paired(contacts('a'))).toBe(false)
+		expect(paired(contacts('a', 'b'))).toBe(true)
+		expect(paired(contacts('a', 'b'))).toBe(false)
+		// A pairing with an existing contact changes nothing in the list.
+		expect(
+			paired({ kind: 'pairWaiting', data: { deviceId: 'a', code: '1' } })
+		).toBe(false)
+		expect(paired(contacts('a', 'b'))).toBe(false)
+		// A new contact nobody asked to pair with (no pairing waiting).
+		expect(paired(contacts('a', 'b', 'c'))).toBe(false)
+	})
+
+	it('plays the error cue for an error toast and the success cue for a pairing', () => {
+		render(
+			<ToastProvider>
+				<EventSounds />
+			</ToastProvider>
+		)
+		act(() => {
+			toastManager.add({ title: 'Saved', type: 'success' })
+		})
+		expect(cues.play).not.toHaveBeenCalled()
+		act(() => {
+			toastManager.add({ title: 'Could not', type: 'error' })
+		})
+		expect(cues.play).toHaveBeenCalledWith('failed')
+		expect(cues.buzz).toHaveBeenCalledWith('error')
+
+		cues.play.mockClear()
+		act(() => {
+			core.emit(contacts())
+			core.emit(pairRequest('b', false))
+			core.emit(contacts('b'))
+		})
+		expect(cues.play).toHaveBeenCalledExactlyOnceWith('done')
+		expect(cues.buzz).toHaveBeenCalledWith('success')
 	})
 })

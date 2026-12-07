@@ -51,6 +51,13 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 		.getByRole('dialog')
 		.getByRole('button', { name: 'Add', exact: true })
 		.click()
+	// Each sound file loads the first time its cue plays (Sounds is on by default).
+	const sound = (page: typeof host, name: string) =>
+		page.waitForRequest(new RegExp(`/sounds/${name}.mp3$`), {
+			timeout: 90_000,
+		})
+	// The host answers a pair request, so it hears the pairing finish.
+	const paired = sound(host, 'done')
 	await host
 		.getByRole('dialog', { name: 'Pair request' })
 		.getByRole('button', { name: 'Accept' })
@@ -71,16 +78,11 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 		.getByRole('button', { name: /Web browser/ })
 		.first()
 		.click({ timeout: 60_000 })
-	// Each sound file loads the first time its cue plays (Sounds is on by default).
-	const sound = (page: typeof host, name: string) =>
-		page.waitForRequest(new RegExp(`/sounds/${name}.mp3$`), {
-			timeout: 90_000,
-		})
 	const cues = [
+		paired,
 		sound(joiner, 'send'),
 		sound(host, 'incoming'),
 		sound(joiner, 'done'),
-		sound(host, 'done'),
 	]
 	await joiner.getByRole('button', { name: /^Send to / }).click()
 
