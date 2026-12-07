@@ -270,7 +270,8 @@ impl Outbox {
     /// `holder`'s copy of `root` for `for_device` ended. The entry closes,
     /// and is returned, when `last` (delivered, declined) or when no other
     /// holder keeps a copy; otherwise only that holder leaves it. `ending`
-    /// runs before a closing entry leaves the list.
+    /// runs before a closing entry leaves the list, with the Outbox lock held:
+    /// it must not touch the Outbox.
     fn take_held(
         &self,
         holder: &str,
