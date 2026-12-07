@@ -1,0 +1,80 @@
+{
+	"android.apk": {
+		"unit": "bytes",
+		"baseline": 56168904,
+		"budget": 58977350,
+		"note": "first baseline: the v0.10.0-rc.2 release asset"
+	},
+	"counts.pair.connections": {
+		"unit": "count",
+		"baseline": 2,
+		"budget": 2,
+		"note": "first baseline, measured on main at aa5bb94"
+	},
+	"counts.send.connections": {
+		"unit": "count",
+		"baseline": 4,
+		"budget": 4,
+		"note": "first baseline, measured on main at aa5bb94"
+	},
+	"desktop.appimage": {
+		"unit": "bytes",
+		"baseline": 91064824,
+		"budget": 95618066,
+		"note": "first baseline: the v0.10.0-rc.2 release asset"
+	},
+	"desktop.deb": {
+		"unit": "bytes",
+		"baseline": 13451536,
+		"budget": 14124113,
+		"note": "first baseline: the v0.10.0-rc.2 release asset"
+	},
+	"desktop.dmg": {
+		"unit": "bytes",
+		"baseline": 23091000,
+		"budget": 24245550,
+		"note": "first baseline: the v0.10.0-rc.2 release asset"
+	},
+	"desktop.exe": {
+		"unit": "bytes",
+		"baseline": 9046064,
+		"budget": 9498368,
+		"note": "first baseline: the v0.10.0-rc.2 release asset"
+	},
+	"wasm.br": {
+		"unit": "bytes",
+		"baseline": 1518610,
+		"budget": 1594541,
+		"note": "first baseline, measured on main at aa5bb94"
+	},
+	"wasm.raw": {
+		"unit": "bytes",
+		"baseline": 8896346,
+		"budget": 9341164,
+		"note": "first baseline, measured on main at aa5bb94"
+	},
+	"web.css": {
+		"unit": "bytes",
+		"baseline": 17491,
+		"budget": 18366,
+		"note": "first baseline, measured on main at aa5bb94"
+	},
+	"web.entry.js": {
+		"unit": "bytes",
+		"baseline": 247817,
+		"budget": 260208,
+		"note": "first baseline, measured on main at aa5bb94"
+	},
+	"web.js": {
+		"unit": "bytes",
+		"baseline": 407680,
+		"budget": 428064,
+		"note": "first baseline, measured on main at aa5bb94"
+	},
+	"web.total": {
+		"unit": "bytes",
+		"baseline": 2013408,
+		"budget": 2114079,
+		"note": "first baseline, measured on main at aa5bb94"
+	}
+}

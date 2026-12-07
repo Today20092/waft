@@ -18,6 +18,7 @@
 		"lint:fix": "biome check --write",
 		"typecheck": "tsc --noEmit -p .",
 		"check:all": "bash scripts/check-all.sh",
+		"bench": "node scripts/bench.mjs",
 		"test": "vitest run",
 		"e2e:gallery": "playwright test --project gallery",
 		"e2e:transfer": "playwright test --project transfer",
