@@ -2,7 +2,13 @@
 // Only the Android and iOS apps compile the plugin in, so nothing else loads it.
 import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
-export type Haptic = 'success' | 'warning' | 'error' | 'impact' | 'selection'
+export type Haptic =
+	| 'success'
+	| 'warning'
+	| 'error'
+	| 'impact'
+	| 'light'
+	| 'selection'
 
 /** One send to five recipients can finish five times: buzz once. */
 const REPEAT_MS = 100
@@ -19,8 +25,8 @@ export function buzz(haptic: Haptic): void {
 	plugin ??= import('@tauri-apps/plugin-haptics')
 	plugin
 		.then((h) =>
-			haptic === 'impact'
-				? h.impactFeedback('medium')
+			haptic === 'impact' || haptic === 'light'
+				? h.impactFeedback(haptic === 'light' ? 'light' : 'medium')
 				: haptic === 'selection'
 					? h.selectionFeedback()
 					: h.notificationFeedback(haptic)
