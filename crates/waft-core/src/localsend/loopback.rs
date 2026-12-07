@@ -238,7 +238,8 @@ async fn a_hand_written_client_follows_the_upload_api() {
         offer.items,
         vec![ItemSummary {
             name: "a.txt".into(),
-            size: 5
+            size: 5,
+            text: None,
         }]
     );
     let listed = b.core.nearby();
@@ -364,7 +365,8 @@ async fn a_hand_written_client_follows_the_upload_api() {
         offer.items,
         vec![ItemSummary {
             name: "pics".into(),
-            size: 6
+            size: 6,
+            text: None,
         }]
     );
     b.core.respond_to_offer(&offer.id, true).unwrap();

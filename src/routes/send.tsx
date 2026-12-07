@@ -29,6 +29,7 @@ import { Segmented } from '@/components/sections/Segmented'
 import { type Item, SelectionCard } from '@/components/sections/SelectionCard'
 import { ShareCode, ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { TextSheet } from '@/components/sections/TextSheet'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { useSenderContext } from '@/components/sender/SenderProvider'
 import { Button } from '@/components/ui/button'
@@ -77,6 +78,9 @@ function toItem(
 ): Item {
 	const { name, files } = item
 	const size = formatFileSize(item.size)
+	// Pasted text shows its words, not the file that carries them.
+	if (item.source.kind === 'text')
+		return { name: item.source.text.slice(0, 80), size, kind: 'file' }
 	if (files != null)
 		return {
 			name,
@@ -157,6 +161,7 @@ export function SendPage() {
 		sendTo && items.length ? [sendTo].flat() : []
 	)
 	const [linkOpen, setLinkOpen] = useState(false)
+	const [textOpen, setTextOpen] = useState(false)
 	const [stopOpen, setStopOpen] = useState(false)
 	const [shareTab, setShareTab] = useState<'link' | 'code'>('link')
 	const [faceFirst, setFaceFirst] = useState<string | null>(() =>
@@ -791,6 +796,12 @@ export function SendPage() {
 					dragging={dragging}
 					onFiles={() => void sender.pickFiles(hasFiles)}
 					onFolder={() => void sender.pickFolder(hasFiles)}
+					onText={() => setTextOpen(true)}
+				/>
+				<TextSheet
+					open={textOpen}
+					onOpenChange={setTextOpen}
+					onAdd={sender.addText}
 				/>
 				{/* Rises like a toast and drops away when the window closes or is undone. */}
 				<AnimatePresence>

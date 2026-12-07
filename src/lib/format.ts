@@ -89,7 +89,9 @@ export function timeAgo(ms: number, now = Date.now()): string {
 
 /** "photo.jpg" or "photo.jpg + 3". */
 export function itemsTitle(items: ItemSummary[]): string {
-	const first = items[0]?.name ?? t('history.row.unknownItem')
+	// Sent text (#142) is named by its first line, not its file.
+	const words = items[0]?.text?.trim().split('\n')[0]?.slice(0, 80)
+	const first = words || (items[0]?.name ?? t('history.row.unknownItem'))
 	return items.length > 1 ? `${first} + ${items.length - 1}` : first
 }
 

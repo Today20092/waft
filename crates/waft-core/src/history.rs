@@ -304,6 +304,7 @@ mod tests {
                 items: vec![ItemSummary {
                     name: "photo.jpg".into(),
                     size: 10,
+                    text: None,
                 }],
                 recipients: vec![Recipient::Link],
             },
