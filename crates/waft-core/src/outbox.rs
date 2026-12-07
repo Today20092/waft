@@ -23,7 +23,7 @@ use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
     Content, HandOff, Recipient, SendItem, TransferChange, TransferId, TransferOutcome,
 };
-use crate::wire::Request;
+use crate::wire::{HeldOutcome, Request};
 use crate::{Inner, net};
 
 const KEY: &str = "outbox";
@@ -269,13 +269,15 @@ impl Outbox {
 
     /// `holder`'s copy of `root` for `for_device` ended. The entry closes,
     /// and is returned, when `last` (delivered, declined) or when no other
-    /// holder keeps a copy; otherwise only that holder leaves it.
-    pub(crate) fn take_held(
+    /// holder keeps a copy; otherwise only that holder leaves it. `ending`
+    /// runs before a closing entry leaves the list.
+    fn take_held(
         &self,
         holder: &str,
         root: &str,
         for_device: &str,
         last: bool,
+        ending: impl FnOnce(&OutboxEntry),
     ) -> Option<OutboxEntry> {
         let mut taken = None;
         let _ = self.change(|entries| {
@@ -302,6 +304,7 @@ impl Outbox {
                 *h = next.holder;
                 *holder_name = next.holder_name;
             } else if last || h.0 == holder {
+                ending(&entries[index]);
                 taken = Some(entries.remove(index));
             }
             Ok(())
@@ -493,8 +496,61 @@ struct Cached {
     sealed: Option<Arc<Content>>,
 }
 
-/// The sender's side of holding (ADR 0013): hands a queued send to a holder.
+/// The sender's side of holding (ADR 0013): hands a queued send to a holder,
+/// settles its end, and cancels any entry.
 impl Inner {
+    /// A holder says a held send ended. The entry closes (or only leaves that
+    /// holder, decision 9), and History records its end before the entry
+    /// leaves the list, so no screen sees it gone with its end unknown.
+    pub(crate) fn settle_held(
+        &self,
+        holder: &str,
+        root: &str,
+        for_device: &str,
+        outcome: HeldOutcome,
+    ) {
+        let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
+        let outcome = match outcome {
+            HeldOutcome::Delivered => TransferOutcome::Completed,
+            HeldOutcome::Declined => TransferOutcome::Declined,
+            HeldOutcome::Expired => TransferOutcome::Expired,
+            HeldOutcome::Removed => TransferOutcome::Failed {
+                error: CoreError::invalid("Not delivered: the holder removed it"),
+            },
+        };
+        self.outbox
+            .take_held(holder, root, for_device, last, |entry| {
+                let to = Recipient::Contact {
+                    id: entry.contact.clone(),
+                };
+                self.record_held_end(entry.id.clone(), entry.items.clone(), to, outcome);
+            });
+    }
+
+    /// Cancels an entry in any state: stops its running delivery, or asks
+    /// every holder of it to delete its copy.
+    pub(crate) fn cancel_queued(self: &Arc<Self>, id: &OutboxId) -> Result<()> {
+        let entry = self.outbox.cancel(id)?;
+        match entry.state {
+            OutboxState::Delivering { transfer } => {
+                let _ = self.transfers.cancel(&transfer);
+            }
+            OutboxState::Held {
+                holder,
+                root,
+                copies,
+                ..
+            } => {
+                let holders = std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
+                for holder in holders.filter_map(|h| net::parse_id(&h.0).ok()) {
+                    self.cancel_held(holder, root.clone(), entry.contact.0.clone());
+                }
+            }
+            OutboxState::Queued | OutboxState::Stale => {}
+        }
+        Ok(())
+    }
+
     /// Holders to try for `to`, best first (decision 6): the recipient's own,
     /// the sender's own, then a contact's desktop that offers holding.
     /// Each comes with whether it is one of the sender's or recipient's own.
@@ -1253,17 +1309,17 @@ mod tests {
             .unwrap();
         assert!(outbox.set_held(&entry.id, held(), None));
         // The first copy expires: the second holder keeps it.
-        assert_eq!(outbox.take_held("h1", "r", "c", false), None);
+        assert_eq!(outbox.take_held("h1", "r", "c", false, |_| {}), None);
         assert!(matches!(&outbox.list()[0].state,
             OutboxState::Held { holder, copies, .. } if holder.0 == "h2" && copies.is_empty()));
-        assert!(outbox.take_held("h2", "r", "c", false).is_some());
+        assert!(outbox.take_held("h2", "r", "c", false, |_| {}).is_some());
         // Delivered by either: closed at once; the other's word changes nothing.
         let entry = outbox
             .enqueue(ContactId("c".into()), vec![item()], None)
             .unwrap();
         assert!(outbox.set_held(&entry.id, held(), None));
-        assert!(outbox.take_held("h2", "r", "c", true).is_some());
-        assert_eq!(outbox.take_held("h1", "r", "c", true), None);
+        assert!(outbox.take_held("h2", "r", "c", true, |_| {}).is_some());
+        assert_eq!(outbox.take_held("h1", "r", "c", true, |_| {}), None);
         assert!(outbox.list().is_empty());
     }
 

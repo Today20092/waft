@@ -68,7 +68,7 @@ export function useSender(onExternal?: () => void) {
 			const next = current?.map((a) => {
 				if (!a.outbox || a.gone || !seen.current.has(a.outbox)) return a
 				const state = outbox.find((e) => e.id === a.outbox)?.state
-				// shortcut: a held end's transfer arrives just after the entry goes, so its row may read Cancelled for a frame; record the end before the entry leaves if that shows.
+				// Gone: the core recorded its end, under the entry's id, before it left.
 				const follow: SendAttempt = !state
 					? { ...a, gone: true, transfer: a.transfer ?? a.outbox }
 					: {
