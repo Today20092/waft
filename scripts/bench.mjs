@@ -184,7 +184,7 @@ const groups = {
 	counts: {
 		build: 'cargo (it runs the bench_counts test in crates/waft-core)',
 		explain:
-			'cargo test -p waft-core --lib bench_counts -- --ignored --nocapture runs the scenario. A new connection costs at least one round trip, and so does each control message a step waits on: reuse the open connection, and fold a request into the one before it.',
+			'cargo test -p waft-core --lib tests_network::bench_counts -- --ignored --exact --nocapture runs the scenario. A new connection costs at least one round trip, and so does each control message a step waits on: reuse the open connection, and fold a request into the one before it.',
 		ready: () => true,
 		measure() {
 			return Object.fromEntries(
