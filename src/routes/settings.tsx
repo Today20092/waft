@@ -248,7 +248,7 @@ function AccentPicker({
 							} as React.CSSProperties
 						}
 						className={cn(
-							'grid size-9 place-items-center rounded-full bg-(--swatch) text-white ring-offset-2 ring-offset-background transition-shadow focus-visible:outline-2 focus-visible:outline-ring dark:bg-(--swatch-dark) dark:text-background',
+							'grid size-9 place-items-center rounded-full bg-(--swatch) text-white ring-offset-2 ring-offset-background transition-shadow focus-visible:outline-2 focus-visible:outline-ring forced-color-adjust-none dark:bg-(--swatch-dark) dark:text-background',
 							value === accent && 'ring-2 ring-foreground'
 						)}
 					>

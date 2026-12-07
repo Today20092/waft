@@ -47,12 +47,16 @@
 	--popover-foreground: oklch(0.251 0.053 275.7);
 	--muted: oklch(0.951 0.018 279.1);
 	--muted-foreground: oklch(0.493 0.048 277.1);
-	--secondary: oklch(0.951 0.018 279.1);
+	/* Filled buttons without a border: a step darker than muted so they read on cards. */
+	--secondary: oklch(0.9 0.03 279);
 	--secondary-foreground: oklch(0.251 0.053 275.7);
 	--accent: oklch(0.951 0.018 279.1);
 	--accent-foreground: oklch(0.251 0.053 275.7);
+	/* --border is decoration (dividers, card edges). --input outlines controls (fields,
+	   radios, checkboxes, switches, outline buttons): at least 3:1 on background and card
+	   (WCAG 1.4.11); tokens.test.ts checks it. */
 	--border: oklch(0.919 0.025 278.4);
-	--input: oklch(0.919 0.025 278.4);
+	--input: oklch(0.62 0.05 278);
 	/* --user-accent: the Accent setting (src/lib/accent.ts); unset is the brand periwinkle. */
 	--ring: var(--user-accent, oklch(0.637 0.182 275.4));
 	/* Periwinkle darkened so white text passes AA. */
@@ -79,12 +83,12 @@
 		--popover-foreground: oklch(0.958 0.02 279.9);
 		--muted: oklch(0.285 0.066 276.6);
 		--muted-foreground: oklch(0.74 0.052 278.8);
-		--secondary: oklch(0.285 0.066 276.6);
+		--secondary: oklch(0.36 0.075 277);
 		--secondary-foreground: oklch(0.958 0.02 279.9);
 		--accent: oklch(0.285 0.066 276.6);
 		--accent-foreground: oklch(0.958 0.02 279.9);
 		--border: oklch(0.332 0.084 277.2);
-		--input: oklch(0.332 0.084 277.2);
+		--input: oklch(0.54 0.07 277);
 		--ring: var(--user-accent-dark, oklch(0.708 0.154 277.6));
 		--primary: var(--user-accent-dark, oklch(0.708 0.154 277.6));
 		--primary-foreground: oklch(0.202 0.044 277.8);
@@ -108,12 +112,12 @@
 	--popover-foreground: oklch(0.958 0.02 279.9);
 	--muted: oklch(0.285 0.066 276.6);
 	--muted-foreground: oklch(0.74 0.052 278.8);
-	--secondary: oklch(0.285 0.066 276.6);
+	--secondary: oklch(0.36 0.075 277);
 	--secondary-foreground: oklch(0.958 0.02 279.9);
 	--accent: oklch(0.285 0.066 276.6);
 	--accent-foreground: oklch(0.958 0.02 279.9);
 	--border: oklch(0.332 0.084 277.2);
-	--input: oklch(0.332 0.084 277.2);
+	--input: oklch(0.54 0.07 277);
 	--ring: var(--user-accent-dark, oklch(0.708 0.154 277.6));
 	--primary: var(--user-accent-dark, oklch(0.708 0.154 277.6));
 	--primary-foreground: oklch(0.202 0.044 277.8);
@@ -177,5 +181,28 @@
 	}
 	:root[data-theme="dark"] {
 		color-scheme: dark;
+	}
+}
+
+/* Forced Colors (Windows High Contrast) repaints backgrounds with Canvas, which hid the
+   checked radio, checkbox and switch. Paint their state with system colours instead.
+   Unlayered so it beats the components' Tailwind utilities. */
+@media (forced-colors: active) {
+	[data-slot="radio-indicator"][data-checked],
+	[data-slot="checkbox-indicator"][data-checked],
+	[data-slot="switch"] {
+		forced-color-adjust: none;
+		background-color: Highlight;
+		color: HighlightText;
+	}
+	[data-slot="radio-indicator"][data-checked]::before {
+		background-color: HighlightText;
+	}
+	[data-slot="switch"][data-unchecked] {
+		background-color: GrayText;
+	}
+	[data-slot="switch-thumb"] {
+		forced-color-adjust: none;
+		background-color: Canvas;
 	}
 }
