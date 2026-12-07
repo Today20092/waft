@@ -1,5 +1,6 @@
 // Measures Waft's size, connection counts and speed (#268, #269).
 //   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>]
+//   pnpm bench --raised <git ref>   exits 1 when a budget went up since <ref> (CI: it waits for a person)
 // Groups: web, wasm, desktop, android, counts are held to bench/budgets.json (over budget
 // exits 1); net and start are timings, shown as a trend and never failing. With no group it
 // runs every group whose build output exists, except the slow net and start; a named group
@@ -59,6 +60,16 @@ export function accept(budgets, measured, reason) {
 			}
 	return Object.fromEntries(
 		Object.entries(next).sort(([a], [b]) => a.localeCompare(b))
+	)
+}
+
+/** Metrics whose baseline or budget went up between two budget files (new metrics don't count). */
+export function raised(before, after) {
+	return Object.keys(after).filter(
+		(m) =>
+			before[m] &&
+			(after[m].budget > before[m].budget ||
+				after[m].baseline > before[m].baseline)
 	)
 }
 
@@ -214,7 +225,9 @@ const groups = {
 		async measure() {
 			const out = {}
 			if (webReady()) out['start.web.ms'] = timing('.ms', await webStarts(5))
-			const exe = desktopBinary()
+			// BENCH_START=web skips the desktop app (the nightly run's binary isn't built from main).
+			const exe =
+				process.env.BENCH_START === 'web' ? undefined : desktopBinary()
 			if (exe)
 				out['start.desktop.ms'] = timing('.ms', await desktopStarts(exe, 5))
 			return out
@@ -420,11 +433,13 @@ async function main(argv) {
 	const ref = flag(argv, '--compare')
 	const markdown = flag(argv, '--markdown')
 	const jsonOut = flag(argv, '--json-out')
+	const raisedSince = flag(argv, '--raised')
 	for (const [name, value] of [
 		['--accept', reason],
 		['--compare', ref],
 		['--markdown', markdown],
 		['--json-out', jsonOut],
+		['--raised', raisedSince],
 	])
 		if (value !== undefined && (!value || value.startsWith('--'))) {
 			console.error(
@@ -432,6 +447,25 @@ async function main(argv) {
 			)
 			return 1
 		}
+	if (raisedSince) {
+		let before = {}
+		try {
+			before = JSON.parse(
+				execFileSync('git', ['show', `${raisedSince}:${BUDGETS}`], {
+					encoding: 'utf8',
+					stdio: ['ignore', 'pipe', 'ignore'],
+				})
+			)
+		} catch {}
+		const up = raised(before, JSON.parse(readFileSync(BUDGETS, 'utf8')))
+		if (!up.length) return 0
+		console.error(
+			`These budgets went up since ${raisedSince}: ${up.join(', ')}.
+` +
+				'A person approves a raised budget: add the budget-accepted label to the PR, then re-run this check.'
+		)
+		return 1
+	}
 	const values = new Set([reason, ref, markdown, jsonOut])
 	const named = argv.filter((a) => !a.startsWith('--') && !values.has(a))
 	const unknown = named.filter((g) => !groups[g])
