@@ -150,7 +150,7 @@ pub use desktop::{Updates, install_on_quit, spawn};
 mod desktop {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
 
     use serde::{Deserialize, Serialize};
     use tauri::{AppHandle, Manager};
@@ -172,6 +172,8 @@ mod desktop {
     const OVERDUE_AFTER: Duration = Duration::from_secs(48 * 60 * 60);
     /// The longest quitting waits for the core to close its endpoint.
     const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+    #[cfg(windows)]
+    const QUIT_CHECK_WAIT: Duration = Duration::from_secs(10);
     /// Failed installs of one version before it waits for "Try again".
     const MAX_TRIES: u32 = 2;
     /// Written before each install, so a relaunch knows what happened.
@@ -203,7 +205,7 @@ mod desktop {
         /// The downloaded, verified update, and its file in `cache_dir`.
         ready: Mutex<Option<(Update, PathBuf)>>,
         /// Which version became `Ready`, and when.
-        ready_since: Mutex<Option<(String, Instant)>>,
+        ready_since: Mutex<Option<(String, SystemTime)>>,
         /// "Try again": check now.
         retry: Notify,
     }
@@ -288,13 +290,13 @@ mod desktop {
                 match (&state, since.as_ref()) {
                     (Some(UpdateState::Ready), Some((v, _))) if *v == version => {}
                     (Some(UpdateState::Ready), _) => {
-                        *since = Some((version.clone(), Instant::now()));
+                        *since = Some((version.clone(), SystemTime::now()));
                     }
                     _ => *since = None,
                 }
                 since
                     .as_ref()
-                    .is_some_and(|(_, at)| is_overdue(at.elapsed()))
+                    .is_some_and(|(_, at)| is_overdue(at.elapsed().unwrap_or_default()))
             };
             let info = UpdateInfo {
                 available: version != self.current,
@@ -313,7 +315,7 @@ mod desktop {
         fn announce_overdue(&self, app: &AppHandle) {
             let due = lock(&self.ready_since)
                 .as_ref()
-                .is_some_and(|(_, at)| is_overdue(at.elapsed()));
+                .is_some_and(|(_, at)| is_overdue(at.elapsed().unwrap_or_default()));
             if let Some(info) = self.info().filter(|i| due && !i.overdue) {
                 self.set(app, info.version, info.state);
             }
@@ -476,6 +478,9 @@ mod desktop {
     /// The downloaded file for `update`, downloading it first unless an
     /// earlier run already did. The download verifies the signature.
     async fn fetch(dir: &Path, update: &Update) -> tauri_plugin_updater::Result<PathBuf> {
+        // One download at a time: "Restart now" during a background download waits for it.
+        static FETCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _one = FETCH.lock().await;
         let path = cache_path(dir, &update.version, &update.download_url);
         if !path.is_file() {
             store(&path, &update.download(|_, _| {}, || {}).await?)?;
@@ -556,6 +561,10 @@ mod desktop {
         } else {
             without_relaunch(app, &update)?
         };
+        // Something may have started while the feed was asked again (quit on Windows).
+        if !relaunch && app.state::<Arc<Core>>().busy() {
+            return Err(install_failed("something started while quitting"));
+        }
         {
             let mut attempt = lock(&updates.attempt);
             if attempt.version != update.version {
@@ -603,10 +612,14 @@ mod desktop {
     #[cfg(windows)]
     fn without_relaunch(app: &AppHandle, update: &Update) -> Result<Update> {
         let updater = updater(app, false).map_err(update_failed)?;
-        let found = std::thread::spawn(move || tauri::async_runtime::block_on(updater.check()))
-            .join()
-            .map_err(|_| update_failed("the update check panicked"))?
-            .map_err(update_failed)?;
+        // Quit waits for this, so don't let a stalled network hang it.
+        let found = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(tokio::time::timeout(QUIT_CHECK_WAIT, updater.check()))
+        })
+        .join()
+        .map_err(|_| update_failed("the update check panicked"))?
+        .map_err(|_| update_failed("the update check timed out"))?
+        .map_err(update_failed)?;
         found
             .filter(|found| found.version == update.version)
             .ok_or_else(|| update_failed("the update changed"))

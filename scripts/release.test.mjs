@@ -132,6 +132,7 @@ describe('release feed', () => {
 	// In the folders upload-artifact keeps.
 	const FILES = {
 		'nsis/Waft_0.9.0_x64-setup.exe': 'sig-windows',
+		'msi/Waft_0.9.0_x64_en-US.msi': 'sig-msi',
 		'appimage/Waft_0.9.0_amd64.AppImage': 'sig-linux',
 		'deb/Waft_0.9.0_amd64.deb': 'sig-deb',
 		'macos/Waft.app.tar.gz': 'sig-macos',
@@ -161,6 +162,11 @@ describe('release feed', () => {
 			'windows-x86_64': {
 				signature: 'sig-windows',
 				url: `${BASE}/Waft_0.9.0_x64-setup.exe`,
+			},
+			// An MSI install updates with the MSI.
+			'windows-x86_64-msi': {
+				signature: 'sig-msi',
+				url: `${BASE}/Waft_0.9.0_x64_en-US.msi`,
 			},
 			'linux-x86_64': {
 				signature: 'sig-linux',
@@ -192,6 +198,17 @@ describe('release feed', () => {
 		const result = feed()
 		expect(result.status).toBe(1)
 		expect(result.stderr).toContain('AppImage')
+	})
+
+	it('needs the MSI for a stable release only', () => {
+		const { 'msi/Waft_0.9.0_x64_en-US.msi': _, ...noMsi } = FILES
+		put(noMsi)
+		expect(feed().stderr).toContain('msi')
+		const pre = feed('0.10.0-rc.1')
+		expect(pre.status).toBe(0)
+		expect(
+			JSON.parse(pre.stdout).platforms['windows-x86_64-msi']
+		).toBeUndefined()
 	})
 
 	it('refuses a version that is not one', () => {

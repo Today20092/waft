@@ -180,7 +180,8 @@ export function useUpdate(): UpdateInfo | null {
 		const onVisible = () => {
 			const age = Date.now() - (checkedAt.get(client) ?? 0)
 			if (document.visibilityState === 'visible' && age > RECHECK_MS)
-				show(run())
+				// Replace what the first check showed: it may be days old.
+				void run().then((found) => current && found && setUpdate(found))
 		}
 		if (IS_ANDROID) document.addEventListener('visibilitychange', onVisible)
 		return () => {
