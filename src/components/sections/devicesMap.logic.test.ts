@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { Contact } from '@/core'
 import { routePath } from './DevicesMap'
-import { groupPeople, layoutOrbit, MAX_NODES, NODE } from './devicesMap.logic'
+import {
+	devicesOfPerson,
+	groupPeople,
+	layoutOrbit,
+	MAX_NODES,
+	NODE,
+} from './devicesMap.logic'
 
 const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	id,
@@ -142,6 +148,26 @@ describe('devices orbit layout', () => {
 			['other'],
 		])
 		expect(people[0]?.others).toEqual([])
+	})
+
+	it('sends to a person’s paired devices, but my own devices alone', () => {
+		const laptop = {
+			id: 'laptop',
+			name: 'L',
+			deviceKind: 'computer' as const,
+			holds: false,
+		}
+		const contacts = [
+			contact('phone', { devices: [laptop] }),
+			contact('laptop'),
+			contact('mine', { kind: 'myDevice', devices: [laptop] }),
+		]
+		expect(
+			devicesOfPerson(contacts, 'laptop')
+				.map((c) => c.id)
+				.sort()
+		).toEqual(['laptop', 'phone'])
+		expect(devicesOfPerson(contacts, 'mine').map((c) => c.id)).toEqual(['mine'])
 	})
 })
 

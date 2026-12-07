@@ -19,3 +19,10 @@ Holding sends for offline devices (issue #128) needs to know which devices belon
 - Device clocks order changes. A clock far off can lose a change made at nearly the same time; version vectors would fix that if it shows.
 - A pair where one side runs an older version stays a pending request until both update, so auto-accept from My devices stops for that pair until then.
 - The Devices screen reads everything from `Contact` (`kind`, `myDeviceRequest`, `devices`, `route`); no new bridge command was needed.
+
+## Addendum: send to a person (#129, 2026-12-07)
+
+- A queued send to a Person goes to whichever of that person's devices this device is paired with comes online first, the one it names included. Send shows such a person once, labelled with their device count, and addresses the send to an online device when there is one.
+- A queued send waits for a holder only while none of those devices is online, or after the usual misses (#162).
+- My own devices stay as named: picking one of them means that device. A shared device this device never paired with can't take a direct send; a held send still reaches it through decision 8 of ADR 0013.
+- No wire change: the device that takes it already knows the sender as a contact.

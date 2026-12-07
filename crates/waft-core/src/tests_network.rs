@@ -2188,6 +2188,40 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
     b.core.shutdown().await;
 }
 
+/// #129: a send to a person goes to whichever of their devices is online,
+/// not only the one it names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_person_goes_to_another_of_their_devices() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let mut p = Device::start("Papa").await;
+    pair(&mut p, &a).await;
+    pair(&mut p, &b).await;
+    let (a_id, b_id, p_id) = (a.id(), b.id(), p.id());
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
+        .await;
+    // `b` is away (blocks `p` for a moment), so `p` sees it offline.
+    b.core.set_contact_blocked(&p_id, true).unwrap();
+    p.until(|core| contact_of(core, &b_id).is_some_and(|c| !c.online))
+        .await;
+    a.core.set_contact_trusted(&p_id, true).unwrap();
+
+    p.core
+        .send(
+            vec![p.file("for-bravo.txt", b"either")],
+            vec![Recipient::Contact { id: b_id.clone() }],
+        )
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("for-bravo.txt"), b"either");
+    p.until(|core| core.outbox().is_empty()).await;
+    for d in [a, b, p] {
+        d.core.shutdown().await;
+    }
+}
+
 /// ADR 0016: a send queued for an offline Contact that gave a push ID wakes it
 /// once at once, then not again within the Outbox's first backoff minute.
 #[tokio::test(flavor = "multi_thread")]
@@ -4716,9 +4750,12 @@ async fn a_contact_picks_a_holder_another_of_my_devices_relayed() {
         contact_of(core, &x_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
     })
     .await;
+    // Online, my laptop would take the send itself (#129).
+    x.core.shutdown().await;
+    seen_offline(&c, &x_id).await;
     let entry = send_held(&mut c, &b_id, "relayed.txt", b"via the laptop").await;
     assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
-    for d in [b, c, h, x] {
+    for d in [b, c, h] {
         d.core.shutdown().await;
     }
 }

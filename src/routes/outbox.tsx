@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
+import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import {
@@ -96,7 +97,15 @@ export function OutboxPage() {
 			]
 		}
 		if (send.note) return [send.note, 'warning']
-		return [t('outboxScreen.waitingOnline'), 'muted']
+		const theirs = devicesOfPerson(devices, send.contact)
+		return [
+			t(
+				theirs.length > 1
+					? 'outboxScreen.waitingAnyDevice'
+					: 'outboxScreen.waitingOnline'
+			),
+			'muted',
+		]
 	}
 
 	const open = sends.find((s) => s.id === openId)

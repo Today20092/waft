@@ -261,6 +261,65 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 	})
 })
 
+describe('a person with two devices (#129)', () => {
+	afterEach(cleanup)
+
+	it('shows once and sends to the device that is online', async () => {
+		const send = vi.fn(async () => ({ transfer: 't1', queued: [] }))
+		const sara = (id: string, online: boolean, devices: unknown[] = []) => ({
+			id,
+			name: `Sara ${id}`,
+			kind: 'person',
+			trusted: false,
+			blocked: false,
+			pairedAtMs: 0,
+			online,
+			devices,
+		})
+		const client = {
+			onEvent: () => () => {},
+			onExternalItems: () => () => {},
+			listTransfers: async () => [],
+			takeExternalItems: async () => ({
+				items: [
+					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+				],
+				to: null,
+			}),
+			listContacts: async () => [
+				sara('phone', false, [
+					{ id: 'laptop', name: 'L', deviceKind: 'computer', holds: false },
+				]),
+				sara('laptop', true),
+			],
+			listNearby: async () => [],
+			listOutbox: async () => [],
+			send,
+			firewallBlocksWaft: async () => false,
+		} as unknown as WaftClient
+		render(
+			<MemoryRouter>
+				<CoreProvider client={client}>
+					<TransfersProvider>
+						<SenderProvider>
+							<SendPage />
+						</SenderProvider>
+					</TransfersProvider>
+				</CoreProvider>
+			</MemoryRouter>
+		)
+		await act(async () => {})
+		const faces = screen.getAllByRole('button', { name: /Sara/ })
+		expect(faces).toHaveLength(1)
+		fireEvent.click(faces[0] as HTMLElement)
+		fireEvent.click(screen.getByRole('button', { name: /^Send to / }))
+		await act(async () => {})
+		expect(send).toHaveBeenCalledWith(expect.anything(), [
+			{ kind: 'contact', id: 'laptop' },
+		])
+	})
+})
+
 describe('the Sending screen', () => {
 	beforeEach(() => {
 		vi.useFakeTimers()
