@@ -11,7 +11,11 @@
 		"clipboard-manager:allow-read-text",
 		{
 			"identifier": "opener:allow-open-url",
-			"allow": [{ "url": "https://github.com/Today20092/waft/releases/*" }]
+			"allow": [
+				{ "url": "https://usewaft.app/*" },
+				{ "url": "https://github.com/Today20092/waft" },
+				{ "url": "https://github.com/Today20092/waft/*" }
+			]
 		}
 	]
 }
