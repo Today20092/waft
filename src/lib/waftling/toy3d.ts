@@ -1,7 +1,6 @@
 // The 3D Waftling: the same recipe built as a soft vinyl toy and lit live.
 // Imported lazily, so three.js loads only where a 3D face is on screen.
 import {
-	ACESFilmicToneMapping,
 	BoxGeometry,
 	BufferAttribute,
 	CanvasTexture,
@@ -22,8 +21,8 @@ import {
 	MeshPhysicalMaterial,
 	type MeshPhysicalMaterialParameters,
 	MeshStandardMaterial,
+	NeutralToneMapping,
 	type Object3D,
-	PCFSoftShadowMap,
 	PerspectiveCamera,
 	PlaneGeometry,
 	PMREMGenerator,
@@ -34,6 +33,7 @@ import {
 	SRGBColorSpace,
 	TorusGeometry,
 	TubeGeometry,
+	Vector2,
 	Vector3,
 	WebGLRenderer,
 } from 'three'
@@ -48,7 +48,7 @@ const TAU = Math.PI * 2
 const PI = Math.PI
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
 const C = (hex: string) => new Color(hex)
-/** Filmic tone mapping pales pastels, so 3D bodies start from a richer version of the swatch. */
+/** Lighting lifts and greys pastels a little, so 3D bodies start from a slightly richer swatch. */
 function rich(hex: string) {
 	const c = new Color(hex)
 	const o = { h: 0, s: 0, l: 0 }
@@ -56,8 +56,8 @@ function rich(hex: string) {
 	return c.setHSL(
 		o.h,
 		// Scale saturation rather than add to it, so snow stays white instead of turning lilac.
-		Math.min(1, o.s * 1.3),
-		o.l * 0.86,
+		Math.min(1, o.s * 1.1),
+		o.l * 0.93,
 		SRGBColorSpace
 	)
 }
@@ -93,9 +93,17 @@ function heart(k: number) {
 	return s
 }
 
-type Uniforms = { uT: { value: number }; uW: { value: number } }
+type Uniforms = {
+	uT: { value: number }
+	uW: { value: number }
+	/** How far the base spreads past the volume-keeping squash, like a gummy pressed down. */
+	uSpread: { value: number }
+	/** A dent where a finger pokes, at uPoke in the body's space. */
+	uDent: { value: number }
+	uPoke: { value: Vector3 }
+}
 type Toy = Group & {
-	userData: { eyes: Group[]; extra: Group | null; foot: number }
+	userData: { body: Mesh; eyes: Group[]; extra: Group | null; foot: number }
 }
 
 // Shaping a body is the slow part of a build; a mood change rebuilds the face around a copy.
@@ -196,15 +204,34 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	})
 	// Jelly: the body sways in the shader after a landing.
 	skin.onBeforeCompile = (sh) => {
-		sh.uniforms.uT = U.uT
-		sh.uniforms.uW = U.uW
-		sh.vertexShader = `uniform float uT;uniform float uW;\n${sh.vertexShader.replace(
-			'#include <begin_vertex>',
-			'#include <begin_vertex>\nfloat hh=position.y;transformed.x+=sin(hh*5.0+uT*14.0)*uW*hh;transformed.z+=cos(hh*4.0+uT*11.0)*uW*hh*.7;'
+		Object.assign(sh.uniforms, U, { uRim: { value: light } })
+		sh.vertexShader = `uniform float uT;uniform float uW;uniform float uSpread;uniform float uDent;uniform vec3 uPoke;\n${sh.vertexShader
+			.replace(
+				'#include <beginnormal_vertex>',
+				// The dent tilts the normals toward its middle, or the light would read it as still smooth.
+				`#include <beginnormal_vertex>
+				vec3 dp = position - uPoke;
+				float dent = uDent * exp(-dot(dp, dp) * 9.0);
+				objectNormal = normalize(objectNormal - 18.0 * dent * (dp - dot(dp, normal) * normal));`
+			)
+			.replace(
+				'#include <begin_vertex>',
+				`#include <begin_vertex>
+				float hh = position.y;
+				transformed.x += sin(hh * 5.0 + uT * 14.0) * uW * hh;
+				transformed.z += cos(hh * 4.0 + uT * 11.0) * uW * hh * .7;
+				float base = max(0.0, 1.0 - hh * 0.6);
+				transformed.xz *= 1.0 + uSpread * base * base;
+				transformed -= normal * dent;`
+			)}`
+		// A thin bright edge, lit from inside, keeps the toy from sinking into its sky.
+		sh.fragmentShader = `uniform vec3 uRim;\n${sh.fragmentShader.replace(
+			'#include <emissivemap_fragment>',
+			`#include <emissivemap_fragment>
+			totalEmissiveRadiance += uRim * pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 3.0) * 0.4;`
 		)}`
 	}
 	const body = new Mesh(geo, skin)
-	body.receiveShadow = true
 	G.add(body)
 	body.updateMatrixWorld()
 
@@ -246,7 +273,11 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 		clearcoat: 1,
 		clearcoatRoughness: 0.05,
 	})
-	const white = new MeshBasicMaterial({ color: C(INK.paper) })
+	// Catch lights skip tone mapping so they stay pure white at any size.
+	const white = new MeshBasicMaterial({
+		color: C(INK.paper),
+		toneMapped: false,
+	})
 	const glint = (g: Group, x: number, y: number, z: number, s: number) => {
 		const m = new Mesh(S, white)
 		m.scale.setScalar(s)
@@ -576,15 +607,62 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 		)
 	if (r.body === 'drop') A.position.y -= 0.16
 	if (A.children.length) G.add(A)
-	G.traverse((o) => {
-		if (o instanceof Mesh) o.castShadow = true
-	})
+	occlude(body, G)
 	G.userData = {
+		body,
 		eyes,
 		extra: A.children.length ? A : null,
 		foot: halfWidth(H * 0.15) * 2.3,
 	}
 	return G
+}
+
+/**
+ * Bakes soft shade into the body's vertex colours: under hats, around the eyes, near the
+ * ground. Each part counts as a sphere, which occludes about (r/d)² toward the normal.
+ * It costs nothing per frame, so it replaces live shadows.
+ */
+function occlude(body: Mesh, G: Group) {
+	G.updateMatrixWorld(true)
+	const blockers: [Vector3, number][] = []
+	G.traverse((o) => {
+		if (o === body || !(o instanceof Mesh)) return
+		const g = o.geometry
+		// Long thin parts make poor spheres; tiny ones shade nothing.
+		if (g instanceof TubeGeometry || g instanceof TorusGeometry) return
+		if (g instanceof CircleGeometry) return
+		g.computeBoundingSphere()
+		const bs = g.boundingSphere
+		if (!bs) return
+		const c = bs.center.clone().applyMatrix4(o.matrixWorld)
+		const sc = new Vector3().setFromMatrixScale(o.matrixWorld)
+		const r = bs.radius * Math.max(sc.x, sc.y, sc.z)
+		if (r > 0.03) blockers.push([c, Math.min(r, 0.7)])
+	})
+	const geo = body.geometry
+	const p = geo.attributes.position
+	const n = geo.attributes.normal
+	const col = geo.attributes.color
+	const v = new Vector3()
+	const nv = new Vector3()
+	const d = new Vector3()
+	for (let i = 0; i < p.count; i++) {
+		v.fromBufferAttribute(p, i)
+		nv.fromBufferAttribute(n, i)
+		let occ = 0
+		for (const [c, r] of blockers) {
+			d.subVectors(c, v)
+			const l2 = Math.max(d.lengthSq(), 1e-4)
+			const facing = nv.dot(d) / Math.sqrt(l2)
+			if (facing > 0) occ += Math.min(1, (r * r) / l2) * facing
+		}
+		// The floor shades the underside.
+		const ground =
+			0.62 + 0.38 * Math.min(1, Math.max(0, (v.y + nv.y * 0.25) / 0.5))
+		const k = (1 - Math.min(1, occ) * 0.5) * ground
+		col.setXYZ(i, col.getX(i) * k, col.getY(i) * k, col.getZ(i) * k)
+	}
+	col.needsUpdate = true
 }
 
 function dispose(g: Object3D) {
@@ -628,7 +706,13 @@ class Stage {
 	renderer: WebGLRenderer
 	scene = new Scene()
 	camera: PerspectiveCamera
-	U: Uniforms = { uT: { value: 0 }, uW: { value: 0 } }
+	U: Uniforms = {
+		uT: { value: 0 },
+		uW: { value: 0 },
+		uSpread: { value: 0 },
+		uDent: { value: 0 },
+		uPoke: { value: new Vector3() },
+	}
 	toy?: Toy
 	shadow = contactShadow()
 	constructor(
@@ -642,9 +726,8 @@ class Stage {
 			preserveDrawingBuffer: !!o.keep,
 		})
 		r.setPixelRatio(Math.min(devicePixelRatio, 2))
-		r.toneMapping = ACESFilmicToneMapping
-		r.shadowMap.enabled = true
-		r.shadowMap.type = PCFSoftShadowMap
+		// Neutral keeps pastels close to their swatch; ACES darkened and shifted them.
+		r.toneMapping = NeutralToneMapping
 		this.renderer = r
 		// A soft studio room to reflect: the clearcoat picks up window strips like a real vinyl toy.
 		const pm = new PMREMGenerator(r)
@@ -660,18 +743,6 @@ class Stage {
 		s.add(new HemisphereLight(C(INK.paper), C(INK.hemiGround), 0.45 * PI))
 		const key = new DirectionalLight(C(INK.keyLight), 1.3 * PI)
 		key.position.set(2.6, 4.2, 3.4)
-		key.castShadow = true
-		key.shadow.mapSize.set(1024, 1024)
-		key.shadow.radius = 6
-		Object.assign(key.shadow.camera, {
-			near: 1,
-			far: 15,
-			left: -3,
-			right: 3,
-			top: 3,
-			bottom: -3,
-		})
-		key.shadow.bias = -0.0006
 		s.add(key)
 		const rim = new DirectionalLight(C(INK.rimLight), 0.95 * PI)
 		rim.position.set(-3.5, 2.5, -3)
@@ -715,6 +786,7 @@ export class ToyRig implements Rig {
 	private recipe: Recipe
 	private yaw = { x: 0, v: 0 }
 	private next?: { mood: Mood; at: number }
+	private poked = this.body.pokeAt
 	private stop: () => void
 	private resize: ResizeObserver
 
@@ -752,7 +824,7 @@ export class ToyRig implements Rig {
 		this.body.setMood(mood)
 		// The new face swaps in while the blink has the eyes shut, so a mood plays as a take, not a snap.
 		if (reducedMotion()) this.stage.set(this.recipe, mood)
-		else this.next = { mood, at: this.body.t + 0.08 }
+		else this.next = { mood, at: this.body.t + 0.06 }
 	}
 
 	draw(dt: number) {
@@ -764,7 +836,14 @@ export class ToyRig implements Rig {
 		const toy = this.stage.toy
 		if (!toy) return
 		this.stage.U.uT.value = b.t
-		this.stage.U.uW.value = b.wob * 1.6
+		const U = this.stage.U
+		U.uW.value = b.wob * 1.6
+		U.uSpread.value = Math.max(0, b.sx - 1) * 1.1
+		U.uDent.value = clamp(b.dent.x * 0.35, -0.05, 0.3)
+		if (b.pokeAt !== this.poked) {
+			this.poked = b.pokeAt
+			this.aim(toy, b.pokeAt.u, b.pokeAt.v)
+		}
 		toy.position.y = -1.05 - b.y * 0.0042
 		toy.scale.set(b.sx, b.sy, b.sx)
 		if (dt) {
@@ -774,7 +853,7 @@ export class ToyRig implements Rig {
 		// Rocks back on the way up and forward on the way down.
 		toy.rotation.set(
 			b.look.y * 0.12 + b.vy * 0.00018,
-			this.yaw.x,
+			this.yaw.x + b.spin * TAU,
 			(-b.lean.x * PI) / 180
 		)
 		// The eyes lead the look; the body turns after them.
@@ -792,6 +871,16 @@ export class ToyRig implements Rig {
 		if (toy.userData.extra)
 			toy.userData.extra.rotation.z = ((-b.extra.x * PI) / 180) * 0.8
 		this.stage.render()
+	}
+
+	/** Points the poke dent at what's under `u`, `v` on the canvas. */
+	private aim(toy: Toy, u: number, v: number) {
+		const ray = new Raycaster()
+		ray.setFromCamera(new Vector2(u * 2 - 1, 1 - v * 2), this.stage.camera)
+		const hit = ray.intersectObject(toy.userData.body)[0]
+		const at = this.stage.U.uPoke.value
+		if (hit) at.copy(toy.worldToLocal(hit.point))
+		else at.set(0, 1, 1)
 	}
 
 	destroy() {

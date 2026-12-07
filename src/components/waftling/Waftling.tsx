@@ -114,6 +114,11 @@ export const Waftling = forwardRef<
 		? {
 				onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
 					drag.current = { x: e.clientX, y: e.clientY, moved: 0 }
+					const box = e.currentTarget.getBoundingClientRect()
+					rig.current?.body.poke(
+						(e.clientX - box.left) / box.width,
+						(e.clientY - box.top) / box.height
+					)
 					e.currentTarget.setPointerCapture(e.pointerId)
 				},
 				onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
