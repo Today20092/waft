@@ -4838,6 +4838,74 @@ async fn two_own_holders_keep_a_copy_each_and_deliver_once() {
     }
 }
 
+/// Cancelling a send two of my desktops keep deletes both copies.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_send_kept_twice_deletes_both_copies() {
+    let mut a = Device::start("Alpha").await;
+    let h1 = own_holder(&mut a, "Holder1").await;
+    let h2 = own_holder(&mut a, "Holder2").await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    let entry = send_held(&mut a, &r_id, "twice.txt", b"kept twice").await;
+    assert!(matches!(&entry.state, OutboxState::Held { copies, .. } if copies.len() == 1));
+    for h in [&h1, &h2] {
+        h.until(|core| core.inner.held.list().len() == 1).await;
+    }
+    a.core.cancel_outbox(&entry.id).unwrap();
+    assert!(a.core.outbox().is_empty());
+    for h in [&h1, &h2] {
+        h.until(|core| core.inner.held.list().is_empty()).await;
+    }
+    for d in [a, h1, h2] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A held send's History row is recorded before its entry leaves the Outbox,
+/// so the Send screen never sees it gone with its end unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_end_reaches_history_before_the_entry_leaves() {
+    let mut a = Device::start("Alpha").await;
+    let h = own_holder(&mut a, "Holder").await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    let entry = send_held(&mut a, &r_id, "late.txt", b"late").await;
+    let mut events = a.core.subscribe();
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+
+    let row = TransferId(entry.id.0.clone());
+    let mut recorded = false;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match events.recv().await.unwrap() {
+                CoreEvent::History(rows) if rows.iter().any(|h| h.id == row) => recorded = true,
+                CoreEvent::Outbox(entries) if entries.iter().all(|e| e.id != entry.id) => {
+                    assert!(recorded, "the entry left before its History row");
+                    return;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the held send ends");
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// The holder's "Done" is lost after it pulled the send: the retry hands it the
 /// same sealed send, which it already has, so it is held and delivered once.
 #[tokio::test(flavor = "multi_thread")]

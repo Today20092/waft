@@ -338,9 +338,12 @@ describe('the Sending screen', () => {
 			text(/^Held on Office PC: delivers when Sam is online/)
 		).not.toBeNull()
 
-		// The holder delivered: the entry goes and the core records its end.
-		send.emit(outbox(null))
+		// The holder delivered: the core records its end, then the entry goes,
+		// so the row never reads "Cancelled" in between.
 		send.emit(heldEnd({ kind: 'completed' }))
+		expect(text(/Cancelled/)).toBeNull()
+		send.emit(outbox(null))
+		expect(text(/Cancelled/)).toBeNull()
 		expect(text(/^Delivered$/)).not.toBeNull()
 		expect(screen.getByRole('heading', { name: 'Sent' })).toBeTruthy()
 	})
@@ -364,8 +367,8 @@ describe('the Sending screen', () => {
 		send.emit(
 			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
 		)
-		send.emit(outbox(null))
 		send.emit(heldEnd(outcome))
+		send.emit(outbox(null))
 		expect(text(words)).not.toBeNull()
 	})
 

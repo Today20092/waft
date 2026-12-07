@@ -482,26 +482,7 @@ impl Core {
     /// asking its holders to delete held copies.
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
-        let entry = self.inner.outbox.cancel(id)?;
-        match entry.state {
-            OutboxState::Delivering { transfer } => {
-                let _ = self.inner.transfers.cancel(&transfer);
-            }
-            OutboxState::Held {
-                holder,
-                root,
-                copies,
-                ..
-            } => {
-                let holders = std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
-                for holder in holders.filter_map(|h| net::parse_id(&h.0).ok()) {
-                    self.inner
-                        .cancel_held(holder, root.clone(), entry.contact.0.clone());
-                }
-            }
-            _ => {}
-        }
-        Ok(())
+        self.inner.cancel_queued(id)
     }
 
     /// Keeps a stale entry waiting another 7 days.
