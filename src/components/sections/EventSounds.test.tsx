@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CoreEvent } from '@/core'
-import { cueFor } from './EventSounds'
+import { cueFor, cueTracker } from './EventSounds'
 
 const transfer = (change: object) =>
 	({ kind: 'transfer', data: { id: 't', change } }) as CoreEvent
@@ -47,7 +47,10 @@ describe('haptic cues', () => {
 	it('buzzes for a finish, a failure, a turned-down or expired send and an arrival', () => {
 		expect(cueFor(finished('completed'))?.haptic).toBe('success')
 		expect(cueFor(failed('no route'))?.haptic).toBe('error')
-		expect(cueFor(failed('the recipient declined'))?.haptic).toBe('warning')
+		expect(cueFor(finished('declined'), true)).toEqual({
+			sound: 'failed',
+			haptic: 'warning',
+		})
 		expect(cueFor(finished('expired'))?.haptic).toBe('warning')
 		expect(
 			cueFor({ kind: 'incomingOffer', data: { declined: false } } as CoreEvent)
@@ -68,5 +71,19 @@ describe('haptic cues', () => {
 		expect(
 			cueFor(transfer({ kind: 'recipient', state: { kind: 'failed' } }))
 		).toBeNull()
+	})
+})
+
+describe('a decline', () => {
+	it('warns for my send turned down, and stays quiet for an offer I turned down', () => {
+		const cues = cueTracker()
+		const declined = transfer({
+			kind: 'finished',
+			outcome: { kind: 'declined' },
+		})
+		cues(transfer({ kind: 'started', direction: 'send' }))
+		expect(cues(declined)).toEqual({ sound: 'failed', haptic: 'warning' })
+		cues(transfer({ kind: 'started', direction: 'receive' }))
+		expect(cues(declined)).toBeNull()
 	})
 })
