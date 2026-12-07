@@ -52,6 +52,8 @@ fn recipient_key(recipient: &Recipient) -> String {
         Recipient::Contact { id } => format!("contact:{}", id.0),
         Recipient::Nearby { device_id } => format!("nearby:{device_id}"),
         Recipient::Link => "link".into(),
+        // One request link per send: its kind is key enough.
+        Recipient::Request { .. } => "request".into(),
         Recipient::Wormhole => "wormhole".into(),
     }
 }

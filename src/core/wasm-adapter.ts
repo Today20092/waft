@@ -47,12 +47,15 @@ export const browserShell = {
 	pickFolder: async () => null,
 	revealInFolder: () => unavailable('showing files in a folder'),
 	takeExternalItems: async () => ({ items: [], to: null }),
-	// A share or pairing link opens the page itself (usewaft.app/receive#<ticket>,
-	// usewaft.app/pair#<invite>). Taken once: the fragment is cleared so a
+	// A share, pairing or request link opens the page itself (usewaft.app/receive#<ticket>,
+	// usewaft.app/pair#<invite>, usewaft.app/request#<device>.<token>). Taken once: the fragment is cleared so a
 	// reload doesn't open it again.
 	takeExternalLink: async () => {
 		const path = location.pathname
-		if ((path !== '/receive' && path !== '/pair') || location.hash.length < 2)
+		if (
+			!['/receive', '/pair', '/request'].includes(path) ||
+			location.hash.length < 2
+		)
 			return null
 		const link = location.href
 		history.replaceState(history.state, '', location.pathname)

@@ -75,6 +75,7 @@ export const en = {
 	'sendScreen.linkExpiredBody':
 		'Links stop working after 24 hours. Share a new link to send these files again.',
 	'sendScreen.someoneWithLink': 'Someone with the link',
+	'sendScreen.requester': 'Whoever sent the link',
 	'sendScreen.stop': 'Stop sharing',
 	'sendScreen.stopSharing': 'Stop sharing',
 	'sendScreen.queuedOffline':
@@ -143,6 +144,12 @@ export const en = {
 	'receiveScreen.arrive':
 		'Files from your contacts and nearby devices arrive by themselves. Got a link or code? Paste it here.',
 	'receiveScreen.receive': 'Receive',
+	'receiveScreen.askTitle': 'Ask for files',
+	'receiveScreen.askBody':
+		'Make a link for someone without Waft. They open it, pick files and send them straight to this device.',
+	'receiveScreen.askButton': 'Make a link',
+	'receiveScreen.askNote':
+		'Anyone with this link can send you files, without asking, until it expires or you close Waft.',
 	'receiveScreen.receiving': 'Receiving',
 	'receiveScreen.received': 'Received',
 	'receiveScreen.stopped': 'Stopped',

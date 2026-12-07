@@ -164,6 +164,24 @@ export function folderLabel(path: string): string {
 	return id.slice(colon + 1) || id.slice(0, colon) || path
 }
 
+/**
+ * The name a request link carries (its fragment's third part, base64url), or
+ * null. The maker's own word: shown to the person sending, never trusted.
+ */
+export function requestLinkName(link: string): string | null {
+	const part = link.split('#')[1]?.split('.')[2]
+	if (!part) return null
+	try {
+		const base64 = part.replace(/-/g, '+').replace(/_/g, '/')
+		const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+		return (
+			new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim() || null
+		)
+	} catch {
+		return null
+	}
+}
+
 /** The id a face is picked by on the Send screen, for a contact or Nearby recipient. */
 export function pickId(recipient: Recipient): string {
 	if (recipient.kind === 'contact') return recipient.id

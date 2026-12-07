@@ -15,6 +15,7 @@ export const commands = {
 	pairByCode: (code: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_code", { code }, options)),
 	pairByLink: (link: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_link", { link }, options)),
 	createInviteLink: (options?: InvokeOptions) => typedError<InviteLink, CoreError>(__TAURI_INVOKE("create_invite_link", undefined, options)),
+	createRequestLink: (options?: InvokeOptions) => typedError<RequestLink, CoreError>(__TAURI_INVOKE("create_request_link", undefined, options)),
 	renameContact: (id: ContactId, name: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("rename_contact", { id, name }, options)),
 	clearContactNickname: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_contact_nickname", { id }, options)),
 	setContactTrusted: (id: ContactId, trusted: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_trusted", { id, trusted }, options)),
@@ -1141,9 +1142,23 @@ export type Recipient =
  *  Whoever types the Wormhole code, in any Magic Wormhole app. The code
  *  arrives in a `wormholeCodeReady` change.
  */
-{ kind: "wormhole" };
+{ kind: "wormhole" } | 
+/**
+ *  The device that made this request link (#140), which takes the send
+ *  without asking.
+ */
+{ kind: "request"; link: string };
 
 export type RecipientState = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | { kind: "failed"; error: CoreError };
+
+/**
+ *  A link that lets anyone who has it send files to this device without
+ *  asking (#140), until it expires or Waft closes.
+ */
+export type RequestLink = {
+	url: string,
+	expiresAtMs: number,
+};
 
 /**  How bytes travel. */
 export type Route = 

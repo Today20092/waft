@@ -28,8 +28,8 @@ use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
     DropFolder, FileStorage, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice,
     NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId, PendingDropFile, Questions,
-    ReceiveSink, Recipient, SendItem, Sent, Settings, SettingsPatch, TransferId, TransferStatus,
-    UsageReport,
+    ReceiveSink, Recipient, RequestLink, SendItem, Sent, Settings, SettingsPatch, TransferId,
+    TransferStatus, UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -79,6 +79,12 @@ async fn pair_by_link(core: CoreState<'_>, link: String) -> Result<Contact> {
 #[specta::specta]
 async fn create_invite_link(core: CoreState<'_>) -> Result<InviteLink> {
     core.create_invite_link().await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn create_request_link(core: CoreState<'_>) -> Result<RequestLink> {
+    core.create_request_link().await
 }
 
 #[tauri::command]
@@ -476,6 +482,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             pair_by_code,
             pair_by_link,
             create_invite_link,
+            create_request_link,
             rename_contact,
             clear_contact_nickname,
             set_contact_trusted,

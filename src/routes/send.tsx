@@ -58,6 +58,7 @@ import {
 	formatFileSize,
 	percent,
 	pickId,
+	requestLinkName,
 	routeStatus,
 	toFace,
 } from '@/lib/format'
@@ -95,12 +96,14 @@ function toItem(
 	}
 }
 
-/** Someone to send to: a contact, or a LocalSend device in Nearby. */
+/** Someone to send to: a contact, a LocalSend device in Nearby, or a request link's maker. */
 interface Target {
 	id: string
 	name: string
 	face: Face
 	contact?: Contact
+	/** The request link (#140) that reaches them. */
+	request?: string
 }
 
 export function SendPage() {
@@ -126,10 +129,31 @@ export function SendPage() {
 				),
 		[allContacts]
 	)
+	// "Send to <contact>" arrives with that contact's id in route state;
+	// "Pick again" from History with the ids it was sent to, files picked;
+	// a request link with the link.
+	const location = useLocation()
+	const routeState = location.state as {
+		sendTo?: string | string[]
+		request?: string
+	} | null
+	const sendTo = routeState?.sendTo
+	// Kept once taken: the route state is cleared so Back doesn't bring it again.
+	const [request, setRequest] = useState<string>()
 	// Then LocalSend devices on this network: they can't be contacts, but take sends.
 	const nearby = useNearby().data
 	const targets = useMemo<Target[]>(
 		() => [
+			// The person who asked for files comes first.
+			...(request
+				? [
+						{
+							id: request,
+							name: requestLinkName(request) ?? t('sendScreen.requester'),
+							request,
+						},
+					].map((d) => ({ ...d, face: { id: d.id, name: d.name } }))
+				: []),
 			...devices.map((c) => ({
 				id: c.id,
 				name: c.name,
@@ -149,14 +173,10 @@ export function SendPage() {
 					},
 				})),
 		],
-		[devices, nearby, t]
+		[devices, nearby, request, t]
 	)
 	const byId = (id: string) => targets.find((d) => d.id === id)
 
-	// "Send to <contact>" arrives with that contact's id in route state;
-	// "Pick again" from History with the ids it was sent to, files picked.
-	const sendTo = (useLocation().state as { sendTo?: string | string[] } | null)
-		?.sendTo
 	const [picked, setPicked] = useState<string[]>(() =>
 		sendTo && items.length ? [sendTo].flat() : []
 	)
@@ -167,6 +187,16 @@ export function SendPage() {
 	const [faceFirst, setFaceFirst] = useState<string | null>(() =>
 		typeof sendTo === 'string' && !items.length ? sendTo : null
 	)
+	// A request link may open while this screen is up: aim at its maker.
+	const asked = routeState?.request
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once per link opened
+	useEffect(() => {
+		if (!asked) return
+		setRequest(asked)
+		if (items.length) setPicked([asked])
+		else setFaceFirst(asked)
+		navigate(location.pathname, { replace: true, state: null })
+	}, [asked])
 	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
 	const dragging = useFileDrop(sender.addItems)
 
@@ -176,9 +206,11 @@ export function SendPage() {
 		// Offline contacts come back queued: their rows say what the Outbox does.
 		await sender.send(
 			chosen.map((d) =>
-				d.contact
-					? ({ kind: 'contact', id: d.id } as const)
-					: ({ kind: 'nearby', deviceId: d.id } as const)
+				d.request
+					? ({ kind: 'request', link: d.request } as const)
+					: d.contact
+						? ({ kind: 'contact', id: d.id } as const)
+						: ({ kind: 'nearby', deviceId: d.id } as const)
 			)
 		)
 	}
@@ -362,7 +394,9 @@ export function SendPage() {
 					? byId(recipient.id)
 					: recipient.kind === 'nearby'
 						? byId(recipient.deviceId)
-						: undefined
+						: recipient.kind === 'request'
+							? byId(recipient.link)
+							: undefined
 			const contact = d?.face ?? { name: t('history.row.unknownDevice') }
 			if (attempt.error)
 				return {

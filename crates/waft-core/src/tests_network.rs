@@ -1063,6 +1063,63 @@ async fn a_stranger_is_refused() {
     stranger.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_link_takes_a_strangers_files_until_it_expires() {
+    let a = Device::start("Alpha").await;
+    let mut stranger = Device::start("Stranger").await;
+    // Even hidden from Nearby: the link is the permission.
+    a.core.set_discoverability(Discoverability::Off).unwrap();
+    let link = a.core.create_request_link().await.unwrap();
+    let to = Recipient::Request {
+        link: link.url.clone(),
+    };
+
+    // Taken without asking, and History names who sent it.
+    let sent = stranger
+        .core
+        .send_one(vec![stranger.file("footage.mov", b"raw footage")], to)
+        .await
+        .unwrap();
+    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("footage.mov"), b"raw footage");
+    let row = a.core.history().into_iter().next().unwrap();
+    assert_eq!(row.peer_name.as_deref(), Some("Stranger"));
+    // The sender's History names the asker from the link.
+    let mine = stranger.core.history().into_iter().next().unwrap();
+    assert_eq!(mine.peer_name.as_deref(), Some("Alpha"));
+
+    // A made-up token is refused.
+    // Everything before the token: the prefix and the device.
+    let device = link.url.rsplitn(3, '.').nth(2).unwrap();
+    let forged = Recipient::Request {
+        link: format!("{device}.notatoken"),
+    };
+    let sent = stranger
+        .core
+        .send_one(vec![stranger.file("spam.txt", b"spam")], forged)
+        .await
+        .unwrap();
+    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Declined);
+
+    // So is the real one once it expires.
+    *crate::platform::lock(&a.core.inner.transfers.link_lifetime) = Duration::ZERO;
+    let expired = a.core.create_request_link().await.unwrap();
+    let sent = stranger
+        .core
+        .send_one(
+            vec![stranger.file("late.txt", b"late")],
+            Recipient::Request { link: expired.url },
+        )
+        .await
+        .unwrap();
+    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Declined);
+    assert_eq!(a.core.history().len(), 1);
+    assert!(a.core.contacts().is_empty());
+
+    a.core.shutdown().await;
+    stranger.core.shutdown().await;
+}
+
 /// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list
 /// (and `addr` as the fallback address); the open stream to read replies from.
 async fn raw_offer_stream(
@@ -1088,6 +1145,7 @@ async fn raw_offer_stream(
         held: false,
         for_device: None,
         drop_folder: None,
+        request: None,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)

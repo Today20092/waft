@@ -4,6 +4,7 @@ import {
 	fileAt,
 	folderLabel,
 	percent,
+	requestLinkName,
 	routeStatus,
 	timeAgo,
 	timeLeft,
@@ -169,5 +170,17 @@ describe('folderLabel', () => {
 	it('leaves plain paths alone', () => {
 		expect(folderLabel('C:UsersmeDownloads')).toBe('C:UsersmeDownloads')
 		expect(folderLabel('/home/me/Downloads')).toBe('/home/me/Downloads')
+	})
+})
+
+describe('requestLinkName', () => {
+	it('reads the name a request link carries, and nothing from a broken one', () => {
+		// "Sámi" in base64url, without padding.
+		const link = 'https://usewaft.app/request#abc.token.U8OhbWk'
+		expect(requestLinkName(link)).toBe('Sámi')
+		expect(requestLinkName('https://usewaft.app/request#abc.token')).toBeNull()
+		expect(
+			requestLinkName('https://usewaft.app/request#abc.token.%%%')
+		).toBeNull()
 	})
 })

@@ -395,6 +395,7 @@ impl WaftCore {
                 "pair_by_code" => settle(core.pair_by_code(&from_js::<String>(arg("code"))?).await),
                 "pair_by_link" => settle(core.pair_by_link(&from_js::<String>(arg("link"))?).await),
                 "create_invite_link" => settle(core.create_invite_link().await),
+                "create_request_link" => settle(core.create_request_link().await),
                 "rename_contact" => settle(core.rename_contact(
                     &from_js::<ContactId>(arg("id"))?,
                     &from_js::<String>(arg("name"))?,
