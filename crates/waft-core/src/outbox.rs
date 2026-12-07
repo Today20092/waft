@@ -503,13 +503,31 @@ impl Inner {
     /// A holder says a held send ended. The entry closes (or only leaves that
     /// holder, decision 9), and History records its end before the entry
     /// leaves the list, so no screen sees it gone with its end unknown.
+    /// False when no entry holds `root` yet but one for `for_device` is
+    /// queued or delivering: its hand-off may not have recorded the holder
+    /// (a lost "Done", or the notice beat it), so the holder tells again.
     pub(crate) fn settle_held(
         &self,
         holder: &str,
         root: &str,
         for_device: &str,
         outcome: HeldOutcome,
-    ) {
+    ) -> bool {
+        let entries = self.outbox.list();
+        let ours = || entries.iter().filter(|e| e.contact.0 == for_device);
+        let held =
+            ours().any(|e| matches!(&e.state, OutboxState::Held { root: r, .. } if r == root));
+        let handing_over = ours().any(|e| {
+            matches!(
+                e.state,
+                OutboxState::Queued | OutboxState::Delivering { .. }
+            )
+        });
+        // shortcut: a notice for a cancelled send is told again while another
+        // send to the same device waits; harmless, it settles nothing.
+        if !held && handing_over {
+            return false;
+        }
         let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
         let outcome = match outcome {
             HeldOutcome::Delivered => TransferOutcome::Completed,
@@ -524,6 +542,7 @@ impl Inner {
                 };
                 self.record_held_end(entry.id.clone(), entry.items.clone(), to, outcome);
             });
+        true
     }
 
     /// Cancels an entry in any state: stops its running delivery, or asks
