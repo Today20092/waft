@@ -949,10 +949,19 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         // A send to a person goes to whichever of their devices is online
         // (#129): the one it names, else another of theirs paired with me.
         // My own devices are picked on purpose, so theirs stay as named.
-        let reach: HashMap<ContactId, ContactId> = (this.contacts.list().iter())
+        let contacts = this.contacts.list();
+        let reach: HashMap<ContactId, ContactId> = (contacts.iter())
             .filter_map(|c| {
+                let person = c.kind == ContactKind::Person;
+                // A contact whose shared list names `c` is theirs too, also
+                // before `c`'s own list arrived.
+                let listing = (contacts.iter())
+                    .filter(|o| person && o.kind == ContactKind::Person)
+                    .filter(|o| o.devices.iter().any(|d| d.id == c.id))
+                    .map(|o| o.id.clone());
                 let to = std::iter::once(c.id.clone())
                     .chain(this.person_devices(c).into_iter().map(|d| d.id))
+                    .chain(listing)
                     .find(|id| online.contains(id))?;
                 Some((c.id.clone(), to))
             })
