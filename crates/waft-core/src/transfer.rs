@@ -8,6 +8,7 @@
 //! History, and the legs' ends into the outcome, the same for all of them.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -324,6 +325,9 @@ pub(crate) struct Transfers {
     history: Arc<History>,
     platform: Arc<dyn Platform>,
     running: Mutex<HashMap<TransferId, Running>>,
+    /// The Outbox also wants the app kept running (ADR 0013, "wake first, then
+    /// hold"); read and changed under `running`'s lock.
+    outbox_awake: AtomicBool,
     /// Held offers their holder withdrew, and whether another delivered the send.
     // shortcut: never trimmed; one id per withdrawn offer, cap it if that grows.
     withdrawn: Mutex<HashMap<TransferId, bool>>,
@@ -373,6 +377,7 @@ impl Transfers {
             history,
             platform,
             running: Mutex::new(HashMap::new()),
+            outbox_awake: Default::default(),
             withdrawn: Mutex::default(),
             statuses: Mutex::new(Vec::new()),
             checking: Mutex::new(HashMap::new()),
@@ -399,6 +404,15 @@ impl Transfers {
         UNDO_WINDOW
     }
 
+    /// The Outbox wants the app kept running while a queued send waits for its
+    /// wake or its hand-off, also when no transfer runs.
+    pub(crate) fn keep_awake_for_outbox(&self, on: bool) {
+        let running = lock(&self.running);
+        if self.outbox_awake.swap(on, Ordering::SeqCst) != on && running.is_empty() {
+            self.platform.keep_alive(on);
+        }
+    }
+
     /// Registers a transfer before its `Started` event; the receiver fires on cancel.
     fn begin(&self, id: &TransferId, peers: Vec<String>) -> Result<watch::Receiver<bool>> {
         let (cancel, rx) = watch::channel(false);
@@ -406,7 +420,7 @@ impl Transfers {
         if running.contains_key(id) {
             return Err(CoreError::invalid("this transfer is already running"));
         }
-        if running.is_empty() {
+        if running.is_empty() && !self.outbox_awake.load(Ordering::SeqCst) {
             self.platform.keep_alive(true);
         }
         running.insert(
@@ -560,7 +574,10 @@ impl Transfers {
         if let TransferChange::Finished { .. } = &event.change {
             {
                 let mut running = lock(&self.running);
-                if running.remove(&event.id).is_some() && running.is_empty() {
+                if running.remove(&event.id).is_some()
+                    && running.is_empty()
+                    && !self.outbox_awake.load(Ordering::SeqCst)
+                {
                     self.platform.keep_alive(false);
                 }
             }
@@ -2417,6 +2434,34 @@ mod tests {
         );
         assert!(!transfers.is_running(&id));
         assert_eq!(*lock(&platform.recorded), Some(true));
+    }
+
+    /// The Outbox keeping the app awake outlasts a transfer that ends meanwhile.
+    #[test]
+    fn a_transfer_ending_keeps_the_app_awake_for_the_outbox() {
+        let events = EventBus::new();
+        let history = Arc::new(History::load(
+            Arc::new(crate::platform::MemoryStorage::default()),
+            events.clone(),
+        ));
+        let id = TransferId("t".into());
+        let platform = Arc::new(Watch {
+            history: history.clone(),
+            id: id.clone(),
+            recorded: Mutex::new(None),
+        });
+        let transfers = Transfers::new(events, history, platform.clone());
+        transfers.begin(&id, vec![]).unwrap();
+        transfers.keep_awake_for_outbox(true);
+        transfers.change(
+            &id,
+            TransferChange::Finished {
+                outcome: TransferOutcome::Completed,
+            },
+        );
+        assert_eq!(*lock(&platform.recorded), None, "still awake");
+        transfers.keep_awake_for_outbox(false);
+        assert!(lock(&platform.recorded).is_some(), "now let go");
     }
 
     #[test]

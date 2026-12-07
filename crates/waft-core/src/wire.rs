@@ -97,7 +97,7 @@ impl From<UncheckedProfile> for Profile {
 
 /// A push ID as phones make them: 16 to 64 URL-safe base64 characters, as
 /// api.usewaft.app accepts.
-fn valid_push_id(id: &str) -> bool {
+pub(crate) fn valid_push_id(id: &str) -> bool {
     (16..=64).contains(&id.len())
         && id
             .bytes()
@@ -173,6 +173,11 @@ pub(crate) struct HoldMsg {
     /// The recipient's other devices, which may collect it instead (decision 8).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// The recipient's push ID, so the holder can wake it too; given only to
+    /// the recipient's or the sender's own holders (ADR 0013, "wake first,
+    /// then hold").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<String>,
 }
 
 /// How a held send ended, as its holder tells the sender.
