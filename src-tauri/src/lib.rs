@@ -665,6 +665,8 @@ pub fn run() {
     let app = app
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(autostart::plugin());
+    #[cfg(mobile)]
+    let app = app.plugin(tauri_plugin_haptics::init());
     #[cfg(target_os = "android")]
     let app = app.plugin(android::init());
     #[cfg(target_os = "ios")]

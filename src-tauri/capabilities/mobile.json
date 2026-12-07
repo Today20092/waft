@@ -1,0 +1,11 @@
+{
+	"identifier": "mobile",
+	"description": "What the main window may call in the phone apps only.",
+	"windows": ["main"],
+	"platforms": ["android", "iOS"],
+	"permissions": [
+		"haptics:allow-notification-feedback",
+		"haptics:allow-impact-feedback",
+		"haptics:allow-selection-feedback"
+	]
+}

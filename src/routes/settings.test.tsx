@@ -20,6 +20,9 @@ vi.mock('@/lib/platform', async (original) => ({
 	get IS_ANDROID() {
 		return platform.android
 	},
+	get IS_MOBILE() {
+		return platform.android
+	},
 }))
 
 const settle = () => act(async () => {})
@@ -59,6 +62,7 @@ async function openSettings(
 			autoAcceptFromMyDevices: false,
 			notifications: true,
 			sounds: true,
+			haptics: true,
 			theme: 'system',
 			accent: 'periwinkle',
 			installUpdatesAutomatically,
@@ -313,5 +317,34 @@ describe('Sounds', () => {
 		fireEvent.click(toggle)
 		await settle()
 		expect(patchSettings).toHaveBeenCalledWith({ sounds: false })
+	})
+})
+
+describe('Haptics', () => {
+	afterEach(() => {
+		cleanup()
+		platform.android = false
+		platform.desktop = true
+	})
+
+	const toggle = () => screen.queryByRole('switch', { name: /Haptics/ })
+
+	it('is on by default on a phone and turns off through the core', async () => {
+		platform.android = true
+		const { patchSettings } = await openSettings(null)
+
+		expect(toggle()?.getAttribute('aria-checked')).toBe('true')
+		fireEvent.click(toggle() as HTMLElement)
+		await settle()
+		expect(patchSettings).toHaveBeenCalledWith({ haptics: false })
+	})
+
+	it('is not offered on a desktop or in a browser tab', async () => {
+		await openSettings(null)
+		expect(toggle()).toBeNull()
+		cleanup()
+		platform.desktop = false
+		await openSettings(null)
+		expect(toggle()).toBeNull()
 	})
 })
