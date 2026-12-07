@@ -1473,6 +1473,11 @@ export type UpdateInfo_Deserialize = {
 	manualOnly?: string | null,
 	/**  This run is the first since Waft updated itself to `version`. */
 	justUpdated: boolean,
+	/**
+	 *  Desktop: the update has been `Ready` for two days without installing by
+	 *  itself (the window never left the screen), so someone has to act on it.
+	 */
+	overdue: boolean,
 };
 
 /**  The feed's answer: the newest version, and whether it's newer than this one. */
@@ -1492,6 +1497,11 @@ export type UpdateInfo_Serialize = {
 	manualOnly: string | null,
 	/**  This run is the first since Waft updated itself to `version`. */
 	justUpdated: boolean,
+	/**
+	 *  Desktop: the update has been `Ready` for two days without installing by
+	 *  itself (the window never left the screen), so someone has to act on it.
+	 */
+	overdue: boolean,
 };
 
 /**  An in-place update, from download to install. */

@@ -29,10 +29,11 @@ export const updateActionKey = (update: UpdateInfo) =>
 
 /**
  * Whether the update installs by itself when Waft is idle: a desktop install
- * that can update unattended, with the setting on.
+ * that can update unattended, with the setting on. Not once it has waited two
+ * days (the window never left the screen): then someone has to act on it.
  */
 export const installsByItself = (update: UpdateInfo, automatic: boolean) =>
-	!update.downloadUrl && !update.manualOnly && automatic
+	!update.downloadUrl && !update.manualOnly && automatic && !update.overdue
 
 /**
  * Says a newer version is ready when someone has to act on it, so nobody has

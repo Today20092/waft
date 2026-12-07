@@ -437,7 +437,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       null
     }
-    if (installer == "com.android.vending") {
+    // Play and Obtainium update the app themselves; a Download toast would only nag.
+    if (installer == "com.android.vending" || installer?.startsWith("dev.imranr.obtainium") == true) {
       invoke.resolve(JSObject())
       return
     }
@@ -974,6 +975,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       .putExtra(PresenceService.EXTRA_PRESENCE, args.active)
       .putExtra(PresenceService.EXTRA_TRANSFER, args.transfer)
     pendingService = null
+    PresenceService.remember(activity, args.active)
     try {
       if (args.active || args.transfer) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
       invoke.resolve()

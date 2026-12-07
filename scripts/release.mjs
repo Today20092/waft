@@ -79,6 +79,9 @@ function notes(androidSigned) {
 // The updater feed (`latest.json`): which signed bundle updates which platform.
 const BUNDLES = [
 	[/-setup\.exe$/, ['windows-x86_64']],
+	// An MSI install (Program Files) gets the MSI, not a second per-user NSIS
+	// copy. Pre-releases build NSIS only (MSI needs a numeric version).
+	[/\.msi$/, ['windows-x86_64-msi'], 'stable'],
 	// The updater asks for `{os}-{arch}-{bundle}` first, so a .deb install gets
 	// a .deb (installed with dpkg), not the AppImage it can't install.
 	[/\.AppImage$/, ['linux-x86_64', 'linux-x86_64-appimage']],
@@ -95,8 +98,9 @@ function feed(folder, version, base) {
 		String(file).split(sep).join('/')
 	)
 	const platforms = {}
-	for (const [pattern, keys] of BUNDLES) {
+	for (const [pattern, keys, only] of BUNDLES) {
 		const name = files.find((file) => pattern.test(file))
+		if (only === 'stable' && !name && version.includes('-')) continue
 		if (!name || !files.includes(`${name}.sig`))
 			throw new Error(`no signed bundle matching ${pattern} in ${folder}`)
 		const entry = {

@@ -147,11 +147,14 @@ export function useMyDevice() {
 }
 
 const updateChecks = new WeakMap<WaftClient, Promise<UpdateInfo | null>>()
+const checkedAt = new WeakMap<WaftClient, number>()
+const RECHECK_MS = 6 * 60 * 60 * 1000
 
 /**
  * The update, shared by the launch notice and Settings. Desktop keeps it
  * current from the shell, which checks every few hours; Android reads the
- * feed once per app run. Null until it answers, where nothing is checked (a
+ * feed once per app run and again when the app returns to the foreground
+ * after 6 hours. Null until it answers, where nothing is checked (a
  * browser tab, a Play or App Store install), or when the feed can't be reached.
  */
 export function useUpdate(): UpdateInfo | null {
@@ -162,15 +165,29 @@ export function useUpdate(): UpdateInfo | null {
 		let current = true
 		const stop = client.onUpdate((found) => current && setUpdate(found))
 		// Android's check is a network call; desktop's only reads the shell's state.
-		let check = IS_ANDROID ? updateChecks.get(client) : undefined
-		if (!check) {
-			check = client.checkForUpdate().catch(() => null)
-			if (IS_ANDROID) updateChecks.set(client, check)
+		const run = () => {
+			const check = client.checkForUpdate().catch(() => null)
+			if (IS_ANDROID) {
+				updateChecks.set(client, check)
+				checkedAt.set(client, Date.now())
+			}
+			return check
 		}
-		void check.then((found) => current && setUpdate((now) => now ?? found))
+		const show = (check: Promise<UpdateInfo | null>) =>
+			void check.then((found) => current && setUpdate((now) => now ?? found))
+		show((IS_ANDROID ? updateChecks.get(client) : undefined) ?? run())
+		// A phone app can stay open for days: check again when it comes back after a while.
+		const onVisible = () => {
+			const age = Date.now() - (checkedAt.get(client) ?? 0)
+			if (document.visibilityState === 'visible' && age > RECHECK_MS)
+				// Replace what the first check showed: it may be days old.
+				void run().then((found) => current && found && setUpdate(found))
+		}
+		if (IS_ANDROID) document.addEventListener('visibilitychange', onVisible)
 		return () => {
 			current = false
 			stop()
+			document.removeEventListener('visibilitychange', onVisible)
 		}
 	}, [client])
 	return update

@@ -681,13 +681,19 @@ pub fn run() {
             };
             #[cfg(desktop)]
             {
-                let updates =
-                    updater::Updates::load(app.package_info().version.to_string(), &data_dir);
+                let cache_dir = app
+                    .path()
+                    .app_cache_dir()
+                    .unwrap_or_else(|_| data_dir.join("cache"));
+                let updates = updater::Updates::load(
+                    app.package_info().version.to_string(),
+                    &data_dir,
+                    cache_dir,
+                );
                 // The window starts hidden (tauri.conf.json) so a login launch,
                 // or a relaunch after an update installed from the tray, stays there.
                 if let Some(window) = app.get_webview_window("main")
-                    && !autostart::started_hidden()
-                    && !updates.relaunched_hidden()
+                    && !updates.start_hidden(autostart::started_hidden())
                 {
                     let _ = window.show();
                 }
@@ -826,6 +832,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Waft")
         .run(|_app, event| {
+            // Quitting installs a ready update, without a relaunch (not the
+            // restart an install itself asks for).
+            #[cfg(desktop)]
+            if let tauri::RunEvent::ExitRequested { code, .. } = &event
+                && *code != Some(tauri::RESTART_EXIT_CODE)
+            {
+                updater::install_on_quit(_app);
+            }
             if let tauri::RunEvent::Exit = event {
                 crash::clean_exit();
             }
