@@ -1,0 +1,4 @@
+# The web app's hashed Vite files (dist/assets, merged in by scripts/assemble.mjs).
+# HTML and /wasm/* (unhashed) keep the default: revalidate on every load.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
