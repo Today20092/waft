@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { needsAttention, PermissionList } from './SetupSheet'
+import { needsAttention, PermissionList, shouldOpen } from './SetupSheet'
 
 describe('PermissionList', () => {
 	afterEach(cleanup)
@@ -38,5 +38,31 @@ describe('PermissionList', () => {
 		expect(
 			needsAttention({ notifications: 'granted', localNetwork: 'blocked' })
 		).toBe(true)
+	})
+})
+
+describe('shouldOpen', () => {
+	const granted = { notifications: 'granted', localNetwork: null } as const
+	it('opens for a permission never asked or a name never chosen, once', () => {
+		// Windows: nothing to ask, but the host name is what contacts see.
+		expect(
+			shouldOpen({ permissions: granted, deviceName: '', dismissed: false })
+		).toBe(true)
+		expect(
+			shouldOpen({
+				permissions: { notifications: 'ask', localNetwork: null },
+				deviceName: 'Desk',
+				dismissed: false,
+			})
+		).toBe(true)
+		expect(
+			shouldOpen({ permissions: granted, deviceName: 'Desk', dismissed: false })
+		).toBe(false)
+		expect(
+			shouldOpen({ permissions: granted, deviceName: '', dismissed: true })
+		).toBe(false)
+		// Waits for both to load, so it doesn't flash.
+		expect(shouldOpen({ deviceName: '', dismissed: false })).toBe(false)
+		expect(shouldOpen({ permissions: granted, dismissed: false })).toBe(false)
 	})
 })

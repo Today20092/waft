@@ -10,8 +10,16 @@ import {
 	DrawerPopup,
 	DrawerTitle,
 } from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
+import { toastManager } from '@/components/ui/toast'
 import type { Access, Permission, Permissions } from '@/core'
-import { usePermissions } from '@/core'
+import {
+	errorMessage,
+	useClient,
+	useMyDevice,
+	usePermissions,
+	useSettings,
+} from '@/core'
 import { useTranslation } from '@/i18n'
 import { IS_ANDROID, IS_TAURI } from '@/lib/platform'
 
@@ -102,9 +110,29 @@ function wasDismissed() {
 }
 
 /**
- * First run in the app: explains the permissions Waft wants before the system
- * asks for any. Shows once, while one has never been asked; Settings keeps the
- * same list for later.
+ * Whether the first-run sheet opens: once, in the app, while a permission has
+ * never been asked or the device still has the system's name (a desktop's is
+ * its host name, like DESKTOP-7Q2K1, which is what contacts would see).
+ */
+export const shouldOpen = ({
+	permissions,
+	deviceName,
+	dismissed,
+}: {
+	permissions?: Permissions
+	/** The saved name: empty while the system's default is used. */
+	deviceName?: string
+	dismissed: boolean
+}) =>
+	!dismissed &&
+	!!permissions &&
+	deviceName !== undefined &&
+	(deviceName === '' || present(permissions).some((p) => p.access === 'ask'))
+
+/**
+ * First run in the app: the name others see, and the permissions Waft wants,
+ * explained before the system asks for any. Shows once; Me and Settings keep
+ * both for later.
  */
 export function SetupSheet({
 	onShowingChange,
@@ -113,20 +141,37 @@ export function SetupSheet({
 	onShowingChange?: (showing: boolean) => void
 }) {
 	const { t } = useTranslation()
+	const client = useClient()
 	const { permissions, ask } = usePermissions()
+	const deviceName = useSettings().data?.deviceName
+	const myName = useMyDevice()?.name ?? ''
 	const [open, setOpen] = useState(false)
+	// Unset until typed in, so the field follows the name as it loads.
+	const [name, setName] = useState<string>()
 
-	const neverAsked =
-		!!permissions && present(permissions).some((p) => p.access === 'ask')
-	// Latched: answering the last dialog doesn't snap the sheet shut.
+	const opens =
+		IS_TAURI &&
+		shouldOpen({ permissions, deviceName, dismissed: wasDismissed() })
+	// Latched: answering the last dialog or saving the name doesn't snap the sheet shut.
 	useEffect(() => {
-		if (IS_TAURI && neverAsked && !wasDismissed()) setOpen(true)
-	}, [neverAsked])
+		if (opens) setOpen(true)
+	}, [opens])
 
 	useEffect(() => onShowingChange?.(open), [open, onShowingChange])
 
+	const renamed = name?.trim()
+	const nameChanged = !!renamed && renamed !== myName
+
 	const close = () => {
 		setOpen(false)
+		if (nameChanged)
+			client.patchSettings({ deviceName: renamed }).catch((error) =>
+				toastManager.add({
+					title: t('contacts.failed'),
+					description: errorMessage(error),
+					type: 'error',
+				})
+			)
 		try {
 			localStorage.setItem(DISMISSED_KEY, '1')
 		} catch {
@@ -134,20 +179,58 @@ export function SetupSheet({
 		}
 	}
 	const done = !needsAttention(permissions)
+	const asks = !!permissions && present(permissions).length > 0
 
 	return (
 		<Drawer open={open} onOpenChange={(next) => !next && close()}>
 			<DrawerPopup showBar>
 				<DrawerHeader>
 					<DrawerTitle>{t('setup.title')}</DrawerTitle>
-					<DrawerDescription>{t('setup.description')}</DrawerDescription>
+					<DrawerDescription>
+						{t(asks ? 'setup.description' : 'setup.descriptionName')}
+					</DrawerDescription>
 				</DrawerHeader>
-				<DrawerPanel>
-					{permissions && (
-						<PermissionList permissions={permissions} onAsk={ask} />
+				<DrawerPanel className="flex flex-col gap-4">
+					<form
+						onSubmit={(e) => {
+							e.preventDefault()
+							close()
+						}}
+					>
+						<label
+							htmlFor="setup-name"
+							className="mb-1.5 block px-1 font-medium text-sm"
+						>
+							{t('setup.nameLabel')}
+						</label>
+						<Input
+							id="setup-name"
+							aria-describedby="setup-name-hint"
+							className="rounded-full"
+							value={name ?? myName}
+							maxLength={64}
+							autoComplete="off"
+							onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+								setName(e.target.value)
+							}
+						/>
+						<p
+							id="setup-name-hint"
+							className="mt-1.5 px-1 text-muted-foreground text-xs"
+						>
+							{t('setup.nameHint')}
+						</p>
+					</form>
+					{permissions && asks && (
+						<div>
+							<PermissionList permissions={permissions} onAsk={ask} />
+							<p className="mt-2 px-1 text-muted-foreground text-xs">
+								{t('setup.permissionsNote')}
+							</p>
+						</div>
 					)}
 					{IS_ANDROID && (
-						<p className="mt-3 px-1 text-muted-foreground text-xs">
+						<p className="px-1 text-muted-foreground text-xs">
 							{t('setup.wakeByPush')}
 						</p>
 					)}
@@ -155,10 +238,10 @@ export function SetupSheet({
 				<DrawerFooter className="*:rounded-full">
 					<Button
 						size="lg"
-						variant={done ? 'default' : 'secondary'}
+						variant={done || nameChanged ? 'default' : 'secondary'}
 						onClick={close}
 					>
-						{t(done ? 'setup.done' : 'setup.later')}
+						{t(done || nameChanged ? 'setup.done' : 'setup.later')}
 					</Button>
 				</DrawerFooter>
 			</DrawerPopup>

@@ -281,6 +281,20 @@ export function SendPage() {
 		await showShare(shareTab)
 	}
 
+	// "Send with a link" from the empty screen: the link opens once the picked files land.
+	const linkNext = useRef(false)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when the picked files land, with this render's sender
+	useEffect(() => {
+		if (!linkNext.current || !items.length) return
+		linkNext.current = false
+		setLinkOpen(true)
+		void showShare('link')
+	}, [items])
+	const linkFirst = async () => {
+		linkNext.current = true
+		if (!(await sender.pickFiles()).length) linkNext.current = false
+	}
+
 	const faces = targets.map((d) => d.face)
 
 	const linkTransfer = link?.transfer ? transfers[link.transfer] : undefined
@@ -750,6 +764,26 @@ export function SendPage() {
 						>
 							{t('sendScreen.addContact')}
 						</Button>
+						{/* Once files are picked, the header's Share a link takes over. */}
+						{!hasFiles && (
+							<>
+								<Button
+									variant="ghost"
+									className="rounded-full"
+									aria-describedby="empty-link-note"
+									onClick={() => void linkFirst()}
+								>
+									<LinkIcon aria-hidden />
+									{t('sendScreen.emptyLink')}
+								</Button>
+								<p
+									id="empty-link-note"
+									className="-mt-2 text-muted-foreground text-xs"
+								>
+									{t('sendScreen.emptyLinkNote')}
+								</p>
+							</>
+						)}
 					</section>
 				)}
 				<DropTarget

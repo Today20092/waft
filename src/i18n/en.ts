@@ -18,6 +18,8 @@ export const en = {
 	'sendScreen.sendTo': 'Send to',
 	'sendScreen.add': 'Add',
 	'sendScreen.addContact': 'Add a contact',
+	'sendScreen.emptyLink': 'Or send with a link',
+	'sendScreen.emptyLinkNote': 'They open it in any browser. No app needed.',
 	'sendScreen.emptyTitle': 'Send to your devices and friends',
 	'sendScreen.emptyBody':
 		'Add your phone, your laptop or a friend once. After that, sending takes a tap.',
@@ -551,8 +553,12 @@ export const en = {
 	'settingsScreen.saveTo': 'Save received files to',
 	'settingsScreen.saveToOther': 'Other folder…',
 	'settingsScreen.permissions': 'Permissions',
-	'setup.title': 'Let Waft reach you',
-	'setup.description':
+	'setup.title': 'Set up Waft',
+	'setup.description': 'Pick your name, then let Waft reach you.',
+	'setup.descriptionName': 'Pick the name others see.',
+	'setup.nameLabel': 'Your name on other devices',
+	'setup.nameHint': 'Friends see this when you pair or send to them.',
+	'setup.permissionsNote':
 		'Waft works without these, but you could miss files or send slower.',
 	'setup.later': 'Not now',
 	'setup.wakeByPush':
