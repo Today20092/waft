@@ -33,7 +33,11 @@ export function CoreProvider({
 	useEffect(() => {
 		if (client) return
 		createClient().then(
-			(c) => setState({ client: c }),
+			(c) => {
+				// pnpm bench start reads this: how long a cold start takes to a working core.
+				performance.mark('waft:core-ready')
+				setState({ client: c })
+			},
 			(e) => setState({ error: errorMessage(e) })
 		)
 	}, [client])

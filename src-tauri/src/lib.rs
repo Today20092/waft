@@ -631,10 +631,13 @@ pub fn run() {
     #[cfg(all(debug_assertions, desktop))]
     export_bindings("../src/core/bindings.ts");
 
-    // Dev only: a second instance with its own state and device key, for
-    // testing two devices on one PC. It also skips the single-instance guard.
+    // `pnpm bench start` times a release build's cold start: it reports once the
+    // page has loaded, then quits.
+    let bench_start = std::env::var_os("WAFT_BENCH_START").is_some();
+    // Dev (and bench) only: a second instance with its own state and device key,
+    // for testing two devices on one PC. It also skips the single-instance guard.
     let separate_dir = std::env::var_os("WAFT_DATA_DIR")
-        .filter(|_| cfg!(debug_assertions))
+        .filter(|_| cfg!(debug_assertions) || bench_start)
         .map(std::path::PathBuf::from);
     // Its own WebView2 profile too: two instances can't share one folder.
     #[cfg(windows)]
@@ -672,6 +675,12 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     let app = app.plugin(ios::init());
     app.invoke_handler(builder.invoke_handler())
+        .on_page_load(move |_, payload| {
+            if bench_start && payload.event() == tauri::webview::PageLoadEvent::Finished {
+                println!("BENCH ready");
+                std::process::exit(0);
+            }
+        })
         .setup(move |app| {
             builder.mount_events(app);
             let separate = separate_dir.is_some();

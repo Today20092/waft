@@ -1,0 +1,60 @@
+# Measures a PR against its base and posts the table as one comment that each push updates.
+# Timings are a trend and never fail this job; the size and count budgets fail in ci.yml.
+name: Bench
+
+on:
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The base commit builds in a temporary worktree: share one target dir so it reuses the dependencies.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Measure against the base
+        # Over budget still posts the table; ci.yml is the check that fails.
+        continue-on-error: true
+        run: pnpm bench web counts net --compare origin/${{ github.base_ref }} --markdown bench.md
+      - name: Post or update the comment
+        if: always() && hashFiles('bench.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs')
+            const marker = '<!-- waft-bench -->'
+            const body = `${marker}\n### Bench\n\n${fs.readFileSync('bench.md', 'utf8')}\n` +
+              'Timings are medians of 3 runs on a shared CI runner: read a change under about 20% as noise. ' +
+              'Size and count budgets fail in CI; timings never do.'
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: context.issue.number, per_page: 100,
+            })
+            const mine = comments.find(c => c.body?.startsWith(marker))
+            if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body })
+            else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body })

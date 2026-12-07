@@ -153,3 +153,15 @@ are observations, not failures):
    whose address list is empty; joining it fails with "the device closed the connection". The
    sheet should refresh its invite once the relay is up. The test reopens the sheet until the
    link carries an address.
+
+## Performance (by hand)
+
+What `pnpm bench` can't measure: a real network and phones (`docs/performance.md`). Add a row
+each time you measure; keep old rows, so the table shows the trend.
+
+| Date    | Waft version | Case                                                    | Devices and network | Result |
+| ------- | ------------ | ------------------------------------------------------- | ------------------- | ------ |
+| not run |              | Send 1 GB over the LAN (direct)                         |                     |        |
+| not run |              | Send 1 GB over the relay                                |                     |        |
+| not run |              | Send with the phone's VPN on                            |                     |        |
+| not run |              | Android cold start (`adb shell am start -W`, TotalTime) |                     |        |

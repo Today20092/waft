@@ -5946,6 +5946,7 @@ async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "pnpm bench counts runs it"]
 async fn bench_counts() {
+    use std::sync::atomic::Ordering::Relaxed;
     let opened = |devices: &[&Device]| -> u64 {
         devices
             .iter()
@@ -5964,7 +5965,17 @@ async fn bench_counts() {
     let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
     pair(&mut a, &b).await;
+    // Pairing ends with a shared-devices exchange that `pair` doesn't wait for:
+    // let it go quiet, so its replies count here and not in the send.
+    loop {
+        let before = wire::WRITES.load(Relaxed);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if wire::WRITES.load(Relaxed) == before {
+            break;
+        }
+    }
     let pair_conns = opened(&[&a, &b]);
+    let pair_messages = wire::WRITES.load(Relaxed);
 
     a.core.set_contact_trusted(&b.id(), true).unwrap();
     let item = b.file("hello.txt", b"hello");
@@ -5977,11 +5988,136 @@ async fn bench_counts() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     let send_conns = opened(&[&a, &b]) - pair_conns;
+    let send_messages = wire::WRITES.load(Relaxed) - pair_messages;
 
     println!(
         "BENCH {}",
-        serde_json::json!({ "counts.pair.connections": pair_conns, "counts.send.connections": send_conns })
+        serde_json::json!({
+            "counts.pair.connections": pair_conns,
+            "counts.send.connections": send_conns,
+            "counts.pair.messages": pair_messages,
+            "counts.send.messages": send_messages,
+        })
     );
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// Timings for `pnpm bench net`: each run starts two fresh devices on this host
+/// and times finding each other over mDNS, pairing, a tiny send, a big send and
+/// a send of many small files. Prints every sample; the script takes medians.
+/// Sizes: BENCH_RUNS (3), BENCH_SEND_MIB (256), BENCH_FILES (10000).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "pnpm bench net runs it"]
+async fn bench_timings() {
+    use std::time::Instant;
+    let env = |name: &str, default: usize| -> usize {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let (runs, mib, count) = (
+        env("BENCH_RUNS", 3),
+        env("BENCH_SEND_MIB", 256),
+        env("BENCH_FILES", 10_000),
+    );
+    let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.0;
+    let mut samples: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+    for _ in 0..runs {
+        let mut a = Device::start("Alpha").await;
+        let mut b = Device::start("Bravo").await;
+
+        // Over real mDNS, not a lookup: multicast may not reach on some hosts
+        // (CI runners), and then the sample is missing rather than wrong.
+        let started = Instant::now();
+        for device in [&a, &b] {
+            device
+                .core
+                .set_discoverability(Discoverability::Everyone)
+                .unwrap();
+        }
+        let b_id = b.id().0;
+        while started.elapsed() < Duration::from_secs(15) {
+            if a.core.nearby().iter().any(|d| d.id == b_id) {
+                samples
+                    .entry("net.discovery.ms")
+                    .or_default()
+                    .push(ms(started));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let started = Instant::now();
+        pair(&mut a, &b).await;
+        samples.entry("net.pair.ms").or_default().push(ms(started));
+        a.core.set_contact_trusted(&b.id(), true).unwrap();
+
+        let tiny = vec![b.file("tiny.txt", b"hello")];
+        samples
+            .entry("net.tiny_send.ms")
+            .or_default()
+            .push(timed_send(&mut a, &mut b, tiny).await);
+        let big = vec![b.big_file("big.bin", mib)];
+        let took = timed_send(&mut a, &mut b, big).await;
+        samples
+            .entry("net.big_send.mib_per_s")
+            .or_default()
+            .push(mib as f64 / (took / 1000.0));
+        let many = (0..count)
+            .map(|i| b.file(&format!("f{i}.txt"), &[b'x'; 1024]))
+            .collect();
+        samples
+            .entry("net.many_files.ms")
+            .or_default()
+            .push(timed_send(&mut a, &mut b, many).await);
+
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+    let peak = peak_memory() as f64;
+    samples.insert("net.peak_memory.bytes", vec![peak]);
+    println!("BENCH {}", serde_json::json!(samples));
+}
+
+/// Milliseconds for `b` to send `items` to its trusted contact `a`, until both finish.
+async fn timed_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> f64 {
+    let started = std::time::Instant::now();
+    let sent = b
+        .core
+        .send_one(items, Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+/// The most memory this process has held, in bytes.
+fn peak_memory() -> u64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size);
+        counters.PeakWorkingSetSize as u64
+    }
+    #[cfg(unix)]
+    unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        // Linux reports kilobytes, macOS bytes.
+        let max = usage.ru_maxrss as u64;
+        if cfg!(target_os = "macos") {
+            max
+        } else {
+            max * 1024
+        }
+    }
 }
