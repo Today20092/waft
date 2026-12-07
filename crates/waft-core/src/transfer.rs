@@ -884,9 +884,9 @@ impl Inner {
             })
             .collect::<Result<Vec<_>>>()?;
         if !queued.is_empty() {
-            // Delivery runs on presence changes; a Contact that came online
-            // during the import would otherwise wait for the retry tick.
-            self.events.emit(CoreEvent::Contacts(self.contacts.list()));
+            // A Contact that came online during the import would otherwise
+            // wait for the retry tick.
+            self.outbox.wake.notify_one();
         }
         Ok(crate::Sent {
             transfer,

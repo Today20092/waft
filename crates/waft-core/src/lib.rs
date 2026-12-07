@@ -470,10 +470,8 @@ impl Core {
         let _rt = self.rt();
         self.inner.usable_contact(&contact)?;
         let entry = self.inner.outbox.enqueue(contact, items, None)?;
-        // Delivery runs on presence changes; re-announce so an online contact gets it now.
-        self.inner
-            .events
-            .emit(CoreEvent::Contacts(self.inner.contacts.list()));
+        // An online contact gets it now, not on the tick.
+        self.inner.outbox.wake.notify_one();
         Ok(entry)
     }
 

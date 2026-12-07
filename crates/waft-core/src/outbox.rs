@@ -12,14 +12,19 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::Inner;
-use crate::contacts::ContactId;
+use iroh::EndpointId;
+
+use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::drop_folder::DropFolders;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::transfer::{Content, Recipient, SendItem, TransferChange, TransferId, TransferOutcome};
+use crate::transfer::{
+    Content, HandOff, Recipient, SendItem, TransferChange, TransferId, TransferOutcome,
+};
+use crate::wire::Request;
+use crate::{Inner, net};
 
 const KEY: &str = "outbox";
 const STALE_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -52,6 +57,12 @@ const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
 /// Failed connections in a row after which a send to a contact who shows
 /// online goes to a holder, as if the contact were offline (#162).
 const MISSES_TO_HOLD: u8 = 2;
+/// How long a queued send waits before it is offered to holders again.
+const HOLD_RETRY: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(12 * 60)
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
@@ -117,6 +128,9 @@ pub(crate) struct Outbox {
     /// Failed connections in a row per queued entry. Not saved: after a
     /// restart the count starts again.
     misses: Mutex<HashMap<OutboxId, u8>>,
+    /// Wakes the delivery loop: an entry was queued for a Contact that may
+    /// have come online meanwhile.
+    pub(crate) wake: Arc<tokio::sync::Notify>,
 }
 
 impl Outbox {
@@ -142,6 +156,7 @@ impl Outbox {
             drop_folders,
             entries: Mutex::new(entries),
             misses: Mutex::default(),
+            wake: Arc::default(),
         }
     }
 
@@ -223,6 +238,24 @@ impl Outbox {
         lock(&self.misses)
             .get(id)
             .is_some_and(|n| *n >= MISSES_TO_HOLD)
+    }
+
+    /// The queued entries a holder may take (ADR 0013): for a Contact that
+    /// takes sealed sends and isn't blocked, while it is offline or, after
+    /// the usual misses, out of reach from here (#162).
+    pub(crate) fn holdable(&self, contacts: &[Contact]) -> Vec<OutboxEntry> {
+        self.list()
+            .into_iter()
+            .filter(|e| {
+                e.state == OutboxState::Queued
+                    && contacts.iter().any(|c| {
+                        c.id == e.contact
+                            && c.seals
+                            && !c.blocked
+                            && (!c.online || self.unreachable(&e.id))
+                    })
+            })
+            .collect()
     }
 
     pub(crate) fn set_note(&self, id: &OutboxId, note: Option<String>) {
@@ -374,16 +407,17 @@ impl Outbox {
 /// When an entry may be tried again: the first try is immediate, then the wait
 /// doubles from 1 minute to 1 hour after each failure. The contact coming back
 /// cuts a wait short once; again only after a wait has run out.
-/// Also paces the wakes of an offline Contact, keyed by its id (ADR 0016).
-struct Backoff<K = OutboxId> {
+/// Also paces hand-offs to holders, the wakes of an offline Contact (keyed by
+/// its id, ADR 0016) and the holder's own deliveries and notices.
+pub(crate) struct Backoff<K = OutboxId> {
     next: HashMap<K, Wait>,
+    first: Duration,
+    max: Duration,
 }
 
-impl<K> Default for Backoff<K> {
+impl<K: Eq + std::hash::Hash + Clone> Default for Backoff<K> {
     fn default() -> Self {
-        Self {
-            next: HashMap::new(),
-        }
+        Self::new(RETRY_FIRST, RETRY_MAX)
     }
 }
 
@@ -394,9 +428,18 @@ struct Wait {
 }
 
 impl<K: Eq + std::hash::Hash + Clone> Backoff<K> {
+    /// Waits from `first`, doubling up to `max`.
+    pub(crate) fn new(first: Duration, max: Duration) -> Self {
+        Self {
+            next: HashMap::new(),
+            first,
+            max,
+        }
+    }
+
     /// Whether to try `id` now. The caller must then try it: saying yes to a
     /// contact that `came_back` uses up its early retry.
-    fn take(&mut self, id: &K, now: Instant, came_back: bool) -> bool {
+    pub(crate) fn take(&mut self, id: &K, now: Instant, came_back: bool) -> bool {
         let Some(wait) = self.next.get_mut(id) else {
             return true;
         };
@@ -410,9 +453,9 @@ impl<K: Eq + std::hash::Hash + Clone> Backoff<K> {
         true
     }
 
-    fn failed(&mut self, id: &K, now: Instant) {
+    pub(crate) fn failed(&mut self, id: &K, now: Instant) {
         let last = self.next.get(id);
-        let length = last.map_or(RETRY_FIRST, |w| (w.length * 2).min(RETRY_MAX));
+        let length = last.map_or(self.first, |w| (w.length * 2).min(self.max));
         let wait = Wait {
             ends: now + length,
             length,
@@ -427,28 +470,240 @@ impl<K: Eq + std::hash::Hash + Clone> Backoff<K> {
         ends.filter(|ends| *ends > time).min()
     }
 
-    fn forget(&mut self, id: &K) {
+    pub(crate) fn forget(&mut self, id: &K) {
         self.next.remove(id);
     }
 
     /// Drops entries that left the Outbox.
-    fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool) {
         self.next.retain(|id, _| keep(id));
     }
 }
 
-/// Delivers queued entries: on presence changes and on a timer, with backoff
-/// per entry, and follows each delivery's transfer to its end.
+/// Each entry's content, imported once, and sealed once when a holder may take
+/// it, kept between tries until the entry is held or leaves the Outbox (an
+/// unreachable contact's entry goes between queued and delivering).
+// shortcut: in memory, so a restart seals again under a new root; persist
+// the header and a tag if a Done lost just before a restart matters.
+type Cache = Mutex<HashMap<OutboxId, Cached>>;
+
+#[derive(Default)]
+struct Cached {
+    plain: Option<Arc<Content>>,
+    sealed: Option<Arc<Content>>,
+}
+
+/// The sender's side of holding (ADR 0013): hands a queued send to a holder.
+impl Inner {
+    /// Holders to try for `to`, best first (decision 6): the recipient's own,
+    /// the sender's own, then a contact's desktop that offers holding.
+    /// Each comes with whether it is one of the sender's or recipient's own.
+    fn holders_for(&self, to: &Contact) -> Vec<(EndpointId, String, bool)> {
+        let me = self.node.device_id();
+        let contacts = self.contacts.list();
+        let reachable = |c: &Contact| c.online && !c.blocked;
+        let theirs = self
+            .person_devices(to)
+            .into_iter()
+            .filter(|d| d.holds)
+            .map(|d| (d.id.0, d.name, true));
+        let mine = contacts
+            .iter()
+            .filter(|c| c.kind == ContactKind::MyDevice && c.holds && reachable(c))
+            .map(|c| (c.id.0.clone(), c.name.clone(), true));
+        let others = contacts
+            .iter()
+            .filter(|c| c.kind == ContactKind::Person && c.holds_for_contacts && reachable(c))
+            .map(|c| (c.id.0.clone(), c.name.clone(), false));
+        let mut seen = HashSet::new();
+        theirs
+            .chain(mine)
+            .chain(others)
+            .filter(|(id, ..)| *id != to.id.0 && *id != me && seen.insert(id.clone()))
+            .filter_map(|(id, name, own)| Some((net::parse_id(&id).ok()?, name, own)))
+            .collect()
+    }
+
+    /// The recipient's other devices, which may collect a send for `to`
+    /// (decision 8): a contact's shared My devices, or my own group.
+    fn other_devices(&self, to: &Contact) -> Vec<EndpointId> {
+        let me = self.node.device_id();
+        let ids: Vec<String> = if to.kind == ContactKind::MyDevice {
+            self.group
+                .entries()
+                .into_iter()
+                .filter(|e| e.member)
+                .map(|e| e.id)
+                .collect()
+        } else {
+            self.person_devices(to)
+                .into_iter()
+                .map(|d| d.id.0)
+                .collect()
+        };
+        ids.into_iter()
+            .filter(|id| *id != to.id.0 && *id != me)
+            .filter_map(|id| net::parse_id(&id).ok())
+            .collect()
+    }
+
+    /// Seals a queued send for its offline recipient, once per entry (kept in
+    /// `cache` between tries, so a retry offers the same root), and hands it
+    /// to the first holder that takes it, and, when that is one of the sender's or
+    /// recipient's own, to a second own holder (decision 7). Nothing to do
+    /// when there's no holder.
+    /// An entry's imported content: imported once and kept between tries,
+    /// for a direct send and for sealing it; read again when a file changed.
+    async fn entry_content(&self, entry: &OutboxEntry, cache: &Cache) -> Result<Arc<Content>> {
+        let kept = lock(cache).get(&entry.id).and_then(|c| c.plain.clone());
+        // A file changed since: its old hash can't be sent, so read it again.
+        if let Some(content) = kept.filter(|c| c.changed().is_none()) {
+            return Ok(content);
+        }
+        let mut content = self.import(&entry.items).await?;
+        content.drop_folder =
+            (entry.drop_folder.as_deref()).and_then(|id| self.drop_folders.tag(id));
+        let content = Arc::new(content);
+        lock(cache).entry(entry.id.clone()).or_default().plain = Some(content.clone());
+        Ok(content)
+    }
+
+    async fn hold_queued(self: &Arc<Self>, entry: OutboxEntry, cache: &Cache) -> Result<()> {
+        let to = self.usable_contact(&entry.contact)?;
+        let holders = self.holders_for(&to);
+        if holders.is_empty() {
+            return Ok(());
+        }
+        let for_device = net::parse_id(&to.id.0)?;
+        let also = self.other_devices(&to);
+        let cached = lock(cache).get(&entry.id).and_then(|c| c.sealed.clone());
+        let content = match cached {
+            Some(content) => content,
+            None => {
+                let plain = self.entry_content(&entry, cache).await?;
+                let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
+                    .chain(also.iter().copied())
+                    .collect();
+                let content = Arc::new(self.seal_content(&plain, &sealed_for).await?);
+                let mut cache = lock(cache);
+                cache.entry(entry.id.clone()).or_default().sealed = Some(content.clone());
+                content
+            }
+        };
+        let also: Vec<String> = also.iter().map(ToString::to_string).collect();
+        let mut taken: Vec<(EndpointId, String)> = Vec::new();
+        let mut full = None;
+        for (holder, name, own) in holders {
+            // A contact's desktop keeps the only copy; a second one is own.
+            if taken.len() == 2 || (!taken.is_empty() && !own) {
+                break;
+            }
+            match self.hand_off(holder, &content, for_device, &also).await {
+                Ok(HandOff::Held) => {
+                    taken.push((holder, name));
+                    if !own {
+                        break;
+                    }
+                }
+                Ok(HandOff::Full) if taken.is_empty() => full = Some(name),
+                Ok(_) => {}
+                Err(e) => log::debug!("a holder didn't take a send: {e}"),
+            }
+        }
+        let root = content.root.to_string();
+        let Some((holder, holder_name)) = taken.first().cloned() else {
+            if let Some(name) = full {
+                self.outbox.set_note(
+                    &entry.id,
+                    Some(format!("{name} is full, kept on this device instead")),
+                );
+            }
+            return Ok(());
+        };
+        let copies = taken[1..]
+            .iter()
+            .map(|(h, name)| HeldCopy {
+                holder: ContactId(h.to_string()),
+                holder_name: name.clone(),
+            })
+            .collect();
+        // Held although the contact shows online: say why (#162).
+        let note = to.online.then(|| {
+            format!(
+                "Couldn't reach {} from this device, so {holder_name} is delivering it",
+                to.name
+            )
+        });
+        let state = OutboxState::Held {
+            holder: ContactId(holder.to_string()),
+            holder_name,
+            root: root.clone(),
+            copies,
+        };
+        if !self.outbox.set_held(&entry.id, state, note) {
+            // Cancelled or delivered meanwhile: the copies go too.
+            for (h, _) in &taken {
+                self.cancel_held(*h, root.clone(), to.id.0.clone());
+            }
+            return Ok(());
+        }
+        if taken.len() > 1 {
+            for (h, _) in &taken {
+                let copies = taken
+                    .iter()
+                    .filter(|(o, _)| o != h)
+                    .map(|(o, _)| o.to_string())
+                    .collect();
+                let request = Request::HoldCopies {
+                    root: root.clone(),
+                    for_device: to.id.0.clone(),
+                    copies,
+                };
+                if let Err(e) = self.ask(*h, &request).await {
+                    log::debug!("a holder didn't hear of the other copy: {e}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks a holder to drop a send (cancelled here), best effort.
+    // shortcut: an unreachable holder keeps the copy until it expires; queue
+    // the cancel like a notice if that matters.
+    pub(crate) fn cancel_held(
+        self: &Arc<Self>,
+        holder: EndpointId,
+        root: String,
+        for_device: String,
+    ) {
+        let inner = self.clone();
+        n0_future::task::spawn(async move {
+            let request = Request::HoldCancel { root, for_device };
+            if let Err(e) = inner.ask(holder, &request).await {
+                log::debug!("a holder missed a cancel: {e}");
+            }
+        });
+    }
+}
+
+/// Delivers queued entries: on presence changes, when one is queued and on a
+/// timer, with backoff per entry, and follows each delivery's transfer to its
+/// end. Hands entries a holder may take to one (ADR 0013).
 pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
-    let Some(mut rx) = inner.upgrade().map(|i| i.events.subscribe()) else {
+    let Some((mut rx, wake)) = inner
+        .upgrade()
+        .map(|i| (i.events.subscribe(), i.outbox.wake.clone()))
+    else {
         return;
     };
     let mut tick = n0_future::time::interval(retry_tick);
     // Which outbox entry each running delivery belongs to.
     let mut deliveries: HashMap<TransferId, OutboxId> = HashMap::new();
-    // Imported once per entry and kept between tries.
-    let mut imported: HashMap<OutboxId, Arc<Content>> = HashMap::new();
+    let cache: Arc<Cache> = Arc::default();
     let mut backoff = Backoff::default();
+    // When each entry may be offered to holders again, and the hand-offs running.
+    let holds = Arc::new(Mutex::new(Backoff::new(HOLD_RETRY, HOLD_RETRY)));
+    let holding: Arc<Mutex<HashSet<OutboxId>>> = Arc::default();
     // When each offline Contact with queued entries may be woken again.
     let mut wakes: Backoff<ContactId> = Backoff::default();
     // Entries whose contact came back while a delivery was running: that
@@ -459,7 +714,10 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
     // Who was online then, to tell who has come back since.
     let mut online: Vec<ContactId> = Vec::new();
     loop {
-        let retry = backoff.next_after(looked);
+        let retry = [backoff.next_after(looked), lock(&holds).next_after(looked)]
+            .into_iter()
+            .flatten()
+            .min();
         let (event, lagged) = tokio::select! {
             event = rx.recv() => match event {
                 Ok(event) => (Some(event), false),
@@ -467,6 +725,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 Err(RecvError::Closed) => return,
             },
             _ = tick.tick() => (None, false),
+            () = wake.notified() => (None, false),
             () = sleep_until(retry.unwrap_or(looked)), if retry.is_some() => (None, false),
         };
         let Some(this) = inner.upgrade() else { return };
@@ -482,15 +741,13 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             if let TransferChange::Finished { outcome } = &event.change {
                 deliveries.remove(&event.id);
                 this.outbox.finished(&event.id, outcome);
-                if this.outbox.unreachable(&entry) {
-                    this.held.wake.notify_one();
-                }
                 if *outcome == TransferOutcome::Completed {
                     backoff.forget(&entry);
                     returned.remove(&entry);
                 } else {
                     backoff.failed(&entry, now);
-                    early = returned.contains(&entry);
+                    // Out of reach now: a holder may take it at once.
+                    early = returned.contains(&entry) || this.outbox.unreachable(&entry);
                 }
             }
             if !early {
@@ -498,11 +755,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             }
         }
         // A resumed Drop folder's entries go now too.
-        let wake = matches!(
+        let look = matches!(
             event,
             None | Some(CoreEvent::Contacts(_) | CoreEvent::DropFolders(_))
         );
-        if !early && !wake {
+        if !early && !look {
             continue;
         }
         // A delivery whose end this loop can't have seen (events skipped while
@@ -533,8 +790,13 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         }
         looked = now;
         let entries = this.outbox.list();
-        imported.retain(|id, _| entries.iter().any(|e| &e.id == id));
+        lock(&cache).retain(|id, _| {
+            entries
+                .iter()
+                .any(|e| &e.id == id && !matches!(e.state, OutboxState::Held { .. }))
+        });
         backoff.retain(|id| entries.iter().any(|e| &e.id == id));
+        lock(&holds).retain(|id| entries.iter().any(|e| &e.id == id));
         returned.retain(|id| entries.iter().any(|e| &e.id == id));
         let contacts = this.contacts.list().into_iter();
         let online_now = contacts.filter(|c| c.online && !c.blocked).map(|c| c.id);
@@ -574,27 +836,15 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             let to = vec![Recipient::Contact {
                 id: entry.contact.clone(),
             }];
-            let content = match imported.get(&entry.id) {
-                // A file changed since: its old hash can't be sent, so read it again.
-                Some(content) if content.changed().is_none() => content.clone(),
-                _ => match this.import(&entry.items).await {
-                    Ok(mut content) => {
-                        content.drop_folder = entry
-                            .drop_folder
-                            .as_deref()
-                            .and_then(|id| this.drop_folders.tag(id));
-                        let content = Arc::new(content);
-                        imported.insert(entry.id.clone(), content.clone());
-                        content
-                    }
-                    // shortcut: an entry that can't be read (a file gone missing)
-                    // stays queued and backs off; surface it once there's a
-                    // diagnostics event.
-                    Err(_) => {
-                        backoff.failed(&entry.id, now);
-                        continue;
-                    }
-                },
+            let content = match this.entry_content(&entry, &cache).await {
+                Ok(content) => content,
+                // shortcut: an entry that can't be read (a file gone missing)
+                // stays queued and backs off; surface it once there's a
+                // diagnostics event.
+                Err(_) => {
+                    backoff.failed(&entry.id, now);
+                    continue;
+                }
             };
             match this.send_imported(content, entry.items.clone(), to, false) {
                 Ok(transfer) => {
@@ -604,6 +854,31 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 }
                 Err(_) => backoff.failed(&entry.id, now),
             }
+        }
+        for entry in this.outbox.holdable(&this.contacts.list()) {
+            if lock(&holding).contains(&entry.id) || !lock(&holds).take(&entry.id, now, false) {
+                continue;
+            }
+            lock(&holding).insert(entry.id.clone());
+            let (this, cache, holds, holding, wake) = (
+                this.clone(),
+                cache.clone(),
+                holds.clone(),
+                holding.clone(),
+                wake.clone(),
+            );
+            n0_future::task::spawn(async move {
+                let work = crate::holding::HoldWork::start(&this);
+                let id = entry.id.clone();
+                if let Err(e) = this.hold_queued(entry, &cache).await {
+                    log::debug!("a queued send wasn't held: {e}");
+                }
+                // Held or not, offering again waits a while.
+                lock(&holds).failed(&id, Instant::now());
+                drop(work);
+                lock(&holding).remove(&id);
+                wake.notify_one();
+            });
         }
     }
 }
@@ -756,6 +1031,80 @@ mod tests {
         assert!(again.is_err(), "a second return waits its turn");
         assert_eq!(t.platform.reads.load(Ordering::SeqCst), 1);
         t.core.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queueing_a_send_wakes_delivery_without_a_contacts_event() {
+        let mut t = Unreachable::start_as(false).await;
+        while t.events.try_recv().is_ok() {}
+        let to = Recipient::Contact {
+            id: t.contact.id.clone(),
+        };
+        let sent = t.core.send(vec![item()], vec![to]).await.unwrap();
+        assert_eq!(sent.queued.len(), 1);
+        sleep(Duration::from_secs(1)).await;
+        let mut outbox = false;
+        while let Ok(event) = t.events.try_recv() {
+            assert!(
+                !matches!(event, CoreEvent::Contacts(_)),
+                "no Contacts event without a change"
+            );
+            outbox |= matches!(event, CoreEvent::Outbox(_));
+        }
+        assert!(outbox, "the UI hears of the queued entry");
+        t.core.shutdown().await;
+    }
+
+    #[test]
+    fn a_holder_may_take_an_entry_only_for_a_contact_that_takes_sealed_sends() {
+        let outbox = Outbox::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+            no_folders(),
+        );
+        let contact = |id: &str, online, seals, blocked| Contact {
+            online,
+            seals,
+            blocked,
+            ..Contact::new(ContactId(id.into()), id, DeviceKind::default())
+        };
+        let contacts = [
+            contact("away", false, true, false),
+            contact("unsealed", false, false, false),
+            contact("blocked", false, true, true),
+            contact("here", true, true, false),
+        ];
+        for c in &contacts {
+            outbox.enqueue(c.id.clone(), vec![item()], None).unwrap();
+        }
+        let held = || -> Vec<String> {
+            let entries = outbox.holdable(&contacts).into_iter();
+            entries.map(|e| e.contact.0).collect()
+        };
+        assert_eq!(held(), ["away"]);
+
+        // Online, but out of reach from here after the usual misses (#162).
+        let here = outbox.list().into_iter().find(|e| e.contact.0 == "here");
+        let here = here.unwrap().id;
+        outbox.missed(&here);
+        assert_eq!(held(), ["away"], "one miss isn't enough");
+        outbox.missed(&here);
+        assert_eq!(held(), ["away", "here"]);
+    }
+
+    #[test]
+    fn one_backoff_paces_hand_offs_and_a_return_cuts_the_wait() {
+        let mut holds = Backoff::new(HOLD_RETRY, HOLD_RETRY);
+        let (id, start) = (OutboxId("e".into()), Instant::now());
+        assert!(holds.take(&id, start, false), "the first try is immediate");
+        holds.failed(&id, start);
+        let half = start + HOLD_RETRY / 2;
+        assert!(!holds.take(&id, half, false));
+        assert!(holds.take(&id, half, true), "a return cuts the wait short");
+        holds.failed(&id, half);
+        // The same wait each time, not doubled.
+        assert!(!holds.take(&id, half + HOLD_RETRY / 2, false));
+        assert!(holds.take(&id, half + HOLD_RETRY, false));
     }
 
     #[tokio::test(start_paused = true)]
