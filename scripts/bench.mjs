@@ -292,7 +292,11 @@ async function desktopStarts(exe, runs) {
 		const ms = await new Promise((done, fail) => {
 			const timer = setTimeout(() => {
 				child.kill()
-				fail(new Error(`${exe} never reported ready`))
+				fail(
+					new Error(
+						`${exe} never reported ready: it predates the start hook. Build this commit: pnpm tauri build --no-bundle`
+					)
+				)
 			}, 60_000)
 			child.stdout.on('data', (d) => {
 				if (String(d).includes('BENCH ready')) {
