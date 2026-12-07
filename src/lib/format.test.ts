@@ -6,6 +6,7 @@ import {
 	percent,
 	routeStatus,
 	timeAgo,
+	timeLeft,
 	toFace,
 } from './format'
 
@@ -42,7 +43,7 @@ function running(route: Route) {
 				kind: 'progress',
 				recipient: link,
 				done: 38 * 1024 * 1024,
-				total: 1,
+				total: 1024 * 1024 * 1024,
 			},
 		},
 		1000
@@ -80,16 +81,31 @@ describe('percent', () => {
 })
 
 describe('routeStatus', () => {
-	it('names the route with the speed', () => {
+	it('gives the speed and time left, naming only a route that explains the speed', () => {
 		expect(routeStatus(running('local'), 1000)).toBe(
-			'On local network · 38 MB/s'
+			'On local network · 38 MB/s · about 30 s left'
 		)
-		expect(routeStatus(running('direct'), 1000)).toBe('Direct · 38 MB/s')
+		expect(routeStatus(running('direct'), 1000)).toBe(
+			'38 MB/s · about 30 s left'
+		)
 	})
 
 	it('waits 5 s before calling a route relayed, since it may go direct', () => {
 		expect(routeStatus(running('relay'), 1000)).toBeUndefined()
-		expect(routeStatus(running('relay'), 5000)).toBe('Via relay · 38 MB/s')
+		expect(routeStatus(running('relay'), 5000)).toBe(
+			'Via relay · 38 MB/s · about 30 s left'
+		)
+	})
+})
+
+describe('timeLeft', () => {
+	it('rounds up to a readable step', () => {
+		expect(timeLeft(0.2)).toBe('about 5 s left')
+		expect(timeLeft(37)).toBe('about 40 s left')
+		expect(timeLeft(55.5)).toBe('about 1 min left')
+		expect(timeLeft(61)).toBe('about 2 min left')
+		expect(timeLeft(3601)).toBe('about 2 hours left')
+		expect(timeLeft(3600)).toBe('about 1 hour left')
 	})
 })
 

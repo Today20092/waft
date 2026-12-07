@@ -16,6 +16,7 @@ export function ConfirmSheet({
 	title,
 	body,
 	action,
+	dismiss,
 	onConfirm,
 }: {
 	open: boolean
@@ -23,6 +24,8 @@ export function ConfirmSheet({
 	title: string
 	body: string
 	action: string
+	/** The button that backs out; "Cancel" unless that's the action being confirmed. */
+	dismiss?: string
 	onConfirm: () => void
 }) {
 	const { t } = useTranslation()
@@ -49,7 +52,7 @@ export function ConfirmSheet({
 						variant="secondary"
 						onClick={() => onOpenChange(false)}
 					>
-						{t('cancel')}
+						{dismiss ?? t('cancel')}
 					</Button>
 				</DrawerFooter>
 			</DrawerPopup>

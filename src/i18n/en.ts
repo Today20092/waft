@@ -97,6 +97,17 @@ export const en = {
 	'sendScreen.routeDirect': 'Direct',
 	'sendScreen.routeRelay': 'Via relay',
 	'sendScreen.routeHeld': 'Kept by a holder',
+	'sendScreen.secondsLeft': 'about {count} s left',
+	'sendScreen.minutesLeft': 'about {count} min left',
+	'sendScreen.hoursLeft': {
+		one: 'about {count} hour left',
+		other: 'about {count} hours left',
+	},
+	'sendScreen.stopTitle': 'Stop sending?',
+	'sendScreen.stopBody':
+		'It stops for everyone you’re sending to. Your files stay picked, so you can send again.',
+	'sendScreen.stopSend': 'Stop sending',
+	'sendScreen.keepSending': 'Keep sending',
 
 	// A send that stays on the relay
 	'relayHint.title': "Going through a relay, so it's slower",
