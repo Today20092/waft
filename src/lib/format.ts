@@ -108,9 +108,20 @@ export function routeLabel(route: Route): string {
 /** Before this, a relay route may still upgrade to direct, so it isn't named yet. */
 export const RELAY_LABEL_AFTER_MS = 5000
 
+/** "about 40 s left", "about 3 min left": rounded up, since early is welcome and late isn't. */
+export function timeLeft(seconds: number): string {
+	const rounded = Math.max(5, Math.ceil(seconds / 5) * 5)
+	if (rounded < 60) return t('sendScreen.secondsLeft', { count: rounded })
+	if (seconds < 3600)
+		return t('sendScreen.minutesLeft', { count: Math.ceil(seconds / 60) })
+	return t('sendScreen.hoursLeft', { count: Math.ceil(seconds / 3600) })
+}
+
 /**
- * How a running transfer travels and how fast: "On local network · 38 MB/s",
- * "Direct · 4.2 MB/s", "Via relay · 900 KB/s". Undefined until there's a route.
+ * How fast a running transfer goes and how long is left:
+ * "38 MB/s · about 5 s left". The route is named only where it explains the
+ * speed: "On local network · …", "Via relay · …"; a direct route says nothing
+ * worth knowing. Undefined until there's a route.
  */
 export function routeStatus(
 	transfer: TransferView,
@@ -120,11 +131,16 @@ export function routeStatus(
 	if (!route) return undefined
 	if (route === 'relay' && now - transfer.startedAtMs < RELAY_LABEL_AFTER_MS)
 		return undefined
-	const speed =
-		transfer.bytesPerSecond > 0
-			? `${formatFileSize(transfer.bytesPerSecond)}/s`
-			: '…'
-	return `${routeLabel(route)} · ${speed}`
+	const rate = transfer.bytesPerSecond
+	const parts =
+		rate > 0
+			? [
+					`${formatFileSize(rate)}/s`,
+					timeLeft(Math.max(transfer.total - transfer.done, 0) / rate),
+				]
+			: ['…']
+	if (route !== 'direct') parts.unshift(routeLabel(route))
+	return parts.join(' · ')
 }
 
 /**

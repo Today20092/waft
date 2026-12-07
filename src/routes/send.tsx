@@ -12,6 +12,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
 import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import {
 	ContactFace,
 	type Contact as Face,
@@ -63,6 +64,9 @@ import { spring } from '@/lib/motion'
 import { IS_TAURI } from '@/lib/platform'
 
 const UNDO_SECONDS = 5
+// Cancel asks first once a send has moved this much or run this long.
+const STOP_ASKS_AFTER_BYTES = 50 * 1024 * 1024
+const STOP_ASKS_AFTER_MS = 10_000
 
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i
 const VIDEO = /\.(mp4|mov|mkv|avi|webm|m4v)$/i
@@ -153,6 +157,7 @@ export function SendPage() {
 		sendTo && items.length ? [sendTo].flat() : []
 	)
 	const [linkOpen, setLinkOpen] = useState(false)
+	const [stopOpen, setStopOpen] = useState(false)
 	const [shareTab, setShareTab] = useState<'link' | 'code'>('link')
 	const [faceFirst, setFaceFirst] = useState<string | null>(() =>
 		typeof sendTo === 'string' && !items.length ? sendTo : null
@@ -209,6 +214,8 @@ export function SendPage() {
 	const finish = () => {
 		sender.reset()
 		setPicked([])
+		// A stop sheet the send outran mustn't open on the next one.
+		setStopOpen(false)
 	}
 
 	// A live link or code still serves the old selection: stop it when the selection changes.
@@ -537,6 +544,16 @@ export function SendPage() {
 					transfer.routes[key] === 'relay'
 				)
 			})
+		// A slip on Cancel would throw away a long send, so past a little work it asks first.
+		const invested = () =>
+			attempts.some((a) => {
+				const transfer = a.transfer ? transfers[a.transfer] : undefined
+				if (!transfer?.done || transfer.outcome) return false
+				return (
+					transfer.done >= STOP_ASKS_AFTER_BYTES ||
+					Date.now() - transfer.startedAtMs >= STOP_ASKS_AFTER_MS
+				)
+			})
 		return (
 			<ScreenShell
 				title={t(done && !waiting ? 'sendScreen.sent' : 'sendScreen.sending')}
@@ -549,13 +566,24 @@ export function SendPage() {
 						<Button
 							size="lg"
 							variant="ghost"
-							onClick={() => void sender.cancel()}
+							onClick={() =>
+								invested() ? setStopOpen(true) : void sender.cancel()
+							}
 						>
 							{t('sendScreen.cancel')}
 						</Button>
 					)
 				}
 			>
+				<ConfirmSheet
+					open={stopOpen && !done}
+					onOpenChange={setStopOpen}
+					title={t('sendScreen.stopTitle')}
+					body={t('sendScreen.stopBody')}
+					action={t('sendScreen.stopSend')}
+					dismiss={t('sendScreen.keepSending')}
+					onConfirm={() => void sender.cancel()}
+				/>
 				<RecipientProgress
 					recipients={shown}
 					source={{

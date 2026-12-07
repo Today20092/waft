@@ -125,14 +125,20 @@ export function RecipientProgress({
 									</span>
 								)}
 							</div>
-							{/* Keyed by text: each new status rises in, so the change is noticed. */}
+							{/* Each new status rises in, so the change is noticed. While moving, the
+							    text carries a live speed, so only a new file or route counts as new. */}
 							<motion.div
-								key={r.status}
+								key={
+									r.stage === 'moving'
+										? `moving:${r.file ?? 0}:${!!r.relay}`
+										: r.status
+								}
 								initial={{ opacity: 0, y: 4 }}
 								animate={{ opacity: 1, y: 0 }}
 								className={cn(
 									source ? 'line-clamp-2' : 'truncate',
-									'text-xs',
+									// Fixed-width digits, so a ticking speed doesn't nudge the line.
+									'text-xs tabular-nums',
 									toneText[r.tone ?? 'default']
 								)}
 							>

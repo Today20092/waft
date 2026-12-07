@@ -420,6 +420,49 @@ describe('the Sending screen', () => {
 		expect(cancelTransfer).toHaveBeenCalledWith('t1')
 		expect(cancelOutbox).not.toHaveBeenCalled()
 	})
+
+	it('asks before stopping a send that has run a while', async () => {
+		const cancelTransfer = vi.fn(async () => null)
+		const send = await sending({ cancelTransfer } as Partial<WaftClient>)
+		send.progress(1, 100)
+		await wait(10_000)
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		expect(cancelTransfer).not.toHaveBeenCalled()
+		fireEvent.click(screen.getByRole('button', { name: 'Keep sending' }))
+		await wait(0)
+		expect(cancelTransfer).not.toHaveBeenCalled()
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		fireEvent.click(screen.getByRole('button', { name: 'Stop sending' }))
+		await wait(0)
+		expect(cancelTransfer).toHaveBeenCalledWith('t1')
+	})
+
+	it("doesn't open a stop sheet the last send outran on the next send", async () => {
+		const ids = ['t1', 't2']
+		const send = await sending({
+			// The next send is a new transfer, still asking, so it isn't done.
+			send: async () => ({ transfer: ids.shift(), queued: [] }),
+			pickFiles: async () => [
+				{ name: 'b.txt', size: 1, source: { kind: 'path', path: 'b.txt' } },
+			],
+		} as unknown as Partial<WaftClient>)
+		send.progress(1, 100)
+		await wait(10_000)
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		send.deliver()
+		await wait(1_000)
+		fireEvent.click(screen.getByRole('button', { name: 'Send more' }))
+		await wait(0)
+		fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+		await wait(0)
+		fireEvent.click(screen.getByRole('button', { name: /Sam/ }))
+		fireEvent.click(screen.getByRole('button', { name: /^Send to / }))
+		await wait(1_000)
+		expect(screen.queryByRole('dialog', { name: 'Stop sending?' })).toBeNull()
+	})
 })
 
 describe('a Wormhole code share', () => {
