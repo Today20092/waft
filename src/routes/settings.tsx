@@ -16,6 +16,7 @@ import {
 } from '@/components/sections/UpdateNotice'
 import { UsageSheet } from '@/components/sections/UsageCount'
 import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import {
@@ -269,6 +270,77 @@ const ACCENT_LABELS = {
 	violet: 'settingsScreen.accentViolet',
 } as const satisfies Record<Accent, string>
 
+/**
+ * This version, whether it is the newest, and "Check now". The answer shows
+ * on the line under "Version", where the person is looking; a newer version
+ * shows in the update row below it.
+ */
+function VersionRow({
+	update,
+	checkNow,
+}: {
+	update: UpdateInfo | null
+	checkNow: () => Promise<UpdateInfo | null>
+}) {
+	const { t } = useTranslation()
+	const [check, setCheck] = useState<'idle' | 'checking' | 'done' | 'failed'>(
+		'idle'
+	)
+	// Desktop always; a phone only once its first check answered (a Play install never does).
+	const offered = IS_TAURI && (!IS_MOBILE || update !== null)
+	const run = () => {
+		setCheck('checking')
+		checkNow().then(
+			() => setCheck('done'),
+			() => setCheck('failed')
+		)
+	}
+	const status =
+		check === 'failed'
+			? t('settingsScreen.checkFailed')
+			: update && !update.available
+				? t(
+						check === 'done'
+							? 'settingsScreen.upToDateNow'
+							: 'settingsScreen.upToDate'
+					)
+				: null
+	return (
+		<div className={ROW}>
+			<span className="min-w-0 flex-1">
+				<span className="block font-medium text-sm">
+					{t('settingsScreen.version')}
+				</span>
+				<span
+					role="status"
+					className="block text-muted-foreground text-xs tabular-nums"
+				>
+					{version}
+					{status && ` · ${status}`}
+				</span>
+			</span>
+			{offered && !update?.available && (
+				<Button
+					size="sm"
+					variant="outline"
+					className="rounded-full"
+					disabled={check === 'checking'}
+					onClick={run}
+				>
+					{check === 'checking' ? (
+						<>
+							<Spinner />
+							{t('settingsScreen.checking')}
+						</>
+					) : (
+						t('settingsScreen.checkNow')
+					)}
+				</Button>
+			)}
+		</div>
+	)
+}
+
 /** Version, updates and project links. */
 function About({
 	automatic,
@@ -279,21 +351,13 @@ function About({
 	onAutomatic: (on: boolean) => void
 }) {
 	const { t } = useTranslation()
-	const update = useUpdate()
+	const [update, checkNow] = useUpdate()
 	// Desktop only: phones and the browser update another way.
 	const desktop = IS_TAURI && !IS_MOBILE && automatic !== undefined
 	const manualOnly = update?.manualOnly ?? null
 	return (
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
-			<div className={ROW}>
-				<span className="font-medium text-sm">
-					{t('settingsScreen.version')}
-				</span>
-				<span className="text-muted-foreground text-sm tabular-nums">
-					{version}
-					{update && !update.available && ` · ${t('settingsScreen.upToDate')}`}
-				</span>
-			</div>
+			<VersionRow update={update} checkNow={checkNow} />
 			<UpdateRow update={update} automatic={automatic ?? false} />
 			{desktop && (
 				<div className={ROW}>

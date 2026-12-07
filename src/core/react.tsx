@@ -2,6 +2,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import {
 	createContext,
 	type ReactNode,
+	useCallback,
 	useContext,
 	useEffect,
 	useState,
@@ -160,8 +161,9 @@ const RECHECK_MS = 6 * 60 * 60 * 1000
  * feed once per app run and again when the app returns to the foreground
  * after 6 hours. Null until it answers, where nothing is checked (a
  * browser tab, a Play or App Store install), or when the feed can't be reached.
+ * `checkNow` asks the feed at once ("Check now") and rejects when it can't.
  */
-export function useUpdate(): UpdateInfo | null {
+export function useUpdate() {
 	const client = useClient()
 	const [update, setUpdate] = useState<UpdateInfo | null>(null)
 	useEffect(() => {
@@ -170,7 +172,7 @@ export function useUpdate(): UpdateInfo | null {
 		const stop = client.onUpdate((found) => current && setUpdate(found))
 		// Android's check is a network call; desktop's only reads the shell's state.
 		const run = () => {
-			const check = client.checkForUpdate().catch(() => null)
+			const check = client.checkForUpdate(false).catch(() => null)
 			if (IS_ANDROID) {
 				updateChecks.set(client, check)
 				checkedAt.set(client, Date.now())
@@ -194,5 +196,14 @@ export function useUpdate(): UpdateInfo | null {
 			document.removeEventListener('visibilitychange', onVisible)
 		}
 	}, [client])
-	return update
+	const checkNow = useCallback(async () => {
+		const found = await client.checkForUpdate(true)
+		if (IS_ANDROID) {
+			updateChecks.set(client, Promise.resolve(found))
+			checkedAt.set(client, Date.now())
+		}
+		setUpdate(found)
+		return found
+	}, [client])
+	return [update, checkNow] as const
 }

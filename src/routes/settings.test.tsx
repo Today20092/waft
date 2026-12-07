@@ -120,6 +120,43 @@ describe('Settings updates', () => {
 		).toBeNull()
 	})
 
+	it('checks now on request and says it just checked', async () => {
+		const { checkForUpdate } = await openSettings(
+			newer('0.8.0', null, { available: false })
+		)
+
+		fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+		await settle()
+		expect(checkForUpdate).toHaveBeenLastCalledWith(true)
+		expect(screen.getByText(/checked just now/)).not.toBeNull()
+	})
+
+	it('shows a newer version found by Check now', async () => {
+		const { checkForUpdate } = await openSettings(
+			newer('0.8.0', null, { available: false })
+		)
+		checkForUpdate.mockImplementation(async () => newer('9.9.0'))
+
+		fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+		await settle()
+		expect(screen.getByText(/Update available: 9\.9\.0/)).not.toBeNull()
+		expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
+	})
+
+	it('says when Check now could not reach the feed', async () => {
+		const { checkForUpdate } = await openSettings(
+			newer('0.8.0', null, { available: false })
+		)
+		checkForUpdate.mockImplementation(async () => {
+			throw new Error('offline')
+		})
+
+		fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+		await settle()
+		expect(screen.getByText(/Couldn't check/)).not.toBeNull()
+		expect(screen.getByRole('button', { name: 'Check now' })).not.toBeNull()
+	})
+
 	it('does not look for updates in a browser tab', async () => {
 		platform.desktop = false
 		const { checkForUpdate } = await openSettings(newer('9.9.0'))

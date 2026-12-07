@@ -79,18 +79,23 @@ fn install_failed(error: impl std::fmt::Display) -> CoreError {
 
 /// Where the update stands, or `None` where this install isn't checked (Play,
 /// the App Store) and, on desktop, until the first check answers. Failing to
-/// reach the feed is an error the UI ignores: offline, or before the first
-/// stable release publishes one.
+/// reach the feed is an error: offline, or before the first stable release
+/// publishes one. On desktop, `fresh` ("Check now") asks the feed now instead
+/// of reading the last check; Android always asks the feed.
 #[tauri::command]
 #[specta::specta]
-pub async fn check_for_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>> {
+pub async fn check_for_update(app: tauri::AppHandle, fresh: bool) -> Result<Option<UpdateInfo>> {
     #[cfg(desktop)]
     {
         use tauri::Manager;
+        if fresh {
+            desktop::check(&app).await?;
+        }
         Ok(app.state::<desktop::Updates>().info())
     }
     #[cfg(target_os = "android")]
     {
+        let _ = fresh;
         let current = app.package_info().version.clone();
         // Kotlin reads the feed off the main thread; it skips Play installs.
         let latest = tauri::async_runtime::spawn_blocking(crate::android::latest_version)
@@ -104,7 +109,7 @@ pub async fn check_for_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo
     }
     #[cfg(not(any(desktop, target_os = "android")))]
     {
-        let _ = app;
+        let _ = (app, fresh);
         Ok(None)
     }
 }
@@ -208,6 +213,8 @@ mod desktop {
         ready_since: Mutex<Option<(String, SystemTime)>>,
         /// "Try again": check now.
         retry: Notify,
+        /// One check at a time, so "Check now" and the timer don't download twice.
+        checking: tokio::sync::Mutex<()>,
     }
 
     impl Updates {
@@ -261,6 +268,7 @@ mod desktop {
                 ready: Mutex::new(None),
                 ready_since: Mutex::new(None),
                 retry: Notify::new(),
+                checking: tokio::sync::Mutex::new(()),
             }
         }
 
@@ -490,8 +498,11 @@ mod desktop {
     }
 
     /// Checks the feed and downloads a newer version, verifying its signature.
-    async fn check(app: &AppHandle) {
+    /// Only failing to reach the feed is an error; a failed download shows as
+    /// [`UpdateState::Failed`].
+    pub(super) async fn check(app: &AppHandle) -> Result<()> {
         let updates = app.state::<Updates>();
+        let _one = updates.checking.lock().await;
         let found = match updater(app, true).map_err(update_failed) {
             Ok(updater) => updater.check().await.map_err(update_failed),
             Err(e) => Err(e),
@@ -501,12 +512,11 @@ mod desktop {
             Ok(None) => {
                 *lock(&updates.ready) = None;
                 updates.set(app, updates.current.clone(), None);
-                return;
+                return Ok(());
             }
-            // Offline, or no feed yet: say nothing.
             Err(e) => {
                 log::info!("couldn't check for updates: {e}");
-                return;
+                return Err(e);
             }
         };
         let version = update.version.clone();
@@ -523,7 +533,7 @@ mod desktop {
                     log::warn!("the update to {version} failed: {e}");
                     let reason = e.to_string();
                     updates.set(app, version, Some(UpdateState::Failed { reason }));
-                    return;
+                    return Ok(());
                 }
             }
         }
@@ -535,6 +545,7 @@ mod desktop {
             UpdateState::Ready
         };
         updates.set(app, version, Some(state));
+        Ok(())
     }
 
     /// Installs the downloaded update, and restarts if `relaunch`. On Windows
@@ -705,7 +716,8 @@ mod desktop {
             let mut idle_since: Option<Instant> = None;
             loop {
                 if Instant::now() >= next_check {
-                    check(&app).await;
+                    // Offline, or no feed yet: the timer says nothing.
+                    let _ = check(&app).await;
                     next_check = Instant::now() + CHECK_EVERY;
                 }
                 idle_since =
