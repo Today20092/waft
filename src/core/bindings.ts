@@ -103,10 +103,11 @@ export const commands = {
 	/**
 	 *  Where the update stands, or `None` where this install isn't checked (Play,
 	 *  the App Store) and, on desktop, until the first check answers. Failing to
-	 *  reach the feed is an error the UI ignores: offline, or before the first
-	 *  stable release publishes one.
+	 *  reach the feed is an error: offline, or before the first stable release
+	 *  publishes one. On desktop, `fresh` ("Check now") asks the feed now instead
+	 *  of reading the last check; Android always asks the feed.
 	 */
-	checkForUpdate: (options?: InvokeOptions) => typedError<UpdateInfo_Serialize | null, CoreError>(__TAURI_INVOKE("check_for_update", undefined, options)),
+	checkForUpdate: (fresh: boolean, options?: InvokeOptions) => typedError<UpdateInfo_Serialize | null, CoreError>(__TAURI_INVOKE("check_for_update", { fresh }, options)),
 	/**
 	 *  "Restart to update" and "Restart now": installs the downloaded update and
 	 *  restarts, downloading it first if it isn't yet. After a failure, "Try

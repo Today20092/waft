@@ -42,7 +42,7 @@ export const installsByItself = (update: UpdateInfo, automatic: boolean) =>
  */
 export function UpdateNotice() {
 	const client = useClient()
-	const update = useUpdate()
+	const [update] = useUpdate()
 	const { data: settings } = useSettings()
 	const { t } = useTranslation()
 	const [told] = useState(() => new Set<string>())
