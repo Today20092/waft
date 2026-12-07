@@ -97,7 +97,10 @@ export function OutboxPage() {
 			]
 		}
 		if (send.note) return [send.note, 'warning']
-		const theirs = devicesOfPerson(devices, send.contact)
+		const theirs = devicesOfPerson(
+			devices.filter((d) => !d.blocked),
+			send.contact
+		)
 		return [
 			t(
 				theirs.length > 1
