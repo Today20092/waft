@@ -30,11 +30,13 @@ use crate::history::now_ms;
 use crate::net::{self, CONTROL_ALPN};
 use crate::platform::FileSink;
 use crate::text::safe_relative_path;
+use crate::transfer::kept::Keeping;
 use crate::transfer::{
     ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, MAX_LISTING, MAX_META,
     PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, SINK_CHUNK, TransferId, top_level,
 };
 use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
 
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
@@ -400,25 +402,50 @@ impl Inner {
 
     /// Streams a collection's files from the sender into `out`, each under the
     /// name given with its hash, in one request on the root so a link share
-    /// still opens it, holding at most one chunk.
+    /// still opens it, holding at most one chunk. With `keeping`, files an
+    /// earlier try saved are skipped and the one it cut off carries on from
+    /// its part. Returns what each file's `close` gave.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::transfer) async fn stream_blobs(
         &self,
         fetch: &Fetch<'_>,
         files: &[(String, Hash)],
         key: Option<crate::seal::ContentKey>,
         out: &dyn FileSink,
+        mut keeping: Option<&mut Keeping<'_>>,
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
-    ) -> Result<()> {
+    ) -> Result<Vec<Option<String>>> {
         let conn = self.fetch_conn(fetch).await?;
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.clone(), report.clone());
+        let first = keeping.as_ref().map_or(0, |k| k.now.saved);
+        let mut done = keeping.as_ref().map_or(0, |k| k.now.saved_bytes);
+        // The cut-off file is reopened first: what it holds decides what to ask for.
+        let from = match keeping.as_deref_mut() {
+            Some(k) if first < files.len() => {
+                let (held, part) = out
+                    .resume(files[first].0.clone(), k.now.part.clone())
+                    .await?;
+                k.update(|now| now.part = Some(part));
+                Some(Resumed::new(held, key.is_some()))
+            }
+            _ => None,
+        };
         // Child 0 is the list of names (already here); the files follow it.
         let mut request = iroh_blobs::protocol::GetRequest::builder()
-            .root(iroh_blobs::protocol::ChunkRanges::empty())
-            .next(iroh_blobs::protocol::ChunkRanges::empty());
-        for _ in files {
-            request = request.next(iroh_blobs::protocol::ChunkRanges::all());
+            .root(ChunkRanges::empty())
+            .next(ChunkRanges::empty());
+        for index in 0..files.len() {
+            request = request.next(match (index.cmp(&first), from) {
+                (std::cmp::Ordering::Less, _) => ChunkRanges::empty(),
+                (std::cmp::Ordering::Equal, Some(from)) => from.ranges(),
+                _ => ChunkRanges::all(),
+            });
+        }
+        if let Some(from) = from {
+            done += from.blob_from;
+            tell(report, sender.as_deref_mut(), done, fetch.total).await?;
         }
         let connected =
             iroh_blobs::get::fsm::start(conn, request.build(fetch.root), Default::default())
@@ -426,7 +453,8 @@ impl Inner {
                 .await
                 .map_err(stopped)?;
         let mut next = connected.next().await.map_err(stopped)?;
-        let (mut done, mut last) = (0u64, Instant::now());
+        let mut last = Instant::now();
+        let mut saved = Vec::new();
         // The hashes already pin each size; this stops a lie about the offer too.
         let mut budget = Budget::new(fetch.total);
         let closing = loop {
@@ -441,23 +469,46 @@ impl Inner {
                 .and_then(|offset| offset.checked_sub(2))
                 .ok_or_else(|| stopped(()))?;
             let (name, hash) = files.get(index).ok_or_else(|| stopped(()))?;
+            let resumed = from.filter(|_| index == first);
+            let Resumed {
+                blob_from,
+                mut skip,
+                chunk: at,
+                ..
+            } = resumed.unwrap_or_default();
             // A sealed send decrypts as it streams (ADR 0012).
-            let mut dec = key.map(|k| crate::seal::Decryptor::new(&k, index as u32));
-            let (mut content, _size) = child.next(*hash).next().await.map_err(stopped)?;
-            out.open(name.clone()).await?;
+            let mut dec = key.map(|k| crate::seal::Decryptor::at(&k, index as u32, at));
+            let (mut content, size) = child.next(*hash).next().await.map_err(stopped)?;
+            match (resumed, keeping.as_deref_mut()) {
+                (Some(_), _) => {}
+                (None, Some(k)) => {
+                    let (_, part) = out.resume(name.clone(), None).await?;
+                    k.update(|now| now.part = Some(part));
+                }
+                (None, None) => out.open(name.clone()).await?,
+            }
+            if key.is_none() && blob_from > size {
+                return Err(longer_than_sent(out).await);
+            }
             let mut chunk = Vec::new();
             let end = loop {
                 match content.next().await {
                     BlobContentNext::More((more, item)) => {
                         content = more;
                         if let BaoContentItem::Leaf(leaf) = item.map_err(stopped)? {
-                            let len = leaf.data.len() as u64;
+                            // A resumed range starts at a whole block: drop what the part has.
+                            let held = blob_from.saturating_sub(leaf.offset);
+                            let data = &leaf.data[usize::try_from(held)
+                                .unwrap_or(usize::MAX)
+                                .min(leaf.data.len())..];
+                            let len = data.len() as u64;
                             budget.take(len)?;
                             done += len;
-                            match &mut dec {
-                                Some(dec) => chunk.extend(dec.update(&leaf.data)?),
-                                None => chunk.extend_from_slice(&leaf.data),
-                            }
+                            let plain = match &mut dec {
+                                Some(dec) => dec.update(data)?,
+                                None => data.to_vec(),
+                            };
+                            skip_into(&mut chunk, &plain, &mut skip);
                             if chunk.len() >= SINK_CHUNK {
                                 out.write_chunk(std::mem::take(&mut chunk)).await?;
                             }
@@ -471,12 +522,26 @@ impl Inner {
                 }
             };
             if let Some(dec) = dec {
-                chunk.extend(dec.finish()?);
+                skip_into(&mut chunk, &dec.finish()?, &mut skip);
+            }
+            if skip > 0 {
+                return Err(longer_than_sent(out).await);
             }
             if !chunk.is_empty() {
                 out.write_chunk(chunk).await?;
             }
-            out.close().await?;
+            // Forgotten before it's published: once it is, the handle names a
+            // finished file, which a sweep or a cancel must never delete.
+            if let Some(k) = keeping.as_deref_mut() {
+                k.update(|now| now.part = None);
+            }
+            saved.push(out.close().await?);
+            if let Some(k) = keeping.as_deref_mut() {
+                k.update(|now| {
+                    now.saved = index + 1;
+                    now.saved_bytes = done;
+                });
+            }
             next = match end.next() {
                 EndBlobNext::MoreChildren(child) => ConnectedNext::StartChild(child),
                 EndBlobNext::Closing(closing) => break closing,
@@ -484,8 +549,61 @@ impl Inner {
         };
         closing.next().await.map_err(stopped)?;
         tell(report, sender, fetch.total, fetch.total).await?;
-        out.finish().await
+        out.finish().await?;
+        Ok(saved)
     }
+}
+
+/// Where a cut-off file carries on, given the `held` bytes its part has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Resumed {
+    /// The blob byte the fetch takes data from.
+    blob_from: u64,
+    /// File bytes from there that the part already holds.
+    skip: u64,
+    /// A sealed file's first chunk to decrypt.
+    chunk: u64,
+}
+
+impl Resumed {
+    fn new(held: u64, sealed: bool) -> Self {
+        if !sealed {
+            return Self {
+                blob_from: held,
+                ..Self::default()
+            };
+        }
+        // From the chunk holding the last byte the part has, so even a whole
+        // part decrypts its last chunk again, the one that proves the end.
+        let chunk = held.saturating_sub(1) / crate::seal::CHUNK as u64;
+        Self {
+            blob_from: chunk * crate::seal::SEALED_CHUNK as u64,
+            skip: held - chunk * crate::seal::CHUNK as u64,
+            chunk,
+        }
+    }
+
+    /// The blob's chunks from `blob_from`, never empty: a part that holds the
+    /// whole file still fetches its last chunk, which proves the size.
+    fn ranges(self) -> ChunkRanges {
+        ChunkRanges::chunks(self.blob_from.saturating_sub(1) / 1024..)
+    }
+}
+
+/// Appends `plain` to `chunk`, minus the first `skip` bytes, counting them off.
+fn skip_into(chunk: &mut Vec<u8>, plain: &[u8], skip: &mut u64) {
+    let cut = usize::try_from(*skip)
+        .unwrap_or(usize::MAX)
+        .min(plain.len());
+    *skip -= cut as u64;
+    chunk.extend_from_slice(&plain[cut..]);
+}
+
+/// A kept part longer than the file it was for: deleted, so the next try
+/// starts the file afresh.
+async fn longer_than_sent(out: &dyn FileSink) -> CoreError {
+    let _ = out.abort().await;
+    CoreError::invalid("a part kept from an earlier receive doesn't match the file")
 }
 
 /// Reports how much has arrived, and tells the sender on a receive it offered.
@@ -741,6 +859,50 @@ impl iroh::protocol::ProtocolHandler for Lent {
 
 #[cfg(test)]
 mod tests {
+
+    /// A resumed file, sealed or not, ends as the sent bytes whatever the part
+    /// held: the bytes from `blob_from`, decrypted, minus `skip`, follow it.
+    #[test]
+    fn a_resume_continues_exactly_after_the_part() {
+        use crate::seal::{CHUNK, Decryptor, Encryptor, new_key};
+        let data: Vec<u8> = (0..3 * CHUNK + 7).map(|i| (i % 251) as u8).collect();
+        let key = new_key();
+        let mut enc = Encryptor::new(&key, 1);
+        let mut sealed = enc.update(&data);
+        sealed.extend(enc.finish());
+        let len = data.len() as u64;
+        for held in [
+            0,
+            1,
+            1023,
+            CHUNK as u64,
+            CHUNK as u64 + 5,
+            3 * CHUNK as u64,
+            len,
+        ] {
+            let from = Resumed::new(held, false);
+            assert!(
+                from.ranges()
+                    .contains(&bao_tree::ChunkNum(from.blob_from.saturating_sub(1) / 1024))
+            );
+            let mut out = data[..held as usize].to_vec();
+            out.extend_from_slice(&data[from.blob_from as usize..]);
+            assert_eq!(out, data, "plain, held {held}");
+
+            let Resumed {
+                blob_from,
+                mut skip,
+                chunk,
+            } = Resumed::new(held, true);
+            let mut dec = Decryptor::at(&key, 1, chunk);
+            let mut out = data[..held as usize].to_vec();
+            let plain = dec.update(&sealed[blob_from as usize..]).unwrap();
+            skip_into(&mut out, &plain, &mut skip);
+            skip_into(&mut out, &dec.finish().unwrap(), &mut skip);
+            assert_eq!(skip, 0);
+            assert_eq!(out, data, "sealed, held {held}");
+        }
+    }
     use super::*;
 
     #[test]

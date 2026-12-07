@@ -90,10 +90,13 @@ impl FileSink for TestSink {
 }
 
 /// Stands in for Android's picked folder: writes `<name>.part` in `dir`
-/// (`/` as `_`), renamed over any file there on close, deleted on abort.
+/// (`/` as `_`), renamed over any file there on close, deleted on abort,
+/// left for `resume` on keep. A folder whose name has `no-append` stands in
+/// for a provider that can't reopen a file to append.
 struct TreeSink {
     dir: PathBuf,
     open: Mutex<Option<(std::fs::File, String)>>,
+    appends: bool,
 }
 
 impl TreeSink {
@@ -142,6 +145,36 @@ impl FileSink for TreeSink {
     }
 
     fn finish(&self) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn can_resume(&self) -> bool {
+        true
+    }
+
+    fn resume(&self, path: String, kept: Option<String>) -> BoxFuture<Result<(u64, String)>> {
+        let part = self.part(&path);
+        let carried =
+            kept.filter(|k| self.appends && part == std::path::Path::new(k) && part.exists());
+        let file = match carried {
+            Some(_) => std::fs::OpenOptions::new().append(true).open(&part),
+            None => std::fs::File::create(&part),
+        };
+        let opened = file.map_err(CoreError::storage).and_then(|f| {
+            let held = f.metadata().map_err(CoreError::storage)?.len();
+            *self.open.lock().unwrap() = Some((f, path));
+            Ok((held, part.to_string_lossy().into_owned()))
+        });
+        Box::pin(async move { opened })
+    }
+
+    fn keep(&self) -> BoxFuture<Result<()>> {
+        drop(self.open.lock().unwrap().take());
+        Box::pin(async { Ok(()) })
+    }
+
+    fn discard(&self, kept: String) -> BoxFuture<Result<()>> {
+        let _ = std::fs::remove_file(kept);
         Box::pin(async { Ok(()) })
     }
 }
@@ -264,6 +297,7 @@ impl Platform for TestPlatform {
             Some(f) if f.starts_with("content://") => Some(Box::new(TreeSink {
                 dir: self.downloads.path().to_owned(),
                 open: Mutex::default(),
+                appends: !f.contains("no-append"),
             })),
             Some(_) => None,
         };
@@ -3598,6 +3632,148 @@ async fn a_cut_off_download_resumes_when_sent_again() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// Receives into an Android-like picked folder at `folder` from now on.
+fn save_to_tree(a: &Device, folder: &str) {
+    let patch = SettingsPatch {
+        download_dir: Some(DownloadDir::Path {
+            path: folder.into(),
+        }),
+        ..Default::default()
+    };
+    a.core.patch_settings(patch).unwrap();
+}
+
+/// Sends `items` from `b` to `a` and cuts the connection once bytes flow;
+/// returns the send, for `resend`.
+async fn cut_off_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> TransferId {
+    let sent = b
+        .core
+        .send_one(items, Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    // Into the big file, past the small one before it.
+    while a.progress(&got).await < 4 * MIB as u64 {}
+    b.core.set_contact_blocked(&a.id(), true).unwrap();
+    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    b.core.set_contact_blocked(&a.id(), false).unwrap();
+    let (a_id, b_id) = (a.id(), b.id());
+    a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
+        .await;
+    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
+        .await;
+    sent
+}
+
+fn part_len(a: &Device, name: &str) -> Option<u64> {
+    let part = a.platform.downloads.path().join(format!("{name}.part"));
+    std::fs::metadata(part).ok().map(|m| m.len())
+}
+
+/// An Android receive streams into the folder, never into the store (1x
+/// disk), keeps the file it was writing when cut off, and a send of the same
+/// files carries on from there: files already saved stay and don't come again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_android_receive_carries_on_from_its_part() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    save_to_tree(&a, "content://tree/Waft");
+    let small = b.file("first.txt", b"saved before the cut");
+    let item = b.big_file("resume.bin", 128);
+    let sent = cut_off_send(&mut a, &mut b, vec![small, item.clone()]).await;
+
+    assert_eq!(a.downloaded("first.txt"), b"saved before the cut");
+    let held = part_len(&a, "resume.bin").expect("the cut-off file is kept");
+    assert!(held > 0, "some bytes arrived before the cut");
+    assert!(!a.platform.downloads.path().join("resume.bin").exists());
+    let kept = crate::transfer::store::partials(&a.core.inner.node.inbox).await;
+    let stored = a.core.inner.node.inbox.remote().local(kept[0]).await;
+    assert!(
+        stored.unwrap().local_bytes() < MIB as u64,
+        "the file went through the store"
+    );
+
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+    let got = a.incoming().await;
+    let first = a.progress(&got).await;
+    assert!(first >= held, "{first} < {held}: started over");
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("resume.bin", &item));
+    assert_eq!(a.downloaded("first.txt"), b"saved before the cut");
+    let mut names: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["first.txt", "resume.bin"], "no copies, no parts");
+    let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
+    assert_eq!(row.saved_to.as_deref(), Some("content://tree/Waft"));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Declining a send of the same files on purpose drops the kept part, and a
+/// folder that can't append starts the file afresh but still finishes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_part_goes_on_cancel_and_restarts_where_it_cant_append() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    save_to_tree(&a, "content://tree/no-append");
+    let item = b.big_file("resume.bin", 128);
+    let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
+    assert!(part_len(&a, "resume.bin").is_some_and(|n| n > 0));
+
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    b.finished(&again).await;
+    assert!(a.downloaded_matches("resume.bin", &item));
+    assert!(part_len(&a, "resume.bin").is_none());
+
+    std::fs::remove_file(a.platform.downloads.path().join("resume.bin")).unwrap();
+    let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
+    assert!(part_len(&a, "resume.bin").is_some());
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    a.core.cancel_transfer(&got).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    b.finished(&again).await;
+    assert!(
+        part_len(&a, "resume.bin").is_none(),
+        "a cancel keeps nothing"
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A part nobody carried on for a week is deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_week_old_kept_part_is_swept() {
+    let a = Device::start("a").await;
+    let part = a.platform.downloads.path().join("old.bin.part");
+    std::fs::write(&part, b"half").unwrap();
+    let stale: crate::transfer::kept::Kept = serde_json::from_value(serde_json::json!({
+        "root": iroh_blobs::Hash::new(b"old").to_string(),
+        "folder": "content://tree/Waft",
+        "touched": 1,
+        "names": ["old.bin"],
+        "saved": 0,
+        "saved_bytes": 0,
+        "part": part.to_string_lossy(),
+    }))
+    .unwrap();
+    a.core.inner.kept.put(&stale);
+    a.core.inner.sweep_kept().await;
+    assert!(!part.exists());
+    assert!(a.core.inner.kept.take_old().is_empty());
+    a.core.shutdown().await;
 }
 
 /// 1 GiB over loopback. Slow and disk-heavy (about 3 GiB of temp files), so it

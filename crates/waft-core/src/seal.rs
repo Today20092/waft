@@ -30,6 +30,8 @@ use crate::error::{CoreError, Result};
 pub(crate) const CHUNK: usize = 64 * 1024;
 /// Poly1305's tag, added to every chunk.
 const TAG: usize = 16;
+/// Ciphertext bytes per chunk.
+pub(crate) const SEALED_CHUNK: usize = CHUNK + TAG;
 const SIGNED: &[u8] = b"waft/seal/1 header\0";
 
 /// One send's content key.
@@ -276,6 +278,8 @@ pub(crate) struct Decryptor {
 }
 
 impl Decryptor {
+    // The browser only streams, so only resumes use it (`at`).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn new(key: &ContentKey, index: u32) -> Self {
         Self::at(key, index, 0)
     }

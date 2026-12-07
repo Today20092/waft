@@ -155,6 +155,29 @@ pub trait FileSink: Send + Sync {
     fn abort(&self) -> BoxFuture<Result<()>>;
     /// Called once after the last file (closes a zip, for example).
     fn finish(&self) -> BoxFuture<Result<()>>;
+
+    /// Whether a cut-off file can wait unpublished for a later receive to
+    /// carry on ([`resume`](Self::resume), [`keep`](Self::keep)). When it
+    /// can, the core opens every file through `resume`, never `open`.
+    fn can_resume(&self) -> bool {
+        false
+    }
+    /// Opens the file at `path` like `open`, carrying on the unpublished part
+    /// `kept` names (a handle this returned before) when that is still there;
+    /// else starts afresh. Returns the bytes the file already holds and the
+    /// open part's handle.
+    fn resume(&self, _path: String, _kept: Option<String>) -> BoxFuture<Result<(u64, String)>> {
+        Box::pin(async { Err(CoreError::unimplemented("carrying on a received file")) })
+    }
+    /// The receive stopped but the same files may come again: close the open
+    /// file unpublished, keeping what it holds for `resume`.
+    fn keep(&self) -> BoxFuture<Result<()>> {
+        self.abort()
+    }
+    /// Deletes the unpublished part `kept` names, when no file is open on it.
+    fn discard(&self, _kept: String) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// A notification the core asks the platform to show: a message key and its

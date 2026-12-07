@@ -123,6 +123,8 @@ pub(crate) struct Inner {
     lose_hold_done: std::sync::atomic::AtomicBool,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
+    /// Streamed receives cut off before the end, for a retry to carry on.
+    kept: transfer::kept::KeptReceives,
 }
 
 impl Core {
@@ -165,6 +167,7 @@ impl Core {
             #[cfg(not(target_family = "wasm"))]
             wormhole: wormhole::Wormhole::new(),
             usage: usage::Usage::load(storage.clone()),
+            kept: transfer::kept::KeptReceives::load(storage.clone()),
             outbox: outbox::Outbox::load(storage, events.clone(), drop_folders.clone()),
             drop_folders,
             hold_work: Arc::default(),
