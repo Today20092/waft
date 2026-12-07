@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -21,7 +22,8 @@ import androidx.core.app.ServiceCompat
  *
  * While a Transfer runs it also holds a partial wake lock and a high-perf
  * Wi-Fi lock, so the transfer keeps going with the screen off, and adds the
- * `dataSync` type (Android 15 caps it at 6 h a day; see [onTimeout]).
+ * `dataSync` type (Android 15 caps it at 6 h a day; see [onTimeout]), and its
+ * notification shows the transfer's progress instead (see [showProgress]).
  */
 class PresenceService : Service() {
   private var multicastLock: WifiManager.MulticastLock? = null
@@ -34,25 +36,19 @@ class PresenceService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (Build.VERSION.SDK_INT >= 26) {
-      val channel = NotificationChannel(CHANNEL, "Ready to receive", NotificationManager.IMPORTANCE_MIN)
-      getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+      getSystemService(NotificationManager::class.java).createNotificationChannels(
+        listOf(
+          NotificationChannel(CHANNEL, "Ready to receive", NotificationManager.IMPORTANCE_MIN),
+          // Low, not min: it shows in the status bar (and can be a Live Update) without a sound.
+          NotificationChannel(TRANSFER_CHANNEL, "Transfers in progress", NotificationManager.IMPORTANCE_LOW),
+        ),
+      )
     }
-    val open = PendingIntent.getActivity(
-      this,
-      0,
-      packageManager.getLaunchIntentForPackage(packageName),
-      PendingIntent.FLAG_IMMUTABLE,
-    )
-    notification = NotificationCompat.Builder(this, CHANNEL)
-      .setSmallIcon(R.drawable.ic_stat_waft)
-      .setContentTitle("Waft is ready to receive")
-      .setContentText("Your devices and contacts can send to this phone.")
-      .setContentIntent(open)
-      .setOngoing(true)
-      .setPriority(NotificationCompat.PRIORITY_MIN)
-      .build()
     presence = intent?.getBooleanExtra(EXTRA_PRESENCE, false) ?: false
     val transfer = intent?.getBooleanExtra(EXTRA_TRANSFER, false) ?: false
+    transferring = transfer
+    if (!transfer) progress = null
+    notification = if (transfer) progressNotification(this) else readyNotification()
     if (!startAs(presence, transfer)) return START_NOT_STICKY
     if (transfer) holdTransferLocks() else releaseTransferLocks()
 
@@ -73,8 +69,19 @@ class PresenceService : Service() {
   /** Android 15+: the daily `dataSync` budget ran out. Drop it within seconds or the app crashes. */
   override fun onTimeout(startId: Int, fgsType: Int) {
     releaseTransferLocks()
+    transferring = false
+    notification = readyNotification()
     startAs(presence, false)
   }
+
+  private fun readyNotification() = NotificationCompat.Builder(this, CHANNEL)
+    .setSmallIcon(R.drawable.ic_stat_waft)
+    .setContentTitle("Waft is ready to receive")
+    .setContentText("Your devices and contacts can send to this phone.")
+    .setContentIntent(openApp(this))
+    .setOngoing(true)
+    .setPriority(NotificationCompat.PRIORITY_MIN)
+    .build()
 
   /** Returns false (and stops) when there is nothing to run for. */
   private fun startAs(presence: Boolean, transfer: Boolean): Boolean {
@@ -119,6 +126,8 @@ class PresenceService : Service() {
   }
 
   override fun onDestroy() {
+    transferring = false
+    progress = null
     releaseTransferLocks()
     multicastLock?.release()
     multicastLock = null
@@ -127,10 +136,61 @@ class PresenceService : Service() {
 
   companion object {
     const val CHANNEL = "presence"
+    const val TRANSFER_CHANNEL = "transfer"
     const val NOTIFICATION_ID = 1
     const val EXTRA_PRESENCE = "presence"
     const val EXTRA_TRANSFER = "transfer"
     const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
+
+    private class Progress(val title: String, val body: String, val done: Long, val total: Long)
+
+    // Read and written on the main thread only: the service's callbacks and [showProgress].
+    private var transferring = false
+    private var progress: Progress? = null
+
+    /**
+     * The core's latest word on its running transfers. Kept for the service's
+     * next start too, since the first one can arrive before the service runs.
+     */
+    fun showProgress(context: Context, title: String, body: String, done: Long, total: Long) {
+      progress = Progress(title, body, done, total)
+      if (!transferring) return
+      context.getSystemService(NotificationManager::class.java)
+        .notify(NOTIFICATION_ID, progressNotification(context))
+    }
+
+    private fun progressNotification(context: Context): android.app.Notification {
+      val now = progress
+      val builder = NotificationCompat.Builder(context, TRANSFER_CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat_waft)
+        .setContentTitle(now?.title ?: "Transfer in progress")
+        .setContentIntent(openApp(context))
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+      if (now != null && now.total > 0) {
+        builder
+          .setContentText(now.body)
+          .setProgress(PROGRESS_MAX, (now.done * PROGRESS_MAX / now.total).toInt().coerceIn(0, PROGRESS_MAX), false)
+      } else {
+        builder.setProgress(0, 0, true)
+      }
+      // Android 16: a Live Update, kept at the top of the shade and as a status bar chip.
+      if (Build.VERSION.SDK_INT >= 36) {
+        builder.addExtras(Bundle().apply { putBoolean(android.app.Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true) })
+      }
+      return builder.build()
+    }
+
+    private const val PROGRESS_MAX = 1000
+
+    private fun openApp(context: Context) = PendingIntent.getActivity(
+      context,
+      0,
+      context.packageManager.getLaunchIntentForPackage(context.packageName),
+      PendingIntent.FLAG_IMMUTABLE,
+    )
 
     private fun prefs(context: Context) = context.getSharedPreferences("presence", Context.MODE_PRIVATE)
 

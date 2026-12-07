@@ -792,6 +792,10 @@ pub fn run() {
                             if let CoreEvent::Contacts(contacts) = &event {
                                 android::set_share_targets(contacts);
                             }
+                            #[cfg(target_os = "android")]
+                            if matches!(event, CoreEvent::Transfer(_)) {
+                                android::show_progress(&watched);
+                            }
                             log::debug!(target: "waft_lib::events", "{event:?}");
                             let _ = CoreUpdate(event).emit(&handle);
                         }
