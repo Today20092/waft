@@ -79,6 +79,9 @@ export class Body {
 		this.mood = mood
 		this.moodTime = 0
 		this.leanTarget = 0
+		// Every mood change is a take: a squash and a blink, then the new face lands.
+		this.sq.v -= 1.6
+		this.blinking = 0
 		if (mood === 'surprised') {
 			this.hop(0.9)
 			this.emit('spark', 6)
@@ -109,6 +112,9 @@ export class Body {
 				this.wob = Math.min(0.09, this.wob + impact * 0.00009 * f.wobble)
 			}
 		}
+		// Idle, it tilts its head toward what it looks at, after the eyes get there.
+		if (m === 'none' && this.energy !== 'still')
+			this.leanTarget = this.look.x * 6
 		step(this.sq, 1 + this.stretch, f.k, f.d, dt)
 		step(this.lean, this.leanTarget, f.k * 0.45, f.d * 0.9, dt)
 		step(

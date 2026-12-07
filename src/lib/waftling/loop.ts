@@ -9,7 +9,8 @@ export type Rig = {
 }
 
 const rigs = new Set<Rig>()
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+export const reducedMotion = () =>
+	matchMedia('(prefers-reduced-motion: reduce)').matches
 let frame = 0
 let last = 0
 let observer: IntersectionObserver | undefined
@@ -43,7 +44,7 @@ function onPointer(e: PointerEvent) {
 /** Animates `rig` until the returned function is called. With reduced motion it is drawn once, still. */
 export function animate(rig: Rig): () => void {
 	rig.draw(0)
-	if (reduced()) return () => {}
+	if (reducedMotion()) return () => {}
 	observer ??= new IntersectionObserver((entries) => {
 		for (const e of entries) {
 			const r = byHost.get(e.target)

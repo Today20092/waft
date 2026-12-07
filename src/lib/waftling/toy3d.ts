@@ -4,6 +4,7 @@ import {
 	ACESFilmicToneMapping,
 	BoxGeometry,
 	BufferAttribute,
+	CanvasTexture,
 	CatmullRomCurve3,
 	CircleGeometry,
 	Color,
@@ -24,6 +25,8 @@ import {
 	type Object3D,
 	PCFSoftShadowMap,
 	PerspectiveCamera,
+	PlaneGeometry,
+	PMREMGenerator,
 	Raycaster,
 	Scene,
 	Shape,
@@ -34,8 +37,9 @@ import {
 	Vector3,
 	WebGLRenderer,
 } from 'three'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { faceFor, inkFor } from './flat'
-import { animate, type Rig } from './loop'
+import { animate, type Rig, reducedMotion } from './loop'
 import { BODY_COLORS, INK } from './palette'
 import { Body } from './physics'
 import type { Mood, Recipe } from './recipe'
@@ -51,8 +55,9 @@ function rich(hex: string) {
 	c.getHSL(o, SRGBColorSpace)
 	return c.setHSL(
 		o.h,
-		Math.min(1, o.s * 1.15 + 0.12),
-		o.l * 0.8,
+		// Scale saturation rather than add to it, so snow stays white instead of turning lilac.
+		Math.min(1, o.s * 1.3),
+		o.l * 0.86,
 		SRGBColorSpace
 	)
 }
@@ -89,9 +94,22 @@ function heart(k: number) {
 }
 
 type Uniforms = { uT: { value: number }; uW: { value: number } }
-type Toy = Group & { userData: { eyes: Group[]; extra: Group | null } }
+type Toy = Group & {
+	userData: { eyes: Group[]; extra: Group | null; foot: number }
+}
 
+// Shaping a body is the slow part of a build; a mood change rebuilds the face around a copy.
+const bodies = new Map<Recipe['body'], SphereGeometry>()
 function bodyGeometry(kind: Recipe['body']) {
+	let geo = bodies.get(kind)
+	if (!geo) {
+		geo = shapeBody(kind)
+		bodies.set(kind, geo)
+	}
+	return geo.clone()
+}
+
+function shapeBody(kind: Recipe['body']) {
 	const geo = new SphereGeometry(1, 112, 84)
 	const p = geo.attributes.position
 	const v = new Vector3()
@@ -104,14 +122,15 @@ function bodyGeometry(kind: Recipe['body']) {
 				const d = x * b[0] + y * b[1] + z * b[2]
 				if (d > 0.62) {
 					const u = (d - 0.62) / 0.38
-					f += 0.075 * u * u * (3 - 2 * u)
+					f += 0.06 * u * u * (3 - 2 * u)
 				}
 			}
 			x *= f
 			y *= f * 0.95
 			z *= f
 		} else if (kind === 'bean') {
-			const q = (e: number) => Math.sign(e) * Math.abs(e) ** 0.62
+			// A gummy bean, round at the corners: a lower power turns it into a box.
+			const q = (e: number) => Math.sign(e) * Math.abs(e) ** 0.8
 			x = q(x) * 0.9
 			y = q(y) * 1.08
 			z = q(z) * 0.86
@@ -130,8 +149,8 @@ function bodyGeometry(kind: Recipe['body']) {
 		} else {
 			const f =
 				1 +
-				0.07 * Math.sin(2 * x + 3 * y + 1) +
-				0.05 * Math.sin(3 * z - 2 * y + 2)
+				0.05 * Math.sin(2 * x + 3 * y + 1) +
+				0.035 * Math.sin(3 * z - 2 * y + 2)
 			x *= f
 			y *= f
 			z *= f * 0.95
@@ -152,7 +171,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	const geo = bodyGeometry(r.body)
 	const H = geo.boundingBox?.max.y ?? 2
 	// Lighter on top, a touch deeper underneath, like light through soft vinyl.
-	const light = col.clone().lerp(C(INK.paper), 0.22)
+	const light = col.clone().lerp(C(INK.paper), 0.12)
 	const deep = col.clone().lerp(C(INK.deep), 0.16)
 	const p = geo.attributes.position
 	const colors = new Float32Array(p.count * 3)
@@ -168,8 +187,8 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	const skin = new MeshPhysicalMaterial({
 		vertexColors: true,
 		roughness: 0.5,
-		clearcoat: 0.25,
-		clearcoatRoughness: 0.45,
+		clearcoat: 0.4,
+		clearcoatRoughness: 0.3,
 		sheen: 0.3,
 		sheenRoughness: 0.6,
 		sheenColor: light,
@@ -185,6 +204,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 		)}`
 	}
 	const body = new Mesh(geo, skin)
+	body.receiveShadow = true
 	G.add(body)
 	body.updateMatrixWorld()
 
@@ -211,10 +231,12 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	}
 
 	const top = topY()
-	const eyeY = r.body === 'drop' ? H * 0.4 : H * 0.52
+	// Mini-character proportions: big eyes set wide and below the middle, the mouth tucked close under them.
+	const eyeY = r.body === 'drop' ? H * 0.36 : H * 0.45
 	const hw = halfWidth(eyeY)
-	const ex = hw * 0.36
-	const mouthY = eyeY - 0.36
+	const ex = hw * 0.42
+	const mouthY = eyeY - 0.27
+	const E = 1.3
 	const face = faceFor(r, mood)
 	const kinds =
 		face.eyes === 'wink' ? (['dot', 'happy'] as const) : [face.eyes, face.eyes]
@@ -236,7 +258,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	kinds.forEach((k, i) => {
 		const g = new Group()
 		if (k === 'dot' || k === 'sparkle') {
-			const b = k === 'sparkle' ? 1.3 : 1
+			const b = (k === 'sparkle' ? 1.3 : 1) * E
 			const e = new Mesh(S, inkMat)
 			e.scale.set(0.12 * b, 0.15 * b, 0.06)
 			g.add(e)
@@ -244,15 +266,15 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			glint(g, -0.036 * b, -0.05 * b, 0.055, 0.016 * b)
 		} else if (k === 'big') {
 			const w = new Mesh(S, physical(C(INK.paper), { roughness: 0.2 }))
-			w.scale.set(0.15, 0.17, 0.06)
+			w.scale.set(0.15 * E, 0.17 * E, 0.06)
 			g.add(w)
 			const pupil = new Mesh(S, inkMat)
-			pupil.scale.set(0.075, 0.075, 0.04)
+			pupil.scale.set(0.075 * E, 0.075 * E, 0.04)
 			pupil.position.z = 0.045
 			g.add(pupil)
 			glint(g, 0.025, 0.03, 0.085, 0.022)
 		} else if (k === 'heart') {
-			const shape = new ExtrudeGeometry(heart(0.013), {
+			const shape = new ExtrudeGeometry(heart(0.013 * E), {
 				depth: 0.03,
 				bevelEnabled: true,
 				bevelSize: 0.015,
@@ -269,13 +291,14 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 		} else {
 			const up = k === 'happy'
 			const arc = new CatmullRomCurve3([
-				new Vector3(-0.09, up ? -0.02 : 0.02, 0),
-				new Vector3(0, up ? 0.06 : -0.045, 0),
-				new Vector3(0.09, up ? -0.02 : 0.02, 0),
+				new Vector3(-0.09 * E, up ? -0.02 : 0.02, 0),
+				new Vector3(0, up ? 0.06 * E : -0.045 * E, 0),
+				new Vector3(0.09 * E, up ? -0.02 : 0.02, 0),
 			])
-			g.add(new Mesh(new TubeGeometry(arc, 24, 0.024, 10), inkMat))
+			g.add(new Mesh(new TubeGeometry(arc, 24, 0.028, 10), inkMat))
 		}
 		place(g, (i ? 1 : -1) * ex, eyeY, 0.005)
+		g.userData.home = g.position.clone()
 		eyes.push(g)
 	})
 
@@ -350,7 +373,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 				})
 			)
 			c.scale.y = 0.62
-			place(c, s * hw * 0.6, eyeY - 0.17, 0.01)
+			place(c, s * hw * 0.66, eyeY - 0.19, 0.01)
 		}
 
 	const A = new Group()
@@ -487,13 +510,15 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 			break
 		}
 		case 'headphones': {
-			const rr = halfWidth(eyeY) + 0.06
+			// Ears sit higher than the lowered eyes; at eye height the band reads as a visor.
+			const earY = r.body === 'drop' ? eyeY : H * 0.52
+			const rr = halfWidth(earY) + 0.06
 			const band = new Mesh(
 				new TorusGeometry(rr, 0.05, 16, 64, PI),
 				physical(C(INK.headband), { roughness: 0.4 })
 			)
-			band.position.y = eyeY
-			band.scale.y = (top - eyeY + 0.08) / rr
+			band.position.y = earY
+			band.scale.y = (top - earY + 0.08) / rr
 			G.add(band)
 			for (const s of [-1, 1]) {
 				const cup = new Mesh(
@@ -501,7 +526,7 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 					physical(C(INK.cup), { roughness: 0.35, clearcoat: 0.6 })
 				)
 				cup.rotation.z = PI / 2
-				cup.position.set(s * rr, eyeY, 0)
+				cup.position.set(s * rr, earY, 0)
 				G.add(cup)
 			}
 			break
@@ -520,9 +545,10 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 					new MeshPhysicalMaterial({
 						color: C(INK.paper),
 						transparent: true,
-						opacity: 0.18,
-						roughness: 0,
-						clearcoat: 1,
+						opacity: 0.15,
+						roughness: 0.1,
+						// The room's reflection would turn the lenses white and hide the eyes.
+						envMapIntensity: 0.1,
 					})
 				)
 				lens.position.copy(ring.position)
@@ -545,13 +571,19 @@ function build(r: Recipe, mood: Mood, U: Uniforms): Toy {
 	// Extras on top read at face size only when larger than life, as the flat ones are drawn.
 	// The drop's tip sits higher and narrower, so its extras stay smaller to fit the frame.
 	if (['sprout', 'seed', 'crown'].includes(r.extra))
-		A.scale.setScalar(r.body === 'drop' ? 1.3 : 1.8)
+		A.scale.setScalar(
+			r.body === 'drop' ? 1.3 : r.extra === 'crown' ? 1.45 : 1.8
+		)
 	if (r.body === 'drop') A.position.y -= 0.16
 	if (A.children.length) G.add(A)
 	G.traverse((o) => {
 		if (o instanceof Mesh) o.castShadow = true
 	})
-	G.userData = { eyes, extra: A.children.length ? A : null }
+	G.userData = {
+		eyes,
+		extra: A.children.length ? A : null,
+		foot: halfWidth(H * 0.15) * 2.3,
+	}
 	return G
 }
 
@@ -563,6 +595,32 @@ function dispose(g: Object3D) {
 	})
 }
 
+/** A soft dark blob for the contact shadow: contact sells that the toy stands on something. */
+function contactShadow() {
+	const c = document.createElement('canvas')
+	c.width = c.height = 64
+	const g = c.getContext('2d')
+	if (g) {
+		const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
+		grad.addColorStop(0, INK.shade)
+		grad.addColorStop(0.45, `${INK.shade}99`)
+		grad.addColorStop(1, `${INK.shade}00`)
+		g.fillStyle = grad
+		g.fillRect(0, 0, 64, 64)
+	}
+	const m = new Mesh(
+		new PlaneGeometry(1, 0.62),
+		new MeshBasicMaterial({
+			map: new CanvasTexture(c),
+			transparent: true,
+			depthWrite: false,
+		})
+	)
+	m.rotation.x = -PI / 2
+	m.position.y = -1.05 + 0.002
+	return m
+}
+
 /** keep: hold the last frame so it can be copied into a picture. */
 type Options = { keep?: boolean }
 
@@ -572,6 +630,7 @@ class Stage {
 	camera: PerspectiveCamera
 	U: Uniforms = { uT: { value: 0 }, uW: { value: 0 } }
 	toy?: Toy
+	shadow = contactShadow()
 	constructor(
 		public canvas: HTMLCanvasElement,
 		o: Options
@@ -587,13 +646,19 @@ class Stage {
 		r.shadowMap.enabled = true
 		r.shadowMap.type = PCFSoftShadowMap
 		this.renderer = r
+		// A soft studio room to reflect: the clearcoat picks up window strips like a real vinyl toy.
+		const pm = new PMREMGenerator(r)
+		this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture
+		this.scene.environmentIntensity = 0.5
+		pm.dispose()
+		this.scene.add(this.shadow)
 		this.camera = new PerspectiveCamera(28, 1, 0.1, 50)
 		this.camera.position.set(0, 0.7, 7.6)
 		this.camera.lookAt(0, 0.28, 0)
 		// Intensities are physical since three r155; ×π matches the legacy look this was tuned with.
 		const s = this.scene
-		s.add(new HemisphereLight(C(INK.paper), C(INK.hemiGround), 0.75 * PI))
-		const key = new DirectionalLight(C(INK.keyLight), 1.45 * PI)
+		s.add(new HemisphereLight(C(INK.paper), C(INK.hemiGround), 0.45 * PI))
+		const key = new DirectionalLight(C(INK.keyLight), 1.3 * PI)
 		key.position.set(2.6, 4.2, 3.4)
 		key.castShadow = true
 		key.shadow.mapSize.set(1024, 1024)
@@ -622,6 +687,7 @@ class Stage {
 		}
 		this.toy = build(r, mood, this.U)
 		this.toy.position.y = -1.05
+		this.shadow.scale.setScalar(this.toy.userData.foot)
 		this.scene.add(this.toy)
 	}
 	size(w: number, h: number) {
@@ -634,6 +700,8 @@ class Stage {
 	}
 	destroy() {
 		if (this.toy) dispose(this.toy)
+		dispose(this.shadow)
+		this.scene.environment?.dispose()
 		this.renderer.dispose()
 		this.renderer.forceContextLoss()
 	}
@@ -646,6 +714,7 @@ export class ToyRig implements Rig {
 	private stage: Stage
 	private recipe: Recipe
 	private yaw = { x: 0, v: 0 }
+	private next?: { mood: Mood; at: number }
 	private stop: () => void
 	private resize: ResizeObserver
 
@@ -681,11 +750,17 @@ export class ToyRig implements Rig {
 
 	mood(mood: Mood) {
 		this.body.setMood(mood)
-		this.stage.set(this.recipe, mood)
+		// The new face swaps in while the blink has the eyes shut, so a mood plays as a take, not a snap.
+		if (reducedMotion()) this.stage.set(this.recipe, mood)
+		else this.next = { mood, at: this.body.t + 0.08 }
 	}
 
 	draw(dt: number) {
 		const b = this.body
+		if (this.next && b.t >= this.next.at) {
+			this.stage.set(this.recipe, this.next.mood)
+			this.next = undefined
+		}
 		const toy = this.stage.toy
 		if (!toy) return
 		this.stage.U.uT.value = b.t
@@ -696,8 +771,24 @@ export class ToyRig implements Rig {
 			this.yaw.v += (-40 * (this.yaw.x - b.look.x * 0.35) - 9 * this.yaw.v) * dt
 			this.yaw.x += this.yaw.v * dt
 		}
-		toy.rotation.set(b.look.y * 0.12, this.yaw.x, (-b.lean.x * PI) / 180)
-		for (const e of toy.userData.eyes) e.scale.y = clamp(b.blink, 0.05, 1)
+		// Rocks back on the way up and forward on the way down.
+		toy.rotation.set(
+			b.look.y * 0.12 + b.vy * 0.00018,
+			this.yaw.x,
+			(-b.lean.x * PI) / 180
+		)
+		// The eyes lead the look; the body turns after them.
+		for (const e of toy.userData.eyes) {
+			e.scale.y = clamp(b.blink, 0.05, 1)
+			const home = e.userData.home as Vector3
+			e.position.set(home.x + b.look.x * 0.05, home.y - b.look.y * 0.04, home.z)
+		}
+		const lift = clamp(-b.y / 140, 0, 1)
+		this.stage.shadow.scale.setScalar(
+			toy.userData.foot * b.sx * (1 - 0.4 * lift)
+		)
+		;(this.stage.shadow.material as MeshBasicMaterial).opacity =
+			0.5 * (1 - 0.6 * lift)
 		if (toy.userData.extra)
 			toy.userData.extra.rotation.z = ((-b.extra.x * PI) / 180) * 0.8
 		this.stage.render()
