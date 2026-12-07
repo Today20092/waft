@@ -141,12 +141,18 @@ pub fn pick_directory() -> waft_core::Result<Option<String>> {
 struct CreateArgs<'a> {
     name: &'a str,
     tree_uri: Option<&'a str>,
+    /// An unfinished file from an earlier receive to carry on, by URI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
 struct Created {
     fd: i32,
     uri: String,
+    /// The bytes a carried-on file already holds.
+    #[serde(default)]
+    held: u64,
 }
 
 #[derive(Serialize)]
@@ -227,7 +233,8 @@ pub fn open_received(uri: &str) -> waft_core::Result<()> {
 /// (a SAF tree), neither of which the core can write as a path. Each file is
 /// written unfinished (pending in Downloads, `name.part` in a tree) through a
 /// descriptor, so nothing is staged in app storage, and on close takes its
-/// name, replacing any file there: the core has already decided that.
+/// name, replacing any file there: the core has already decided that. A
+/// receive cut off leaves its file unfinished for the next try to carry on.
 pub struct ReceivedFolder {
     tree: Option<String>,
     open: Arc<std::sync::Mutex<Option<Open>>>,
@@ -297,28 +304,15 @@ impl waft_core::FileSink for ReceivedFolder {
             let args = CreateArgs {
                 name: &path,
                 tree_uri: tree.as_deref(),
+                kept: None,
             };
             Ok(call::<Exists>("receivedExists", args)?.exists)
         })
     }
 
     fn open(&self, path: String) -> waft_core::BoxFuture<waft_core::Result<()>> {
-        self.blocking(move |tree, open| {
-            use std::os::fd::FromRawFd;
-            let args = CreateArgs {
-                name: &path,
-                tree_uri: tree.as_deref(),
-            };
-            let Created { fd, uri } = call("createReceived", args)?;
-            // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
-            let file = unsafe { std::fs::File::from_raw_fd(fd) };
-            *open = Some(Open {
-                file,
-                uri,
-                name: path,
-            });
-            Ok(())
-        })
+        let opened = self.resume(path, None);
+        Box::pin(async move { opened.await.map(drop) })
     }
 
     fn write_chunk(&self, data: Vec<u8>) -> waft_core::BoxFuture<waft_core::Result<()>> {
@@ -347,6 +341,56 @@ impl waft_core::FileSink for ReceivedFolder {
 
     fn finish(&self) -> waft_core::BoxFuture<waft_core::Result<()>> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn can_resume(&self) -> bool {
+        true
+    }
+
+    fn resume(
+        &self,
+        path: String,
+        kept: Option<String>,
+    ) -> waft_core::BoxFuture<waft_core::Result<(u64, String)>> {
+        self.blocking(move |tree, open| {
+            use std::os::fd::FromRawFd;
+            let args = CreateArgs {
+                name: &path,
+                tree_uri: tree.as_deref(),
+                kept: kept.as_deref(),
+            };
+            let Created { fd, uri, held } = call("createReceived", args)?;
+            // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            *open = Some(Open {
+                file,
+                uri: uri.clone(),
+                name: path,
+            });
+            Ok((held, uri))
+        })
+    }
+
+    fn keep(&self) -> waft_core::BoxFuture<waft_core::Result<()>> {
+        // Left unpublished (pending, or `name.part`) for the next try.
+        self.blocking(move |_, open| match open.take() {
+            Some(open) => open.file.sync_all().map_err(|e| CoreError::Storage {
+                reason: e.to_string(),
+            }),
+            None => Ok(()),
+        })
+    }
+
+    fn discard(&self, kept: String) -> waft_core::BoxFuture<waft_core::Result<()>> {
+        self.blocking(move |tree, _| {
+            let args = FinishArgs {
+                uri: &kept,
+                name: "",
+                tree_uri: tree.as_deref(),
+                keep: false,
+            };
+            call::<Saved>("finishReceived", args).map(drop)
+        })
     }
 }
 

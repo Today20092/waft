@@ -29,6 +29,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -87,6 +88,8 @@ class OpenArgs {
 class CreateArgs {
   lateinit var name: String
   var treeUri: String? = null
+  /** An unfinished file from an earlier receive to carry on, by URI. */
+  var kept: String? = null
 }
 
 @InvokeArg
@@ -507,17 +510,21 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /**
    * Creates an unfinished received file and hands Rust a descriptor to write
    * it through: pending in Downloads (hidden until finished), or `name.part`
-   * in a picked folder. Nothing is staged in app storage.
+   * in a picked folder. Nothing is staged in app storage. With `kept`, the
+   * unfinished file an earlier receive left is reopened to append instead,
+   * and `held` says how much it has.
    */
   @Command
   fun createReceived(invoke: Invoke) {
     val args = invoke.parseArgs(CreateArgs::class.java)
     Thread {
       try {
-        val target = create(args)
-        val pfd = activity.contentResolver.openFileDescriptor(target, "w")
-          ?: error("could not open ${args.name}")
+        val (target, pfd) = args.kept?.let { reopen(Uri.parse(it)) } ?: create(args).let { target ->
+          target to (activity.contentResolver.openFileDescriptor(target, "w")
+            ?: error("could not open ${args.name}"))
+        }
         val response = JSObject()
+        response.put("held", pfd.statSize.coerceAtLeast(0))
         response.put("fd", pfd.detachFd())
         response.put("uri", target.toString())
         invoke.resolve(response)
@@ -566,6 +573,29 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject(e.message ?: "could not save ${args.name}")
       }
     }.start()
+  }
+
+  /**
+   * The unfinished file `uri` opened to append, or null when it's gone or its
+   * provider can't append; then it's deleted where it can be, and the file
+   * starts afresh.
+   */
+  private fun reopen(uri: Uri): Pair<Uri, ParcelFileDescriptor>? {
+    val resolver = activity.contentResolver
+    try {
+      val pfd = resolver.openFileDescriptor(uri, "wa")
+      // A pipe or socket has no size to carry on from.
+      if (pfd != null && pfd.statSize >= 0) return uri to pfd
+      pfd?.close()
+    } catch (e: Exception) {}
+    try {
+      when {
+        uri.scheme == "file" -> File(uri.path!!).delete()
+        uri.authority == MediaStore.AUTHORITY -> resolver.delete(uri, null, null)
+        else -> DocumentsContract.deleteDocument(resolver, uri)
+      }
+    } catch (e: Exception) {}
+    return null
   }
 
   private fun create(args: CreateArgs): Uri {

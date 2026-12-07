@@ -57,14 +57,14 @@ impl Target {
     }
 
     /// The folder files land in, which names in it are reserved under.
-    fn folder(&self) -> Option<String> {
+    pub(crate) fn folder(&self) -> Option<String> {
         match self {
             Self::Folder(dir) => Some(dir.to_string_lossy().into_owned()),
             Self::Host { folder, .. } => folder.clone(),
         }
     }
 
-    /// The host's sink, which a browser receive streams into.
+    /// The host's sink, which a receive streams into.
     pub(crate) fn sink(&self) -> Option<&Arc<dyn FileSink>> {
         match self {
             Self::Folder(_) => None,
