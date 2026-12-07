@@ -297,6 +297,9 @@ export function useSender(onExternal?: () => void) {
 		/** Adds dropped items to the selection. */
 		addItems: (more: SendItem[]) =>
 			setItems((current) => [...current, ...more]),
+		/** Takes one item out of the selection. */
+		removeItem: (index: number) =>
+			setItems((current) => current.filter((_, i) => i !== index)),
 		send,
 		sendAgain,
 		shareLink,

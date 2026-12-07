@@ -22,6 +22,13 @@ export const en = {
 	'sendScreen.emptyBody':
 		'Add your phone, your laptop or a friend once. After that, sending takes a tap.',
 	'sendScreen.items': { one: '{count} item', other: '{count} items' },
+	'sendScreen.clear': 'Clear selection',
+	'sendScreen.clearShort': 'Clear',
+	'sendScreen.cleared': 'Selection cleared',
+	'sendScreen.undoClear': 'Undo',
+	'sendScreen.removeItem': 'Remove {name}',
+	'sendScreen.more': '+ {count} more',
+	'sendScreen.showFewer': 'Show fewer',
 	'sendScreen.photos': 'Photos',
 	'sendScreen.files': 'Files',
 	'sendScreen.folder': 'Folder',

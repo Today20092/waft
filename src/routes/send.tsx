@@ -7,7 +7,7 @@ import {
 	LinkIcon,
 } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
@@ -37,6 +37,7 @@ import {
 	DrawerPopup,
 	DrawerTitle,
 } from '@/components/ui/drawer'
+import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
 	type CoreError,
@@ -209,6 +210,51 @@ export function SendPage() {
 	const finish = () => {
 		sender.reset()
 		setPicked([])
+	}
+
+	// A live link or code still serves the old selection: stop it when the selection changes.
+	const stopShares = () => {
+		if (link || code) void sender.stopLink()
+	}
+
+	// Undo after a new selection would mix the old files into it, so a new one retires the toast.
+	const cleared = useRef<string | null>(null)
+	useEffect(() => {
+		if (!items.length || !cleared.current) return
+		toastManager.close(cleared.current)
+		cleared.current = null
+	}, [items])
+
+	/** Empties the selection, with a toast to bring it back. */
+	const clear = () => {
+		const before = { items, picked }
+		stopShares()
+		setUndo(null)
+		finish()
+		const id = toastManager.add({
+			title: t('sendScreen.cleared'),
+			actionProps: {
+				children: t('sendScreen.undoClear'),
+				onClick: () => {
+					if (cleared.current !== id) return
+					cleared.current = null
+					toastManager.close(id)
+					sender.addItems(before.items)
+					setPicked(before.picked)
+				},
+			},
+		})
+		cleared.current = id
+		requestAnimationFrame(() =>
+			document.querySelector<HTMLElement>('[data-pick-files]')?.focus()
+		)
+	}
+
+	/** Takes one item out; the last one out clears the screen like Clear. */
+	const remove = (index: number) => {
+		if (items.length === 1) return clear()
+		stopShares()
+		sender.removeItem(index)
 	}
 
 	/** The files were moved or deleted: a new selection, for the same people. */
@@ -630,6 +676,8 @@ export function SendPage() {
 						})}
 						total={formatFileSize(total)}
 						items={rows}
+						onClear={clear}
+						onRemove={remove}
 					/>
 				)}
 				{targets.length ? (
