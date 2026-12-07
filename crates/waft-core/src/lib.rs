@@ -571,11 +571,7 @@ impl Core {
         if entry.sources.is_empty() {
             return Err(CoreError::invalid("only sent rows can be sent again"));
         }
-        let to = match to {
-            Some(to) => to,
-            None if entry.missed.is_empty() => entry.recipients,
-            None => entry.missed,
-        };
+        let to = to.unwrap_or(entry.send_again_to);
         let (items, missing) = self.inner.still_there(entry.sources).await;
         if items.is_empty() {
             return Err(CoreError::FilesGone);

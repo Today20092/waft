@@ -155,12 +155,16 @@ fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) 
     for entry in sends {
         match entry.outcome {
             TransferOutcome::Completed => {}
-            // A "no" counts as it did when the sender's side ended `Failed`.
-            TransferOutcome::Failed { .. } | TransferOutcome::Declined => {
+            // A "no" and a removed held send count as they did when they ended `Failed`.
+            TransferOutcome::Failed { .. }
+            | TransferOutcome::Declined
+            | TransferOutcome::HeldRemoved => {
                 r.failed = (r.failed + 1).min(MAX_COUNT);
                 continue;
             }
-            TransferOutcome::Cancelled | TransferOutcome::Expired => {
+            TransferOutcome::Cancelled
+            | TransferOutcome::Expired
+            | TransferOutcome::HeldExpired => {
                 continue;
             }
         }
@@ -223,6 +227,7 @@ mod tests {
             saved_to: None,
             peer_name: None,
             missed: Vec::new(),
+            send_again_to: Vec::new(),
         }
     }
 

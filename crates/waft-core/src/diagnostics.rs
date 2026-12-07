@@ -107,6 +107,7 @@ mod tests {
             saved_to: None,
             peer_name: None,
             missed: Vec::new(),
+            send_again_to: Vec::new(),
         }
     }
 

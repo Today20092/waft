@@ -13,7 +13,7 @@ export function moodFor(event: CoreEvent): Mood | null {
 	const outcome = event.data.change.outcome.kind
 	return outcome === 'completed'
 		? 'love'
-		: outcome === 'failed'
+		: outcome === 'failed' || outcome === 'heldRemoved'
 			? 'surprised'
 			: null
 }

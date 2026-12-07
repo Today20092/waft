@@ -580,6 +580,11 @@ export type HistoryEntry_Deserialize = {
 	 *  again sends to. Empty when everyone got it.
 	 */
 	missed?: Recipient[],
+	/**
+	 *  Who Send again goes to by default: whoever missed it, or everyone if
+	 *  nobody did. `Core::resend` without recipients uses it too.
+	 */
+	sendAgainTo?: Recipient[],
 };
 
 export type HistoryEntry_Serialize = {
@@ -609,6 +614,11 @@ export type HistoryEntry_Serialize = {
 	 *  again sends to. Empty when everyone got it.
 	 */
 	missed: Recipient[],
+	/**
+	 *  Who Send again goes to by default: whoever missed it, or everyone if
+	 *  nobody did. `Core::resend` without recipients uses it too.
+	 */
+	sendAgainTo: Recipient[],
 };
 
 /**  What the holder settings show. */
@@ -1393,7 +1403,11 @@ export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } |
  *  recipient said no. A send to several keeps each "no" on its leg as
  *  `RecipientState::Declined`.
  */
-{ kind: "declined" } | { kind: "failed"; error: CoreError };
+{ kind: "declined" } | 
+/**  A held send expired at its holder before it was delivered (ADR 0013). */
+{ kind: "heldExpired" } | 
+/**  The holder removed a held send before it was delivered. */
+{ kind: "heldRemoved" } | { kind: "failed"; error: CoreError };
 
 /**  One Transfer as its events left it. */
 export type TransferStatus = TransferStatus_Serialize | TransferStatus_Deserialize;

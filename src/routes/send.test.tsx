@@ -350,16 +350,10 @@ describe('the Sending screen', () => {
 
 	it.each([
 		['declined', { kind: 'declined' }, /^Declined/],
-		['expired', { kind: 'expired' }, /^Expired: not delivered$/],
+		['expired', { kind: 'heldExpired' }, /^Expired: not delivered$/],
 		[
 			'removed',
-			{
-				kind: 'failed',
-				error: {
-					kind: 'invalidInput',
-					reason: 'Not delivered: the holder removed it',
-				},
-			},
+			{ kind: 'heldRemoved' },
 			/^Not delivered: the holder removed it$/,
 		],
 	])('shows a held send that ended %s', async (_, outcome, words) => {

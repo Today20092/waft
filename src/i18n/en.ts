@@ -79,6 +79,7 @@ export const en = {
 	'sendScreen.asking': 'Asking…',
 	'sendScreen.waitingAccept': 'Waiting for them to accept',
 	'sendScreen.delivered': 'Delivered',
+	'sendScreen.heldRemoved': 'Not delivered: the holder removed it',
 	'sendScreen.declined': 'Declined',
 	'sendScreen.codeDeclined': 'The recipient declined',
 	'sendScreen.sendAgainTo': 'Send again to {name}',

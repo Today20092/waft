@@ -100,6 +100,7 @@ async function receiveFile(
 				savedTo,
 				peerName: null,
 				missed: [],
+				sendAgainTo: [],
 			},
 		],
 	})

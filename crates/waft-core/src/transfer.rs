@@ -205,6 +205,10 @@ pub enum TransferOutcome {
     /// recipient said no. A send to several keeps each "no" on its leg as
     /// `RecipientState::Declined`.
     Declined,
+    /// A held send expired at its holder before it was delivered (ADR 0013).
+    HeldExpired,
+    /// The holder removed a held send before it was delivered.
+    HeldRemoved,
     Failed {
         error: CoreError,
     },

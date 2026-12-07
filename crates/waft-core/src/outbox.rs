@@ -514,10 +514,8 @@ impl Inner {
         let outcome = match outcome {
             HeldOutcome::Delivered => TransferOutcome::Completed,
             HeldOutcome::Declined => TransferOutcome::Declined,
-            HeldOutcome::Expired => TransferOutcome::Expired,
-            HeldOutcome::Removed => TransferOutcome::Failed {
-                error: CoreError::invalid("Not delivered: the holder removed it"),
-            },
+            HeldOutcome::Expired => TransferOutcome::HeldExpired,
+            HeldOutcome::Removed => TransferOutcome::HeldRemoved,
         };
         self.outbox
             .take_held(holder, root, for_device, last, |entry| {

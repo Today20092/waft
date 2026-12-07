@@ -78,10 +78,20 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                                     resend: Some(id),
                                 })
                             }
+                            // Worded as before the end was typed.
+                            (_, TransferOutcome::HeldRemoved) => {
+                                Some(Notification::TransferFailed {
+                                    error: crate::error::CoreError::invalid(
+                                        "Not delivered: the holder removed it",
+                                    ),
+                                    resend: Some(id),
+                                })
+                            }
                             (
                                 _,
                                 TransferOutcome::Cancelled
                                 | TransferOutcome::Expired
+                                | TransferOutcome::HeldExpired
                                 | TransferOutcome::Declined,
                             ) => None,
                         })
