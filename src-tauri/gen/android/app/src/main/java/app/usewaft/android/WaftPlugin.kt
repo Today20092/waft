@@ -1001,7 +1001,15 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     pendingService = null
     PresenceService.remember(activity, args.active)
     try {
-      if (args.active || args.transfer) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
+      when {
+        args.active || args.transfer -> {
+          PresenceService.starting = true
+          ContextCompat.startForegroundService(activity, intent)
+        }
+        // Stopping it before its start has run crashes the app; the service stops itself instead.
+        PresenceService.starting -> ContextCompat.startForegroundService(activity, intent)
+        else -> activity.stopService(intent)
+      }
       invoke.resolve()
     } catch (e: Exception) {
       // Android 12+ refuses to start one from the background: retried on resume.
@@ -1042,6 +1050,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     val intent = pendingService ?: return
     pendingService = null
     try {
+      PresenceService.starting = true
       ContextCompat.startForegroundService(activity, intent)
     } catch (e: Exception) {
       pendingService = intent

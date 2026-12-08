@@ -49,6 +49,13 @@ class PresenceService : Service() {
     transferring = transfer
     if (!transfer) progress = null
     notification = if (transfer) progressNotification(this) else readyNotification()
+    if (!presence && !transfer) {
+      // A stop sent while a start was pending (a send that fails at once): Android still
+      // expects startForeground from that start, so make the call, then stop.
+      val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    }
+    starting = false
     if (!startAs(presence, transfer)) return START_NOT_STICKY
     if (transfer) holdTransferLocks() else releaseTransferLocks()
 
@@ -141,6 +148,13 @@ class PresenceService : Service() {
     const val EXTRA_PRESENCE = "presence"
     const val EXTRA_TRANSFER = "transfer"
     const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
+
+    /**
+     * A `startForegroundService` whose `onStartCommand` hasn't run yet. Stopping the service
+     * then makes Android kill the app (ForegroundServiceDidNotStartInTimeException), so
+     * the plugin sends the stop as an intent instead.
+     */
+    @Volatile var starting = false
 
     private class Progress(val title: String, val body: String, val done: Long, val total: Long)
 
