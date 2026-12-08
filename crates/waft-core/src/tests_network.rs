@@ -4228,6 +4228,8 @@ async fn a_device_that_was_off_catches_up_and_a_removed_one_stops_hearing() {
     drop(core);
     a.core.rename_contact(&s_id, "Sis").unwrap();
     a.core.forget_contact(&t_id).unwrap();
+    c.until(|core| sara_on(core, &s_id, |c| c.name == "Sis"))
+        .await;
     a.core.set_contact_kind(&c_id, ContactKind::Person).unwrap();
     c.until(|core| kind_of(core, &a_id) == Some(ContactKind::Person))
         .await;
