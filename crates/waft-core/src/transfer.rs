@@ -896,6 +896,9 @@ impl Transfers {
             #[cfg(not(target_family = "wasm"))]
             Step::WormholeCode(code) => self.change(id, TransferChange::WormholeCodeReady { code }),
             Step::Saved(saved) => self.history.remember_saved(id, saved),
+            Step::Taken { by, name } => {
+                (self.history).taken(id, recipient, Recipient::Contact { id: by }, name)
+            }
         }
     }
 }
@@ -1174,7 +1177,18 @@ impl Inner {
             match self.carrier(&recipient)? {
                 None => unreachable!("links are handled above"),
                 Some((_, Carrier::Iroh(peer))) => {
-                    self.send_iroh(id, content, &recipient, peer, report).await
+                    let reach = match &recipient {
+                        Recipient::Contact { id } => (self.contacts.get(id))
+                            .map(|c| self.person_reach(&c))
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    if reach.len() > 1 {
+                        self.send_fork(id, content, &recipient, reach, report).await
+                    } else {
+                        self.send_iroh(id, content, &recipient, peer, report, None)
+                            .await
+                    }
                 }
                 #[cfg(not(target_family = "wasm"))]
                 Some((_, Carrier::LocalSend(peer))) => {
@@ -1625,18 +1639,26 @@ impl Inner {
         };
         // The sender gives up by cancelling or going away.
         let left = std::sync::atomic::AtomicBool::new(false);
+        // Another of my person's devices answered this send first (#309).
+        let elsewhere = std::sync::atomic::AtomicBool::new(false);
         let id = &receive.id.clone();
         let gone = async {
             let read = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT).await;
-            // A holder withdrawing a held offer says "done" if it went elsewhere.
-            if held_root.is_some() {
-                let done = matches!(read, Ok(Reply::Done));
-                lock(&self.transfers.withdrawn).insert(id.clone(), done);
+            // A holder withdrawing a held offer says "done" if it went elsewhere,
+            // and so does a sender whose send another of my devices answered.
+            let done = matches!(read, Ok(Reply::Done));
+            if held_root.is_some() || done {
+                let delivered = done && held_root.is_some();
+                lock(&self.transfers.withdrawn).insert(id.clone(), delivered);
             }
+            elsewhere.store(
+                done && held_root.is_none(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             left.store(true, std::sync::atomic::Ordering::Relaxed);
         };
         let (held_at, same_at) = (held_root.as_deref(), same_key.as_deref());
-        let left = &left;
+        let (left, elsewhere) = (&left, &elsewhere);
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
             let asked_drop = approving.is_some();
             if let (Some(sink), Some(tag), Recipient::Contact { id }) = (&sink, approving, &from) {
@@ -1644,8 +1666,10 @@ impl Inner {
             }
             let Some(sink) = sink else {
                 let gone = left.load(std::sync::atomic::Ordering::Relaxed);
-                // A holder that stopped waiting offers it again: no row each time.
-                if held_at.is_some() && gone {
+                // A holder that stopped waiting offers it again: no row each
+                // time. Nor for a send another of my devices took.
+                let taken = elsewhere.load(std::sync::atomic::Ordering::Relaxed);
+                if (held_at.is_some() || taken) && gone {
                     self.history.forget(id);
                 }
                 // A person's no to a Drop folder pauses it; a sender that

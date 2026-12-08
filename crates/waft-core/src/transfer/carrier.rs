@@ -40,6 +40,46 @@ pub(super) enum Step {
     Served,
     /// A receive's items were saved here (`None`: nowhere to reveal).
     Saved(Option<String>),
+    /// A send to a person was answered on this device of theirs (#309).
+    Taken {
+        by: crate::ContactId,
+        name: Option<String>,
+    },
+}
+
+/// The offers of one send to a person's devices (#309): the first device to
+/// answer takes it, and the others' offers are withdrawn.
+pub(super) struct Race(watch::Sender<Option<::iroh::EndpointId>>);
+
+impl Default for Race {
+    fn default() -> Self {
+        Self(watch::channel(None).0)
+    }
+}
+
+impl Race {
+    /// True if `peer` answered first (or already had).
+    pub(super) fn claim(&self, peer: ::iroh::EndpointId) -> bool {
+        let mut won = false;
+        self.0.send_if_modified(|winner| {
+            won = winner.is_none_or(|w| w == peer);
+            let first = winner.is_none();
+            if first {
+                *winner = Some(peer);
+            }
+            first
+        });
+        won
+    }
+
+    pub(super) fn winner(&self) -> Option<::iroh::EndpointId> {
+        *self.0.borrow()
+    }
+
+    /// Resolves once some device answered.
+    pub(super) async fn decided(&self) {
+        let _ = self.0.subscribe().wait_for(Option::is_some).await;
+    }
 }
 
 /// How a leg ended.

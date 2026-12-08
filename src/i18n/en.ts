@@ -229,7 +229,7 @@ export const en = {
 	'outboxScreen.emptyBody':
 		'Sends to contacts who are offline wait here and go out when they come online.',
 	'outboxScreen.waitingOnline': 'Waiting for them to come online',
-	'outboxScreen.waitingAnyDevice': 'Goes to the first one online',
+	'outboxScreen.waitingAnyDevice': 'Asks on their devices once one is online',
 	'handOver.button': 'Hand to {holder}',
 	'handOver.label': 'Hand the send for {name} to {holder}',
 	'handOver.hint':

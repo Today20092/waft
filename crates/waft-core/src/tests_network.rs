@@ -2300,7 +2300,7 @@ async fn only_my_own_devices_send_without_asking() {
     }
 }
 
-/// #129: a send to a person goes to whichever of their devices is online,
+/// #129: a send to a person goes out once one of their devices is online,
 /// not only the one it names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_to_a_person_goes_to_another_of_their_devices() {
@@ -2330,6 +2330,110 @@ async fn a_send_to_a_person_goes_to_another_of_their_devices() {
     assert_eq!(a.downloaded("for-bravo.txt"), b"either");
     p.until(|core| core.outbox().is_empty()).await;
     for d in [a, p] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Bravo's two devices, `a` and `b`, both paired with Papa (`p`), who knows
+/// they are one person's.
+async fn person_with_two_devices() -> (Device, Device, Device) {
+    let (a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let mut p = Device::start("Papa").await;
+    pair(&mut p, &a).await;
+    pair(&mut p, &b).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
+        .await;
+    (a, b, p)
+}
+
+/// #309: a send to a person asks on each of their devices online. The first
+/// to answer takes it there; the other's question goes away, leaving no row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_person_asks_each_device_and_the_first_answer_takes_it() {
+    let (mut a, mut b, mut p) = person_with_two_devices().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let sent = (p.core)
+        .send(
+            vec![p.file("for-bravo.txt", b"one")],
+            vec![Recipient::Contact { id: b_id.clone() }],
+        )
+        .await
+        .unwrap();
+    let (on_a, on_b) = (a.offered().await, b.offered().await);
+    a.core.respond_to_offer(&on_a.id, true).unwrap();
+    assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("for-bravo.txt"), b"one");
+    assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Cancelled);
+    assert!(b.core.questions().offers.is_empty());
+    assert!(b.core.respond_to_offer(&on_b.id, true).is_err());
+    assert!(b.core.history().is_empty(), "no row for a send Alpha took");
+    let transfer = sent.transfer.unwrap();
+    assert_eq!(p.finished(&transfer).await, TransferOutcome::Completed);
+    // One send on Papa's side, recorded as taken by Alpha.
+    assert_eq!(p.core.transfers().len(), 1);
+    let rows = p.core.history();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].recipients, vec![Recipient::Contact { id: a_id }]);
+    assert_eq!(rows[0].peer_name.as_deref(), Some("Alpha"));
+    for d in [a, b, p] {
+        d.core.shutdown().await;
+    }
+}
+
+/// #309: a no on one of the person's devices ends the send on all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_on_one_of_a_persons_devices_ends_the_send_everywhere() {
+    let (mut a, mut b, mut p) = person_with_two_devices().await;
+    let b_id = b.id();
+    let sent = (p.core)
+        .send(
+            vec![p.file("declined.txt", b"no")],
+            vec![Recipient::Contact { id: b_id.clone() }],
+        )
+        .await
+        .unwrap();
+    let (on_a, on_b) = (a.offered().await, b.offered().await);
+    b.core.respond_to_offer(&on_b.id, false).unwrap();
+    assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Declined);
+    assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Cancelled);
+    assert!(a.core.history().is_empty());
+    let transfer = sent.transfer.unwrap();
+    assert_eq!(p.finished(&transfer).await, TransferOutcome::Declined);
+    assert_eq!(p.core.history().len(), 1, "declined once");
+    for d in [a, b, p] {
+        d.core.shutdown().await;
+    }
+}
+
+/// #309: a device of the person's that comes online while the send waits is
+/// asked too, and can take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_device_that_comes_online_is_asked_too() {
+    let (mut a, mut b, mut p) = person_with_two_devices().await;
+    let (a_id, b_id, p_id) = (a.id(), b.id(), p.id());
+    // `a` is away (blocks `p` for a moment), so `p` sees it offline.
+    a.core.set_contact_blocked(&p_id, true).unwrap();
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.online))
+        .await;
+    let sent = (p.core)
+        .send(
+            vec![p.file("late.txt", b"late")],
+            vec![Recipient::Contact { id: b_id.clone() }],
+        )
+        .await
+        .unwrap();
+    let on_b = b.offered().await;
+    a.core.set_contact_blocked(&p_id, false).unwrap();
+    let on_a = a.offered().await;
+    a.core.respond_to_offer(&on_a.id, true).unwrap();
+    assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("late.txt"), b"late");
+    assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Cancelled);
+    let transfer = sent.transfer.unwrap();
+    assert_eq!(p.finished(&transfer).await, TransferOutcome::Completed);
+    for d in [a, b, p] {
         d.core.shutdown().await;
     }
 }
