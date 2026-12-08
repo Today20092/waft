@@ -3,6 +3,7 @@ package app.usewaft.android
 import android.os.Bundle
 import android.view.View
 import androidx.activity.enableEdgeToEdge
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -20,5 +21,13 @@ class MainActivity : TauriActivity() {
       view.setPadding(0, 0, 0, (keyboard - bars).coerceAtLeast(0))
       insets
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    // Waft is open, so a waiting send shows here with its own notification.
+    // The plain "Something is waiting for you" goes, also when the send
+    // behind it was cancelled meanwhile.
+    NotificationManagerCompat.from(this).cancel(WakeService.NOTIFICATION_ID)
   }
 }

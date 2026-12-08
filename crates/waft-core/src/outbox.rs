@@ -28,7 +28,11 @@ use crate::wire::{HeldOutcome, Request};
 use crate::{Inner, net};
 
 const KEY: &str = "outbox";
+const CANCELS_KEY: &str = "outbox-cancels";
 const STALE_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// A cancel is kept this long: past the longest time a holder keeps a send
+/// (30 days), its copy is gone anyway.
+const CANCEL_KEEP_MS: u64 = 31 * 24 * 60 * 60 * 1000;
 /// How often queued entries are looked at for contacts that are online.
 /// Shorter in tests: the paused clock advances slowly while iroh runs, and
 /// tests that wait for a sweep took ~50 s each on Windows.
@@ -154,6 +158,23 @@ pub struct OutboxEntry {
     pub alongside: Option<TransferId>,
 }
 
+/// A cancel for a holder's copy, saved until the holder confirms it, so a
+/// holder that was away when Cancel was pressed doesn't deliver the send
+/// later. Kept after that too, to hear whether the send had already gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PendingCancel {
+    pub holder: String,
+    pub root: String,
+    pub for_device: String,
+    /// The Outbox entry the user cancelled, whose History row says so;
+    /// `None` for a copy dropped because the send went another way.
+    pub entry: Option<OutboxId>,
+    /// The holder confirmed it.
+    #[serde(default)]
+    pub told: bool,
+    pub at_ms: u64,
+}
+
 fn new_entry(
     contact: ContactId,
     items: Vec<SendItem>,
@@ -197,6 +218,10 @@ pub(crate) struct Outbox {
     /// Offers that had their automatic copy tried, so a refusal isn't
     /// tried again on every pass.
     copied_beside: Mutex<HashSet<(TransferId, ContactId)>>,
+    /// Cancels for holders' copies, saved until their holder confirms them.
+    cancels: Mutex<Vec<PendingCancel>>,
+    /// Cancels being told now, so each goes once at a time.
+    telling: Mutex<HashSet<(String, String, String)>>,
 }
 
 impl Outbox {
@@ -224,6 +249,8 @@ impl Outbox {
             }
         }
         drop_folders.outbox_changed(&entries);
+        let mut cancels: Vec<PendingCancel> = load_json(storage.as_ref(), CANCELS_KEY);
+        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS);
         Self {
             storage,
             events,
@@ -234,7 +261,55 @@ impl Outbox {
             hand_now: Mutex::default(),
             to_release: Mutex::new(to_release),
             copied_beside: Mutex::default(),
+            cancels: Mutex::new(cancels),
+            telling: Mutex::default(),
         }
+    }
+
+    pub(crate) fn change_cancels(&self, f: impl FnOnce(&mut Vec<PendingCancel>)) {
+        let mut cancels = lock(&self.cancels);
+        f(&mut cancels);
+        // shortcut: a failed write keeps the cancel in memory only, told until
+        // a restart; the copy then waits for its holder's expiry.
+        let _ = save_json(self.storage.as_ref(), CANCELS_KEY, &*cancels);
+    }
+
+    /// Cancels their holders haven't confirmed yet.
+    pub(crate) fn untold_cancels(&self) -> Vec<PendingCancel> {
+        lock(&self.cancels)
+            .iter()
+            .filter(|c| !c.told)
+            .cloned()
+            .collect()
+    }
+
+    /// The holder confirmed `cancel`.
+    fn cancel_told(&self, cancel: &PendingCancel) {
+        self.change_cancels(|cancels| {
+            for c in cancels.iter_mut().filter(|c| {
+                c.holder == cancel.holder
+                    && c.root == cancel.root
+                    && c.for_device == cancel.for_device
+            }) {
+                c.told = true;
+            }
+        });
+    }
+
+    /// The send a holder kept ended there: removes its cancels, returning one
+    /// if there was.
+    fn take_cancel(&self, holder: &str, root: &str, for_device: &str) -> Option<PendingCancel> {
+        let mut taken = None;
+        self.change_cancels(|cancels| {
+            cancels.retain(|c| {
+                let this = c.holder == holder && c.root == root && c.for_device == for_device;
+                if this {
+                    taken = Some(c.clone());
+                }
+                !this
+            });
+        });
+        taken
     }
 
     pub(crate) fn list(&self) -> Vec<OutboxEntry> {
@@ -707,6 +782,15 @@ impl Inner {
         for_device: &str,
         outcome: HeldOutcome,
     ) -> bool {
+        // Cancelled here: it ended at the holder before the cancel arrived.
+        if let Some(cancel) = self.outbox.take_cancel(holder, root, for_device) {
+            if matches!(outcome, HeldOutcome::Delivered)
+                && let Some(entry) = cancel.entry
+            {
+                self.delivered_before_cancel(&entry);
+            }
+            return true;
+        }
         let entries = self.outbox.list();
         let ours = || entries.iter().filter(|e| e.contact.0 == for_device);
         let held =
@@ -734,18 +818,24 @@ impl Inner {
                 let to = Recipient::Contact {
                     id: entry.contact.clone(),
                 };
-                self.record_held_end(entry.id.clone(), entry.items.clone(), to, outcome);
+                self.record_held_end(entry.id.clone(), entry.items.clone(), to, true, outcome);
             });
         true
     }
 
     /// Cancels an entry in any state: stops its running delivery, or asks
-    /// every holder of it to delete its copy.
-    pub(crate) fn cancel_queued(self: &Arc<Self>, id: &OutboxId) -> Result<()> {
+    /// every holder of it to delete its copy. `by_user`: the user pressed
+    /// Cancel, so History gets a row saying the send was cancelled.
+    pub(crate) fn cancel_queued(self: &Arc<Self>, id: &OutboxId, by_user: bool) -> Result<()> {
         let entry = self.outbox.cancel(id)?;
+        let to = Recipient::Contact {
+            id: entry.contact.clone(),
+        };
         match entry.state {
+            // The running transfer's own end gives History its row.
             OutboxState::Delivering { transfer } => {
                 let _ = self.transfers.cancel(&transfer);
+                return Ok(());
             }
             OutboxState::Held {
                 holder,
@@ -754,14 +844,42 @@ impl Inner {
                 ..
             } => {
                 let holders = std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
+                let row = by_user.then(|| entry.id.clone());
                 for holder in holders.filter_map(|h| net::parse_id(&h.0).ok()) {
-                    self.cancel_held(holder, root.clone(), entry.contact.0.clone());
+                    self.cancel_held_for(
+                        holder,
+                        root.clone(),
+                        entry.contact.0.clone(),
+                        row.clone(),
+                    );
                 }
+                if by_user {
+                    let outcome = TransferOutcome::Cancelled;
+                    self.record_held_end(entry.id, entry.items, to, true, outcome);
+                }
+                return Ok(());
             }
             // The copy's hand-off sees the entry gone and cancels it.
             OutboxState::Queued | OutboxState::Stale | OutboxState::Copying { .. } => {}
         }
+        if by_user {
+            let outcome = TransferOutcome::Cancelled;
+            self.record_held_end(entry.id, entry.items, to, false, outcome);
+        }
         Ok(())
+    }
+
+    /// A send the user cancelled had reached its recipient before the cancel
+    /// arrived: its History row says delivered.
+    fn delivered_before_cancel(&self, entry: &OutboxId) {
+        let Some(row) = self.history.get(&TransferId(entry.0.clone())) else {
+            return;
+        };
+        let Some(to) = row.recipients.into_iter().next() else {
+            return;
+        };
+        let outcome = TransferOutcome::Completed;
+        self.record_held_end(entry.clone(), row.sources, to, true, outcome);
     }
 
     /// Holders to try for `to`, best first (decision 6): the recipient's own,
@@ -1152,7 +1270,7 @@ impl Inner {
 
     pub(crate) fn end_alongside(self: &Arc<Self>, entry: OutboxEntry, answered: bool) {
         if answered {
-            let _ = self.cancel_queued(&entry.id);
+            let _ = self.cancel_queued(&entry.id, false);
             return;
         }
         // Not delivered direct: the copy delivers it, now or once it's held.
@@ -1181,16 +1299,72 @@ impl Inner {
         self.tell_holder(holder, Request::HoldRelease { root, for_device });
     }
 
-    /// Asks a holder to drop a send (cancelled here, or answered directly).
-    // shortcut: a holder unreachable for all the tries keeps the copy until it
-    // expires; queue the cancel like a notice if that matters.
+    /// Asks a holder to drop a send (answered directly, or gone another way).
     pub(crate) fn cancel_held(
         self: &Arc<Self>,
         holder: EndpointId,
         root: String,
         for_device: String,
     ) {
-        self.tell_holder(holder, Request::HoldCancel { root, for_device });
+        self.cancel_held_for(holder, root, for_device, None);
+    }
+
+    /// Asks a holder to drop a send, `entry` if the user cancelled it. The
+    /// cancel is saved and told again until the holder confirms it, also
+    /// after a restart: a holder that was away doesn't deliver it later.
+    fn cancel_held_for(
+        self: &Arc<Self>,
+        holder: EndpointId,
+        root: String,
+        for_device: String,
+        entry: Option<OutboxId>,
+    ) {
+        let cancel = PendingCancel {
+            holder: holder.to_string(),
+            root,
+            for_device,
+            entry,
+            told: false,
+            at_ms: now_ms(),
+        };
+        self.outbox.change_cancels(|cancels| cancels.push(cancel));
+        self.tell_cancels();
+    }
+
+    /// Tells each holder the cancels it hasn't confirmed yet, a few tries
+    /// each; the delivery loop calls this again on presence and its timer.
+    pub(crate) fn tell_cancels(self: &Arc<Self>) {
+        for cancel in self.outbox.untold_cancels() {
+            let key = (
+                cancel.holder.clone(),
+                cancel.root.clone(),
+                cancel.for_device.clone(),
+            );
+            if !lock(&self.outbox.telling).insert(key.clone()) {
+                continue;
+            }
+            let Ok(holder) = net::parse_id(&cancel.holder) else {
+                self.outbox
+                    .take_cancel(&cancel.holder, &cancel.root, &cancel.for_device);
+                lock(&self.outbox.telling).remove(&key);
+                continue;
+            };
+            let inner = self.clone();
+            n0_future::task::spawn(async move {
+                let request = Request::HoldCancel {
+                    root: cancel.root.clone(),
+                    for_device: cancel.for_device.clone(),
+                };
+                for wait in [1, 2, 4, 8, 0] {
+                    if inner.ask(holder, &request).await.is_ok() {
+                        inner.outbox.cancel_told(&cancel);
+                        break;
+                    }
+                    n0_future::time::sleep(Duration::from_secs(wait)).await;
+                }
+                lock(&inner.outbox.telling).remove(&key);
+            });
+        }
     }
 
     /// Sends `request` to a holder, trying again a few times (about 15 s in
@@ -1301,6 +1475,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         if !early && !look {
             continue;
         }
+        this.tell_cancels();
         // A delivery whose end this loop can't have seen (events skipped while
         // lagging, or not started by it) and that no longer runs: History has
         // its outcome if it finished; otherwise it goes back to the queue.

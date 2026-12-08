@@ -1782,14 +1782,17 @@ impl Inner {
         })
     }
 
-    /// A held send ended (ADR 0013): History gets its row, as a send to `to`.
-    /// The row's transfer takes the Outbox entry's id, so the screen that
-    /// followed the entry can follow it to its end.
+    /// An Outbox entry ended without a transfer of its own: a held send
+    /// (ADR 0013, `held`), or one the user cancelled. History gets its row, as
+    /// a send to `to`. The row's transfer takes the entry's id, so the screen
+    /// that followed the entry can follow it to its end, and a later end
+    /// replaces the row.
     pub(crate) fn record_held_end(
         &self,
         entry: OutboxId,
         items: Vec<SendItem>,
         to: Recipient,
+        held: bool,
         outcome: TransferOutcome,
     ) {
         let id = TransferId(entry.0);
@@ -1811,13 +1814,15 @@ impl Inner {
                 recipients: vec![to.clone()],
             },
         );
-        self.transfers.change(
-            &id,
-            TransferChange::Route {
-                recipient: to,
-                route: Route::Held,
-            },
-        );
+        if held {
+            self.transfers.change(
+                &id,
+                TransferChange::Route {
+                    recipient: to,
+                    route: Route::Held,
+                },
+            );
+        }
         self.transfers
             .change(&id, TransferChange::Finished { outcome });
     }

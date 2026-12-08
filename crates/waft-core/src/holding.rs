@@ -190,6 +190,7 @@ impl Inner {
                 && h.from_device == conn.remote_id().to_string()
         });
         if theirs {
+            self.held.mark_cancelled(&root, &for_device);
             let _ = self.held.end(Which::For(&root, &for_device), None).await;
         }
         let _ = wire::write(&mut send, &Reply::Done).await;
@@ -286,7 +287,7 @@ impl Inner {
                     })
                     .await;
                 match why {
-                    Some(Withdrawn::Delivered) => return false,
+                    Some(Withdrawn::Delivered | Withdrawn::Cancelled) => return false,
                     // Once only: a target online that can't take it doesn't loop.
                     Some(Withdrawn::TargetBack) => {
                         (again, back) = (true, true);
@@ -319,13 +320,17 @@ impl Inner {
     }
 
     /// Resolves when an offer of `held` still waiting for its answer should be
-    /// taken back (#164): another holder delivered it, or, for an offer to
-    /// another device (`other`), the device it is for came online.
+    /// taken back (#164): its sender cancelled it, another holder delivered
+    /// it, or, for an offer to another device (`other`), the device it is for
+    /// came online.
     async fn withdraw_when(&self, held: &HeldSend, other: bool) -> Withdrawn {
         let target = ContactId(held.for_device.clone());
         loop {
             n0_future::time::sleep(WITHDRAW_CHECK).await;
             if self.held.header(&held.id, &held.for_device).is_none() {
+                if self.held.take_cancelled(&held.id, &held.for_device) {
+                    return Withdrawn::Cancelled;
+                }
                 return Withdrawn::Delivered;
             }
             if other && self.contacts.get(&target).is_some_and(|c| c.online) {

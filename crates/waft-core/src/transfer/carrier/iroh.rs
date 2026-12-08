@@ -975,7 +975,8 @@ impl Inner {
         let answer = tokio::select! {
             a = wire::read_within(&mut recv, ANSWER_WAIT) => a.map_err(receiver_stopped)?,
             why = withdraw => {
-                // Ends the recipient's prompt; "done" tells it the send was delivered.
+                // Ends the recipient's prompt; "done" tells it the send was
+                // delivered. A cancelled one just ends: nothing was delivered.
                 if why == Withdrawn::Delivered {
                     let _ = wire::write(&mut send, &Reply::Done).await;
                 }
@@ -1015,6 +1016,8 @@ impl Inner {
 pub(crate) enum Withdrawn {
     /// Delivered elsewhere, by another holder.
     Delivered,
+    /// Its sender cancelled it.
+    Cancelled,
     /// The device it is for came online, and is offered it instead.
     TargetBack,
 }

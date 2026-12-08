@@ -496,10 +496,10 @@ impl Core {
     }
 
     /// Removes an entry, cancelling its delivery if one is running, and
-    /// asking its holders to delete held copies.
+    /// asking its holders to delete held copies. History gets a cancelled row.
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
-        self.inner.cancel_queued(id)
+        self.inner.cancel_queued(id, true)
     }
 
     /// Hands one send to my own holder now (ADR 0013, "take sends right

@@ -296,8 +296,11 @@ impl History {
         }
     }
 
+    /// Adds a row on top, replacing an earlier row of the same transfer (a
+    /// cancelled send that turned out delivered).
     fn push(&self, entry: HistoryEntry) {
         let mut entries = lock(&self.entries);
+        entries.retain(|e| e.id != entry.id);
         entries.insert(0, entry);
         entries.truncate(MAX_ENTRIES);
         // shortcut: a failed write keeps the entry in memory only; it is lost on

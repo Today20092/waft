@@ -243,6 +243,11 @@ export const en = {
 	'outboxScreen.sendingSoon': 'Sending now',
 	'outboxScreen.stale': 'Waited a week. Still send?',
 	'outboxScreen.keepTrying': 'Keep trying',
+	'outboxScreen.discardWaiting':
+		"{name} hasn't got it yet. Discard and it won't be sent.",
+	'outboxScreen.discardHeld':
+		"{name} hasn't got it yet. Discard and {holder} deletes its copy, also if it's offline now.",
+	'outboxScreen.discardSending': 'It is sending now. Discard stops it.',
 	'outboxScreen.held': 'Held on {holder}: delivers when {name} is online',
 	'outboxScreen.heldTwice':
 		'Held on {holder} and {other}: delivers when {name} is online',
