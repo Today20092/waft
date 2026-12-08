@@ -261,6 +261,8 @@ mod defender {
 
     /// If this process is the elevated helper, adds the rule and exits before
     /// any of the app starts. It only ever allows its own program.
+    // The elevated helper is never an update's relaunch: `ask_to_allow` starts it.
+    #[allow(clippy::disallowed_methods)]
     pub fn exit_if_helper() {
         if std::env::args_os().nth(1).is_some_and(|a| a == ALLOW_ARG) {
             let done = std::env::current_exe()

@@ -279,6 +279,24 @@ mod desktop {
             self.relaunched_hidden.unwrap_or(started_hidden)
         }
 
+        /// This launch's own arguments (`[0]` is the program). The only reader
+        /// of `std::env::args` (clippy.toml): a relaunch after an update gets
+        /// the first launch's arguments again, such as a file from "Send with
+        /// Waft" that must not be picked again, so it keeps the program alone.
+        #[allow(clippy::disallowed_methods)]
+        pub fn launch_args(&self) -> Vec<String> {
+            self.own_args(std::env::args())
+        }
+
+        fn own_args(&self, args: impl Iterator<Item = String>) -> Vec<String> {
+            let keep = if self.relaunched_hidden.is_some() {
+                1
+            } else {
+                usize::MAX
+            };
+            args.take(keep).collect()
+        }
+
         pub(super) fn info(&self) -> Option<UpdateInfo> {
             lock(&self.info).clone()
         }
@@ -817,11 +835,15 @@ mod desktop {
             std::fs::write(dir.join("update-attempt.json"), stale).unwrap();
             let relaunched = Updates::load("0.9.1".into(), &dir, dir.join("cache"));
             assert!(!relaunched.start_hidden(true));
+            // Nor a file the first launch was opened with ("Send with Waft").
+            let first = ["waft.exe", "C:\\tax-return.pdf"].map(String::from);
+            assert_eq!(relaunched.own_args(first.clone().into_iter()), ["waft.exe"]);
             // A quit-time install didn't relaunch: the launch flag decides.
             let quit = r#"{"version":"0.9.1","tries":1,"hidden":false,"relaunch":false}"#;
             std::fs::write(dir.join("update-attempt.json"), quit).unwrap();
             let later = Updates::load("0.9.1".into(), &dir, dir.join("cache"));
             assert!(later.start_hidden(true));
+            assert_eq!(later.own_args(first.clone().into_iter()), first);
             let _ = std::fs::remove_dir_all(dir);
         }
     }

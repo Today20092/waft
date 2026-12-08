@@ -723,13 +723,6 @@ pub fn run() {
         })
         .setup(move |app| {
             builder.mount_events(app);
-            #[cfg(desktop)]
-            if let Ok(cwd) = std::env::current_dir() {
-                external::open_paths(
-                    app.handle(),
-                    external::paths_from_args(std::env::args(), &cwd),
-                );
-            }
             let separate = separate_dir.is_some();
             let data_dir = match separate_dir {
                 Some(dir) => dir,
@@ -746,12 +739,16 @@ pub fn run() {
                     &data_dir,
                     cache_dir,
                 );
+                let args = updates.launch_args();
                 // The window starts hidden (tauri.conf.json) so a login launch,
                 // or a relaunch after an update installed from the tray, stays there.
                 if let Some(window) = app.get_webview_window("main")
-                    && !updates.start_hidden(autostart::started_hidden())
+                    && !updates.start_hidden(autostart::started_hidden(&args))
                 {
                     let _ = window.show();
+                }
+                if let Ok(cwd) = std::env::current_dir() {
+                    external::open_paths(app.handle(), external::paths_from_args(args, &cwd));
                 }
                 app.manage(updates);
             }

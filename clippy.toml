@@ -1,1 +1,5 @@
 allow-unwrap-in-tests = true
+disallowed-methods = [
+	{ path = "std::env::args", reason = "a relaunch after an update repeats the first launch's arguments (an old \"Send with Waft\" file, `--hidden`): read them with `Updates::launch_args` in src-tauri/src/updater.rs" },
+	{ path = "std::env::args_os", reason = "a relaunch after an update repeats the first launch's arguments (an old \"Send with Waft\" file, `--hidden`): read them with `Updates::launch_args` in src-tauri/src/updater.rs" },
+]
