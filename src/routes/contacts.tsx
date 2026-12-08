@@ -36,13 +36,6 @@ export function presenceLabel(d: Contact, t: T): string {
 	return t('contacts.lastSeen', { when: timeAgo(d.lastSeenMs) })
 }
 
-/** A row's status line: presence and trust, whichever apply. */
-export function contactStatus(d: Contact, t: T): string {
-	return [presenceLabel(d, t), d.trusted && t('contacts.acceptsAutomatically')]
-		.filter(Boolean)
-		.join(' · ')
-}
-
 /** Favourites first, then online, then by name. */
 function sortContacts(contacts: Contact[]): Contact[] {
 	return [...contacts]
@@ -87,7 +80,7 @@ export function ContactsPage({
 
 	const row = (d: Contact): ContactRow => ({
 		contact: toFace(d),
-		status: contactStatus(d, t),
+		status: presenceLabel(d, t),
 		onClick: () => setOpenId(d.id),
 	})
 
@@ -395,13 +388,6 @@ export function ContactDetailPage({
 						on: device.favorite,
 						onChange: (on) =>
 							void client.setContactFavorite(device.id, on).catch(fail),
-					},
-					{
-						kind: 'toggle',
-						label: t('contacts.acceptWithoutAsking'),
-						on: device.trusted,
-						onChange: (on) =>
-							void client.setContactTrusted(device.id, on).catch(fail),
 					},
 					// The browser picks its folder per session (Receive screen).
 					...(IS_TAURI

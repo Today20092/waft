@@ -10,7 +10,6 @@ const contact = (id: string, name: string, kind: 'myDevice' | 'person') => ({
 	id,
 	name,
 	kind,
-	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
 	online: true,

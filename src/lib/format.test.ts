@@ -126,7 +126,6 @@ describe('toFace', () => {
 		seals: true,
 		holds: false,
 		holdsForContacts: false,
-		trusted: false,
 		blocked: false,
 		pairedAtMs: 0,
 		online: true,

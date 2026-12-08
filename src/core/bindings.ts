@@ -19,7 +19,6 @@ export const commands = {
 	requestLink: (options?: InvokeOptions) => __TAURI_INVOKE<RequestLink | null>("request_link", undefined, options),
 	renameContact: (id: ContactId, name: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("rename_contact", { id, name }, options)),
 	clearContactNickname: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_contact_nickname", { id }, options)),
-	setContactTrusted: (id: ContactId, trusted: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_trusted", { id, trusted }, options)),
 	setContactSaveDir: (id: ContactId, dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_save_dir", { id, dir }, options)),
 	setContactFavorite: (id: ContactId, favorite: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_favorite", { id, favorite }, options)),
 	setContactKind: (id: ContactId, kind: ContactKind, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_kind", { id, kind }, options)),
@@ -178,8 +177,6 @@ export type Contact_Deserialize = {
 	id: ContactId,
 	name: string,
 	kind: ContactKind,
-	/**  Trusted contacts can send without a prompt. */
-	trusted: boolean,
 	/**  Blocked contacts can't reach this device; they stay listed so the block sticks. */
 	blocked: boolean,
 	pairedAtMs: number,
@@ -227,8 +224,6 @@ export type Contact_Serialize = {
 	id: ContactId,
 	name: string,
 	kind: ContactKind,
-	/**  Trusted contacts can send without a prompt. */
-	trusted: boolean,
 	/**  Blocked contacts can't reach this device; they stay listed so the block sticks. */
 	blocked: boolean,
 	pairedAtMs: number,

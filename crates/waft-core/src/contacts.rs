@@ -59,8 +59,6 @@ pub struct Contact {
     pub id: ContactId,
     pub name: String,
     pub kind: ContactKind,
-    /// Trusted contacts can send without a prompt.
-    pub trusted: bool,
     /// Blocked contacts can't reach this device; they stay listed so the block sticks.
     pub blocked: bool,
     pub paired_at_ms: u64,
@@ -115,7 +113,7 @@ pub struct Contact {
     #[specta(skip)]
     pub push_id: Option<String>,
     /// When a person here or on another of my devices last changed what syncs
-    /// (ADR 0017): added, nickname, trusted or blocked.
+    /// (ADR 0017): added, nickname or blocked.
     #[serde(default)]
     #[specta(skip)]
     pub changed_ms: u64,
@@ -136,7 +134,6 @@ impl Contact {
             own_name: name.clone(),
             name,
             kind: ContactKind::Person,
-            trusted: false,
             blocked: false,
             paired_at_ms: now_ms(),
             online: false,
@@ -228,13 +225,6 @@ impl Contacts {
         })
     }
 
-    pub(crate) fn set_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
-        self.update(id, |c| {
-            c.trusted = trusted;
-            c.touch();
-        })
-    }
-
     pub(crate) fn set_save_dir(&self, id: &ContactId, dir: Option<String>) -> Result<()> {
         if dir.as_ref().is_some_and(|d| d.trim().is_empty()) {
             return Err(CoreError::invalid("save folder is empty"));
@@ -252,7 +242,6 @@ impl Contacts {
             c.blocked = blocked;
             c.touch();
             if blocked {
-                c.trusted = false;
                 c.online = false;
                 c.accepted_drop_folders.clear();
             }
@@ -711,7 +700,6 @@ mod tests {
             id: ContactId(id.into()),
             name: format!("Device {id}"),
             kind: ContactKind::Person,
-            trusted: true,
             blocked: false,
             paired_at_ms: 1,
             online: true,
@@ -739,6 +727,14 @@ mod tests {
         let c = Contacts::load(storage.clone(), EventBus::new());
         c.upsert(contact("a")).unwrap();
         (c, storage)
+    }
+
+    #[test]
+    fn a_contact_trusted_before_contacts_always_ask_still_loads() {
+        let mut old = serde_json::to_value(contact("a")).unwrap();
+        old["trusted"] = serde_json::Value::Bool(true);
+        let loaded: Contact = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded, contact("a"));
     }
 
     #[test]
@@ -782,12 +778,12 @@ mod tests {
     }
 
     #[test]
-    fn blocking_revokes_trust() {
+    fn blocking_takes_a_contact_offline() {
         let (c, _) = contacts();
         let id = ContactId("a".into());
         c.set_blocked(&id, true).unwrap();
         let a = c.get(&id).unwrap();
-        assert!(a.blocked && !a.trusted);
+        assert!(a.blocked && !a.online);
     }
 
     #[test]

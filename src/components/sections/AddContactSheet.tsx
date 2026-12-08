@@ -31,7 +31,6 @@ import { InviteField } from './InviteField'
 import { NearbyFallback } from './NearbyFallback'
 import { VerificationSheet } from './PairRequestSheet'
 import { Segmented } from './Segmented'
-import { SettingsList } from './SettingsList'
 import { ShareLink } from './ShareLink'
 import { StatusNotice } from './StatusNotice'
 import { Waiting } from './Waiting'
@@ -58,8 +57,6 @@ export function AddContactSheet({
 	const [invite, setInvite] = useState<InviteLink | null>(null)
 	// Set when a fallback button opened a tab, so its focus doesn't vanish.
 	const [focusTab, setFocusTab] = useState(false)
-	const trustDevice = (id: string, on: boolean) =>
-		client.setContactTrusted(id, on)
 
 	// Joining needs the host window open; open it while the sheet is up.
 	useEffect(() => {
@@ -84,7 +81,7 @@ export function AddContactSheet({
 
 	// A device that appears while the sheet is open is the one just added. The
 	// snapshot waits for the list to load, or every loaded contact would look new
-	// (and, with `mine`, be trusted).
+	// (and, with `mine`, become my device).
 	useEffect(() => {
 		if (!open || !contacts) return
 		if (!known.current) {
@@ -95,10 +92,7 @@ export function AddContactSheet({
 		if (!fresh) return
 		known.current.add(fresh.id)
 		setAdded(fresh.id)
-		if (mine) {
-			void client.setContactKind(fresh.id, 'myDevice').catch(() => {})
-			void client.setContactTrusted(fresh.id, true).catch(() => {})
-		}
+		if (mine) void client.setContactKind(fresh.id, 'myDevice').catch(() => {})
 	}, [open, contacts, mine, client])
 
 	const addedDevice = devices.find((d) => d.id === added)
@@ -165,22 +159,9 @@ export function AddContactSheet({
 				</DrawerHeader>
 				<DrawerPanel className="flex flex-col gap-4">
 					{addedDevice ? (
-						<>
-							<div className="flex justify-center py-2">
-								<ContactFace contact={toFace(addedDevice)} size={80} />
-							</div>
-							<SettingsList
-								rows={[
-									{
-										kind: 'toggle',
-										label: t('contacts.acceptWithoutAsking'),
-										on: addedDevice.trusted,
-										onChange: (on) =>
-											void trustDevice(addedDevice.id, on).catch(() => {}),
-									},
-								]}
-							/>
-						</>
+						<div className="flex justify-center py-2">
+							<ContactFace contact={toFace(addedDevice)} size={80} />
+						</div>
 					) : mine ? (
 						qr
 					) : (
