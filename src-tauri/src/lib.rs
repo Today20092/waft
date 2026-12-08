@@ -95,6 +95,12 @@ fn request_link(core: CoreState<'_>) -> Option<RequestLink> {
 
 #[tauri::command]
 #[specta::specta]
+fn stop_request_link(core: CoreState<'_>) {
+    core.stop_request_link()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn rename_contact(core: CoreState<'_>, id: ContactId, name: String) -> Result<()> {
     core.rename_contact(&id, &name)
 }
@@ -510,6 +516,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             create_invite_link,
             create_request_link,
             request_link,
+            stop_request_link,
             rename_contact,
             clear_contact_nickname,
             set_contact_save_dir,

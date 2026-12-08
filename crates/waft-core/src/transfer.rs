@@ -474,6 +474,11 @@ impl Transfers {
         self.open_requests().last().map(|(_, link)| link.clone())
     }
 
+    /// Closes every open request link; sends already under way finish.
+    pub(crate) fn stop_request_links(&self) {
+        lock(&self.requests).clear();
+    }
+
     fn undo_window(&self) -> Duration {
         #[cfg(test)]
         return *lock(&self.undo_window);

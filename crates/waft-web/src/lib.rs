@@ -397,6 +397,10 @@ impl WaftCore {
                 "create_invite_link" => settle(core.create_invite_link().await),
                 "create_request_link" => settle(core.create_request_link().await),
                 "request_link" => settle(Ok(core.request_link())),
+                "stop_request_link" => {
+                    core.stop_request_link();
+                    settle(Ok(()))
+                }
                 "rename_contact" => settle(core.rename_contact(
                     &from_js::<ContactId>(arg("id"))?,
                     &from_js::<String>(arg("name"))?,

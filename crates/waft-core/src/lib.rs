@@ -379,6 +379,11 @@ impl Core {
         self.inner.transfers.request_link()
     }
 
+    /// Stops request links before they expire: new sends to them are refused.
+    pub fn stop_request_link(&self) {
+        self.inner.transfers.stop_request_links()
+    }
+
     /// Answers a `pairRequest`: accept (the codes match) or decline.
     pub fn respond_to_pair_request(&self, id: &PairRequestId, accept: bool) -> Result<()> {
         let _rt = self.rt();
