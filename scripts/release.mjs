@@ -13,7 +13,7 @@ const read = (path) => readFileSync(path, 'utf8')
 const COPIES = {
 	'Cargo.toml': /(\[workspace\.package\][^[]*?\bversion = ")([^"]*)/g,
 	'Cargo.lock':
-		/(name = "(?:waft|waft-core|waft-web)"\r?\nversion = ")([^"]*)/g,
+		/(name = "(?:waft|waft-core|waft-holder|waft-web)"\r?\nversion = ")([^"]*)/g,
 }
 
 function check() {

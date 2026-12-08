@@ -33,6 +33,7 @@ step cargo fmt --all --check
 step cargo clippy --workspace --all-targets -- -D warnings
 step cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings
 step cargo test -p waft-core
+step cargo test -p waft-holder
 step cargo test -p waft
 step pnpm bindings
 step git diff --exit-code src/core/bindings.ts

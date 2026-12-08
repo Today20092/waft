@@ -25,6 +25,8 @@ pub(crate) struct TestPlatform {
     sunk: Arc<Mutex<Sunk>>,
     /// Whether a VPN takes the local network, as Android reports.
     vpn: std::sync::atomic::AtomicBool,
+    /// No screen, as the headless holder (issue #295).
+    headless: std::sync::atomic::AtomicBool,
     /// When set, the next item read waits for it: an import that takes a while.
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// The push ID this device gives Contacts, as Android with Play Services would.
@@ -207,6 +209,7 @@ impl TestPlatform {
             notes: Mutex::default(),
             sunk: Arc::default(),
             vpn: Default::default(),
+            headless: Default::default(),
             gate: Mutex::default(),
             push: Mutex::default(),
             wakes: Mutex::default(),
@@ -227,6 +230,10 @@ impl Platform for TestPlatform {
 
     fn device_kind(&self) -> DeviceKind {
         self.kind
+    }
+
+    fn headless(&self) -> bool {
+        self.headless.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn load_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
@@ -4746,6 +4753,78 @@ async fn my_desktop_holds_sends_for_my_phone_while_it_is_off() {
     h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Completed);
     for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The headless holder (issue #295): nobody answers on it, so a pairing by
+/// its short code is refused, while one through its own invite link pairs and
+/// asks to join My devices. Confirmed on the phone, it holds the phone's send
+/// for the offline laptop and delivers it when the laptop is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_holder_pairs_only_by_its_link_and_holds_for_my_devices() {
+    let platform = TestPlatform::new("Holder", DeviceKind::Computer);
+    platform
+        .headless
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let h = Device::open(platform, Arc::default()).await;
+    holds(&h, true, false);
+    let h_id = h.id();
+
+    let mut stranger = Device::start("Mallory").await;
+    let invite = h.core.create_invite_link().await.unwrap();
+    let addr = h.core.inner.node.endpoint.addr();
+    let joiner = stranger.core.inner.clone();
+    let joining = joiner.pair_with(addr, Some(invite.code.replace('-', "")), Flow::Code);
+    let confirm = async {
+        let mine = stranger.pair_request().await;
+        // The holder's refusal may already have dropped the request.
+        let _ = stranger.core.respond_to_pair_request(&mine.id, true);
+    };
+    let (joined, ()) = tokio::join!(joining, confirm);
+    assert!(joined.is_err(), "{joined:?}");
+    assert!(h.core.contacts().is_empty());
+    assert!(h.core.questions().pair_requests.is_empty());
+
+    let mut phone = Device::start_as("Phone", DeviceKind::Phone).await;
+    let invite = h.core.create_invite_link().await.unwrap();
+    phone.core.pair_by_link(&invite.url).await.unwrap();
+    let p_id = phone.id();
+    phone
+        .until(|core| {
+            contact_of(core, &h_id).and_then(|c| c.my_device_request)
+                == Some(MyDeviceRequest::Received)
+        })
+        .await;
+    phone
+        .core
+        .set_contact_kind(&h_id, ContactKind::MyDevice)
+        .unwrap();
+    h.until(|core| kind_of(core, &p_id) == Some(ContactKind::MyDevice))
+        .await;
+    phone
+        .until(|core| {
+            contact_of(core, &h_id).is_some_and(|c| c.kind == ContactKind::MyDevice && c.holds)
+        })
+        .await;
+
+    let laptop = Device::start("Laptop").await;
+    pair(&mut phone, &laptop).await;
+    make_mine(&phone, &laptop).await;
+    let l_id = laptop.id();
+    laptop.core.shutdown().await;
+    seen_offline(&phone, &l_id).await;
+
+    let body = b"held on the headless holder";
+    let entry = send_held(&mut phone, &l_id, "away.txt", body).await;
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    let mut laptop = laptop.restart().await;
+    let got = laptop.incoming().await;
+    assert_eq!(laptop.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(laptop.downloaded("away.txt"), body);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(held_ended(&phone, &l_id).await, TransferOutcome::Completed);
+    for d in [phone, laptop, h, stranger] {
         d.core.shutdown().await;
     }
 }

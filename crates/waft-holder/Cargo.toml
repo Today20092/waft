@@ -1,0 +1,24 @@
+[package]
+name = "waft-holder"
+description = "Waft with no screen: holds sealed sends for its owner's devices on an always-on machine (ADR 0013)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+waft-core = { path = "../waft-core" }
+# Free space for the holding limit (already in the tree through the shell).
+fs4 = "0.13"
+log = "0.4"
+serde.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
+toml = "1"
+# Only for its `log` feature, so the core's tracing reaches the logger.
+tracing = { version = "0.1", features = ["log"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

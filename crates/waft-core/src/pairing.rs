@@ -593,6 +593,12 @@ impl Inner {
             if let Err(err) = self.add_paired(peer, conn.clone(), profile, false) {
                 log::warn!("couldn't save the paired device: {err}");
                 conn.close(1u32.into(), b"pairing failed");
+            } else if self.platform.headless() {
+                // Only a link pairing gets here; its device confirms on its own screen.
+                let id = crate::contacts::ContactId(peer.to_string());
+                if let Err(err) = self.ask_my_device(&id) {
+                    log::warn!("couldn't ask the paired device to join My devices: {err}");
+                }
             }
         }
     }
@@ -634,7 +640,11 @@ impl Inner {
         };
         let id = request.id.clone();
         let mine = async {
-            let accepted = !must_answer || self.pairing.ask(request).await;
+            let accepted = if incoming && self.platform.headless() {
+                flow == Flow::Link
+            } else {
+                !must_answer || self.pairing.ask(request).await
+            };
             if let Some(waiting) = waiting
                 && accepted
                 && !heard.load(Ordering::Relaxed)

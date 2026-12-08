@@ -23,7 +23,9 @@ const entry = (name, version) =>
 // Only Waft's crates follow the version, not a dependency with a similar name.
 const lock = (version) =>
 	[
-		...['waft', 'waft-core', 'waft-web'].map((name) => entry(name, version)),
+		...['waft', 'waft-core', 'waft-holder', 'waft-web'].map((name) =>
+			entry(name, version)
+		),
 		entry('waft-bindgen', '9.9.9'),
 	].join('')
 

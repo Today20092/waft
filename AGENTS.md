@@ -18,6 +18,7 @@ Other threads share this checkout: leave `main` to them (no stash, pull, reset o
   - `transfer` is the state machine; `transfer/content` imports what a send offers, `transfer/carrier` holds one adapter per protocol (iroh, `localsend`, `wormhole`; ADR 0009) and `transfer/target` decides where received files land.
   - `net` holds the iroh endpoint, `wire` and `control` the `waft/control/1` protocol, `platform` the `Platform` and `Storage` seams, `text` the cleaning of names that come from peers, `seal` the encryption of sealed sends (ADR 0012).
   - Behaviour tests live mostly in `tests_network.rs`: two or three Cores over loopback.
+- `crates/waft-holder`: `waft-holder`, the core with no screen on an always-on machine, holding for its owner's My devices (ADR 0013). Its `Platform` says `headless`, so the core accepts only pairings through its own invite link. `cargo test -p waft-holder`.
 - `crates/waft-web`: wasm-bindgen wrapper of the core for the browser, plus the browser adapters.
 - `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters.
 - `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`, never `@tauri-apps/*` (`pnpm lint` enforces it in `src/routes` and `src/components`).

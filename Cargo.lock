@@ -7382,6 +7382,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "waft-holder"
+version = "0.10.0-rc.4"
+dependencies = [
+ "fs4",
+ "log",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "waft-core",
+]
+
+[[package]]
 name = "waft-web"
 version = "0.10.0-rc.4"
 dependencies = [
