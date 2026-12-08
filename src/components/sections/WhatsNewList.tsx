@@ -1,11 +1,6 @@
+import { useTranslation } from '@/i18n'
+import type { ReleaseNotes } from '@/lib/release-notes'
 import { cn } from '@/lib/utils'
-
-export interface ReleaseNotes {
-	version: string
-	date: Date
-	prerelease: boolean
-	notes: string[]
-}
 
 /**
  * The "What's new" bullets of recent releases, newest first. The one this
@@ -19,6 +14,7 @@ export function WhatsNewList({
 	releases: ReleaseNotes[]
 	current: string
 }) {
+	const { t } = useTranslation()
 	return (
 		<ol className="flex flex-col gap-6">
 			{releases.map((r) => {
@@ -36,12 +32,12 @@ export function WhatsNewList({
 							</h3>
 							{mine && (
 								<span className="rounded-full bg-primary/10 px-2 py-0.5 font-medium text-primary text-xs">
-									You have this
+									{t('whatsNew.youHaveThis')}
 								</span>
 							)}
 							{r.prerelease && (
 								<span className="text-muted-foreground text-xs">
-									Preview
+									{t('whatsNew.preview')}
 								</span>
 							)}
 							<time

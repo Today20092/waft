@@ -1,6 +1,14 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WhatsNewProvider } from '@/components/sections/WhatsNewSheet'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
@@ -85,15 +93,30 @@ async function openSettings(
 	render(
 		<CoreProvider client={client}>
 			<ToastProvider>
-				<MemoryRouter>
-					<SettingsPage />
-				</MemoryRouter>
+				<WhatsNewProvider>
+					<MemoryRouter>
+						<SettingsPage />
+					</MemoryRouter>
+				</WhatsNewProvider>
 			</ToastProvider>
 		</CoreProvider>
 	)
 	await settle()
 	return { checkForUpdate, installUpdate, setOpenAtLogin, patchSettings }
 }
+
+describe('Settings → What’s new', () => {
+	afterEach(() => vi.unstubAllGlobals())
+
+	it('opens the sheet with the release notes', async () => {
+		const fetch = vi.fn(async () => Response.json([]))
+		vi.stubGlobal('fetch', fetch)
+		await openSettings(null)
+		fireEvent.click(screen.getByRole('button', { name: /What's new/ }))
+		await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+		expect(screen.getByRole('dialog', { name: "What's new" })).not.toBeNull()
+	})
+})
 
 describe('Settings updates', () => {
 	afterEach(() => {

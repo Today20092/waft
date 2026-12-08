@@ -3,7 +3,11 @@
 // before the next deploy. A release's user-facing notes are the "- " bullets under a
 // "## What's new" heading in its body; the rest is for developers. No astro: imports here,
 // so `node --test` and client scripts can use this file too.
+import { parseNotes } from '../../../src/lib/release-notes.ts'
 import { site } from './site.ts'
+
+// The app's What's new sheet reads release notes with the same parser.
+export { parseNotes }
 
 export type Platform = 'windows' | 'macos' | 'linux' | 'android'
 
@@ -23,15 +27,6 @@ export interface Release {
 	notes: string[]
 	/** Direct file URL per platform; missing when the release has no such file. */
 	downloads: Partial<Record<Platform, string>>
-}
-
-export function parseNotes(body: string): string[] {
-	const section =
-		body.split(/^## /m).find((part) => /^What.s new\b/i.test(part)) ?? ''
-	return section
-		.split(/\r?\n/)
-		.filter((line) => line.startsWith('- '))
-		.map((line) => line.slice(2).trim())
 }
 
 export interface GitHubRelease {

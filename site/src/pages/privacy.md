@@ -48,7 +48,7 @@ To wake Waft when a contact sends you something, Google delivers an empty signal
 
 ## Updates
 
-The desktop app checks GitHub for a newer version when you open Settings. GitHub sees that request as it would any download.
+The desktop app checks GitHub for a newer version when you open Settings. When you open What's new, the app asks GitHub for the notes of recent releases. GitHub sees these requests as it would any download.
 
 ## This website
 

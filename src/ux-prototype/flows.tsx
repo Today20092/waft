@@ -39,10 +39,7 @@ import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { Waiting } from '@/components/sections/Waiting'
-import {
-	type ReleaseNotes,
-	WhatsNewList,
-} from '@/components/sections/WhatsNewList'
+import { WhatsNewList } from '@/components/sections/WhatsNewList'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -51,6 +48,7 @@ import {
 	type WaftlingHandle,
 } from '@/components/waftling/Waftling'
 import type { Contact as CoreContact, OutboxEntry } from '@/core'
+import type { ReleaseNotes } from '@/lib/release-notes'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
 
 export interface State {
@@ -458,7 +456,7 @@ const whatsNewFlow: Flow = {
 			screen: (
 				<div className="relative h-full">
 					{sendIdle}
-					<div className="absolute inset-x-3 bottom-20 flex items-center justify-between gap-2 rounded-lg border bg-popover px-3.5 py-3 text-popover-foreground text-sm shadow-lg/5 @3xl:right-4 @3xl:bottom-4 @3xl:left-auto @3xl:w-80">
+					<div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2 rounded-lg border bg-popover px-3.5 py-3 text-popover-foreground text-sm shadow-lg/5 @3xl:inset-x-auto @3xl:left-1/2 @3xl:w-80 @3xl:-translate-x-1/2">
 						<span className="font-medium">Waft updated to 0.10.0-rc.4</span>
 						<span className={buttonVariants({ size: 'xs' })}>What’s new</span>
 					</div>
