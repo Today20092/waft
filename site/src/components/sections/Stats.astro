@@ -17,6 +17,7 @@ const groups = [
 			['transfers-week', 'In the last 7 days'],
 			['transfers-total', 'So far'],
 			['relay', 'Needed a relay'],
+			['held', 'Delivered by a holder'],
 		],
 	},
 	{
@@ -111,6 +112,7 @@ const charts = [
 		transfers: { week: number; failedWeek: number; total: number }
 		bytes: { week: number; total: number }
 		relayShare: { transfers: number | null; bytes: number | null }
+		delivery?: { declined: number; failedNetwork: number; held: number; heldUnreachable: number; stale: number }
 		downloads: { github: number | null; play: number | null }
 		websiteVisitorsWeek: number | null
 		stars: number | null
@@ -220,10 +222,20 @@ const charts = [
 			.then((s) => {
 				set('users-daily', count.format(sum(s.users.daily)), split(s.users.daily))
 				set('users-weekly', count.format(sum(s.users.weekly)), split(s.users.weekly))
+				const d = s.delivery
+				// Why some didn't finish, when the API says (newer apps report it).
+				const why = [
+					d?.failedNetwork && `${count.format(d.failedNetwork)} couldn't connect`,
+					d?.declined && `${count.format(d.declined)} declined`,
+				]
+					.filter(Boolean)
+					.join(', ')
 				set(
 					'transfers-week',
 					count.format(s.transfers.week),
-					s.transfers.failedWeek ? `${count.format(s.transfers.failedWeek)} didn't finish` : '',
+					s.transfers.failedWeek
+						? `${count.format(s.transfers.failedWeek)} didn't finish${why ? ` (${why})` : ''}`
+						: '',
 				)
 				set('transfers-total', count.format(s.transfers.total))
 				set('bytes-week', size(s.bytes.week))
@@ -232,6 +244,16 @@ const charts = [
 					'relay',
 					s.relayShare.transfers === null ? null : percent.format(s.relayShare.transfers),
 					s.relayShare.bytes === null ? '' : `${percent.format(s.relayShare.bytes)} of the data`,
+				)
+				set(
+					'held',
+					d ? count.format(d.held) : null,
+					[
+						d?.heldUnreachable && `${count.format(d.heldUnreachable)} because the contact couldn't be reached`,
+						d?.stale && `${count.format(d.stale)} still waiting after 7 days`,
+					]
+						.filter(Boolean)
+						.join(' · '),
 				)
 				const downloads = (s.downloads.github ?? 0) + (s.downloads.play ?? 0)
 				set(

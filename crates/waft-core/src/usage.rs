@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::CoreError;
 use crate::diagnostics::Method;
 use crate::history::HistoryEntry;
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::transfer::{Direction, TransferOutcome};
+use crate::transfer::{Direction, Route, TransferOutcome};
 
 const KEY: &str = "usage";
 const DAY_MS: u64 = 86_400_000;
@@ -29,11 +30,23 @@ pub struct UsageReport {
     pub ok: u32,
     /// Sends that failed. Cancelled and expired ones count as neither.
     pub failed: u32,
+    /// Of `failed`, sends every recipient said no to.
+    pub declined: u32,
+    /// Of `failed`, sends that ended with a network error: couldn't connect,
+    /// no answer, or the connection broke.
+    pub failed_network: u32,
     /// Completed sends by how they connected.
     pub direct: u32,
     pub relay: u32,
     pub localsend: u32,
     pub wormhole: u32,
+    /// Completed sends a holder delivered (ADR 0013); not in `direct`.
+    pub held: u32,
+    /// Sends handed to a holder because this device couldn't reach a contact
+    /// that showed online (#162).
+    pub held_unreachable: u32,
+    /// Queued sends that waited 7 days without being delivered.
+    pub stale: u32,
     /// Bytes of completed sends, rounded to the nearest 10 MiB.
     pub bytes_direct: u64,
     pub bytes_relay: u64,
@@ -48,6 +61,9 @@ struct State {
     last_week: Option<u64>,
     /// Sends that finished after this are counted; 0 until consent starts it.
     since_ms: u64,
+    /// Outbox events since the last report, which History doesn't keep.
+    held_unreachable: u32,
+    stale: u32,
 }
 
 pub(crate) struct Usage {
@@ -94,12 +110,37 @@ impl Usage {
         } else {
             state.since_ms
         };
-        report(
+        let mut r = report(
             entries,
             since,
             now_ms,
             state.last_week != Some(week(now_ms)),
-        )
+        );
+        add_events(&mut r, &state);
+        r
+    }
+
+    /// A send went to a holder because its online contact couldn't be reached.
+    pub(crate) fn count_held_unreachable(&self) {
+        self.count(|s| s.held_unreachable = (s.held_unreachable + 1).min(MAX_COUNT));
+    }
+
+    /// `n` queued sends just went stale.
+    pub(crate) fn count_stale(&self, n: u32) {
+        if n > 0 {
+            self.count(|s| s.stale = (s.stale + n).min(MAX_COUNT));
+        }
+    }
+
+    fn count(&self, add: impl FnOnce(&mut State)) {
+        let mut state = lock(&self.state);
+        // Nothing counts before consent starts counting.
+        if state.since_ms == 0 {
+            return;
+        }
+        add(&mut state);
+        // shortcut: a failed write loses this event; the count is best effort.
+        let _ = save_json(self.storage.as_ref(), KEY, &*state);
     }
 
     /// Today's count, once per UTC day and only when `allowed`. Taking it
@@ -124,22 +165,29 @@ impl Usage {
         // Allowed before this module kept state: start counting now instead
         // of reporting the whole History.
         let first = state.since_ms == 0;
-        let report = report(
+        let mut report = report(
             entries,
             state.since_ms,
             now_ms,
             state.last_week != Some(week(now_ms)),
         );
+        add_events(&mut report, &state);
         let next = State {
             last_day: Some(day(now_ms)),
             last_week: Some(week(now_ms)),
             since_ms: now_ms,
+            ..State::default()
         };
         // A count that can't be recorded isn't sent, so it can't repeat.
         save_json(self.storage.as_ref(), KEY, &next).ok()?;
         *state = next;
         (!first).then_some(report)
     }
+}
+
+fn add_events(r: &mut UsageReport, state: &State) {
+    r.held_unreachable = state.held_unreachable;
+    r.stale = state.stale;
 }
 
 /// Counts sends that finished in `(since_ms, now_ms]`.
@@ -160,6 +208,16 @@ fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) 
             | TransferOutcome::Declined
             | TransferOutcome::HeldRemoved => {
                 r.failed = (r.failed + 1).min(MAX_COUNT);
+                let why = match &entry.outcome {
+                    TransferOutcome::Declined => Some(&mut r.declined),
+                    TransferOutcome::Failed {
+                        error: CoreError::Network { .. },
+                    } => Some(&mut r.failed_network),
+                    _ => None,
+                };
+                if let Some(why) = why {
+                    *why = (*why + 1).min(MAX_COUNT);
+                }
                 continue;
             }
             TransferOutcome::Cancelled
@@ -171,6 +229,8 @@ fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) 
         r.ok = (r.ok + 1).min(MAX_COUNT);
         let method = Method::of(entry);
         let count = match method {
+            // A held send's bytes stay in `bytes_direct`: they didn't cross a relay.
+            _ if entry.route == Some(Route::Held) => &mut r.held,
             Method::Direct => &mut r.direct,
             Method::Relay => &mut r.relay,
             Method::LocalSend => &mut r.localsend,
@@ -193,10 +253,9 @@ fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CoreError;
     use crate::contacts::ContactId;
     use crate::platform::MemoryStorage;
-    use crate::transfer::{ItemSummary, Recipient, Route, TransferId};
+    use crate::transfer::{ItemSummary, Recipient, TransferId};
 
     const MIB: u64 = 1024 * 1024;
     /// A Monday, 2026-11-30, at noon UTC.
@@ -287,6 +346,7 @@ mod tests {
                 // 14 + 2 MiB and 16 MiB each round to 20 MiB.
                 bytes_direct: 20 * MIB,
                 bytes_relay: 20 * MIB,
+                ..UsageReport::default()
             }
         );
         assert_eq!(round_bytes(4 * MIB), 0);
@@ -346,7 +406,40 @@ mod tests {
         let json = serde_json::to_string(&UsageReport::default()).unwrap();
         assert_eq!(
             json,
-            r#"{"new_week":false,"ok":0,"failed":0,"direct":0,"relay":0,"localsend":0,"wormhole":0,"bytes_direct":0,"bytes_relay":0}"#
+            r#"{"new_week":false,"ok":0,"failed":0,"declined":0,"failed_network":0,"direct":0,"relay":0,"localsend":0,"wormhole":0,"held":0,"held_unreachable":0,"stale":0,"bytes_direct":0,"bytes_relay":0}"#
         );
+    }
+
+    #[test]
+    fn says_why_sends_failed_and_counts_held_ones_apart() {
+        let send = |outcome| entry(Direction::Send, Route::Direct, outcome, MIB, MONDAY);
+        let network = TransferOutcome::Failed {
+            error: CoreError::network("couldn't connect to the device"),
+        };
+        let entries = vec![
+            send(TransferOutcome::Declined),
+            send(network),
+            send(TransferOutcome::HeldRemoved),
+            sent(Route::Held, 14 * MIB, MONDAY),
+        ];
+        let r = report(&entries, MONDAY - 1, MONDAY, false);
+        assert_eq!((r.failed, r.declined, r.failed_network), (3, 1, 1));
+        assert_eq!((r.ok, r.held, r.direct), (1, 1, 0));
+        assert_eq!((r.bytes_direct, r.bytes_relay), (10 * MIB, 0));
+    }
+
+    #[test]
+    fn outbox_events_count_once_and_only_with_consent() {
+        let u = usage();
+        u.count_held_unreachable();
+        u.count_stale(2);
+        assert_eq!(u.preview(&[], MONDAY).stale, 0, "before consent");
+        u.start(MONDAY);
+        u.count_held_unreachable();
+        u.count_stale(2);
+        let r = u.take(&[], true, MONDAY + 1).expect("a count");
+        assert_eq!((r.held_unreachable, r.stale), (1, 2));
+        let next = u.take(&[], true, MONDAY + DAY_MS).expect("next day");
+        assert_eq!((next.held_unreachable, next.stale), (0, 0));
     }
 }

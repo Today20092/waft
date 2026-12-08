@@ -40,3 +40,14 @@ The owner settled these on 2026-12-03 with the feature spec; they shipped in #90
 10. Public live stats at usewaft.app/stats from the Worker, cached hourly: daily/weekly users per platform, transfers this week and total, data moved (GB) this week and total, relay share (transfers and GB), total downloads (GitHub release assets + Play), website visitors, GitHub stars. Play installs via the Play Developer Reporting API with a service account you create; if that API can't work, a hand-maintained number with a note.
 11. Cloudflare Web Analytics on usewaft.app including /receive: verify it's on and collecting; enable it if not.
 12. Defaults: core records recent error codes and daily counts and persists them itself; the Tauri shell does the HTTP send (add the smallest client needed); English strings in the existing i18n files.
+
+## Addendum: why sends don't go straight through (2026-12-08)
+
+The count showed whether sends finished, but not why some didn't, so trouble connecting directly was invisible: a send that can't connect waits in the Outbox, goes to a Holder or goes Stale, and none of those was counted. The count now adds five numbers, still counts only:
+
+- `declined` and `failed_network` (couldn't connect, no answer, connection broke): both are part of `failed`, so `failed` keeps its meaning and older numbers stay comparable.
+- `held`: completed sends a Holder delivered. Before this they were counted as `direct`.
+- `held_unreachable`: sends handed to a Holder because the contact showed online but this device couldn't reach it (ADR 0013, #162).
+- `stale`: queued sends that waited 7 days.
+
+The first three come from History; the last two are Outbox events, which the core counts as they happen, only after consent. Older apps leave the fields out and the Worker stores 0. The "What's sent" sheet, usewaft.app/stats and the privacy page show them.

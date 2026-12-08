@@ -495,17 +495,24 @@ impl Outbox {
         })
     }
 
-    /// Marks entries stale after 7 days and returns the queued ones for `online` contacts.
-    fn due(&self, online: &[ContactId]) -> Vec<OutboxEntry> {
+    /// Marks entries stale after 7 days; returns how many just went stale.
+    fn mark_stale(&self) -> u32 {
         let now = now_ms();
+        let mut n = 0;
         let _ = self.change(|entries| {
             for e in entries.iter_mut() {
                 if e.state == OutboxState::Queued && now >= e.waiting_since_ms + STALE_AFTER_MS {
                     e.state = OutboxState::Stale;
+                    n += 1;
                 }
             }
             Ok(())
         });
+        n
+    }
+
+    /// The queued entries for `online` contacts; call `mark_stale` first.
+    fn due(&self, online: &[ContactId]) -> Vec<OutboxEntry> {
         // A copy still going to a holder goes direct too: direct wins.
         self.list()
             .into_iter()
@@ -973,6 +980,9 @@ impl Inner {
             }
             return Ok(());
         }
+        if to.online {
+            self.usage.count_held_unreachable();
+        }
         if taken.len() > 1 {
             for (h, _) in &taken {
                 let copies = taken
@@ -1427,6 +1437,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             })
             .collect();
         let reachable: Vec<ContactId> = reach.keys().cloned().collect();
+        this.usage.count_stale(this.outbox.mark_stale());
         for entry in this.outbox.due(&reachable) {
             // A no or Pause stopped its Drop folder: kept until it resumes.
             if (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id)) {
@@ -2046,6 +2057,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        assert_eq!(outbox.mark_stale(), 1);
+        assert_eq!(outbox.mark_stale(), 0, "counted once");
         assert!(outbox.due(std::slice::from_ref(&c)).is_empty());
         assert_eq!(outbox.list()[0].state, OutboxState::Stale);
         outbox.keep(&entry.id).unwrap();

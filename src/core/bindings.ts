@@ -1640,11 +1640,27 @@ export type UsageReport = {
 	ok: number,
 	/**  Sends that failed. Cancelled and expired ones count as neither. */
 	failed: number,
+	/**  Of `failed`, sends every recipient said no to. */
+	declined: number,
+	/**
+	 *  Of `failed`, sends that ended with a network error: couldn't connect,
+	 *  no answer, or the connection broke.
+	 */
+	failed_network: number,
 	/**  Completed sends by how they connected. */
 	direct: number,
 	relay: number,
 	localsend: number,
 	wormhole: number,
+	/**  Completed sends a holder delivered (ADR 0013); not in `direct`. */
+	held: number,
+	/**
+	 *  Sends handed to a holder because this device couldn't reach a contact
+	 *  that showed online (#162).
+	 */
+	held_unreachable: number,
+	/**  Queued sends that waited 7 days without being delivered. */
+	stale: number,
 	/**  Bytes of completed sends, rounded to the nearest 10 MiB. */
 	bytes_direct: number,
 	bytes_relay: number,

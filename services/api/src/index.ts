@@ -146,13 +146,17 @@ async function ping(request: Request, env: Env) {
 	const parsed = parsePing(await readJson(request, 2_000))
 	if (!parsed.ok) return json({ error: parsed.error }, 400)
 	const p = parsed.value
+	const d = p.delivery
 	await env.DB.prepare(
-		`INSERT INTO daily (day, platform, version, devices, new_week, ok, failed, direct, relay, localsend, wormhole, bytes_direct, bytes_relay)
-		 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+		`INSERT INTO daily (day, platform, version, devices, new_week, ok, failed, direct, relay, localsend, wormhole, bytes_direct, bytes_relay,
+		                    declined, failed_network, held, held_unreachable, stale)
+		 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
 		 ON CONFLICT (day, platform, version) DO UPDATE SET
 		   devices = devices + 1, new_week = new_week + ?4, ok = ok + ?5, failed = failed + ?6,
 		   direct = direct + ?7, relay = relay + ?8, localsend = localsend + ?9, wormhole = wormhole + ?10,
-		   bytes_direct = bytes_direct + ?11, bytes_relay = bytes_relay + ?12`
+		   bytes_direct = bytes_direct + ?11, bytes_relay = bytes_relay + ?12,
+		   declined = declined + ?13, failed_network = failed_network + ?14, held = held + ?15,
+		   held_unreachable = held_unreachable + ?16, stale = stale + ?17`
 	)
 		.bind(
 			dayOf(new Date()),
@@ -166,7 +170,12 @@ async function ping(request: Request, env: Env) {
 			p.localsend,
 			p.wormhole,
 			p.bytesDirect,
-			p.bytesRelay
+			p.bytesRelay,
+			d.declined,
+			d.failed_network,
+			d.held,
+			d.held_unreachable,
+			d.stale
 		)
 		.run()
 	return json({ ok: true })
@@ -233,7 +242,10 @@ async function computeStats(env: Env) {
 		).bind(week.from, week.to),
 		env.DB.prepare(
 			`SELECT SUM(ok) AS ok, SUM(failed) AS failed, SUM(direct) AS direct, SUM(relay) AS relay,
-			        TOTAL(bytes_direct) AS bd, TOTAL(bytes_relay) AS br FROM daily WHERE day BETWEEN ? AND ?`
+			        TOTAL(bytes_direct) AS bd, TOTAL(bytes_relay) AS br,
+			        SUM(declined) AS declined, SUM(failed_network) AS failed_network, SUM(held) AS held,
+			        SUM(held_unreachable) AS held_unreachable, SUM(stale) AS stale
+			 FROM daily WHERE day BETWEEN ? AND ?`
 		).bind(sevenDaysAgo, yesterday),
 		env.DB.prepare(
 			'SELECT SUM(ok) AS ok, TOTAL(bytes_direct) + TOTAL(bytes_relay) AS bytes FROM daily'
@@ -274,6 +286,15 @@ async function computeStats(env: Env) {
 			week: r.ok ?? 0,
 			failedWeek: r.failed ?? 0,
 			total: t.ok ?? 0,
+		},
+		// Why sends didn't go straight through, last 7 days. `declined` and `failedNetwork`
+		// are part of `failedWeek`; `held` sends are part of `week`.
+		delivery: {
+			declined: r.declined ?? 0,
+			failedNetwork: r.failed_network ?? 0,
+			held: r.held ?? 0,
+			heldUnreachable: r.held_unreachable ?? 0,
+			stale: r.stale ?? 0,
 		},
 		bytes: { week: bytesWeek, total: t.bytes ?? 0 },
 		relayShare: {
