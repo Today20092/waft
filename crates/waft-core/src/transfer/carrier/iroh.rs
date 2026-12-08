@@ -204,6 +204,8 @@ impl Inner {
         let race = Race::default();
         let mut events = self.events.subscribe();
         let mut offered = std::collections::HashSet::new();
+        // A link dropped mid-offer (one replaced just after pairing) is asked once more.
+        let mut redialed = std::collections::HashSet::new();
         let mut legs = n0_future::FuturesUnordered::new();
         let mut ended: Option<Ended> = None;
         loop {
@@ -212,8 +214,8 @@ impl Inner {
                     // The device named is offered as a one-device send is.
                     let online = i == 0
                         || (self.contacts.get(device)).is_some_and(|c| c.online && !c.blocked);
-                    // shortcut: a device is offered once; one that failed
-                    // isn't asked again if it comes back during the send.
+                    // shortcut: a device is offered once more at most; one that
+                    // failed isn't asked again if it comes back during the send.
                     if !online || !offered.insert(device.clone()) {
                         continue;
                     }
@@ -247,6 +249,15 @@ impl Inner {
                         })
                         .await;
                         return end;
+                    }
+                    let device = ContactId(peer.to_string());
+                    if race.winner().is_none()
+                        && matches!(end, Err(End::Unreachable(_)))
+                        && (self.contacts.get(&device)).is_some_and(|c| c.online)
+                        && redialed.insert(device.clone())
+                    {
+                        offered.remove(&device);
+                        continue;
                     }
                     // Done with this device: blocking it no longer touches the send.
                     self.transfers.remove_peer(id, &peer.to_string());

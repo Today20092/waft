@@ -494,6 +494,15 @@ impl Device {
         });
     }
 
+    /// The offer this device is asking about now, read from its questions:
+    /// unlike [`Self::offered`], one a busy event stream dropped still counts.
+    pub(crate) async fn asked(&self) -> IncomingOffer {
+        self.until(|core| core.questions().offers.iter().any(|o| !o.declined))
+            .await;
+        let offers = self.core.questions().offers;
+        offers.into_iter().find(|o| !o.declined).unwrap()
+    }
+
     /// The next offer this device is asked about. Answer offers from this,
     /// not [`Self::incoming`]: `Started` comes before an offer takes an answer.
     pub(crate) async fn offered(&mut self) -> IncomingOffer {
@@ -2346,16 +2355,13 @@ async fn person_with_two_devices() -> (Device, Device, Device) {
     let (a_id, b_id) = (a.id(), b.id());
     p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
         .await;
-    // Every link up, so a send reaches both devices at once on a slow runner.
-    let p_id = p.id();
-    let on = |id: &ContactId| {
-        let id = id.clone();
-        move |core: &Core| contact_of(core, &id).is_some_and(|c| c.online)
-    };
-    p.until(on(&a_id)).await;
-    p.until(on(&b_id)).await;
-    a.until(on(&p_id)).await;
-    b.until(on(&p_id)).await;
+    // Both links up on Papa's side, so a send asks both devices at once.
+    p.until(|core| {
+        [&a_id, &b_id]
+            .iter()
+            .all(|id| contact_of(core, id).is_some_and(|c| c.online))
+    })
+    .await;
     (a, b, p)
 }
 
@@ -2372,14 +2378,20 @@ async fn a_send_to_a_person_asks_each_device_and_the_first_answer_takes_it() {
         )
         .await
         .unwrap();
-    let (on_a, on_b) = (a.offered().await, b.offered().await);
+    // Read from state: the two waits leave one event stream unread a while.
+    let (on_a, on_b) = (a.asked().await, b.asked().await);
     a.core.respond_to_offer(&on_a.id, true).unwrap();
     assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("for-bravo.txt"), b"one");
     assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Cancelled);
     assert!(b.core.questions().offers.is_empty());
     assert!(b.core.respond_to_offer(&on_b.id, true).is_err());
-    assert!(b.core.history().is_empty(), "no row for a send Alpha took");
+    // A link dropped mid-offer may leave a cancelled row; the offer Alpha took leaves none.
+    let rows = b.core.history();
+    assert!(
+        rows.iter().all(|r| r.id != on_b.id),
+        "a row for a send Alpha took: {rows:?}"
+    );
     let transfer = sent.transfer.unwrap();
     assert_eq!(p.finished(&transfer).await, TransferOutcome::Completed);
     // One send on Papa's side, recorded as taken by Alpha.
@@ -2398,6 +2410,12 @@ async fn a_send_to_a_person_asks_each_device_and_the_first_answer_takes_it() {
 async fn a_no_on_one_of_a_persons_devices_ends_the_send_everywhere() {
     let (mut a, mut b, mut p) = person_with_two_devices().await;
     let b_id = b.id();
+    eprintln!(
+        "DBG a={} b={} p={}",
+        a.core.inner.node.endpoint.id().fmt_short(),
+        b.core.inner.node.endpoint.id().fmt_short(),
+        p.core.inner.node.endpoint.id().fmt_short()
+    );
     let sent = (p.core)
         .send(
             vec![p.file("declined.txt", b"no")],
@@ -2405,7 +2423,8 @@ async fn a_no_on_one_of_a_persons_devices_ends_the_send_everywhere() {
         )
         .await
         .unwrap();
-    let (on_a, on_b) = (a.offered().await, b.offered().await);
+    // Read from state: the two waits leave one event stream unread a while.
+    let (on_a, on_b) = (a.asked().await, b.asked().await);
     b.core.respond_to_offer(&on_b.id, false).unwrap();
     assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Declined);
     assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Cancelled);
