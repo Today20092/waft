@@ -280,7 +280,7 @@ mod desktop {
         }
 
         /// This launch's own arguments (`[0]` is the program). The only reader
-        /// of `std::env::args` (clippy.toml): a relaunch after an update gets
+        /// of `std::env::args` (src-tauri/clippy.toml): a relaunch after an update gets
         /// the first launch's arguments again, such as a file from "Send with
         /// Waft" that must not be picked again, so it keeps the program alone.
         #[allow(clippy::disallowed_methods)]
