@@ -156,6 +156,9 @@ pub(crate) struct Contacts {
     links: Mutex<HashMap<EndpointId, (Connection, bool)>>,
     /// Wakes presence to dial contacts now (start-up, network change).
     pub(crate) wake: Arc<Notify>,
+    /// Wakes presence to redial a contact whose link just closed, keeping the
+    /// others' backoff.
+    redial: Arc<Notify>,
 }
 
 impl Contacts {
@@ -172,6 +175,7 @@ impl Contacts {
             list: Mutex::new(list),
             links: Mutex::new(HashMap::new()),
             wake: Arc::new(Notify::new()),
+            redial: Arc::new(Notify::new()),
         }
     }
 
@@ -345,6 +349,8 @@ impl Contacts {
             c.route = None;
             c.last_seen_ms = Some(now_ms());
         });
+        // A dropped link (a blip, the peer restarting) comes back now, not on the next tick.
+        self.redial.notify_one();
     }
 
     /// Every live control connection, one per online contact.
@@ -609,7 +615,10 @@ impl Inner {
 /// Keeps a control connection to every contact that is reachable, so presence
 /// and sends use a warm route.
 pub(crate) async fn run_presence(inner: Weak<Inner>) {
-    let Some(wake) = inner.upgrade().map(|i| i.contacts.wake.clone()) else {
+    let Some((wake, redial)) = inner
+        .upgrade()
+        .map(|i| (i.contacts.wake.clone(), i.contacts.redial.clone()))
+    else {
         return;
     };
     let dialing = Arc::new(Mutex::new(std::collections::HashSet::new()));
@@ -657,6 +666,7 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
             () = sleep(PRESENCE_EVERY) => {}
             // A network change or unblock: everyone may be reachable again.
             () = wake.notified() => lock(&backoff).clear(),
+            () = redial.notified() => {}
         }
     }
 }

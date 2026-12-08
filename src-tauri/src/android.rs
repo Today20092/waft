@@ -579,6 +579,13 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
     foreground: jni::sys::jboolean,
 ) {
     FOREGROUND.store(foreground != 0, Ordering::Relaxed);
+    // Back on screen after a doze: refresh the network and redial contacts now,
+    // so presence is current within a dial, not the next tick or a long backoff.
+    if foreground != 0
+        && let Some(core) = CORE.get().cloned()
+    {
+        tauri::async_runtime::spawn(async move { core.network_changed().await });
+    }
 }
 
 /// Whether a VPN routes the Wi-Fi's subnet (or everything) through itself,
