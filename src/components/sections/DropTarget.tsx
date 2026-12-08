@@ -15,11 +15,13 @@ export function DropTarget({
 	dragging,
 	onFiles,
 	onFolder,
+	onText,
 }: {
 	compact?: boolean
 	dragging?: boolean
 	onFiles?: () => void
 	onFolder?: () => void
+	onText?: () => void
 }) {
 	const { t } = useTranslation()
 	return (
@@ -73,6 +75,11 @@ export function DropTarget({
 				<Button size="sm" variant="outline" onClick={onFolder}>
 					{t('sendScreen.folder')}
 				</Button>
+				{onText && (
+					<Button size="sm" variant="outline" onClick={onText}>
+						{t('sendScreen.text')}
+					</Button>
+				)}
 			</div>
 		</motion.section>
 	)

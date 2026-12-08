@@ -142,6 +142,7 @@ mod tests {
         let items = vec![ItemSummary {
             name: "a".into(),
             size: 10,
+            text: None,
         }];
         event(
             id,

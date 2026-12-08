@@ -2,6 +2,7 @@ import { CaretRightIcon } from '@phosphor-icons/react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { CopyButton } from '@/components/sections/CopyButton'
 import {
 	type HistoryEntry,
 	HistoryList,
@@ -15,6 +16,7 @@ import {
 	DrawerDescription,
 	DrawerFooter,
 	DrawerHeader,
+	DrawerPanel,
 	DrawerPopup,
 	DrawerTitle,
 } from '@/components/ui/drawer'
@@ -93,6 +95,10 @@ const missedBySomeone = (rec: HistoryRecord) =>
 	rec.sources.length > 0 &&
 	(rec.missed.length > 0 || rec.outcome.kind === 'failed')
 
+/** A text send's words (#142): its one item's text, when it came with it. */
+const textOf = (rec: { items: { text?: string | null }[] }) =>
+	rec.items.length === 1 ? rec.items[0]?.text : null
+
 /** Who a transfer was with, as a face. */
 function peerOf(
 	record: { recipients: Recipient[]; peerName?: string | null },
@@ -132,6 +138,14 @@ export function HistoryPage() {
 	const open = records?.find((r) => r.id === openId)
 	const canResend = !!open?.sources.length
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
+	const openText = open && textOf(open)
+
+	const copy = (text: string) =>
+		navigator.clipboard.writeText(text).then(
+			() => toastManager.add({ title: t('contacts.add.copied') }),
+			() =>
+				toastManager.add({ title: t('shareLink.copyFailed'), type: 'error' })
+		)
 
 	const act = (run: () => Promise<unknown>) => {
 		setOpenId(null)
@@ -219,6 +233,13 @@ export function HistoryPage() {
 							? `${percent(next.done, next.total)}%`
 							: t('sendScreen.asking')
 			} else if (missedBySomeone(rec)) entry.action = sendAgainAction
+			const text = rec.direction === 'receive' ? textOf(rec) : null
+			if (text && !entry.action)
+				entry.action = {
+					label: t('history.copyText'),
+					ariaLabel: t('history.copyText'),
+					onClick: () => copy(text),
+				}
 			byDay.set(day, [...(byDay.get(day) ?? []), entry])
 		}
 		return [...byDay].map(([day, entries]) => ({ day, entries }))
@@ -296,6 +317,14 @@ export function HistoryPage() {
 									})}
 								</DrawerDescription>
 							</DrawerHeader>
+							{openText && (
+								<DrawerPanel className="flex flex-col items-start gap-3">
+									<p className="max-h-60 w-full select-text overflow-auto whitespace-pre-wrap break-words rounded-2xl bg-muted/60 p-3 text-sm">
+										{openText}
+									</p>
+									<CopyButton text={openText} label={t('history.copyText')} />
+								</DrawerPanel>
+							)}
 							<DrawerFooter className="*:rounded-full">
 								{canResend && (
 									<Button size="lg" onClick={() => sendAgain(open)}>

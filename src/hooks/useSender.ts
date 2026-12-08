@@ -297,6 +297,17 @@ export function useSender(onExternal?: () => void) {
 		/** Adds dropped items to the selection. */
 		addItems: (more: SendItem[]) =>
 			setItems((current) => [...current, ...more]),
+		/** Adds pasted text, sent as a text file the receiver can copy (#142). */
+		addText: (text: string) =>
+			setItems((current) => [
+				...current,
+				{
+					name: 'Text.txt',
+					size: new TextEncoder().encode(text).length,
+					files: null,
+					source: { kind: 'text', text },
+				},
+			]),
 		/** Takes one item out of the selection. */
 		removeItem: (index: number) =>
 			setItems((current) => current.filter((_, i) => i !== index)),
