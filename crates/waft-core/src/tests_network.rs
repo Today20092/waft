@@ -2412,10 +2412,10 @@ async fn a_no_on_one_of_a_persons_devices_ends_the_send_everywhere() {
 /// asked too, and can take it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_persons_device_that_comes_online_is_asked_too() {
-    let (mut a, mut b, mut p) = person_with_two_devices().await;
-    let (a_id, b_id, p_id) = (a.id(), b.id(), p.id());
-    // `a` is away (blocks `p` for a moment), so `p` sees it offline.
-    a.core.set_contact_blocked(&p_id, true).unwrap();
+    let (a, mut b, mut p) = person_with_two_devices().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    // `a` is off (a block would sync to `b` too, ADR 0017).
+    a.core.shutdown().await;
     p.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.online))
         .await;
     let sent = (p.core)
@@ -2426,7 +2426,7 @@ async fn a_persons_device_that_comes_online_is_asked_too() {
         .await
         .unwrap();
     let on_b = b.offered().await;
-    a.core.set_contact_blocked(&p_id, false).unwrap();
+    let mut a = a.restart().await;
     let on_a = a.offered().await;
     a.core.respond_to_offer(&on_a.id, true).unwrap();
     assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Completed);
