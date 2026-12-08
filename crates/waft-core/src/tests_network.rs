@@ -2229,8 +2229,8 @@ async fn a_send_to_a_person_goes_to_another_of_their_devices() {
     let (a_id, b_id, p_id) = (a.id(), b.id(), p.id());
     p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
         .await;
-    // `b` is away (blocks `p` for a moment), so `p` sees it offline.
-    b.core.set_contact_blocked(&p_id, true).unwrap();
+    // `b` is off (a block would sync to `a` too, ADR 0017).
+    b.core.shutdown().await;
     p.until(|core| contact_of(core, &b_id).is_some_and(|c| !c.online))
         .await;
     a.core.set_contact_trusted(&p_id, true).unwrap();
@@ -2246,7 +2246,7 @@ async fn a_send_to_a_person_goes_to_another_of_their_devices() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("for-bravo.txt"), b"either");
     p.until(|core| core.outbox().is_empty()).await;
-    for d in [a, b, p] {
+    for d in [a, p] {
         d.core.shutdown().await;
     }
 }
