@@ -269,8 +269,6 @@ export const en = {
 	'contacts.online': 'Online',
 	'contacts.offline': 'Offline',
 	'contacts.lastSeen': 'Seen {when}',
-	'contacts.acceptsAutomatically': 'Accepts automatically',
-	'contacts.acceptWithoutAsking': 'Accept files without asking',
 	'contacts.saveTo': 'Save files from {name} to',
 	'contacts.saveToDefault': 'Your save folder',
 	'contacts.saveFolderMissing': "{name}'s folder wasn't available",

@@ -345,7 +345,7 @@ function downloadSink(files: number): BrowserSink {
 
 /**
  * The sink for a receive of `files` files that's starting now. A receive accepted without a click
- * (a trusted contact) can't ask for the folder again, so when the remembered
+ * (my own device) can't ask for the folder again, so when the remembered
  * folder isn't usable and no click said so, `onFallback` gets its name.
  */
 export async function createBrowserSink(

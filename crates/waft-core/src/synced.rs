@@ -55,8 +55,6 @@ pub(crate) struct Entry {
     #[serde(default)]
     pub renamed: bool,
     #[serde(default)]
-    pub trusted: bool,
-    #[serde(default)]
     pub blocked: bool,
     /// What the contact says of itself: used only to fill in a contact the
     /// receiver doesn't have yet. After that it comes from the contact.
@@ -83,7 +81,6 @@ impl Entry {
             removed: false,
             name: c.name.clone(),
             renamed: c.renamed,
-            trusted: c.trusted,
             blocked: c.blocked,
             own_name: c.own_name.clone(),
             kind: c.device_kind,
@@ -99,7 +96,6 @@ impl Entry {
             removed: true,
             name: String::new(),
             renamed: false,
-            trusted: false,
             blocked: false,
             own_name: String::new(),
             kind: DeviceKind::default(),
@@ -396,7 +392,6 @@ impl Inner {
         } else if !c.own_name.is_empty() {
             c.name = c.own_name.clone();
         }
-        c.trusted = e.trusted && !e.blocked;
         c.blocked = e.blocked;
         c.changed_ms = e.at_ms;
         if c.blocked {

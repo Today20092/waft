@@ -1595,10 +1595,10 @@ impl Inner {
             self.history.remember_peer_name(&receive.id, s.name.clone());
         }
         let settings = self.settings.get();
+        // Only my own devices skip the question (#308), as on AirDrop and Quick Share.
         let auto = requested
             || contact.as_ref().is_some_and(|c| {
-                c.trusted
-                    || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
+                c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices
             });
         let tag = tag.filter(|_| contact.is_some());
         let approved = tag
@@ -2452,7 +2452,7 @@ struct Receive {
 enum Consent<'a> {
     /// A link or code: whoever opened it already chose, and where to.
     Given(ReceiveSink),
-    /// A trusted contact or my own device: into the default place, unasked.
+    /// My own device: into the default place, unasked.
     Auto(OfferSlot<'a>),
     /// Ask, showing `sender`; `slot` holds the offer's place until it waits.
     Ask {
@@ -3040,7 +3040,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_link_or_trusted_receive_goes_ahead_without_asking() {
+    async fn a_link_or_auto_receive_goes_ahead_without_asking() {
         let (transfers, mut rx, id) = offline();
         let mut events = transfers.events.subscribe();
         let folder = ReceiveSink::Directory { path: "x".into() };
@@ -3055,7 +3055,7 @@ mod tests {
         let changes = changes(&mut rx);
         assert_eq!(finished(&changes), Some(&TransferOutcome::Completed));
 
-        let id = TransferId("trusted".into());
+        let id = TransferId("auto".into());
         let receive = started(&transfers, &id, &nearby("b"));
         let auto = Consent::Auto(transfers.reserve_offer("b").unwrap());
         let carry = |sink, _| async move {

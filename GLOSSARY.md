@@ -1,6 +1,6 @@
 # Glossary
 
-**Contact**: a paired device, mine or someone else's, that this device trusts by its device key. Can be renamed (locally), trusted (accepts without asking), blocked or forgotten. In code: `Contact`, `ContactKind`.
+**Contact**: a paired device, mine or someone else's, that this device trusts by its device key. Can be renamed (locally), blocked or forgotten. A send from a contact always asks first; only my own devices send without asking (#308). In code: `Contact`, `ContactKind`.
 
 **My device**: a Contact of kind `myDevice`: another device the same person owns, confirmed on both devices (ADR 0011). Listed first; files from it can arrive without asking. In code: `ContactKind::MyDevice`, `MyDeviceRequest` while one side waits.
 

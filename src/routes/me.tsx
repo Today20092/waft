@@ -20,7 +20,7 @@ import { useTranslation } from '@/i18n'
 import { toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
 import { parseRecipe } from '@/lib/waftling/recipe'
-import { contactStatus } from './contacts'
+import { presenceLabel } from './contacts'
 
 // The face library is big; it loads the first time someone opens it.
 const FacePicker = lazy(() =>
@@ -239,7 +239,7 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 						: []),
 					...mine.map((d) => ({
 						contact: toFace(d),
-						status: contactStatus(d, t),
+						status: presenceLabel(d, t),
 					})),
 				]}
 			/>

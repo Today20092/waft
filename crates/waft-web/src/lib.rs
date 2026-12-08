@@ -404,10 +404,6 @@ impl WaftCore {
                 "clear_contact_nickname" => {
                     settle(core.clear_contact_nickname(&from_js::<ContactId>(arg("id"))?))
                 }
-                "set_contact_trusted" => settle(core.set_contact_trusted(
-                    &from_js::<ContactId>(arg("id"))?,
-                    from_js::<bool>(arg("trusted"))?,
-                )),
                 "set_contact_save_dir" => settle(core.set_contact_save_dir(
                     &from_js::<ContactId>(arg("id"))?,
                     from_js::<Option<String>>(arg("dir"))?,

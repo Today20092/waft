@@ -400,13 +400,6 @@ impl Core {
         Ok(())
     }
 
-    pub fn set_contact_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
-        let _rt = self.rt();
-        self.inner.contacts.set_trusted(id, trusted)?;
-        self.inner.sync_contact(id);
-        Ok(())
-    }
-
     /// Saves every receive from this contact into `dir` (a path or an Android
     /// folder URI); `None` goes back to the normal save folder.
     pub fn set_contact_save_dir(&self, id: &ContactId, dir: Option<String>) -> Result<()> {

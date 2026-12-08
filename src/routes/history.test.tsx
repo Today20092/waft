@@ -43,7 +43,6 @@ const contact = (id: string, name: string) => ({
 	id,
 	name,
 	kind: 'person',
-	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
 	online: true,

@@ -71,7 +71,6 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	kind: 'person',
 	acceptedDropFolders: [],
 	saveDir: null,
-	trusted: false,
 	blocked: false,
 	pairedAtMs: 0,
 	seals: true,

@@ -349,6 +349,9 @@ pub(crate) struct Device {
     pub(crate) platform: Arc<TestPlatform>,
     storage: Arc<MemoryStorage>,
     events: broadcast::Receiver<CoreEvent>,
+    /// Whom [`Self::accept_from`] answers for, kept over a restart like a
+    /// person who keeps tapping Accept.
+    accepting: std::sync::Mutex<Vec<ContactId>>,
 }
 
 impl Device {
@@ -366,11 +369,16 @@ impl Device {
             core,
             platform,
             storage,
+            accepting,
             ..
         } = self;
         core.shutdown().await;
         drop(core);
-        Self::open(platform, storage).await
+        let device = Self::open(platform, storage).await;
+        for from in accepting.into_inner().unwrap() {
+            device.accept_from(&from);
+        }
+        device
     }
 
     async fn open(platform: Arc<TestPlatform>, storage: Arc<MemoryStorage>) -> Self {
@@ -386,6 +394,7 @@ impl Device {
             platform,
             storage,
             events,
+            accepting: Default::default(),
         }
     }
 
@@ -459,6 +468,30 @@ impl Device {
             _ => None,
         })
         .await
+    }
+
+    /// Answers yes to every offer from `from`, as a person tapping Accept:
+    /// contacts always ask (#308). It ends with this Core, so a restarted
+    /// Device needs it again.
+    pub(crate) fn accept_from(&self, from: &ContactId) {
+        self.accepting.lock().unwrap().push(from.clone());
+        let inner = Arc::downgrade(&self.core.inner);
+        let mut events = self.core.subscribe();
+        let from = from.clone();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(CoreEvent::IncomingOffer(o))
+                        if o.from == from && !o.declined && o.instead_of.is_none() =>
+                    {
+                        let Some(inner) = inner.upgrade() else { return };
+                        let _ = inner.transfers.respond(&o.id, true);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+        });
     }
 
     /// The next offer this device is asked about. Answer offers from this,
@@ -602,7 +635,7 @@ async fn a_contact_keeps_the_device_kind_its_profile_announced() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pair_then_send_on_the_lan_and_resend_from_history() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
 
     let item = b.file("hello.txt", b"hello over the lan");
     let sent = b
@@ -660,7 +693,7 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sent_text_arrives_ready_to_copy() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let text = "pässword: hunter2\nhttps://usewaft.app";
     let item = SendItem {
         name: "Text.txt".into(),
@@ -693,7 +726,7 @@ async fn send_again_reaches_only_the_recipient_who_declined() {
     let (mut a, mut b) = paired().await;
     let mut c = Device::start("Charlie").await;
     pair(&mut a, &c).await;
-    c.core.set_contact_trusted(&a.id(), true).unwrap();
+    c.accept_from(&a.id());
     let (to_b, to_c) = (
         Recipient::Contact { id: b.id() },
         Recipient::Contact { id: c.id() },
@@ -770,7 +803,7 @@ async fn send_again_skips_moved_files_and_says_when_all_are_gone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_restart_contacts_reconnect_over_mdns_and_send() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     // Only `b` restarts: if both did, their simultaneous dials race and the
     // first send can land on the link the other side is about to close.
     let mut b = b.restart().await;
@@ -1002,7 +1035,7 @@ async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
     // The question and the transfer both wake on cancel, so one try can pass
     // by luck.
@@ -1308,7 +1341,7 @@ async fn an_offer_says_who_sent_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn blocking_mid_transfer_cuts_it_off() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let big = vec![7u8; 96 * 1024 * 1024];
     let sent = b
         .core
@@ -1765,7 +1798,7 @@ async fn an_online_contact_sees_a_new_name_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contact_can_offer_the_same_files_twice() {
     let (a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let folder = tempfile::tempdir().unwrap();
     let trip = folder.path().join("Trip");
     std::fs::create_dir_all(&trip).unwrap();
@@ -2212,7 +2245,7 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
 
     // `a` comes back: presence reconnects and the outbox delivers.
     a.core.set_contact_blocked(&b_id, false).unwrap();
-    a.core.set_contact_trusted(&b_id, true).unwrap();
+    a.accept_from(&b_id);
     let got = a.incoming().await;
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("later.txt"), b"queued");
@@ -2224,6 +2257,47 @@ async fn the_outbox_delivers_when_the_contact_comes_back() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// #308: only my own devices send without asking; a contact always asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_my_own_devices_send_without_asking() {
+    let (mut a, b) = paired().await;
+    let a_id = a.id();
+    let send = |name: &'static str| {
+        let item = b.file(name, b"x");
+        let to = vec![Recipient::Contact { id: a_id.clone() }];
+        let core = &b.core;
+        async move { core.send(vec![item], to).await.unwrap() }
+    };
+
+    // A contact: asked.
+    send("from-contact.txt").await;
+    let offer = a.offered().await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+
+    // My own device: saved without asking.
+    make_mine(&a, &b).await;
+    send("from-mine.txt").await;
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("from-mine.txt"), b"x");
+
+    // My own device with auto-accept off: asked.
+    a.core
+        .patch_settings(SettingsPatch {
+            auto_accept_from_my_devices: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    send("asked-again.txt").await;
+    let offer = a.offered().await;
+    assert_eq!(offer.items[0].name, "asked-again.txt");
+    a.core.respond_to_offer(&offer.id, false).unwrap();
+    for d in [a, b] {
+        d.core.shutdown().await;
+    }
 }
 
 /// #129: a send to a person goes to whichever of their devices is online,
@@ -2242,7 +2316,7 @@ async fn a_send_to_a_person_goes_to_another_of_their_devices() {
     b.core.shutdown().await;
     p.until(|core| contact_of(core, &b_id).is_some_and(|c| !c.online))
         .await;
-    a.core.set_contact_trusted(&p_id, true).unwrap();
+    a.accept_from(&p_id);
 
     p.core
         .send(
@@ -2374,7 +2448,7 @@ async fn a_contact_back_during_the_import_gets_its_entry_at_once() {
     let mut c = Device::start("Charlie").await;
     pair(&mut a, &c).await;
     for device in [&b, &c] {
-        device.core.set_contact_trusted(&a.id(), true).unwrap();
+        device.accept_from(&a.id());
     }
     let (b_id, c_id) = (b.id(), c.id());
     let online = |id: &ContactId, want: bool| {
@@ -2395,7 +2469,7 @@ async fn a_contact_back_during_the_import_gets_its_entry_at_once() {
     let file = a.file("late.txt", b"late");
     let back = async {
         c.core.set_contact_blocked(&a.id(), false).unwrap();
-        c.core.set_contact_trusted(&a.id(), true).unwrap();
+        c.accept_from(&a.id());
         a.until(online(&c_id, true)).await;
         open.send(()).unwrap();
     };
@@ -3506,7 +3580,7 @@ async fn one_send_reaches_two_contacts() {
     let mut c = Device::start("Charlie").await;
     pair(&mut a, &c).await;
     for device in [&b, &c] {
-        device.core.set_contact_trusted(&a.id(), true).unwrap();
+        device.accept_from(&a.id());
     }
 
     let (b_id, c_id) = (b.id(), c.id());
@@ -3549,7 +3623,7 @@ async fn a_blocked_contact_fails_only_its_own_leg() {
     let (mut a, mut b) = paired().await;
     let c = Device::start("Charlie").await;
     pair(&mut a, &c).await;
-    b.core.set_contact_trusted(&a.id(), true).unwrap();
+    b.accept_from(&a.id());
     a.core.set_contact_blocked(&c.id(), true).unwrap();
     let b_id = b.id();
     a.until(move |core: &Core| core.contacts().iter().any(|c| c.id == b_id && c.online))
@@ -3684,7 +3758,7 @@ async fn a_device_in_nearby_sends_after_its_receiver_accepts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn either_side_can_cancel_mid_way() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
 
     // The receiver cancels: nothing is saved and no partial data is kept.
     let item = b.big_file("one.bin", 128);
@@ -3739,7 +3813,7 @@ async fn either_side_can_cancel_mid_way() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_edited_mid_send_fails_with_send_it_again() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let item = b.big_file("live.bin", 128);
     let ItemSource::Path { path } = item.source.clone() else {
         unreachable!()
@@ -3771,7 +3845,7 @@ async fn a_file_edited_mid_send_fails_with_send_it_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transfer_carries_on_through_a_network_change() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let item = b.big_file("moving.bin", 128);
     let sent = b
         .core
@@ -3794,7 +3868,7 @@ async fn a_transfer_carries_on_through_a_network_change() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_off_download_resumes_when_sent_again() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let item = b.big_file("resume.bin", 128);
     let sent = b
         .core
@@ -3888,7 +3962,7 @@ fn part_len(a: &Device, name: &str) -> Option<u64> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_off_android_receive_carries_on_from_its_part() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let small = b.file("first.txt", b"saved before the cut");
     let item = b.big_file("resume.bin", 8);
@@ -3931,7 +4005,7 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kept_part_goes_on_cancel_and_restarts_where_it_cant_append() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/no-append");
     let item = b.big_file("resume.bin", 8);
     let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
@@ -3992,7 +4066,7 @@ async fn a_week_old_kept_part_is_swept() {
 #[ignore = "writes about 3 GiB of temp files"]
 async fn a_gigabyte_arrives_intact() {
     let (mut a, mut b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let item = b.big_file("gigabyte.bin", 1024);
     let sent = b
         .core
@@ -4202,14 +4276,13 @@ async fn my_devices_keep_contacts_rules_and_photo_in_step() {
         .await;
 
     a.core.rename_contact(&s_id, "Sis").unwrap();
-    a.core.set_contact_trusted(&s_id, true).unwrap();
     a.core
         .patch_settings(SettingsPatch {
             photo: Some(PHOTO.into()),
             ..SettingsPatch::default()
         })
         .unwrap();
-    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis" && c.renamed && c.trusted))
+    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis" && c.renamed))
         .await;
     b.until(|core| core.settings().photo.as_deref() == Some(PHOTO))
         .await;
@@ -4223,8 +4296,6 @@ async fn my_devices_keep_contacts_rules_and_photo_in_step() {
             ..SettingsPatch::default()
         })
         .unwrap();
-    b.core.set_contact_trusted(&s_id, false).unwrap();
-    a.until(|core| sara_on(core, &s_id, |c| !c.trusted)).await;
     assert!(!contact_of(&a.core, &s_id).unwrap().favorite);
     assert_eq!(a.core.settings().theme, Theme::System);
     assert_eq!(a.core.settings().device_name, "");
@@ -4277,20 +4348,20 @@ async fn a_device_that_was_off_catches_up_and_a_removed_one_stops_hearing() {
     a.core.set_contact_kind(&c_id, ContactKind::Person).unwrap();
     c.until(|core| kind_of(core, &a_id) == Some(ContactKind::Person))
         .await;
-    a.core.set_contact_trusted(&s_id, true).unwrap();
+    a.core.rename_contact(&s_id, "Sister").unwrap();
 
     // Back on, b takes the newer entries, and its older ones change nothing.
     let b = Device::open(platform, storage).await;
-    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis" && c.trusted))
+    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sister"))
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(sara_on(&a.core, &s_id, |c| c.name == "Sis" && c.trusted));
+    assert!(sara_on(&a.core, &s_id, |c| c.name == "Sister"));
     // Its old copy of a forgotten contact doesn't bring it back.
     b.until(|core| contact_of(core, &t_id).is_none()).await;
     assert!(contact_of(&a.core, &t_id).is_none());
 
     // c heard the rename while it was mine, and nothing after it left.
-    assert!(sara_on(&c.core, &s_id, |c| c.name == "Sis" && !c.trusted));
+    assert!(sara_on(&c.core, &s_id, |c| c.name == "Sis"));
     for d in [a, b, c, s, t] {
         d.core.shutdown().await;
     }
@@ -4485,7 +4556,7 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     let r = Device::start("Romeo").await;
     pair(&mut a, &r).await;
     let (a_id, r_id) = (a.id(), r.id());
-    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.accept_from(&a_id);
     r.core.shutdown().await;
     seen_offline(&a, &r_id).await;
 
@@ -4542,7 +4613,7 @@ async fn holder_and_wakeable_contact() -> (Device, Device, Device) {
     *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
     pair(&mut a, &r).await;
     let (a_id, r_id) = (a.id(), r.id());
-    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.accept_from(&a_id);
     r.core.shutdown().await;
     seen_offline(&a, &r_id).await;
     (a, h, r)
@@ -4936,7 +5007,7 @@ async fn send_unreachable(a: &mut Device, to: &ContactId, name: &str, body: &[u8
 async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
     let (mut a, h, mut r) = online_but_cut_off(true).await;
     let (a_id, r_id) = (a.id(), r.id());
-    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.accept_from(&a_id);
 
     let body = b"through my desktop";
     let entry = send_unreachable(&mut a, &r_id, "via.txt", body).await;
@@ -4973,7 +5044,7 @@ async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
 async fn a_lost_done_then_a_delivery_retry_still_delivers_once() {
     let (mut a, h, mut r) = online_but_cut_off(true).await;
     let (a_id, r_id) = (a.id(), r.id());
-    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.accept_from(&a_id);
     let lose = &h.core.inner.lose_hold_done;
     lose.store(true, std::sync::atomic::Ordering::SeqCst);
 
@@ -5096,7 +5167,7 @@ async fn a_contact_picks_a_holder_another_of_my_devices_relayed() {
         contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && !d.holds))
     })
     .await;
-    b.core.set_contact_trusted(&c_id, true).unwrap();
+    b.accept_from(&c_id);
     b.core.shutdown().await;
     seen_offline(&c, &b_id).await;
 
@@ -5132,7 +5203,7 @@ async fn my_desktop_holds_sends_for_my_phone_while_it_is_off() {
         contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
     })
     .await;
-    b.core.set_contact_trusted(&a_id, true).unwrap();
+    b.accept_from(&a_id);
     b.core.shutdown().await;
     seen_offline(&a, &b_id).await;
 
@@ -5253,8 +5324,8 @@ async fn a_held_offer_at_startup_leaves_no_cancelled_rows() {
             .count()
     };
     assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
-    // Trusting the sender takes the next offer without a question to race.
-    b.core.set_contact_trusted(&a.id(), true).unwrap();
+    // Accepting from the sender takes the next offer without a question to race.
+    b.accept_from(&a.id());
     assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Completed);
     assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
     for d in [a, b, h] {
@@ -5279,7 +5350,7 @@ async fn a_contacts_desktop_holds_my_send_for_anyone() {
 
     send_held(&mut a, &r_id, "hi.txt", b"hello").await;
     let mut r = r.restart().await;
-    // Not trusted: Romeo is asked, naming Alpha (the signer), not the holder.
+    // Asked: Romeo is asked, naming Alpha (the signer), not the holder.
     let offer = r.offered().await;
     assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
     assert_eq!(offer.items[0].name, "hi.txt");
@@ -5481,7 +5552,7 @@ async fn two_own_holders_keep_a_copy_each_and_deliver_once() {
     let r = Device::start("Romeo").await;
     pair(&mut a, &r).await;
     let (a_id, r_id) = (a.id(), r.id());
-    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.accept_from(&a_id);
     r.core.shutdown().await;
     seen_offline(&a, &r_id).await;
 
@@ -5571,7 +5642,7 @@ async fn a_held_end_reaches_history_before_the_entry_leaves() {
     let r = Device::start("Romeo").await;
     pair(&mut a, &r).await;
     let (a_id, r_id) = (a.id(), r.id());
-    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.accept_from(&a_id);
     r.core.shutdown().await;
     seen_offline(&a, &r_id).await;
 
@@ -5612,7 +5683,7 @@ async fn a_lost_done_reply_still_holds_and_delivers_once() {
     let r = Device::start("Romeo").await;
     pair(&mut a, &r).await;
     let (a_id, r_id) = (a.id(), r.id());
-    r.core.set_contact_trusted(&a_id, true).unwrap();
+    r.accept_from(&a_id);
     r.core.shutdown().await;
     seen_offline(&a, &r_id).await;
 
@@ -5824,14 +5895,8 @@ async fn phone_laptop_and_holder() -> (Device, Device, Device, Device) {
         })
     })
     .await;
-    // Trusted on the laptop alone, as an older version keeps it (trust
-    // syncs, ADR 0017): still asked, as the send was for another device.
-    laptop
-        .core
-        .inner
-        .contacts
-        .update(&a_id, |c| c.trusted = true)
-        .unwrap();
+    // Accepted on the laptop, still asked: the send was for another device.
+    laptop.accept_from(&a_id);
     laptop.core.shutdown().await;
     phone.core.shutdown().await;
     seen_offline(&a, &phone_id).await;
@@ -6077,7 +6142,7 @@ async fn drop_folder(b: &Device, to: &ContactId) -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drop_folder_sends_each_settled_file_once_and_survives_a_restart() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let dir = b.data_dir().join("Scans");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("already.txt"), b"there before").unwrap();
@@ -6128,7 +6193,7 @@ async fn a_drop_folder_sends_each_settled_file_once_and_survives_a_restart() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drop_folder_catches_up_after_a_restart_and_never_sends_twice() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let dir = drop_folder(&b, &a.id()).await;
     std::fs::write(dir.join("sent.txt"), b"first").unwrap();
     let got = a.incoming().await;
@@ -6175,7 +6240,7 @@ async fn a_drop_folder_catches_up_after_a_restart_and_never_sends_twice() {
 async fn a_drop_folder_file_whose_send_fails_goes_on_a_later_scan() {
     let (mut a, b) = paired().await;
     let a_id = a.id();
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let dir = drop_folder(&b, &a_id).await;
 
     // Blocked on the sender's side: the send can't start or queue.
@@ -6212,7 +6277,7 @@ async fn a_drop_folder_file_reaches_an_offline_contact_through_the_outbox() {
     );
 
     a.core.set_contact_blocked(&b_id, false).unwrap();
-    a.core.set_contact_trusted(&b_id, true).unwrap();
+    a.accept_from(&b_id);
     let got = a.incoming().await;
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("later.txt"), b"queued");
@@ -6224,7 +6289,7 @@ async fn a_drop_folder_file_reaches_an_offline_contact_through_the_outbox() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unsent_drop_folder_file_never_leaves_and_goes_once_edited() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let dir = drop_folder(&b, &a.id()).await;
 
     std::fs::write(dir.join("oops.txt"), b"wrong file").unwrap();
@@ -6256,7 +6321,7 @@ async fn an_unsent_drop_folder_file_never_leaves_and_goes_once_edited() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paused_drop_folder_sends_nothing_then_the_files_saved_meanwhile_go_once() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let dir = drop_folder(&b, &a.id()).await;
     let id = b.core.drop_folders()[0].id.clone();
 
@@ -6282,7 +6347,7 @@ async fn a_paused_drop_folder_sends_nothing_then_the_files_saved_meanwhile_go_on
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_waiting_when_its_folder_pauses_can_still_be_unsent_after_resuming() {
     let (a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let dir = drop_folder(&b, &a.id()).await;
     let id = b.core.drop_folders()[0].id.clone();
 
@@ -6310,7 +6375,7 @@ async fn a_file_waiting_when_its_folder_pauses_can_still_be_unsent_after_resumin
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_drop_folder_without_a_record_still_catches_up_after_restarts() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let dir = drop_folder(&b, &a.id()).await;
 
     // As a folder added before records were kept: no record in storage.
@@ -6425,8 +6490,8 @@ async fn a_contacts_save_folder_takes_its_files_asked_or_not_and_survives_a_rest
     );
     assert!(!a.downloads_dir().join("asked.txt").exists());
 
-    // Unasked (trusted): the same folder, after a restart.
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    // Accepted from now on: the same folder, after a restart.
+    a.accept_from(&b.id());
     let mut a = a.restart().await;
     let saved = contact_of(&a.core, &b.id()).unwrap().save_dir;
     assert_eq!(saved, Some(mine.to_string_lossy().into_owned()));
@@ -6471,7 +6536,7 @@ async fn a_contacts_save_folder_takes_its_files_asked_or_not_and_survives_a_rest
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_contact_folder_saves_to_the_normal_one_and_says_so() {
     let (mut a, b) = paired().await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let gone = save_from(&a, &b, "Unplugged");
     std::fs::remove_dir(&gone).unwrap();
 
@@ -6686,7 +6751,7 @@ async fn bench_counts() {
     let pair_conns = opened(&[&a, &b]);
     let pair_messages = wire::WRITES.load(Relaxed);
 
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
     let item = b.file("hello.txt", b"hello");
     let sent = b
         .core
@@ -6761,7 +6826,7 @@ async fn bench_timings() {
         let started = Instant::now();
         pair(&mut a, &b).await;
         samples.entry("net.pair.ms").or_default().push(ms(started));
-        a.core.set_contact_trusted(&b.id(), true).unwrap();
+        a.accept_from(&b.id());
 
         let tiny = vec![b.file("tiny.txt", b"hello")];
         samples
@@ -6790,7 +6855,7 @@ async fn bench_timings() {
     println!("BENCH {}", serde_json::json!(samples));
 }
 
-/// Milliseconds for `b` to send `items` to its trusted contact `a`, until both finish.
+/// Milliseconds for `b` to send `items` to `a`, which accepts it, until both finish.
 async fn timed_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> f64 {
     let started = std::time::Instant::now();
     let sent = b
@@ -6843,7 +6908,7 @@ async fn contacts_find_each_other_through_the_dht_while_dns_is_down() {
     a.core.set_discoverability(Discoverability::Off).unwrap();
     b.core.set_discoverability(Discoverability::Off).unwrap();
     pair(&mut a, &b).await;
-    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    a.accept_from(&b.id());
 
     // Alpha's record reaches the DHT once its relay is up and n0 refuses it.
     let alpha = a.core.inner.node.endpoint.id();
