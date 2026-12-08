@@ -562,9 +562,8 @@ impl Inner {
             Reply::Hello(p) => Some(p.clone()),
             _ => None,
         };
-        let ok = sent.is_some();
         #[cfg(not(target_family = "wasm"))]
-        let probe = profile.is_none();
+        let (ok, probe) = (sent.is_some(), profile.is_none());
         if wire::write(&mut send, &reply).await.is_err() {
             return;
         }
