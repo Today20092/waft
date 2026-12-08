@@ -1,0 +1,6 @@
+User-agent: *
+# Pairing and request links carry their secret after the #; the pages themselves have nothing to index.
+Disallow: /pair
+Disallow: /request
+
+Sitemap: https://usewaft.app/sitemap-index.xml

@@ -74,7 +74,10 @@ const current = (href: string) => (href === path ? 'page' : undefined)
 		<meta property="og:url" content={canonical} />
 		<meta property="og:image" content={new URL('/social.png', site.url)} />
 		<meta name="twitter:card" content="summary_large_image" />
-		<!-- Cloudflare Web Analytics: cookieless page counts (privacy policy, "This website"). -->
+		<slot name="head" />
+		<!-- Cloudflare Web Analytics: cookieless page counts (privacy policy, "This website").
+		     Added here, not by Cloudflare's automatic setup, so the web app (/receive, /pair) stays
+		     uncounted: see docs/analytics.md. -->
 		<script
 			is:inline
 			defer

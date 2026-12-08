@@ -5,10 +5,26 @@ import Direct from '@/components/sections/Direct.astro'
 import Downloads from '@/components/sections/Downloads.astro'
 import Hero from '@/components/sections/Hero.astro'
 import Recipients from '@/components/sections/Recipients.astro'
+import { site } from '@/data/site'
 import BaseLayout from '@/layouts/BaseLayout.astro'
+
+// Lets search engines show Waft as an app (name, platforms, free) in results.
+const app = {
+	'@context': 'https://schema.org',
+	'@type': 'SoftwareApplication',
+	name: site.name,
+	description: site.tagline,
+	url: site.url,
+	applicationCategory: 'UtilitiesApplication',
+	operatingSystem: 'Windows, macOS, Linux, Android, Web',
+	offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+	license: 'https://opensource.org/license/mit',
+	downloadUrl: site.releases,
+}
 ---
 
 <BaseLayout>
+	<script slot="head" type="application/ld+json" is:inline set:html={JSON.stringify(app)} />
 	<Hero />
 	<Recipients />
 	<Direct />
