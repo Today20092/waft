@@ -1209,6 +1209,7 @@ async fn raw_offer_stream(
         for_device: None,
         drop_folder: None,
         request: None,
+        person: false,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)

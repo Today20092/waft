@@ -524,6 +524,13 @@ impl Transfers {
         Ok(())
     }
 
+    /// A send to a person reached `peer` too (#309): blocking it cancels the send.
+    pub(crate) fn add_peer(&self, id: &TransferId, peer: String) {
+        if let Some(r) = lock(&self.running).get_mut(id) {
+            r.peers.push(peer);
+        }
+    }
+
     /// Cancels every transfer with `peer` (block, forget).
     pub(crate) fn cancel_with(&self, peer: EndpointId) {
         let peer = peer.to_string();
@@ -1177,10 +1184,13 @@ impl Inner {
             match self.carrier(&recipient)? {
                 None => unreachable!("links are handled above"),
                 Some((_, Carrier::Iroh(peer))) => {
+                    // A Drop folder belongs to the one device it was set up with.
                     let reach = match &recipient {
-                        Recipient::Contact { id } => (self.contacts.get(id))
-                            .map(|c| self.person_reach(&c))
-                            .unwrap_or_default(),
+                        Recipient::Contact { id } if content.drop_folder.is_none() => {
+                            (self.contacts.get(id))
+                                .map(|c| self.person_reach(&c))
+                                .unwrap_or_default()
+                        }
                         _ => Vec::new(),
                     };
                     if reach.len() > 1 {
@@ -1550,6 +1560,7 @@ impl Inner {
                 return;
             }
         }
+        let person = offer.person && !offer.held;
         let Some(CheckedOffer {
             from,
             contact,
@@ -1673,8 +1684,9 @@ impl Inner {
                     self.history.forget(id);
                 }
                 // A person's no to a Drop folder pauses it; a sender that
-                // names one understands the reply (#159).
-                let said_no = asked_drop && !gone && !*cancel.borrow();
+                // names one understands the reply (#159), as does one asking
+                // each of my devices (#309).
+                let said_no = (asked_drop || person) && !gone && !*cancel.borrow();
                 let reply = if said_no {
                     Reply::Declined
                 } else {

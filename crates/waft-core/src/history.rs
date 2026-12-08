@@ -66,8 +66,8 @@ struct Details {
     sources: Vec<SendItem>,
     saved_to: Option<String>,
     peer_name: Option<String>,
-    /// A send to a person: the Recipient named, and the device that took it.
-    taken: Option<(Recipient, Recipient)>,
+    /// Sends to people: each Recipient named, and the device that took it.
+    taken: Vec<(Recipient, Recipient)>,
 }
 
 /// A transfer that has started but not finished.
@@ -173,10 +173,15 @@ impl History {
         by: Recipient,
         name: Option<String>,
     ) {
+        let alone = lock(&self.running)
+            .get(id)
+            .is_some_and(|r| r.recipients.len() == 1);
         let mut details = lock(&self.details);
         let details = details.entry(id.clone()).or_default();
-        details.taken = Some((named, by));
-        details.peer_name = name.or(details.peer_name.take());
+        details.taken.push((named, by));
+        if alone && name.is_some() {
+            details.peer_name = name;
+        }
     }
 
     pub(crate) fn clear(&self) -> Result<()> {
@@ -244,7 +249,7 @@ impl History {
                 // A leg with no end was cancelled, or queued in the Outbox,
                 // which delivers it: only a cancelled send missed those.
                 let cancelled = !matches!(outcome, TransferOutcome::Completed);
-                if let Some((named, by)) = &details.taken {
+                for (named, by) in &details.taken {
                     for to in &mut r.recipients {
                         if to == named {
                             *to = by.clone();

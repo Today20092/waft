@@ -61,7 +61,11 @@ impl Inner {
         let guests = self.node.guests.clone();
         guests.invite(content.root, peer);
         let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
-        report.report(Step::Connecting);
+        // Another of the person's devices answered: this one says nothing more.
+        let decided = || race.is_some_and(|r| r.winner().is_some());
+        if !decided() {
+            report.report(Step::Connecting);
+        }
         #[cfg(test)]
         if crate::platform::lock(&self.cut_off).contains(&peer) {
             return Err(End::Unreachable(CoreError::network(
@@ -69,6 +73,10 @@ impl Inner {
             )));
         }
         let conn = self.control_conn(peer).await.map_err(End::Unreachable)?;
+        // Taken while this device was being reached: it is never asked.
+        if decided() {
+            return Err(End::Cancelled);
+        }
         // Gone before it answered: the connection closed, not a slow answer.
         let gone = |error| match conn.close_reason() {
             Some(_) => End::Unreachable(error),
@@ -97,9 +105,12 @@ impl Inner {
                 Recipient::Request { link } => parse_request(link).ok().map(|(_, token)| token),
                 _ => None,
             },
+            person: race.is_some(),
         });
         wire::write(&mut send, &offer).await.map_err(gone)?;
-        report.report(Step::Waiting);
+        if !decided() {
+            report.report(Step::Waiting);
+        }
         let answer = wire::read_within(&mut recv, ANSWER_WAIT);
         let answer = match race {
             None => Some(answer.await),
@@ -113,6 +124,9 @@ impl Inner {
         // shortcut: a second Accept in the same instant ends failed on its
         // device (the files stop being served); a two-step accept would fix it.
         let answer = match (answer, race) {
+            // No person's answer (busy, or an older version): only this
+            // device is out, and the others are still asked.
+            (Some(Ok(Reply::Refused)), Some(_)) => return Ok(End::Declined),
             (Some(Ok(answer)), Some(race)) if race.claim(peer) => answer,
             (Some(answer), None) => answer.map_err(|e| gone(receiver_stopped(e)))?,
             (Some(Err(e)), Some(_)) => return Err(gone(receiver_stopped(e))),
@@ -208,6 +222,7 @@ impl Inner {
                     let Ok(peer) = net::parse_id(&device.0) else {
                         continue;
                     };
+                    self.transfers.add_peer(id, device.0.clone());
                     let race = &race;
                     legs.push(async move {
                         let end = self
@@ -231,8 +246,14 @@ impl Inner {
                         .await;
                         return end;
                     }
-                    // Without a winner, a failure says more than an unreachable device.
-                    if race.winner().is_none() && !matches!(ended, Err(End::Failed(_))) {
+                    // Without a winner, a failure says more than a device's
+                    // refusal, and that more than an unreachable device.
+                    let rank = |e: &Ended| match e {
+                        Err(End::Failed(_)) => 2,
+                        Ok(End::Declined) => 1,
+                        _ => 0,
+                    };
+                    if race.winner().is_none() && rank(&end) >= rank(&ended) {
                         ended = end;
                     }
                 }
@@ -932,6 +953,7 @@ impl Inner {
             for_device,
             drop_folder: None,
             request: None,
+            person: false,
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {
