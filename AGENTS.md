@@ -67,6 +67,7 @@ Cargo never deletes old builds. Each checkout builds its own copy of the workspa
 - Building, installing, signing or testing on a phone: read `docs/android.md`, and use `scripts/android-debug.sh` (its `shot` step takes small screenshots).
 - Building or testing the iOS app: read `docs/ios.md`. There is no Mac: CI's `iOS` workflow builds for the Simulator with `scripts/ios-sim.sh` and uploads screenshots.
 - Changing the version, the release workflow or the desktop updater: read `docs/releasing.md`. The version changes only through `node scripts/release.mjs set <version>`.
+- Updating iroh, `iroh-blobs`, `swarm-discovery` or any `iroh-*` crate (or answering the weekly "iroh updates available" issue): read `docs/updating-iroh.md`.
 
 ## Features and the website
 
