@@ -1,0 +1,32 @@
+# Opens one issue when Waft's iroh crates fall behind crates.io (Dependabot can't see the
+# vendored forks); see scripts/iroh-updates.mjs and docs/updating-iroh.md.
+name: iroh updates
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            crates
+            vendor
+          sparse-checkout-cone-mode: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compare iroh crates with crates.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/iroh-updates.mjs --issue
