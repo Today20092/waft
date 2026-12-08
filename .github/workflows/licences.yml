@@ -35,7 +35,9 @@ jobs:
             Python-2.0, Unicode-3.0, Unlicense, Zlib
           # Declares Unlicense (allowed above); GitHub's scan adds a public-domain tag it can't match.
           # It reaches the site through @tanstack/charts → d3-delaunay → delaunator.
+          # irpc-derive declares the old "Apache-2.0/MIT" form, which GitHub can't parse; both are allowed above.
           # Swatinem/rust-cache (LGPL-3.0) is CI build tooling, never shipped with Waft (ADR 0002).
           allow-dependencies-licenses: >-
             pkg:npm/robust-predicates@3.0.3,
-            pkg:githubactions/Swatinem/rust-cache
+            pkg:githubactions/Swatinem/rust-cache,
+            pkg:cargo/irpc-derive@1.0.0
