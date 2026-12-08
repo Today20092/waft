@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
+import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,6 +15,7 @@ import {
 } from '@/components/ui/drawer'
 import { toastManager } from '@/components/ui/toast'
 import {
+	type Contact,
 	errorMessage,
 	type OutboxEntry,
 	useClient,
@@ -96,7 +98,27 @@ export function OutboxPage() {
 			]
 		}
 		if (send.note) return [send.note, 'warning']
-		return [t('outboxScreen.waitingOnline'), 'muted']
+		return [
+			t(
+				deviceCount(send) > 1
+					? 'outboxScreen.waitingAnyDevice'
+					: 'outboxScreen.waitingOnline'
+			),
+			'muted',
+		]
+	}
+	/** How many of the person's devices may take it (#129). */
+	const deviceCount = (send: OutboxEntry) =>
+		devicesOfPerson(
+			devices.filter((d) => !d.blocked),
+			send.contact
+		).length
+	/** A person's row names how many devices it may go to, not the one picked. */
+	const faceOf = (d: Contact, send: OutboxEntry) => {
+		const count = deviceCount(send)
+		return count > 1
+			? { ...toFace(d), device: t('devices.count', { count }) }
+			: toFace(d)
 	}
 
 	const open = sends.find((s) => s.id === openId)
@@ -151,7 +173,7 @@ export function OutboxPage() {
 						return {
 							id: send.id,
 							contact: d
-								? toFace(d)
+								? faceOf(d, send)
 								: { name: t('sender.unfinished.noDevice') },
 							status: `${what(send)} · ${status}`,
 							tone,

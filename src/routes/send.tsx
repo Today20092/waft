@@ -18,6 +18,7 @@ import {
 	type Contact as Face,
 } from '@/components/sections/ContactFace'
 import { DropTarget } from '@/components/sections/DropTarget'
+import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
@@ -109,6 +110,8 @@ interface Target {
 	contact?: Contact
 	/** The request link (#140) that reaches them. */
 	request?: string
+	/** Every device this row sends to: a person's paired devices (#129). */
+	ids: string[]
 }
 
 export function SendPage() {
@@ -153,20 +156,46 @@ export function SendPage() {
 		// someone without Waft has nothing else to pick by mistake.
 		if (request) {
 			const name = requestLinkName(request) ?? t('sendScreen.requester')
-			return [{ id: request, name, face: { id: request, name }, request }]
+			return [
+				{
+					id: request,
+					name,
+					face: { id: request, name },
+					request,
+					ids: [request],
+				},
+			]
 		}
 		return [
-			...devices.map((c) => ({
-				id: c.id,
-				name: c.name,
-				face: toFace(c),
-				contact: c,
-			})),
+			// A person shows once: the send goes to whichever of their devices
+			// is online first, so it's addressed to one that is, if any.
+			...devices.flatMap((c) => {
+				const theirs = devices.filter((d) =>
+					devicesOfPerson(devices, c.id).includes(d)
+				)
+				if (theirs[0] !== c) return []
+				const to = theirs.find((d) => d.online) ?? c
+				const face = toFace(to)
+				return {
+					id: to.id,
+					name: to.name,
+					face:
+						theirs.length > 1
+							? {
+									...face,
+									device: t('devices.count', { count: theirs.length }),
+								}
+							: face,
+					contact: to,
+					ids: theirs.map((d) => d.id),
+				}
+			}),
 			...(nearby ?? [])
 				.filter((d) => d.app === 'localSend')
 				.map((d) => ({
 					id: d.id,
 					name: d.name,
+					ids: [d.id],
 					face: {
 						id: d.id,
 						name: d.name,
@@ -176,10 +205,14 @@ export function SendPage() {
 				})),
 		]
 	}, [devices, nearby, request, t])
-	const byId = (id: string) => targets.find((d) => d.id === id)
+	const byId = (id: string) => targets.find((d) => d.ids.includes(id))
+	/** The row an id from elsewhere (History, a contact) belongs to. */
+	const rowIds = (ids: string[]) => [
+		...new Set(ids.map((id) => byId(id)?.id ?? id)),
+	]
 
 	const [picked, setPicked] = useState<string[]>(() =>
-		sendTo && items.length ? [sendTo].flat() : []
+		sendTo && items.length ? rowIds([sendTo].flat()) : []
 	)
 	const [linkOpen, setLinkOpen] = useState(false)
 	const [textOpen, setTextOpen] = useState(false)
@@ -304,7 +337,7 @@ export function SendPage() {
 	/** The files were moved or deleted: a new selection, for the same people. */
 	const pickAgain = async (to: Recipient[]) => {
 		finish()
-		if ((await sender.pickFiles()).length) setPicked(to.map(pickId))
+		if ((await sender.pickFiles()).length) setPicked(rowIds(to.map(pickId)))
 	}
 
 	/** Shows a share tab, starting its share the first time. */
@@ -434,7 +467,9 @@ export function SendPage() {
 					status: t(
 						state?.kind === 'stale'
 							? 'outboxScreen.stale'
-							: 'outboxScreen.waitingOnline'
+							: (d?.ids.length ?? 0) > 1
+								? 'outboxScreen.waitingAnyDevice'
+								: 'outboxScreen.waitingOnline'
 					),
 					stage: 'offline',
 				}

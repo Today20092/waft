@@ -946,19 +946,41 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 this.platform.wake(push_id);
             }
         }
-        for entry in this.outbox.due(&online) {
+        // A send to a person goes to whichever of their devices is online
+        // (#129): the one it names, else another of theirs paired with me.
+        // My own devices are picked on purpose, so theirs stay as named.
+        let contacts = this.contacts.list();
+        let reach: HashMap<ContactId, ContactId> = (contacts.iter())
+            .filter_map(|c| {
+                let person = c.kind == ContactKind::Person;
+                // A contact whose shared list names `c` is theirs too, also
+                // before `c`'s own list arrived.
+                let listing = (contacts.iter())
+                    .filter(|o| person && o.kind == ContactKind::Person)
+                    .filter(|o| o.devices.iter().any(|d| d.id == c.id))
+                    .map(|o| o.id.clone());
+                let to = std::iter::once(c.id.clone())
+                    .chain(this.person_devices(c).into_iter().map(|d| d.id))
+                    .chain(listing)
+                    .find(|id| online.contains(id))?;
+                Some((c.id.clone(), to))
+            })
+            .collect();
+        let reachable: Vec<ContactId> = reach.keys().cloned().collect();
+        for entry in this.outbox.due(&reachable) {
             // A no or Pause stopped its Drop folder: kept until it resumes.
             if (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id)) {
                 continue;
             }
-            let came_back = !online_before.contains(&entry.contact) || returned.contains(&entry.id);
+            let Some(target) = reach.get(&entry.contact).cloned() else {
+                continue;
+            };
+            let came_back = !online_before.contains(&target) || returned.contains(&entry.id);
             if !backoff.take(&entry.id, now, came_back) {
                 continue;
             }
             returned.remove(&entry.id);
-            let to = vec![Recipient::Contact {
-                id: entry.contact.clone(),
-            }];
+            let to = vec![Recipient::Contact { id: target }];
             let content = match this.entry_content(&entry, &cache).await {
                 Ok(content) => content,
                 // shortcut: an entry that can't be read (a file gone missing)
@@ -983,7 +1005,13 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             }
         }
         let contacts = this.contacts.list();
-        let holdable = this.outbox.holdable(&contacts);
+        // Not while another of the person's devices is online to take it direct.
+        let holdable: Vec<OutboxEntry> = (this.outbox.holdable(&contacts).into_iter())
+            .filter(|e| {
+                reach.get(&e.contact).is_none_or(|to| *to == e.contact)
+                    || this.outbox.unreachable(&e.id)
+            })
+            .collect();
         // Kept awake until each send held, went direct or had its first try.
         let fresh = (holdable.iter()).any(|e| !lock(&tried).contains(&e.id));
         this.transfers.keep_awake_for_outbox(fresh);

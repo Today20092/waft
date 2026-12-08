@@ -64,6 +64,16 @@ export function groupPeople(contacts: Contact[]): Person[] {
 	return people
 }
 
+/**
+ * The person's devices paired with this one, `id` among them (#129): a send
+ * to any of them goes to whichever is online first. My own devices stay alone.
+ */
+export function devicesOfPerson(contacts: Contact[], id: string): Contact[] {
+	const people = groupPeople(contacts.filter((c) => c.kind === 'person'))
+	const person = people.find((p) => p.contacts.some((c) => c.id === id))
+	return person?.contacts ?? contacts.filter((c) => c.id === id)
+}
+
 export interface OrbitNode {
 	/** A contact id, or `person:<key>` for a person. */
 	key: string
