@@ -682,6 +682,18 @@ export const en = {
 	'settingsScreen.updateTryAgain': 'Try again',
 	'settingsScreen.updated': 'Updated to Waft {version}',
 	'settingsScreen.whatsNew': "What's new",
+	'settingsScreen.whatsNewHint':
+		'What changed in this version and the ones before',
+	'whatsNew.youHaveThis': 'You have this',
+	'whatsNew.preview': 'Preview',
+	'whatsNew.allReleases': 'All releases on usewaft.app',
+	'whatsNew.couldNotLoad':
+		"Couldn't load what's new. Check your connection and try again.",
+	'whatsNew.tryAgain': 'Try again',
+	'whatsNew.none': 'No notes for this version yet.',
+	'whatsNew.openOnWeb': 'Open on the web',
+	'whatsNew.loading': 'Loading',
+	'whatsNew.done': 'Done',
 	'settingsScreen.installAutomatically': 'Install updates automatically',
 	'settingsScreen.installAutomaticallyHint':
 		"Waft installs updates when it's idle and restarts in the background.",

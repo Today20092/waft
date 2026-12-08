@@ -10,6 +10,7 @@ import { FeedbackProvider } from '@/components/sections/FeedbackSheet'
 import { SetupSheet } from '@/components/sections/SetupSheet'
 import { UpdateNotice } from '@/components/sections/UpdateNotice'
 import { UsageConsent } from '@/components/sections/UsageCount'
+import { WhatsNewProvider } from '@/components/sections/WhatsNewSheet'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
@@ -66,16 +67,18 @@ export function RootLayout() {
 						{/* One default spring for every motion component; reduced motion keeps fades, drops movement. */}
 						<MotionConfig transition={spring.snappy} reducedMotion="user">
 							<FeedbackProvider>
-								<CorePrompts />
-								<DropFolderNotices />
-								{!setupShowing && <CrashPrompt />}
-								{!setupShowing && <UsageConsent />}
-								<ExternalLinks />
-								<UpdateNotice />
-								<SetupSheet onShowingChange={setSetupShowing} />
-								<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
-									<Outlet />
-								</div>
+								<WhatsNewProvider>
+									<CorePrompts />
+									<DropFolderNotices />
+									{!setupShowing && <CrashPrompt />}
+									{!setupShowing && <UsageConsent />}
+									<ExternalLinks />
+									<UpdateNotice />
+									<SetupSheet onShowingChange={setSetupShowing} />
+									<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
+										<Outlet />
+									</div>
+								</WhatsNewProvider>
 							</FeedbackProvider>
 						</MotionConfig>
 					</ToastProvider>

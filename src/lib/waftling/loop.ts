@@ -17,7 +17,9 @@ let observer: IntersectionObserver | undefined
 const byHost = new Map<Element, Rig>()
 
 function tick(now: number) {
-	const dt = Math.min(0.05, (now - last) / 1000)
+	// A frame's timestamp is when it started, which can be before `last` was set
+	// on a busy restart; a backwards step blows up the springs (NaN squash).
+	const dt = Math.max(0, Math.min(0.05, (now - last) / 1000))
 	last = now
 	for (const r of rigs)
 		if (r.visible) {

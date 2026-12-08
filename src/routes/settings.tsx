@@ -1,4 +1,4 @@
-import { CheckIcon } from '@phosphor-icons/react'
+import { CaretRightIcon, CheckIcon } from '@phosphor-icons/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
@@ -15,6 +15,7 @@ import {
 	updateActionKey,
 } from '@/components/sections/UpdateNotice'
 import { UsageSheet } from '@/components/sections/UsageCount'
+import { useWhatsNew } from '@/components/sections/WhatsNewSheet'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
@@ -352,6 +353,7 @@ function About({
 }) {
 	const { t } = useTranslation()
 	const [update, checkNow] = useUpdate()
+	const openWhatsNew = useWhatsNew()
 	// Desktop only: phones and the browser update another way.
 	const desktop = IS_TAURI && !IS_MOBILE && automatic !== undefined
 	const manualOnly = update?.manualOnly ?? null
@@ -359,6 +361,24 @@ function About({
 		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
 			<VersionRow update={update} checkNow={checkNow} />
 			<UpdateRow update={update} automatic={automatic ?? false} />
+			<button
+				type="button"
+				className={cn(
+					ROW,
+					'w-full text-left focus-visible:outline-2 focus-visible:outline-ring'
+				)}
+				onClick={openWhatsNew}
+			>
+				<span className="min-w-0 flex-1">
+					<span className="block font-medium text-sm">
+						{t('settingsScreen.whatsNew')}
+					</span>
+					<span className="block text-muted-foreground text-xs">
+						{t('settingsScreen.whatsNewHint')}
+					</span>
+				</span>
+				<CaretRightIcon aria-hidden className="size-4 text-muted-foreground" />
+			</button>
 			{desktop && (
 				<div className={ROW}>
 					<span className="min-w-0 flex-1">

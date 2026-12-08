@@ -9,8 +9,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { openInBrowser } from '@/lib/platform'
-
-const WHATS_NEW = 'https://usewaft.app/whats-new'
+import { useWhatsNew } from './WhatsNewSheet'
 
 /**
  * Installs a desktop update in place and restarts, or opens the download page
@@ -43,6 +42,7 @@ export const installsByItself = (update: UpdateInfo, automatic: boolean) =>
 export function UpdateNotice() {
 	const client = useClient()
 	const [update] = useUpdate()
+	const openWhatsNew = useWhatsNew()
 	const { data: settings } = useSettings()
 	const { t } = useTranslation()
 	const [told] = useState(() => new Set<string>())
@@ -81,14 +81,14 @@ export function UpdateNotice() {
 				timeout: 10_000,
 				actionProps: {
 					children: t('settingsScreen.whatsNew'),
-					onClick: () => void openInBrowser(WHATS_NEW),
+					onClick: openWhatsNew,
 				},
 			})
 		}
 		show()
 		document.addEventListener('visibilitychange', show)
 		return () => document.removeEventListener('visibilitychange', show)
-	}, [update, t, told])
+	}, [update, t, told, openWhatsNew])
 
 	return null
 }
