@@ -6936,3 +6936,215 @@ async fn contacts_find_each_other_through_the_dht_while_dns_is_down() {
     assert_eq!(a.downloaded("dht.txt"), b"found through the dht");
     assert!(FOUND.load(std::sync::atomic::Ordering::Relaxed) > found);
 }
+
+/// Two Cores that reach each other only through an in-memory iroh custom
+/// transport send a file: step 1 of issue #253 (ADR 0018). They meet as
+/// contacts set by hand, since an invite link needs an IP or relay address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_crosses_a_custom_transport_alone() {
+    let memory = memory_transport::Memory::default();
+    let hook: net::EndpointHook = {
+        let memory = memory.clone();
+        Arc::new(move |builder, id| memory.only_transport(builder, id))
+    };
+    let mut a = net::ENDPOINT_HOOK
+        .scope(hook.clone(), Device::start("Alpha"))
+        .await;
+    let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
+    for (me, peer) in [(&a, &b), (&b, &a)] {
+        let addr = me.core.inner.node.endpoint.addr();
+        assert!(addr.addrs.is_empty(), "no IP or relay path: {addr:?}");
+        let contact = Contact::new(peer.id(), &peer.platform.name, DeviceKind::Computer);
+        me.core.inner.contacts.upsert(contact).unwrap();
+    }
+    a.accept_from(&b.id());
+
+    let contents: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    let item = b.file("photo.bin", &contents);
+    let sent = b
+        .core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("photo.bin"), contents);
+    assert!(memory.carried() > contents.len() as u64);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// An in-memory iroh custom transport: one port per endpoint, named by its
+/// id, with datagrams between ports over channels, and the address lookup
+/// that finds them (iroh 1.6 neither reports nor publishes custom addresses).
+/// Shaped after iroh's own `test_utils::test_transport` (MIT OR Apache-2.0).
+mod memory_transport {
+    use std::collections::HashMap;
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, ready};
+
+    use bytes::Bytes;
+    use iroh::address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error, Item};
+    use iroh::endpoint::Builder;
+    use iroh::endpoint::transports::{
+        CustomEndpoint, CustomSender, CustomTransport, RecvInfo, Transmit,
+    };
+    use iroh::{EndpointId, TransportAddr};
+    use iroh_base::CustomAddr;
+    use n0_future::boxed::BoxStream;
+    use tokio::sync::mpsc;
+
+    const ID: u64 = 0x57;
+
+    type Packet = (CustomAddr, Bytes);
+
+    fn addr_of(id: EndpointId) -> CustomAddr {
+        CustomAddr::from_parts(ID, id.as_bytes())
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct Memory(Arc<Ports>);
+
+    #[derive(Debug, Default)]
+    struct Ports {
+        inboxes: Mutex<HashMap<CustomAddr, mpsc::Sender<Packet>>>,
+        /// Bytes delivered across all ports.
+        carried: AtomicU64,
+    }
+
+    impl Memory {
+        /// Puts endpoint `id` on this transport, with no IP or relay path.
+        pub(crate) fn only_transport(&self, builder: Builder, id: EndpointId) -> Builder {
+            builder
+                .clear_ip_transports()
+                .clear_relay_transports()
+                .add_custom_transport(Arc::new(Transport {
+                    me: addr_of(id),
+                    ports: self.0.clone(),
+                }))
+                .address_lookup(self.clone())
+        }
+
+        pub(crate) fn carried(&self) -> u64 {
+            self.0.carried.load(Ordering::Relaxed)
+        }
+    }
+
+    impl AddressLookup for Memory {
+        fn publish(&self, _data: &EndpointData) {}
+
+        fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
+            let addr = addr_of(id);
+            if !self.0.inboxes.lock().unwrap().contains_key(&addr) {
+                return None;
+            }
+            let data = EndpointData::from_iter([TransportAddr::Custom(addr)]);
+            let item = Item::new(EndpointInfo::from_parts(id, data), "memory", None);
+            Some(Box::pin(n0_future::stream::once(Ok(item))))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Transport {
+        me: CustomAddr,
+        ports: Arc<Ports>,
+    }
+
+    impl CustomTransport for Transport {
+        fn bind(&self) -> io::Result<Box<dyn CustomEndpoint>> {
+            let (tx, inbox) = mpsc::channel(256);
+            self.ports
+                .inboxes
+                .lock()
+                .unwrap()
+                .insert(self.me.clone(), tx);
+            Ok(Box::new(Port {
+                addrs: n0_watcher::Watchable::new(vec![self.me.clone()]),
+                me: self.me.clone(),
+                ports: self.ports.clone(),
+                inbox,
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Port {
+        me: CustomAddr,
+        addrs: n0_watcher::Watchable<Vec<CustomAddr>>,
+        ports: Arc<Ports>,
+        inbox: mpsc::Receiver<Packet>,
+    }
+
+    impl CustomEndpoint for Port {
+        fn watch_local_addrs(&self) -> n0_watcher::Direct<Vec<CustomAddr>> {
+            self.addrs.watch()
+        }
+
+        fn create_sender(&self) -> Arc<dyn CustomSender> {
+            Arc::new(Sender {
+                me: self.me.clone(),
+                ports: self.ports.clone(),
+            })
+        }
+
+        fn poll_recv(
+            &mut self,
+            cx: &mut Context,
+            bufs: &mut [io::IoSliceMut<'_>],
+            metas: &mut [noq_udp::RecvMeta],
+            recv_infos: &mut [RecvInfo],
+        ) -> Poll<io::Result<usize>> {
+            let (Some(buf), Some(meta), Some(info)) =
+                (bufs.first_mut(), metas.first_mut(), recv_infos.first_mut())
+            else {
+                return Poll::Ready(Ok(0));
+            };
+            // One datagram per poll keeps this short; QUIC polls again.
+            let Some((from, data)) = ready!(self.inbox.poll_recv(cx)) else {
+                return Poll::Ready(Err(io::Error::other("transport closed")));
+            };
+            buf[..data.len()].copy_from_slice(&data);
+            meta.len = data.len();
+            meta.stride = data.len();
+            *info = RecvInfo::new(from, Some(self.me.clone()));
+            self.ports
+                .carried
+                .fetch_add(data.len() as u64, Ordering::Relaxed);
+            Poll::Ready(Ok(1))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Sender {
+        me: CustomAddr,
+        ports: Arc<Ports>,
+    }
+
+    impl CustomSender for Sender {
+        fn is_valid_send_addr(&self, addr: &CustomAddr) -> bool {
+            addr.id() == ID
+        }
+
+        fn poll_send(
+            &self,
+            _cx: &mut Context,
+            dst: &CustomAddr,
+            _src: Option<&CustomAddr>,
+            transmit: &Transmit<'_>,
+        ) -> Poll<io::Result<()>> {
+            let Some(inbox) = self.ports.inboxes.lock().unwrap().get(dst).cloned() else {
+                return Poll::Ready(Err(io::Error::other("no such port")));
+            };
+            let size = transmit.segment_size.unwrap_or(transmit.contents.len());
+            for datagram in transmit.contents.chunks(size) {
+                // A full inbox drops the datagram, like a busy radio; QUIC resends.
+                let _ = inbox.try_send((self.me.clone(), Bytes::copy_from_slice(datagram)));
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+}

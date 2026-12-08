@@ -27,6 +27,19 @@ use crate::transfer::Route;
 pub const CONTROL_ALPN: &[u8] = b"waft/control/1";
 
 const DEVICE_KEY: &str = "device-key";
+
+/// Changes a test endpoint's builder, given the endpoint's id.
+#[cfg(test)]
+pub(crate) type EndpointHook =
+    Arc<dyn Fn(iroh::endpoint::Builder, EndpointId) -> iroh::endpoint::Builder + Send + Sync>;
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Set around a test's `Core::start`, as the custom transport test does
+    /// (issue #253, ADR 0018).
+    pub(crate) static ENDPOINT_HOOK: EndpointHook;
+}
+
 /// How long an invited recipient may start fetching after being invited.
 const GUEST_TTL: Duration = Duration::from_secs(60 * 60);
 /// Tests sweep often, so an offer that waits for its answer meets a sweep.
@@ -87,12 +100,15 @@ impl Node {
         // A browser has no UDP for the DHT.
         #[cfg(all(not(test), target_family = "wasm"))]
         let builder = Endpoint::builder(presets::N0).relay_mode(relay_mode());
-        let endpoint = builder
-            .secret_key(secret)
-            .transport_config(transport())
-            .bind()
-            .await
-            .map_err(CoreError::network)?;
+        #[cfg(test)]
+        let id = secret.public();
+        let builder = builder.secret_key(secret).transport_config(transport());
+        #[cfg(test)]
+        let builder = match ENDPOINT_HOOK.try_with(Arc::clone) {
+            Ok(hook) => hook(builder, id),
+            Err(_) => builder,
+        };
+        let endpoint = builder.bind().await.map_err(CoreError::network)?;
         let gc = Some(GcConfig {
             interval: GC_INTERVAL,
             add_protected: None,
