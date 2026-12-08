@@ -6566,3 +6566,44 @@ fn peak_memory() -> u64 {
         }
     }
 }
+
+/// n0's DNS down for both: a restarted device finds its contact through the
+/// Mainline DHT, and a send completes (issue #312).
+#[tokio::test(flavor = "multi_thread")]
+async fn contacts_find_each_other_through_the_dht_while_dns_is_down() {
+    use crate::net::dht::{FOUND, TEST_NET, TestNet};
+    let net = TestNet::start().await;
+    let mut a = TEST_NET.scope(net.clone(), Device::start("Alpha")).await;
+    let b = TEST_NET.scope(net.clone(), Device::start("Bravo")).await;
+    // Off: mDNS doesn't advertise, so only the DHT can say where a device is.
+    a.core.set_discoverability(Discoverability::Off).unwrap();
+    b.core.set_discoverability(Discoverability::Off).unwrap();
+    pair(&mut a, &b).await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+
+    // Alpha's record reaches the DHT once its relay is up and n0 refuses it.
+    let alpha = a.core.inner.node.endpoint.id();
+    tokio::time::timeout(WAIT, async {
+        while net.on_dht(alpha).await.is_none() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("Alpha on the DHT in time");
+
+    let found = FOUND.load(std::sync::atomic::Ordering::Relaxed);
+    // A restart forgets where Alpha is.
+    let mut b = TEST_NET.scope(net.clone(), b.restart()).await;
+    b.core.set_discoverability(Discoverability::Off).unwrap();
+    let item = b.file("dht.txt", b"found through the dht");
+    let sent = b
+        .core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("dht.txt"), b"found through the dht");
+    assert!(FOUND.load(std::sync::atomic::Ordering::Relaxed) > found);
+}

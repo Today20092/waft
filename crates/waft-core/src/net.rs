@@ -43,6 +43,9 @@ pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(4)
 };
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod dht;
+
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
     /// What peers fetch from: sends, held sends. Lives in the held-sends folder.
@@ -72,15 +75,19 @@ impl Node {
     /// the app's data folder.
     pub(crate) async fn start(platform: &dyn Platform, held_dir: Option<&str>) -> Result<Self> {
         let secret = device_key(platform)?;
-        // presets::N0 already holds the one pkarr publisher; don't add another.
-        // Presence holds one control connection per contact; keep it from idling out.
         // Tests find each other in memory, not through n0's DNS on the internet.
         #[cfg(test)]
-        let builder = Endpoint::builder(presets::Minimal).address_lookup(test_lan::Lan);
-        #[cfg(not(test))]
-        let builder = Endpoint::builder(presets::N0);
+        let builder = test_builder();
+        // n0's DNS, then the Mainline DHT while that can't be reached. It holds
+        // the one pkarr publisher; don't add another.
+        #[cfg(all(not(test), not(target_family = "wasm")))]
+        let builder = Endpoint::builder(presets::Minimal)
+            .address_lookup(dht::Lookup::n0())
+            .relay_mode(relay_mode());
+        // A browser has no UDP for the DHT.
+        #[cfg(all(not(test), target_family = "wasm"))]
+        let builder = Endpoint::builder(presets::N0).relay_mode(relay_mode());
         let endpoint = builder
-            .relay_mode(relay_mode())
             .secret_key(secret)
             .transport_config(transport())
             .bind()
@@ -191,6 +198,21 @@ pub(crate) async fn open_store(
     use iroh_blobs::store::mem;
     let store = mem::MemStore::new_with_opts(mem::Options { gc_config: gc });
     Ok(((*store).clone(), Box::new(store)))
+}
+
+/// The test endpoint: on the in-memory test LAN, or, inside
+/// [`dht::TEST_NET`], on a local DHT and relay with n0's DNS down.
+#[cfg(test)]
+fn test_builder() -> iroh::endpoint::Builder {
+    match dht::TEST_NET.try_with(Clone::clone) {
+        Ok(net) => Endpoint::builder(presets::Minimal)
+            .address_lookup(net.lookup())
+            .relay_mode(RelayMode::Custom(net.relay))
+            .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify()),
+        Err(_) => Endpoint::builder(presets::Minimal)
+            .address_lookup(test_lan::Lan)
+            .relay_mode(relay_mode()),
+    }
 }
 
 /// A throwaway endpoint for link shares and link receives: it keeps the device

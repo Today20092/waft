@@ -3,7 +3,7 @@
 layout: ../layouts/ProseLayout.astro
 title: Privacy policy
 description: What Waft collects and where your files go.
-updated: 6 December 2026
+updated: 8 December 2026
 ---
 
 Waft sends files from one device to another. It has no accounts and no advertising, it tracks no one, and its developer never receives your files or your contacts. It sends us something only when you choose to: a report you write, a crash report you agree to send, or an anonymous daily note of whether your sends worked, if you choose to share it. This page covers the Waft apps for Windows, macOS, Linux and Android, the web version and this website.
@@ -11,6 +11,8 @@ Waft sends files from one device to another. It has no accounts and no advertisi
 ## Your files
 
 Files travel directly between the sending and receiving device, encrypted end to end. When the two devices can't reach each other directly, the encrypted traffic passes through a public relay server run by n0, the makers of the iroh networking library Waft uses. A relay forwards data it can't read and doesn't store it.
+
+So your contacts can find your device from anywhere, Waft publishes a small signed record to n0's lookup server (dns.iroh.link). The record holds your device ID and the address of your relay server, never your IP address. If that server can't be reached, the desktop and Android apps publish the same record to the BitTorrent Mainline DHT, a public network that anyone can read, and look up contacts there, until the server works again. The web version uses only n0's server.
 
 If you send or receive with a Magic Wormhole code, the two sides meet through the public Magic Wormhole servers (relay.magic-wormhole.io and transit.magic-wormhole.io), which also see only encrypted data. Sending to a LocalSend device stays on your local network.
 
