@@ -146,6 +146,19 @@ export function OutboxPage() {
 		close()
 		client.cancelOutbox(send.id).catch(fail)
 	}
+	/** What Discard does, answered before it's pressed. */
+	const discardHint = (send: OutboxEntry) => {
+		const name = deviceOf(send)?.name ?? ''
+		if (send.state.kind === 'delivering')
+			return t('outboxScreen.discardSending')
+		if (send.state.kind === 'held') {
+			const holder = send.state.copies[0]
+				? `${send.state.holderName}, ${send.state.copies[0].holderName}`
+				: send.state.holderName
+			return t('outboxScreen.discardHeld', { name, holder })
+		}
+		return t('outboxScreen.discardWaiting', { name })
+	}
 	const keep = (send: OutboxEntry) => {
 		close()
 		client.keepOutbox(send.id).catch(fail)
@@ -218,14 +231,14 @@ export function OutboxPage() {
 									})}
 								</DrawerDescription>
 							</DrawerHeader>
-							{handable(open) && (
-								<p className="m-0 px-6 text-muted-foreground text-sm">
-									{t('handOver.hint', {
-										holder: holder?.name ?? '',
-										name: deviceOf(open)?.name ?? '',
-									})}
-								</p>
-							)}
+							<p className="m-0 px-6 text-muted-foreground text-sm">
+								{handable(open)
+									? t('handOver.hint', {
+											holder: holder?.name ?? '',
+											name: deviceOf(open)?.name ?? '',
+										})
+									: discardHint(open)}
+							</p>
 							<DrawerFooter className="*:rounded-full">
 								{holder && handable(open) && (
 									<HandButton

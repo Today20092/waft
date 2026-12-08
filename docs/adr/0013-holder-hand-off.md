@@ -18,7 +18,7 @@ Issue #128 lets a desktop hold a send while its recipient is off. ADR 0012 makes
 ## Consequences
 
 - A refused held offer counts as declined, also when the recipient was only busy.
-- A cancel that can't reach the holder leaves the copy until it expires.
+- A cancel that can't reach the holder is saved and told again (see "Cancelling a held send" below).
 - The second copy and collecting on another device (decisions 7 and 8) are below.
 
 ## Addendum: copies and collecting elsewhere (2026-12-04)
@@ -85,3 +85,19 @@ Consequences:
 - The copy beside a direct offer reads and seals the files again, so the phone reads them twice.
 - An older holder ignores `standby` and offers the copy at once. The recipient's "one prompt" rule keeps that to one prompt, but an older recipient still sees two.
 - If the holder doesn't notice that the sender has gone offline, the standby copy waits until it does.
+
+## Addendum: cancelling a held send (2026-12-08)
+
+A cancel used to be tried for about 15 s. A holder that was away then (asleep, off the network) kept the copy and delivered it later, while the sender's Outbox showed it gone. A cancel during a held offer also told the recipient "done", so a tap on the prompt said "Already delivered".
+
+- **Saved until confirmed:** each `HoldCancel` is saved (`outbox-cancels`, `PendingCancel`) and told again on every Outbox look (presence changes and the one-minute timer), also after a restart, until the holder answers. It is kept 31 days, past the longest keep time.
+- **Quiet withdrawal:** the holder remembers what its sender cancelled; an offer still waiting for its answer ends without "done" (`Withdrawn::Cancelled`). The recipient's prompt and notification close, and it gets no row.
+- **Stops a download under way:** a cancel while the recipient is downloading makes the holder send `Failed { "cancelled by the sender" }` on the offer's stream, and wait up to 3 s for the reply so the connection stays open. The recipient listens on that stream during the download and stops, as for a direct send's cancel: its row says Cancelled, with no notification. Before this, nothing listened, and the download usually finished, because only the tag was deleted and the data stayed until the next clean-up. An older recipient doesn't listen and still finishes it.
+- **Not offered again:** a holder whose copy was cancelled or delivered during an offer doesn't move on to the recipient's other devices.
+- **A row for the sender:** Cancel on an Outbox entry adds a Cancelled History row, so the send can be sent again. If the holder had delivered it before the cancel arrived, its `HeldEnded` turns that row into a delivered one.
+- **The wake notification goes:** on Android, opening Waft clears the plain "Something is waiting for you", also when the send behind it was cancelled.
+
+Consequences:
+
+- A cancel still can't beat a delivery already under way (Two Generals): the row then says delivered.
+- A recipient who never opens Waft keeps the plain notification. A push that clears it could also hide another sender's waiting send, and the Worker allows one wake a minute per push ID, so there is none.

@@ -134,6 +134,11 @@ pub(crate) struct HeldStore {
     /// copy whose cancel is late isn't asked again. In memory and short, so a
     /// re-send of the same files later still arrives.
     just_got: Mutex<Vec<(String, n0_future::time::Instant)>>,
+    /// Holder side: sends their sender cancelled, by root and device, so an
+    /// offer still waiting for its answer is taken back without saying "done".
+    // shortcut: an entry stays when no offer was running to take it; cancels
+    // are rare and small, trim them if that ever grows.
+    cancelled: Mutex<std::collections::HashSet<(String, String)>>,
 }
 
 /// How long a direct receive answers its held copy "done".
@@ -164,6 +169,7 @@ impl HeldStore {
             received: Mutex::new(received),
             receiving: Mutex::default(),
             just_got: Mutex::default(),
+            cancelled: Mutex::default(),
         }
     }
 
@@ -176,6 +182,16 @@ impl HeldStore {
     }
 
     /// The sealed header of a held send, to offer it with.
+    /// Its sender cancelled `id` for `for_device`.
+    pub(crate) fn mark_cancelled(&self, id: &str, for_device: &str) {
+        lock(&self.cancelled).insert((id.to_owned(), for_device.to_owned()));
+    }
+
+    /// Whether its sender cancelled `id`, forgetting it once asked.
+    pub(crate) fn take_cancelled(&self, id: &str, for_device: &str) -> bool {
+        lock(&self.cancelled).remove(&(id.to_owned(), for_device.to_owned()))
+    }
+
     pub(crate) fn header(&self, id: &str, for_device: &str) -> Option<crate::seal::Sealed> {
         lock(&self.items)
             .iter()

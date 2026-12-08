@@ -5538,11 +5538,14 @@ async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
     seen_offline(&a, &b_id).await;
     let held_here = |n: usize| move |core: &Core| core.inner.held.list().len() == n;
 
-    // Cancelled by the sender: the holder deletes it.
+    // Cancelled by the sender: the holder deletes it, and History says so.
     let entry = send_held(&mut a, &b_id, "one.txt", b"1").await;
     h.until(held_here(1)).await;
     a.core.cancel_outbox(&entry.id).unwrap();
     h.until(held_here(0)).await;
+    let row = a.core.history().into_iter().next().unwrap();
+    assert_eq!(row.id.0, entry.id.0);
+    assert_eq!(row.outcome, TransferOutcome::Cancelled);
 
     // Dropped by the holder.
     send_held(&mut a, &b_id, "two.txt", b"2").await;
@@ -5562,6 +5565,131 @@ async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
     h.core.set_contact_kind(&b_id, ContactKind::Person).unwrap();
     h.until(held_here(0)).await;
     assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::HeldRemoved);
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A cancel its holder missed is saved and told again, also after a restart,
+/// so the holder doesn't deliver it later. A send that had already arrived
+/// turns its cancelled row into a delivered one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_the_holder_missed_is_told_again_later() {
+    let (mut b, h) = paired().await;
+    holds(&h, true, false);
+    let h_id = h.id();
+    b.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    make_mine(&b, &h).await;
+    let mut a = Device::start("Alpha").await;
+    pair(&mut b, &a).await;
+    let b_id = b.id();
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    b.core.shutdown().await;
+    seen_offline(&a, &b_id).await;
+    let entry = send_held(&mut a, &b_id, "one.txt", b"1").await;
+    h.until(|core| core.inner.held.list().len() == 1).await;
+    let OutboxState::Held { holder, root, .. } = a.core.outbox()[0].state.clone() else {
+        panic!("held");
+    };
+
+    // Cancelled while the holder couldn't hear it: only saved.
+    a.core.inner.outbox.cancel(&entry.id).unwrap();
+    a.core.inner.outbox.change_cancels(|c| {
+        c.push(crate::outbox::PendingCancel {
+            holder: holder.0.clone(),
+            root: root.clone(),
+            for_device: b_id.0.clone(),
+            entry: Some(entry.id.clone()),
+            told: false,
+            at_ms: crate::history::now_ms(),
+        });
+    });
+    let a = a.restart().await;
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    a.until(|core| core.inner.outbox.untold_cancels().is_empty())
+        .await;
+
+    // The holder had delivered it before the cancel arrived.
+    let to = Recipient::Contact { id: b_id.clone() };
+    let id = TransferId(entry.id.0.clone());
+    a.core.inner.record_held_end(
+        entry.id.clone(),
+        entry.items.clone(),
+        to,
+        true,
+        TransferOutcome::Cancelled,
+    );
+    assert!(a.core.inner.settle_held(
+        &holder.0,
+        &root,
+        &b_id.0,
+        crate::wire::HeldOutcome::Delivered
+    ));
+    let rows: Vec<_> = a
+        .core
+        .history()
+        .into_iter()
+        .filter(|r| r.id == id)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, TransferOutcome::Completed);
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A send cancelled while its recipient downloads it from the holder stops
+/// there, as a direct send's cancel does, and isn't offered again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_during_a_held_download_stops_it() {
+    let (mut b, h) = paired().await;
+    holds(&h, true, false);
+    let h_id = h.id();
+    b.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    make_mine(&b, &h).await;
+    let a = Device::start("Alpha").await;
+    pair(&mut b, &a).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    b.accept_from(&a_id);
+    save_to_tree(&b, "content://tree/Waft");
+    b.core.shutdown().await;
+    seen_offline(&a, &b_id).await;
+    let item = a.big_file("big.bin", 8);
+    let to = vec![Recipient::Contact { id: b_id.clone() }];
+    let sent = a.core.send(vec![item], to).await.unwrap();
+    let entry = sent.queued[0].clone();
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
+        .await;
+    h.until(|core| core.inner.held.list().len() == 1).await;
+
+    // Back online, the phone takes it from the desktop and stalls 1 MiB in.
+    stop_writes_after(&b, MIB as u64, true);
+    let mut b = b.restart().await;
+    let got = b.incoming().await;
+    b.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            id,
+            change: TransferChange::Progress { .. },
+        }) if *id == got => Some(()),
+        _ => None,
+    })
+    .await;
+
+    a.core.cancel_outbox(&entry.id).unwrap();
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Cancelled);
+    assert!(!b.platform.downloads.path().join("big.bin").exists());
+    let row = a.core.history().into_iter().next().unwrap();
+    assert_eq!(row.outcome, TransferOutcome::Cancelled);
     for d in [a, b, h] {
         d.core.shutdown().await;
     }

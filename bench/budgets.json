@@ -61,15 +61,15 @@
 	},
 	"wasm.br": {
 		"unit": "bytes",
-		"baseline": 1518610,
-		"budget": 1594541,
-		"note": "first baseline, measured on main at aa5bb94"
+		"baseline": 1585033,
+		"budget": 1664285,
+		"note": "Reliable cancel of held sends (#340): saved cancels, a quiet withdrawal, and stopping a held download: +46 KB raw, +5 KB br"
 	},
 	"wasm.raw": {
 		"unit": "bytes",
-		"baseline": 8896346,
-		"budget": 9341164,
-		"note": "first baseline, measured on main at aa5bb94"
+		"baseline": 9365482,
+		"budget": 9833757,
+		"note": "Reliable cancel of held sends (#340): saved cancels, a quiet withdrawal, and stopping a held download: +46 KB raw, +5 KB br"
 	},
 	"web.css": {
 		"unit": "bytes",

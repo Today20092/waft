@@ -45,6 +45,9 @@ const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
 
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
+/// A holder tells a recipient downloading a held send that its sender
+/// cancelled it: the recipient stops, as for a direct send.
+pub(in crate::transfer) const SENDER_CANCELLED: &str = "cancelled by the sender";
 
 impl Inner {
     /// Offers `content` to a device over `waft/control/1`, then follows the
@@ -942,14 +945,17 @@ impl Inner {
         Err(CoreError::network("the download stopped"))
     }
 
-    /// The holder offers a held send to its recipient and follows it to the
-    /// end; an error means try again later.
+    /// The holder offers a held send for `held_for` to its recipient and
+    /// follows it to the end; an error means try again later. A cancel from
+    /// its sender during the download stops the recipient.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn offer_held(
         &self,
         peer: EndpointId,
         root: Hash,
         size: u64,
         header: crate::seal::Sealed,
+        held_for: &str,
         for_device: Option<String>,
         withdraw: impl Future<Output = Withdrawn>,
     ) -> Result<HeldOutcome> {
@@ -975,7 +981,8 @@ impl Inner {
         let answer = tokio::select! {
             a = wire::read_within(&mut recv, ANSWER_WAIT) => a.map_err(receiver_stopped)?,
             why = withdraw => {
-                // Ends the recipient's prompt; "done" tells it the send was delivered.
+                // Ends the recipient's prompt; "done" tells it the send was
+                // delivered. A cancelled one just ends: nothing was delivered.
                 if why == Withdrawn::Delivered {
                     let _ = wire::write(&mut send, &Reply::Done).await;
                 }
@@ -993,11 +1000,29 @@ impl Inner {
             other => return Err(receiver_stopped(other)),
         }
         let mut wait = ANSWER_WAIT;
+        let id = root.to_string();
+        let cancelled = async {
+            loop {
+                n0_future::time::sleep(CANCEL_CHECK).await;
+                if self.held.take_cancelled(&id, held_for) {
+                    return;
+                }
+            }
+        };
+        tokio::pin!(cancelled);
         loop {
-            match wire::read_within(&mut recv, wait)
-                .await
-                .map_err(receiver_stopped)?
-            {
+            let read = tokio::select! {
+                read = wire::read_within(&mut recv, wait) => read,
+                () = &mut cancelled => {
+                    let reason = SENDER_CANCELLED.into();
+                    let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
+                    let _ = send.finish();
+                    // Its answer, so the connection stays until it has read ours.
+                    let _ = wire::read_within::<Reply>(&mut recv, WITHDRAW_WAIT).await;
+                    return Err(CoreError::network("cancelled by its sender"));
+                }
+            };
+            match read.map_err(receiver_stopped)? {
                 Reply::Progress { done } if done >= size => wait = SAVE_WAIT,
                 Reply::Progress { .. } => {}
                 Reply::Done => return Ok(HeldOutcome::Delivered),
@@ -1010,11 +1035,16 @@ impl Inner {
     }
 }
 
+/// How often a held send being downloaded is checked for its sender's cancel.
+const CANCEL_CHECK: Duration = Duration::from_secs(1);
+
 /// Why a holder takes back a held offer still waiting for its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Withdrawn {
     /// Delivered elsewhere, by another holder.
     Delivered,
+    /// Its sender cancelled it.
+    Cancelled,
     /// The device it is for came online, and is offered it instead.
     TargetBack,
 }
