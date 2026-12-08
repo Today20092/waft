@@ -23,7 +23,8 @@ const GB = 2 ** 30
 /** The three steps the picture shows for the switches that are on; `null` when both are off. */
 export function holdingPicture(
 	myDevices: boolean,
-	contacts: boolean
+	contacts: boolean,
+	rightAway = false
 ): [MessageKey, MessageKey, MessageKey] | null {
 	if (!myDevices && !contacts) return null
 	return contacts && !myDevices
@@ -34,7 +35,7 @@ export function holdingPicture(
 			]
 		: [
 				'holding.pictureFromMine',
-				'holding.pictureHolds',
+				rightAway ? 'holding.pictureHoldsNow' : 'holding.pictureHolds',
 				'holding.pictureToMine',
 			]
 }
@@ -96,7 +97,8 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 	const folder = settings.heldDir ?? t('holding.folderDefault')
 	const picture = holdingPicture(
 		settings.holdForMyDevices,
-		settings.holdForContacts
+		settings.holdForContacts,
+		settings.holdRightAway
 	)
 	const maxGb = Math.floor((holding.maxLimitBytes ?? 1000 * GB) / GB)
 
@@ -146,6 +148,14 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 					onChange={(on) => patch({ holdForContacts: on })}
 				/>
 			</div>
+			{settings.holdForMyDevices && (
+				<SwitchCard
+					label={t('holding.rightAway')}
+					hint={t('holding.rightAwayHint')}
+					on={settings.holdRightAway}
+					onChange={(on) => patch({ holdRightAway: on })}
+				/>
+			)}
 			<p className="m-0 px-1 text-muted-foreground text-xs">
 				{t('holding.strangers')}
 			</p>

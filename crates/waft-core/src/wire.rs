@@ -50,6 +50,10 @@ pub(crate) struct Profile {
     /// A desktop that holds sends from its contacts, to anyone (ADR 0013).
     #[serde(default, skip_serializing_if = "is_false")]
     pub holds_contacts: bool,
+    /// With `holds_mine`: its owner's devices hand it a send for an offline
+    /// device at once, without first waiting for a wake (ADR 0013).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub holds_now: bool,
     /// The push ID that wakes this device when it's closed (ADR 0016). Only
     /// Contacts get it: `Inner::profile` leaves it out, `contact_profile` adds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +77,8 @@ struct UncheckedProfile {
     #[serde(default)]
     holds_contacts: bool,
     #[serde(default)]
+    holds_now: bool,
+    #[serde(default)]
     push: Option<String>,
 }
 
@@ -90,6 +96,7 @@ impl From<UncheckedProfile> for Profile {
             seals: raw.seals,
             holds_mine: raw.holds_mine,
             holds_contacts: raw.holds_contacts,
+            holds_now: raw.holds_now,
             push: raw.push.filter(|p| valid_push_id(p)),
         }
     }
@@ -148,6 +155,9 @@ pub(crate) enum Request {
     Hold(HoldMsg),
     /// The sender cancelled a send held here. Answered with `Done`.
     HoldCancel { root: String, for_device: String },
+    /// The sender's direct offer ended without the send: a standby copy held
+    /// here is offered from now on. Answered with `Done`.
+    HoldRelease { root: String, for_device: String },
     /// From the sender to each holder of a send kept twice (decision 7): the
     /// other holders, who may then tell it the send ended. Answered with `Done`.
     HoldCopies {
@@ -181,6 +191,15 @@ pub(crate) struct HoldMsg {
     /// then hold").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<String>,
+    /// A copy kept beside a direct offer still waiting for its answer (ADR
+    /// 0013, "take sends right away"): offered only once the sender is offline
+    /// or releases it. Older holders ignore it and offer at once.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub standby: bool,
+    /// The sender reads `Progress` before `Done`; older ones don't, so they
+    /// get none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub progress: bool,
 }
 
 /// How a held send ended, as its holder tells the sender.
@@ -454,6 +473,7 @@ mod tests {
                 seals: false,
                 holds_mine: false,
                 holds_contacts: false,
+                holds_now: false,
                 push: None,
             })
             .unwrap();

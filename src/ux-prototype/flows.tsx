@@ -143,6 +143,7 @@ const heldSend: OutboxEntry = {
 	waitingSinceMs: Date.now() - 3 * 3_600_000,
 	note: null,
 	dropFolder: null,
+	alongside: null,
 }
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
@@ -200,6 +201,38 @@ const rowAction = (label: string, ariaLabel: string) => (
 		{label}
 	</Button>
 )
+// As HandButton draws it, without the core it needs.
+const handAction = (label: string, ariaLabel: string) => (
+	<Button
+		size="sm"
+		variant="outline"
+		className="rounded-full"
+		aria-label={ariaLabel}
+	>
+		{label}
+	</Button>
+)
+// Before the hand-over: two still wait, one is copying, one is held.
+const handRows = [
+	{
+		contact: omar,
+		value: 0,
+		status: 'Waiting for them to accept',
+		stage: 'asking' as const,
+	},
+	{
+		contact: { ...sara, presence: 'offline' as const },
+		value: 0,
+		status: 'Waking Sara…',
+		stage: 'offline' as const,
+	},
+	{
+		contact: mum,
+		value: 0,
+		status: 'Held on Office PC · you can close Waft',
+		stage: 'held' as const,
+	},
+]
 const url = 'https://usewaft.app/r/k7f2-9qxa-hold'
 const sendIdle = (
 	<ScreenShell title="Send">
@@ -441,6 +474,30 @@ export const flows: Flow[] = [
 								},
 							]}
 						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'hand-to-desktop',
+				label: 'Handing the waiting people to my desktop',
+				screen: (
+					<ScreenShell
+						title="Sending"
+						back
+						action={
+							<div className="flex flex-col gap-2">
+								<p className="m-0 text-center text-muted-foreground text-xs">
+									You can close Waft. Office PC delivers to Omar and Sara when
+									they’re online.
+								</p>
+								<div className="flex gap-2 *:flex-1 *:rounded-full">
+									{S('Cancel', 'ghost')}
+									{P('Hand to Office PC')}
+								</div>
+							</div>
+						}
+					>
+						<RecipientProgress source={source} recipients={handRows} />
 					</ScreenShell>
 				),
 			},
@@ -1512,6 +1569,34 @@ export const flows: Flow[] = [
 						<p className="text-center text-muted-foreground text-xs">
 							Sends automatically when you’re both online. Keep Waft running.
 						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'hand',
+				label: 'Hand to my desktop',
+				screen: (
+					<ScreenShell title="Outbox" back>
+						<ContactList
+							rows={[
+								{
+									contact: { ...sara, presence: 'offline' },
+									status: 'report.pdf · Waking Sara…',
+									trailing: handAction(
+										'Hand to Office PC',
+										'Hand the send for Sara to Office PC'
+									),
+								},
+								{
+									contact: mum,
+									status: '4 items · Copying to Office PC… 40%',
+								},
+								{
+									contact: saraLaptop,
+									status: 'notes.txt · Held on Office PC · you can close Waft',
+								},
+							]}
+						/>
 					</ScreenShell>
 				),
 			},

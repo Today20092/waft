@@ -141,9 +141,17 @@ impl Inner {
         if let Some(push) = msg.push.clone().filter(|p| wire::valid_push_id(p)) {
             self.held.set_push(&msg.root, &msg.for_device, push);
         }
+        if msg.standby {
+            let from = peer.to_string();
+            self.held
+                .set_standby(&msg.root, &msg.for_device, &from, true);
+        }
         let tag = held::tag(&msg.root, &msg.for_device);
         let pulled = match wire::write(&mut send, &Reply::Accepted).await {
-            Ok(()) => self.pull_held(peer, msg.addr, root, msg.size, tag).await,
+            Ok(()) => {
+                let progress = msg.progress.then_some(&mut send);
+                (self.pull_held(peer, msg.addr, root, msg.size, tag, progress)).await
+            }
             Err(e) => Err(e),
         };
         let reply = match pulled {
@@ -183,6 +191,21 @@ impl Inner {
         });
         if theirs {
             let _ = self.held.end(Which::For(&root, &for_device), None).await;
+        }
+        let _ = wire::write(&mut send, &Reply::Done).await;
+    }
+
+    /// Answers `HoldRelease`: a standby copy is offered from now on.
+    pub(crate) async fn on_hold_release(
+        &self,
+        conn: Connection,
+        root: String,
+        for_device: String,
+        mut send: SendStream,
+    ) {
+        let from = conn.remote_id().to_string();
+        if self.held.set_standby(&root, &for_device, &from, false) {
+            self.held.wake.notify_one();
         }
         let _ = wire::write(&mut send, &Reply::Done).await;
     }
@@ -390,6 +413,15 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         let now = Instant::now();
         let mut jobs: Vec<(String, String, Job)> = Vec::new();
         for held in this.held.list() {
+            // Beside a direct offer: it waits while its sender is online, and
+            // is offered once the sender has gone (closed Waft, out of reach).
+            if this.held.standby(&held.id, &held.for_device) {
+                if online.contains(&held.from_device) {
+                    continue;
+                }
+                let (id, to, from) = (&held.id, &held.for_device, &held.from_device);
+                this.held.set_standby(id, to, from, false);
+            }
             let key = format!("deliver {} {}", held.id, held.for_device);
             if !online.contains(&held.for_device) {
                 wake_held(&this, &wakes, &key, &held, now, false);

@@ -22,6 +22,12 @@ import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
+	HandButton,
+	handHint,
+	handOverStatus,
+	myHolder,
+} from '@/components/sections/HandToHolder'
+import {
 	type Recipient as ProgressRow,
 	RecipientProgress,
 } from '@/components/sections/RecipientProgress'
@@ -45,6 +51,7 @@ import {
 	type Contact,
 	type CoreError,
 	describeError,
+	type HandOver,
 	type Recipient,
 	type SendItem,
 	useContacts,
@@ -429,6 +436,9 @@ export function SendPage() {
 			if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
 			return undefined
 		}
+		// "Hand to Office PC" once, for everyone the send still waits for (ADR 0013).
+		const holder = myHolder(allContacts)
+		const handable: { send: HandOver; name: string }[] = []
 		const rows: ProgressRow[] = attempts.map((attempt) => {
 			const recipient = attempt.recipient
 			const d =
@@ -440,6 +450,14 @@ export function SendPage() {
 							? byId(recipient.link)
 							: undefined
 			const contact = d?.face ?? { name: t('history.row.unknownDevice') }
+			const handTo = (send: HandOver) => {
+				if (
+					holder &&
+					recipient.kind === 'contact' &&
+					holder.id !== recipient.id
+				)
+					handable.push({ send, name: contact.name })
+			}
 			if (attempt.error)
 				return {
 					contact,
@@ -450,7 +468,18 @@ export function SendPage() {
 				}
 			// Offline: the Outbox keeps it, maybe on a holder, until they're back.
 			if (attempt.outbox && !attempt.transfer) {
-				const state = outbox.find((e) => e.id === attempt.outbox)?.state
+				const id = attempt.outbox
+				const state = outbox.find((e) => e.id === id)?.state
+				const handing = handOverStatus(state, allContacts, t)
+				if (state?.kind === 'copying' && handing)
+					return {
+						contact,
+						value: percent(state.done, state.total),
+						status: handing,
+						stage: 'asking',
+					}
+				if (handing)
+					return { contact, value: 0, status: handing, stage: 'held' }
 				if (state?.kind === 'held')
 					return {
 						contact,
@@ -461,6 +490,7 @@ export function SendPage() {
 						}),
 						stage: 'held',
 					}
+				if (state?.kind === 'queued') handTo({ kind: 'queued', id })
 				return {
 					contact,
 					value: 0,
@@ -565,10 +595,25 @@ export function SendPage() {
 					relay: !!route && transfer.routes[key] === 'relay',
 				}
 			}
+			// Waiting for their answer: a copy beside it, or the button to make one.
+			const beside =
+				recipient.kind === 'contact'
+					? outbox.find(
+							(e) => e.alongside === transfer.id && e.contact === recipient.id
+						)
+					: undefined
+			const handing = handOverStatus(beside?.state, allContacts, t)
+			const seals = recipient.kind === 'contact' && d?.contact?.seals
+			if (!beside && seals && recipient.kind === 'contact')
+				handTo({
+					kind: 'waiting',
+					transfer: transfer.id,
+					contact: recipient.id,
+				})
 			return {
 				contact,
 				value: 0,
-				status: t('sendScreen.waitingAccept'),
+				status: handing ?? t('sendScreen.waitingAccept'),
 				stage: 'asking',
 			}
 		})
@@ -650,6 +695,14 @@ export function SendPage() {
 					transfer.routes[key] === 'relay'
 				)
 			})
+		const hand =
+			holder && handable.length > 0
+				? {
+						holder,
+						sends: handable.map((h) => h.send),
+						names: handable.map((h) => h.name),
+					}
+				: undefined
 		// A slip on Cancel would throw away a long send, so past a little work it asks first.
 		const invested = () =>
 			attempts.some((a) => {
@@ -663,9 +716,13 @@ export function SendPage() {
 		return (
 			<ScreenShell
 				title={t(done && !waiting ? 'sendScreen.sent' : 'sendScreen.sending')}
-				action={
-					done ? (
-						<Button size="lg" onClick={finish}>
+				action={(() => {
+					const next = done ? (
+						<Button
+							size="lg"
+							variant={hand ? 'outline' : 'default'}
+							onClick={finish}
+						>
 							<TextMorph as="span">{t('sendScreen.sendMore')}</TextMorph>
 						</Button>
 					) : (
@@ -679,7 +736,25 @@ export function SendPage() {
 							{t('sendScreen.cancel')}
 						</Button>
 					)
-				}
+					if (!hand) return next
+					return (
+						<div className="flex flex-col gap-2">
+							<p className="m-0 text-center text-muted-foreground text-xs">
+								{handHint(hand.holder, hand.names, t)}
+							</p>
+							<div className="flex gap-2 *:flex-1 *:rounded-full">
+								{next}
+								<HandButton
+									holder={hand.holder}
+									sends={hand.sends}
+									names={hand.names}
+									size="lg"
+									primary
+								/>
+							</div>
+						</div>
+					)
+				})()}
 			>
 				<ConfirmSheet
 					open={stopOpen && !done}

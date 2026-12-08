@@ -102,6 +102,11 @@ pub struct Contact {
     /// A desktop that holds sends from its contacts, to anyone.
     #[serde(default)]
     pub holds_for_contacts: bool,
+    /// With `holds`: takes my sends for an offline device at once, without
+    /// first waiting for a wake (ADR 0013). Only an own device's counts.
+    #[serde(default)]
+    #[specta(skip)]
+    pub holds_now: bool,
     /// The contact's Drop folders this device said yes to: their sends
     /// arrive unasked (#159). Blocking clears them; forgetting drops them.
     #[serde(default)]
@@ -151,6 +156,7 @@ impl Contact {
             seals: false,
             holds: false,
             holds_for_contacts: false,
+            holds_now: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,
@@ -340,6 +346,7 @@ impl Contacts {
             c.seals = profile.seals;
             c.holds = profile.holds_mine;
             c.holds_for_contacts = profile.holds_contacts;
+            c.holds_now = profile.holds_now;
             c.push_id = profile.push;
             if let Ok(name) = valid_name(&profile.name) {
                 if !c.renamed {
@@ -460,7 +467,8 @@ impl Inner {
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
         self.sync_contact(&id);
-        self.keep_link(peer, conn, profile, dialed);
+        // shortcut: a setting changed during pairing reaches the peer on its next link.
+        self.keep_link(peer, conn, profile, dialed, None);
         self.contacts
             .get(&id)
             .ok_or_else(|| CoreError::not_found("contact"))
@@ -474,6 +482,7 @@ impl Inner {
         conn: Connection,
         profile: Profile,
         dialed: bool,
+        sent: Option<Profile>,
     ) {
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
         let held_before = self.contacts.by_peer(peer).map(|c| c.holds);
@@ -491,6 +500,9 @@ impl Inner {
         }
         if !kept {
             return;
+        }
+        if let Some(sent) = sent {
+            self.resend_if_changed(conn.clone(), sent);
         }
         let inner = Arc::downgrade(self);
         if dialed {
@@ -546,18 +558,20 @@ impl Inner {
             None if visible => Reply::Hello(self.profile()),
             _ => Reply::Refused,
         };
-        let ok = matches!(reply, Reply::Hello(_));
+        let sent = match &reply {
+            Reply::Hello(p) => Some(p.clone()),
+            _ => None,
+        };
         #[cfg(not(target_family = "wasm"))]
-        let probe = profile.is_none();
+        let (ok, probe) = (sent.is_some(), profile.is_none());
         if wire::write(&mut send, &reply).await.is_err() {
             return;
         }
         let _ = send.finish();
-        if ok
-            && contact.is_some()
-            && let Some(profile) = profile
+        if contact.is_some()
+            && let (Some(profile), Some(sent)) = (profile, sent)
         {
-            self.keep_link(peer, conn, profile, false);
+            self.keep_link(peer, conn, profile, false, Some(sent));
         }
         // A stranger's Probe means it heard this device on the network, so it
         // is nearby too: look it up in turn. Some networks pass multicast one
@@ -599,14 +613,35 @@ impl Inner {
         let links = self.contacts.live_links();
         log::debug!("telling {} online contacts the new profile", links.len());
         for conn in links {
-            let inner = self.clone();
-            n0_future::task::spawn(async move {
-                let hello = Request::Hello(inner.contact_profile());
-                if let Err(e) = inner.ask_profile(&conn, &hello).await {
-                    log::debug!("a contact missed the new profile: {e}");
-                }
-            });
+            self.tell_profile(conn, None);
         }
+    }
+
+    /// A setting changed after our profile went out on `conn` but before the
+    /// link was kept, so `announce_to_contacts` couldn't see it: say it again.
+    fn resend_if_changed(self: &Arc<Self>, conn: Connection, sent: Profile) {
+        self.tell_profile(conn, Some(sent));
+    }
+
+    /// Sends this device's profile on `conn` (unless it is still `sent`),
+    /// then again while it changed meanwhile: two quick changes go as two
+    /// Hellos that can arrive out of order, and the last one must be current.
+    fn tell_profile(self: &Arc<Self>, conn: Connection, mut sent: Option<Profile>) {
+        let inner = self.clone();
+        n0_future::task::spawn(async move {
+            // A few rounds settle any burst of changes; a later change starts its own.
+            for _ in 0..3 {
+                let now = inner.contact_profile();
+                if sent.as_ref() == Some(&now) {
+                    return;
+                }
+                if let Err(e) = inner.ask_profile(&conn, &Request::Hello(now.clone())).await {
+                    log::debug!("a contact missed the new profile: {e}");
+                    return;
+                }
+                sent = Some(now);
+            }
+        });
     }
 
     async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
@@ -614,10 +649,11 @@ impl Inner {
             .await
             .map_err(|_| CoreError::network("offline"))?
             .map_err(CoreError::network)?;
-        let hello = Request::Hello(self.contact_profile());
+        let sent = self.contact_profile();
+        let hello = Request::Hello(sent.clone());
         match self.ask_profile(&conn, &hello).await? {
             Some(profile) => {
-                self.keep_link(peer, conn, profile, true);
+                self.keep_link(peer, conn, profile, true, Some(sent));
                 Ok(())
             }
             None => Err(CoreError::network("refused")),
@@ -727,6 +763,7 @@ mod tests {
             seals: false,
             holds: false,
             holds_for_contacts: false,
+            holds_now: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,

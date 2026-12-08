@@ -78,6 +78,10 @@ struct Record {
     /// The recipient's push ID, to wake it (ADR 0013, "wake first, then hold").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push: Option<String>,
+    /// Kept beside the sender's direct offer: not offered while the sender is
+    /// online, until it releases it (ADR 0013, "take sends right away").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    standby: bool,
 }
 
 /// How a held send ended, for its sender, kept until the sender hears it.
@@ -126,7 +130,14 @@ pub(crate) struct HeldStore {
     received: Mutex<Vec<String>>,
     /// Recipient side: held sends being received now, by root.
     receiving: Mutex<std::collections::HashSet<String>>,
+    /// Recipient side: sends received directly a short while ago, so a held
+    /// copy whose cancel is late isn't asked again. In memory and short, so a
+    /// re-send of the same files later still arrives.
+    just_got: Mutex<Vec<(String, n0_future::time::Instant)>>,
 }
+
+/// How long a direct receive answers its held copy "done".
+const JUST_GOT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 impl HeldStore {
     pub(crate) fn load(
@@ -152,6 +163,7 @@ impl HeldStore {
             notices: Mutex::new(notices),
             received: Mutex::new(received),
             receiving: Mutex::default(),
+            just_got: Mutex::default(),
         }
     }
 
@@ -181,6 +193,23 @@ impl HeldStore {
 
     pub(crate) fn set_push(&self, id: &str, for_device: &str, push: String) {
         self.edit(id, for_device, |r| r.push = Some(push));
+    }
+
+    /// Whether a held send waits beside its sender's direct offer.
+    pub(crate) fn standby(&self, id: &str, for_device: &str) -> bool {
+        lock(&self.items)
+            .iter()
+            .any(|r| r.send.id == id && r.send.for_device == for_device && r.standby)
+    }
+
+    /// Sets whether a send from `from` waits beside its direct offer; false
+    /// when it isn't held here for them.
+    pub(crate) fn set_standby(&self, id: &str, for_device: &str, from: &str, on: bool) -> bool {
+        let theirs = self
+            .list()
+            .iter()
+            .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        theirs && self.edit(id, for_device, |r| r.standby = on)
     }
 
     /// The devices a held send may go to: its own first, then the recipient's
@@ -241,6 +270,32 @@ impl HeldStore {
             return Some(false);
         }
         None
+    }
+
+    /// Recipient side: whether `key` arrived directly a short while ago
+    /// (`Some(true)`) or is being received or asked about now (`Some(false)`),
+    /// without marking it.
+    pub(crate) fn receiving_state(&self, key: &str) -> Option<bool> {
+        let mut got = lock(&self.just_got);
+        got.retain(|(_, at)| at.elapsed() < JUST_GOT);
+        if got.iter().any(|(k, _)| k == key) {
+            return Some(true);
+        }
+        lock(&self.receiving).contains(key).then_some(false)
+    }
+
+    /// Recipient side: the direct receive at `key` ended; `had` when it
+    /// arrived whole.
+    pub(crate) fn end_direct(&self, key: &str, had: bool) {
+        lock(&self.receiving).remove(key);
+        if had {
+            lock(&self.just_got).push((key.to_owned(), n0_future::time::Instant::now()));
+        }
+    }
+
+    /// Recipient side: marks `key` as being asked about or received now.
+    pub(crate) fn mark_receiving(&self, key: &str) {
+        lock(&self.receiving).insert(key.to_owned());
     }
 
     /// Recipient side: the receive at `root` ended; `had` when it arrived whole.
@@ -339,6 +394,7 @@ impl HeldStore {
             header,
             also,
             push: None,
+            standby: false,
         });
         self.commit(&mut items, next)?;
         Ok(held)

@@ -47,7 +47,7 @@ pub struct Bytes {
 }
 
 /// A stable key for a recipient; the UI's `recipientKey` matches it.
-fn recipient_key(recipient: &Recipient) -> String {
+pub(crate) fn recipient_key(recipient: &Recipient) -> String {
     match recipient {
         Recipient::Contact { id } => format!("contact:{}", id.0),
         Recipient::Nearby { device_id } => format!("nearby:{device_id}"),

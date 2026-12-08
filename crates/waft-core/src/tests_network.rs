@@ -411,14 +411,23 @@ impl Device {
 
     /// The next incoming transfer's id.
     /// Waits until `check` holds for the current state (not for a buffered event).
-    pub(crate) async fn until(&self, mut check: impl FnMut(&Core) -> bool) {
-        tokio::time::timeout(WAIT, async {
-            while !check(&self.core) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+    /// A timeout names the test line that waited.
+    #[track_caller]
+    pub(crate) fn until<'a>(
+        &'a self,
+        mut check: impl FnMut(&Core) -> bool + 'a,
+    ) -> impl std::future::Future<Output = ()> + 'a {
+        let at = std::panic::Location::caller();
+        async move {
+            let waited = tokio::time::timeout(WAIT, async {
+                while !check(&self.core) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            if waited.await.is_err() {
+                panic!("state in time, waited at {at}");
             }
-        })
-        .await
-        .expect("state in time");
+        }
     }
 
     async fn conflict(&mut self) -> ReceiveConflict {
@@ -2856,6 +2865,7 @@ fn profile(name: &str) -> wire::Profile {
         seals: false,
         holds_mine: false,
         holds_contacts: false,
+        holds_now: false,
         push: None,
     }
 }
@@ -4598,6 +4608,208 @@ async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
     }
 }
 
+/// With my holder set to take sends right away, a send to a phone that can be
+/// woken skips the wait: the holder takes it at once and both keep waking it.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_holder_that_takes_sends_right_away_skips_the_wake_wait() {
+    let (mut a, h, r) = holder_and_wakeable_contact().await;
+    let (h_id, r_id) = (h.id(), r.id());
+    h.core
+        .patch_settings(SettingsPatch {
+            hold_right_away: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_now))
+        .await;
+
+    let started = std::time::Instant::now();
+    let entry = send_held(&mut a, &r_id, "now.txt", b"held at once").await;
+    assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    assert_eq!(
+        entry.note.as_deref(),
+        Some("Held on Bravo · Bravo keeps waking Romeo's phone")
+    );
+    assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Alpha, its own holder Bravo set to take sends right away (on this network),
+/// and Romeo, online, who is asked before a send.
+async fn right_away_holder_and_online_contact() -> (Device, Device, Device) {
+    let (mut a, h) = paired().await;
+    holds(&h, true, false);
+    h.core
+        .patch_settings(SettingsPatch {
+            hold_right_away: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_now))
+        .await;
+    // On this network: route detection has its own tests (`net`), and under a
+    // loaded test run its first report can come late. Pinned after that
+    // report, so the report doesn't undo the pin.
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.route.is_some()))
+        .await;
+    let local = |c: &mut Contact| c.route = Some(Route::Local);
+    a.core.inner.contacts.update(&h_id, local).unwrap();
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && c.seals))
+        .await;
+    (a, h, r)
+}
+
+/// The Outbox entry copied beside a direct offer, once its holder has it.
+async fn held_alongside(a: &Device, transfer: &TransferId) -> OutboxEntry {
+    let held = |core: &Core| {
+        core.outbox().into_iter().find(|e| {
+            e.alongside.as_ref() == Some(transfer) && matches!(e.state, OutboxState::Held { .. })
+        })
+    };
+    let got = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(entry) = held(&a.core) {
+                return entry;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    // Says why, when a loaded run misses it: the copy's state, the holder's route.
+    got.unwrap_or_else(|_| {
+        let holders: Vec<_> = (a.core.contacts().into_iter())
+            .map(|c| (c.name, c.online, c.route, c.holds_now))
+            .collect();
+        panic!("no held copy: {:?}, {holders:?}", a.core.outbox())
+    })
+}
+
+/// While Romeo hasn't answered, my desktop gets a copy that it keeps without
+/// offering; Romeo's yes to the direct offer drops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_offer_waiting_for_its_answer_gets_a_copy_that_a_yes_drops() {
+    let (mut a, h, mut r) = right_away_holder_and_online_contact().await;
+    let r_id = r.id();
+    let body = b"copied while you decide";
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let sent = a
+        .core
+        .send(vec![a.file("wait.txt", body)], to)
+        .await
+        .unwrap();
+    let transfer = sent.transfer.unwrap();
+    let offer = r.offered().await;
+    held_alongside(&a, &transfer).await;
+    let held = h.core.holding().await.items;
+    assert_eq!(held.len(), 1);
+    assert!(
+        h.core.inner.held.standby(&held[0].id, &r_id.0),
+        "kept unoffered"
+    );
+
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("wait.txt"), body);
+    assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);
+    a.until(|core| core.outbox().is_empty()).await;
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A held copy that its holder offers while the same direct prompt is still
+/// open doesn't ask again: one prompt, one file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_copy_of_an_open_prompt_is_not_asked_again() {
+    let (a, h, mut r) = right_away_holder_and_online_contact().await;
+    let (a_id, r_id) = (a.id(), r.id());
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let sent = a
+        .core
+        .send(vec![a.file("once.txt", b"one prompt")], to)
+        .await
+        .unwrap();
+    let transfer = sent.transfer.unwrap();
+    let offer = r.offered().await;
+    held_alongside(&a, &transfer).await;
+    // As an older holder would: it offers the copy at once.
+    let id = h.core.holding().await.items[0].id.clone();
+    assert!(h.core.inner.held.set_standby(&id, &r_id.0, &a_id.0, false));
+    h.core.inner.held.wake.notify_one();
+    let again = tokio::time::timeout(Duration::from_secs(4), r.offered()).await;
+    assert!(again.is_err(), "asked twice: {again:?}");
+
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    a.until(|core| core.outbox().is_empty()).await;
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Closing Waft before Romeo answers: my desktop, which kept the copy, offers
+/// it once I'm gone, and Romeo gets it.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_waft_before_the_answer_leaves_the_send_with_my_desktop() {
+    let (a, h, mut r) = right_away_holder_and_online_contact().await;
+    let r_id = r.id();
+    let body = b"delivered after you left";
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let sent = a
+        .core
+        .send(vec![a.file("left.txt", body)], to)
+        .await
+        .unwrap();
+    r.offered().await;
+    held_alongside(&a, &sent.transfer.unwrap()).await;
+    a.core.shutdown().await;
+
+    let offer = r.offered().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("left.txt"), body);
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// "Hand to Bravo" on a send waking its recipient: my holder takes it now,
+/// without the wake wait, though Bravo takes sends right away only when asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn handing_a_queued_send_to_my_holder_skips_the_wake_wait() {
+    let (a, h, r) = holder_and_wakeable_contact().await;
+    let r_id = r.id();
+    let started = std::time::Instant::now();
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let sent = a
+        .core
+        .send(vec![a.file("hand.txt", b"take it")], to)
+        .await
+        .unwrap();
+    let id = sent.queued[0].id.clone();
+    a.until(|core| note_of(core).as_deref() == Some("Waking Romeo…"))
+        .await;
+    a.core.hand_to_holder(HandOver::Queued { id }).unwrap();
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
+        .await;
+    assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
+    assert_eq!(h.core.holding().await.items.len(), 1);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A woken phone that comes online during the wait gets the send direct, and
 /// no holder is asked.
 #[tokio::test(flavor = "multi_thread")]
@@ -5158,7 +5370,16 @@ async fn a_holder_refuses_strangers_switched_off_groups_and_sends_that_dont_fit(
         async move {
             tokio::time::timeout(WAIT, async {
                 loop {
-                    if let Ok(answer) = inner.hand_off(h_key, &content, r_key, &[], None).await {
+                    if let Ok(answer) = inner
+                        .hand_off(
+                            h_key,
+                            &content,
+                            r_key,
+                            crate::transfer::HoldAsk::default(),
+                            |_| {},
+                        )
+                        .await
+                    {
                         return answer;
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -5809,7 +6030,13 @@ async fn a_holder_that_never_answers_is_given_up_on_quickly() {
     // Under the 5 s a stalled holder held it up before.
     let asked = tokio::time::timeout(
         Duration::from_millis(4500),
-        inner.hand_off(fake.id(), &content, r.id(), &[], None),
+        inner.hand_off(
+            fake.id(),
+            &content,
+            r.id(),
+            crate::transfer::HoldAsk::default(),
+            |_| {},
+        ),
     )
     .await
     .expect("given up on within seconds");

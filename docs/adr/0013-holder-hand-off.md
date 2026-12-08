@@ -64,3 +64,24 @@ Consequences:
 - A send to a phone that can be woken reaches it up to 45 s later than a held send could have started; in return a holder only takes sends that need holding.
 - An app that was swiped away or killed still gets only the generic notification (ADR 0016); the send waits until the recipient opens Waft or expires.
 - An own desktop learns the push ID of a Contact of its owner. The push ID can only send an empty, rate-limited wake.
+
+## Addendum: take sends right away (2026-12-07)
+
+A phone that sends has to stay open until the send is delivered or held: up to 45 s while it wakes the recipient, and for as long as an online recipient takes to answer. Close Waft before then and the send waits on the phone. A user with a desktop that is always on would rather hand it over at once.
+
+The aims, in order: fewer sends left undelivered because the sender closed Waft, then less time the phone has to stay open after Send.
+
+- **A switch on the holder:** _Take sends right away_ shows under _My devices_ when that switch is on (`Settings.hold_right_away`). The desktop's profile then says `holds_now`. Phones get no new setting.
+- **Offline recipient:** while one of the sender's own devices that says `holds_now` is online, a queued send skips the wake wait. The sender still wakes the recipient, and the holder keeps waking it as before.
+- **Recipient online but not answering:** while a direct offer waits for its answer, and that holder is on the same network (`Route::Local`), the sender seals a copy and hands it over with `Hold.standby`. The holder keeps a standby copy unoffered while the sender is online. A yes or no to the direct offer, or a cancel, drops the copy (`HoldCancel`). If the direct offer ends any other way, the sender sends `HoldRelease` and the holder offers it from then on. If the sender goes offline (Waft closed), the holder offers it too. The Outbox entry for the copy names the offer it waits beside (`OutboxEntry.alongside`). After a restart that offer is gone, so the entry is released.
+- **"Hand to <desktop>" on one send:** the Sending screen shows one button for the whole send, beside Cancel, while the send is waking a recipient, queued, or waiting for an answer, and one of the user's own holders is online. It is one send with one set of files, so the people it still waits for share the button, even though each gets their own sealed copy. Each Outbox entry, which is one person's send, has its own button. It calls `Core::hand_to_holder` once for each person, and makes the same copy or hand-off as the switch, on any network, because the user chose it. It goes to the user's own holders only, never a contact's desktop. It needs no pop-up: the hint above it says what happens ("You can close Waft. Desktop delivers to Omar and Sara when they're online.").
+- **Direct still wins:** a recipient who comes online during a hand-off gets the send direct, and the copy is cancelled.
+- **One prompt:** the sealed header now carries the plaintext root (`plain`). A recipient asked for a send directly answers a held offer of the same send, from the same signer, "busy" while that prompt is open, and "done" for ten minutes after the send arrived, in case the sender's cancel reaches the holder late. That memory is short and never saved, so a later re-send of the same files still arrives. Older senders leave `plain` out, so their held offers prompt as before.
+- **What the rows say:** "Copying to Desktop… 40%", from `Reply::Progress` that the holder sends while it pulls (only to senders that set `Hold.progress`), then "Held on Desktop · you can close Waft".
+
+Consequences:
+
+- When the recipient answers the direct offer, the copy cost a second upload over the local network. The switch keeps that to the same network. The button may use mobile data, because the user chose it.
+- The copy beside a direct offer reads and seals the files again, so the phone reads them twice.
+- An older holder ignores `standby` and offers the copy at once. The recipient's "one prompt" rule keeps that to one prompt, but an older recipient still sees two.
+- If the holder doesn't notice that the sender has gone offline, the standby copy waits until it does.

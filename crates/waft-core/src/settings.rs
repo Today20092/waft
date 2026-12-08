@@ -88,6 +88,10 @@ pub struct Settings {
     pub hold_for_my_devices: bool,
     /// Desktops only: let contacts leave sends here for anyone.
     pub hold_for_contacts: bool,
+    /// Desktops only, with `hold_for_my_devices`: the user's own devices hand
+    /// a send for an offline device here at once, instead of first waiting
+    /// for a wake (ADR 0013, "take sends right away").
+    pub hold_right_away: bool,
     /// The storage limit shared by everyone this device holds for.
     pub hold_limit_bytes: u64,
     pub hold_keep_days: u32,
@@ -125,6 +129,7 @@ impl Default for Settings {
             usage_counts: None,
             hold_for_my_devices: false,
             hold_for_contacts: false,
+            hold_right_away: false,
             hold_limit_bytes: 10 * GB,
             hold_keep_days: 7,
             held_dir: None,
@@ -154,6 +159,7 @@ pub struct SettingsPatch {
     pub usage_counts: Option<bool>,
     pub hold_for_my_devices: Option<bool>,
     pub hold_for_contacts: Option<bool>,
+    pub hold_right_away: Option<bool>,
     /// 1 GB up to free disk space.
     pub hold_limit_bytes: Option<u64>,
     /// 1 to 30.
@@ -191,6 +197,7 @@ impl SettingsStore {
         let mut next = current.clone();
         let holds = patch.hold_for_my_devices.is_some()
             || patch.hold_for_contacts.is_some()
+            || patch.hold_right_away.is_some()
             || patch.hold_limit_bytes.is_some()
             || patch.hold_keep_days.is_some();
         if holds {
@@ -216,6 +223,9 @@ impl SettingsStore {
             }
             if let Some(v) = patch.hold_for_contacts {
                 next.hold_for_contacts = v;
+            }
+            if let Some(v) = patch.hold_right_away {
+                next.hold_right_away = v;
             }
         }
         if let Some(name) = patch.device_name {
@@ -436,6 +446,13 @@ mod tests {
         };
         assert!(patch(on.clone(), None).is_err(), "not a desktop");
         assert!(patch(on, Some(100 * GB)).unwrap().hold_for_my_devices);
+        assert!(!s.hold_right_away);
+        let now = SettingsPatch {
+            hold_right_away: Some(true),
+            ..Default::default()
+        };
+        assert!(patch(now.clone(), None).is_err(), "not a desktop");
+        assert!(patch(now, Some(100 * GB)).unwrap().hold_right_away);
         for (limit, ok) in [
             (GB - 1, false),
             (GB, true),

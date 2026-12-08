@@ -19,7 +19,7 @@ use crate::text::{display_name, safe_relative_path};
 pub(crate) struct Content {
     pub(crate) root: Hash,
     pub(crate) items: Vec<ItemSummary>,
-    pub(in crate::transfer) total: u64,
+    pub(crate) total: u64,
     _lease: Lease,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
@@ -213,6 +213,7 @@ impl Inner {
             root,
             &key,
             files,
+            Some(content.root),
         )?;
         Ok(Content {
             root,

@@ -3,6 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
 import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
+import {
+	HandButton,
+	handOverStatus,
+	myHolder,
+} from '@/components/sections/HandToHolder'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import {
@@ -76,7 +81,15 @@ export function OutboxPage() {
 		send.items.length === 1
 			? (send.items[0]?.name ?? '')
 			: t('sendScreen.items', { count: send.items.length })
+	// "Hand to Office PC" for a send still waiting here (ADR 0013).
+	const holder = myHolder(devices)
+	const handable = (send: OutboxEntry) =>
+		holder && send.state.kind === 'queued' && holder.id !== send.contact
+			? holder
+			: undefined
 	const statusOf = (send: OutboxEntry): [string, ContactRow['tone']] => {
+		const handing = handOverStatus(send.state, devices, t)
+		if (handing) return [handing, 'muted']
 		if (send.state.kind === 'delivering')
 			return [t('outboxScreen.sendingSoon'), 'muted']
 		if (send.state.kind === 'stale') return [t('outboxScreen.stale'), 'warning']
@@ -170,7 +183,15 @@ export function OutboxPage() {
 					rows={sends.map((send) => {
 						const [status, tone] = statusOf(send)
 						const d = deviceOf(send)
+						const to = handable(send)
 						return {
+							trailing: to && (
+								<HandButton
+									holder={to}
+									sends={[{ kind: 'queued', id: send.id }]}
+									names={[d?.name ?? '']}
+								/>
+							),
 							id: send.id,
 							contact: d
 								? faceOf(d, send)
@@ -197,7 +218,23 @@ export function OutboxPage() {
 									})}
 								</DrawerDescription>
 							</DrawerHeader>
+							{handable(open) && (
+								<p className="m-0 px-6 text-muted-foreground text-sm">
+									{t('handOver.hint', {
+										holder: holder?.name ?? '',
+										name: deviceOf(open)?.name ?? '',
+									})}
+								</p>
+							)}
 							<DrawerFooter className="*:rounded-full">
+								{holder && handable(open) && (
+									<HandButton
+										holder={holder}
+										sends={[{ kind: 'queued', id: open.id }]}
+										names={[deviceOf(open)?.name ?? '']}
+										size="lg"
+									/>
+								)}
 								{open.state.kind === 'stale' && (
 									<Button size="lg" onClick={() => keep(open)}>
 										{t('outboxScreen.keepTrying')}

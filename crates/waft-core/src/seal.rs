@@ -56,6 +56,11 @@ struct Body {
     root: Hash,
     key: ContentKey,
     files: Vec<(String, u64)>,
+    /// The plaintext collection's root, so a recipient asked for the same send
+    /// directly can tell it is the same (ADR 0013, "take sends right away").
+    /// Older senders leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plain: Option<Hash>,
 }
 
 /// An opened header, its signature checked.
@@ -67,6 +72,8 @@ pub(crate) struct Opened {
     pub(crate) key: ContentKey,
     /// The real names and plaintext sizes, in collection order.
     pub(crate) files: Vec<(String, u64)>,
+    /// The plaintext collection's root, when the sender said.
+    pub(crate) plain: Option<Hash>,
 }
 
 pub(crate) fn new_key() -> ContentKey {
@@ -120,6 +127,7 @@ pub(crate) fn seal(
     root: Hash,
     key: &ContentKey,
     files: Vec<(String, u64)>,
+    plain: Option<Hash>,
 ) -> Result<Sealed> {
     if recipients.is_empty() {
         return Err(CoreError::invalid("nobody to seal the send for"));
@@ -130,6 +138,7 @@ pub(crate) fn seal(
         root,
         key: *key,
         files,
+        plain,
     })
     .map_err(|e| CoreError::invalid(e.to_string()))?;
     let sig = sender.sign(&[SIGNED, &body].concat());
@@ -221,6 +230,7 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
         root: body.root,
         key: body.key,
         files: body.files,
+        plain: body.plain,
     })
 }
 
@@ -417,6 +427,7 @@ mod tests {
             root,
             &key,
             files(),
+            Some(Hash::new(b"plaintext")),
         )
         .unwrap();
         for me in [&phone, &laptop] {
@@ -426,6 +437,7 @@ mod tests {
                 (opened.root, opened.key, opened.files),
                 (root, key, files())
             );
+            assert_eq!(opened.plain, Some(Hash::new(b"plaintext")));
         }
         let json = serde_json::to_string(&sealed).unwrap();
         assert!(!json.contains("Trip"), "names stay sealed");
@@ -444,6 +456,7 @@ mod tests {
             Hash::new(b"x"),
             &new_key(),
             files(),
+            None,
         )
         .unwrap();
         let mut changed = sealed.clone();

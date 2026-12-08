@@ -21,7 +21,8 @@ use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
-    Content, HandOff, Recipient, SendItem, TransferChange, TransferId, TransferOutcome,
+    Content, HandOff, HoldAsk, Recipient, RecipientState, SendItem, TransferChange, TransferEvent,
+    TransferId, TransferOutcome,
 };
 use crate::wire::{HeldOutcome, Request};
 use crate::{Inner, net};
@@ -75,6 +76,19 @@ const HOLD_RETRY: Duration = if cfg!(test) {
 #[serde(transparent)]
 pub struct OutboxId(pub String);
 
+/// One send to hand to my own holder now (`Core::hand_to_holder`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HandOver {
+    /// A queued Outbox entry, waking its recipient or waiting for them.
+    Queued { id: OutboxId },
+    /// A send's offer to `contact`, still waiting for their answer.
+    Waiting {
+        transfer: TransferId,
+        contact: ContactId,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OutboxState {
@@ -84,6 +98,15 @@ pub enum OutboxState {
     Delivering { transfer: TransferId },
     /// Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it.
     Stale,
+    /// Being copied to one of my own holders: "Copying to `holder_name`… 40%".
+    #[serde(rename_all = "camelCase")]
+    Copying {
+        holder: ContactId,
+        holder_name: String,
+        /// Bytes the holder has, of `total`; 0 until a newer holder says.
+        done: u64,
+        total: u64,
+    },
     /// A holder keeps it until the contact is online (ADR 0013): "Held on
     /// `holder_name`: delivers when … is online". Cancelling deletes the copy.
     #[serde(rename_all = "camelCase")]
@@ -124,6 +147,33 @@ pub struct OutboxEntry {
     /// The id of the Drop folder it comes from, which its offer names (#159).
     #[serde(default)]
     pub drop_folder: Option<String>,
+    /// The direct offer still waiting for its answer that this copy waits
+    /// beside (ADR 0013, "take sends right away"): an answer there closes the
+    /// entry. Cleared on a restart, which ends that offer.
+    #[serde(default)]
+    pub alongside: Option<TransferId>,
+}
+
+fn new_entry(
+    contact: ContactId,
+    items: Vec<SendItem>,
+    drop_folder: Option<String>,
+) -> Result<OutboxEntry> {
+    if items.is_empty() {
+        return Err(CoreError::invalid("nothing to send"));
+    }
+    let now = now_ms();
+    Ok(OutboxEntry {
+        id: OutboxId(TransferId::random().0),
+        contact,
+        items,
+        state: OutboxState::Queued,
+        created_at_ms: now,
+        waiting_since_ms: now,
+        note: None,
+        drop_folder,
+        alongside: None,
+    })
 }
 
 pub(crate) struct Outbox {
@@ -138,6 +188,15 @@ pub(crate) struct Outbox {
     /// Wakes the delivery loop: an entry was queued for a Contact that may
     /// have come online meanwhile.
     pub(crate) wake: Arc<tokio::sync::Notify>,
+    /// Queued entries the user handed to their own holder: no wake wait,
+    /// own holders only, on any network.
+    pub(crate) hand_now: Mutex<HashSet<OutboxId>>,
+    /// Held entries whose direct offer a restart ended: their holders are
+    /// told to stop waiting beside it.
+    pub(crate) to_release: Mutex<Vec<OutboxId>>,
+    /// Offers that had their automatic copy tried, so a refusal isn't
+    /// tried again on every pass.
+    copied_beside: Mutex<HashSet<(TransferId, ContactId)>>,
 }
 
 impl Outbox {
@@ -147,10 +206,18 @@ impl Outbox {
         drop_folders: Arc<DropFolders>,
     ) -> Self {
         let mut entries: Vec<OutboxEntry> = load_json(storage.as_ref(), KEY);
-        // A delivery interrupted by a restart goes back to the queue.
+        let mut to_release = Vec::new();
+        // A delivery or copy interrupted by a restart goes back to the queue.
         for entry in &mut entries {
-            if matches!(entry.state, OutboxState::Delivering { .. }) {
+            if matches!(
+                entry.state,
+                OutboxState::Delivering { .. } | OutboxState::Copying { .. }
+            ) {
                 entry.state = OutboxState::Queued;
+            }
+            // The direct offer it waited beside ended with the restart.
+            if entry.alongside.take().is_some() && matches!(entry.state, OutboxState::Held { .. }) {
+                to_release.push(entry.id.clone());
             }
             if entry.waiting_since_ms == 0 {
                 entry.waiting_since_ms = entry.created_at_ms;
@@ -164,6 +231,9 @@ impl Outbox {
             entries: Mutex::new(entries),
             misses: Mutex::default(),
             wake: Arc::default(),
+            hand_now: Mutex::default(),
+            to_release: Mutex::new(to_release),
+            copied_beside: Mutex::default(),
         }
     }
 
@@ -179,25 +249,116 @@ impl Outbox {
         items: Vec<SendItem>,
         drop_folder: Option<String>,
     ) -> Result<OutboxEntry> {
-        if items.is_empty() {
-            return Err(CoreError::invalid("nothing to send"));
-        }
-        let now = now_ms();
-        let entry = OutboxEntry {
-            id: OutboxId(TransferId::random().0),
-            contact,
-            items,
-            state: OutboxState::Queued,
-            created_at_ms: now,
-            waiting_since_ms: now,
-            note: None,
-            drop_folder,
-        };
+        let entry = new_entry(contact, items, drop_folder)?;
         self.change(|entries| {
             entries.push(entry.clone());
             Ok(())
         })?;
         Ok(entry)
+    }
+
+    /// An entry for a copy of `transfer`'s send to `contact`, made beside its
+    /// direct offer while that waits for its answer. `None` if it has one
+    /// already. Added copying in one step: a moment as queued would let the
+    /// delivery loop offer it direct a second time.
+    pub(crate) fn add_alongside(
+        &self,
+        contact: ContactId,
+        items: Vec<SendItem>,
+        transfer: TransferId,
+        copying: OutboxState,
+    ) -> Result<Option<OutboxEntry>> {
+        let entry = OutboxEntry {
+            state: copying,
+            alongside: Some(transfer),
+            ..new_entry(contact, items, None)?
+        };
+        let mut added = false;
+        self.change(|entries| {
+            let twin =
+                |e: &OutboxEntry| e.alongside == entry.alongside && e.contact == entry.contact;
+            if !entries.iter().any(twin) {
+                entries.push(entry.clone());
+                added = true;
+            }
+            Ok(())
+        })?;
+        Ok(added.then_some(entry))
+    }
+
+    pub(crate) fn get(&self, id: &OutboxId) -> Option<OutboxEntry> {
+        lock(&self.entries).iter().find(|e| &e.id == id).cloned()
+    }
+
+    /// The entry waiting beside `transfer`'s offer to `contact`, if any.
+    pub(crate) fn alongside_of(
+        &self,
+        transfer: &TransferId,
+        contact: &ContactId,
+    ) -> Option<OutboxEntry> {
+        lock(&self.entries)
+            .iter()
+            .find(|e| e.alongside.as_ref() == Some(transfer) && &e.contact == contact)
+            .cloned()
+    }
+
+    /// The direct offer an entry waited beside ended without the send: it
+    /// carries on as an ordinary entry. Returns it as it was.
+    pub(crate) fn detach(&self, id: &OutboxId) -> Option<OutboxEntry> {
+        let mut was = None;
+        let _ = self.change(|entries| {
+            if let Some(e) = entries.iter_mut().find(|e| &e.id == id) {
+                was = Some(e.clone());
+                e.alongside = None;
+            }
+            Ok(())
+        });
+        was
+    }
+
+    /// A queued entry starts going to `holder`; false if it isn't queued.
+    pub(crate) fn set_copying(&self, id: &OutboxId, copying: OutboxState) -> bool {
+        let mut set = false;
+        let _ = self.change(|entries| {
+            if let Some(e) = entries.iter_mut().find(|e| {
+                &e.id == id && matches!(e.state, OutboxState::Queued | OutboxState::Copying { .. })
+            }) {
+                e.state = copying;
+                set = true;
+            }
+            Ok(())
+        });
+        set
+    }
+
+    /// The holder has `bytes` of a copying entry. Told on whole percents only,
+    /// so each step isn't saved.
+    pub(crate) fn copied(&self, id: &OutboxId, bytes: u64) {
+        let percent = |done: u64, total: u64| done.saturating_mul(100) / total.max(1);
+        let _ = self.change(|entries| {
+            if let Some(OutboxState::Copying { done, total, .. }) = entries
+                .iter_mut()
+                .find(|e| &e.id == id)
+                .map(|e| &mut e.state)
+                && percent(bytes, *total) != percent(*done, *total)
+            {
+                *done = bytes.min(*total);
+            }
+            Ok(())
+        });
+    }
+
+    /// A copy that no holder took: the entry is queued again.
+    pub(crate) fn not_copied(&self, id: &OutboxId) {
+        let _ = self.change(|entries| {
+            if let Some(e) = entries
+                .iter_mut()
+                .find(|e| &e.id == id && matches!(e.state, OutboxState::Copying { .. }))
+            {
+                e.state = OutboxState::Queued;
+            }
+            Ok(())
+        });
     }
 
     /// Removes an entry; returns it (a running delivery or a held copy to stop).
@@ -219,10 +380,9 @@ impl Outbox {
     pub(crate) fn set_held(&self, id: &OutboxId, state: OutboxState, note: Option<String>) -> bool {
         let mut held = false;
         let _ = self.change(|entries| {
-            if let Some(e) = entries
-                .iter_mut()
-                .find(|e| &e.id == id && e.state == OutboxState::Queued)
-            {
+            if let Some(e) = entries.iter_mut().find(|e| {
+                &e.id == id && matches!(e.state, OutboxState::Queued | OutboxState::Copying { .. })
+            }) {
                 e.state = state;
                 e.note = note;
                 held = true;
@@ -346,9 +506,14 @@ impl Outbox {
             }
             Ok(())
         });
+        // A copy still going to a holder goes direct too: direct wins.
         self.list()
             .into_iter()
-            .filter(|e| e.state == OutboxState::Queued && online.contains(&e.contact))
+            .filter(|e| {
+                let copying =
+                    matches!(e.state, OutboxState::Copying { .. }) && e.alongside.is_none();
+                (e.state == OutboxState::Queued || copying) && online.contains(&e.contact)
+            })
             .collect()
     }
 
@@ -586,7 +751,8 @@ impl Inner {
                     self.cancel_held(holder, root.clone(), entry.contact.0.clone());
                 }
             }
-            OutboxState::Queued | OutboxState::Stale => {}
+            // The copy's hand-off sees the entry gone and cancels it.
+            OutboxState::Queued | OutboxState::Stale | OutboxState::Copying { .. } => {}
         }
         Ok(())
     }
@@ -664,9 +830,40 @@ impl Inner {
         Ok(content)
     }
 
-    async fn hold_queued(self: &Arc<Self>, entry: OutboxEntry, cache: &Cache) -> Result<()> {
+    /// My own devices that hold sends and are online now, those on the same
+    /// network first: where "Hand to …" and "take sends right away" go.
+    pub(crate) fn my_holders(&self) -> Vec<Contact> {
+        let mut mine: Vec<Contact> = (self.contacts.list().into_iter())
+            .filter(|c| c.kind == ContactKind::MyDevice && c.holds && c.online && !c.blocked)
+            .collect();
+        mine.sort_by_key(|c| c.route != Some(crate::transfer::Route::Local));
+        mine
+    }
+
+    /// The state of a send going to `holder`, before it says how much it has.
+    fn copying(holder: EndpointId, name: &str, total: u64) -> OutboxState {
+        OutboxState::Copying {
+            holder: ContactId(holder.to_string()),
+            holder_name: name.to_owned(),
+            done: 0,
+            total,
+        }
+    }
+
+    /// `own_only`: the user handed it to their own holder, so a contact's
+    /// desktop is never asked (ADR 0013, "take sends right away").
+    async fn hold_queued(
+        self: &Arc<Self>,
+        entry: OutboxEntry,
+        cache: &Cache,
+        own_only: bool,
+    ) -> Result<()> {
         let to = self.usable_contact(&entry.contact)?;
-        let holders = self.holders_for(&to);
+        let mine: Vec<String> = self.my_holders().into_iter().map(|c| c.id.0).collect();
+        let mut holders = self.holders_for(&to);
+        if own_only {
+            holders.retain(|(h, ..)| mine.contains(&h.to_string()));
+        }
         if holders.is_empty() {
             return Ok(());
         }
@@ -699,8 +896,26 @@ impl Inner {
             // Only the recipient's or the sender's own holders learn its push ID.
             let push = to.push_id.clone().filter(|_| own);
             let pushed = push.is_some();
+            // The first copy shows its progress: "Copying to Desktop… 40%".
+            if taken.is_empty() {
+                let copying = Self::copying(holder, &name, content.total);
+                if !self.outbox.set_copying(&entry.id, copying) {
+                    break;
+                }
+            }
+            let (id, first) = (&entry.id, taken.is_empty());
+            let copied = |done| {
+                if first {
+                    self.outbox.copied(id, done);
+                }
+            };
+            let ask = HoldAsk {
+                also: also.clone(),
+                push,
+                standby: false,
+            };
             match self
-                .hand_off(holder, &content, for_device, &also, push)
+                .hand_off(holder, &content, for_device, ask, copied)
                 .await
             {
                 Ok(HandOff::Held) => {
@@ -717,6 +932,7 @@ impl Inner {
         }
         let root = content.root.to_string();
         let Some((holder, holder_name)) = taken.first().cloned() else {
+            self.outbox.not_copied(&entry.id);
             if let Some(name) = full {
                 self.outbox.set_note(
                     &entry.id,
@@ -777,21 +993,209 @@ impl Inner {
         Ok(())
     }
 
-    /// Asks a holder to drop a send (cancelled here), best effort.
-    // shortcut: an unreachable holder keeps the copy until it expires; queue
-    // the cancel like a notice if that matters.
+    /// Copies `transfer`'s send to `contact` to my own `holder`, beside its
+    /// direct offer still waiting for an answer (ADR 0013, "take sends right
+    /// away"). The holder keeps it unoffered while this device is online; an
+    /// answer to the direct offer drops it.
+    pub(crate) fn copy_alongside(
+        self: &Arc<Self>,
+        transfer: &TransferId,
+        contact: &ContactId,
+        holder: &Contact,
+    ) -> Result<()> {
+        let to = self.usable_contact(contact)?;
+        if !to.seals {
+            return Err(CoreError::invalid(format!(
+                "{} runs an older Waft that can't take held sends",
+                to.name
+            )));
+        }
+        let items = self.history.sources(transfer);
+        if items.is_empty() || !self.transfers.is_running(transfer) {
+            return Err(CoreError::not_found("send"));
+        }
+        let holder_id = net::parse_id(&holder.id.0)?;
+        let copying = Self::copying(holder_id, &holder.name, 0);
+        let added = (self.outbox).add_alongside(contact.clone(), items, transfer.clone(), copying);
+        // Already copying (the switch and a tap at once): one copy is enough.
+        let Some(entry) = added? else {
+            return Ok(());
+        };
+        let (this, name) = (self.clone(), holder.name.clone());
+        n0_future::task::spawn(async move {
+            let work = crate::holding::HoldWork::start(&this);
+            if let Err(e) = this.copy_entry_alongside(&entry, holder_id, &name).await {
+                log::debug!("a copy beside a direct offer wasn't held: {e}");
+                // Still beside its offer: that goes on alone. Detached: queued.
+                match this.outbox.get(&entry.id) {
+                    Some(e) if e.alongside.is_some() => drop(this.outbox.cancel(&e.id)),
+                    Some(e) => this.outbox.not_copied(&e.id),
+                    None => {}
+                }
+            }
+            drop(work);
+        });
+        Ok(())
+    }
+
+    async fn copy_entry_alongside(
+        self: &Arc<Self>,
+        entry: &OutboxEntry,
+        holder: EndpointId,
+        name: &str,
+    ) -> Result<()> {
+        let to = self.usable_contact(&entry.contact)?;
+        let for_device = net::parse_id(&to.id.0)?;
+        let also = self.other_devices(&to);
+        // shortcut: reads the files again, as the direct offer's content isn't
+        // kept where this can reach it; share it if sealing big sends shows.
+        let plain = self.import(&entry.items).await?;
+        let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
+            .chain(also.iter().copied())
+            .collect();
+        let content = self.seal_content(&plain, &sealed_for).await?;
+        let id = &entry.id;
+        if !(self.outbox).set_copying(id, Self::copying(holder, name, content.total)) {
+            return Ok(());
+        }
+        let ask = HoldAsk {
+            also: also.iter().map(ToString::to_string).collect(),
+            push: to.push_id.clone(),
+            standby: true,
+        };
+        let copied = |done| self.outbox.copied(id, done);
+        let answer = (self.hand_off(holder, &content, for_device, ask, copied)).await?;
+        if answer != HandOff::Held {
+            return Err(CoreError::network("the holder didn't take it"));
+        }
+        let root = content.root.to_string();
+        let state = OutboxState::Held {
+            holder: ContactId(holder.to_string()),
+            holder_name: name.to_owned(),
+            root: root.clone(),
+            copies: Vec::new(),
+        };
+        if !self.outbox.set_held(id, state, None) {
+            // Answered or cancelled meanwhile: the copy goes.
+            self.cancel_held(holder, root, to.id.0);
+        } else if self.outbox.get(id).is_some_and(|e| e.alongside.is_none()) {
+            // The direct offer ended without the send meanwhile.
+            self.release_held(holder, root, to.id.0);
+        }
+        Ok(())
+    }
+
+    /// Follows the direct offers copies wait beside: an answer drops the copy,
+    /// any other end lets its holder deliver it. A waiting offer gets a copy
+    /// when one of my desktops on this network takes sends right away.
+    pub(crate) fn follow_alongside(self: &Arc<Self>, event: &TransferEvent) {
+        let answered = match &event.change {
+            TransferChange::Recipient {
+                recipient: Recipient::Contact { id },
+                state,
+            } => {
+                let answered = match state {
+                    RecipientState::Waiting => return self.copy_right_away(&event.id, id),
+                    RecipientState::Done | RecipientState::Declined => true,
+                    RecipientState::Failed { .. } => false,
+                    _ => return,
+                };
+                if let Some(entry) = self.outbox.alongside_of(&event.id, id) {
+                    self.end_alongside(entry, answered);
+                }
+                return;
+            }
+            TransferChange::Finished { outcome } => matches!(
+                outcome,
+                TransferOutcome::Completed | TransferOutcome::Declined | TransferOutcome::Cancelled
+            ),
+            _ => return,
+        };
+        let beside = |e: &OutboxEntry| e.alongside.as_ref() == Some(&event.id);
+        for entry in self.outbox.list().into_iter().filter(beside) {
+            self.end_alongside(entry, answered);
+        }
+    }
+
+    fn copy_right_away(self: &Arc<Self>, transfer: &TransferId, contact: &ContactId) {
+        // The switch costs a second upload, so only over this network.
+        let local = |h: &Contact| h.holds_now && h.route == Some(crate::transfer::Route::Local);
+        let Some(holder) = self.my_holders().into_iter().find(local) else {
+            return;
+        };
+        let takes = self
+            .contacts
+            .get(contact)
+            .is_some_and(|c| c.seals && !c.blocked && c.id != holder.id);
+        // A receive has no sources: only my own sends get a copy.
+        if !takes || self.history.sources(transfer).is_empty() {
+            return;
+        }
+        let tried = (transfer.clone(), contact.clone());
+        if !lock(&self.outbox.copied_beside).insert(tried) {
+            return;
+        }
+        if let Err(e) = self.copy_alongside(transfer, contact, &holder) {
+            log::debug!("no copy beside a direct offer: {e}");
+        }
+    }
+
+    pub(crate) fn end_alongside(self: &Arc<Self>, entry: OutboxEntry, answered: bool) {
+        if answered {
+            let _ = self.cancel_queued(&entry.id);
+            return;
+        }
+        // Not delivered direct: the copy delivers it, now or once it's held.
+        if let Some(OutboxState::Held {
+            holder,
+            root,
+            copies,
+            ..
+        }) = self.outbox.detach(&entry.id).map(|e| e.state)
+        {
+            let holders = std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
+            for holder in holders.filter_map(|h| net::parse_id(&h.0).ok()) {
+                self.release_held(holder, root.clone(), entry.contact.0.clone());
+            }
+        }
+    }
+
+    /// Tells a holder a standby copy may be offered now, best effort: it
+    /// offers it anyway once this device is offline.
+    pub(crate) fn release_held(
+        self: &Arc<Self>,
+        holder: EndpointId,
+        root: String,
+        for_device: String,
+    ) {
+        self.tell_holder(holder, Request::HoldRelease { root, for_device });
+    }
+
+    /// Asks a holder to drop a send (cancelled here, or answered directly).
+    // shortcut: a holder unreachable for all the tries keeps the copy until it
+    // expires; queue the cancel like a notice if that matters.
     pub(crate) fn cancel_held(
         self: &Arc<Self>,
         holder: EndpointId,
         root: String,
         for_device: String,
     ) {
+        self.tell_holder(holder, Request::HoldCancel { root, for_device });
+    }
+
+    /// Sends `request` to a holder, trying again a few times (about 15 s in
+    /// all): a missed cancel would let it deliver a send that already arrived.
+    fn tell_holder(self: &Arc<Self>, holder: EndpointId, request: Request) {
         let inner = self.clone();
         n0_future::task::spawn(async move {
-            let request = Request::HoldCancel { root, for_device };
-            if let Err(e) = inner.ask(holder, &request).await {
-                log::debug!("a holder missed a cancel: {e}");
+            for wait in [1, 2, 4, 8] {
+                match inner.ask(holder, &request).await {
+                    Ok(_) => return,
+                    Err(e) => log::debug!("a holder missed {request:?}: {e}"),
+                }
+                n0_future::time::sleep(Duration::from_secs(wait)).await;
             }
+            let _ = inner.ask(holder, &request).await;
         });
     }
 }
@@ -849,6 +1253,15 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             return;
         }
         let now = Instant::now();
+        if let Some(CoreEvent::Transfer(event)) = &event {
+            this.follow_alongside(event);
+        }
+        // Held copies whose direct offer a restart ended: delivered from now.
+        for id in std::mem::take(&mut *lock(&this.outbox.to_release)) {
+            if let Some(entry) = this.outbox.get(&id) {
+                this.end_alongside(entry, false);
+            }
+        }
         // A failed delivery whose contact returned meanwhile is looked at now.
         let mut early = false;
         if let Some(CoreEvent::Transfer(event)) = &event
@@ -904,6 +1317,43 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 }
             }
         }
+        // Offers waiting for their answer whose "waiting" this loop didn't
+        // see (events skipped while lagging) get their automatic copy now.
+        for status in this.transfers.statuses() {
+            let sending = status.direction == crate::transfer::Direction::Send;
+            for recipient in status
+                .recipients
+                .iter()
+                .filter(|_| sending && status.outcome.is_none())
+            {
+                let key = crate::transfer::recipient_key(recipient);
+                if let (Recipient::Contact { id }, Some(RecipientState::Waiting)) =
+                    (recipient, status.states.get(&key))
+                {
+                    this.copy_right_away(&status.id, id);
+                }
+            }
+        }
+        lock(&this.outbox.copied_beside).retain(|(t, _)| this.transfers.is_running(t));
+        // A handed entry delivered direct or cancelled before its turn.
+        lock(&this.outbox.hand_now).retain(|id| this.outbox.get(id).is_some());
+        // A copy whose direct offer ended unseen (events skipped while
+        // lagging): History says whether it was answered.
+        for entry in this.outbox.list() {
+            if let Some(transfer) = &entry.alongside
+                && !this.transfers.is_running(transfer)
+            {
+                let answered = this.history.get(transfer).is_some_and(|h| {
+                    matches!(
+                        h.outcome,
+                        TransferOutcome::Completed
+                            | TransferOutcome::Declined
+                            | TransferOutcome::Cancelled
+                    )
+                });
+                this.end_alongside(entry, answered);
+            }
+        }
         looked = now;
         let entries = this.outbox.list();
         lock(&cache).retain(|id, _| {
@@ -933,7 +1383,12 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             !online.contains(c)
                 && (entries.iter()).any(|e| {
                     &e.contact == c
-                        && matches!(e.state, OutboxState::Queued | OutboxState::Held { .. })
+                        && matches!(
+                            e.state,
+                            OutboxState::Queued
+                                | OutboxState::Copying { .. }
+                                | OutboxState::Held { .. }
+                        )
                 })
         };
         wakes.retain(waiting);
@@ -1020,15 +1475,24 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         // Kept awake until each send held, went direct or had its first try.
         let fresh = (holdable.iter()).any(|e| !lock(&tried).contains(&e.id));
         this.transfers.keep_awake_for_outbox(fresh);
+        // One of my desktops takes sends right away: no wait for the wake.
+        // Direct still wins if the recipient answers before the hand-off ends.
+        let right_away = contacts.iter().any(|c| {
+            c.kind == ContactKind::MyDevice && c.holds && c.holds_now && c.online && !c.blocked
+        });
         for entry in holdable {
             if lock(&holding).contains(&entry.id) {
                 continue;
             }
             let contact = contacts.iter().find(|c| c.id == entry.contact);
             let name = contact.map_or("", |c| c.name.as_str());
+            // Handed to my own holder by the user: now, and only to my own.
+            let handed = lock(&this.outbox.hand_now).contains(&entry.id);
             // Wake first, then hold: a Contact that can be woken gets a while
             // to come online and take the send direct.
-            let wakeable = contact.is_some_and(|c| !c.online && c.push_id.is_some())
+            let wakeable = !right_away
+                && !handed
+                && contact.is_some_and(|c| !c.online && c.push_id.is_some())
                 && !unwoken.contains(&entry.contact);
             if wakeable && !lock(&holds).contains(&entry.id) {
                 lock(&holds).wait_until(&entry.id, now + WAKE_WAIT);
@@ -1037,10 +1501,10 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                     .set_note(&entry.id, Some(format!("Waking {name}…")));
                 continue;
             }
-            if !lock(&holds).take(&entry.id, now, false) {
+            if !handed && !lock(&holds).take(&entry.id, now, false) {
                 continue;
             }
-            if waited.remove(&entry.id) {
+            if waited.remove(&entry.id) && !handed {
                 unwoken.insert(entry.contact.clone());
                 let note = format!("{name}'s phone didn't wake (Waft may be closed)");
                 this.outbox.set_note(&entry.id, Some(note));
@@ -1057,9 +1521,10 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             n0_future::task::spawn(async move {
                 let work = crate::holding::HoldWork::start(&this);
                 let id = entry.id.clone();
-                if let Err(e) = this.hold_queued(entry, &cache).await {
+                if let Err(e) = this.hold_queued(entry, &cache, handed).await {
                     log::debug!("a queued send wasn't held: {e}");
                 }
+                lock(&this.outbox.hand_now).remove(&id);
                 // Held or not, offering again waits a while.
                 lock(&holds).failed(&id, Instant::now());
                 lock(&tried).insert(id.clone());
@@ -1384,6 +1849,32 @@ mod tests {
         assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
+    }
+
+    /// The switch and a tap at once make one copy, never seen as queued (which
+    /// the delivery loop would offer direct again).
+    #[test]
+    fn a_send_gets_one_copy_beside_its_offer() {
+        let outbox = Outbox::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+            no_folders(),
+        );
+        let copying = OutboxState::Copying {
+            holder: ContactId("h".into()),
+            holder_name: "Office PC".into(),
+            done: 0,
+            total: 0,
+        };
+        let add = || {
+            let (c, t) = (ContactId("c".into()), TransferId("t".into()));
+            outbox
+                .add_alongside(c, vec![item()], t, copying.clone())
+                .unwrap()
+        };
+        assert_eq!(add().unwrap().state, copying);
+        assert!(add().is_none(), "a second copy");
+        assert_eq!(outbox.list().len(), 1);
     }
 
     /// A Drop folder says what the Outbox holds for it, and that it is paused.

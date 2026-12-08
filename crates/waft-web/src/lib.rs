@@ -466,6 +466,9 @@ impl WaftCore {
                 "list_outbox" => settle(Ok(core.outbox())),
                 "cancel_outbox" => settle(core.cancel_outbox(&from_js::<OutboxId>(arg("id"))?)),
                 "keep_outbox" => settle(core.keep_outbox(&from_js::<OutboxId>(arg("id"))?)),
+                "hand_to_holder" => {
+                    settle(core.hand_to_holder(from_js::<waft_core::HandOver>(arg("send"))?))
+                }
                 "list_drop_folders" => settle(Ok(core.drop_folders())),
                 "add_drop_folder" => settle(core.add_drop_folder(
                     &from_js::<ContactId>(arg("contact"))?,
