@@ -53,6 +53,7 @@ import {
 } from '@/core'
 import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
+import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import {
 	fileAt,
@@ -117,6 +118,7 @@ export function SendPage() {
 	const sender = useSenderContext()
 	const { items, attempts, link, code } = sender
 	const transfers = useTransfers()
+	const share = useShare()
 	const outbox = useOutbox().data ?? []
 
 	// Favourites first, then my own devices, then online contacts.
@@ -971,6 +973,9 @@ export function SendPage() {
 							linkTransfer?.link && (
 								<ShareLink
 									url={linkTransfer.link}
+									onShare={
+										share ? () => share(linkTransfer.link ?? '') : undefined
+									}
 									expiresAtMs={linkTransfer.linkExpiresAtMs ?? undefined}
 									note={t('sendScreen.linkNote')}
 								/>

@@ -29,6 +29,7 @@ import {
 	useSettings,
 	useTransfer,
 } from '@/core'
+import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import {
 	CAN_PICK_FOLDER,
@@ -78,6 +79,7 @@ export function ReceivePage() {
 	// A request link (#140) someone without Waft opens to send files here.
 	const [asked, setAsked] = useState<{ url: string; expiresAtMs: number }>()
 	const [asking, setAsking] = useState(false)
+	const share = useShare()
 	// One already open shows again, so it can be copied again (it still works).
 	useEffect(() => {
 		if (IS_WEB) return
@@ -282,6 +284,7 @@ export function ReceivePage() {
 						{asked ? (
 							<ShareLink
 								url={asked.url}
+								onShare={share ? () => share(asked.url) : undefined}
 								expiresAtMs={asked.expiresAtMs}
 								note={t('receiveScreen.askNote')}
 							/>
