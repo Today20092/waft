@@ -212,6 +212,27 @@ const handAction = (label: string, ariaLabel: string) => (
 		{label}
 	</Button>
 )
+// Before the hand-over: two still wait, one is copying, one is held.
+const handRows = [
+	{
+		contact: omar,
+		value: 0,
+		status: 'Waiting for them to accept',
+		stage: 'asking' as const,
+	},
+	{
+		contact: { ...sara, presence: 'offline' as const },
+		value: 0,
+		status: 'Waking Sara…',
+		stage: 'offline' as const,
+	},
+	{
+		contact: mum,
+		value: 0,
+		status: 'Held on Office PC · you can close Waft',
+		stage: 'held' as const,
+	},
+]
 const url = 'https://usewaft.app/r/k7f2-9qxa-hold'
 const sendIdle = (
 	<ScreenShell title="Send">
@@ -458,48 +479,25 @@ export const flows: Flow[] = [
 			},
 			{
 				id: 'hand-to-desktop',
-				label: 'Handing waiting sends to my desktop',
+				label: 'Handing the waiting people to my desktop',
 				screen: (
-					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
-						<RecipientProgress
-							source={source}
-							recipients={[
-								{
-									contact: omar,
-									value: 0,
-									status: 'Waiting for them to accept',
-									stage: 'asking',
-									actionBelow: handAction(
-										'Hand to Office PC',
-										'Hand the send for Omar to Office PC'
-									),
-									hint: 'You can close Waft. Office PC delivers it when Omar’s online.',
-								},
-								{
-									contact: { ...sara, presence: 'offline' },
-									value: 0,
-									status: 'Waking Sara…',
-									stage: 'offline',
-									actionBelow: handAction(
-										'Hand to Office PC',
-										'Hand the send for Sara to Office PC'
-									),
-									hint: 'You can close Waft. Office PC delivers it when Sara’s online.',
-								},
-								{
-									contact: myPhone,
-									value: 40,
-									status: 'Copying to Office PC… 40%',
-									stage: 'asking',
-								},
-								{
-									contact: mum,
-									value: 0,
-									status: 'Held on Office PC · you can close Waft',
-									stage: 'held',
-								},
-							]}
-						/>
+					<ScreenShell
+						title="Sending"
+						back
+						action={
+							<div className="flex flex-col gap-2">
+								<p className="m-0 text-center text-muted-foreground text-xs">
+									You can close Waft. Office PC delivers to Omar and Sara when
+									they’re online.
+								</p>
+								<div className="flex gap-2 *:flex-1 *:rounded-full">
+									{S('Cancel', 'ghost')}
+									{P('Hand to Office PC')}
+								</div>
+							</div>
+						}
+					>
+						<RecipientProgress source={source} recipients={handRows} />
 					</ScreenShell>
 				),
 			},

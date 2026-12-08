@@ -234,6 +234,9 @@ export const en = {
 	'handOver.label': 'Hand the send for {name} to {holder}',
 	'handOver.hint':
 		'You can close Waft. {holder} delivers it when {name}’s online.',
+	'handOver.hintMany':
+		'You can close Waft. {holder} delivers to {names} when they’re online.',
+	'handOver.more': '{count} more',
 	'handOver.copying': 'Copying to {holder}… {percent}%',
 	'handOver.held': 'Held on {holder} · you can close Waft',
 	'outboxScreen.sendingSoon': 'Sending now',

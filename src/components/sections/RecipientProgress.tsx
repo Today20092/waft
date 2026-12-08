@@ -39,8 +39,6 @@ export interface Recipient {
 	file?: number
 	/** What to do next on this row (Send again), shown instead of the percent. */
 	action?: ReactNode
-	/** An action whose label is too long to sit beside the row (Hand to Office PC), under its text. */
-	actionBelow?: ReactNode
 }
 
 /** What a send carries; given, each row draws its route from it. */
@@ -149,7 +147,6 @@ export function RecipientProgress({
 							{r.hint && (
 								<p className="text-muted-foreground text-xs">{r.hint}</p>
 							)}
-							{r.actionBelow && <div className="mt-2">{r.actionBelow}</div>}
 							{source && (
 								<Announce
 									stage={r.stage}

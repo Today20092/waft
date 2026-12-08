@@ -188,8 +188,8 @@ export function OutboxPage() {
 							trailing: to && (
 								<HandButton
 									holder={to}
-									send={{ kind: 'queued', id: send.id }}
-									name={d?.name ?? ''}
+									sends={[{ kind: 'queued', id: send.id }]}
+									names={[d?.name ?? '']}
 								/>
 							),
 							id: send.id,
@@ -230,8 +230,8 @@ export function OutboxPage() {
 								{holder && handable(open) && (
 									<HandButton
 										holder={holder}
-										send={{ kind: 'queued', id: open.id }}
-										name={deviceOf(open)?.name ?? ''}
+										sends={[{ kind: 'queued', id: open.id }]}
+										names={[deviceOf(open)?.name ?? '']}
 										size="lg"
 									/>
 								)}

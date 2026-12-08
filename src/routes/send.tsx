@@ -23,6 +23,7 @@ import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
 	HandButton,
+	handHint,
 	handOverStatus,
 	myHolder,
 } from '@/components/sections/HandToHolder'
@@ -435,6 +436,9 @@ export function SendPage() {
 			if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
 			return undefined
 		}
+		// "Hand to Office PC" once, for everyone the send still waits for (ADR 0013).
+		const holder = myHolder(allContacts)
+		const handable: { send: HandOver; name: string }[] = []
 		const rows: ProgressRow[] = attempts.map((attempt) => {
 			const recipient = attempt.recipient
 			const d =
@@ -446,20 +450,14 @@ export function SendPage() {
 							? byId(recipient.link)
 							: undefined
 			const contact = d?.face ?? { name: t('history.row.unknownDevice') }
-			// "Hand to Office PC" while it waits, so Waft can close (ADR 0013).
-			const holder = myHolder(allContacts)
-			const handTo = (send: HandOver) =>
-				holder && recipient.kind === 'contact' && holder.id !== recipient.id
-					? {
-							actionBelow: (
-								<HandButton holder={holder} send={send} name={contact.name} />
-							),
-							hint: t('handOver.hint', {
-								holder: holder.name,
-								name: contact.name,
-							}),
-						}
-					: {}
+			const handTo = (send: HandOver) => {
+				if (
+					holder &&
+					recipient.kind === 'contact' &&
+					holder.id !== recipient.id
+				)
+					handable.push({ send, name: contact.name })
+			}
 			if (attempt.error)
 				return {
 					contact,
@@ -492,6 +490,7 @@ export function SendPage() {
 						}),
 						stage: 'held',
 					}
+				if (state?.kind === 'queued') handTo({ kind: 'queued', id })
 				return {
 					contact,
 					value: 0,
@@ -503,7 +502,6 @@ export function SendPage() {
 								: 'outboxScreen.waitingOnline'
 					),
 					stage: 'offline',
-					...(state?.kind === 'queued' ? handTo({ kind: 'queued', id }) : {}),
 				}
 			}
 			const transfer = attempt.transfer
@@ -606,18 +604,17 @@ export function SendPage() {
 					: undefined
 			const handing = handOverStatus(beside?.state, allContacts, t)
 			const seals = recipient.kind === 'contact' && d?.contact?.seals
+			if (!beside && seals && recipient.kind === 'contact')
+				handTo({
+					kind: 'waiting',
+					transfer: transfer.id,
+					contact: recipient.id,
+				})
 			return {
 				contact,
 				value: 0,
 				status: handing ?? t('sendScreen.waitingAccept'),
 				stage: 'asking',
-				...(!beside && seals && recipient.kind === 'contact'
-					? handTo({
-							kind: 'waiting',
-							transfer: transfer.id,
-							contact: recipient.id,
-						})
-					: {}),
 			}
 		})
 		// A row that ended declined or failed can be sent again, to that person only.
@@ -698,6 +695,14 @@ export function SendPage() {
 					transfer.routes[key] === 'relay'
 				)
 			})
+		const hand =
+			holder && handable.length > 0
+				? {
+						holder,
+						sends: handable.map((h) => h.send),
+						names: handable.map((h) => h.name),
+					}
+				: undefined
 		// A slip on Cancel would throw away a long send, so past a little work it asks first.
 		const invested = () =>
 			attempts.some((a) => {
@@ -711,9 +716,13 @@ export function SendPage() {
 		return (
 			<ScreenShell
 				title={t(done && !waiting ? 'sendScreen.sent' : 'sendScreen.sending')}
-				action={
-					done ? (
-						<Button size="lg" onClick={finish}>
+				action={(() => {
+					const next = done ? (
+						<Button
+							size="lg"
+							variant={hand ? 'outline' : 'default'}
+							onClick={finish}
+						>
 							<TextMorph as="span">{t('sendScreen.sendMore')}</TextMorph>
 						</Button>
 					) : (
@@ -727,7 +736,25 @@ export function SendPage() {
 							{t('sendScreen.cancel')}
 						</Button>
 					)
-				}
+					if (!hand) return next
+					return (
+						<div className="flex flex-col gap-2">
+							<p className="m-0 text-center text-muted-foreground text-xs">
+								{handHint(hand.holder, hand.names, t)}
+							</p>
+							<div className="flex gap-2 *:flex-1 *:rounded-full">
+								{next}
+								<HandButton
+									holder={hand.holder}
+									sends={hand.sends}
+									names={hand.names}
+									size="lg"
+									primary
+								/>
+							</div>
+						</div>
+					)
+				})()}
 			>
 				<ConfirmSheet
 					open={stopOpen && !done}
