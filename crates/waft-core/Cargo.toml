@@ -35,6 +35,10 @@ web-time = "1.1"
 iroh = "1.6"
 iroh-blobs = { version = "0.104.1", default-features = false, features = ["fs-store"] }
 iroh-mdns-address-lookup = "0.4"
+# Finds contacts through the Mainline DHT while n0's DNS server can't be reached
+# (#312): the DHT that iroh-mainline-address-lookup uses, and its signed records.
+iroh-dns = "1.6"
+n0-mainline = "0.7"
 getrandom = "0.3"
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
 # LocalSend (ADR 0009): HTTPS server and client, multicast discovery.
@@ -68,6 +72,10 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 [target.'cfg(windows)'.dev-dependencies]
 # The process's peak memory, for `pnpm bench net`.
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# A local relay for the DHT fallback test (a DHT record carries the relay only).
+iroh = { version = "1.6", features = ["test-utils"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
