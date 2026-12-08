@@ -64,3 +64,17 @@ Consequences:
 - A send to a phone that can be woken reaches it up to 45 s later than a held send could have started; in return a holder only takes sends that need holding.
 - An app that was swiped away or killed still gets only the generic notification (ADR 0016); the send waits until the recipient opens Waft or expires.
 - An own desktop learns the push ID of a Contact of its owner. The push ID can only send an empty, rate-limited wake.
+
+## Addendum: take sends right away (2026-12-07)
+
+Waiting 45 s for a wake keeps the sending phone open the whole time. A user who owns a desktop that is always on would rather the phone hand the send over at once and be free to close Waft.
+
+- **A switch on the holder:** _Take sends right away_ shows under _My devices_ when that switch is on (`Settings.hold_right_away`). The desktop's profile then says `holds_now`. Phones get no new setting.
+- **What the sender does:** while one of its own devices that says `holds_now` is online, a queued send for an offline Contact skips the wake wait. The sender still wakes the recipient, and the holder keeps waking it as before.
+- **Direct still wins:** a recipient who comes online during the hand-off gets the send direct, and the holder's copy is cancelled, as before. Once the send is held, the holder delivers it.
+- **Only own devices:** a contact's desktop never gets `holds_now`, so it takes a send only after the wait.
+
+Consequences:
+
+- When the wake would have worked, the phone uploads the send twice: to the holder and then direct. The user chose that by turning the switch on.
+- A send to a recipient that is online but slow to accept still goes direct only. A copy alongside a direct offer would need a link between the Transfer and a hold; that is not built.

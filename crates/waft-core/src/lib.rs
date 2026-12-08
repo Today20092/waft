@@ -662,7 +662,8 @@ impl Core {
             self.inner.usage.start(history::now_ms());
         }
         let holds_changed = settings.hold_for_my_devices != before.hold_for_my_devices
-            || settings.hold_for_contacts != before.hold_for_contacts;
+            || settings.hold_for_contacts != before.hold_for_contacts
+            || settings.hold_right_away != before.hold_right_away;
         // Contacts learn the push ID, or that it's gone, from the profile.
         let push_changed = settings.wake_by_push != before.wake_by_push;
         let profile_changed =
@@ -717,6 +718,7 @@ impl Inner {
             seals: true,
             holds_mine: holder && settings.hold_for_my_devices,
             holds_contacts: holder && settings.hold_for_contacts,
+            holds_now: holder && settings.hold_for_my_devices && settings.hold_right_away,
             push: None,
         }
     }

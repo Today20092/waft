@@ -1263,6 +1263,7 @@ export type SettingsPatch_Deserialize = {
 	usageCounts?: boolean | null,
 	holdForMyDevices?: boolean | null,
 	holdForContacts?: boolean | null,
+	holdRightAway?: boolean | null,
 	/**  1 GB up to free disk space. */
 	holdLimitBytes?: number | null,
 	/**  1 to 30. */
@@ -1289,6 +1290,7 @@ export type SettingsPatch_Serialize = {
 	usageCounts: boolean | null,
 	holdForMyDevices: boolean | null,
 	holdForContacts: boolean | null,
+	holdRightAway: boolean | null,
 	/**  1 GB up to free disk space. */
 	holdLimitBytes: number | null,
 	/**  1 to 30. */
@@ -1328,6 +1330,12 @@ export type Settings_Deserialize = {
 	holdForMyDevices?: boolean,
 	/**  Desktops only: let contacts leave sends here for anyone. */
 	holdForContacts?: boolean,
+	/**
+	 *  Desktops only, with `hold_for_my_devices`: the user's own devices hand
+	 *  a send for an offline device here at once, instead of first waiting
+	 *  for a wake (ADR 0013, "take sends right away").
+	 */
+	holdRightAway?: boolean,
 	/**  The storage limit shared by everyone this device holds for. */
 	holdLimitBytes?: number,
 	holdKeepDays?: number,
@@ -1379,6 +1387,12 @@ export type Settings_Serialize = {
 	holdForMyDevices: boolean,
 	/**  Desktops only: let contacts leave sends here for anyone. */
 	holdForContacts: boolean,
+	/**
+	 *  Desktops only, with `hold_for_my_devices`: the user's own devices hand
+	 *  a send for an offline device here at once, instead of first waiting
+	 *  for a wake (ADR 0013, "take sends right away").
+	 */
+	holdRightAway: boolean,
 	/**  The storage limit shared by everyone this device holds for. */
 	holdLimitBytes: number,
 	holdKeepDays: number,

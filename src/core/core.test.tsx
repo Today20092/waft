@@ -22,6 +22,7 @@ const settings: Settings = {
 	usageCounts: null,
 	holdForMyDevices: false,
 	holdForContacts: false,
+	holdRightAway: false,
 	holdLimitBytes: 10 * 2 ** 30,
 	holdKeepDays: 7,
 	heldDir: null,

@@ -1020,6 +1020,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         // Kept awake until each send held, went direct or had its first try.
         let fresh = (holdable.iter()).any(|e| !lock(&tried).contains(&e.id));
         this.transfers.keep_awake_for_outbox(fresh);
+        // One of my desktops takes sends right away: no wait for the wake.
+        // Direct still wins if the recipient answers before the hand-off ends.
+        let right_away = contacts.iter().any(|c| {
+            c.kind == ContactKind::MyDevice && c.holds && c.holds_now && c.online && !c.blocked
+        });
         for entry in holdable {
             if lock(&holding).contains(&entry.id) {
                 continue;
@@ -1028,7 +1033,8 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             let name = contact.map_or("", |c| c.name.as_str());
             // Wake first, then hold: a Contact that can be woken gets a while
             // to come online and take the send direct.
-            let wakeable = contact.is_some_and(|c| !c.online && c.push_id.is_some())
+            let wakeable = !right_away
+                && contact.is_some_and(|c| !c.online && c.push_id.is_some())
                 && !unwoken.contains(&entry.contact);
             if wakeable && !lock(&holds).contains(&entry.id) {
                 lock(&holds).wait_until(&entry.id, now + WAKE_WAIT);

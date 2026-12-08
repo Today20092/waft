@@ -40,7 +40,7 @@
 
 **Sealed send**: a send encrypted before it goes into the blob store, so a device can keep and serve it without reading it (ADR 0012). A signed header, sealed to each of the recipient's devices, carries the key and the real names; the recipient checks the sender's signature, never whoever served the bytes. In code: `seal`, `Content::sealed`.
 
-**Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; never for strangers. In code: `holding`, `HeldStore`.
+**Holder**: a desktop that keeps sealed sends for a device that is off and delivers them when it comes online (ADR 0013). It holds for its owner's devices, for its contacts' sends, or both, as its switches say; never for strangers. With _Take sends right away_ on, my own devices hand it a send at once instead of first waiting for a wake. In code: `holding`, `HeldStore`, `hold_right_away`.
 
 **Held send**: a sealed send a holder keeps for one device until it is delivered, expires, or is removed; the sender's Outbox shows it as held. In code: `HeldSend`, `OutboxState::Held`. When one of the sender's or recipient's own desktops takes it, a second own desktop keeps a copy too (`HeldSend.copies`), and another of the recipient's devices may collect it instead (`IncomingOffer.insteadOf`).
 

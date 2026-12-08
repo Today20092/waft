@@ -2856,6 +2856,7 @@ fn profile(name: &str) -> wire::Profile {
         seals: false,
         holds_mine: false,
         holds_contacts: false,
+        holds_now: false,
         push: None,
     }
 }
@@ -4593,6 +4594,35 @@ async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
     send_held(&mut a, &r_id, "second.txt", b"second").await;
     assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
 
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// With my holder set to take sends right away, a send to a phone that can be
+/// woken skips the wait: the holder takes it at once and both keep waking it.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_holder_that_takes_sends_right_away_skips_the_wake_wait() {
+    let (mut a, h, r) = holder_and_wakeable_contact().await;
+    let (h_id, r_id) = (h.id(), r.id());
+    h.core
+        .patch_settings(SettingsPatch {
+            hold_right_away: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_now))
+        .await;
+
+    let started = std::time::Instant::now();
+    let entry = send_held(&mut a, &r_id, "now.txt", b"held at once").await;
+    assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
+    assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
+    assert_eq!(
+        entry.note.as_deref(),
+        Some("Held on Bravo · Bravo keeps waking Romeo's phone")
+    );
+    assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
     for d in [a, h, r] {
         d.core.shutdown().await;
     }

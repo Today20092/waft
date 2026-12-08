@@ -102,6 +102,11 @@ pub struct Contact {
     /// A desktop that holds sends from its contacts, to anyone.
     #[serde(default)]
     pub holds_for_contacts: bool,
+    /// With `holds`: takes my sends for an offline device at once, without
+    /// first waiting for a wake (ADR 0013). Only an own device's counts.
+    #[serde(default)]
+    #[specta(skip)]
+    pub holds_now: bool,
     /// The contact's Drop folders this device said yes to: their sends
     /// arrive unasked (#159). Blocking clears them; forgetting drops them.
     #[serde(default)]
@@ -151,6 +156,7 @@ impl Contact {
             seals: false,
             holds: false,
             holds_for_contacts: false,
+            holds_now: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,
@@ -340,6 +346,7 @@ impl Contacts {
             c.seals = profile.seals;
             c.holds = profile.holds_mine;
             c.holds_for_contacts = profile.holds_contacts;
+            c.holds_now = profile.holds_now;
             c.push_id = profile.push;
             if let Ok(name) = valid_name(&profile.name) {
                 if !c.renamed {
@@ -727,6 +734,7 @@ mod tests {
             seals: false,
             holds: false,
             holds_for_contacts: false,
+            holds_now: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,

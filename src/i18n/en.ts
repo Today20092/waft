@@ -609,10 +609,14 @@ export const en = {
 	'holding.myDevicesHint': 'Keep sends for your phone while it’s off',
 	'holding.contacts': 'My contacts',
 	'holding.contactsHint': 'Let people you’ve added leave sends here for anyone',
+	'holding.rightAway': 'Take sends right away',
+	'holding.rightAwayHint':
+		'Your devices hand a send here at once, so you can close Waft. If the other device answers first, it gets the send directly.',
 	'holding.strangers': 'Strangers can never leave sends here.',
 	'holding.pictureFromMine': 'Your phone sends',
 	'holding.pictureFromContact': 'Sam sends',
 	'holding.pictureHolds': 'this desktop holds it',
+	'holding.pictureHoldsNow': 'this desktop takes it at once',
 	'holding.pictureToMine': 'your laptop gets it later',
 	'holding.pictureToAnyone': 'Sam’s laptop gets it later',
 	'holding.pictureOff':
