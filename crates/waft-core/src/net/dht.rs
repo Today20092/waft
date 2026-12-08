@@ -316,6 +316,24 @@ impl TestNet {
         }
     }
 
+    /// The record `id` has on the DHT, read by a fresh DHT node.
+    pub(crate) async fn on_dht(&self, id: EndpointId) -> Option<EndpointInfo> {
+        let mut dht = DhtBuilder::default();
+        let dht = dht.bootstrap(&self.bootstrap).build().unwrap();
+        let item = dht
+            .get_mutable_most_recent(id.as_bytes(), None)
+            .await
+            .ok()??;
+        let packet = SignedPacket::from_parts_unchecked(
+            item.key(),
+            item.signature(),
+            Timestamp::from_micros(item.seq() as u64),
+            item.value(),
+        )
+        .ok()?;
+        EndpointInfo::from_pkarr_signed_packet(&packet).ok()
+    }
+
     pub(crate) fn lookup(&self) -> Lookup {
         let mut dht = DhtBuilder::default();
         dht.bootstrap(&self.bootstrap);
@@ -411,23 +429,6 @@ mod tests {
         .expect("in time");
     }
 
-    async fn on_dht(net: &TestNet, id: EndpointId) -> Option<EndpointInfo> {
-        let mut dht = DhtBuilder::default();
-        let dht = dht.bootstrap(&net.bootstrap).build().unwrap();
-        let item = dht
-            .get_mutable_most_recent(id.as_bytes(), None)
-            .await
-            .ok()??;
-        let packet = SignedPacket::from_parts_unchecked(
-            item.key(),
-            item.signature(),
-            Timestamp::from_micros(item.seq() as u64),
-            item.value(),
-        )
-        .ok()?;
-        EndpointInfo::from_pkarr_signed_packet(&packet).ok()
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn the_dht_stands_in_only_while_dns_is_down() {
         let net = TestNet::start().await;
@@ -453,7 +454,7 @@ mod tests {
         let found = contact.resolve(id).unwrap().next().await.unwrap().unwrap();
         assert_eq!(found.provenance(), "pkarr");
         assert!(!me.shared.open() && !contact.shared.open(), "no DHT socket");
-        assert!(on_dht(&net, id).await.is_none(), "nothing sent to the DHT");
+        assert!(net.on_dht(id).await.is_none(), "nothing sent to the DHT");
 
         // DNS down for both: the record goes to the DHT, relay URL only, and
         // the contact finds it there.
@@ -462,7 +463,7 @@ mod tests {
         until(async || me.shared.open()).await;
         let mut published = None;
         until(async || {
-            published = on_dht(&net, id).await;
+            published = net.on_dht(id).await;
             published.is_some()
         })
         .await;

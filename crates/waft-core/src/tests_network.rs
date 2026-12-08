@@ -6581,6 +6581,16 @@ async fn contacts_find_each_other_through_the_dht_while_dns_is_down() {
     pair(&mut a, &b).await;
     a.core.set_contact_trusted(&b.id(), true).unwrap();
 
+    // Alpha's record reaches the DHT once its relay is up and n0 refuses it.
+    let alpha = a.core.inner.node.endpoint.id();
+    tokio::time::timeout(WAIT, async {
+        while net.on_dht(alpha).await.is_none() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("Alpha on the DHT in time");
+
     let found = FOUND.load(std::sync::atomic::Ordering::Relaxed);
     // A restart forgets where Alpha is.
     let mut b = TEST_NET.scope(net.clone(), b.restart()).await;
