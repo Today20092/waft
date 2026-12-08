@@ -18,10 +18,10 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri_plugin_autostart::Builder::new().arg(HIDDEN).build()
 }
 
-/// Whether the OS started this launch at login.
+/// Whether the OS started this launch at login, from `Updates::launch_args`.
 #[cfg(desktop)]
-pub fn started_hidden() -> bool {
-    std::env::args().any(|arg| arg == HIDDEN)
+pub fn started_hidden(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == HIDDEN)
 }
 
 #[cfg(desktop)]

@@ -47,6 +47,15 @@
 		],
 		"macOS": {
 			"signingIdentity": "-"
+		},
+		"windows": {
+			"nsis": {
+				"installerHooks": "./windows/hooks.nsh"
+			},
+			"wix": {
+				"fragmentPaths": ["./windows/send-with-waft.wxs"],
+				"componentRefs": ["SendWithWaft"]
+			}
 		}
 	},
 	"plugins": {

@@ -88,6 +88,58 @@ pub fn take_link() -> Option<String> {
         .flatten()
 }
 
+/// The files and folders in a launch's arguments (`args[0]` is the program):
+/// "Send with Waft" in Explorer's right-click menu runs `waft <path>`. Other
+/// arguments, such as flags, aren't existing paths and are left out.
+#[cfg(desktop)]
+pub fn paths_from_args(
+    args: impl IntoIterator<Item = String>,
+    cwd: &std::path::Path,
+) -> Vec<PathBuf> {
+    args.into_iter()
+        .skip(1)
+        .map(|arg| cwd.join(arg))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+/// Paths opened before the core started (the launch's own, or a second
+/// launch's that arrived early); `None` once it has.
+#[cfg(desktop)]
+static EARLY_PATHS: Mutex<Option<Vec<PathBuf>>> = Mutex::new(Some(Vec::new()));
+
+/// Offers files and folders opened from outside: the launch's arguments, or a
+/// second launch's that the single-instance guard passed on.
+#[cfg(desktop)]
+pub fn open_paths(app: &AppHandle, paths: Vec<PathBuf>) {
+    use tauri::Manager;
+    if paths.is_empty() {
+        return;
+    }
+    let mut early = EARLY_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(early) = early.as_mut() {
+        early.extend(paths);
+        return;
+    }
+    drop(early);
+    if let Some(core) = app.try_state::<Arc<Core>>() {
+        tauri::async_runtime::spawn(offer_paths(app.clone(), core.inner().clone(), paths));
+    }
+}
+
+/// Call once the core is managed: offers the paths opened before it started.
+#[cfg(desktop)]
+pub fn core_started(app: &AppHandle, core: Arc<Core>) {
+    let paths = EARLY_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
+    if !paths.is_empty() {
+        tauri::async_runtime::spawn(offer_paths(app.clone(), core, paths));
+    }
+}
+
 /// Offers dropped files and folders, one at a time so that one the core can't
 /// read doesn't take the others with it.
 #[cfg(desktop)]
@@ -100,4 +152,21 @@ pub async fn offer_paths(app: AppHandle, core: Arc<Core>, paths: Vec<PathBuf>) {
         }
     }
     offer(Some(&app), items, None);
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_arguments_keep_only_existing_paths() {
+        let cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let args = ["waft.exe", "Cargo.toml", "--hidden", "missing.txt", "src"];
+        let paths = paths_from_args(args.map(String::from), cwd);
+        assert_eq!(paths, [cwd.join("Cargo.toml"), cwd.join("src")]);
+        // An absolute path stays as it is.
+        let absolute = cwd.join("build.rs").display().to_string();
+        let paths = paths_from_args(["waft".into(), absolute.clone()], cwd);
+        assert_eq!(paths, [PathBuf::from(absolute)]);
+    }
 }

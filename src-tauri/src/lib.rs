@@ -687,9 +687,14 @@ pub fn run() {
     #[cfg(desktop)]
     let app = match separate_dir {
         Some(_) => app,
-        // A second launch focuses the running window instead.
-        None => app.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            tray::show_window(app)
+        // A second launch focuses the running window instead, and hands over
+        // what it was opened with ("Send with Waft" in Explorer).
+        None => app.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            tray::show_window(app);
+            external::open_paths(
+                app,
+                external::paths_from_args(args, std::path::Path::new(&cwd)),
+            );
         })),
     };
     let app = app
@@ -734,12 +739,16 @@ pub fn run() {
                     &data_dir,
                     cache_dir,
                 );
+                let args = updates.launch_args();
                 // The window starts hidden (tauri.conf.json) so a login launch,
                 // or a relaunch after an update installed from the tray, stays there.
                 if let Some(window) = app.get_webview_window("main")
-                    && !updates.start_hidden(autostart::started_hidden())
+                    && !updates.start_hidden(autostart::started_hidden(&args))
                 {
                     let _ = window.show();
+                }
+                if let Ok(cwd) = std::env::current_dir() {
+                    external::open_paths(app.handle(), external::paths_from_args(args, &cwd));
                 }
                 app.manage(updates);
             }
@@ -874,7 +883,11 @@ pub fn run() {
                 ios::attach(core.clone());
                 ios::set_theme(core.settings().theme);
             }
+            #[cfg(desktop)]
+            let started = core.clone();
             app.manage(core);
+            #[cfg(desktop)]
+            external::core_started(app.handle(), started);
             Ok(())
         })
         .build(tauri::generate_context!())
