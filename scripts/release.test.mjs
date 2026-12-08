@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const script = resolve('scripts/release.mjs')
 let repo
+const conf = (version, code) =>
+	`{ "version": "${version}", "bundle": { "android": { "versionCode": ${code} } } }\n`
 
 const run = (args, cwd = repo) =>
 	spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8' })
@@ -38,7 +40,7 @@ beforeEach(() => {
 		'[workspace.package]\nversion = "0.8.0"\nrust-version = "1.91"\n'
 	)
 	write('Cargo.lock', lock('0.8.0'))
-	write('src-tauri/tauri.conf.json', '{ "version": "../package.json" }\n')
+	write('src-tauri/tauri.conf.json', conf('../package.json', 80099))
 })
 afterEach(() => rmSync(repo, { recursive: true, force: true }))
 
@@ -52,7 +54,8 @@ describe('release check', () => {
 	it.each([
 		['Cargo.toml', '[workspace.package]\nversion = "0.7.0"\n'],
 		['Cargo.lock', lock('0.7.0')],
-		['src-tauri/tauri.conf.json', '{ "version": "0.8.0" }\n'],
+		['src-tauri/tauri.conf.json', conf('0.8.0', 80099)],
+		['src-tauri/tauri.conf.json', conf('../package.json', 8000)],
 	])('fails and names %s when it drifts', (path, text) => {
 		write(path, text)
 		const result = run(['check'])
@@ -98,10 +101,30 @@ describe('release set', () => {
 			'[workspace.package]\nversion = "0.9.0-rc.1"\nrust-version = "1.91"\n'
 		)
 		expect(read('Cargo.lock')).toBe(lock('0.9.0-rc.1'))
+		expect(read('src-tauri/tauri.conf.json')).toBe(
+			conf('../package.json', 90001)
+		)
 		expect(run(['check']).status).toBe(0)
 	})
 
-	it.each(['0.10.12', '12.34.567-rc.10', '1.0.0'])('accepts %s', (v) => {
+	it('gives each rc a higher Android version code than the last release', () => {
+		const code = (v) => {
+			run(['set', v])
+			return JSON.parse(read('src-tauri/tauri.conf.json')).bundle.android
+				.versionCode
+		}
+		const codes = [
+			'0.9.0',
+			'0.10.0-rc.1',
+			'0.10.0-rc.6',
+			'0.10.0',
+			'0.10.1-rc.1',
+			'1.0.0',
+		].map(code)
+		expect(codes).toEqual([90099, 100001, 100006, 100099, 100101, 10000099])
+	})
+
+	it.each(['0.10.12', '12.34.56-rc.10', '1.0.0'])('accepts %s', (v) => {
 		expect(run(['set', v]).stderr).toBe('')
 		expect(read('package.json')).toContain(`"${v}"`)
 	})
@@ -119,6 +142,11 @@ describe('release set', () => {
 		'0.8.0; echo hi',
 		'0.7.9',
 		'0.1000.0',
+		// Android's version code leaves patch and rc two digits each.
+		'0.8.100',
+		'0.8.0-rc.99',
+		'0.8.0-rc.100',
+		'210.0.0',
 		// Only rc pre-releases: api.usewaft.app/ping takes no other.
 		'12.34.567-alpha-1.10',
 		'0.9.0-beta.1',
