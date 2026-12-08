@@ -42,6 +42,7 @@ async function receiveFile(
 		listHistory: async () => [],
 		listTransfers: async () => [],
 		receive: async () => 't1',
+		requestLink: async () => null,
 		revealInFolder,
 	} as unknown as WaftClient
 	render(
@@ -155,6 +156,7 @@ describe('Receive idle', () => {
 			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
 			listHistory: async () => [],
 			listTransfers: async () => [],
+			requestLink: async () => null,
 		} as unknown as WaftClient
 		render(
 			<CoreProvider client={client}>

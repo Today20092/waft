@@ -1,4 +1,6 @@
+import { ShareNetworkIcon } from '@phosphor-icons/react'
 import QRCode from 'react-qr-code'
+import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
 import { CopyButton } from './CopyButton'
 
@@ -22,11 +24,14 @@ export function ShareLink({
 	url,
 	note,
 	expiresAtMs,
+	onShare,
 }: {
 	url: string
 	note?: string
 	/** When the link stops working; shown under the link. */
 	expiresAtMs?: number
+	/** Opens the share sheet (`useShare`); no Share button without it. */
+	onShare?: () => Promise<unknown>
 }) {
 	const { t } = useTranslation()
 	return (
@@ -38,6 +43,17 @@ export function ShareLink({
 				<span className="min-w-0 flex-1 truncate font-mono text-xs">{url}</span>
 				<CopyButton text={url} />
 			</div>
+			{onShare && (
+				<Button
+					size="lg"
+					className="w-full rounded-full"
+					// A closed share sheet rejects; nothing to tell anyone.
+					onClick={() => void onShare().catch(() => {})}
+				>
+					<ShareNetworkIcon aria-hidden />
+					{t('shareLink.share')}
+				</Button>
+			)}
 			{expiresAtMs != null && (
 				<p className="text-center text-muted-foreground text-xs">
 					{t('shareLink.expires', {

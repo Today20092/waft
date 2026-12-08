@@ -228,6 +228,10 @@ pub(crate) struct OfferMsg {
     /// it and ask as for any send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_folder: Option<DropTag>,
+    /// The token of the receiver's request link it was sent with (#140): a
+    /// stranger's send it asked for. Older peers ignore it and refuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 /// Which Drop folder a send comes from: its stable id and its name, shown in
@@ -297,6 +301,9 @@ pub(crate) enum Reply {
     MyDeviceAnswer {
         confirmed: bool,
     },
+    /// The request link an offer named no longer works (#140). Sent only to
+    /// an offer that named one, so older senders never see it.
+    LinkExpired,
 }
 
 /// Control messages written in this process, for `pnpm bench counts`: its test
@@ -474,6 +481,7 @@ mod tests {
                 id: "abc".into(),
                 name: "Scans".into(),
             }),
+            request: None,
         };
         let sent = serde_json::to_string(&offer).unwrap();
         // OfferMsg as it was before #159.

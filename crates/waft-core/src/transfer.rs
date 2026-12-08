@@ -31,7 +31,7 @@ use crate::Inner;
 use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
-use crate::history::History;
+use crate::history::{History, now_ms};
 use crate::nearby::is_localsend;
 use crate::net;
 use crate::outbox::OutboxId;
@@ -60,7 +60,11 @@ pub(crate) use target::Target;
 /// without Waft can open it; the fragment never reaches the server. Android
 /// opens it in the app (App Links); `waft://receive#` links still parse.
 const LINK_PREFIX: &str = "https://usewaft.app/receive#";
-/// How long a link share serves before it stops by itself.
+/// Request links (#140): anyone who opens one, in the browser or the app, can
+/// send files to the device that made it. The fragment is
+/// `<device>.<token>.<name>`, the name in base64url for the page to show.
+const REQUEST_PREFIX: &str = "https://usewaft.app/request#";
+/// How long a link share serves, and a request link takes sends, before it stops by itself.
 pub(crate) const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a decline can be undone before the sender is told.
 #[cfg_attr(test, allow(dead_code))]
@@ -125,6 +129,36 @@ pub enum Recipient {
     /// Whoever types the Wormhole code, in any Magic Wormhole app. The code
     /// arrives in a `wormholeCodeReady` change.
     Wormhole,
+    /// The device that made this request link (#140), which takes the send
+    /// without asking.
+    Request { link: String },
+}
+
+/// A link that lets anyone who has it send files to this device without
+/// asking (#140), until it expires or Waft closes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestLink {
+    pub url: String,
+    pub expires_at_ms: u64,
+}
+
+/// The device and token in a request link.
+fn parse_request(link: &str) -> Result<(EndpointId, String)> {
+    let invalid = || CoreError::invalid("that isn't a Waft request link");
+    // Any host, like pairing links: `waft://`, and the web app wherever it's served.
+    let (_, rest) = link.trim().rsplit_once("request#").ok_or_else(invalid)?;
+    let mut parts = rest.split('.');
+    let (Some(device), Some(token)) = (parts.next(), parts.next()) else {
+        return Err(invalid());
+    };
+    if token.is_empty() {
+        return Err(invalid());
+    }
+    Ok((
+        net::parse_id(device).map_err(|_| invalid())?,
+        token.to_owned(),
+    ))
 }
 
 /// One file or folder to send.
@@ -349,6 +383,10 @@ pub(crate) struct Transfers {
     pub(crate) leases: Leases,
     /// The same for the inbox store (the very same map when it is one store).
     pub(crate) inbox_leases: Leases,
+    /// Open request links, by token. In memory:
+    /// shortcut: a restart closes them all, like link shares; persist them if
+    /// people want links that outlive the app.
+    requests: Mutex<Vec<(String, RequestLink)>>,
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
@@ -392,6 +430,7 @@ impl Transfers {
             checking: Mutex::new(HashMap::new()),
             leases: Leases::default(),
             inbox_leases: Leases::default(),
+            requests: Mutex::default(),
             #[cfg(test)]
             link_lifetime: Mutex::new(LINK_LIFETIME),
             #[cfg(test)]
@@ -404,6 +443,34 @@ impl Transfers {
         return *lock(&self.link_lifetime);
         #[cfg(not(test))]
         LINK_LIFETIME
+    }
+
+    /// Opens a new request link, made by `link` from its token and expiry.
+    fn open_request(&self, link: impl FnOnce(&str, u64) -> RequestLink) -> RequestLink {
+        let token = data_encoding::BASE32_NOPAD
+            .encode(&random_bytes::<16>())
+            .to_lowercase();
+        let link = link(&token, now_ms() + self.link_lifetime().as_millis() as u64);
+        lock(&self.requests).push((token, link.clone()));
+        link
+    }
+
+    /// The open request links, oldest first; expired ones are dropped.
+    fn open_requests(&self) -> std::sync::MutexGuard<'_, Vec<(String, RequestLink)>> {
+        let now = now_ms();
+        let mut requests = lock(&self.requests);
+        requests.retain(|(_, link)| link.expires_at_ms > now);
+        requests
+    }
+
+    /// Whether `token` belongs to a request link that is still open.
+    fn request_open(&self, token: &str) -> bool {
+        self.open_requests().iter().any(|(t, _)| t == token)
+    }
+
+    /// The newest open request link, to show again.
+    pub(crate) fn request_link(&self) -> Option<RequestLink> {
+        self.open_requests().last().map(|(_, link)| link.clone())
     }
 
     fn undo_window(&self) -> Duration {
@@ -1016,6 +1083,20 @@ impl Inner {
         }
     }
 
+    /// A new request link to this device (#140).
+    pub(crate) async fn create_request_link(&self) -> Result<RequestLink> {
+        // Never hand out a link nobody can reach (#192).
+        net::dialable_addr(&self.node.endpoint).await?;
+        let device = self.node.device_id();
+        let name = data_encoding::BASE64URL_NOPAD.encode(self.device_name().as_bytes());
+        Ok(self
+            .transfers
+            .open_request(|token, expires_at_ms| RequestLink {
+                url: format!("{REQUEST_PREFIX}{device}.{token}.{name}"),
+                expires_at_ms,
+            }))
+    }
+
     /// Which protocol reaches `recipient`, with its device id; `None` for a link.
     fn carrier(&self, recipient: &Recipient) -> Result<Option<(String, Carrier)>> {
         Ok(Some(match recipient {
@@ -1032,6 +1113,10 @@ impl Inner {
             }
             // No device: a code reaches whoever types it.
             Recipient::Wormhole => ("wormhole".into(), wormhole_carrier()?),
+            Recipient::Request { link } => {
+                let (peer, _) = parse_request(link)?;
+                (peer.to_string(), Carrier::Iroh(peer))
+            }
         }))
     }
 
@@ -1231,6 +1316,12 @@ impl Inner {
     ) -> Option<CheckedOffer> {
         let contact = self.contacts.get(&ContactId(peer.to_string()));
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
+        // Sent with one of this device's request links (#140): asked for.
+        let requested = !offer.held
+            && offer
+                .request
+                .as_deref()
+                .is_some_and(|t| self.transfers.request_open(t));
         // A held send (ADR 0013) is the signer's: who that is comes from its header.
         let held = offer.held;
         let from = match &contact {
@@ -1238,6 +1329,9 @@ impl Inner {
             _ if held => None,
             Some(c) => Some(Recipient::Contact { id: c.id.clone() }),
             None if visible && self.nearby.lists(peer) => Some(Recipient::Nearby {
+                device_id: peer.to_string(),
+            }),
+            None if requested => Some(Recipient::Nearby {
                 device_id: peer.to_string(),
             }),
             None => None,
@@ -1342,6 +1436,8 @@ impl Inner {
                 known: false,
             }),
         };
+        // A contact's own rules win over the link's.
+        let requested = requested && contact.is_none();
         Some(CheckedOffer {
             from,
             contact,
@@ -1353,6 +1449,7 @@ impl Inner {
             opened,
             instead_of,
             listing,
+            requested,
         })
     }
 
@@ -1397,6 +1494,16 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
+        // A request link that stopped working: say so, not a bare refusal.
+        let stale_request = !offer.held
+            && offer
+                .request
+                .as_deref()
+                .is_some_and(|t| !self.transfers.request_open(t));
+        if stale_request && self.contacts.get(&ContactId(peer.to_string())).is_none() {
+            let _ = wire::write(&mut send, &Reply::LinkExpired).await;
+            return;
+        }
         // A held send kept twice (ADR 0013, decision 7) is taken once: a
         // repeat offer hears it is here, one during the receive "not now".
         let held_root = offer.held.then(|| offer.root.clone());
@@ -1426,6 +1533,7 @@ impl Inner {
             opened,
             instead_of,
             listing: _listing,
+            requested,
         }) = self.check_offer(peer, offer).await
         else {
             self.end_held_receive(held_root.as_deref(), false);
@@ -1438,10 +1546,16 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
+        // Not in Nearby: History names them by the name they sent.
+        if let (true, Some(s)) = (requested, &sender) {
+            self.history.remember_peer_name(&receive.id, s.name.clone());
+        }
         let settings = self.settings.get();
-        let auto = contact.as_ref().is_some_and(|c| {
-            c.trusted || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
-        });
+        let auto = requested
+            || contact.as_ref().is_some_and(|c| {
+                c.trusted
+                    || (c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices)
+            });
         let tag = tag.filter(|_| contact.is_some());
         let approved = tag
             .as_ref()
@@ -1626,6 +1740,14 @@ impl Inner {
                 .into_iter()
                 .find(|d| &d.id == device_id)
                 .map(|d| d.name),
+            // The name its maker put in the link: their word, cleaned.
+            [Recipient::Request { link }] => link
+                .rsplit_once("request#")
+                .and_then(|(_, rest)| rest.split('.').nth(2))
+                .and_then(|n| data_encoding::BASE64URL_NOPAD.decode(n.as_bytes()).ok())
+                .and_then(|b| String::from_utf8(b).ok())
+                .map(|n| crate::text::clean_name(&n))
+                .filter(|n| !n.is_empty()),
             _ => None,
         };
         if let Some(name) = name {
@@ -2298,7 +2420,7 @@ fn device_id(recipient: &Recipient) -> Option<&str> {
     match recipient {
         Recipient::Contact { id } => Some(&id.0),
         Recipient::Nearby { device_id } => Some(device_id),
-        Recipient::Link | Recipient::Wormhole => None,
+        Recipient::Link | Recipient::Wormhole | Recipient::Request { .. } => None,
     }
 }
 
@@ -2313,6 +2435,8 @@ struct CheckedOffer {
     addr: EndpointAddr,
     opened: Option<crate::seal::Opened>,
     instead_of: Option<String>,
+    /// A stranger sent it with this device's request link: taken without asking.
+    requested: bool,
     /// Keeps the listing from the inbox's GC while the offer waits for its
     /// answer; dropped with the offer, whichever way it ends.
     listing: TempTag,

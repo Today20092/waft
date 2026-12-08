@@ -244,6 +244,16 @@ struct Opened {
     fd: i32,
 }
 
+#[derive(Serialize)]
+struct ShareTextArgs<'a> {
+    text: &'a str,
+}
+
+/// Opens Android's share sheet with `text`.
+pub fn share_text(text: &str) -> waft_core::Result<()> {
+    call::<serde_json::Value>("shareText", ShareTextArgs { text }).map(|_| ())
+}
+
 /// Opens a content URI for reading. The plugin detaches the descriptor, so
 /// the returned file owns it.
 pub fn open_file(uri: &str) -> waft_core::Result<std::fs::File> {

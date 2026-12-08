@@ -38,6 +38,8 @@ export const router = createBrowserRouter([
 			{ path: 'contacts', Component: ContactsRoute },
 			// A pairing link opened in the browser (usewaft.app/pair#…): Contacts, with the pair prompt over it.
 			{ path: 'pair', Component: ContactsRoute },
+			// A request link opened in the browser (usewaft.app/request#…): ExternalLinks opens Send for it.
+			{ path: 'request', Component: SendPage },
 			{ path: 'devices', Component: DevicesRoute },
 			// The profile carries the Waftling's renderer and studio: loaded when opened.
 			{
