@@ -5112,7 +5112,7 @@ async fn a_held_offer_at_startup_leaves_no_cancelled_rows() {
             .count()
     };
     assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
-    // Trusting the sender takes the next offer without a question to race.
+    // Accepting from the sender takes the next offer without a question to race.
     b.accept_from(&a.id());
     assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::Completed);
     assert_eq!(cancelled(&b.core), 0, "{:?}", b.core.history());
@@ -5138,7 +5138,7 @@ async fn a_contacts_desktop_holds_my_send_for_anyone() {
 
     send_held(&mut a, &r_id, "hi.txt", b"hello").await;
     let mut r = r.restart().await;
-    // Not trusted: Romeo is asked, naming Alpha (the signer), not the holder.
+    // Asked: Romeo is asked, naming Alpha (the signer), not the holder.
     let offer = r.offered().await;
     assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
     assert_eq!(offer.items[0].name, "hi.txt");
@@ -5674,7 +5674,7 @@ async fn phone_laptop_and_holder() -> (Device, Device, Device, Device) {
         })
     })
     .await;
-    // Trusted on the laptop, still asked: the send was for another device.
+    // Accepted on the laptop, still asked: the send was for another device.
     laptop.accept_from(&a_id);
     laptop.core.shutdown().await;
     phone.core.shutdown().await;
@@ -6628,7 +6628,7 @@ async fn bench_timings() {
     println!("BENCH {}", serde_json::json!(samples));
 }
 
-/// Milliseconds for `b` to send `items` to its contact `a`, which accepts it, until both finish.
+/// Milliseconds for `b` to send `items` to `a`, which accepts it, until both finish.
 async fn timed_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> f64 {
     let started = std::time::Instant::now();
     let sent = b

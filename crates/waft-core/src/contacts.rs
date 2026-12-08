@@ -1,5 +1,5 @@
 //! Contacts: paired devices, mine or other people's. The list and its
-//! persistence, presence, profiles, trust, rename, block, forget. Pairing
+//! persistence, presence, profiles, rename, block, forget. Pairing
 //! (`pairing.rs`) adds to it only through [`Inner::add_paired`].
 
 use std::collections::HashMap;
