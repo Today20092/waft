@@ -1,5 +1,6 @@
 // Release helper, run from the repo root. package.json holds the version;
-// tauri.conf.json points at it, and Cargo.toml and Cargo.lock hold copies.
+// tauri.conf.json points at it and holds the Android version code made from
+// it, and Cargo.toml and Cargo.lock hold copies.
 //   node scripts/release.mjs check
 //   node scripts/release.mjs set <version>
 //   node scripts/release.mjs notes <true|false: is the Android build signed>
@@ -25,8 +26,11 @@ function check() {
 		})
 		.map(([path]) => `${path} does not say ${version}`)
 	const tauri = 'src-tauri/tauri.conf.json'
-	if (JSON.parse(read(tauri)).version !== '../package.json')
+	const config = JSON.parse(read(tauri))
+	if (config.version !== '../package.json')
 		wrong.push(`${tauri} version must be "../package.json"`)
+	if (config.bundle?.android?.versionCode !== versionCode(version))
+		wrong.push(`${tauri} versionCode must be ${versionCode(version)}`)
 	if (wrong.length)
 		throw new Error(
 			`${wrong.join('\n')}\nFix: node scripts/release.mjs set ${version}`
@@ -43,21 +47,41 @@ const SEMVER = new RegExp(
 // Releases use only X.Y.Z or X.Y.Z-rc.N; api.usewaft.app/ping checks the same pattern.
 const RELEASE = /^\d{1,3}\.\d{1,3}\.\d{1,3}(-rc\.\d{1,3})?$/
 
+// Google Play takes each version code once, and only higher ones, so every rc
+// needs its own: major·10^7 + minor·10^4 + patch·100 + rc, with 99 for the
+// final release (0.10.0-rc.6 is 100006, 0.10.0 is 100099).
+function versionCode(version) {
+	const [, major, minor, patch, rc] = version.match(
+		/^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$/
+	)
+	return +major * 1e7 + +minor * 1e4 + +patch * 100 + (rc ? +rc : 99)
+}
+
 function set(version = '') {
 	const match = version.match(SEMVER)
 	if (!match || !RELEASE.test(version))
 		throw new Error(`"${version}" is not a version like 0.8.0 or 0.8.0-rc.1`)
 	const [major, minor, patch] = match.slice(1).map(Number)
 	if (major === 0 && minor < 8) throw new Error('versions start at 0.8.0')
-	// MSI caps major and minor at 255; Android's version code leaves patch 3 digits.
-	if (major > 255 || minor > 255 || patch > 999)
-		throw new Error('major and minor go up to 255, patch up to 999')
+	// MSI caps minor at 255; Play caps the version code at 2100000000, and
+	// the code leaves patch and rc two digits each (rc.99 would be the final).
+	const rc = Number(version.split('-rc.')[1] ?? 0)
+	if (major > 209 || minor > 255 || patch > 99 || rc > 98)
+		throw new Error('major goes up to 209, minor to 255, patch to 99, rc to 98')
+	const tauri = 'src-tauri/tauri.conf.json'
+	const config = read(tauri)
+	if (!/"versionCode": \d+/.test(config))
+		throw new Error(`${tauri} has no bundle.android.versionCode to update`)
 	const patterns = {
 		'package.json': /("version": ")([^"]*)/,
 		...COPIES,
 	}
 	for (const [path, pattern] of Object.entries(patterns))
 		writeFileSync(path, read(path).replace(pattern, `$1${version}`))
+	writeFileSync(
+		tauri,
+		config.replace(/("versionCode": )\d+/, `$1${versionCode(version)}`)
+	)
 }
 
 // Prepended to GitHub's generated notes.
