@@ -3,6 +3,7 @@
  * (docs/ux/contacts-design.md), built from real layout/section/ui pieces with sample data.
  */
 import {
+	CaretRightIcon,
 	FileIcon,
 	FolderSimpleIcon,
 	ImageIcon,
@@ -38,7 +39,11 @@ import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { Waiting } from '@/components/sections/Waiting'
-import { Button } from '@/components/ui/button'
+import {
+	type ReleaseNotes,
+	WhatsNewList,
+} from '@/components/sections/WhatsNewList'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -329,6 +334,188 @@ function StudioPreview({ start = DEFAULT_RECIPE }: { start?: Recipe }) {
 			</div>
 		</SheetPreview>
 	)
+}
+
+// ---------- What's new (real notes from v0.10.0-rc.1…rc.4) ----------
+const releaseNotes: ReleaseNotes[] = [
+	{
+		version: '0.10.0-rc.4',
+		date: new Date('2026-12-07T12:00'),
+		prerelease: true,
+		notes: [
+			"Send a file to someone with a link before you've paired, and pick your name the first time you open Waft.",
+			'On Android, a live notification shows a send’s progress after you leave the app.',
+			'“Check now” in Settings → About looks for an update straight away.',
+			'The About and privacy links open in your browser, and a held send that was delivered now leaves the Outbox.',
+		],
+	},
+	{
+		version: '0.10.0-rc.3',
+		date: new Date('2026-12-07T12:00'),
+		prerelease: true,
+		notes: [
+			'Waft now updates itself on every platform: it downloads in the background and installs while you’re not using it.',
+			'Sounds and phone haptics for sends, pairing and alerts, each with its own switch.',
+			'Take files out of a send before you send it, and see time left while a send runs.',
+			'Your Waftling is now a 3D vinyl toy that acts out its mood.',
+		],
+	},
+	{
+		version: '0.10.0-rc.2',
+		date: new Date('2026-12-07T12:00'),
+		prerelease: true,
+		notes: [
+			'A new Devices map: your devices and contacts circle this one, closer when the link is faster. Tap one to see how it is connected and send to it.',
+			'See where a send is waiting: the map draws its route from the device keeping it to the person it is for, and you can cancel it there.',
+		],
+	},
+]
+const allReleases = (
+	<a
+		href="https://usewaft.app/whats-new"
+		className="self-start text-muted-foreground text-sm underline decoration-muted-foreground/40 underline-offset-4"
+	>
+		All releases on usewaft.app
+	</a>
+)
+const whatsNewSheet = (body: ReactNode) => (
+	<SheetPreview title="What’s new" behind={sendIdle}>
+		<div className="-mx-5 min-h-0 flex-1 overflow-y-auto px-5">{body}</div>
+		<div className="flex flex-col gap-3 *:rounded-full">{P('Done')}</div>
+	</SheetPreview>
+)
+const aboutGroup = (
+	<section className="flex flex-col gap-2">
+		<h2 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
+			About
+		</h2>
+		<div className="divide-y divide-border/60 rounded-3xl bg-muted/60">
+			<div className="flex items-center justify-between gap-3 px-4 py-3.5">
+				<span className="min-w-0 flex-1">
+					<span className="block font-medium text-sm">Version</span>
+					<span className="block text-muted-foreground text-xs tabular-nums">
+						0.10.0-rc.4 · Up to date
+					</span>
+				</span>
+				<Button size="sm" variant="outline" className="rounded-full">
+					Check now
+				</Button>
+			</div>
+			<button
+				type="button"
+				className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
+			>
+				<span className="min-w-0 flex-1">
+					<span className="block font-medium text-sm">What’s new</span>
+					<span className="block text-muted-foreground text-xs">
+						What changed in this version and the ones before
+					</span>
+				</span>
+				<CaretRightIcon className="size-4 text-muted-foreground" />
+			</button>
+			<div className="flex items-center justify-between gap-3 px-4 py-3.5">
+				<span className="min-w-0 flex-1">
+					<span className="block font-medium text-sm">
+						Install updates automatically
+					</span>
+					<span className="block text-muted-foreground text-xs">
+						Installs while you’re not using Waft
+					</span>
+				</span>
+				<Switch defaultChecked aria-label="Install updates automatically" />
+			</div>
+		</div>
+	</section>
+)
+const whatsNewFlow: Flow = {
+	id: 'whats-new',
+	title: 'What’s new',
+	quote: 'What did this update change?',
+	decisions: [
+		[
+			'Waft just updated itself to a new version.',
+			'Tap What’s new on the toast',
+			'Missed it? Settings → About → What’s new.',
+		],
+		[
+			'What this version added, then what earlier ones did.',
+			'Done',
+			'All releases on usewaft.app for anything older.',
+		],
+	],
+	counts: {
+		today: 'Toast opens usewaft.app in the browser; gone after 10 s.',
+		proposed: 'Toast and Settings open a sheet in the app.',
+	},
+	gaps: [
+		'Notes are fetched from GitHub releases when the sheet opens: offline shows a link instead.',
+		'Stable users see stable releases only; preview users see the previews too.',
+	],
+	states: [
+		{
+			id: 'toast',
+			label: 'After an update (toast, 10 s)',
+			screen: (
+				<div className="relative h-full">
+					{sendIdle}
+					<div className="absolute inset-x-3 bottom-20 flex items-center justify-between gap-2 rounded-lg border bg-popover px-3.5 py-3 text-popover-foreground text-sm shadow-lg/5 @3xl:right-4 @3xl:bottom-4 @3xl:left-auto @3xl:w-80">
+						<span className="font-medium">Waft updated to 0.10.0-rc.4</span>
+						<span className={buttonVariants({ size: 'xs' })}>What’s new</span>
+					</div>
+				</div>
+			),
+		},
+		{
+			id: 'sheet',
+			label: 'Sheet',
+			screen: whatsNewSheet(
+				<div className="flex flex-col gap-6 pb-1">
+					<WhatsNewList releases={releaseNotes} current="0.10.0-rc.4" />
+					{allReleases}
+				</div>
+			),
+		},
+		{
+			id: 'settings',
+			label: 'Settings → About',
+			screen: (
+				<ScreenShell title="Settings" nav="settings">
+					{aboutGroup}
+				</ScreenShell>
+			),
+		},
+		{
+			id: 'loading',
+			label: 'Loading',
+			screen: whatsNewSheet(
+				<div className="flex flex-col gap-3" aria-busy>
+					<div className="h-5 w-32 animate-pulse rounded bg-muted" />
+					<div className="h-4 w-full animate-pulse rounded bg-muted" />
+					<div className="h-4 w-5/6 animate-pulse rounded bg-muted" />
+					<div className="h-4 w-4/6 animate-pulse rounded bg-muted" />
+				</div>
+			),
+		},
+		{
+			id: 'offline',
+			label: 'Couldn’t load (offline)',
+			screen: whatsNewSheet(
+				<div className="flex flex-col gap-3">
+					<p className="text-sm">
+						Couldn’t load what’s new. Check your connection and try again.
+					</p>
+					<div className="flex gap-2 *:rounded-full">
+						<Button size="sm" variant="outline">
+							Try again
+						</Button>
+						<Button size="sm" variant="ghost">
+							Open on the web
+						</Button>
+					</div>
+				</div>
+			),
+		},
+	],
 }
 
 export const flows: Flow[] = [
@@ -2228,4 +2415,5 @@ export const flows: Flow[] = [
 			},
 		],
 	},
+	whatsNewFlow,
 ]
