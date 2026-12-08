@@ -124,6 +124,7 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::Busy => ("busy", none),
                 CoreError::WrongCode => ("wrongCode", none),
                 CoreError::FilesGone => ("filesGone", none),
+                CoreError::LinkExpired => ("linkExpired", none),
             };
             // The same sentence as the app's toasts (`describeError`).
             let body = t(&format!("error.{key}"));

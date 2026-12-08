@@ -29,5 +29,6 @@
 	"error.pinRequired": "That device asks for a PIN, which Waft can't send yet.",
 	"error.busy": "That device is busy with another transfer. Try again soon.",
 	"error.wrongCode": "That Wormhole code is wrong. Codes work once, so ask for a new one.",
-	"error.filesGone": "These files are gone. Pick them again?"
+	"error.filesGone": "These files are gone. Pick them again?",
+	"error.linkExpired": "This link no longer works. Ask for a new one."
 }

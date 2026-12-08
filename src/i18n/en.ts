@@ -63,6 +63,7 @@ export const en = {
 		'Someone typed a wrong code. Codes work once, so make a new code.',
 	'shareLink.expires': 'Expires {time}',
 	'shareLink.copy': 'Copy',
+	'shareLink.share': 'Share link',
 	'shareLink.copyFailed': "Couldn't copy",
 	'browserRelay.title': 'Browser transfers use a relay',
 	'browserRelay.body':
@@ -75,6 +76,9 @@ export const en = {
 	'sendScreen.linkExpiredBody':
 		'Links stop working after 24 hours. Share a new link to send these files again.',
 	'sendScreen.someoneWithLink': 'Someone with the link',
+	'sendScreen.requester': 'Whoever sent the link',
+	'sendScreen.requestIntro':
+		'{name} asked you for files. Pick what to send and it goes straight to them. No account needed.',
 	'sendScreen.stop': 'Stop sharing',
 	'sendScreen.stopSharing': 'Stop sharing',
 	'sendScreen.queuedOffline':
@@ -143,6 +147,12 @@ export const en = {
 	'receiveScreen.arrive':
 		'Files from your contacts and nearby devices arrive by themselves. Got a link or code? Paste it here.',
 	'receiveScreen.receive': 'Receive',
+	'receiveScreen.askTitle': 'Ask for files',
+	'receiveScreen.askBody':
+		'Make a link for someone without Waft. They open it, pick files and send them straight to this device.',
+	'receiveScreen.askButton': 'Make a link',
+	'receiveScreen.askNote':
+		'Anyone with this link can send you files without asking, until it expires. Keep Waft open until they have: the link stops if Waft closes.',
 	'receiveScreen.receiving': 'Receiving',
 	'receiveScreen.received': 'Received',
 	'receiveScreen.stopped': 'Stopped',

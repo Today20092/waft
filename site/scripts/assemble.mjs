@@ -1,6 +1,7 @@
 // Adds the web app (the repo's `pnpm build:web` output in ../dist) to the
 // built site: its page becomes /receive, where share links open, and /pair,
-// where pairing links open (QR codes scanned without Waft installed). Its
+// where pairing links open (QR codes scanned without Waft installed), and
+// /request, where request links open to send files. Its
 // files sit beside the site's, merged file by file: the site's copy wins
 // where both have one (its favicon, its .well-known/assetlinks.json).
 // `pnpm deploy` builds the web app first, so /receive never ships stale.
@@ -24,4 +25,5 @@ for (const name of readdirSync(app)) {
 	cpSync(join(app, name), to, { recursive: true, force: false })
 }
 cpSync(join(app, 'index.html'), join(out, 'pair.html'))
-console.log('Added the web app at /receive and /pair.')
+cpSync(join(app, 'index.html'), join(out, 'request.html'))
+console.log('Added the web app at /receive, /pair and /request.')

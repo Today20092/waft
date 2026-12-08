@@ -59,8 +59,8 @@ pub use platform::{
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
-    ReceiveSink, Recipient, RecipientState, Route, SaveFolderMissing, SendItem, TransferChange,
-    TransferEvent, TransferId, TransferOutcome, TransferStatus,
+    ReceiveSink, Recipient, RecipientState, RequestLink, Route, SaveFolderMissing, SendItem,
+    TransferChange, TransferEvent, TransferId, TransferOutcome, TransferStatus,
 };
 pub use usage::UsageReport;
 
@@ -363,6 +363,17 @@ impl Core {
 
     pub async fn create_invite_link(&self) -> Result<InviteLink> {
         self.inner.create_invite_link().await
+    }
+
+    /// A link anyone can use to send files to this device without asking
+    /// (#140), for a day or until Waft closes.
+    pub async fn create_request_link(&self) -> Result<RequestLink> {
+        self.inner.create_request_link().await
+    }
+
+    /// The newest request link that still works, to show again.
+    pub fn request_link(&self) -> Option<RequestLink> {
+        self.inner.transfers.request_link()
     }
 
     /// Answers a `pairRequest`: accept (the codes match) or decline.

@@ -20,7 +20,7 @@ import { StatusNotice } from './StatusNotice'
 /**
  * Opens `waft://` links from outside the app (a scanned QR code, a tapped
  * link). A share link fills in Receive, where the person picks where it
- * saves. A pairing link asks first: any web page can link one, and pairing
+ * saves. A request link opens Send, aimed at its maker. A pairing link asks first: any web page can link one, and pairing
  * lets that device see when this one is online and send it files.
  */
 export function ExternalLinks() {
@@ -33,6 +33,9 @@ export function ExternalLinks() {
 		const open = (url: string | null) => {
 			if (!url) return
 			if (url.includes('pair#')) setInvite(url)
+			// A request link: send files to whoever made it.
+			else if (url.includes('request#'))
+				navigate('/', { state: { request: url } })
 			else navigate('/receive', { state: { link: url } })
 		}
 		const stop = client.onExternalLink(open)

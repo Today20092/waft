@@ -33,7 +33,8 @@ use crate::text::safe_relative_path;
 use crate::transfer::kept::Keeping;
 use crate::transfer::{
     ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, MAX_LISTING, MAX_META,
-    PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, SINK_CHUNK, TransferId, top_level,
+    PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, SINK_CHUNK, TransferId, parse_request,
+    top_level,
 };
 use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
@@ -78,11 +79,19 @@ impl Inner {
             root: content.root.to_string(),
             addr: self.node.endpoint.addr(),
             // A contact has our profile already; only a stranger needs it.
-            profile: matches!(recipient, Recipient::Nearby { .. }).then(|| self.profile()),
+            profile: matches!(
+                recipient,
+                Recipient::Nearby { .. } | Recipient::Request { .. }
+            )
+            .then(|| self.profile()),
             sealed: content.sealed.clone().map(Box::new),
             held: false,
             for_device: None,
             drop_folder: content.drop_folder.clone(),
+            request: match recipient {
+                Recipient::Request { link } => parse_request(link).ok().map(|(_, token)| token),
+                _ => None,
+            },
         });
         wire::write(&mut send, &offer).await.map_err(gone)?;
         report.report(Step::Waiting);
@@ -92,6 +101,7 @@ impl Inner {
         {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(End::Declined),
+            Reply::LinkExpired => return Err(End::Failed(CoreError::LinkExpired)),
             Reply::Declined => {
                 if let Some(tag) = &content.drop_folder
                     && let Err(e) = self.drop_folders.set_declined(&tag.id, true)
@@ -788,6 +798,7 @@ impl Inner {
             held: true,
             for_device,
             drop_folder: None,
+            request: None,
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {

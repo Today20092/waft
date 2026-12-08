@@ -1,4 +1,4 @@
-import { ClipboardTextIcon } from '@phosphor-icons/react'
+import { ClipboardTextIcon, LinkIcon } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
@@ -8,6 +8,7 @@ import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { SettingsList } from '@/components/sections/SettingsList'
+import { ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,6 +29,7 @@ import {
 	useSettings,
 	useTransfer,
 } from '@/core'
+import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import {
 	CAN_PICK_FOLDER,
@@ -73,6 +75,29 @@ export function ReceivePage() {
 	// A link names no device, so there is no sender to show here; offers from a
 	// contact or a Nearby device show who sent them in the accept sheet.
 	const sender: Contact = { name: t('receiveScreen.sender') }
+
+	// A request link (#140) someone without Waft opens to send files here.
+	const [asked, setAsked] = useState<{ url: string; expiresAtMs: number }>()
+	const [asking, setAsking] = useState(false)
+	const share = useShare()
+	// One already open shows again, so it can be copied again (it still works).
+	useEffect(() => {
+		if (IS_WEB) return
+		void client.requestLink().then(
+			(open) => open && setAsked(open),
+			() => {}
+		)
+	}, [client])
+	const askForFiles = async () => {
+		setAsking(true)
+		try {
+			setAsked(await client.createRequestLink())
+		} catch (e) {
+			setError(errorMessage(e))
+		} finally {
+			setAsking(false)
+		}
+	}
 
 	// One receive per tap: a double tap or a second Enter must not start two.
 	const [starting, setStarting] = useState(false)
@@ -251,6 +276,36 @@ export function ReceivePage() {
 							</Button>
 						)}
 					</div>
+				)}
+				{/* A browser can't take sends once its tab closes: the apps make these. */}
+				{!IS_WEB && (
+					<section className="flex flex-col gap-3">
+						<h2 className="font-medium">{t('receiveScreen.askTitle')}</h2>
+						{asked ? (
+							<ShareLink
+								url={asked.url}
+								onShare={share ? () => share(asked.url) : undefined}
+								expiresAtMs={asked.expiresAtMs}
+								note={t('receiveScreen.askNote')}
+							/>
+						) : (
+							<>
+								<p className="text-muted-foreground text-sm">
+									{t('receiveScreen.askBody')}
+								</p>
+								<Button
+									size="lg"
+									variant="outline"
+									className="self-start rounded-full"
+									disabled={asking}
+									onClick={() => void askForFiles()}
+								>
+									<LinkIcon />
+									{t('receiveScreen.askButton')}
+								</Button>
+							</>
+						)}
+					</section>
 				)}
 				{notice}
 			</ScreenShell>

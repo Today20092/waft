@@ -15,6 +15,8 @@ export const commands = {
 	pairByCode: (code: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_code", { code }, options)),
 	pairByLink: (link: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_link", { link }, options)),
 	createInviteLink: (options?: InvokeOptions) => typedError<InviteLink, CoreError>(__TAURI_INVOKE("create_invite_link", undefined, options)),
+	createRequestLink: (options?: InvokeOptions) => typedError<RequestLink, CoreError>(__TAURI_INVOKE("create_request_link", undefined, options)),
+	requestLink: (options?: InvokeOptions) => __TAURI_INVOKE<RequestLink | null>("request_link", undefined, options),
 	renameContact: (id: ContactId, name: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("rename_contact", { id, name }, options)),
 	clearContactNickname: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_contact_nickname", { id }, options)),
 	setContactTrusted: (id: ContactId, trusted: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_trusted", { id, trusted }, options)),
@@ -75,6 +77,8 @@ export const commands = {
 	 *  iOS opens the Files app at it.
 	 */
 	revealInFolder: (path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("reveal_in_folder", { path }, options)),
+	/**  Opens the phone's share sheet with `text` (a link to send someone). */
+	shareText: (text: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("share_text", { text }, options)),
 	/**
 	 *  Items dropped or shared before the UI was listening (a share that launched
 	 *  the app). Call once at startup; later ones arrive as `ExternalItems` events.
@@ -298,7 +302,12 @@ export type CoreError =
  */
 { kind: "wrongCode" } | 
 /**  Every file of a send to send again was moved or deleted: pick them again. */
-{ kind: "filesGone" };
+{ kind: "filesGone" } | 
+/**
+ *  The request link a send used no longer works (#140): it expired, or
+ *  its maker closed Waft. They need to make a new one.
+ */
+{ kind: "linkExpired" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -1141,9 +1150,23 @@ export type Recipient =
  *  Whoever types the Wormhole code, in any Magic Wormhole app. The code
  *  arrives in a `wormholeCodeReady` change.
  */
-{ kind: "wormhole" };
+{ kind: "wormhole" } | 
+/**
+ *  The device that made this request link (#140), which takes the send
+ *  without asking.
+ */
+{ kind: "request"; link: string };
 
 export type RecipientState = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | { kind: "failed"; error: CoreError };
+
+/**
+ *  A link that lets anyone who has it send files to this device without
+ *  asking (#140), until it expires or Waft closes.
+ */
+export type RequestLink = {
+	url: string,
+	expiresAtMs: number,
+};
 
 /**  How bytes travel. */
 export type Route = 
