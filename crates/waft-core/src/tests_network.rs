@@ -4706,10 +4706,8 @@ async fn a_headless_holder_pairs_only_by_its_link_and_holds_for_my_devices() {
     let joining = joiner.pair_with(addr, Some(invite.code.replace('-', "")), Flow::Code);
     let confirm = async {
         let mine = stranger.pair_request().await;
-        stranger
-            .core
-            .respond_to_pair_request(&mine.id, true)
-            .unwrap();
+        // The holder's refusal may already have dropped the request.
+        let _ = stranger.core.respond_to_pair_request(&mine.id, true);
     };
     let (joined, ()) = tokio::join!(joining, confirm);
     assert!(joined.is_err(), "{joined:?}");
