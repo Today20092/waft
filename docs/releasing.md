@@ -4,7 +4,7 @@ Cutting a release is the owner's call. Read this before you change the version, 
 
 ## Version
 
-`package.json` holds the version. `tauri.conf.json` reads it; `Cargo.toml` and `Cargo.lock` hold copies. Change it only with `node scripts/release.mjs set <version>`; `pnpm test` fails when they drift. Versions start at 0.8.0 and look like `X.Y.Z` or `X.Y.Z-rc.N`. There is no nightly channel.
+`package.json` holds the version. `tauri.conf.json` reads it; `Cargo.toml` and `Cargo.lock` hold copies. Change it only with `node scripts/release.mjs set <version>`; `pnpm test` fails when they drift. It also writes the Android version code to `tauri.conf.json` (`bundle.android.versionCode`): major·10^7 + minor·10^4 + patch·100 + rc, with 99 for the final release, so each rc reaches Google Play with a higher code than the one before. Versions start at 0.8.0 and look like `X.Y.Z` or `X.Y.Z-rc.N` (patch up to 99, rc up to 98). There is no nightly channel.
 
 ## Cut a release
 
@@ -18,7 +18,7 @@ Another thread may be releasing already. First run `gh release list --limit 5` a
 3. Check the draft. Add a `## What's new` section at the top with 2–4 `- ` bullets written for users (usewaft.app/whats-new shows only those).
 4. Publish it, then deploy the site so the page picks it up: from a worktree at an up-to-date `origin/main`, with `WASM_BINDGEN` set (AGENTS.md, Build and test) and Wrangler logged in (`pnpm -C site exec wrangler whoami`), run `pnpm -C site deploy`. It builds the web app for `/receive` first, then the site, then uploads both.
 
-If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v<version>`) and run it again. An rc and its final release share an Android version code, so Google Play accepts only one of them.
+If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v<version>`) and run it again.
 
 ## Signing
 
