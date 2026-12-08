@@ -24,6 +24,7 @@ mod pairing;
 mod platform;
 mod seal;
 mod settings;
+mod synced;
 #[cfg(test)]
 mod tests_network;
 mod text;
@@ -104,6 +105,7 @@ pub(crate) struct Inner {
     transfers: transfer::Transfers,
     contacts: contacts::Contacts,
     group: my_devices::Group,
+    synced: synced::SyncStore,
     pairing: pairing::Pairing,
     nearby: nearby::Nearby,
     #[cfg(not(target_family = "wasm"))]
@@ -149,6 +151,7 @@ impl Core {
         ));
         let inner = Arc::new(Inner {
             group: my_devices::Group::load(storage.clone(), &contacts),
+            synced: synced::SyncStore::load(storage.clone()),
             contacts,
             settings,
             held: held::HeldStore::load(
@@ -384,18 +387,24 @@ impl Core {
 
     pub fn rename_contact(&self, id: &ContactId, name: &str) -> Result<()> {
         let _rt = self.rt();
-        self.inner.contacts.rename(id, name)
+        self.inner.contacts.rename(id, name)?;
+        self.inner.sync_contact(id);
+        Ok(())
     }
 
     /// Drops a nickname given here; the contact goes back to its own name.
     pub fn clear_contact_nickname(&self, id: &ContactId) -> Result<()> {
         let _rt = self.rt();
-        self.inner.contacts.clear_nickname(id)
+        self.inner.contacts.clear_nickname(id)?;
+        self.inner.sync_contact(id);
+        Ok(())
     }
 
     pub fn set_contact_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
         let _rt = self.rt();
-        self.inner.contacts.set_trusted(id, trusted)
+        self.inner.contacts.set_trusted(id, trusted)?;
+        self.inner.sync_contact(id);
+        Ok(())
     }
 
     /// Saves every receive from this contact into `dir` (a path or an Android
@@ -426,6 +435,7 @@ impl Core {
     pub fn set_contact_blocked(&self, id: &ContactId, blocked: bool) -> Result<()> {
         let _rt = self.rt();
         self.inner.contacts.set_blocked(id, blocked)?;
+        self.inner.sync_contact(id);
         if blocked {
             self.inner.drop_peer(id);
         } else {
@@ -438,13 +448,16 @@ impl Core {
     pub fn forget_contact(&self, id: &ContactId) -> Result<()> {
         let _rt = self.rt();
         self.inner.leave_my_device(id)?;
-        self.inner.contacts.forget(id)?;
-        self.inner.drop_peer(id);
-        let removed = Some(wire::HeldOutcome::Removed);
-        self.inner
-            .held
-            .end_soon(held::Which::Device(&id.0), removed);
-        self.inner.drop_folders.forget_contact(id)
+        let person = self
+            .inner
+            .contacts
+            .get(id)
+            .is_some_and(|c| c.kind == ContactKind::Person);
+        self.inner.forget_here(id)?;
+        if person {
+            self.inner.sync_forgotten(id);
+        }
+        Ok(())
     }
 
     // Nearby
@@ -654,6 +667,9 @@ impl Core {
         let push_changed = settings.wake_by_push != before.wake_by_push;
         let profile_changed =
             settings.device_name != before.device_name || settings.photo != before.photo;
+        if settings.photo != before.photo || settings.face != before.face {
+            self.inner.sync_profile();
+        }
         if profile_changed || holds_changed || push_changed {
             self.inner.announce_to_contacts();
         }
@@ -672,6 +688,15 @@ impl Core {
 }
 
 impl Inner {
+    /// Forgets a contact on this device: its links, held sends and Drop folders.
+    fn forget_here(&self, id: &ContactId) -> Result<()> {
+        self.contacts.forget(id)?;
+        self.drop_peer(id);
+        let removed = Some(wire::HeldOutcome::Removed);
+        self.held.end_soon(held::Which::Device(&id.0), removed);
+        self.drop_folders.forget_contact(id)
+    }
+
     fn device_name(&self) -> String {
         let name = self.settings.get().device_name;
         if name.is_empty() {

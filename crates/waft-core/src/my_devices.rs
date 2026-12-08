@@ -373,6 +373,9 @@ impl Inner {
         if self.group.knows(&contact.id.0) {
             self.send_to(&contact.id, Request::MyDevices(self.group.entries()));
         }
+        if self.group.is_member(&contact.id.0) {
+            self.greet_with_synced(&contact.id);
+        }
         match (contact.kind, contact.my_device_request) {
             (ContactKind::Person, Some(MyDeviceRequest::Sent)) => {
                 let inner = self.clone();
@@ -415,7 +418,7 @@ impl Inner {
     }
 
     /// Sends in the background; an offline device hears on its next connect.
-    fn send_to(self: &Arc<Self>, id: &ContactId, request: Request) {
+    pub(crate) fn send_to(self: &Arc<Self>, id: &ContactId, request: Request) {
         let inner = self.clone();
         let id = id.clone();
         n0_future::task::spawn(async move {
@@ -479,6 +482,11 @@ impl Inner {
                     }
                     Err(_) => Reply::Refused,
                 }
+            }
+            // Contacts, rules and photo (ADR 0017): only from a member.
+            Request::Synced(synced) if self.group.is_member(&id.0) => {
+                self.on_synced(synced);
+                Reply::Done
             }
             Request::SharedDevices(list) if contact.kind == ContactKind::Person => {
                 let me = self.node.device_id();

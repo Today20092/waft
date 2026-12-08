@@ -114,9 +114,20 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub push_id: Option<String>,
+    /// When a person here or on another of my devices last changed what syncs
+    /// (ADR 0017): added, nickname, trusted or blocked.
+    #[serde(default)]
+    #[specta(skip)]
+    pub changed_ms: u64,
 }
 
 impl Contact {
+    /// Marks a change a person made (ADR 0017): later than any before it,
+    /// so two changes in one millisecond still order.
+    pub(crate) fn touch(&mut self) {
+        self.changed_ms = now_ms().max(self.changed_ms + 1);
+    }
+
     /// A Person contact nobody has seen online yet.
     pub(crate) fn new(id: ContactId, name: &str, device_kind: DeviceKind) -> Self {
         let name = valid_name(name).unwrap_or_else(|_| "Device".into());
@@ -143,6 +154,7 @@ impl Contact {
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,
+            changed_ms: 0,
         }
     }
 }
@@ -200,6 +212,7 @@ impl Contacts {
         self.update(id, |c| {
             c.name = name;
             c.renamed = true;
+            c.touch();
         })
     }
 
@@ -208,6 +221,7 @@ impl Contacts {
     pub(crate) fn clear_nickname(&self, id: &ContactId) -> Result<()> {
         self.update(id, |c| {
             c.renamed = false;
+            c.touch();
             if !c.own_name.is_empty() {
                 c.name = c.own_name.clone();
             }
@@ -215,7 +229,10 @@ impl Contacts {
     }
 
     pub(crate) fn set_trusted(&self, id: &ContactId, trusted: bool) -> Result<()> {
-        self.update(id, |c| c.trusted = trusted)
+        self.update(id, |c| {
+            c.trusted = trusted;
+            c.touch();
+        })
     }
 
     pub(crate) fn set_save_dir(&self, id: &ContactId, dir: Option<String>) -> Result<()> {
@@ -233,6 +250,7 @@ impl Contacts {
     pub(crate) fn set_blocked(&self, id: &ContactId, blocked: bool) -> Result<()> {
         self.update(id, |c| {
             c.blocked = blocked;
+            c.touch();
             if blocked {
                 c.trusted = false;
                 c.online = false;
@@ -431,6 +449,7 @@ impl Inner {
             .unwrap_or_else(|| Contact::new(id.clone(), &profile.name, profile.kind));
         contact.blocked = false;
         contact.paired_at_ms = now_ms();
+        contact.touch();
         if let Ok(name) = valid_name(&profile.name) {
             contact.own_name = name;
         }
@@ -440,6 +459,7 @@ impl Inner {
         self.contacts.upsert(contact)?;
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
+        self.sync_contact(&id);
         self.keep_link(peer, conn, profile, dialed);
         self.contacts
             .get(&id)
@@ -516,7 +536,10 @@ impl Inner {
         mut send: SendStream,
     ) {
         let peer = conn.remote_id();
-        let contact = self.contacts.by_peer(peer);
+        let contact = self
+            .contacts
+            .by_peer(peer)
+            .or_else(|| self.introduced(peer, profile.as_ref()?));
         let visible = self.settings.get().discoverability == Discoverability::Everyone;
         let reply = match &contact {
             Some(c) if !c.blocked => Reply::Hello(self.contact_profile()),
@@ -707,6 +730,7 @@ mod tests {
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,
+            changed_ms: 0,
         }
     }
 
