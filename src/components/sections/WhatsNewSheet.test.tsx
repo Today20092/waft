@@ -55,6 +55,17 @@ describe('What’s new sheet', () => {
 		expect(screen.getByText('You have this')).not.toBeNull()
 	})
 
+	it('says so when this version has no notes yet', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => Response.json([]))
+		)
+		openSheet()
+		expect(
+			await screen.findByText('No notes for this version yet.')
+		).not.toBeNull()
+	})
+
 	it('says when it can’t load, and loads on Try again', async () => {
 		const fetch = vi
 			.fn()

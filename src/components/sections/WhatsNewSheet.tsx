@@ -31,7 +31,12 @@ export const useWhatsNew = () => useContext(WhatsNewContext)
 export function WhatsNewProvider({ children }: { children: ReactNode }) {
 	const { t } = useTranslation()
 	const [open, setOpen] = useState(false)
-	const show = useCallback(() => setOpen(true), [])
+	// A new key per opening fetches again; the notes stay drawn while the sheet closes.
+	const [opening, setOpening] = useState(0)
+	const show = useCallback(() => {
+		setOpen(true)
+		setOpening((n) => n + 1)
+	}, [])
 	return (
 		<WhatsNewContext.Provider value={show}>
 			{children}
@@ -41,7 +46,7 @@ export function WhatsNewProvider({ children }: { children: ReactNode }) {
 						<DrawerTitle>{t('settingsScreen.whatsNew')}</DrawerTitle>
 					</DrawerHeader>
 					{/* Fetched on each opening: the notes are written after the build ships. */}
-					{open && <Notes />}
+					{opening > 0 && <Notes key={opening} />}
 					<DrawerFooter className="*:rounded-full">
 						<Button size="lg" onClick={() => setOpen(false)}>
 							{t('whatsNew.done')}
@@ -115,7 +120,11 @@ function Notes() {
 				</div>
 			) : (
 				<div className="flex flex-col gap-6">
-					<WhatsNewList releases={load} current={version} />
+					{load.length === 0 ? (
+						<p className="text-sm">{t('whatsNew.none')}</p>
+					) : (
+						<WhatsNewList releases={load} current={version} />
+					)}
 					{webLink}
 				</div>
 			)}

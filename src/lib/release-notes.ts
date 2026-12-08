@@ -52,11 +52,11 @@ export function pickReleases(
 		.slice(0, limit)
 }
 
-/** GitHub lists releases newest first; one page covers the last few versions. */
+/** GitHub lists releases newest first; 100 (its maximum) still reaches a stable release after a long run of previews. */
 export async function fetchReleaseNotes(
 	current: string
 ): Promise<ReleaseNotes[]> {
-	const res = await fetch(`${RELEASES_API}?per_page=30`, {
+	const res = await fetch(`${RELEASES_API}?per_page=100`, {
 		headers: { Accept: 'application/vnd.github+json' },
 	})
 	if (!res.ok) throw new Error(`GitHub releases: ${res.status}`)

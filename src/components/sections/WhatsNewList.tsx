@@ -56,8 +56,9 @@ export function WhatsNewList({
 								!mine && 'text-muted-foreground'
 							)}
 						>
-							{r.notes.map((n) => (
-								<li key={n}>{n}</li>
+							{r.notes.map((n, i) => (
+								// biome-ignore lint/suspicious/noArrayIndexKey: a release may repeat a line, and the list never reorders.
+								<li key={i}>{n}</li>
 							))}
 						</ul>
 					</li>

@@ -690,6 +690,7 @@ export const en = {
 	'whatsNew.couldNotLoad':
 		"Couldn't load what's new. Check your connection and try again.",
 	'whatsNew.tryAgain': 'Try again',
+	'whatsNew.none': 'No notes for this version yet.',
 	'whatsNew.openOnWeb': 'Open on the web',
 	'whatsNew.loading': 'Loading',
 	'whatsNew.done': 'Done',
