@@ -155,6 +155,9 @@ pub(crate) enum Request {
     Hold(HoldMsg),
     /// The sender cancelled a send held here. Answered with `Done`.
     HoldCancel { root: String, for_device: String },
+    /// The sender's direct offer ended without the send: a standby copy held
+    /// here is offered from now on. Answered with `Done`.
+    HoldRelease { root: String, for_device: String },
     /// From the sender to each holder of a send kept twice (decision 7): the
     /// other holders, who may then tell it the send ended. Answered with `Done`.
     HoldCopies {
@@ -188,6 +191,15 @@ pub(crate) struct HoldMsg {
     /// then hold").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<String>,
+    /// A copy kept beside a direct offer still waiting for its answer (ADR
+    /// 0013, "take sends right away"): offered only once the sender is offline
+    /// or releases it. Older holders ignore it and offer at once.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub standby: bool,
+    /// The sender reads `Progress` before `Done`; older ones don't, so they
+    /// get none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub progress: bool,
 }
 
 /// How a held send ended, as its holder tells the sender.

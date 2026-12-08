@@ -22,6 +22,11 @@ import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
+	HandButton,
+	handOverStatus,
+	myHolder,
+} from '@/components/sections/HandToHolder'
+import {
 	type Recipient as ProgressRow,
 	RecipientProgress,
 } from '@/components/sections/RecipientProgress'
@@ -45,6 +50,7 @@ import {
 	type Contact,
 	type CoreError,
 	describeError,
+	type HandOver,
 	type Recipient,
 	type SendItem,
 	useContacts,
@@ -440,6 +446,20 @@ export function SendPage() {
 							? byId(recipient.link)
 							: undefined
 			const contact = d?.face ?? { name: t('history.row.unknownDevice') }
+			// "Hand to Office PC" while it waits, so Waft can close (ADR 0013).
+			const holder = myHolder(allContacts)
+			const handTo = (send: HandOver) =>
+				holder && recipient.kind === 'contact' && holder.id !== recipient.id
+					? {
+							actionBelow: (
+								<HandButton holder={holder} send={send} name={contact.name} />
+							),
+							hint: t('handOver.hint', {
+								holder: holder.name,
+								name: contact.name,
+							}),
+						}
+					: {}
 			if (attempt.error)
 				return {
 					contact,
@@ -450,7 +470,18 @@ export function SendPage() {
 				}
 			// Offline: the Outbox keeps it, maybe on a holder, until they're back.
 			if (attempt.outbox && !attempt.transfer) {
-				const state = outbox.find((e) => e.id === attempt.outbox)?.state
+				const id = attempt.outbox
+				const state = outbox.find((e) => e.id === id)?.state
+				const handing = handOverStatus(state, allContacts, t)
+				if (state?.kind === 'copying' && handing)
+					return {
+						contact,
+						value: percent(state.done, state.total),
+						status: handing,
+						stage: 'asking',
+					}
+				if (handing)
+					return { contact, value: 0, status: handing, stage: 'held' }
 				if (state?.kind === 'held')
 					return {
 						contact,
@@ -472,6 +503,7 @@ export function SendPage() {
 								: 'outboxScreen.waitingOnline'
 					),
 					stage: 'offline',
+					...(state?.kind === 'queued' ? handTo({ kind: 'queued', id }) : {}),
 				}
 			}
 			const transfer = attempt.transfer
@@ -565,11 +597,27 @@ export function SendPage() {
 					relay: !!route && transfer.routes[key] === 'relay',
 				}
 			}
+			// Waiting for their answer: a copy beside it, or the button to make one.
+			const beside =
+				recipient.kind === 'contact'
+					? outbox.find(
+							(e) => e.alongside === transfer.id && e.contact === recipient.id
+						)
+					: undefined
+			const handing = handOverStatus(beside?.state, allContacts, t)
+			const seals = recipient.kind === 'contact' && d?.contact?.seals
 			return {
 				contact,
 				value: 0,
-				status: t('sendScreen.waitingAccept'),
+				status: handing ?? t('sendScreen.waitingAccept'),
 				stage: 'asking',
+				...(!beside && seals && recipient.kind === 'contact'
+					? handTo({
+							kind: 'waiting',
+							transfer: transfer.id,
+							contact: recipient.id,
+						})
+					: {}),
 			}
 		})
 		// A row that ended declined or failed can be sent again, to that person only.

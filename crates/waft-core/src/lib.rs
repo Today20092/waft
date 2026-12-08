@@ -50,7 +50,7 @@ pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
-pub use outbox::{HeldCopy, OutboxEntry, OutboxId, OutboxState};
+pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
@@ -507,6 +507,34 @@ impl Core {
     pub fn cancel_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
         self.inner.cancel_queued(id)
+    }
+
+    /// Hands one send to my own holder now (ADR 0013, "take sends right
+    /// away"): a queued entry skips the wake wait, and an offer still waiting
+    /// for its answer gets a copy beside it. My own holders only, on any
+    /// network; a contact's desktop never.
+    pub fn hand_to_holder(&self, send: HandOver) -> Result<()> {
+        let _rt = self.rt();
+        let Some(holder) = self.inner.my_holders().into_iter().next() else {
+            return Err(CoreError::invalid(
+                "none of your desktops that hold sends is online",
+            ));
+        };
+        match send {
+            HandOver::Queued { id } => {
+                let entry = (self.inner.outbox.get(&id))
+                    .ok_or_else(|| CoreError::not_found("outbox entry"))?;
+                if entry.state != OutboxState::Queued {
+                    return Err(CoreError::invalid("this send isn't waiting"));
+                }
+                platform::lock(&self.inner.outbox.hand_now).insert(id);
+                self.inner.outbox.wake.notify_one();
+                Ok(())
+            }
+            HandOver::Waiting { transfer, contact } => {
+                self.inner.copy_alongside(&transfer, &contact, &holder)
+            }
+        }
     }
 
     /// Keeps a stale entry waiting another 7 days.

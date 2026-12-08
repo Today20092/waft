@@ -26,7 +26,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
-    DropFolder, FileStorage, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice,
+    DropFolder, FileStorage, HandOver, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice,
     NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId, PendingDropFile, Questions,
     ReceiveSink, Recipient, RequestLink, SendItem, Sent, Settings, SettingsPatch, TransferId,
     TransferStatus, UsageReport,
@@ -225,6 +225,12 @@ fn list_outbox(core: CoreState<'_>) -> Vec<OutboxEntry> {
 #[specta::specta]
 fn cancel_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.cancel_outbox(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn hand_to_holder(core: CoreState<'_>, send: HandOver) -> Result<()> {
+    core.hand_to_holder(send)
 }
 
 #[tauri::command]
@@ -532,6 +538,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             questions,
             list_outbox,
             cancel_outbox,
+            hand_to_holder,
             list_history,
             clear_history,
             diagnostics,

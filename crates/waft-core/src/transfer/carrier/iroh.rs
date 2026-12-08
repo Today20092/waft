@@ -670,6 +670,17 @@ pub(crate) enum HandOff {
     Refused,
 }
 
+/// What a sender asks of a holder beside the send itself (ADR 0013).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HoldAsk {
+    /// The recipient's other devices, which may collect it (decision 8).
+    pub(crate) also: Vec<String>,
+    /// The recipient's push ID, for the sender's or recipient's own holders.
+    pub(crate) push: Option<String>,
+    /// Kept beside a direct offer still waiting for its answer.
+    pub(crate) standby: bool,
+}
+
 /// How long a holder tries to reach a device it isn't sure is online. Short,
 /// so a try stuck on an old address doesn't delay the next one.
 const HELD_DIAL: Duration = Duration::from_secs(10);
@@ -691,14 +702,15 @@ impl Inner {
     }
 
     /// Asks `holder` to hold sealed `content` for `for_device`; it pulls the
-    /// ciphertext from here while this waits.
+    /// ciphertext from here while this waits, and `copied` hears how much it
+    /// has (newer holders say).
     pub(crate) async fn hand_off(
         &self,
         holder: EndpointId,
         content: &Content,
         for_device: EndpointId,
-        also: &[String],
-        push: Option<String>,
+        ask: HoldAsk,
+        copied: impl Fn(u64),
     ) -> Result<HandOff> {
         let sealed = content
             .sealed
@@ -718,8 +730,10 @@ impl Inner {
             size: content.total,
             sealed: Box::new(sealed),
             addr: self.node.endpoint.addr(),
-            also: also.to_vec(),
-            push,
+            also: ask.also,
+            push: ask.push,
+            standby: ask.standby,
+            progress: true,
         });
         wire::write(&mut send, &hold).await?;
         match wire::read_within(&mut recv, HOLD_ANSWER)
@@ -731,17 +745,21 @@ impl Inner {
             _ => return Ok(HandOff::Refused),
         }
         // A dead holder still ends the read through the connection's idle timeout.
-        match wire::read_within(&mut recv, SAVE_WAIT)
-            .await
-            .map_err(receiver_stopped)?
-        {
-            Reply::Done => Ok(HandOff::Held),
-            other => Err(receiver_stopped(other)),
+        loop {
+            match wire::read_within(&mut recv, SAVE_WAIT)
+                .await
+                .map_err(receiver_stopped)?
+            {
+                Reply::Progress { done } => copied(done),
+                Reply::Done => return Ok(HandOff::Held),
+                other => return Err(receiver_stopped(other)),
+            }
         }
     }
 
     /// The holder's side: pulls the ciphertext at `root` from its sender
-    /// under `tag`, after checking it is the size admitted.
+    /// under `tag`, after checking it is the size admitted, and tells the
+    /// sender how much it has on `send` when it reads that.
     pub(crate) async fn pull_held(
         &self,
         from: EndpointId,
@@ -749,6 +767,7 @@ impl Inner {
         root: Hash,
         size: u64,
         tag: String,
+        mut send: Option<&mut SendStream>,
     ) -> Result<()> {
         let conn = self.blob_conn(Some((from, addr))).await?;
         // The listing's temp tag guards it until the named tag below takes over.
@@ -763,13 +782,24 @@ impl Inner {
             .set(tag, content)
             .await
             .map_err(CoreError::storage)?;
-        store
-            .remote()
-            .fetch(conn, content)
-            .complete()
-            .await
-            .map_err(|_| CoreError::network("the download stopped"))?;
-        Ok(())
+        let mut progress = store.remote().fetch(conn, content).stream();
+        let mut last = Instant::now();
+        while let Some(item) = progress.next().await {
+            match item {
+                iroh_blobs::api::remote::GetProgressItem::Progress(done) => {
+                    if let Some(send) = send.as_deref_mut()
+                        && last.elapsed() >= PROGRESS_EVERY
+                    {
+                        last = Instant::now();
+                        // A lost one costs nothing: the end still comes.
+                        let _ = wire::write(send, &Reply::Progress { done }).await;
+                    }
+                }
+                iroh_blobs::api::remote::GetProgressItem::Done(_) => return Ok(()),
+                iroh_blobs::api::remote::GetProgressItem::Error(_) => break,
+            }
+        }
+        Err(CoreError::network("the download stopped"))
     }
 
     /// The holder offers a held send to its recipient and follows it to the

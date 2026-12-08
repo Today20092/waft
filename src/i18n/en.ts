@@ -230,6 +230,12 @@ export const en = {
 		'Sends to contacts who are offline wait here and go out when they come online.',
 	'outboxScreen.waitingOnline': 'Waiting for them to come online',
 	'outboxScreen.waitingAnyDevice': 'Goes to the first one online',
+	'handOver.button': 'Hand to {holder}',
+	'handOver.label': 'Hand the send for {name} to {holder}',
+	'handOver.hint':
+		'You can close Waft. {holder} delivers it when {name}’s online.',
+	'handOver.copying': 'Copying to {holder}… {percent}%',
+	'handOver.held': 'Held on {holder} · you can close Waft',
 	'outboxScreen.sendingSoon': 'Sending now',
 	'outboxScreen.stale': 'Waited a week. Still send?',
 	'outboxScreen.keepTrying': 'Keep trying',
@@ -611,7 +617,7 @@ export const en = {
 	'holding.contactsHint': 'Let people you’ve added leave sends here for anyone',
 	'holding.rightAway': 'Take sends right away',
 	'holding.rightAwayHint':
-		'Your devices hand a send here at once, so you can close Waft. If the other device answers first, it gets the send directly.',
+		'Your devices hand a send here at once, so you can close Waft. On the same Wi-Fi, they also copy it here while the other person decides. If they answer first, the copy is dropped.',
 	'holding.strangers': 'Strangers can never leave sends here.',
 	'holding.pictureFromMine': 'Your phone sends',
 	'holding.pictureFromContact': 'Sam sends',

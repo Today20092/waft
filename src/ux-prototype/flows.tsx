@@ -143,6 +143,7 @@ const heldSend: OutboxEntry = {
 	waitingSinceMs: Date.now() - 3 * 3_600_000,
 	note: null,
 	dropFolder: null,
+	alongside: null,
 }
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
@@ -197,6 +198,17 @@ const S = (
 /** A row's own next step (Send again), named for who it sends to. */
 const rowAction = (label: string, ariaLabel: string) => (
 	<Button size="sm" aria-label={ariaLabel}>
+		{label}
+	</Button>
+)
+// As HandButton draws it, without the core it needs.
+const handAction = (label: string, ariaLabel: string) => (
+	<Button
+		size="sm"
+		variant="outline"
+		className="rounded-full"
+		aria-label={ariaLabel}
+	>
 		{label}
 	</Button>
 )
@@ -438,6 +450,53 @@ export const flows: Flow[] = [
 									value: 0,
 									status: 'Waiting for them to come online',
 									stage: 'offline',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'hand-to-desktop',
+				label: 'Handing waiting sends to my desktop',
+				screen: (
+					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: omar,
+									value: 0,
+									status: 'Waiting for them to accept',
+									stage: 'asking',
+									actionBelow: handAction(
+										'Hand to Office PC',
+										'Hand the send for Omar to Office PC'
+									),
+									hint: 'You can close Waft. Office PC delivers it when Omar’s online.',
+								},
+								{
+									contact: { ...sara, presence: 'offline' },
+									value: 0,
+									status: 'Waking Sara…',
+									stage: 'offline',
+									actionBelow: handAction(
+										'Hand to Office PC',
+										'Hand the send for Sara to Office PC'
+									),
+									hint: 'You can close Waft. Office PC delivers it when Sara’s online.',
+								},
+								{
+									contact: myPhone,
+									value: 40,
+									status: 'Copying to Office PC… 40%',
+									stage: 'asking',
+								},
+								{
+									contact: mum,
+									value: 0,
+									status: 'Held on Office PC · you can close Waft',
+									stage: 'held',
 								},
 							]}
 						/>
@@ -1512,6 +1571,34 @@ export const flows: Flow[] = [
 						<p className="text-center text-muted-foreground text-xs">
 							Sends automatically when you’re both online. Keep Waft running.
 						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'hand',
+				label: 'Hand to my desktop',
+				screen: (
+					<ScreenShell title="Outbox" back>
+						<ContactList
+							rows={[
+								{
+									contact: { ...sara, presence: 'offline' },
+									status: 'report.pdf · Waking Sara…',
+									trailing: handAction(
+										'Hand to Office PC',
+										'Hand the send for Sara to Office PC'
+									),
+								},
+								{
+									contact: mum,
+									status: '4 items · Copying to Office PC… 40%',
+								},
+								{
+									contact: saraLaptop,
+									status: 'notes.txt · Held on Office PC · you can close Waft',
+								},
+							]}
+						/>
 					</ScreenShell>
 				),
 			},

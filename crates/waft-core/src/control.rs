@@ -60,6 +60,9 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
         Request::HoldCancel { root, for_device } => {
             inner.on_hold_cancel(conn, root, for_device, send).await;
         }
+        Request::HoldRelease { root, for_device } => {
+            inner.on_hold_release(conn, root, for_device, send).await;
+        }
         Request::HoldCopies {
             root,
             for_device,

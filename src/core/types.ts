@@ -11,6 +11,7 @@ export type {
 	Direction,
 	Discoverability,
 	DownloadDir,
+	HandOver,
 	HeldFor,
 	HeldSend,
 	IncomingOffer,

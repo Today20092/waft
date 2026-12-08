@@ -143,6 +143,11 @@ impl History {
         lock(&self.details).entry(id.clone()).or_default().sources = sources;
     }
 
+    /// What a running send was made from; empty for a receive.
+    pub(crate) fn sources(&self, id: &TransferId) -> Vec<SendItem> {
+        (lock(&self.details).get(id)).map_or_else(Vec::new, |d| d.sources.clone())
+    }
+
     /// Leaves a running transfer out of History; its `Finished` adds nothing.
     pub(crate) fn forget(&self, id: &TransferId) {
         lock(&self.running).remove(id);

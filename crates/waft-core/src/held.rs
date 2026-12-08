@@ -78,6 +78,10 @@ struct Record {
     /// The recipient's push ID, to wake it (ADR 0013, "wake first, then hold").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push: Option<String>,
+    /// Kept beside the sender's direct offer: not offered while the sender is
+    /// online, until it releases it (ADR 0013, "take sends right away").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    standby: bool,
 }
 
 /// How a held send ended, for its sender, kept until the sender hears it.
@@ -183,6 +187,23 @@ impl HeldStore {
         self.edit(id, for_device, |r| r.push = Some(push));
     }
 
+    /// Whether a held send waits beside its sender's direct offer.
+    pub(crate) fn standby(&self, id: &str, for_device: &str) -> bool {
+        lock(&self.items)
+            .iter()
+            .any(|r| r.send.id == id && r.send.for_device == for_device && r.standby)
+    }
+
+    /// Sets whether a send from `from` waits beside its direct offer; false
+    /// when it isn't held here for them.
+    pub(crate) fn set_standby(&self, id: &str, for_device: &str, from: &str, on: bool) -> bool {
+        let theirs = self
+            .list()
+            .iter()
+            .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        theirs && self.edit(id, for_device, |r| r.standby = on)
+    }
+
     /// The devices a held send may go to: its own first, then the recipient's
     /// others.
     pub(crate) fn devices(&self, id: &str, for_device: &str) -> Vec<String> {
@@ -241,6 +262,17 @@ impl HeldStore {
             return Some(false);
         }
         None
+    }
+
+    /// Recipient side: whether `key` is being received or asked about now,
+    /// without marking it.
+    pub(crate) fn is_receiving(&self, key: &str) -> bool {
+        lock(&self.receiving).contains(key)
+    }
+
+    /// Recipient side: marks `key` as being asked about or received now.
+    pub(crate) fn mark_receiving(&self, key: &str) {
+        lock(&self.receiving).insert(key.to_owned());
     }
 
     /// Recipient side: the receive at `root` ended; `had` when it arrived whole.
@@ -339,6 +371,7 @@ impl HeldStore {
             header,
             also,
             push: None,
+            standby: false,
         });
         self.commit(&mut items, next)?;
         Ok(held)

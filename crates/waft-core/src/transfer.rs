@@ -47,10 +47,11 @@ mod status;
 pub(crate) mod store;
 mod target;
 use carrier::iroh::RECEIVER_CANCELLED;
-pub(crate) use carrier::iroh::{HandOff, Withdrawn};
+pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 use kept::{Keeping, Kept};
+pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};
 use store::{Leases, Partial};
 pub(crate) use target::Reservations;
@@ -1032,6 +1033,19 @@ impl Inner {
                         return ended;
                     };
                     match ended {
+                        // A copy waits beside this offer: it delivers it instead.
+                        Err(End::Unreachable(_))
+                            if queue_unreachable
+                                && inner.outbox.alongside_of(task_id, id).is_some() =>
+                        {
+                            if let Some(entry) = inner.outbox.alongside_of(task_id, id) {
+                                inner.end_alongside(entry, false);
+                            }
+                            if to.len() == 1 {
+                                inner.history.forget(task_id);
+                            }
+                            Ok(End::Queued)
+                        }
                         Err(End::Unreachable(error)) if queue_unreachable => {
                             let entry = inner
                                 .outbox
@@ -1540,8 +1554,34 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
+        // The same send asked for directly and kept by a holder beside it
+        // (ADR 0013, "take sends right away") gets one prompt: the held offer
+        // hears "busy" while the direct one is open; the sender drops the
+        // copy once that is answered.
+        let same = |sender: &EndpointId, plain: &Hash| format!("same {sender} {plain}");
+        let same_key = match (&held_root, &opened) {
+            (Some(_), Some(o)) => o.plain.map(|plain| same(&o.sender, &plain)),
+            (None, None) if contact.is_some() => Some(same(&peer, &root)),
+            _ => None,
+        };
+        if let (Some(_), Some(key)) = (&held_root, &same_key)
+            && self.held.is_receiving(key)
+        {
+            self.end_held_receive(held_root.as_deref(), false);
+            let busy = Reply::Failed {
+                reason: "busy".into(),
+            };
+            let _ = wire::write(&mut send, &busy).await;
+            return;
+        }
+        // Only a direct offer marks it: a held one is kept by its own root.
+        let same_key = same_key.filter(|_| held_root.is_none());
+        if let Some(key) = &same_key {
+            self.held.mark_receiving(key);
+        }
         let Ok(receive) = self.begin_receive(from.clone(), items) else {
             log::warn!("offer refused: couldn't start the receive");
+            self.end_held_receive(same_key.as_deref(), false);
             self.end_held_receive(held_root.as_deref(), false);
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
@@ -1591,7 +1631,7 @@ impl Inner {
             }
             left.store(true, std::sync::atomic::Ordering::Relaxed);
         };
-        let held_at = held_root.as_deref();
+        let (held_at, same_at) = (held_root.as_deref(), same_key.as_deref());
         let left = &left;
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
             let asked_drop = approving.is_some();
@@ -1637,6 +1677,8 @@ impl Inner {
                 Err(error) => End::Failed(error),
             };
             self.end_held_receive(held_at, end == End::Done);
+            // Never "received": a later re-send of the same files must still arrive.
+            self.end_held_receive(same_at, false);
             let reply = match &end {
                 End::Done => Reply::Done,
                 // Fixed words: the error may name local paths or the user.
@@ -1657,6 +1699,7 @@ impl Inner {
             .run_receive(receive, consent, gone, carry)
             .await;
         self.end_held_receive(held_root.as_deref(), false);
+        self.end_held_receive(same_key.as_deref(), false);
     }
 
     fn end_held_receive(&self, root: Option<&str>, had: bool) {

@@ -40,6 +40,7 @@ export const commands = {
 	questions: (options?: InvokeOptions) => __TAURI_INVOKE<Questions_Serialize>("questions", undefined, options),
 	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry_Serialize[]>("list_outbox", undefined, options),
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
+	handToHolder: (send: HandOver, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("hand_to_holder", { send }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
@@ -521,6 +522,13 @@ export type ExternalItems_Serialize = {
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
 export type ExternalLink = string;
 
+/**  One send to hand to my own holder now (`Core::hand_to_holder`). */
+export type HandOver = 
+/**  A queued Outbox entry, waking its recipient or waiting for them. */
+{ kind: "queued"; id: OutboxId } | 
+/**  A send's offer to `contact`, still waiting for their answer. */
+{ kind: "waiting"; transfer: TransferId; contact: ContactId };
+
 /**  Another holder keeping a copy of a held send. */
 export type HeldCopy = {
 	holder: ContactId,
@@ -938,6 +946,12 @@ export type OutboxEntry_Deserialize = {
 	note?: string | null,
 	/**  The id of the Drop folder it comes from, which its offer names (#159). */
 	dropFolder?: string | null,
+	/**
+	 *  The direct offer still waiting for its answer that this copy waits
+	 *  beside (ADR 0013, "take sends right away"): an answer there closes the
+	 *  entry. Cleared on a restart, which ends that offer.
+	 */
+	alongside?: TransferId | null,
 };
 
 export type OutboxEntry_Serialize = {
@@ -955,6 +969,12 @@ export type OutboxEntry_Serialize = {
 	note: string | null,
 	/**  The id of the Drop folder it comes from, which its offer names (#159). */
 	dropFolder: string | null,
+	/**
+	 *  The direct offer still waiting for its answer that this copy waits
+	 *  beside (ADR 0013, "take sends right away"): an answer there closes the
+	 *  entry. Cleared on a restart, which ends that offer.
+	 */
+	alongside: TransferId | null,
 };
 
 export type OutboxId = string;
@@ -968,6 +988,10 @@ export type OutboxState_Deserialize =
 { kind: "delivering"; transfer: TransferId } | 
 /**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
 { kind: "stale" } | 
+/**  Being copied to one of my own holders: "Copying to `holder_name`… 40%". */
+{ kind: "copying"; holder: ContactId; holderName: string; 
+/**  Bytes the holder has, of `total`; 0 until a newer holder says. */
+done: number; total: number } | 
 /**
  *  A holder keeps it until the contact is online (ADR 0013): "Held on
  *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
@@ -985,6 +1009,10 @@ export type OutboxState_Serialize =
 { kind: "delivering"; transfer: TransferId } | 
 /**  Waited 7 days. Not delivered until the user keeps it (`keep_outbox`) or cancels it. */
 { kind: "stale" } | 
+/**  Being copied to one of my own holders: "Copying to `holder_name`… 40%". */
+{ kind: "copying"; holder: ContactId; holderName: string; 
+/**  Bytes the holder has, of `total`; 0 until a newer holder says. */
+done: number; total: number } | 
 /**
  *  A holder keeps it until the contact is online (ADR 0013): "Held on
  *  `holder_name`: delivers when … is online". Cancelling deletes the copy.
