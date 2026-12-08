@@ -143,10 +143,11 @@ export const en = {
 	'receiveScreen.linkLabel': 'Link or code',
 	'receiveScreen.clipboardEmpty':
 		'Nothing to paste. Copy the link or code first.',
-	'receiveScreen.placeholder': 'Paste a link or Wormhole code',
+	'receiveScreen.placeholder': 'Paste a link or code',
 	'receiveScreen.arrive':
-		'Files from your contacts and nearby devices arrive by themselves. Got a link or code? Paste it here.',
+		'Files from your contacts and nearby devices arrive on their own.',
 	'receiveScreen.receive': 'Receive',
+	'receiveScreen.pasteTitle': 'Got a link or code?',
 	'receiveScreen.askTitle': 'Ask for files',
 	'receiveScreen.askBody':
 		'Make a link for someone without Waft. They open it, pick files and send them straight to this device.',

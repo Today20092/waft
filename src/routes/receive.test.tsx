@@ -150,7 +150,7 @@ describe('Receive idle', () => {
 	afterEach(cleanup)
 
 	// ADR 0014: in the apps, say most files need no action here.
-	it('says files from contacts and nearby devices arrive by themselves', async () => {
+	it('says files from contacts and nearby devices arrive on their own', async () => {
 		const client = {
 			onEvent: () => () => {},
 			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
@@ -170,6 +170,6 @@ describe('Receive idle', () => {
 			</CoreProvider>
 		)
 		await settle()
-		expect(screen.getByText(/arrive by themselves/)).not.toBeNull()
+		expect(screen.getByText(/arrive on their own/)).not.toBeNull()
 	})
 })
