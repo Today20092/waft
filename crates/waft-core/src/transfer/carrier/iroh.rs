@@ -101,6 +101,7 @@ impl Inner {
         {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(End::Declined),
+            Reply::LinkExpired => return Err(End::Failed(CoreError::LinkExpired)),
             Reply::Declined => {
                 if let Some(tag) = &content.drop_folder
                     && let Err(e) = self.drop_folders.set_declined(&tag.id, true)

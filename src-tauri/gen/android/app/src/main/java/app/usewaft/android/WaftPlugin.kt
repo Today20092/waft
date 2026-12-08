@@ -64,6 +64,11 @@ class PickArgs {
 }
 
 @InvokeArg
+class ShareTextArgs {
+  var text: String = ""
+}
+
+@InvokeArg
 class PushArgs {
   var enabled: Boolean = false
 }
@@ -463,6 +468,17 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject(e.message ?: "could not read the release feed")
       }
     }.start()
+  }
+
+  /** Hands a link to another app through Android's share sheet. */
+  @Command
+  fun shareText(invoke: Invoke) {
+    val args = invoke.parseArgs(ShareTextArgs::class.java)
+    val send = Intent(Intent.ACTION_SEND)
+      .setType("text/plain")
+      .putExtra(Intent.EXTRA_TEXT, args.text)
+    activity.startActivity(Intent.createChooser(send, null))
+    invoke.resolve()
   }
 
   /** Opens a content URI to send; Rust takes ownership of the descriptor. */

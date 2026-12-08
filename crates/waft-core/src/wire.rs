@@ -301,6 +301,9 @@ pub(crate) enum Reply {
     MyDeviceAnswer {
         confirmed: bool,
     },
+    /// The request link an offer named no longer works (#140). Sent only to
+    /// an offer that named one, so older senders never see it.
+    LinkExpired,
 }
 
 /// Control messages written in this process, for `pnpm bench counts`: its test

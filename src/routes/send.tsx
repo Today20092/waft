@@ -52,6 +52,7 @@ import {
 	useTransfers,
 } from '@/core'
 import { useFileDrop } from '@/hooks/useFileDrop'
+import type { SendAttempt } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import {
 	fileAt,
@@ -66,6 +67,9 @@ import { spring } from '@/lib/motion'
 import { IS_TAURI } from '@/lib/platform'
 
 const UNDO_SECONDS = 5
+
+const isLinkExpired = (error: CoreError | string | undefined) =>
+	typeof error === 'object' && error.kind === 'linkExpired'
 // Cancel asks first once a send has moved this much or run this long.
 const STOP_ASKS_AFTER_BYTES = 50 * 1024 * 1024
 const STOP_ASKS_AFTER_MS = 10_000
@@ -142,18 +146,14 @@ export function SendPage() {
 	const [request, setRequest] = useState<string>()
 	// Then LocalSend devices on this network: they can't be contacts, but take sends.
 	const nearby = useNearby().data
-	const targets = useMemo<Target[]>(
-		() => [
-			// The person who asked for files comes first.
-			...(request
-				? [
-						{
-							id: request,
-							name: requestLinkName(request) ?? t('sendScreen.requester'),
-							request,
-						},
-					].map((d) => ({ ...d, face: { id: d.id, name: d.name } }))
-				: []),
+	const targets = useMemo<Target[]>(() => {
+		// Sending with a request link: only the person who asked, so
+		// someone without Waft has nothing else to pick by mistake.
+		if (request) {
+			const name = requestLinkName(request) ?? t('sendScreen.requester')
+			return [{ id: request, name, face: { id: request, name }, request }]
+		}
+		return [
 			...devices.map((c) => ({
 				id: c.id,
 				name: c.name,
@@ -172,9 +172,8 @@ export function SendPage() {
 						presence: 'online' as const,
 					},
 				})),
-		],
-		[devices, nearby, request, t]
-	)
+		]
+	}, [devices, nearby, request, t])
 	const byId = (id: string) => targets.find((d) => d.id === id)
 
 	const [picked, setPicked] = useState<string[]>(() =>
@@ -193,8 +192,8 @@ export function SendPage() {
 	useEffect(() => {
 		if (!asked) return
 		setRequest(asked)
-		if (items.length) setPicked([asked])
-		else setFaceFirst(asked)
+		setPicked([asked])
+		if (!items.length) setFaceFirst(asked)
 		navigate(location.pathname, { replace: true, state: null })
 	}, [asked])
 	const [undo, setUndo] = useState<{ id: string; left: number } | null>(null)
@@ -387,6 +386,14 @@ export function SendPage() {
 			folder: item.files != null,
 		}))
 		const sizes = items.map((item) => item.size)
+		const errorOf = (a: SendAttempt): CoreError | string | undefined => {
+			if (a.error) return a.error
+			const transfer = a.transfer ? transfers[a.transfer] : undefined
+			const state = transfer?.states[sender.keyOf(a.recipient)]
+			if (state?.kind === 'failed') return state.error
+			if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
+			return undefined
+		}
 		const rows: ProgressRow[] = attempts.map((attempt) => {
 			const recipient = attempt.recipient
 			const d =
@@ -460,14 +467,25 @@ export function SendPage() {
 					tone: 'error',
 					stage: 'declined',
 				}
-			if (outcome?.kind === 'failed' || state?.kind === 'failed')
+			if (outcome?.kind === 'failed' || state?.kind === 'failed') {
+				const error =
+					state?.kind === 'failed'
+						? state.error
+						: outcome?.kind === 'failed'
+							? outcome.error
+							: undefined
 				return {
 					contact,
 					value,
-					status: t('sendScreen.peerFailed'),
+					// A dead request link needs a new one, not another try.
+					status:
+						error?.kind === 'linkExpired'
+							? describeError(error)
+							: t('sendScreen.peerFailed'),
 					tone: 'error',
 					stage: 'failed',
 				}
+			}
 			// A held send's end has an outcome but no state of its own.
 			if (outcome?.kind === 'heldExpired' || outcome?.kind === 'heldRemoved')
 				return {
@@ -526,6 +544,10 @@ export function SendPage() {
 				: row.hint
 			if (row.stage !== 'failed' && row.stage !== 'declined')
 				return { ...row, hint }
+			// Trying the same dead request link again can't work.
+			// Shown like a no: settled, nothing moved, nothing to retry.
+			if (isLinkExpired(errorOf(attempt)))
+				return { ...row, hint, stage: 'declined' }
 			const to = attempt.recipient
 			const name = row.contact.name
 			if (attempt.filesGone)
@@ -575,16 +597,10 @@ export function SendPage() {
 			(r) => r.stage === 'offline' || r.stage === 'held'
 		)
 		// The first failure, for "Report this" once every row has settled.
+		// A dead request link is no fault to report.
 		const failure = attempts
-			.map((a): CoreError | string | undefined => {
-				if (a.error) return a.error
-				const transfer = a.transfer ? transfers[a.transfer] : undefined
-				const state = transfer?.states[sender.keyOf(a.recipient)]
-				if (state?.kind === 'failed') return state.error
-				if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
-				return undefined
-			})
-			.find((f) => f !== undefined)
+			.map(errorOf)
+			.find((f) => f !== undefined && !isLinkExpired(f))
 		// A browser always goes through the relay, so only the app has advice.
 		const relayed =
 			IS_TAURI &&
@@ -736,9 +752,11 @@ export function SendPage() {
 				action={
 					hasFiles && !undo ? (
 						<>
-							<Button size="lg" variant="ghost" onClick={openLink}>
-								{t('sendScreen.shareLink')}
-							</Button>
+							{!request && (
+								<Button size="lg" variant="ghost" onClick={openLink}>
+									{t('sendScreen.shareLink')}
+								</Button>
+							)}
 							<Button
 								size="lg"
 								disabled={!picked.length}
@@ -752,6 +770,11 @@ export function SendPage() {
 				}
 			>
 				<BrowserRelayNote />
+				{request && (
+					<p className="text-muted-foreground text-sm">
+						{t('sendScreen.requestIntro', { name: targets[0]?.name ?? '' })}
+					</p>
+				)}
 				{hasFiles && (
 					<SelectionCard
 						title={t('sendScreen.items', {
@@ -768,9 +791,9 @@ export function SendPage() {
 						label={t('sendScreen.sendTo')}
 						contacts={faces}
 						selected={picked}
-						add={t('sendScreen.add')}
+						add={request ? undefined : t('sendScreen.add')}
 						onSelect={onFace}
-						onAdd={() => navigate('/contacts')}
+						onAdd={request ? undefined : () => navigate('/contacts')}
 					/>
 				) : (
 					<section className="flex flex-col items-center gap-3 py-6 text-center">

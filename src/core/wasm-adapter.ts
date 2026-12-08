@@ -46,6 +46,8 @@ export const browserShell = {
 	// File System Access, so there's no folder path to return.
 	pickFolder: async () => null,
 	revealInFolder: () => unavailable('showing files in a folder'),
+	// The page shares through the Web Share API itself (ShareLink).
+	shareText: () => unavailable('sharing from here'),
 	takeExternalItems: async () => ({ items: [], to: null }),
 	// A share, pairing or request link opens the page itself (usewaft.app/receive#<ticket>,
 	// usewaft.app/pair#<invite>, usewaft.app/request#<device>.<token>). Taken once: the fragment is cleared so a

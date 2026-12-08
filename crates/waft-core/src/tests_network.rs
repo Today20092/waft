@@ -1070,6 +1070,8 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires() {
     // Even hidden from Nearby: the link is the permission.
     a.core.set_discoverability(Discoverability::Off).unwrap();
     let link = a.core.create_request_link().await.unwrap();
+    // Shown again until it expires.
+    assert_eq!(a.core.request_link(), Some(link.clone()));
     let to = Recipient::Request {
         link: link.url.clone(),
     };
@@ -1088,7 +1090,7 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires() {
     let mine = stranger.core.history().into_iter().next().unwrap();
     assert_eq!(mine.peer_name.as_deref(), Some("Alpha"));
 
-    // A made-up token is refused.
+    // A made-up token is refused, and the sender hears the link is dead.
     // Everything before the token: the prefix and the device.
     let device = link.url.rsplitn(3, '.').nth(2).unwrap();
     let forged = Recipient::Request {
@@ -1099,7 +1101,12 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires() {
         .send_one(vec![stranger.file("spam.txt", b"spam")], forged)
         .await
         .unwrap();
-    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Declined);
+    assert_eq!(
+        stranger.finished(&sent).await,
+        TransferOutcome::Failed {
+            error: CoreError::LinkExpired
+        }
+    );
 
     // So is the real one once it expires.
     *crate::platform::lock(&a.core.inner.transfers.link_lifetime) = Duration::ZERO;
@@ -1112,8 +1119,15 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires() {
         )
         .await
         .unwrap();
-    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Declined);
+    assert_eq!(
+        stranger.finished(&sent).await,
+        TransferOutcome::Failed {
+            error: CoreError::LinkExpired
+        }
+    );
     assert_eq!(a.core.history().len(), 1);
+    // The dead link isn't shown again; the first one still works.
+    assert_eq!(a.core.request_link(), Some(link));
     assert!(a.core.contacts().is_empty());
 
     a.core.shutdown().await;

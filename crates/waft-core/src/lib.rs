@@ -371,6 +371,11 @@ impl Core {
         self.inner.create_request_link().await
     }
 
+    /// The newest request link that still works, to show again.
+    pub fn request_link(&self) -> Option<RequestLink> {
+        self.inner.transfers.request_link()
+    }
+
     /// Answers a `pairRequest`: accept (the codes match) or decline.
     pub fn respond_to_pair_request(&self, id: &PairRequestId, accept: bool) -> Result<()> {
         let _rt = self.rt();

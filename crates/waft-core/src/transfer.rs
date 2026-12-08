@@ -383,10 +383,10 @@ pub(crate) struct Transfers {
     pub(crate) leases: Leases,
     /// The same for the inbox store (the very same map when it is one store).
     pub(crate) inbox_leases: Leases,
-    /// Open request links' tokens, with when each expires (ms). In memory:
+    /// Open request links, by token. In memory:
     /// shortcut: a restart closes them all, like link shares; persist them if
     /// people want links that outlive the app.
-    requests: Mutex<Vec<(String, u64)>>,
+    requests: Mutex<Vec<(String, RequestLink)>>,
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
@@ -445,22 +445,32 @@ impl Transfers {
         LINK_LIFETIME
     }
 
-    /// Opens a request link's token until the link lifetime runs out.
-    fn open_request(&self) -> (String, u64) {
+    /// Opens a new request link, made by `link` from its token and expiry.
+    fn open_request(&self, link: impl FnOnce(&str, u64) -> RequestLink) -> RequestLink {
         let token = data_encoding::BASE32_NOPAD
             .encode(&random_bytes::<16>())
             .to_lowercase();
-        let expires_at_ms = now_ms() + self.link_lifetime().as_millis() as u64;
-        lock(&self.requests).push((token.clone(), expires_at_ms));
-        (token, expires_at_ms)
+        let link = link(&token, now_ms() + self.link_lifetime().as_millis() as u64);
+        lock(&self.requests).push((token, link.clone()));
+        link
+    }
+
+    /// The open request links, oldest first; expired ones are dropped.
+    fn open_requests(&self) -> std::sync::MutexGuard<'_, Vec<(String, RequestLink)>> {
+        let now = now_ms();
+        let mut requests = lock(&self.requests);
+        requests.retain(|(_, link)| link.expires_at_ms > now);
+        requests
     }
 
     /// Whether `token` belongs to a request link that is still open.
     fn request_open(&self, token: &str) -> bool {
-        let now = now_ms();
-        let mut requests = lock(&self.requests);
-        requests.retain(|(_, expires)| *expires > now);
-        requests.iter().any(|(t, _)| t == token)
+        self.open_requests().iter().any(|(t, _)| t == token)
+    }
+
+    /// The newest open request link, to show again.
+    pub(crate) fn request_link(&self) -> Option<RequestLink> {
+        self.open_requests().last().map(|(_, link)| link.clone())
     }
 
     fn undo_window(&self) -> Duration {
@@ -1077,15 +1087,14 @@ impl Inner {
     pub(crate) async fn create_request_link(&self) -> Result<RequestLink> {
         // Never hand out a link nobody can reach (#192).
         net::dialable_addr(&self.node.endpoint).await?;
-        let (token, expires_at_ms) = self.transfers.open_request();
-        Ok(RequestLink {
-            url: format!(
-                "{REQUEST_PREFIX}{}.{token}.{}",
-                self.node.device_id(),
-                data_encoding::BASE64URL_NOPAD.encode(self.device_name().as_bytes())
-            ),
-            expires_at_ms,
-        })
+        let device = self.node.device_id();
+        let name = data_encoding::BASE64URL_NOPAD.encode(self.device_name().as_bytes());
+        Ok(self
+            .transfers
+            .open_request(|token, expires_at_ms| RequestLink {
+                url: format!("{REQUEST_PREFIX}{device}.{token}.{name}"),
+                expires_at_ms,
+            }))
     }
 
     /// Which protocol reaches `recipient`, with its device id; `None` for a link.
@@ -1485,6 +1494,16 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
+        // A request link that stopped working: say so, not a bare refusal.
+        let stale_request = !offer.held
+            && offer
+                .request
+                .as_deref()
+                .is_some_and(|t| !self.transfers.request_open(t));
+        if stale_request && self.contacts.get(&ContactId(peer.to_string())).is_none() {
+            let _ = wire::write(&mut send, &Reply::LinkExpired).await;
+            return;
+        }
         // A held send kept twice (ADR 0013, decision 7) is taken once: a
         // repeat offer hears it is here, one during the receive "not now".
         let held_root = offer.held.then(|| offer.root.clone());

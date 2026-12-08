@@ -89,6 +89,12 @@ async fn create_request_link(core: CoreState<'_>) -> Result<RequestLink> {
 
 #[tauri::command]
 #[specta::specta]
+fn request_link(core: CoreState<'_>) -> Option<RequestLink> {
+    core.request_link()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn rename_contact(core: CoreState<'_>, id: ContactId, name: String) -> Result<()> {
     core.rename_contact(&id, &name)
 }
@@ -420,6 +426,26 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
     }
 }
 
+/// Opens the phone's share sheet with `text` (a link to send someone).
+#[tauri::command]
+#[specta::specta]
+async fn share_text(text: String) -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        tauri::async_runtime::spawn_blocking(move || android::share_text(&text))
+            .await
+            .map_err(shell_error)?
+    }
+    // Elsewhere the page shares through the Web Share API, where there is one.
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = text;
+        Err(waft_core::CoreError::Unimplemented {
+            feature: "sharing from here".into(),
+        })
+    }
+}
+
 /// Shows a received file or folder selected in the system file manager.
 /// Android has no "reveal": it opens the file or folder, or the Downloads app.
 /// iOS opens the Files app at it.
@@ -483,6 +509,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             pair_by_link,
             create_invite_link,
             create_request_link,
+            request_link,
             rename_contact,
             clear_contact_nickname,
             set_contact_trusted,
@@ -528,6 +555,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             pick_files,
             pick_folder,
             reveal_in_folder,
+            share_text,
             take_external_items,
             take_external_link,
             firewall::firewall_blocks_waft,
