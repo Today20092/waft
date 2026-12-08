@@ -192,14 +192,17 @@ export function ReceivePage() {
 			<ScreenShell
 				title={t('receiveScreen.title')}
 				nav="receive"
+				// Hidden until there's a link or code: a greyed-out button shouldn't be the loudest thing here.
 				action={
-					<Button
-						size="lg"
-						disabled={!ticket.trim() || starting}
-						onClick={() => void receive()}
-					>
-						{t('receiveScreen.receive')}
-					</Button>
+					ticket.trim() && (
+						<Button
+							size="lg"
+							disabled={starting}
+							onClick={() => void receive()}
+						>
+							{t('receiveScreen.receive')}
+						</Button>
+					)
 				}
 			>
 				<BrowserRelayNote />
@@ -295,8 +298,8 @@ export function ReceivePage() {
 								</p>
 								<Button
 									size="lg"
-									variant="outline"
-									className="self-start rounded-full"
+									variant="secondary"
+									className="rounded-full"
 									disabled={asking}
 									onClick={() => void askForFiles()}
 								>
