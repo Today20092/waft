@@ -73,3 +73,5 @@ Cargo never deletes old builds. Each checkout builds its own copy of the workspa
 ## Features and the website
 
 usewaft.app tracks every user-facing feature, so each one has a GitHub issue with a board label that moves with the work: `planned` when filed, `building` when its first PR opens, `done` once a release ships it (usewaft.app/ideas reads these labels). A release isn't finished until the site shows it: its `## What's new` bullets name the features it shipped, and the site deploys after publishing (`docs/releasing.md`).
+
+One feature is one issue and one PR. Put the spec in the issue body; when the work needs a supporting change (a shared component, a doc), add it to the same issue and PR as its own commit rather than filing a second issue or stacking PRs. Split only when the owner asks.
