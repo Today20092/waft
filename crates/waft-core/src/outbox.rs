@@ -950,6 +950,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         // (#129): the one it names, else another of theirs paired with me.
         // My own devices are picked on purpose, so theirs stay as named.
         let contacts = this.contacts.list();
+        // A device that holds for its owner takes the send as a holder, not
+        // in place of the one it names (ADR 0013).
+        let holders: HashSet<ContactId> = (contacts.iter())
+            .flat_map(|c| c.devices.iter().filter(|d| d.holds).map(|d| d.id.clone()))
+            .collect();
         let reach: HashMap<ContactId, ContactId> = (contacts.iter())
             .filter_map(|c| {
                 let person = c.kind == ContactKind::Person;
@@ -962,7 +967,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 let to = std::iter::once(c.id.clone())
                     .chain(this.person_devices(c).into_iter().map(|d| d.id))
                     .chain(listing)
-                    .find(|id| online.contains(id))?;
+                    .find(|id| online.contains(id) && (*id == c.id || !holders.contains(id)))?;
                 Some((c.id.clone(), to))
             })
             .collect();
