@@ -2346,6 +2346,16 @@ async fn person_with_two_devices() -> (Device, Device, Device) {
     let (a_id, b_id) = (a.id(), b.id());
     p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
         .await;
+    // Every link up, so a send reaches both devices at once on a slow runner.
+    let p_id = p.id();
+    let on = |id: &ContactId| {
+        let id = id.clone();
+        move |core: &Core| contact_of(core, &id).is_some_and(|c| c.online)
+    };
+    p.until(on(&a_id)).await;
+    p.until(on(&b_id)).await;
+    a.until(on(&p_id)).await;
+    b.until(on(&p_id)).await;
     (a, b, p)
 }
 
