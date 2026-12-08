@@ -1556,8 +1556,8 @@ impl Inner {
         };
         // The same send asked for directly and kept by a holder beside it
         // (ADR 0013, "take sends right away") gets one prompt: the held offer
-        // hears "busy" while the direct one is open; the sender drops the
-        // copy once that is answered.
+        // hears "busy" while the direct one is open, and "done" a short while
+        // after it arrived, in case the sender's cancel is late.
         let same = |sender: &EndpointId, plain: &Hash| format!("same {sender} {plain}");
         let same_key = match (&held_root, &opened) {
             (Some(_), Some(o)) => o.plain.map(|plain| same(&o.sender, &plain)),
@@ -1565,13 +1565,17 @@ impl Inner {
             _ => None,
         };
         if let (Some(_), Some(key)) = (&held_root, &same_key)
-            && self.held.is_receiving(key)
+            && let Some(got) = self.held.receiving_state(key)
         {
-            self.end_held_receive(held_root.as_deref(), false);
-            let busy = Reply::Failed {
-                reason: "busy".into(),
+            self.end_held_receive(held_root.as_deref(), got);
+            let reply = if got {
+                Reply::Done
+            } else {
+                Reply::Failed {
+                    reason: "busy".into(),
+                }
             };
-            let _ = wire::write(&mut send, &busy).await;
+            let _ = wire::write(&mut send, &reply).await;
             return;
         }
         // Only a direct offer marks it: a held one is kept by its own root.
@@ -1677,8 +1681,9 @@ impl Inner {
                 Err(error) => End::Failed(error),
             };
             self.end_held_receive(held_at, end == End::Done);
-            // Never "received": a later re-send of the same files must still arrive.
-            self.end_held_receive(same_at, false);
+            if let Some(key) = same_at {
+                self.held.end_direct(key, end == End::Done);
+            }
             let reply = match &end {
                 End::Done => Reply::Done,
                 // Fixed words: the error may name local paths or the user.

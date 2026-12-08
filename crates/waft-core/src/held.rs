@@ -130,7 +130,14 @@ pub(crate) struct HeldStore {
     received: Mutex<Vec<String>>,
     /// Recipient side: held sends being received now, by root.
     receiving: Mutex<std::collections::HashSet<String>>,
+    /// Recipient side: sends received directly a short while ago, so a held
+    /// copy whose cancel is late isn't asked again. In memory and short, so a
+    /// re-send of the same files later still arrives.
+    just_got: Mutex<Vec<(String, n0_future::time::Instant)>>,
 }
+
+/// How long a direct receive answers its held copy "done".
+const JUST_GOT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 impl HeldStore {
     pub(crate) fn load(
@@ -156,6 +163,7 @@ impl HeldStore {
             notices: Mutex::new(notices),
             received: Mutex::new(received),
             receiving: Mutex::default(),
+            just_got: Mutex::default(),
         }
     }
 
@@ -264,10 +272,25 @@ impl HeldStore {
         None
     }
 
-    /// Recipient side: whether `key` is being received or asked about now,
+    /// Recipient side: whether `key` arrived directly a short while ago
+    /// (`Some(true)`) or is being received or asked about now (`Some(false)`),
     /// without marking it.
-    pub(crate) fn is_receiving(&self, key: &str) -> bool {
-        lock(&self.receiving).contains(key)
+    pub(crate) fn receiving_state(&self, key: &str) -> Option<bool> {
+        let mut got = lock(&self.just_got);
+        got.retain(|(_, at)| at.elapsed() < JUST_GOT);
+        if got.iter().any(|(k, _)| k == key) {
+            return Some(true);
+        }
+        lock(&self.receiving).contains(key).then_some(false)
+    }
+
+    /// Recipient side: the direct receive at `key` ended; `had` when it
+    /// arrived whole.
+    pub(crate) fn end_direct(&self, key: &str, had: bool) {
+        lock(&self.receiving).remove(key);
+        if had {
+            lock(&self.just_got).push((key.to_owned(), n0_future::time::Instant::now()));
+        }
     }
 
     /// Recipient side: marks `key` as being asked about or received now.

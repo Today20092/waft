@@ -154,6 +154,28 @@ pub struct OutboxEntry {
     pub alongside: Option<TransferId>,
 }
 
+fn new_entry(
+    contact: ContactId,
+    items: Vec<SendItem>,
+    drop_folder: Option<String>,
+) -> Result<OutboxEntry> {
+    if items.is_empty() {
+        return Err(CoreError::invalid("nothing to send"));
+    }
+    let now = now_ms();
+    Ok(OutboxEntry {
+        id: OutboxId(TransferId::random().0),
+        contact,
+        items,
+        state: OutboxState::Queued,
+        created_at_ms: now,
+        waiting_since_ms: now,
+        note: None,
+        drop_folder,
+        alongside: None,
+    })
+}
+
 pub(crate) struct Outbox {
     storage: Arc<dyn Storage>,
     events: EventBus,
@@ -227,21 +249,7 @@ impl Outbox {
         items: Vec<SendItem>,
         drop_folder: Option<String>,
     ) -> Result<OutboxEntry> {
-        if items.is_empty() {
-            return Err(CoreError::invalid("nothing to send"));
-        }
-        let now = now_ms();
-        let entry = OutboxEntry {
-            id: OutboxId(TransferId::random().0),
-            contact,
-            items,
-            state: OutboxState::Queued,
-            created_at_ms: now,
-            waiting_since_ms: now,
-            note: None,
-            drop_folder,
-            alongside: None,
-        };
+        let entry = new_entry(contact, items, drop_folder)?;
         self.change(|entries| {
             entries.push(entry.clone());
             Ok(())
@@ -250,24 +258,32 @@ impl Outbox {
     }
 
     /// An entry for a copy of `transfer`'s send to `contact`, made beside its
-    /// direct offer while that waits for its answer.
+    /// direct offer while that waits for its answer. `None` if it has one
+    /// already. Added copying in one step: a moment as queued would let the
+    /// delivery loop offer it direct a second time.
     pub(crate) fn add_alongside(
         &self,
         contact: ContactId,
         items: Vec<SendItem>,
         transfer: TransferId,
         copying: OutboxState,
-    ) -> Result<OutboxEntry> {
-        let mut entry = self.enqueue(contact, items, None)?;
+    ) -> Result<Option<OutboxEntry>> {
+        let entry = OutboxEntry {
+            state: copying,
+            alongside: Some(transfer),
+            ..new_entry(contact, items, None)?
+        };
+        let mut added = false;
         self.change(|entries| {
-            if let Some(e) = entries.iter_mut().find(|e| e.id == entry.id) {
-                e.state = copying.clone();
-                e.alongside = Some(transfer.clone());
-                entry = e.clone();
+            let twin =
+                |e: &OutboxEntry| e.alongside == entry.alongside && e.contact == entry.contact;
+            if !entries.iter().any(twin) {
+                entries.push(entry.clone());
+                added = true;
             }
             Ok(())
         })?;
-        Ok(entry)
+        Ok(added.then_some(entry))
     }
 
     pub(crate) fn get(&self, id: &OutboxId) -> Option<OutboxEntry> {
@@ -987,9 +1003,6 @@ impl Inner {
         contact: &ContactId,
         holder: &Contact,
     ) -> Result<()> {
-        if self.outbox.alongside_of(transfer, contact).is_some() {
-            return Ok(());
-        }
         let to = self.usable_contact(contact)?;
         if !to.seals {
             return Err(CoreError::invalid(format!(
@@ -1003,8 +1016,11 @@ impl Inner {
         }
         let holder_id = net::parse_id(&holder.id.0)?;
         let copying = Self::copying(holder_id, &holder.name, 0);
-        let entry =
-            (self.outbox).add_alongside(contact.clone(), items, transfer.clone(), copying)?;
+        let added = (self.outbox).add_alongside(contact.clone(), items, transfer.clone(), copying);
+        // Already copying (the switch and a tap at once): one copy is enough.
+        let Some(entry) = added? else {
+            return Ok(());
+        };
         let (this, name) = (self.clone(), holder.name.clone());
         n0_future::task::spawn(async move {
             let work = crate::holding::HoldWork::start(&this);
@@ -1829,6 +1845,32 @@ mod tests {
         assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
+    }
+
+    /// The switch and a tap at once make one copy, never seen as queued (which
+    /// the delivery loop would offer direct again).
+    #[test]
+    fn a_send_gets_one_copy_beside_its_offer() {
+        let outbox = Outbox::load(
+            Arc::new(MemoryStorage::default()),
+            EventBus::new(),
+            no_folders(),
+        );
+        let copying = OutboxState::Copying {
+            holder: ContactId("h".into()),
+            holder_name: "Office PC".into(),
+            done: 0,
+            total: 0,
+        };
+        let add = || {
+            let (c, t) = (ContactId("c".into()), TransferId("t".into()));
+            outbox
+                .add_alongside(c, vec![item()], t, copying.clone())
+                .unwrap()
+        };
+        assert_eq!(add().unwrap().state, copying);
+        assert!(add().is_none(), "a second copy");
+        assert_eq!(outbox.list().len(), 1);
     }
 
     /// A Drop folder says what the Outbox holds for it, and that it is paused.
