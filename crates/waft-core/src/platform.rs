@@ -59,7 +59,10 @@ pub trait Platform: Send + Sync {
         Box::pin(async move {
             match source {
                 ItemSource::Path { path } => Ok(ItemData::Path(path.into())),
-                ItemSource::Browser { .. } => Err(CoreError::unimplemented("browser files")),
+                // The core reads pasted text itself; it never comes here.
+                ItemSource::Browser { .. } | ItemSource::Text { .. } => {
+                    Err(CoreError::unimplemented("browser files"))
+                }
             }
         })
     }

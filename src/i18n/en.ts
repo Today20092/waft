@@ -34,6 +34,12 @@ export const en = {
 	'sendScreen.photos': 'Photos',
 	'sendScreen.files': 'Files',
 	'sendScreen.folder': 'Folder',
+	'sendScreen.text': 'Text',
+	'sendScreen.textTitle': 'Send text or a link',
+	'sendScreen.textLabel': 'Text to send',
+	'sendScreen.textHint': 'It arrives ready to copy on the other device.',
+	'sendScreen.textPaste': 'Paste',
+	'sendScreen.textAdd': 'Add',
 	'sendScreen.dropLabel': 'Add files',
 	'sendScreen.dropHint': 'Drop files or folders here, or choose them',
 	'sendScreen.dropNow': 'Drop to add',
@@ -204,6 +210,7 @@ export const en = {
 	'history.waiting': 'Waiting to send · {count}',
 	'history.status.heldExpired': 'Expired: not delivered',
 	'history.sendAgain': 'Send again',
+	'history.copyText': 'Copy text',
 	'history.showInFolder': 'Show in folder',
 
 	// Outbox

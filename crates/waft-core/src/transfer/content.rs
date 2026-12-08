@@ -9,7 +9,7 @@ use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
 
 use super::store::Lease;
-use super::{BROWSER_SEND_MAX, ItemSource, ItemSummary, SendItem, numbered, top_level};
+use super::{BROWSER_SEND_MAX, ItemSource, ItemSummary, MAX_TEXT, SendItem, numbered, top_level};
 use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::platform::ItemData;
@@ -54,6 +54,14 @@ impl Content {
 }
 
 impl Inner {
+    /// Opens an item to send through the Platform; pasted text the core holds.
+    async fn open_item(&self, source: ItemSource) -> Result<ItemData> {
+        match source {
+            ItemSource::Text { text } => Ok(ItemData::Bytes(text.into_bytes())),
+            source => self.platform.read_item(source).await,
+        }
+    }
+
     /// Names and measures each path as [`Self::import`] will read it.
     pub(crate) async fn describe(&self, paths: Vec<String>) -> Result<Vec<SendItem>> {
         let mut items = Vec::with_capacity(paths.len());
@@ -97,7 +105,7 @@ impl Inner {
         let (mut there, mut gone) = (Vec::new(), Vec::new());
         for item in items {
             // Dropping what was opened closes it; `import` opens it again.
-            let readable = match self.platform.read_item(item.source.clone()).await {
+            let readable = match self.open_item(item.source.clone()).await {
                 Ok(ItemData::Path(path)) => path.exists(),
                 Ok(_) => true,
                 Err(_) => false,
@@ -123,16 +131,22 @@ impl Inner {
             seen: std::collections::HashSet::new(),
         };
         let mut sizes: Vec<(String, u64)> = Vec::new();
+        let mut texts: Vec<(String, String)> = Vec::new();
         for item in items {
             let name = add.unique(clean(&item.name)?);
-            let size = match self.platform.read_item(item.source.clone()).await? {
+            if let ItemSource::Text { text } = &item.source
+                && text.len() <= MAX_TEXT
+            {
+                texts.push((name.clone(), text.clone()));
+            }
+            let size = match self.open_item(item.source.clone()).await? {
                 // Each file is opened only when its turn comes: thousands held
                 // open at once would run out of descriptors.
                 ItemData::Folder { files, .. } => {
                     let mut size = 0;
                     for file in files {
                         let child = add.unique(format!("{name}/{}", clean(&file.name)?));
-                        let data = self.platform.read_item(file.source).await?;
+                        let data = self.open_item(file.source).await?;
                         size += add.leaf(&child, data).await?;
                     }
                     size
@@ -142,8 +156,13 @@ impl Inner {
             let top = name.split('/').next().unwrap_or(&name);
             sizes.push((top.to_owned(), size));
         }
-        let (summaries, total) = top_level(sizes.iter().map(|(n, s)| (n.as_str(), *s)))
+        let (mut summaries, total) = top_level(sizes.iter().map(|(n, s)| (n.as_str(), *s)))
             .ok_or_else(|| CoreError::invalid("the files are too big to add up"))?;
+        for (name, text) in texts {
+            if let Some(s) = summaries.iter_mut().find(|s| s.name == name) {
+                s.text = Some(text);
+            }
+        }
         let Import {
             collection,
             mut lease,

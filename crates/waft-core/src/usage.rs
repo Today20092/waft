@@ -215,6 +215,7 @@ mod tests {
             items: vec![ItemSummary {
                 name: "x".into(),
                 size,
+                text: None,
             }],
             recipients: vec![Recipient::Contact {
                 id: ContactId("c".into()),

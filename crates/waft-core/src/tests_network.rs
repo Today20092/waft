@@ -297,7 +297,9 @@ impl Platform for TestPlatform {
                         None => ItemData::Path(path.into()),
                     },
                 }),
-                ItemSource::Browser { .. } => Err(CoreError::unimplemented("browser")),
+                ItemSource::Browser { .. } | ItemSource::Text { .. } => {
+                    Err(CoreError::unimplemented("browser"))
+                }
             }
         })
     }
@@ -633,6 +635,37 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello (1).txt"), b"hello over the lan");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Pasted text arrives as its file and, in History, ready to copy (#142).
+#[tokio::test(flavor = "multi_thread")]
+async fn sent_text_arrives_ready_to_copy() {
+    let (mut a, mut b) = paired().await;
+    a.core.set_contact_trusted(&b.id(), true).unwrap();
+    let text = "pässword: hunter2\nhttps://usewaft.app";
+    let item = SendItem {
+        name: "Text.txt".into(),
+        size: text.len() as u64,
+        files: None,
+        source: ItemSource::Text { text: text.into() },
+    };
+    let sent = b
+        .core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("Text.txt"), text.as_bytes());
+    let received = a.core.history().into_iter().find(|h| h.id == got).unwrap();
+    assert_eq!(received.items[0].text.as_deref(), Some(text));
+    // The sender's History shows it too.
+    let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert_eq!(row.items[0].text.as_deref(), Some(text));
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -1082,6 +1115,7 @@ async fn a_forged_offer_is_refused() {
         vec![ItemSummary {
             name: name.into(),
             size,
+            text: None,
         }]
     };
     assert_eq!(
@@ -1132,6 +1166,7 @@ async fn an_offer_says_who_sent_it() {
     let claimed = vec![ItemSummary {
         name: "real.txt".into(),
         size: 12,
+        text: None,
     }];
 
     // A contact lying about who it is.
@@ -1996,7 +2031,8 @@ async fn a_folder_the_platform_lists_is_one_item() {
         content.items,
         [ItemSummary {
             name: "Trip".into(),
-            size: 5
+            size: 5,
+            text: None,
         }]
     );
     let collection = iroh_blobs::format::collection::Collection::load(
@@ -2355,6 +2391,7 @@ async fn an_offer_nobody_answers_expires() {
     let claimed = vec![ItemSummary {
         name: "a.txt".into(),
         size: 1,
+        text: None,
     }];
     let (_send, _recv) = raw_offer_stream(&b, &a.id(), &items, claimed, None, None).await;
     let id = a.incoming().await;

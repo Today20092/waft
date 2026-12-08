@@ -559,9 +559,12 @@ impl Platform for AppPlatform {
                         .map(ItemData::File)
                 }
                 ItemSource::Path { path } => Ok(ItemData::Path(path.into())),
-                ItemSource::Browser { .. } => Err(CoreError::Unimplemented {
-                    feature: "browser files".into(),
-                }),
+                // The core reads pasted text itself; it never comes here.
+                ItemSource::Browser { .. } | ItemSource::Text { .. } => {
+                    Err(CoreError::Unimplemented {
+                        feature: "browser files".into(),
+                    })
+                }
             }
         })
     }

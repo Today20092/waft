@@ -67,6 +67,9 @@ pub(crate) const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const UNDO_WINDOW: Duration = Duration::from_secs(5);
 /// The most a browser sends at once: about 1.5 GB.
 const BROWSER_SEND_MAX: u64 = 1_500_000_000;
+/// The longest text a send also carries in its offer, ready to copy (#142).
+/// Longer text still arrives as its file.
+pub(crate) const MAX_TEXT: usize = 32 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How much of a browser receive is handed to the page at a time.
@@ -142,6 +145,8 @@ pub enum ItemSource {
     Path { path: String },
     /// A browser `File` registered with the web adapter under this handle.
     Browser { handle: u32 },
+    /// Pasted text (#142), sent as a text file under the item's name.
+    Text { text: String },
 }
 
 /// A link or QR ticket to receive from.
@@ -263,6 +268,10 @@ pub struct ReceiveConflict {
 pub struct ItemSummary {
     pub name: String,
     pub size: u64,
+    /// A pasted text send's words, up to [`MAX_TEXT`] bytes, so the receiver
+    /// can copy them (#142). `None` for files, and left out of the offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1299,10 +1308,28 @@ impl Inner {
         let (_, total) = top_level(files.iter().map(|(n, s)| (n.as_str(), *s)))?;
         let shown = opened.as_ref().map_or(&files, |o| &o.files);
         let (items, _) = top_level(shown.iter().map(|(n, s)| (n.as_str(), *s)))?;
-        if !held && items != offer.items {
+        let same = items.len() == offer.items.len()
+            && items
+                .iter()
+                .zip(&offer.items)
+                .all(|(a, b)| a.name == b.name && a.size == b.size);
+        if !held && !same {
             log::warn!("offer refused: its list of files doesn't match what it holds");
             return None;
         }
+        // A text send's words come in the offer; kept only if they fit and
+        // match the size of the file that carries them.
+        let items = match held {
+            true => items,
+            false => (offer.items.into_iter())
+                .map(|mut i| {
+                    i.text = i
+                        .text
+                        .filter(|t| t.len() <= MAX_TEXT && t.len() as u64 == i.size);
+                    i
+                })
+                .collect(),
+        };
         let sender = match &contact {
             Some(c) => Some(OfferSender {
                 name: c.name.clone(),
@@ -1564,6 +1591,7 @@ impl Inner {
             .map(|i| ItemSummary {
                 name: i.name.clone(),
                 size: i.size,
+                text: None,
             })
             .collect();
         self.history.remember_sources(&id, items);
@@ -2234,6 +2262,7 @@ fn top_level<'a>(
                 items.push(ItemSummary {
                     name: top.to_owned(),
                     size,
+                    text: None,
                 });
             }
         }
@@ -2677,6 +2706,7 @@ mod tests {
         let items = vec![ItemSummary {
             name: "a.txt".into(),
             size: 3,
+            text: None,
         }];
         transfers.change(
             id,

@@ -315,7 +315,7 @@ export type CoreEvent_Deserialize =
  *  One change to one Transfer, for core modules. The UI shows `Transfers`
  *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "transfer"; data: TransferEvent } | 
+{ kind: "transfer"; data: TransferEvent_Deserialize } | 
 /**  Running Transfers and the most recent finished ones, oldest first. */
 { kind: "transfers"; data: TransferStatus_Deserialize[] } | { kind: "contacts"; data: Contact_Deserialize[] } | 
 /**
@@ -359,7 +359,7 @@ export type CoreEvent_Serialize =
  *  One change to one Transfer, for core modules. The UI shows `Transfers`
  *  and reads only `Progress` here, which is too frequent for a snapshot.
  */
-{ kind: "transfer"; data: TransferEvent } | 
+{ kind: "transfer"; data: TransferEvent_Serialize } | 
 /**  Running Transfers and the most recent finished ones, oldest first. */
 { kind: "transfers"; data: TransferStatus_Serialize[] } | { kind: "contacts"; data: Contact_Serialize[] } | 
 /**
@@ -557,7 +557,7 @@ export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
 export type HistoryEntry_Deserialize = {
 	id: TransferId,
 	direction: Direction,
-	items: ItemSummary[],
+	items: ItemSummary_Deserialize[],
 	recipients: Recipient[],
 	/**
 	 *  The route that carried most bytes (the last one seen if none were
@@ -591,7 +591,7 @@ export type HistoryEntry_Deserialize = {
 export type HistoryEntry_Serialize = {
 	id: TransferId,
 	direction: Direction,
-	items: ItemSummary[],
+	items: ItemSummary_Serialize[],
 	recipients: Recipient[],
 	/**
 	 *  The route that carried most bytes (the last one seen if none were
@@ -687,7 +687,7 @@ export type IncomingOffer_Deserialize = {
 	id: TransferId,
 	/**  The sender: a contact, or for a Nearby device its device id. */
 	from: ContactId,
-	items: ItemSummary[],
+	items: ItemSummary_Deserialize[],
 	/**  Who is asking; `None` for a stranger that didn't say. */
 	sender?: OfferSender_Deserialize | null,
 	/**
@@ -715,7 +715,7 @@ export type IncomingOffer_Serialize = {
 	id: TransferId,
 	/**  The sender: a contact, or for a Nearby device its device id. */
 	from: ContactId,
-	items: ItemSummary[],
+	items: ItemSummary_Serialize[],
 	/**  Who is asking; `None` for a stranger that didn't say. */
 	sender: OfferSender_Serialize | null,
 	/**
@@ -750,12 +750,33 @@ export type ItemSource =
 /**  A filesystem path (desktop) or content URI (Android). */
 { kind: "path"; path: string } | 
 /**  A browser `File` registered with the web adapter under this handle. */
-{ kind: "browser"; handle: number };
+{ kind: "browser"; handle: number } | 
+/**  Pasted text (#142), sent as a text file under the item's name. */
+{ kind: "text"; text: string };
 
 /**  Name and size of one item, as shown in progress and History. */
-export type ItemSummary = {
+export type ItemSummary = ItemSummary_Serialize | ItemSummary_Deserialize;
+
+/**  Name and size of one item, as shown in progress and History. */
+export type ItemSummary_Deserialize = {
 	name: string,
 	size: number,
+	/**
+	 *  A pasted text send's words, up to [`MAX_TEXT`] bytes, so the receiver
+	 *  can copy them (#142). `None` for files, and left out of the offer.
+	 */
+	text?: string | null,
+};
+
+/**  Name and size of one item, as shown in progress and History. */
+export type ItemSummary_Serialize = {
+	name: string,
+	size: number,
+	/**
+	 *  A pasted text send's words, up to [`MAX_TEXT`] bytes, so the receiver
+	 *  can copy them (#142). `None` for files, and left out of the offer.
+	 */
+	text?: string,
 };
 
 /**  How a transfer connected, in the words a report uses. */
@@ -1378,7 +1399,9 @@ export type SharedDevice_Serialize = {
 
 export type Theme = "system" | "light" | "dark";
 
-export type TransferChange = { kind: "started"; direction: Direction; items: ItemSummary[]; recipients: Recipient[] } | 
+export type TransferChange = TransferChange_Serialize | TransferChange_Deserialize;
+
+export type TransferChange_Deserialize = { kind: "started"; direction: Direction; items: ItemSummary_Deserialize[]; recipients: Recipient[] } | 
 /**  Bytes moved for one recipient (for a receive: the sender). */
 { kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState } | { kind: "route"; recipient: Recipient; route: Route } | 
 /**  A Link send is ready: anyone with `url` can receive. */
@@ -1388,9 +1411,26 @@ expiresAtMs: number } |
 /**  A Wormhole send is ready: whoever types `code` receives. It works once. */
 { kind: "wormholeCodeReady"; code: string } | { kind: "finished"; outcome: TransferOutcome };
 
-export type TransferEvent = {
+export type TransferChange_Serialize = { kind: "started"; direction: Direction; items: ItemSummary_Serialize[]; recipients: Recipient[] } | 
+/**  Bytes moved for one recipient (for a receive: the sender). */
+{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState } | { kind: "route"; recipient: Recipient; route: Route } | 
+/**  A Link send is ready: anyone with `url` can receive. */
+{ kind: "linkReady"; url: string; 
+/**  When the link stops working (milliseconds since the Unix epoch). */
+expiresAtMs: number } | 
+/**  A Wormhole send is ready: whoever types `code` receives. It works once. */
+{ kind: "wormholeCodeReady"; code: string } | { kind: "finished"; outcome: TransferOutcome };
+
+export type TransferEvent = TransferEvent_Serialize | TransferEvent_Deserialize;
+
+export type TransferEvent_Deserialize = {
 	id: TransferId,
-	change: TransferChange,
+	change: TransferChange_Deserialize,
+};
+
+export type TransferEvent_Serialize = {
+	id: TransferId,
+	change: TransferChange_Serialize,
 };
 
 /**  Identifies one transfer for its whole life, in events and in History. */
@@ -1417,7 +1457,7 @@ export type TransferStatus = TransferStatus_Serialize | TransferStatus_Deseriali
 export type TransferStatus_Deserialize = {
 	id: TransferId,
 	direction: Direction,
-	items: ItemSummary[],
+	items: ItemSummary_Deserialize[],
 	recipients: Recipient[],
 	/**  Bytes moved: the sums of `progress`, or the items' size before any. */
 	done: number,
@@ -1440,7 +1480,7 @@ export type TransferStatus_Deserialize = {
 export type TransferStatus_Serialize = {
 	id: TransferId,
 	direction: Direction,
-	items: ItemSummary[],
+	items: ItemSummary_Serialize[],
 	recipients: Recipient[],
 	/**  Bytes moved: the sums of `progress`, or the items' size before any. */
 	done: number,

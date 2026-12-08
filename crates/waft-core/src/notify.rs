@@ -143,6 +143,7 @@ mod tests {
         let item = ItemSummary {
             name: "a.txt".into(),
             size: 1,
+            text: None,
         };
         CoreEvent::Transfer(TransferEvent {
             id: TransferId(id.into()),
