@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/drawer'
 import { toastManager } from '@/components/ui/toast'
 import {
+	type Contact,
 	errorMessage,
 	type OutboxEntry,
 	useClient,
@@ -97,18 +98,27 @@ export function OutboxPage() {
 			]
 		}
 		if (send.note) return [send.note, 'warning']
-		const theirs = devicesOfPerson(
-			devices.filter((d) => !d.blocked),
-			send.contact
-		)
 		return [
 			t(
-				theirs.length > 1
+				deviceCount(send) > 1
 					? 'outboxScreen.waitingAnyDevice'
 					: 'outboxScreen.waitingOnline'
 			),
 			'muted',
 		]
+	}
+	/** How many of the person's devices may take it (#129). */
+	const deviceCount = (send: OutboxEntry) =>
+		devicesOfPerson(
+			devices.filter((d) => !d.blocked),
+			send.contact
+		).length
+	/** A person's row names how many devices it may go to, not the one picked. */
+	const faceOf = (d: Contact, send: OutboxEntry) => {
+		const count = deviceCount(send)
+		return count > 1
+			? { ...toFace(d), device: t('devices.count', { count }) }
+			: toFace(d)
 	}
 
 	const open = sends.find((s) => s.id === openId)
@@ -163,7 +173,7 @@ export function OutboxPage() {
 						return {
 							id: send.id,
 							contact: d
-								? toFace(d)
+								? faceOf(d, send)
 								: { name: t('sender.unfinished.noDevice') },
 							status: `${what(send)} · ${status}`,
 							tone,

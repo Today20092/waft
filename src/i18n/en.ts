@@ -229,8 +229,7 @@ export const en = {
 	'outboxScreen.emptyBody':
 		'Sends to contacts who are offline wait here and go out when they come online.',
 	'outboxScreen.waitingOnline': 'Waiting for them to come online',
-	'outboxScreen.waitingAnyDevice':
-		'Goes to whichever of their devices comes online first',
+	'outboxScreen.waitingAnyDevice': 'Goes to the first one online',
 	'outboxScreen.sendingSoon': 'Sending now',
 	'outboxScreen.stale': 'Waited a week. Still send?',
 	'outboxScreen.keepTrying': 'Keep trying',
