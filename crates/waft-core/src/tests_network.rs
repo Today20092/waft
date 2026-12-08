@@ -494,6 +494,15 @@ impl Device {
         });
     }
 
+    /// The offer this device is asking about now, read from its questions:
+    /// unlike [`Self::offered`], one a busy event stream dropped still counts.
+    pub(crate) async fn asked(&self) -> IncomingOffer {
+        self.until(|core| core.questions().offers.iter().any(|o| !o.declined))
+            .await;
+        let offers = self.core.questions().offers;
+        offers.into_iter().find(|o| !o.declined).unwrap()
+    }
+
     /// The next offer this device is asked about. Answer offers from this,
     /// not [`Self::incoming`]: `Started` comes before an offer takes an answer.
     pub(crate) async fn offered(&mut self) -> IncomingOffer {
@@ -1209,6 +1218,7 @@ async fn raw_offer_stream(
         for_device: None,
         drop_folder: None,
         request: None,
+        person: false,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -2300,7 +2310,7 @@ async fn only_my_own_devices_send_without_asking() {
     }
 }
 
-/// #129: a send to a person goes to whichever of their devices is online,
+/// #129: a send to a person goes out once one of their devices is online,
 /// not only the one it names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_to_a_person_goes_to_another_of_their_devices() {
@@ -2330,6 +2340,130 @@ async fn a_send_to_a_person_goes_to_another_of_their_devices() {
     assert_eq!(a.downloaded("for-bravo.txt"), b"either");
     p.until(|core| core.outbox().is_empty()).await;
     for d in [a, p] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Bravo's two devices, `a` and `b`, both paired with Papa (`p`), who knows
+/// they are one person's.
+async fn person_with_two_devices() -> (Device, Device, Device) {
+    let (a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let mut p = Device::start("Papa").await;
+    pair(&mut p, &a).await;
+    pair(&mut p, &b).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == b_id)))
+        .await;
+    // Both links up on Papa's side, so a send asks both devices at once.
+    p.until(|core| {
+        [&a_id, &b_id]
+            .iter()
+            .all(|id| contact_of(core, id).is_some_and(|c| c.online))
+    })
+    .await;
+    (a, b, p)
+}
+
+/// #309: a send to a person asks on each of their devices online. The first
+/// to answer takes it there; the other's question goes away, leaving no row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_person_asks_each_device_and_the_first_answer_takes_it() {
+    let (mut a, mut b, mut p) = person_with_two_devices().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let sent = (p.core)
+        .send(
+            vec![p.file("for-bravo.txt", b"one")],
+            vec![Recipient::Contact { id: b_id.clone() }],
+        )
+        .await
+        .unwrap();
+    // Read from state: the two waits leave one event stream unread a while.
+    let (on_a, on_b) = (a.asked().await, b.asked().await);
+    a.core.respond_to_offer(&on_a.id, true).unwrap();
+    assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("for-bravo.txt"), b"one");
+    assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Cancelled);
+    assert!(b.core.questions().offers.is_empty());
+    assert!(b.core.respond_to_offer(&on_b.id, true).is_err());
+    // A link dropped mid-offer may leave a cancelled row; the offer Alpha took leaves none.
+    let rows = b.core.history();
+    assert!(
+        rows.iter().all(|r| r.id != on_b.id),
+        "a row for a send Alpha took: {rows:?}"
+    );
+    let transfer = sent.transfer.unwrap();
+    assert_eq!(p.finished(&transfer).await, TransferOutcome::Completed);
+    // One send on Papa's side, recorded as taken by Alpha.
+    assert_eq!(p.core.transfers().len(), 1);
+    let rows = p.core.history();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].recipients, vec![Recipient::Contact { id: a_id }]);
+    assert_eq!(rows[0].peer_name.as_deref(), Some("Alpha"));
+    for d in [a, b, p] {
+        d.core.shutdown().await;
+    }
+}
+
+/// #309: a no on one of the person's devices ends the send on all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_on_one_of_a_persons_devices_ends_the_send_everywhere() {
+    let (mut a, mut b, mut p) = person_with_two_devices().await;
+    let b_id = b.id();
+    eprintln!(
+        "DBG a={} b={} p={}",
+        a.core.inner.node.endpoint.id().fmt_short(),
+        b.core.inner.node.endpoint.id().fmt_short(),
+        p.core.inner.node.endpoint.id().fmt_short()
+    );
+    let sent = (p.core)
+        .send(
+            vec![p.file("declined.txt", b"no")],
+            vec![Recipient::Contact { id: b_id.clone() }],
+        )
+        .await
+        .unwrap();
+    // Read from state: the two waits leave one event stream unread a while.
+    let (on_a, on_b) = (a.asked().await, b.asked().await);
+    b.core.respond_to_offer(&on_b.id, false).unwrap();
+    assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Declined);
+    assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Cancelled);
+    assert!(a.core.history().is_empty());
+    let transfer = sent.transfer.unwrap();
+    assert_eq!(p.finished(&transfer).await, TransferOutcome::Declined);
+    assert_eq!(p.core.history().len(), 1, "declined once");
+    for d in [a, b, p] {
+        d.core.shutdown().await;
+    }
+}
+
+/// #309: a device of the person's that comes online while the send waits is
+/// asked too, and can take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_device_that_comes_online_is_asked_too() {
+    let (a, mut b, mut p) = person_with_two_devices().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    // `a` is off (a block would sync to `b` too, ADR 0017).
+    a.core.shutdown().await;
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.online))
+        .await;
+    let sent = (p.core)
+        .send(
+            vec![p.file("late.txt", b"late")],
+            vec![Recipient::Contact { id: b_id.clone() }],
+        )
+        .await
+        .unwrap();
+    let on_b = b.offered().await;
+    let mut a = a.restart().await;
+    let on_a = a.offered().await;
+    a.core.respond_to_offer(&on_a.id, true).unwrap();
+    assert_eq!(a.finished(&on_a.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("late.txt"), b"late");
+    assert_eq!(b.finished(&on_b.id).await, TransferOutcome::Cancelled);
+    let transfer = sent.transfer.unwrap();
+    assert_eq!(p.finished(&transfer).await, TransferOutcome::Completed);
+    for d in [a, b, p] {
         d.core.shutdown().await;
     }
 }
@@ -6935,4 +7069,216 @@ async fn contacts_find_each_other_through_the_dht_while_dns_is_down() {
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("dht.txt"), b"found through the dht");
     assert!(FOUND.load(std::sync::atomic::Ordering::Relaxed) > found);
+}
+
+/// Two Cores that reach each other only through an in-memory iroh custom
+/// transport send a file: step 1 of issue #253 (ADR 0018). They meet as
+/// contacts set by hand, since an invite link needs an IP or relay address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_crosses_a_custom_transport_alone() {
+    let memory = memory_transport::Memory::default();
+    let hook: net::EndpointHook = {
+        let memory = memory.clone();
+        Arc::new(move |builder, id| memory.only_transport(builder, id))
+    };
+    let mut a = net::ENDPOINT_HOOK
+        .scope(hook.clone(), Device::start("Alpha"))
+        .await;
+    let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
+    for (me, peer) in [(&a, &b), (&b, &a)] {
+        let addr = me.core.inner.node.endpoint.addr();
+        assert!(addr.addrs.is_empty(), "no IP or relay path: {addr:?}");
+        let contact = Contact::new(peer.id(), &peer.platform.name, DeviceKind::Computer);
+        me.core.inner.contacts.upsert(contact).unwrap();
+    }
+    a.accept_from(&b.id());
+
+    let contents: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    let item = b.file("photo.bin", &contents);
+    let sent = b
+        .core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("photo.bin"), contents);
+    assert!(memory.carried() > contents.len() as u64);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// An in-memory iroh custom transport: one port per endpoint, named by its
+/// id, with datagrams between ports over channels, and the address lookup
+/// that finds them (iroh 1.6 neither reports nor publishes custom addresses).
+/// Shaped after iroh's own `test_utils::test_transport` (MIT OR Apache-2.0).
+mod memory_transport {
+    use std::collections::HashMap;
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, ready};
+
+    use bytes::Bytes;
+    use iroh::address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error, Item};
+    use iroh::endpoint::Builder;
+    use iroh::endpoint::transports::{
+        CustomEndpoint, CustomSender, CustomTransport, RecvInfo, Transmit,
+    };
+    use iroh::{EndpointId, TransportAddr};
+    use iroh_base::CustomAddr;
+    use n0_future::boxed::BoxStream;
+    use tokio::sync::mpsc;
+
+    const ID: u64 = 0x57;
+
+    type Packet = (CustomAddr, Bytes);
+
+    fn addr_of(id: EndpointId) -> CustomAddr {
+        CustomAddr::from_parts(ID, id.as_bytes())
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct Memory(Arc<Ports>);
+
+    #[derive(Debug, Default)]
+    struct Ports {
+        inboxes: Mutex<HashMap<CustomAddr, mpsc::Sender<Packet>>>,
+        /// Bytes delivered across all ports.
+        carried: AtomicU64,
+    }
+
+    impl Memory {
+        /// Puts endpoint `id` on this transport, with no IP or relay path.
+        pub(crate) fn only_transport(&self, builder: Builder, id: EndpointId) -> Builder {
+            builder
+                .clear_ip_transports()
+                .clear_relay_transports()
+                .add_custom_transport(Arc::new(Transport {
+                    me: addr_of(id),
+                    ports: self.0.clone(),
+                }))
+                .address_lookup(self.clone())
+        }
+
+        pub(crate) fn carried(&self) -> u64 {
+            self.0.carried.load(Ordering::Relaxed)
+        }
+    }
+
+    impl AddressLookup for Memory {
+        fn publish(&self, _data: &EndpointData) {}
+
+        fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
+            let addr = addr_of(id);
+            if !self.0.inboxes.lock().unwrap().contains_key(&addr) {
+                return None;
+            }
+            let data = EndpointData::from_iter([TransportAddr::Custom(addr)]);
+            let item = Item::new(EndpointInfo::from_parts(id, data), "memory", None);
+            Some(Box::pin(n0_future::stream::once(Ok(item))))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Transport {
+        me: CustomAddr,
+        ports: Arc<Ports>,
+    }
+
+    impl CustomTransport for Transport {
+        fn bind(&self) -> io::Result<Box<dyn CustomEndpoint>> {
+            let (tx, inbox) = mpsc::channel(256);
+            self.ports
+                .inboxes
+                .lock()
+                .unwrap()
+                .insert(self.me.clone(), tx);
+            Ok(Box::new(Port {
+                addrs: n0_watcher::Watchable::new(vec![self.me.clone()]),
+                me: self.me.clone(),
+                ports: self.ports.clone(),
+                inbox,
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Port {
+        me: CustomAddr,
+        addrs: n0_watcher::Watchable<Vec<CustomAddr>>,
+        ports: Arc<Ports>,
+        inbox: mpsc::Receiver<Packet>,
+    }
+
+    impl CustomEndpoint for Port {
+        fn watch_local_addrs(&self) -> n0_watcher::Direct<Vec<CustomAddr>> {
+            self.addrs.watch()
+        }
+
+        fn create_sender(&self) -> Arc<dyn CustomSender> {
+            Arc::new(Sender {
+                me: self.me.clone(),
+                ports: self.ports.clone(),
+            })
+        }
+
+        fn poll_recv(
+            &mut self,
+            cx: &mut Context,
+            bufs: &mut [io::IoSliceMut<'_>],
+            metas: &mut [noq_udp::RecvMeta],
+            recv_infos: &mut [RecvInfo],
+        ) -> Poll<io::Result<usize>> {
+            let (Some(buf), Some(meta), Some(info)) =
+                (bufs.first_mut(), metas.first_mut(), recv_infos.first_mut())
+            else {
+                return Poll::Ready(Ok(0));
+            };
+            // One datagram per poll keeps this short; QUIC polls again.
+            let Some((from, data)) = ready!(self.inbox.poll_recv(cx)) else {
+                return Poll::Ready(Err(io::Error::other("transport closed")));
+            };
+            buf[..data.len()].copy_from_slice(&data);
+            meta.len = data.len();
+            meta.stride = data.len();
+            *info = RecvInfo::new(from, Some(self.me.clone()));
+            self.ports
+                .carried
+                .fetch_add(data.len() as u64, Ordering::Relaxed);
+            Poll::Ready(Ok(1))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Sender {
+        me: CustomAddr,
+        ports: Arc<Ports>,
+    }
+
+    impl CustomSender for Sender {
+        fn is_valid_send_addr(&self, addr: &CustomAddr) -> bool {
+            addr.id() == ID
+        }
+
+        fn poll_send(
+            &self,
+            _cx: &mut Context,
+            dst: &CustomAddr,
+            _src: Option<&CustomAddr>,
+            transmit: &Transmit<'_>,
+        ) -> Poll<io::Result<()>> {
+            let Some(inbox) = self.ports.inboxes.lock().unwrap().get(dst).cloned() else {
+                return Poll::Ready(Err(io::Error::other("no such port")));
+            };
+            let size = transmit.segment_size.unwrap_or(transmit.contents.len());
+            for datagram in transmit.contents.chunks(size) {
+                // A full inbox drops the datagram, like a busy radio; QUIC resends.
+                let _ = inbox.try_send((self.me.clone(), Bytes::copy_from_slice(datagram)));
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
 }

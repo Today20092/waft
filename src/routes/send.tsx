@@ -174,8 +174,8 @@ export function SendPage() {
 			]
 		}
 		return [
-			// A person shows once: the send goes to whichever of their devices
-			// is online first, so it's addressed to one that is, if any.
+			// A person shows once: the send asks on each of their devices online
+			// (#309), so it's addressed to one that is, if any.
 			...devices.flatMap((c) => {
 				const theirs = devices.filter((d) =>
 					devicesOfPerson(devices, c.id).includes(d)

@@ -101,4 +101,5 @@ Nothing below is half-built; each needs the 99 USD a year membership, a real iPh
 5. **Push notifications** to wake a suspended iPhone when a Contact sends: the relay design in `docs/research/p2p-notifications.md` (a Worker that sends to APNs, a push token swapped at Pairing, a notification service extension that decrypts).
 6. **Share extension**, the iOS version of Android's share target: a second target in the Xcode project and an App Group to hand files to the app.
 7. **On the iPhone:** test Nearby on real Wi-Fi, background suspension during a Transfer, a Waft QR code scanned with the Camera app while Waft is closed (the `waft://` link must open the pair sheet; the Simulator never draws it), and the photo picker with real photos.
-8. **App Store:** TestFlight, the App Privacy answers (they must match `PrivacyInfo.xcprivacy`), screenshots and the listing.
+8. **Offline sends between iPhones** over Apple peer-to-peer Wi-Fi: an iroh custom transport on Network.framework, with iroh pinned to 1.6.0 (ADR 0018, issue #253). The core side is proven with an in-memory transport; the iOS adapter needs two real iPhones.
+9. **App Store:** TestFlight, the App Privacy answers (they must match `PrivacyInfo.xcprivacy`), screenshots and the listing.

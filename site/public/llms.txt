@@ -1,0 +1,24 @@
+# Waft
+
+> Waft sends files directly from one device to another: any size, no cloud, no account. It is free and open source (MIT OR Apache-2.0), for Windows, macOS, Linux and Android, with a web version that runs in any browser.
+
+Files go straight between devices, encrypted end to end, over the local network when the devices are near each other and across the internet when they are not. A user pairs their own devices once ("My devices") and adds people as contacts. Their own devices send without asking; anyone else has to accept. Waft also talks to LocalSend and Magic Wormhole clients.
+
+## Pages
+
+- [Home](https://usewaft.app/): what Waft does and download links for every platform
+- [How it works](https://usewaft.app/how-it-works): how files travel, who can see what, and what Waft is built on
+- [What's new](https://usewaft.app/whats-new): every release, newest first, and what comes next
+- [Privacy policy](https://usewaft.app/privacy): what Waft collects and where files go
+- [Web version](https://usewaft.app/receive): send and receive in the browser without installing anything
+
+## Project
+
+- [Source code](https://github.com/Today20092/waft): the Rust core, the desktop and Android apps, and this website
+- [Releases](https://github.com/Today20092/waft/releases): installers and release notes
+- [Ideas and fixes](https://usewaft.app/ideas): what people have asked for and where each one stands
+- [Feedback](https://usewaft.app/feedback): report a problem or ask for a feature
+
+## Optional
+
+- [Stats](https://usewaft.app/stats): anonymous usage counts

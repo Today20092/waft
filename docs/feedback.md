@@ -35,14 +35,15 @@ Sent by the app at most once a day, only after the person taps Share on "Share w
 
 `GET api.usewaft.app/stats` (cached for an hour) feeds usewaft.app/stats:
 
-| Number                             | Source                                                                                           |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Daily users per platform           | Counts received yesterday (UTC)                                                                  |
-| Weekly users per platform          | Counts flagged "first this week" in the last full Monday-to-Sunday week                          |
-| Transfers, data moved, relay share | Sums of the daily counts                                                                         |
-| GitHub downloads, stars            | Sent by the `Board data` workflow (installers only; signatures and `latest.json` skipped)        |
-| Play installs                      | `PLAY_INSTALLS` in `services/api/wrangler.jsonc`, updated by hand from Play Console → Statistics |
-| Website visitors (7 days)          | Cloudflare Web Analytics via the GraphQL API                                                     |
+| Number                               | Source                                                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Daily users per platform             | Counts received yesterday (UTC)                                                                                                                        |
+| Weekly users per platform            | Counts flagged "first this week" in the last full Monday-to-Sunday week                                                                                |
+| Transfers, data moved, relay share   | Sums of the daily counts                                                                                                                               |
+| Why sends didn't go straight through | Sums of the daily counts: declined, couldn't connect, delivered by a holder, handed to a holder because the contact couldn't be reached, waited 7 days |
+| GitHub downloads, stars              | Sent by the `Board data` workflow (installers only; signatures and `latest.json` skipped)                                                              |
+| Play installs                        | `PLAY_INSTALLS` in `services/api/wrangler.jsonc`, updated by hand from Play Console → Statistics                                                       |
+| Website visitors (7 days)            | Cloudflare Web Analytics via the GraphQL API                                                                                                           |
 
 ## Secrets
 

@@ -36,7 +36,7 @@ Reports are stored as issues in a private GitHub repository that only the develo
 
 ## Whether your sends work
 
-The next time you open Waft after your first transfer, it asks once whether to share whether your sends work. It sends nothing unless you tap Share, and you can turn it off any time in Settings ("Share whether sends work"), which also shows exactly what is sent. Once a day at most, it sends a short anonymous report that holds your platform, the app version, whether it's the first report this week, and yesterday's number of finished and failed transfers and total data sent (rounded to 10 MB), split by how they connected. It has no ID, so reports can't be linked to each other or to you. We store only daily totals, never your IP address, and use them to see whether Waft works and to publish the numbers on usewaft.app/stats. The web version sends no report.
+The next time you open Waft after your first transfer, it asks once whether to share whether your sends work. It sends nothing unless you tap Share, and you can turn it off any time in Settings ("Share whether sends work"), which also shows exactly what is sent. Once a day at most, it sends a short anonymous report that holds your platform, the app version, whether it's the first report this week, and yesterday's number of finished and failed transfers and total data sent (rounded to 10 MB), split by how they connected. It also counts why some sends didn't go straight through: how many were declined, how many couldn't connect, how many a holder delivered or took because the contact couldn't be reached, and how many waited 7 days without being delivered. These are numbers only. It has no ID, so reports can't be linked to each other or to you. We store only daily totals, never your IP address, and use them to see whether Waft works and to publish the numbers on usewaft.app/stats. The web version sends no report.
 
 ## Permissions on Android
 
@@ -48,7 +48,7 @@ To wake Waft when a contact sends you something, Google delivers an empty signal
 
 ## Updates
 
-The desktop app checks GitHub for a newer version when you open Settings. GitHub sees that request as it would any download.
+The desktop app checks GitHub for a newer version when you open Settings. When you open What's new, the app asks GitHub for the notes of recent releases. GitHub sees these requests as it would any download.
 
 ## This website
 

@@ -11,6 +11,14 @@ export const PLATFORMS = [
 	'ios',
 ] as const
 export const METHODS = ['direct', 'relay', 'localsend', 'wormhole'] as const
+/** Counts newer apps add; an older app leaves them out, so they default to 0. */
+export const DELIVERY = [
+	'declined',
+	'failed_network',
+	'held',
+	'held_unreachable',
+	'stale',
+] as const
 export const TEN_MB = 10 * 1024 * 1024
 
 export type Kind = (typeof KINDS)[number]
@@ -38,6 +46,7 @@ export interface Ping {
 	wormhole: number
 	bytesDirect: number
 	bytesRelay: number
+	delivery: Record<(typeof DELIVERY)[number], number>
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string }
@@ -110,6 +119,8 @@ export function parsePing(body: unknown): Result<Ping> {
 		if (!count(b[k])) return { ok: false, error: k }
 	for (const k of ['bytes_direct', 'bytes_relay'])
 		if (!bytes(b[k])) return { ok: false, error: k }
+	for (const k of DELIVERY)
+		if (b[k] !== undefined && !count(b[k])) return { ok: false, error: k }
 	return {
 		ok: true,
 		value: {
@@ -124,6 +135,9 @@ export function parsePing(body: unknown): Result<Ping> {
 			wormhole: b.wormhole as number,
 			bytesDirect: roundBytes(b.bytes_direct as number),
 			bytesRelay: roundBytes(b.bytes_relay as number),
+			delivery: Object.fromEntries(
+				DELIVERY.map((k) => [k, (b[k] as number | undefined) ?? 0])
+			) as Ping['delivery'],
 		},
 	}
 }

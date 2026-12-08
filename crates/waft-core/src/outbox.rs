@@ -495,17 +495,24 @@ impl Outbox {
         })
     }
 
-    /// Marks entries stale after 7 days and returns the queued ones for `online` contacts.
-    fn due(&self, online: &[ContactId]) -> Vec<OutboxEntry> {
+    /// Marks entries stale after 7 days; returns how many just went stale.
+    fn mark_stale(&self) -> u32 {
         let now = now_ms();
+        let mut n = 0;
         let _ = self.change(|entries| {
             for e in entries.iter_mut() {
                 if e.state == OutboxState::Queued && now >= e.waiting_since_ms + STALE_AFTER_MS {
                     e.state = OutboxState::Stale;
+                    n += 1;
                 }
             }
             Ok(())
         });
+        n
+    }
+
+    /// The queued entries for `online` contacts; call `mark_stale` first.
+    fn due(&self, online: &[ContactId]) -> Vec<OutboxEntry> {
         // A copy still going to a holder goes direct too: direct wins.
         self.list()
             .into_iter()
@@ -973,6 +980,9 @@ impl Inner {
             }
             return Ok(());
         }
+        if to.online {
+            self.usage.count_held_unreachable();
+        }
         if taken.len() > 1 {
             for (h, _) in &taken {
                 let copies = taken
@@ -1401,32 +1411,17 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 this.platform.wake(push_id);
             }
         }
-        // A send to a person goes to whichever of their devices is online
-        // (#129): the one it names, else another of theirs paired with me.
-        // My own devices are picked on purpose, so theirs stay as named.
-        let contacts = this.contacts.list();
-        // A device that holds for its owner takes the send as a holder, not
-        // in place of the one it names (ADR 0013).
-        let holders: HashSet<ContactId> = (contacts.iter())
-            .flat_map(|c| c.devices.iter().filter(|d| d.holds).map(|d| d.id.clone()))
-            .collect();
-        let reach: HashMap<ContactId, ContactId> = (contacts.iter())
+        // A send to a person goes out once one of their devices is online
+        // (#129), and is asked on each of them (#309). My own devices are
+        // picked on purpose, so theirs stay as named.
+        let reach: HashMap<ContactId, ContactId> = (this.contacts.list().iter())
             .filter_map(|c| {
-                let person = c.kind == ContactKind::Person;
-                // A contact whose shared list names `c` is theirs too, also
-                // before `c`'s own list arrived.
-                let listing = (contacts.iter())
-                    .filter(|o| person && o.kind == ContactKind::Person)
-                    .filter(|o| o.devices.iter().any(|d| d.id == c.id))
-                    .map(|o| o.id.clone());
-                let to = std::iter::once(c.id.clone())
-                    .chain(this.person_devices(c).into_iter().map(|d| d.id))
-                    .chain(listing)
-                    .find(|id| online.contains(id) && (*id == c.id || !holders.contains(id)))?;
+                let to = (this.person_reach(c).into_iter()).find(|id| online.contains(id))?;
                 Some((c.id.clone(), to))
             })
             .collect();
         let reachable: Vec<ContactId> = reach.keys().cloned().collect();
+        this.usage.count_stale(this.outbox.mark_stale());
         for entry in this.outbox.due(&reachable) {
             // A no or Pause stopped its Drop folder: kept until it resumes.
             if (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id)) {
@@ -2046,6 +2041,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        assert_eq!(outbox.mark_stale(), 1);
+        assert_eq!(outbox.mark_stale(), 0, "counted once");
         assert!(outbox.due(std::slice::from_ref(&c)).is_empty());
         assert_eq!(outbox.list()[0].state, OutboxState::Stale);
         outbox.keep(&entry.id).unwrap();

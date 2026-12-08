@@ -76,6 +76,20 @@ export function UsageSheet({
 					[report.relay, 'usage.relay'],
 					[report.localsend, 'usage.localsend'],
 					[report.wormhole, 'usage.wormhole'],
+					[report.held, 'usage.held'],
+				] as const
+			)
+				.filter(([count]) => count > 0)
+				.map(([count, key]) => t(key, { count }))
+				.join(', ')
+		: ''
+	const trouble = report
+		? (
+				[
+					[report.declined, 'usage.declined'],
+					[report.failed_network, 'usage.failedNetwork'],
+					[report.held_unreachable, 'usage.heldUnreachable'],
+					[report.stale, 'usage.stale'],
 				] as const
 			)
 				.filter(([count]) => count > 0)
@@ -114,6 +128,7 @@ export function UsageSheet({
 									label={t('usage.connected')}
 									value={ways || t('usage.none')}
 								/>
+								{trouble && <Row label={t('usage.trouble')} value={trouble} />}
 								<Row
 									label={t('usage.data')}
 									value={t('usage.about', {

@@ -23,7 +23,8 @@ Other threads share this checkout: leave `main` to them (no stash, pull, reset o
 - `src-tauri`: thin shell: one typed command per `Core` method, one `CoreUpdate` event, desktop/Android adapters.
 - `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`, never `@tauri-apps/*` (`pnpm lint` enforces it in `src/routes` and `src/components`).
 - `src/routes`, `src/components/sections`: screens and their sections (the owner's UI). `src/ux-prototype` is a dev-only gallery at `/__ux`; it ships in no build.
-- `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor.
+- `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor. Waft's own changes to them are marked `// Waft:`; carry them over when you re-pull.
+  - Sheets (`Drawer`) are bottom sheets below 768 px and centred cards about 440 px wide from 768 px up, so text in them stays near 60 characters a line. Open one with `Drawer`, not a page-wide layout of your own, and keep page text to about 70 characters a line.
 - `src/styles/tokens.css`: the only place colours, radius and the font family change; the app and the site both import it, and `pnpm test` fails on colour literals anywhere else.
 - `services/api`: api.usewaft.app, a Cloudflare Worker with D1, for feedback, crash reports and the anonymous daily count (ADR 0008). Its own package: `pnpm check && pnpm test` there.
 - `vendor/`: patched forks of `iroh-blobs` and `swarm-discovery` (see the root `Cargo.toml`). Change them only to carry an upstream fix.
@@ -72,3 +73,5 @@ Cargo never deletes old builds. Each checkout builds its own copy of the workspa
 ## Features and the website
 
 usewaft.app tracks every user-facing feature, so each one has a GitHub issue with a board label that moves with the work: `planned` when filed, `building` when its first PR opens, `done` once a release ships it (usewaft.app/ideas reads these labels). A release isn't finished until the site shows it: its `## What's new` bullets name the features it shipped, and the site deploys after publishing (`docs/releasing.md`).
+
+One feature is one issue and one PR. Put the spec in the issue body; when the work needs a supporting change (a shared component, a doc), add it to the same issue and PR as its own commit rather than filing a second issue or stacking PRs. Split only when the owner asks.

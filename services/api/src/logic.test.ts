@@ -122,6 +122,12 @@ test('ping: validates and re-rounds bytes', () => {
 	assert.equal(parsePing({ ...base, platform: 'amiga' }).ok, false)
 	assert.equal(parsePing({ ...base, ok: -1 }).ok, false)
 	assert.equal(parsePing({ ...base, version: 'latest' }).ok, false)
+	// Older apps leave the delivery counts out; newer ones are checked like the rest.
+	assert.equal(p.ok && p.value.delivery.stale, 0)
+	const newer = parsePing({ ...base, declined: 2, failed_network: 1, held: 3 })
+	assert.equal(newer.ok && newer.value.delivery.held, 3)
+	assert.equal(parsePing({ ...base, stale: -1 }).ok, false)
+	assert.equal(parsePing({ ...base, held: 'x' }).ok, false)
 	assert.equal(roundBytes(16 * 1024 * 1024), 2 * TEN_MB)
 })
 

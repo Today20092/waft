@@ -229,7 +229,7 @@ export const en = {
 	'outboxScreen.emptyBody':
 		'Sends to contacts who are offline wait here and go out when they come online.',
 	'outboxScreen.waitingOnline': 'Waiting for them to come online',
-	'outboxScreen.waitingAnyDevice': 'Goes to the first one online',
+	'outboxScreen.waitingAnyDevice': 'Asks on their devices once one is online',
 	'handOver.button': 'Hand to {holder}',
 	'handOver.label': 'Hand the send for {name} to {holder}',
 	'handOver.hint':
@@ -682,6 +682,18 @@ export const en = {
 	'settingsScreen.updateTryAgain': 'Try again',
 	'settingsScreen.updated': 'Updated to Waft {version}',
 	'settingsScreen.whatsNew': "What's new",
+	'settingsScreen.whatsNewHint':
+		'What changed in this version and the ones before',
+	'whatsNew.youHaveThis': 'You have this',
+	'whatsNew.preview': 'Preview',
+	'whatsNew.allReleases': 'All releases on usewaft.app',
+	'whatsNew.couldNotLoad':
+		"Couldn't load what's new. Check your connection and try again.",
+	'whatsNew.tryAgain': 'Try again',
+	'whatsNew.none': 'No notes for this version yet.',
+	'whatsNew.openOnWeb': 'Open on the web',
+	'whatsNew.loading': 'Loading',
+	'whatsNew.done': 'Done',
 	'settingsScreen.installAutomatically': 'Install updates automatically',
 	'settingsScreen.installAutomaticallyHint':
 		"Waft installs updates when it's idle and restarts in the background.",
@@ -761,6 +773,12 @@ export const en = {
 	'usage.relay': '{count} through a relay',
 	'usage.localsend': '{count} with LocalSend',
 	'usage.wormhole': '{count} with a Wormhole code',
+	'usage.held': '{count} by a holder',
+	'usage.trouble': "Why some didn't go straight through",
+	'usage.declined': '{count} declined',
+	'usage.failedNetwork': "{count} couldn't connect",
+	'usage.heldUnreachable': '{count} given to a holder to deliver',
+	'usage.stale': '{count} waited 7 days',
 	'usage.none': 'None yet',
 	'usage.data': 'Data sent',
 	'usage.about': 'About {size}',
