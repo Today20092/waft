@@ -4644,7 +4644,10 @@ async fn right_away_holder_and_online_contact() -> (Device, Device, Device) {
     a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_now))
         .await;
     // On this network: route detection has its own tests (`net`), and under a
-    // loaded test run its first report can come late.
+    // loaded test run its first report can come late. Pinned after that
+    // report, so the report doesn't undo the pin.
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.route.is_some()))
+        .await;
     let local = |c: &mut Contact| c.route = Some(Route::Local);
     a.core.inner.contacts.update(&h_id, local).unwrap();
     let r = Device::start("Romeo").await;
@@ -4662,8 +4665,22 @@ async fn held_alongside(a: &Device, transfer: &TransferId) -> OutboxEntry {
             e.alongside.as_ref() == Some(transfer) && matches!(e.state, OutboxState::Held { .. })
         })
     };
-    a.until(|core| held(core).is_some()).await;
-    held(&a.core).unwrap()
+    let got = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(entry) = held(&a.core) {
+                return entry;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    // Says why, when a loaded run misses it: the copy's state, the holder's route.
+    got.unwrap_or_else(|_| {
+        let holders: Vec<_> = (a.core.contacts().into_iter())
+            .map(|c| (c.name, c.online, c.route, c.holds_now))
+            .collect();
+        panic!("no held copy: {:?}, {holders:?}", a.core.outbox())
+    })
 }
 
 /// While Romeo hasn't answered, my desktop gets a copy that it keeps without
