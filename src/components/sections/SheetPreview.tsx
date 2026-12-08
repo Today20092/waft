@@ -14,7 +14,7 @@ export function SheetPreview({
 	behind?: ReactNode
 }) {
 	return (
-		<div className="relative h-full overflow-hidden">
+		<div className="@container relative h-full overflow-hidden">
 			<div aria-hidden className="pointer-events-none h-full">
 				{behind}
 			</div>

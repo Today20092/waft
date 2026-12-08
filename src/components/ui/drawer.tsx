@@ -131,6 +131,9 @@ export function DrawerViewport({
 				'touch-none',
 				position === 'bottom' &&
 					'grid grid-rows-[1fr_auto] pt-[max(--spacing(2),env(safe-area-inset-top,0px))] after:pointer-events-none after:fixed after:inset-x-0 after:bottom-0 after:h-(--bleed) after:bg-popover data-closed:after:opacity-0 has-[[data-swiping]]:after:opacity-0',
+				// Waft: on a wide window a bottom sheet is a centred card instead (#332).
+				position === 'bottom' &&
+					'md:grid-rows-1 md:place-items-center md:p-6 md:after:hidden',
 				position === 'top' && 'grid grid-rows-[auto_1fr] pb-12',
 				position === 'left' && 'flex justify-start',
 				position === 'right' && 'flex justify-end',
@@ -209,6 +212,9 @@ export function DrawerPopup({
 							'h-(--drawer-height,auto) [--height:max(0px,calc(var(--drawer-frontmost-height,var(--drawer-height))))] data-nested-drawer-open:h-(--height)',
 						position === 'bottom' &&
 							'data-nested-drawer-open:transform-[translateY(calc(var(--drawer-swipe-movement-y)-var(--stack-peek-offset)-(var(--shrink)*var(--height))))_scale(var(--scale))] origin-[50%_calc(100%-var(--inset))]',
+						// Waft: a centred card, about 60 characters a line, that fades in (#332).
+						position === 'bottom' &&
+							'md:row-start-1 md:mb-0 md:max-h-[85dvh] md:max-w-110 md:rounded-2xl md:border md:pb-0 md:transition-[transform,opacity,box-shadow,height] md:after:hidden md:before:rounded-[calc(var(--radius-2xl)-1px)] md:**:data-[slot=drawer-footer]:rounded-b-[calc(var(--radius-2xl)-1px)] md:has-data-[slot=drawer-bar]:pt-0 md:data-ending-style:transform-[translateY(--spacing(3))] md:data-starting-style:transform-[translateY(--spacing(3))] md:data-ending-style:opacity-0 md:data-starting-style:opacity-0 md:motion-reduce:data-ending-style:transform-none md:motion-reduce:data-starting-style:transform-none',
 						position === 'top' &&
 							'data-nested-drawer-open:transform-[translateY(calc(var(--drawer-swipe-movement-y)+var(--stack-peek-offset)+(var(--shrink)*var(--height))))_scale(var(--scale))] origin-[50%_var(--inset)]',
 						position === 'left' &&
@@ -356,7 +362,8 @@ export function DrawerPanel({
 		// The popup reserves keyboard space; extra viewport padding would overflow the panel.
 		return (
 			<ScrollArea
-				className="touch-auto *:data-[slot=scroll-area-viewport]:pb-0!"
+				// Waft: fill only what the header and footer leave, not the whole popup (#332).
+				className="flex h-auto flex-1 touch-auto flex-col *:data-[slot=scroll-area-viewport]:min-h-0 *:data-[slot=scroll-area-viewport]:flex-1 *:data-[slot=scroll-area-viewport]:pb-0!"
 				overscrollContain
 				scrollFade={scrollFade}
 			>
@@ -387,6 +394,8 @@ export function DrawerBar({
 				? 'inset-y-0 before:h-12 before:w-1'
 				: 'inset-x-0 before:h-1 before:w-12',
 			position === 'top' && 'bottom-0',
+			// Waft: the centred card on a wide window has no handle (#332).
+			position === 'bottom' && 'md:hidden',
 			position === 'bottom' && 'top-0',
 			position === 'left' && 'right-0',
 			position === 'right' && 'left-0',
