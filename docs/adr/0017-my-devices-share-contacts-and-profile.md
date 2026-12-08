@@ -1,0 +1,24 @@
+# 0017: My devices keep contacts, rules and photo in step
+
+Status: accepted (2026-12-07)
+
+Extends ADR 0011.
+
+## Context
+
+Each of a person's devices kept its own contacts, blocks and auto-accept rules, and its own photo. Adding someone on the phone meant pairing again on the laptop (issue #313). For the 2 to 5 devices one person owns, the pattern ADR 0011 uses for the group list is enough; no gossip is needed.
+
+## Decision
+
+- **What syncs.** The profile photo (with its Waftling recipe), and each Person contact: whether it exists, its nickname, whether it is trusted (auto-accept) or prompts, and whether it is blocked. **What doesn't:** the device name, which is how my devices tell each other apart in My devices; and everything tied to one device: save folders (the normal one and a contact's own), favourites, accepted Drop folders, discoverability, the hold switches, theme and sounds. Contacts that are My devices follow the group (ADR 0011), not this.
+- **How.** `Synced` on `waft/control/1` carries the photo and a list of contact entries. Members send everything when they connect and the changed entry after each change. Each entry carries when it last changed here, by a person; merging keeps the newer entry, and a removal wins a tie. Only a group member's `Synced` is taken, and only members are sent it, so a device removed from My devices stops hearing changes. Nothing is forwarded: a device that was off gets everything from whichever member it reaches first, a `waft-holder` included.
+- **Removals.** Forgetting a contact leaves a removal entry with its time, so an older copy on a device that was off can't bring it back. Pairing with the same device again is a newer entry and wins. Unblocking is a newer entry with `blocked` false, so it syncs like blocking. Removal entries are kept up to 1024, oldest dropped first.
+- **Trust.** A contact learned from another of my devices is my contact here too: it connects and sends without pairing again on this device, with the same rule (prompt or auto-accept) and block. On the contact's side, a device its Person contact lists in its shared devices (`SharedDevices`, ADR 0011) is taken as that person's when it says hello, and added as a contact. That device was already trusted to be theirs for holding and sending; this also lets it connect.
+- **Photos.** My photo travels inline, in a `Synced` of its own (at most 256 KB, under the 384 KB message limit). A contact's own photo, name, device kind and shared devices travel inline only to fill in a contact the receiver doesn't have yet; after that they come from the contact itself, on connect, as before. A full sync is split into messages under 300 KB.
+- **Older versions** drop `Synced`, which they can't parse, and keep the connection. They keep their own contacts and rules, and nothing else changes for them.
+
+## Consequences
+
+- Device clocks order changes, as in ADR 0011; a clock far off can lose a change made at nearly the same time.
+- A full sync on connect carries each contact's photo, so a person with many contacts sends a few hundred KB more between their devices each time they connect.
+- A contact sees each of my devices that connects to it as a contact of its own, shown as one person with the device that paired (the UI already groups contacts that list each other's devices).

@@ -4125,17 +4125,127 @@ async fn a_contact_sees_the_other_devices_in_my_group() {
     );
     assert_eq!(shared[0].name, "Bravo");
     assert!(!shared[0].holds);
-    assert_eq!(
-        kind_of(&p.core, &b_id),
-        None,
-        "shown, not added as a contact"
-    );
 
     // A device that leaves the group leaves what contacts see.
     a.core.set_contact_kind(&b_id, ContactKind::Person).unwrap();
     p.until(|core| contact_of(core, &a_id).unwrap().devices.is_empty())
         .await;
     for d in [a, b, p] {
+        d.core.shutdown().await;
+    }
+}
+
+// Contacts, rules and photo (ADR 0017)
+
+const PHOTO: &str = "data:image/png;base64,iVBORw0KGgo=";
+
+fn sara_on(core: &Core, id: &ContactId, check: impl Fn(&Contact) -> bool) -> bool {
+    contact_of(core, id).is_some_and(|c| check(&c))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_devices_keep_contacts_rules_and_photo_in_step() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let s = Device::start("Sara").await;
+    pair(&mut a, &s).await;
+    let (b_id, s_id) = (b.id(), s.id());
+
+    // Paired on a: b has Sara too and reaches her without pairing again.
+    b.until(|core| sara_on(core, &s_id, |c| c.online && c.kind == ContactKind::Person))
+        .await;
+    s.until(|core| contact_of(core, &b_id).is_some_and(|c| c.online))
+        .await;
+
+    a.core.rename_contact(&s_id, "Sis").unwrap();
+    a.core.set_contact_trusted(&s_id, true).unwrap();
+    a.core
+        .patch_settings(SettingsPatch {
+            photo: Some(PHOTO.into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis" && c.renamed && c.trusted))
+        .await;
+    b.until(|core| core.settings().photo.as_deref() == Some(PHOTO))
+        .await;
+
+    // What belongs to one device stays there.
+    b.core.set_contact_favorite(&s_id, true).unwrap();
+    b.core
+        .patch_settings(SettingsPatch {
+            theme: Some(Theme::Dark),
+            device_name: Some("Laptop".into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    b.core.set_contact_trusted(&s_id, false).unwrap();
+    a.until(|core| sara_on(core, &s_id, |c| !c.trusted)).await;
+    assert!(!contact_of(&a.core, &s_id).unwrap().favorite);
+    assert_eq!(a.core.settings().theme, Theme::System);
+    assert_eq!(a.core.settings().device_name, "");
+
+    // Blocking and unblocking on b reach a.
+    b.core.set_contact_blocked(&s_id, true).unwrap();
+    a.until(|core| sara_on(core, &s_id, |c| c.blocked && !c.online))
+        .await;
+    b.core.set_contact_blocked(&s_id, false).unwrap();
+    a.until(|core| sara_on(core, &s_id, |c| !c.blocked && c.online))
+        .await;
+
+    // Forgotten on a, gone from b.
+    a.core.forget_contact(&s_id).unwrap();
+    b.until(|core| contact_of(core, &s_id).is_none()).await;
+    for d in [a, b, s] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_was_off_catches_up_and_a_removed_one_stops_hearing() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    make_mine(&a, &c).await;
+    let s = Device::start("Sara").await;
+    pair(&mut a, &s).await;
+    let t = Device::start("Tango").await;
+    pair(&mut a, &t).await;
+    let (a_id, c_id, s_id, t_id) = (a.id(), c.id(), s.id(), t.id());
+    b.until(|core| contact_of(core, &s_id).is_some() && contact_of(core, &t_id).is_some())
+        .await;
+    c.until(|core| contact_of(core, &s_id).is_some()).await;
+
+    // b is off while a renames Sara and c leaves the group.
+    let Device {
+        core,
+        platform,
+        storage,
+        ..
+    } = b;
+    core.shutdown().await;
+    drop(core);
+    a.core.rename_contact(&s_id, "Sis").unwrap();
+    a.core.forget_contact(&t_id).unwrap();
+    a.core.set_contact_kind(&c_id, ContactKind::Person).unwrap();
+    c.until(|core| kind_of(core, &a_id) == Some(ContactKind::Person))
+        .await;
+    a.core.set_contact_trusted(&s_id, true).unwrap();
+
+    // Back on, b takes the newer entries, and its older ones change nothing.
+    let b = Device::open(platform, storage).await;
+    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis" && c.trusted))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(sara_on(&a.core, &s_id, |c| c.name == "Sis" && c.trusted));
+    // Its old copy of a forgotten contact doesn't bring it back.
+    b.until(|core| contact_of(core, &t_id).is_none()).await;
+    assert!(contact_of(&a.core, &t_id).is_none());
+
+    // c heard the rename while it was mine, and nothing after it left.
+    assert!(sara_on(&c.core, &s_id, |c| c.name == "Sis" && !c.trusted));
+    for d in [a, b, c, s, t] {
         d.core.shutdown().await;
     }
 }
@@ -4723,13 +4833,15 @@ async fn contacts_hear_when_my_other_device_starts_holding() {
 async fn a_contact_picks_a_holder_another_of_my_devices_relayed() {
     let (mut b, h) = paired().await;
     make_mine(&b, &h).await;
-    let mut x = Device::start("Xray").await;
+    let x = Device::start("Xray").await;
     pair(&mut b, &x).await;
     make_mine(&b, &x).await;
     let mut c = Device::start("Charlie").await;
     pair(&mut b, &c).await;
-    pair(&mut x, &c).await;
     let (b_id, c_id, h_id, x_id) = (b.id(), c.id(), h.id(), x.id());
+    // x has c from b (ADR 0017), and c takes x as b's device.
+    c.until(|core| contact_of(core, &x_id).is_some_and(|c| c.online))
+        .await;
     x.until(|core| kind_of(core, &h_id) == Some(ContactKind::MyDevice))
         .await;
     c.until(|core| {
@@ -5452,8 +5564,14 @@ async fn phone_laptop_and_holder() -> (Device, Device, Device, Device) {
         })
     })
     .await;
-    // Trusted on the laptop, still asked: the send was for another device.
-    laptop.core.set_contact_trusted(&a_id, true).unwrap();
+    // Trusted on the laptop alone, as an older version keeps it (trust
+    // syncs, ADR 0017): still asked, as the send was for another device.
+    laptop
+        .core
+        .inner
+        .contacts
+        .update(&a_id, |c| c.trusted = true)
+        .unwrap();
     laptop.core.shutdown().await;
     phone.core.shutdown().await;
     seen_offline(&a, &phone_id).await;

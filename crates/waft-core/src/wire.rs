@@ -138,6 +138,9 @@ pub(crate) enum Request {
     /// The sender's My devices as it shows them to a Person contact.
     /// Answered with `Done` or `Refused`.
     SharedDevices(Vec<crate::my_devices::SharedDevice>),
+    /// Contacts, rules and photo from another member of My devices (ADR
+    /// 0017), to merge. Answered with `Done` or `Refused`.
+    Synced(crate::synced::Synced),
     /// "Hold this sealed send for a device that is off" (ADR 0013), asked of a
     /// desktop. Answered with `Refused` (no consent), `Failed` (full), or
     /// `Accepted`; the holder then pulls the ciphertext and answers `Done` or
