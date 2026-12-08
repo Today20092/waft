@@ -23,7 +23,8 @@ use n0_future::task::AbortOnDropHandle;
 use n0_future::time::{Instant, timeout};
 use tokio::sync::watch;
 
-use super::{End, Ended, Reporter, Step, cancelled};
+use super::{End, Ended, Race, Reporter, Step, cancelled};
+use crate::ContactId;
 use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
@@ -39,6 +40,9 @@ use crate::transfer::{
 use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
 
+/// How long a send to a person waits for its other offers to be withdrawn.
+const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
+
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
 
@@ -52,11 +56,16 @@ impl Inner {
         recipient: &Recipient,
         peer: EndpointId,
         report: &Reporter,
+        race: Option<&Race>,
     ) -> Ended {
         let guests = self.node.guests.clone();
         guests.invite(content.root, peer);
         let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
-        report.report(Step::Connecting);
+        // Another of the person's devices answered: this one says nothing more.
+        let decided = || race.is_some_and(|r| r.winner().is_some());
+        if !decided() {
+            report.report(Step::Connecting);
+        }
         #[cfg(test)]
         if crate::platform::lock(&self.cut_off).contains(&peer) {
             return Err(End::Unreachable(CoreError::network(
@@ -64,6 +73,10 @@ impl Inner {
             )));
         }
         let conn = self.control_conn(peer).await.map_err(End::Unreachable)?;
+        // Taken while this device was being reached: it is never asked.
+        if decided() {
+            return Err(End::Cancelled);
+        }
         // Gone before it answered: the connection closed, not a slow answer.
         let gone = |error| match conn.close_reason() {
             Some(_) => End::Unreachable(error),
@@ -92,13 +105,47 @@ impl Inner {
                 Recipient::Request { link } => parse_request(link).ok().map(|(_, token)| token),
                 _ => None,
             },
+            person: race.is_some(),
         });
         wire::write(&mut send, &offer).await.map_err(gone)?;
-        report.report(Step::Waiting);
-        match wire::read_within(&mut recv, ANSWER_WAIT)
-            .await
-            .map_err(|e| gone(receiver_stopped(e)))?
-        {
+        if !decided() {
+            report.report(Step::Waiting);
+        }
+        let answer = wire::read_within(&mut recv, ANSWER_WAIT);
+        let answer = match race {
+            None => Some(answer.await),
+            Some(race) => tokio::select! {
+                answer = answer => Some(answer),
+                () = race.decided() => None,
+            },
+        };
+        // Another of the person's devices answered first: this offer is
+        // withdrawn, and "done" tells the device not to keep a History row.
+        // shortcut: a second Accept in the same instant ends failed on its
+        // device (the files stop being served); a two-step accept would fix it.
+        let answer = match (answer, race) {
+            // No person's answer (busy, or an older version): only this
+            // device is out, and the others are still asked.
+            (Some(Ok(Reply::Refused)), Some(_)) => return Ok(End::Declined),
+            (Some(Ok(answer)), Some(race)) if race.claim(peer) => answer,
+            (Some(answer), None) => answer.map_err(|e| gone(receiver_stopped(e)))?,
+            (Some(Err(e)), Some(_)) => return Err(gone(receiver_stopped(e))),
+            (_, _) => {
+                let _ = wire::write(&mut send, &Reply::Done).await;
+                let _ = send.finish();
+                return Err(End::Cancelled);
+            }
+        };
+        if race.is_some() {
+            report.report(Step::Taken {
+                by: ContactId(peer.to_string()),
+                name: self
+                    .contacts
+                    .get(&ContactId(peer.to_string()))
+                    .map(|c| c.name),
+            });
+        }
+        match answer {
             Reply::Accepted => self.node.guests.refresh(content.root, peer),
             Reply::Refused => return Ok(End::Declined),
             Reply::LinkExpired => return Err(End::Failed(CoreError::LinkExpired)),
@@ -138,6 +185,99 @@ impl Inner {
                     return Ok(End::Declined);
                 }
                 other => return Err(receiver_stopped(other).into()),
+            }
+        }
+    }
+
+    /// A send to a person (#309): offered on each of their `devices` online,
+    /// and on any that comes online while it waits. The first answer decides;
+    /// the other offers are withdrawn. Older versions are offered it as any
+    /// send, and a withdrawn offer ends there as a sender that gave up.
+    pub(in crate::transfer) async fn send_fork(
+        &self,
+        id: &TransferId,
+        content: &Content,
+        recipient: &Recipient,
+        devices: Vec<ContactId>,
+        report: &Reporter,
+    ) -> Ended {
+        let race = Race::default();
+        let mut events = self.events.subscribe();
+        let mut offered = std::collections::HashSet::new();
+        // A link dropped mid-offer (one replaced just after pairing) is asked once more.
+        let mut redialed = std::collections::HashSet::new();
+        let mut legs = n0_future::FuturesUnordered::new();
+        let mut ended: Option<Ended> = None;
+        loop {
+            if race.winner().is_none() {
+                for (i, device) in devices.iter().enumerate() {
+                    // The device named is offered as a one-device send is.
+                    let online = i == 0
+                        || (self.contacts.get(device)).is_some_and(|c| c.online && !c.blocked);
+                    // shortcut: a device is offered once more at most; one that
+                    // failed isn't asked again if it comes back during the send.
+                    if !online || !offered.insert(device.clone()) {
+                        continue;
+                    }
+                    let Ok(peer) = net::parse_id(&device.0) else {
+                        continue;
+                    };
+                    self.transfers.add_peer(id, device.0.clone());
+                    let race = &race;
+                    legs.push(async move {
+                        let end = self
+                            .send_iroh(id, content, recipient, peer, report, Some(race))
+                            .await;
+                        (peer, end)
+                    });
+                }
+            }
+            if legs.is_empty() {
+                return ended.unwrap_or_else(|| {
+                    Err(End::Unreachable(CoreError::network(
+                        "none of their devices is online",
+                    )))
+                });
+            }
+            tokio::select! {
+                Some((peer, end)) = legs.next() => {
+                    if race.winner() == Some(peer) {
+                        // The others withdraw their offers before this ends,
+                        // or a device still asked would keep a row.
+                        let _ = timeout(WITHDRAW_WAIT, async {
+                            while legs.next().await.is_some() {}
+                        })
+                        .await;
+                        return end;
+                    }
+                    let device = ContactId(peer.to_string());
+                    if race.winner().is_none()
+                        && matches!(end, Err(End::Unreachable(_)))
+                        && (self.contacts.get(&device)).is_some_and(|c| c.online)
+                        && redialed.insert(device.clone())
+                    {
+                        offered.remove(&device);
+                        continue;
+                    }
+                    // Done with this device: blocking it no longer touches the send.
+                    self.transfers.remove_peer(id, &peer.to_string());
+                    // Without a winner, a failure says most; an unreachable
+                    // device next, so the Outbox keeps the send for it, over a
+                    // busy device's refusal.
+                    let rank = |e: &Ended| match e {
+                        Err(End::Failed(_)) => 2,
+                        Err(End::Unreachable(_)) => 1,
+                        _ => 0,
+                    };
+                    if race.winner().is_none() && ended.as_ref().is_none_or(|e| rank(&end) >= rank(e)) {
+                        ended = Some(end);
+                    }
+                }
+                event = events.recv() => {
+                    if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        return Err(End::Cancelled);
+                    }
+                }
             }
         }
     }
@@ -829,6 +969,7 @@ impl Inner {
             for_device,
             drop_folder: None,
             request: None,
+            person: false,
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {

@@ -254,6 +254,11 @@ pub(crate) struct OfferMsg {
     /// stranger's send it asked for. Older peers ignore it and refuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// Offered on each of a person's devices at once (#309): the person's no
+    /// comes back `Declined`, so a busy device's refusal isn't taken as it.
+    /// Older peers ignore it and refuse either way.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub person: bool,
 }
 
 /// Which Drop folder a send comes from: its stable id and its name, shown in
@@ -505,6 +510,7 @@ mod tests {
                 name: "Scans".into(),
             }),
             request: None,
+            person: true,
         };
         let sent = serde_json::to_string(&offer).unwrap();
         // OfferMsg as it was before #159.
@@ -522,6 +528,7 @@ mod tests {
         assert!(
             !serde_json::to_string(&OfferMsg {
                 drop_folder: None,
+                person: false,
                 ..offer
             })
             .unwrap()

@@ -66,6 +66,8 @@ struct Details {
     sources: Vec<SendItem>,
     saved_to: Option<String>,
     peer_name: Option<String>,
+    /// Sends to people: each Recipient named, and the device that took it.
+    taken: Vec<(Recipient, Recipient)>,
 }
 
 /// A transfer that has started but not finished.
@@ -162,6 +164,26 @@ impl History {
         lock(&self.details).entry(id.clone()).or_default().peer_name = Some(name);
     }
 
+    /// A send to `named`'s person was answered on `by` (#309): its row names
+    /// that device.
+    pub(crate) fn taken(
+        &self,
+        id: &TransferId,
+        named: Recipient,
+        by: Recipient,
+        name: Option<String>,
+    ) {
+        let alone = lock(&self.running)
+            .get(id)
+            .is_some_and(|r| r.recipients.len() == 1);
+        let mut details = lock(&self.details);
+        let details = details.entry(id.clone()).or_default();
+        details.taken.push((named, by));
+        if alone && name.is_some() {
+            details.peer_name = name;
+        }
+    }
+
     pub(crate) fn clear(&self) -> Result<()> {
         let mut entries = lock(&self.entries);
         save_json(self.storage.as_ref(), KEY, &Vec::<HistoryEntry>::new())?;
@@ -218,7 +240,7 @@ impl History {
                 }
             }
             TransferChange::Finished { outcome } => {
-                let Some(r) = running.remove(&event.id) else {
+                let Some(mut r) = running.remove(&event.id) else {
                     return;
                 };
                 drop(running);
@@ -227,6 +249,16 @@ impl History {
                 // A leg with no end was cancelled, or queued in the Outbox,
                 // which delivers it: only a cancelled send missed those.
                 let cancelled = !matches!(outcome, TransferOutcome::Completed);
+                for (named, by) in &details.taken {
+                    for to in &mut r.recipients {
+                        if to == named {
+                            *to = by.clone();
+                        }
+                    }
+                    if let Some(got) = r.ended.remove(named) {
+                        r.ended.insert(by.clone(), got);
+                    }
+                }
                 let missed = match r.direction {
                     Direction::Receive => Vec::new(),
                     Direction::Send => (r.recipients.iter())

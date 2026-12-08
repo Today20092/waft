@@ -23,6 +23,7 @@ Holding sends for offline devices (issue #128) needs to know which devices belon
 ## Addendum: send to a person (#129, 2026-12-07)
 
 - A queued send to a Person goes to whichever of that person's devices this device is paired with comes online first, the one it names included. Send shows such a person once, labelled with their device count, and addresses the send to an online device when there is one.
+- A send to a Person asks on each of their devices this device is paired with that is online, and on any that comes online while it waits (#309). The first answer decides: Accept takes it to that device alone, Decline ends it everywhere, and the other devices' questions are withdrawn (a `done` reply, so they keep no History row). The sender keeps one transfer, and History names the device that took it. My own devices stay as picked.
 - A queued send waits for a holder only while none of those devices is online, or after the usual misses (#162).
 - My own devices stay as named: picking one of them means that device. A shared device this device never paired with can't take a direct send; a held send still reaches it through decision 8 of ADR 0013.
 - No wire change: the device that takes it already knows the sender as a contact.

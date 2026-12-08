@@ -360,6 +360,38 @@ impl Inner {
         merged
     }
 
+    /// The devices of `to`'s person that I'm paired with and haven't blocked,
+    /// `to` first (#129, #309). Just `to` for my own devices, which are
+    /// picked on purpose.
+    pub(crate) fn person_reach(&self, to: &Contact) -> Vec<ContactId> {
+        let mut reach = vec![to.id.clone()];
+        if to.kind != ContactKind::Person {
+            return reach;
+        }
+        let contacts = self.contacts.list();
+        // A device that holds for its owner takes the send as a holder, not
+        // in place of the one it names (ADR 0013).
+        let holds = |id: &ContactId| {
+            (contacts.iter()).any(|c| c.devices.iter().any(|d| &d.id == id && d.holds))
+        };
+        let theirs = |id: &ContactId| {
+            !holds(id)
+                && (contacts.iter())
+                    .any(|c| &c.id == id && !c.blocked && c.kind == ContactKind::Person)
+        };
+        // A contact whose shared list names `to` is theirs too, also before
+        // `to`'s own list arrived.
+        let listing = (contacts.iter())
+            .filter(|o| o.devices.iter().any(|d| d.id == to.id))
+            .map(|o| o.id.clone());
+        for id in (self.person_devices(to).into_iter().map(|d| d.id)).chain(listing) {
+            if theirs(&id) && !reach.contains(&id) {
+                reach.push(id);
+            }
+        }
+        reach
+    }
+
     pub(crate) fn share_with_contacts(self: &Arc<Self>) {
         for c in self.contacts.list() {
             if c.kind == ContactKind::Person && c.online && !c.blocked {

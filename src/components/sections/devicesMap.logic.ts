@@ -66,7 +66,7 @@ export function groupPeople(contacts: Contact[]): Person[] {
 
 /**
  * The person's devices paired with this one, `id` among them (#129): a send
- * to any of them goes to whichever is online first. My own devices stay alone.
+ * to any of them asks on each one online (#309). My own devices stay alone.
  */
 export function devicesOfPerson(contacts: Contact[], id: string): Contact[] {
 	const people = groupPeople(contacts.filter((c) => c.kind === 'person'))
