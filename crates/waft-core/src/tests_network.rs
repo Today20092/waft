@@ -5623,6 +5623,59 @@ async fn a_cancel_the_holder_missed_is_told_again_later() {
     }
 }
 
+/// A send cancelled while its recipient downloads it from the holder stops
+/// there, as a direct send's cancel does, and isn't offered again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_during_a_held_download_stops_it() {
+    let (mut b, h) = paired().await;
+    holds(&h, true, false);
+    let h_id = h.id();
+    b.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    make_mine(&b, &h).await;
+    let a = Device::start("Alpha").await;
+    pair(&mut b, &a).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    b.accept_from(&a_id);
+    save_to_tree(&b, "content://tree/Waft");
+    b.core.shutdown().await;
+    seen_offline(&a, &b_id).await;
+    let item = a.big_file("big.bin", 8);
+    let to = vec![Recipient::Contact { id: b_id.clone() }];
+    let sent = a.core.send(vec![item], to).await.unwrap();
+    let entry = sent.queued[0].clone();
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
+        .await;
+    h.until(|core| core.inner.held.list().len() == 1).await;
+
+    // Back online, the phone takes it from the desktop and stalls 1 MiB in.
+    stop_writes_after(&b, MIB as u64, true);
+    let mut b = b.restart().await;
+    let got = b.incoming().await;
+    b.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            id,
+            change: TransferChange::Progress { .. },
+        }) if *id == got => Some(()),
+        _ => None,
+    })
+    .await;
+
+    a.core.cancel_outbox(&entry.id).unwrap();
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Cancelled);
+    assert!(!b.platform.downloads.path().join("big.bin").exists());
+    let row = a.core.history().into_iter().next().unwrap();
+    assert_eq!(row.outcome, TransferOutcome::Cancelled);
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A holder refuses strangers, sends its switches don't cover, and a send
 /// that doesn't fit, which the sender then keeps.
 #[tokio::test(flavor = "multi_thread")]

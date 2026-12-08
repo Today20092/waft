@@ -46,8 +46,8 @@ pub(crate) mod kept;
 mod status;
 pub(crate) mod store;
 mod target;
-use carrier::iroh::RECEIVER_CANCELLED;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
+use carrier::iroh::{RECEIVER_CANCELLED, SENDER_CANCELLED};
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 use kept::{Keeping, Kept};
@@ -1533,8 +1533,11 @@ impl Inner {
         conn: Connection,
         mut offer: OfferMsg,
         mut send: SendStream,
-        mut recv: iroh::endpoint::RecvStream,
+        recv: iroh::endpoint::RecvStream,
     ) {
+        // Read while asking (did the sender give up?), then while receiving
+        // (did a holder's sender cancel?): one reader at a time.
+        let recv = tokio::sync::Mutex::new(recv);
         let peer = conn.remote_id();
         let Some(slot) = self.transfers.reserve_offer(&peer.to_string()) else {
             log::warn!("offer refused: too many offers waiting");
@@ -1663,7 +1666,7 @@ impl Inner {
         let elsewhere = std::sync::atomic::AtomicBool::new(false);
         let id = &receive.id.clone();
         let gone = async {
-            let read = wire::read_within::<Reply>(&mut recv, ANSWER_WAIT).await;
+            let read = wire::read_within::<Reply>(&mut *recv.lock().await, ANSWER_WAIT).await;
             // A holder withdrawing a held offer says "done" if it went elsewhere,
             // and so does a sender whose send another of my devices answered.
             let done = matches!(read, Ok(Reply::Done));
@@ -1678,7 +1681,7 @@ impl Inner {
             left.store(true, std::sync::atomic::Ordering::Relaxed);
         };
         let (held_at, same_at) = (held_root.as_deref(), same_key.as_deref());
-        let (left, elsewhere) = (&left, &elsewhere);
+        let (left, elsewhere, recv) = (&left, &elsewhere, &recv);
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
             let asked_drop = approving.is_some();
             if let (Some(sink), Some(tag), Recipient::Contact { id }) = (&sink, approving, &from) {
@@ -1720,8 +1723,24 @@ impl Inner {
                         fallback: Some((peer, addr)),
                         opened,
                     };
-                    self.receive_blobs(fetch, sink, &cancel, Some(&mut send))
-                        .await
+                    // A holder whose sender cancelled says so: stop, as a direct
+                    // send's cancel does. Anything else leaves the receive going.
+                    let stopped = async {
+                        let mut recv = recv.lock().await;
+                        loop {
+                            match wire::read::<Reply>(&mut recv).await {
+                                Ok(Reply::Failed { reason }) if reason == SENDER_CANCELLED => {
+                                    return;
+                                }
+                                Ok(_) => {}
+                                Err(_) => std::future::pending::<()>().await,
+                            }
+                        }
+                    };
+                    tokio::select! {
+                        end = self.receive_blobs(fetch, sink, &cancel, Some(&mut send)) => end,
+                        () = stopped => End::Cancelled,
+                    }
                 }
                 Err(error) => End::Failed(error),
             };

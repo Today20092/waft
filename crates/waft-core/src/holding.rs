@@ -263,6 +263,10 @@ impl Inner {
                 let Ok(peer) = net::parse_id(&device) else {
                     continue;
                 };
+                // Cancelled or delivered meanwhile: no other device is offered it.
+                if self.held.header(&held.id, &held.for_device).is_none() {
+                    return false;
+                }
                 let online = |d: &str| {
                     self.contacts
                         .get(&ContactId(d.to_owned()))
@@ -280,11 +284,19 @@ impl Inner {
                 let withdraw = self.withdraw_when(&held, other && !back);
                 let mut why = None;
                 ended = self
-                    .offer_held(peer, root, held.size, header.clone(), instead, async {
-                        let w = withdraw.await;
-                        why = Some(w);
-                        w
-                    })
+                    .offer_held(
+                        peer,
+                        root,
+                        held.size,
+                        header.clone(),
+                        &held.for_device,
+                        instead,
+                        async {
+                            let w = withdraw.await;
+                            why = Some(w);
+                            w
+                        },
+                    )
                     .await;
                 match why {
                     Some(Withdrawn::Delivered | Withdrawn::Cancelled) => return false,

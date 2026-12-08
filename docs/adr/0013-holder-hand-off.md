@@ -92,6 +92,8 @@ A cancel used to be tried for about 15 s. A holder that was away then (asleep, o
 
 - **Saved until confirmed:** each `HoldCancel` is saved (`outbox-cancels`, `PendingCancel`) and told again on every Outbox look (presence changes and the one-minute timer), also after a restart, until the holder answers. It is kept 31 days, past the longest keep time.
 - **Quiet withdrawal:** the holder remembers what its sender cancelled; an offer still waiting for its answer ends without "done" (`Withdrawn::Cancelled`). The recipient's prompt and notification close, and it gets no row.
+- **Stops a download under way:** a cancel while the recipient is downloading makes the holder send `Failed { "cancelled by the sender" }` on the offer's stream, and wait up to 3 s for the reply so the connection stays open. The recipient listens on that stream during the download and stops, as for a direct send's cancel: its row says Cancelled, with no notification. Before this, nothing listened, and the download usually finished, because only the tag was deleted and the data stayed until the next clean-up. An older recipient doesn't listen and still finishes it.
+- **Not offered again:** a holder whose copy was cancelled or delivered during an offer doesn't move on to the recipient's other devices.
 - **A row for the sender:** Cancel on an Outbox entry adds a Cancelled History row, so the send can be sent again. If the holder had delivered it before the cancel arrived, its `HeldEnded` turns that row into a delivered one.
 - **The wake notification goes:** on Android, opening Waft clears the plain "Something is waiting for you", also when the send behind it was cancelled.
 
