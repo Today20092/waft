@@ -411,14 +411,23 @@ impl Device {
 
     /// The next incoming transfer's id.
     /// Waits until `check` holds for the current state (not for a buffered event).
-    pub(crate) async fn until(&self, mut check: impl FnMut(&Core) -> bool) {
-        tokio::time::timeout(WAIT, async {
-            while !check(&self.core) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+    /// A timeout names the test line that waited.
+    #[track_caller]
+    pub(crate) fn until<'a>(
+        &'a self,
+        mut check: impl FnMut(&Core) -> bool + 'a,
+    ) -> impl std::future::Future<Output = ()> + 'a {
+        let at = std::panic::Location::caller();
+        async move {
+            let waited = tokio::time::timeout(WAIT, async {
+                while !check(&self.core) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            if waited.await.is_err() {
+                panic!("state in time, waited at {at}");
             }
-        })
-        .await
-        .expect("state in time");
+        }
     }
 
     async fn conflict(&mut self) -> ReceiveConflict {

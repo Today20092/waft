@@ -467,7 +467,8 @@ impl Inner {
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
         self.sync_contact(&id);
-        self.keep_link(peer, conn, profile, dialed);
+        // shortcut: a setting changed during pairing reaches the peer on its next link.
+        self.keep_link(peer, conn, profile, dialed, None);
         self.contacts
             .get(&id)
             .ok_or_else(|| CoreError::not_found("contact"))
@@ -481,6 +482,7 @@ impl Inner {
         conn: Connection,
         profile: Profile,
         dialed: bool,
+        sent: Option<Profile>,
     ) {
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
         let held_before = self.contacts.by_peer(peer).map(|c| c.holds);
@@ -498,6 +500,9 @@ impl Inner {
         }
         if !kept {
             return;
+        }
+        if let Some(sent) = sent {
+            self.resend_if_changed(conn.clone(), sent);
         }
         let inner = Arc::downgrade(self);
         if dialed {
@@ -553,18 +558,21 @@ impl Inner {
             None if visible => Reply::Hello(self.profile()),
             _ => Reply::Refused,
         };
-        let ok = matches!(reply, Reply::Hello(_));
+        let sent = match &reply {
+            Reply::Hello(p) => Some(p.clone()),
+            _ => None,
+        };
+        let ok = sent.is_some();
         #[cfg(not(target_family = "wasm"))]
         let probe = profile.is_none();
         if wire::write(&mut send, &reply).await.is_err() {
             return;
         }
         let _ = send.finish();
-        if ok
-            && contact.is_some()
-            && let Some(profile) = profile
+        if contact.is_some()
+            && let (Some(profile), Some(sent)) = (profile, sent)
         {
-            self.keep_link(peer, conn, profile, false);
+            self.keep_link(peer, conn, profile, false, Some(sent));
         }
         // A stranger's Probe means it heard this device on the network, so it
         // is nearby too: look it up in turn. Some networks pass multicast one
@@ -616,15 +624,31 @@ impl Inner {
         }
     }
 
+    /// A setting changed after our profile went out on `conn` but before the
+    /// link was kept, so `announce_to_contacts` couldn't see it: say it again.
+    fn resend_if_changed(self: &Arc<Self>, conn: Connection, sent: Profile) {
+        let now = self.contact_profile();
+        if now == sent {
+            return;
+        }
+        let inner = self.clone();
+        n0_future::task::spawn(async move {
+            if let Err(e) = inner.ask_profile(&conn, &Request::Hello(now)).await {
+                log::debug!("a contact missed the new profile: {e}");
+            }
+        });
+    }
+
     async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
         let conn = timeout(DIAL_TIMEOUT, self.node.endpoint.connect(peer, CONTROL_ALPN))
             .await
             .map_err(|_| CoreError::network("offline"))?
             .map_err(CoreError::network)?;
-        let hello = Request::Hello(self.contact_profile());
+        let sent = self.contact_profile();
+        let hello = Request::Hello(sent.clone());
         match self.ask_profile(&conn, &hello).await? {
             Some(profile) => {
-                self.keep_link(peer, conn, profile, true);
+                self.keep_link(peer, conn, profile, true, Some(sent));
                 Ok(())
             }
             None => Err(CoreError::network("refused")),
