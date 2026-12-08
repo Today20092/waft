@@ -1687,6 +1687,35 @@ async fn a_browser_receive_streams_each_file_into_the_sink() {
     b.core.shutdown().await;
 }
 
+/// A dropped link (a network blip) comes back at once, not on the 30 s tick.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_link_reconnects_at_once() {
+    let (a, b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let peer = net::parse_id(&b_id.0).unwrap();
+    let old = a.core.inner.contacts.link(peer).expect("a link to b");
+    old.close(0u32.into(), b"blip");
+    let back = |core: &Core, id: &ContactId| contact_of(core, id).is_some_and(|c| c.online);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let relinked = a
+                .core
+                .inner
+                .contacts
+                .link(peer)
+                .is_some_and(|l| l.stable_id() != old.stable_id());
+            if relinked && back(&a.core, &b_id) && back(&b.core, &a_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("both back online well before the next presence tick");
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_online_contact_sees_a_new_name_at_once() {
     let (a, b) = paired().await;
