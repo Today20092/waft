@@ -1168,30 +1168,34 @@ impl Inner {
         root: String,
         for_device: String,
     ) {
-        let inner = self.clone();
-        n0_future::task::spawn(async move {
-            let request = Request::HoldRelease { root, for_device };
-            if let Err(e) = inner.ask(holder, &request).await {
-                log::debug!("a holder missed a release: {e}");
-            }
-        });
+        self.tell_holder(holder, Request::HoldRelease { root, for_device });
     }
 
-    /// Asks a holder to drop a send (cancelled here), best effort.
-    // shortcut: an unreachable holder keeps the copy until it expires; queue
-    // the cancel like a notice if that matters.
+    /// Asks a holder to drop a send (cancelled here, or answered directly).
+    // shortcut: a holder unreachable for all the tries keeps the copy until it
+    // expires; queue the cancel like a notice if that matters.
     pub(crate) fn cancel_held(
         self: &Arc<Self>,
         holder: EndpointId,
         root: String,
         for_device: String,
     ) {
+        self.tell_holder(holder, Request::HoldCancel { root, for_device });
+    }
+
+    /// Sends `request` to a holder, trying again a few times (about 15 s in
+    /// all): a missed cancel would let it deliver a send that already arrived.
+    fn tell_holder(self: &Arc<Self>, holder: EndpointId, request: Request) {
         let inner = self.clone();
         n0_future::task::spawn(async move {
-            let request = Request::HoldCancel { root, for_device };
-            if let Err(e) = inner.ask(holder, &request).await {
-                log::debug!("a holder missed a cancel: {e}");
+            for wait in [1, 2, 4, 8] {
+                match inner.ask(holder, &request).await {
+                    Ok(_) => return,
+                    Err(e) => log::debug!("a holder missed {request:?}: {e}"),
+                }
+                n0_future::time::sleep(Duration::from_secs(wait)).await;
             }
+            let _ = inner.ask(holder, &request).await;
         });
     }
 }
