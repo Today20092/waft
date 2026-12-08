@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Keeps Waft reachable while it is in the background: Contacts can find it and
@@ -149,12 +150,28 @@ class PresenceService : Service() {
     const val EXTRA_TRANSFER = "transfer"
     const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
 
+    /** A `startForegroundService` whose `onStartCommand` hasn't run yet. */
+    @Volatile private var starting = false
+
     /**
-     * A `startForegroundService` whose `onStartCommand` hasn't run yet. Stopping the service
-     * then makes Android kill the app (ForegroundServiceDidNotStartInTimeException), so
-     * the plugin sends the stop as an intent instead.
+     * The only way to start or stop this service (`scripts/check-android-services.mjs`).
+     * Stopping it while a start is pending makes Android kill the app
+     * (ForegroundServiceDidNotStartInTimeException), so that stop goes to the service as
+     * an intent and it stops itself. Throws when Android refuses a start from the background.
      */
-    @Volatile var starting = false
+    fun set(context: Context, presence: Boolean, transfer: Boolean) {
+      val intent = Intent(context, PresenceService::class.java)
+        .putExtra(EXTRA_PRESENCE, presence)
+        .putExtra(EXTRA_TRANSFER, transfer)
+      when {
+        presence || transfer -> {
+          starting = true
+          ContextCompat.startForegroundService(context, intent)
+        }
+        starting -> ContextCompat.startForegroundService(context, intent)
+        else -> context.stopService(intent)
+      }
+    }
 
     private class Progress(val title: String, val body: String, val done: Long, val total: Long)
 
