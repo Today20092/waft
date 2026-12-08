@@ -205,9 +205,7 @@ impl Inner {
         let mut events = self.events.subscribe();
         let mut offered = std::collections::HashSet::new();
         let mut legs = n0_future::FuturesUnordered::new();
-        let mut ended = Err(End::Unreachable(CoreError::network(
-            "none of their devices is online",
-        )));
+        let mut ended: Option<Ended> = None;
         loop {
             if race.winner().is_none() {
                 for (i, device) in devices.iter().enumerate() {
@@ -233,7 +231,11 @@ impl Inner {
                 }
             }
             if legs.is_empty() {
-                return ended;
+                return ended.unwrap_or_else(|| {
+                    Err(End::Unreachable(CoreError::network(
+                        "none of their devices is online",
+                    )))
+                });
             }
             tokio::select! {
                 Some((peer, end)) = legs.next() => {
@@ -246,15 +248,18 @@ impl Inner {
                         .await;
                         return end;
                     }
-                    // Without a winner, a failure says more than a device's
-                    // refusal, and that more than an unreachable device.
+                    // Done with this device: blocking it no longer touches the send.
+                    self.transfers.remove_peer(id, &peer.to_string());
+                    // Without a winner, a failure says most; an unreachable
+                    // device next, so the Outbox keeps the send for it, over a
+                    // busy device's refusal.
                     let rank = |e: &Ended| match e {
                         Err(End::Failed(_)) => 2,
-                        Ok(End::Declined) => 1,
+                        Err(End::Unreachable(_)) => 1,
                         _ => 0,
                     };
-                    if race.winner().is_none() && rank(&end) >= rank(&ended) {
-                        ended = end;
+                    if race.winner().is_none() && ended.as_ref().is_none_or(|e| rank(&end) >= rank(e)) {
+                        ended = Some(end);
                     }
                 }
                 event = events.recv() => {

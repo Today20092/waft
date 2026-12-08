@@ -531,6 +531,15 @@ impl Transfers {
         }
     }
 
+    /// That device's part of a send to a person ended without taking it.
+    pub(crate) fn remove_peer(&self, id: &TransferId, peer: &str) {
+        if let Some(r) = lock(&self.running).get_mut(id)
+            && let Some(i) = r.peers.iter().position(|p| p == peer)
+        {
+            r.peers.remove(i);
+        }
+    }
+
     /// Cancels every transfer with `peer` (block, forget).
     pub(crate) fn cancel_with(&self, peer: EndpointId) {
         let peer = peer.to_string();
