@@ -145,7 +145,7 @@ export const en = {
 		'Nothing to paste. Copy the link or code first.',
 	'receiveScreen.placeholder': 'Paste a link or code',
 	'receiveScreen.arrive':
-		'Files from your contacts and nearby devices arrive on their own. Someone gave you a link or code? Paste it here.',
+		'Files from your contacts and nearby devices arrive on their own. Got a link or code? Paste it here.',
 	'receiveScreen.receive': 'Receive',
 	'receiveScreen.askTitle': 'Ask for files',
 	'receiveScreen.askBody':
