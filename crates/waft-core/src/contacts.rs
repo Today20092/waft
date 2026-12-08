@@ -613,27 +613,33 @@ impl Inner {
         let links = self.contacts.live_links();
         log::debug!("telling {} online contacts the new profile", links.len());
         for conn in links {
-            let inner = self.clone();
-            n0_future::task::spawn(async move {
-                let hello = Request::Hello(inner.contact_profile());
-                if let Err(e) = inner.ask_profile(&conn, &hello).await {
-                    log::debug!("a contact missed the new profile: {e}");
-                }
-            });
+            self.tell_profile(conn, None);
         }
     }
 
     /// A setting changed after our profile went out on `conn` but before the
     /// link was kept, so `announce_to_contacts` couldn't see it: say it again.
     fn resend_if_changed(self: &Arc<Self>, conn: Connection, sent: Profile) {
-        let now = self.contact_profile();
-        if now == sent {
-            return;
-        }
+        self.tell_profile(conn, Some(sent));
+    }
+
+    /// Sends this device's profile on `conn` (unless it is still `sent`),
+    /// then again while it changed meanwhile: two quick changes go as two
+    /// Hellos that can arrive out of order, and the last one must be current.
+    fn tell_profile(self: &Arc<Self>, conn: Connection, mut sent: Option<Profile>) {
         let inner = self.clone();
         n0_future::task::spawn(async move {
-            if let Err(e) = inner.ask_profile(&conn, &Request::Hello(now)).await {
-                log::debug!("a contact missed the new profile: {e}");
+            // A few rounds settle any burst of changes; a later change starts its own.
+            for _ in 0..3 {
+                let now = inner.contact_profile();
+                if sent.as_ref() == Some(&now) {
+                    return;
+                }
+                if let Err(e) = inner.ask_profile(&conn, &Request::Hello(now.clone())).await {
+                    log::debug!("a contact missed the new profile: {e}");
+                    return;
+                }
+                sent = Some(now);
             }
         });
     }
