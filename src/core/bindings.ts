@@ -17,6 +17,7 @@ export const commands = {
 	createInviteLink: (options?: InvokeOptions) => typedError<InviteLink, CoreError>(__TAURI_INVOKE("create_invite_link", undefined, options)),
 	createRequestLink: (options?: InvokeOptions) => typedError<RequestLink, CoreError>(__TAURI_INVOKE("create_request_link", undefined, options)),
 	requestLink: (options?: InvokeOptions) => __TAURI_INVOKE<RequestLink | null>("request_link", undefined, options),
+	stopRequestLink: (options?: InvokeOptions) => __TAURI_INVOKE<void>("stop_request_link", undefined, options),
 	renameContact: (id: ContactId, name: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("rename_contact", { id, name }, options)),
 	clearContactNickname: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_contact_nickname", { id }, options)),
 	setContactSaveDir: (id: ContactId, dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_save_dir", { id, dir }, options)),

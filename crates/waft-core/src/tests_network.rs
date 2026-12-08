@@ -1122,7 +1122,7 @@ async fn a_stranger_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_link_takes_a_strangers_files_until_it_expires() {
+async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
     let a = Device::start("Alpha").await;
     let mut stranger = Device::start("Stranger").await;
     // Even hidden from Nearby: the link is the permission.
@@ -1185,8 +1185,27 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires() {
     );
     assert_eq!(a.core.history().len(), 1);
     // The dead link isn't shown again; the first one still works.
-    assert_eq!(a.core.request_link(), Some(link));
+    assert_eq!(a.core.request_link(), Some(link.clone()));
     assert!(a.core.contacts().is_empty());
+
+    // Until it's stopped by hand.
+    a.core.stop_request_link();
+    assert_eq!(a.core.request_link(), None);
+    let sent = stranger
+        .core
+        .send_one(
+            vec![stranger.file("after.txt", b"after")],
+            Recipient::Request { link: link.url },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        stranger.finished(&sent).await,
+        TransferOutcome::Failed {
+            error: CoreError::LinkExpired
+        }
+    );
+    assert_eq!(a.core.history().len(), 1);
 
     a.core.shutdown().await;
     stranger.core.shutdown().await;

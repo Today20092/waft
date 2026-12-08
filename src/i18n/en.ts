@@ -61,7 +61,7 @@ export const en = {
 	'sendScreen.newCode': 'New code',
 	'sendScreen.codeWrong':
 		'Someone typed a wrong code. Codes work once, so make a new code.',
-	'shareLink.expires': 'Expires {time}',
+	'shareLink.expires': 'Works until {time}',
 	'shareLink.copy': 'Copy',
 	'shareLink.share': 'Share link',
 	'shareLink.copyFailed': "Couldn't copy",
@@ -153,7 +153,8 @@ export const en = {
 		'Make a link for someone without Waft. They open it, pick files and send them straight to this device.',
 	'receiveScreen.askButton': 'Make a link',
 	'receiveScreen.askNote':
-		'Anyone with this link can send you files without asking, until it expires. Keep Waft open until they have: the link stops if Waft closes.',
+		'Anyone with it can send you files without asking. Keep Waft open until they have: the link stops if Waft closes.',
+	'receiveScreen.stopLink': 'Stop link',
 	'receiveScreen.receiving': 'Receiving',
 	'receiveScreen.received': 'Received',
 	'receiveScreen.stopped': 'Stopped',

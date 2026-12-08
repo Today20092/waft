@@ -1,4 +1,8 @@
-import { ClipboardTextIcon, LinkIcon } from '@phosphor-icons/react'
+import {
+	ClipboardTextIcon,
+	LinkBreakIcon,
+	LinkIcon,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
@@ -96,6 +100,17 @@ export function ReceivePage() {
 			setError(errorMessage(e))
 		} finally {
 			setAsking(false)
+		}
+	}
+	const askButton = useRef<HTMLButtonElement>(null)
+	const stopAsking = async () => {
+		try {
+			await client.stopRequestLink()
+			setAsked(undefined)
+			// The Stop button goes away; keep focus where the next step is.
+			requestAnimationFrame(() => askButton.current?.focus())
+		} catch (e) {
+			setError(errorMessage(e))
 		}
 	}
 
@@ -289,18 +304,30 @@ export function ReceivePage() {
 					<section className="mt-2 flex flex-col gap-3 border-border border-t pt-6">
 						<h2 className="font-semibold">{t('receiveScreen.askTitle')}</h2>
 						{asked ? (
-							<ShareLink
-								url={asked.url}
-								onShare={share ? () => share(asked.url) : undefined}
-								expiresAtMs={asked.expiresAtMs}
-								note={t('receiveScreen.askNote')}
-							/>
+							<>
+								<ShareLink
+									url={asked.url}
+									onShare={share ? () => share(asked.url) : undefined}
+									expiresAtMs={asked.expiresAtMs}
+									note={t('receiveScreen.askNote')}
+								/>
+								<Button
+									size="lg"
+									variant="outline"
+									className="rounded-full"
+									onClick={() => void stopAsking()}
+								>
+									<LinkBreakIcon />
+									{t('receiveScreen.stopLink')}
+								</Button>
+							</>
 						) : (
 							<>
 								<p className="text-muted-foreground text-sm">
 									{t('receiveScreen.askBody')}
 								</p>
 								<Button
+									ref={askButton}
 									size="lg"
 									variant="secondary"
 									className="rounded-full"
