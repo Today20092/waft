@@ -2164,6 +2164,8 @@ impl Inner {
                                     sender,
                                 )
                                 .await?;
+                            // Its last write lands first, so the record goes for good.
+                            drop(keeping);
                             self.kept.remove(root, folder.as_deref());
                             if here.iter().all(Option::is_some) {
                                 self.history.mark_already_here(id);
@@ -2680,17 +2682,6 @@ fn parse_link(link: &str) -> Result<BlobTicket> {
         return Err(not_a_link());
     }
     Ok(ticket)
-}
-
-/// Whether `rel` under `dir` passes through a symbolic link or junction, which
-/// could send a received file somewhere outside the download folder.
-#[cfg(not(target_family = "wasm"))]
-fn through_link(dir: &std::path::Path, rel: &std::path::Path) -> bool {
-    let mut path = dir.to_path_buf();
-    rel.components().any(|part| {
-        path.push(part);
-        std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
-    })
 }
 
 #[cfg(test)]
@@ -3227,20 +3218,6 @@ mod tests {
     #[test]
     fn ids_are_unique() {
         assert_ne!(TransferId::random(), TransferId::random());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn exports_do_not_follow_links() {
-        let outside = tempfile::tempdir().unwrap();
-        let downloads = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), downloads.path().join("docs")).unwrap();
-        let rel = std::path::Path::new("docs/a.txt");
-        assert!(through_link(downloads.path(), rel));
-        assert!(!through_link(
-            downloads.path(),
-            std::path::Path::new("other/a.txt")
-        ));
     }
 
     #[test]

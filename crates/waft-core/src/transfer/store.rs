@@ -50,15 +50,26 @@ impl Leases {
         }
     }
 
+    /// Entries to delete together once the returned guard drops.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn retiring(&self, blobs: &Blobs) -> Retiring {
+        Retiring {
+            leases: self.clone(),
+            blobs: blobs.clone(),
+            hashes: Mutex::default(),
+        }
+    }
+
     /// Saves a finished blob to `target`, moving the store's data file there
     /// where it can (no second copy on disk), else copying it. Either way the
-    /// entry goes afterwards: at once, or when its last lease drops.
+    /// entry goes afterwards, with the rest `retiring` holds.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn move_out(
         &self,
         blobs: &Blobs,
         hash: Hash,
         target: &std::path::Path,
+        retiring: &Retiring,
     ) -> Result<()> {
         use iroh_blobs::api::blobs::{ExportMode, ExportOptions};
         let export = |mode| {
@@ -85,24 +96,64 @@ impl Leases {
         }
         // The entry would point at the user's file, which they may move or edit
         // before the same content arrives again (the store never deletes External files).
-        self.retire(blobs, hash).await;
+        retiring.add(hash);
         Ok(())
     }
+}
 
-    /// Deletes an entry nothing needs any more: at once, or when its last
-    /// lease drops.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) async fn retire(&self, blobs: &Blobs, hash: Hash) {
-        let leased = match lock(&self.0).get_mut(&hash) {
-            Some(held) => {
-                held.doomed = true;
-                true
-            }
-            None => false,
-        };
-        if !leased {
-            delete(blobs, vec![hash]).await;
+/// Entries nothing needs any more, deleted when this drops: at once, in one
+/// call (one per file made a big folder's save wait on thousands, #413), or
+/// each when its last lease drops. A save cut off still retires what it moved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct Retiring {
+    leases: Leases,
+    blobs: Blobs,
+    hashes: Mutex<Vec<Hash>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Retiring {
+    pub(crate) fn add(&self, hash: Hash) {
+        lock(&self.hashes).push(hash);
+    }
+
+    /// Retires them now, waiting for the delete.
+    pub(crate) async fn finish(self) {
+        let loose = self.take_loose();
+        if !loose.is_empty() {
+            delete(&self.blobs, loose).await;
         }
+    }
+
+    /// Dooms the leased ones; takes out those no lease holds, which go now.
+    fn take_loose(&self) -> Vec<Hash> {
+        let hashes = std::mem::take(&mut *lock(&self.hashes));
+        let mut map = lock(&self.leases.0);
+        hashes
+            .into_iter()
+            .filter(|hash| match map.get_mut(hash) {
+                Some(held) => {
+                    held.doomed = true;
+                    false
+                }
+                None => true,
+            })
+            .collect()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for Retiring {
+    fn drop(&mut self) {
+        let loose = self.take_loose();
+        if loose.is_empty() {
+            return;
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let blobs = self.blobs.clone();
+        n0_future::task::spawn(async move { delete(&blobs, loose).await });
     }
 }
 
@@ -352,7 +403,12 @@ mod tests {
         // Another holder (a send of the same content) keeps it past the save.
         let mut sending = leases.lease(&store);
         sending.add(store.add_bytes(body.clone()).temp_tag().await.unwrap());
-        leases.move_out(&store, hash, &target).await.unwrap();
+        let retiring = leases.retiring(&store);
+        leases
+            .move_out(&store, hash, &target, &retiring)
+            .await
+            .unwrap();
+        retiring.finish().await;
         assert_eq!(std::fs::read(&target).unwrap(), body);
         drop(received);
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -363,7 +419,14 @@ mod tests {
         // Nobody holds it: it goes as soon as it is saved.
         let again = out.path().join("again.bin");
         let tag = store.add_bytes(body.clone()).temp_tag().await.unwrap();
-        leases.move_out(&store, tag.hash(), &again).await.unwrap();
+        let retiring = leases.retiring(&store);
+        leases
+            .move_out(&store, tag.hash(), &again, &retiring)
+            .await
+            .unwrap();
+        // Still there until the save ends, then all go in one delete.
+        assert!(store.blobs().has(hash).await.unwrap());
+        retiring.finish().await;
         assert!(!store.blobs().has(hash).await.unwrap());
         assert_eq!(std::fs::read(&again).unwrap(), body);
     }

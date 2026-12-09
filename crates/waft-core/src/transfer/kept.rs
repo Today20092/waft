@@ -140,24 +140,61 @@ impl Drop for Claim<'_> {
     }
 }
 
+/// How often a streamed receive's progress is written at most: once a file,
+/// thousands of small files rewrote the record thousands of times (#413).
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// A streamed receive that may be cut off: what it has written so far,
-/// recorded as it goes so even a crash leaves the record right.
+/// recorded as it goes. A crash loses at most [`SAVE_EVERY`] of progress
+/// (those files arrive again), never a record that names a published file.
 pub(crate) struct Keeping<'a> {
     all: &'a KeptReceives,
     pub(crate) now: Kept,
+    /// The part the stored record names, and when it was last written.
+    written_part: Option<String>,
+    written_at: n0_future::time::Instant,
+    unsaved: bool,
 }
 
 impl<'a> Keeping<'a> {
     pub(crate) fn new(all: &'a KeptReceives, mut now: Kept) -> Self {
         now.touched = now_ms();
         all.put(&now);
-        Self { all, now }
+        Self {
+            all,
+            written_part: now.part.clone(),
+            now,
+            written_at: n0_future::time::Instant::now(),
+            unsaved: false,
+        }
     }
 
     pub(crate) fn update(&mut self, change: impl FnOnce(&mut Kept)) {
         change(&mut self.now);
         self.now.touched = now_ms();
+        self.unsaved = true;
+        // A part the record names is forgotten on disk at once: its file is
+        // published next, and a sweep must never delete a published file.
+        let forgets = self.written_part.is_some() && self.written_part != self.now.part;
+        if forgets || self.written_at.elapsed() >= SAVE_EVERY {
+            self.write();
+        }
+    }
+
+    fn write(&mut self) {
         self.all.put(&self.now);
+        self.written_part = self.now.part.clone();
+        self.written_at = n0_future::time::Instant::now();
+        self.unsaved = false;
+    }
+}
+
+/// Writes what is left when the receive ends, finished, failed or cancelled.
+impl Drop for Keeping<'_> {
+    fn drop(&mut self) {
+        if self.unsaved {
+            self.write();
+        }
     }
 }
 
@@ -171,8 +208,19 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::default());
         let (root, folder) = (Hash::new(b"root"), Some("content://tree/x".to_owned()));
         let kept = KeptReceives::load(storage.clone());
-        let mut keeping = Keeping::new(&kept, Kept::new(root, folder.clone(), vec!["a".into()]));
+        let stored = || {
+            let found = KeptReceives::load(storage.clone()).find(root, folder.as_deref());
+            found.map(|k| (k.part, k.saved)).unwrap()
+        };
+        let mut first = Kept::new(root, folder.clone(), vec!["a".into()]);
+        first.part = Some("old".into());
+        let mut keeping = Keeping::new(&kept, first);
+        keeping.update(|k| k.saved = 1);
+        assert_eq!(stored(), (Some("old".into()), 0), "progress waits a moment");
+        keeping.update(|k| k.part = None);
+        assert_eq!(stored(), (None, 1), "a forgotten part is written at once");
         keeping.update(|k| k.part = Some("part".into()));
+        drop(keeping);
 
         let again = KeptReceives::load(storage.clone());
         let found = again.find(root, folder.as_deref()).unwrap();
