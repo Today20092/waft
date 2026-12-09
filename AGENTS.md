@@ -55,7 +55,7 @@ Cargo never deletes old builds. Each checkout builds its own copy of the workspa
 
 `pnpm install` turns on `.githooks/pre-push`, which runs `pnpm check:changed` (lint, typecheck and tests for what your branch changed) and `cargo fmt --all --check`; run it yourself before pushing. A red hook is a red CI run caught early: fix it, then push. `pnpm check:all` runs everything CI does (bar the phone builds); run it before calling a change done.
 
-- Rust: `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
+- Rust: CI runs the tests with cargo-nextest (`.config/nextest.toml`), which retries a failing test twice and marks it FLAKY; a FLAKY test is a bug to fix. Locally, `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Browser core: `cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings` (test dependencies don't build for wasm, so no `--all-targets`). ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/llvm-ar.exe"`.
 - Browser build: `pnpm build:wasm` (or `pnpm build:web`) needs `wasm-bindgen` CLI **0.2.130**, matching the crate: `export WASM_BINDGEN=C:/Users/User/.cache/waft-tools/bin/wasm-bindgen.exe`. Delete `public/wasm` afterwards; it is build output.
 - Licence check: `pnpm check:all` runs `cargo deny check licenses`, so install cargo-deny once: `cargo install cargo-deny --locked`.
@@ -66,7 +66,7 @@ Cargo never deletes old builds. Each checkout builds its own copy of the workspa
 ## Android, iOS and releases
 
 - Building, installing, signing or testing on a phone: read `docs/android.md`, and use `scripts/android-debug.sh` (its `shot` step takes small screenshots).
-- Building or testing the iOS app: read `docs/ios.md`. There is no Mac: CI's `iOS` workflow builds for the Simulator with `scripts/ios-sim.sh` and uploads screenshots.
+- Building or testing the iOS app: read `docs/ios.md`. There is no Mac: CI's `iOS` workflow builds for the Simulator with `scripts/ios-sim.sh` and uploads screenshots. It runs on `main`, not on PRs (bar iOS-only files); run it on a branch with `gh workflow run ios.yml --ref <branch>`.
 - Changing the version, the release workflow or the desktop updater: read `docs/releasing.md`. The version changes only through `node scripts/release.mjs set <version>`.
 - Updating iroh, `iroh-blobs`, `swarm-discovery` or any `iroh-*` crate (or answering the weekly "iroh updates available" issue): read `docs/updating-iroh.md`.
 

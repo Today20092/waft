@@ -30,6 +30,8 @@ jobs:
         with:
           # The first Rust build takes ~13 minutes; keep it even when a later step fails.
           cache-on-failure: true
+          # A run by hand on a PR branch reads main's cache without replacing it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - name: Boot a Simulator, and idb to tap in it
         run: |

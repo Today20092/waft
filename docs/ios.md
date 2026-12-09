@@ -1,6 +1,6 @@
 # iOS
 
-Read this before building, running or changing the iOS app. App ID `app.usewaft.ios`; the Xcode project is `src-tauri/gen/apple`. Nobody on the team has a Mac or an iPhone yet, so the app is built and run on GitHub's macOS runners: the `iOS` workflow (`.github/workflows/ios.yml`, part of CI) builds for the iOS Simulator, launches the app and uploads screenshots and the app's log as the `ios-simulator` artifact.
+Read this before building, running or changing the iOS app. App ID `app.usewaft.ios`; the Xcode project is `src-tauri/gen/apple`. Nobody on the team has a Mac or an iPhone yet, so the app is built and run on GitHub's macOS runners: the `iOS` workflow (`.github/workflows/ios.yml`) builds for the iOS Simulator, launches the app and uploads screenshots and the app's log as the `ios-simulator` artifact. It takes about 36 minutes, so CI runs it on pushes to `main` that change the app, and on a PR only when it changes iOS-only files (`src-tauri/gen/apple`, `src-tauri/ios`, the iOS config, `scripts/ios*`). To run it on a PR branch: `gh workflow run ios.yml --ref <branch>`.
 
 ## Setup (on a Mac)
 
