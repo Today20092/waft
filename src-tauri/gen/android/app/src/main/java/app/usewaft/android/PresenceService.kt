@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Keeps Waft reachable while it is in the background: Contacts can find it and
@@ -49,6 +50,13 @@ class PresenceService : Service() {
     transferring = transfer
     if (!transfer) progress = null
     notification = if (transfer) progressNotification(this) else readyNotification()
+    if (!presence && !transfer) {
+      // A stop sent while a start was pending (a send that fails at once): Android still
+      // expects startForeground from that start, so make the call, then stop.
+      val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    }
+    starting = false
     if (!startAs(presence, transfer)) return START_NOT_STICKY
     if (transfer) holdTransferLocks() else releaseTransferLocks()
 
@@ -141,6 +149,29 @@ class PresenceService : Service() {
     const val EXTRA_PRESENCE = "presence"
     const val EXTRA_TRANSFER = "transfer"
     const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
+
+    /** A `startForegroundService` whose `onStartCommand` hasn't run yet. */
+    @Volatile private var starting = false
+
+    /**
+     * The only way to start or stop this service (`scripts/check-android-services.mjs`).
+     * Stopping it while a start is pending makes Android kill the app
+     * (ForegroundServiceDidNotStartInTimeException), so that stop goes to the service as
+     * an intent and it stops itself. Throws when Android refuses a start from the background.
+     */
+    fun set(context: Context, presence: Boolean, transfer: Boolean) {
+      val intent = Intent(context, PresenceService::class.java)
+        .putExtra(EXTRA_PRESENCE, presence)
+        .putExtra(EXTRA_TRANSFER, transfer)
+      when {
+        presence || transfer -> {
+          starting = true
+          ContextCompat.startForegroundService(context, intent)
+        }
+        starting -> ContextCompat.startForegroundService(context, intent)
+        else -> context.stopService(intent)
+      }
+    }
 
     private class Progress(val title: String, val body: String, val done: Long, val total: Long)
 

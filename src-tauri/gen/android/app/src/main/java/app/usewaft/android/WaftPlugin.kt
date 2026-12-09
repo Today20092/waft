@@ -995,17 +995,14 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
-    val intent = Intent(activity, PresenceService::class.java)
-      .putExtra(PresenceService.EXTRA_PRESENCE, args.active)
-      .putExtra(PresenceService.EXTRA_TRANSFER, args.transfer)
     pendingService = null
     PresenceService.remember(activity, args.active)
     try {
-      if (args.active || args.transfer) ContextCompat.startForegroundService(activity, intent) else activity.stopService(intent)
+      PresenceService.set(activity, args.active, args.transfer)
       invoke.resolve()
     } catch (e: Exception) {
       // Android 12+ refuses to start one from the background: retried on resume.
-      pendingService = intent
+      pendingService = args
       invoke.reject(e.message ?: "background service refused")
     }
   }
@@ -1019,7 +1016,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   /// A service start Android refused while the app was in the background.
-  private var pendingService: Intent? = null
+  private var pendingService: ActiveArgs? = null
 
   override fun onPause(activity: AppCompatActivity) {
     super.onPause(activity)
@@ -1039,12 +1036,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }
     // The system theme may have flipped while away ("system" follows it).
     applyTheme()
-    val intent = pendingService ?: return
+    val args = pendingService ?: return
     pendingService = null
     try {
-      ContextCompat.startForegroundService(activity, intent)
+      PresenceService.set(activity, args.active, args.transfer)
     } catch (e: Exception) {
-      pendingService = intent
+      pendingService = args
     }
   }
 
