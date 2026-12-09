@@ -26,7 +26,7 @@ use crate::event::CoreEvent;
 use crate::held::{self, HeldFor, HeldSend, Which};
 use crate::outbox::Backoff;
 use crate::platform::lock;
-use crate::transfer::Withdrawn;
+use crate::transfer::{HandOff, HoldAsk, Withdrawn};
 use crate::wire::{self, HeldOutcome, HoldMsg, Receipt, Reply, Request};
 use crate::{Inner, net};
 
@@ -98,11 +98,19 @@ impl Inner {
     ) {
         let _work = HoldWork::start(self);
         let peer = conn.remote_id();
-        let from = peer.to_string();
+        // The send's sender, also when another own holder hands it on (#322).
+        let sender = msg.sealed.sender();
+        let from = sender.to_string();
+        let relay = sender != peer;
         let group = match (msg.root.parse::<Hash>(), net::parse_id(&msg.for_device)) {
             // Only the sender's own send, from the device it says it is.
-            (Ok(_), Ok(_)) if msg.addr.id == peer && msg.sealed.sender() == peer => {
+            (Ok(_), Ok(_)) if msg.addr.id == peer && !relay => {
                 self.may_hold(&from, &msg.for_device)
+            }
+            // Or the copy an own holder makes of a send for this group; a
+            // contact's desktop never gets one.
+            (Ok(_), Ok(_)) if msg.addr.id == peer && self.group.is_member(&peer.to_string()) => {
+                (self.may_hold(&from, &msg.for_device)).filter(|g| *g == HeldFor::MyDevices)
             }
             _ => None,
         };
@@ -122,7 +130,7 @@ impl Inner {
             self.held
                 .admit(
                     msg.root.clone(),
-                    from,
+                    from.clone(),
                     msg.for_device.clone(),
                     msg.size,
                     group,
@@ -138,11 +146,16 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
             return;
         }
+        // Listed before the pull, so this copy is never copied on.
+        if relay {
+            let copy = vec![peer.to_string()];
+            self.held
+                .set_copies(&msg.root, &msg.for_device, &from, copy);
+        }
         if let Some(push) = msg.push.clone().filter(|p| wire::valid_push_id(p)) {
             self.held.set_push(&msg.root, &msg.for_device, push);
         }
         if msg.standby {
-            let from = peer.to_string();
             self.held
                 .set_standby(&msg.root, &msg.for_device, &from, true);
         }
@@ -184,14 +197,15 @@ impl Inner {
         for_device: String,
         mut send: SendStream,
     ) {
-        let theirs = self.held.list().iter().any(|h| {
+        let theirs = self.held.list().into_iter().find(|h| {
             h.id == root
                 && h.for_device == for_device
                 && h.from_device == conn.remote_id().to_string()
         });
-        if theirs {
+        if let Some(held) = theirs {
             self.held.mark_cancelled(&root, &for_device);
             let _ = self.held.end(Which::For(&root, &for_device), None).await;
+            self.held.tell_copies(&held);
         }
         let _ = wire::write(&mut send, &Reply::Done).await;
     }
@@ -230,7 +244,21 @@ impl Inner {
             .into_iter()
             .find(|h| h.id == root && h.for_device == for_device && h.copies.contains(&holder));
         if copy.is_some() {
-            let _ = self.held.end(Which::For(&root, &for_device), None).await;
+            let which = Which::For(&root, &for_device);
+            // Only a cancel makes a copy say "removed" (#322): end it quietly.
+            if outcome == HeldOutcome::Removed {
+                self.held.mark_cancelled(&root, &for_device);
+            }
+            // A copy this holder made that its sender hasn't heard of yet:
+            // the sender can't close the send on the other holder's word, so
+            // this holder tells it the end.
+            let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
+            let tell = last && self.held.take_copy_notice(&root, &for_device); // The sender settles "delivered" only on the recipient's receipt (#321).
+            let _ = if tell && outcome == HeldOutcome::Delivered {
+                self.held.end_delivered(which, receipt.clone()).await
+            } else {
+                self.held.end(which, tell.then_some(outcome)).await
+            };
         }
         let reply = if self.settle_held(&holder, &root, &for_device, outcome, receipt) {
             Reply::Done
@@ -363,6 +391,55 @@ impl Inner {
         wire::read(&mut recv).await
     }
 
+    /// Hands `held`, kept only here, to `to`, another own holder, which pulls
+    /// it from here (#322). The sender hears of the copy on its next contact.
+    pub(crate) async fn copy_to_holder(&self, held: &HeldSend, to: EndpointId) -> Result<HandOff> {
+        let (id, for_device) = (&held.id, &held.for_device);
+        let (Ok(root), Some(sealed)) = (id.parse::<Hash>(), self.held.header(id, for_device))
+        else {
+            return Ok(HandOff::Refused);
+        };
+        let ask = HoldAsk {
+            also: self
+                .held
+                .devices(id, for_device)
+                .into_iter()
+                .skip(1)
+                .collect(),
+            push: self.held.push(id, for_device),
+            standby: false,
+        };
+        let target = net::parse_id(for_device)?;
+        let answer = (self.hold_at(to, (root, held.size, sealed), target, ask, |_| {})).await?;
+        // Cancelled or delivered here during the copy: the new copy goes too.
+        if answer == HandOff::Held && !self.held.copied(id, for_device, to.to_string()) {
+            let copies = vec![to.to_string()];
+            self.held.tell_copies(&HeldSend {
+                copies,
+                ..held.clone()
+            });
+        }
+        Ok(answer)
+    }
+
+    /// Tells a send's sender of the copy this holder made; any answer will
+    /// do, since an older sender can't take it.
+    async fn send_copy_notice(&self, notice: held::CopyNotice) -> bool {
+        let request = Request::HoldCopies {
+            root: notice.root.clone(),
+            for_device: notice.for_device.clone(),
+            copies: vec![notice.copy.clone()],
+        };
+        let heard = match net::parse_id(&notice.to) {
+            Ok(peer) => self.ask(peer, &request).await.is_ok(),
+            Err(_) => true,
+        };
+        if heard {
+            self.held.take_copy_notice(&notice.root, &notice.for_device);
+        }
+        heard
+    }
+
     async fn send_notice(&self, notice: held::Notice) -> bool {
         #[cfg(test)]
         if self.mute_notices.load(Ordering::SeqCst) {
@@ -405,6 +482,8 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
     let wakes: Arc<Mutex<Backoff<String>>> =
         Arc::new(Mutex::new(Backoff::new(WAKE_FIRST, WAKE_MAX)));
     let mut online: Vec<String> = Vec::new();
+    // Holders that were full or refused a copy of a send, by its copy key.
+    let skipped: Arc<Mutex<HashSet<(String, String)>>> = Arc::default();
     loop {
         tokio::select! {
             event = rx.recv() => match event {
@@ -438,7 +517,11 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         };
         let now = Instant::now();
         let mut jobs: Vec<(String, String, Job)> = Vec::new();
-        for held in this.held.list() {
+        let list = this.held.list();
+        lock(&skipped).retain(|(key, _)| {
+            (list.iter()).any(|h| *key == format!("copy {} {}", h.id, h.for_device))
+        });
+        for held in list {
             // Beside a direct offer: it waits while its sender is online, and
             // is offered once the sender has gone (closed Waft, out of reach).
             if this.held.standby(&held.id, &held.for_device) {
@@ -459,11 +542,39 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
                 .into_iter()
                 .find(|d| !offline(d))
                 .unwrap_or_else(|| held.for_device.clone());
-            jobs.push((key, device, Job::Deliver(held)));
+            jobs.push((key, device, Job::Deliver(held.clone())));
+            // Kept only here for its own group: one more own holder gets a
+            // copy (#322). A contact's desktop never copies.
+            let key = format!("copy {} {}", held.id, held.for_device);
+            let other = contacts.iter().find(|c| {
+                c.kind == ContactKind::MyDevice
+                    && c.holds
+                    && online.contains(&c.id.0)
+                    && ![&held.from_device, &held.for_device].contains(&&c.id.0)
+                    && !lock(&skipped).contains(&(key.clone(), c.id.0.clone()))
+            });
+            if held.group == HeldFor::MyDevices
+                && held.copies.is_empty()
+                && let Some(other) = other
+            {
+                jobs.push((key, other.id.0.clone(), Job::Copy(held)));
+            }
         }
+        let copy_notices = this.held.copy_notices();
         for notice in this.held.notices() {
+            // The sender hears of a copy before an end it would close on.
+            let same = |c: &held::CopyNotice| {
+                c.to == notice.to && c.root == notice.root && c.for_device == notice.for_device
+            };
+            if copy_notices.iter().any(same) {
+                continue;
+            }
             let key = format!("notice {} {} {}", notice.to, notice.root, notice.for_device);
             jobs.push((key, notice.to.clone(), Job::Notice(notice)));
+        }
+        for notice in copy_notices {
+            let key = format!("copied {} {}", notice.root, notice.for_device);
+            jobs.push((key, notice.to.clone(), Job::CopyNotice(notice)));
         }
         lock(&retry).retain(|key| jobs.iter().any(|(k, ..)| k == key));
         lock(&wakes).retain(|key| jobs.iter().any(|(k, ..)| k == key));
@@ -476,17 +587,24 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             if online.contains(&device) && !before.contains(&device) {
                 retry_at.forget(&key);
             }
+            // A copy waits one tick after the send arrived, so it doesn't
+            // race the sender's own second copy.
+            if matches!(job, Job::Copy(_)) && !retry_at.contains(&key) {
+                retry_at.failed(&key, now);
+                continue;
+            }
             if !retry_at.take(&key, now, false) {
                 continue;
             }
             drop(retry_at);
             lock(&busy).insert(key.clone());
-            let (this, busy, retry, wake, wakes) = (
+            let (this, busy, retry, wake, wakes, skipped) = (
                 this.clone(),
                 busy.clone(),
                 retry.clone(),
                 wake.clone(),
                 wakes.clone(),
+                skipped.clone(),
             );
             n0_future::task::spawn(async move {
                 let work = HoldWork::start(&this);
@@ -499,6 +617,25 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
                         done
                     }
                     Job::Notice(notice) => this.send_notice(notice).await,
+                    Job::CopyNotice(notice) => this.send_copy_notice(notice).await,
+                    Job::Copy(held) => {
+                        let copied = match net::parse_id(&device) {
+                            Ok(to) => this.copy_to_holder(&held, to).await,
+                            Err(e) => Err(e),
+                        };
+                        match copied {
+                            Ok(HandOff::Held) => true,
+                            // Full or refusing: skipped without a note.
+                            Ok(_) => {
+                                lock(&skipped).insert((key.clone(), device.clone()));
+                                true
+                            }
+                            Err(e) => {
+                                log::debug!("a held send wasn't copied: {e}");
+                                false
+                            }
+                        }
+                    }
                 };
                 let mut retry = lock(&retry);
                 if done {
@@ -546,4 +683,6 @@ fn wake_held(
 enum Job {
     Deliver(HeldSend),
     Notice(held::Notice),
+    Copy(HeldSend),
+    CopyNotice(held::CopyNotice),
 }
