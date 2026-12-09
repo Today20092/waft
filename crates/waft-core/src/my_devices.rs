@@ -21,8 +21,10 @@ use crate::wire::{self, Reply, Request};
 use crate::{DeviceKind, Inner, net, text};
 
 const KEY: &str = "my_devices";
+/// Set once this device has left a group: it still shares its (empty) list.
+const LEFT: &str = "my_devices_left";
 /// More devices than anyone owns; a longer list from a peer is cut here.
-const MAX_DEVICES: usize = 64;
+pub(crate) const MAX_DEVICES: usize = 64;
 
 /// One device in a contact's My devices, as they shared it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -89,6 +91,7 @@ pub(crate) fn merge(mine: &mut Vec<Entry>, theirs: Vec<Entry>, me: &str) -> bool
 pub(crate) struct Group {
     storage: Arc<dyn Storage>,
     entries: Mutex<Vec<Entry>>,
+    left: std::sync::atomic::AtomicBool,
 }
 
 impl Group {
@@ -110,9 +113,11 @@ impl Group {
             let _ = save_json(storage.as_ref(), KEY, &Vec::<Entry>::new());
             Vec::new()
         };
+        let left = load_json::<bool>(storage.as_ref(), LEFT).into();
         Self {
             storage,
             entries: Mutex::new(entries),
+            left,
         }
     }
 
@@ -122,6 +127,12 @@ impl Group {
 
     pub(crate) fn is_member(&self, id: &str) -> bool {
         lock(&self.entries).iter().any(|e| e.id == id && e.member)
+    }
+
+    /// In a group now or before: contacts hear its list, if only to clear
+    /// what it shared before.
+    fn shares(&self) -> bool {
+        !lock(&self.entries).is_empty() || self.left.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn knows(&self, id: &str) -> bool {
@@ -134,6 +145,10 @@ impl Group {
         let mut next = entries.clone();
         if !merge(&mut next, theirs, me) {
             return Ok(Vec::new());
+        }
+        if next.is_empty() {
+            save_json(self.storage.as_ref(), LEFT, &true)?;
+            self.left.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         save_json(self.storage.as_ref(), KEY, &next)?;
         // Changed or gone (a device that left forgets every entry).
@@ -283,6 +298,11 @@ impl Inner {
                     .update(&c.id, |c| c.kind = ContactKind::Person);
             }
         }
+        // This device was removed: what it holds for the group goes.
+        if self.group.entries().is_empty() {
+            let removed = Some(wire::HeldOutcome::Removed);
+            self.held.end_soon(crate::held::Which::MyDevices, removed);
+        }
         // A device removed from the group: what this device holds for it goes.
         for entry in self.group.entries() {
             if !entry.member && changed.contains(&entry.id) {
@@ -422,7 +442,7 @@ impl Inner {
             // A device never in a group has nothing to share: the receiver
             // drops the sender from the list, leaving it empty (#414). One
             // that left a group still sends, so contacts clear what it shared.
-            (ContactKind::Person, _) if !self.group.entries().is_empty() => {
+            (ContactKind::Person, _) if self.group.shares() => {
                 self.send_to(&contact.id, Request::SharedDevices(self.shared_devices()));
             }
             _ => {}

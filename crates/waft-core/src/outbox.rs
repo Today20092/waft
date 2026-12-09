@@ -662,6 +662,8 @@ impl Outbox {
             entry.waiting_since_ms = now_ms();
             if entry.state == OutboxState::Stale {
                 entry.state = OutboxState::Queued;
+                // "Files gone" or the like no longer holds once kept.
+                entry.note = None;
             }
             Ok(())
         })
@@ -922,7 +924,7 @@ impl Inner {
             if matches!(outcome, HeldOutcome::Delivered)
                 && let Some(entry) = cancel.entry
             {
-                self.delivered_before_cancel(&entry);
+                self.delivered_before_cancel(&entry, unverified);
             }
             return true;
         }
@@ -1052,14 +1054,19 @@ impl Inner {
     }
 
     /// A send the user cancelled had reached its recipient before the cancel
-    /// arrived: its History row says delivered.
-    fn delivered_before_cancel(&self, entry: &OutboxId) {
-        let Some(row) = self.history.get(&TransferId(entry.0.clone())) else {
+    /// arrived: its History row says delivered, `unverified` when only the
+    /// holder says so.
+    fn delivered_before_cancel(&self, entry: &OutboxId, unverified: bool) {
+        let id = TransferId(entry.0.clone());
+        let Some(row) = self.history.get(&id) else {
             return;
         };
         let Some(to) = row.recipients.into_iter().next() else {
             return;
         };
+        if unverified {
+            self.history.mark_unverified(&id);
+        }
         let outcome = TransferOutcome::Completed;
         self.record_held_end(entry.clone(), row.sources, to, true, outcome);
     }
@@ -1341,10 +1348,10 @@ impl Inner {
                 to.name
             ))
         } else {
-            waking.then(|| {
-                let name = &to.name;
-                format!("Held on {holder_name} · {holder_name} keeps waking {name}'s phone")
-            })
+            // The contact is the device: "Romeo", not "Romeo's phone", which
+            // a tablet or a closed desktop app isn't.
+            let name = &to.name;
+            waking.then(|| format!("Held on {holder_name} · {holder_name} keeps waking {name}"))
         };
         let state = OutboxState::Held {
             holder: ContactId(holder.to_string()),
@@ -1680,6 +1687,9 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
     let mut looked = Instant::now();
     // Who was online then, to tell who has come back since.
     let mut online: Vec<ContactId> = Vec::new();
+    // Who could hold a send then: whether right away, and whether online
+    // (`false`: only listed by a contact as its own holder).
+    let mut holders: Vec<(ContactId, bool, bool)> = Vec::new();
     // Imports for direct sends run beside the loop, one per entry, so reading a
     // big send never holds up the others (#416); each comes back here.
     let (imported_tx, mut imported_rx) =
@@ -1927,14 +1937,22 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         let right_away = contacts.iter().any(|c| {
             c.kind == ContactKind::MyDevice && c.holds && c.holds_now && c.online && !c.blocked
         });
-        // A holder that came online: the sends that waited for one go now,
-        // and a wait for a wake too once one takes sends right away (#416).
-        let new_holder = contacts.iter().any(|c| {
-            ((c.kind == ContactKind::MyDevice && c.holds)
-                || (c.kind == ContactKind::Person && c.holds_for_contacts))
-                && online.contains(&c.id)
-                && !online_before.contains(&c.id)
-        });
+        // A new holder: the sends that waited for one go now, and a wait for
+        // a wake too once one takes sends right away (#416). Coming online,
+        // turning holding or "right away" on, or a contact sharing its own
+        // holder all count (#438).
+        let holders_now = (contacts.iter())
+            .filter(|c| online.contains(&c.id))
+            .filter(|c| c.holds || (c.kind == ContactKind::Person && c.holds_for_contacts))
+            .map(|c| (c.id.clone(), c.holds_now, true))
+            .chain(
+                (contacts.iter().filter(|c| c.kind == ContactKind::Person))
+                    .flat_map(|c| c.devices.iter().filter(|d| d.holds))
+                    .map(|d| (d.id.clone(), false, false)),
+            )
+            .collect();
+        let holders_before = std::mem::replace(&mut holders, holders_now);
+        let new_holder = holders.iter().any(|h| !holders_before.contains(h));
         if new_holder {
             lock(&holds).retain(|id| !right_away && waited.contains(id));
         }

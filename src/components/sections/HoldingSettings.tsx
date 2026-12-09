@@ -227,7 +227,9 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 
 			<HeldList
 				holding={holding}
-				onDrop={(id) => client.dropHeld(id).then(reload, fail)}
+				onDrop={(id, forDevice) =>
+					client.dropHeld(id, forDevice).then(reload, fail)
+				}
 			/>
 			<ConfirmSheet
 				open={moveTo !== undefined}
@@ -249,7 +251,7 @@ function HeldList({
 	onDrop,
 }: {
 	holding: Holding
-	onDrop: (id: string) => void
+	onDrop: (id: string, forDevice: string) => void
 }) {
 	const { t } = useTranslation()
 	const { data: contacts } = useContacts()
@@ -292,7 +294,7 @@ function HeldList({
 									variant="outline"
 									className="rounded-full"
 									aria-label={t('holding.dropLabel', who)}
-									onClick={() => onDrop(h.id)}
+									onClick={() => onDrop(h.id, h.forDevice)}
 								>
 									{t('holding.drop')}
 								</Button>

@@ -5519,7 +5519,7 @@ async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
         .await;
     assert_eq!(
         note_of(&a.core).as_deref(),
-        Some("Held on Bravo · Bravo keeps waking Romeo's phone")
+        Some("Held on Bravo · Bravo keeps waking Romeo")
     );
     // The holder wakes Romeo too, and the sender stays awake only meanwhile.
     h.until(|_| {
@@ -5565,7 +5565,7 @@ async fn my_holder_that_takes_sends_right_away_skips_the_wake_wait() {
     assert!(matches!(&entry.state, OutboxState::Held { holder, .. } if *holder == h_id));
     assert_eq!(
         entry.note.as_deref(),
-        Some("Held on Bravo · Bravo keeps waking Romeo's phone")
+        Some("Held on Bravo · Bravo keeps waking Romeo")
     );
     assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
     for d in [a, h, r] {
@@ -6328,8 +6328,11 @@ async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
 
     // Dropped by the holder.
     let entry = send_held(&mut a, &b_id, "two.txt", b"2").await;
-    let id = h.core.holding().await.items[0].id.clone();
-    h.core.drop_held(id).await.unwrap();
+    let held = &h.core.holding().await.items[0];
+    (h.core
+        .drop_held(held.id.clone(), held.for_device.clone())
+        .await)
+        .unwrap();
     back_in_queue(&a, &entry).await;
     a.core.cancel_outbox(&entry.id).unwrap();
     h.until(held_here(0)).await;
@@ -6971,7 +6974,7 @@ async fn a_holder_copies_a_send_to_my_other_holder_that_comes_online_later() {
 
     // The first copy goes; Romeo gets the send from the second.
     let id = h1.core.inner.held.list()[0].id.clone();
-    h1.core.drop_held(id).await.unwrap();
+    h1.core.drop_held(id, r_id.0.clone()).await.unwrap();
     let mut r = r.restart().await;
     let got = r.incoming().await;
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
@@ -7086,7 +7089,7 @@ async fn a_holder_copies_once_and_skips_a_full_holder() {
     .await;
 
     // Room on Holder2 now: still two copies, none copied on.
-    let filler = held::Which::Id("filler");
+    let filler = held::Which::For("filler", "y");
     h2.core.inner.held.end(filler, None).await.unwrap();
     quiet_for(COPY_QUIET).await;
     assert!(h2.core.inner.held.list().is_empty(), "a copy is made once");
@@ -7231,19 +7234,26 @@ async fn a_lost_done_reply_still_holds_and_delivers_once() {
     r.core.shutdown().await;
     seen_offline(&a, &r_id).await;
 
-    h.core
-        .inner
-        .lose_hold_done
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    use std::sync::atomic::Ordering::SeqCst;
+    let hi = &h.core.inner;
+    hi.lose_hold_done.store(true, SeqCst);
+    // The retry's pull fails too: the whole copy from the first try stays (#438).
+    hi.fail_hold_retry.store(true, SeqCst);
     let body = b"done got lost";
-    send_held(&mut a, &r_id, "lost.txt", body).await;
-    assert!(
-        !h.core
-            .inner
-            .lose_hold_done
-            .load(std::sync::atomic::Ordering::SeqCst)
+    let sent = a.core.send(
+        vec![a.file("lost.txt", body)],
+        vec![Recipient::Contact { id: r_id.clone() }],
     );
-    assert_eq!(h.core.inner.held.list().len(), 1, "held twice");
+    sent.await.unwrap();
+    h.until(|core| core.inner.held.list().len() == 1 && !hi.lose_hold_done.load(SeqCst))
+        .await;
+    let first = hi.held.list();
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
+        .await;
+    assert!(!hi.fail_hold_retry.load(SeqCst), "the failed retry ran");
+    assert_eq!(hi.held.list(), first, "dropped and held again");
+    // A lagged UI catches up on held sends too.
+    assert!(h.core.snapshot().contains(&CoreEvent::Held(first)));
 
     let mut r = r.restart().await;
     let got = r.incoming().await;
@@ -7319,11 +7329,16 @@ async fn held_sends_move_to_another_folder() {
     assert_eq!(before.len(), 1);
 
     let folder = h.data_dir().join("elsewhere");
-    h.core
-        .move_held_dir(Some(folder.to_string_lossy().into_owned()))
-        .await
-        .unwrap();
+    let moved = h
+        .core
+        .move_held_dir(Some(folder.to_string_lossy().into_owned()));
+    assert!(moved.await.unwrap());
     let h = h.restart().await;
+    // The folder in use already: nothing moves, so the shell doesn't restart.
+    let again = h
+        .core
+        .move_held_dir(Some(folder.to_string_lossy().into_owned()));
+    assert!(!again.await.unwrap());
     let inner = &h.core.inner;
     assert_eq!(inner.node.store_dir, Some(folder.join(net::HELD_STORE)));
     let root: iroh_blobs::Hash = before[0].id.parse().unwrap();
@@ -7482,9 +7497,17 @@ async fn another_of_my_devices_can_take_a_held_send() {
     let (mut a, phone, h, laptop) = phone_laptop_and_holder().await;
     let phone_id = phone.id();
     send_held(&mut a, &phone_id, "either.txt", b"wherever you are").await;
+    // Renamed since it joined the group: the offer names it as it is now.
+    let rename = |c: &mut Contact| c.name = "Pocket".into();
+    laptop
+        .core
+        .inner
+        .contacts
+        .update(&phone_id, rename)
+        .unwrap();
     let mut laptop = laptop.restart().await;
     let offer = laptop.offered().await;
-    assert_eq!(offer.instead_of.as_deref(), Some("Phone"));
+    assert_eq!(offer.instead_of.as_deref(), Some("Pocket"));
     assert_eq!(offer.sender.as_ref().unwrap().name, "Alpha");
     laptop.core.respond_to_offer(&offer.id, true).unwrap();
     assert_eq!(laptop.finished(&offer.id).await, TransferOutcome::Completed);
@@ -8999,4 +9022,252 @@ async fn a_lagged_subscriber_catches_up_from_the_snapshot() {
     assert!(snapshot.contains(&CoreEvent::Transfers(a.core.transfers())));
     assert!(snapshot.contains(&CoreEvent::Questions(a.core.questions())));
     assert_eq!(a.core.settings().device_name, "Name 299");
+}
+
+// Holding races, group removal and contact sync (#438)
+
+/// Removed from My devices, a holder drops what it holds for the group and
+/// its sender takes the send back; a contact that was off then hears that it
+/// no longer shares the group's devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_removed_from_my_devices_drops_their_sends_and_tells_contacts_later() {
+    let (mut a, mut h, r) = holder_and_offline_contact().await;
+    let (a_id, h_id, r_id) = (a.id(), h.id(), r.id());
+    let p = Device::start("Papa").await;
+    pair(&mut h, &p).await;
+    let shares_a = |c: &Contact| c.devices.iter().any(|d| d.id == a_id);
+    p.until(|core| contact_of(core, &h_id).is_some_and(|c| shares_a(&c)))
+        .await;
+    let p_id = p.id();
+    p.core.shutdown().await;
+    seen_offline(&h, &p_id).await;
+
+    let entry = send_held(&mut a, &r_id, "back.txt", b"taken back").await;
+    a.core.set_contact_kind(&h_id, ContactKind::Person).unwrap();
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    back_in_queue(&a, &entry).await;
+
+    let p = p.restart().await;
+    p.until(|core| contact_of(core, &h_id).is_some_and(|c| c.online && c.devices.is_empty()))
+        .await;
+    for d in [a, h, r, p] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Forgetting one of my own devices forgets it here only: it isn't synced to
+/// my other devices as a forgotten contact.
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_my_device_is_not_synced_as_a_forgotten_contact() {
+    let (a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let b_id = b.id();
+    a.core.forget_contact(&b_id).unwrap();
+    assert_eq!(kind_of(&a.core, &b_id), None);
+    assert_eq!(a.core.inner.synced.removed_at(&b_id.0), None);
+    for d in [a, b] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A contact met on my other device, never reached from here, is held for
+/// and woken at once; and one paired here directly can still introduce,
+/// whatever my other device says of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_synced_from_my_other_device_is_held_for_and_woken_at_once() {
+    let (mut a, mut h) = paired().await;
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let r = Device::start("Romeo").await;
+    *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    pair(&mut h, &r).await;
+    let x = Device::start("Xray").await;
+    pair(&mut a, &x).await;
+    let (h_id, r_id, x_id) = (h.id(), r.id(), x.id());
+    r.core.shutdown().await;
+    seen_offline(&h, &r_id).await;
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.seals && c.push_id.is_some()))
+        .await;
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+
+    // My other device says Xray was introduced, in a newer change.
+    h.until(|core| contact_of(core, &x_id).is_some()).await;
+    let at = crate::history::now_ms() + 1000;
+    let introduced = |c: &mut Contact| {
+        c.introduced = true;
+        c.changed_ms = at;
+    };
+    h.core.inner.contacts.update(&x_id, introduced).unwrap();
+    h.core.inner.sync_contact(&x_id);
+    a.until(|core| contact_of(core, &x_id).is_some_and(|c| c.changed_ms == at))
+        .await;
+    assert!(!contact_of(&a.core, &x_id).unwrap().introduced);
+
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let sent = a.core.send(vec![a.file("met.txt", b"met elsewhere")], to);
+    assert_eq!(sent.await.unwrap().queued.len(), 1);
+    let woken = || {
+        a.platform
+            .wakes
+            .lock()
+            .unwrap()
+            .contains(&ROMEO_PUSH.into())
+    };
+    a.until(|_| woken()).await;
+    a.until(|core| matches!(&core.outbox()[0].state, OutboxState::Held { holder, .. } if *holder == h_id))
+        .await;
+    for d in [a, h, r, x] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A send a full holder turned away goes to my other desktop as soon as it
+/// turns holding on, not on the next try.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desktop_turning_holding_on_takes_a_waiting_send_at_once() {
+    crate::outbox::TEST_HOLD_RETRY.set(Duration::from_secs(600));
+    let (mut a, h1, r) = holder_and_offline_contact().await;
+    let h2 = Device::start("Charlie").await;
+    pair(&mut a, &h2).await;
+    make_mine(&a, &h2).await;
+    let limit = h1.core.settings().hold_limit_bytes;
+    (h1.core.inner.held)
+        .admit(
+            "filler".into(),
+            "x".into(),
+            "y".into(),
+            limit,
+            HeldFor::Contacts,
+            7,
+            limit,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+    let to = vec![Recipient::Contact { id: r.id() }];
+    let sent = a.core.send(vec![a.file("turned.txt", b"turned away")], to);
+    sent.await.unwrap();
+    a.until(|core| note_of(core).is_some_and(|n| n.contains("is full")))
+        .await;
+
+    holds(&h2, true, false);
+    let h2_id = h2.id();
+    a.until(|core| matches!(&core.outbox()[0].state, OutboxState::Held { holder, .. } if *holder == h2_id))
+        .await;
+    for d in [a, h1, h2, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// My desktop switched to take sends right away while a send waits for a
+/// phone's wake: it takes the send then, not when the wait ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_right_away_on_ends_a_wake_wait_at_once() {
+    let (a, h, r) = holder_and_wakeable_contact().await;
+    let (h_id, r_id) = (h.id(), r.id());
+    let started = std::time::Instant::now();
+    let to = vec![Recipient::Contact { id: r_id }];
+    a.core
+        .send(vec![a.file("soon.txt", b"soon")], to)
+        .await
+        .unwrap();
+    a.until(|core| wake_of(core) == Some(WakeStage::Waking))
+        .await;
+    let right_away = SettingsPatch {
+        hold_right_away: Some(true),
+        ..SettingsPatch::default()
+    };
+    h.core.patch_settings(right_away).unwrap();
+    a.until(|core| matches!(&core.outbox()[0].state, OutboxState::Held { holder, .. } if *holder == h_id))
+        .await;
+    assert!(
+        started.elapsed() < crate::outbox::WAKE_WAIT,
+        "waited the wake out"
+    );
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A send that waited because the recipient's own holder was off goes to it
+/// as soon as it is back, not on the next try.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recipients_own_holder_coming_online_takes_a_waiting_send_at_once() {
+    crate::outbox::TEST_HOLD_RETRY.set(Duration::from_secs(600));
+    let (mut a, mut r) = paired().await;
+    let rh = Device::start("Desk").await;
+    pair(&mut r, &rh).await;
+    holds(&rh, true, false);
+    make_mine(&r, &rh).await;
+    pair(&mut a, &rh).await;
+    let (r_id, rh_id) = (r.id(), rh.id());
+    let lists_rh = |c: &Contact| c.devices.iter().any(|d| d.id == rh_id && d.holds);
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| lists_rh(&c)))
+        .await;
+    rh.core.shutdown().await;
+    seen_offline(&a, &rh_id).await;
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let sent = a.core.send(vec![a.file("desk.txt", b"for the desk")], to);
+    sent.await.unwrap();
+    // Tried at the holder while it is off, and back in the queue.
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Copying { .. }))
+        .await;
+    a.until(|core| core.outbox()[0].state == OutboxState::Queued)
+        .await;
+
+    let rh = rh.restart().await;
+    a.until(|core| matches!(&core.outbox()[0].state, OutboxState::Held { holder, .. } if *holder == rh_id))
+        .await;
+    for d in [a, r, rh] {
+        d.core.shutdown().await;
+    }
+}
+
+/// "Hand to my desktop" never asks the desktop a send is for to hold it for
+/// itself, and says why a recipient on an older Waft can't be held for.
+#[tokio::test(flavor = "multi_thread")]
+async fn handing_to_a_holder_skips_the_target_and_refuses_an_older_recipient() {
+    let mut a = Device::start("Alpha").await;
+    let h1 = own_holder(&mut a, "Holder1").await;
+    let h1_id = h1.id();
+    let waiting = |contact: &ContactId| HandOver::Waiting {
+        transfer: TransferId("no such send".into()),
+        contact: contact.clone(),
+    };
+    let only = a.core.hand_to_holder(waiting(&h1_id));
+    assert!(
+        matches!(only, Err(CoreError::InvalidInput { .. })),
+        "{only:?}"
+    );
+    // Another holder is picked: then what's missing is the made-up send.
+    let h2 = own_holder(&mut a, "Holder2").await;
+    let other = a.core.hand_to_holder(waiting(&h1_id));
+    assert!(
+        matches!(other, Err(CoreError::NotFound { .. })),
+        "{other:?}"
+    );
+
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let older = |c: &mut Contact| c.seals = false;
+    a.core.inner.contacts.update(&r_id, older).unwrap();
+    let entry = a
+        .core
+        .enqueue(r_id, vec![a.file("old.txt", b"old")])
+        .unwrap();
+    let refused = a.core.hand_to_holder(HandOver::Queued { id: entry.id });
+    assert!(
+        matches!(refused, Err(CoreError::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    for d in [a, h1, h2, r] {
+        d.core.shutdown().await;
+    }
 }

@@ -113,13 +113,13 @@ pub(crate) struct CopyNotice {
 /// Which held sends [`HeldStore::end`] ends.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Which<'a> {
-    /// One send, whoever it is for (the holder removed it).
-    Id(&'a str),
     /// One send held for one device.
     For(&'a str, &'a str),
     /// Everything held for or from a removed device or contact (decision 9).
     /// That device hears nothing.
     Device(&'a str),
+    /// Everything held for My devices: this device left the group.
+    MyDevices,
     /// Everything past its expiry at this time, in ms.
     ExpiredBy(u64),
 }
@@ -154,8 +154,7 @@ pub(crate) struct HeldStore {
     just_got: Mutex<Vec<(String, n0_future::time::Instant)>>,
     /// Holder side: sends their sender cancelled, by root and device, so an
     /// offer still waiting for its answer is taken back without saying "done".
-    // shortcut: an entry stays when no offer was running to take it; cancels
-    // are rare and small, trim them if that ever grows.
+    /// The holding loop drops those no running offer will take.
     cancelled: Mutex<std::collections::HashSet<(String, String)>>,
     /// A move to another folder runs or is done: new sends are refused until
     /// the restart, since their data would land in the store being left.
@@ -214,6 +213,11 @@ impl HeldStore {
     /// Whether its sender cancelled `id`, forgetting it once asked.
     pub(crate) fn take_cancelled(&self, id: &str, for_device: &str) -> bool {
         lock(&self.cancelled).remove(&(id.to_owned(), for_device.to_owned()))
+    }
+
+    /// Keeps only the cancels `keep` picks, by root and device.
+    pub(crate) fn retain_cancelled(&self, keep: impl Fn(&str, &str) -> bool) {
+        lock(&self.cancelled).retain(|(id, to)| keep(id, to));
     }
 
     pub(crate) fn header(&self, id: &str, for_device: &str) -> Option<crate::seal::Sealed> {
@@ -530,6 +534,11 @@ impl HeldStore {
         if used.saturating_add(size) > limit {
             return Err(CoreError::invalid("Desktop is full"));
         }
+        // Untrusted: few, so a delivery dials no crowd.
+        let also = also
+            .into_iter()
+            .take(crate::my_devices::MAX_DEVICES)
+            .collect();
         let held = HeldSend {
             id,
             from_device,
@@ -597,9 +606,9 @@ impl HeldStore {
         receipt: Option<&Receipt>,
     ) -> Result<Vec<HeldSend>> {
         let ended = match which {
-            Which::Id(id) => self.remove(|h| h.id == id),
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
             Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
+            Which::MyDevices => self.remove(|h| h.group == HeldFor::MyDevices),
             Which::ExpiredBy(now) => self.remove(|h| h.expires_at_ms <= now),
         }?;
         if ended.is_empty() {
@@ -771,8 +780,8 @@ impl HeldStore {
     /// Copies held sends into a store in `dir` (`None`: the app's own folder)
     /// and remembers this store to delete on a later start. Refused when the
     /// drive lacks room for what is held. A send that can't be copied ends as
-    /// removed. Returns whether there was anything to move; the caller records
-    /// the folder.
+    /// removed. Returns `false` when `dir` is the store in use already; the
+    /// caller records the folder.
     pub(crate) async fn move_to(&self, dir: Option<&str>) -> Result<bool> {
         if self.max().is_none() {
             return Err(CoreError::invalid("only desktops can hold sends"));
@@ -837,7 +846,10 @@ impl HeldStore {
         synced.map_err(CoreError::storage)?;
         for held in &lost {
             let _ = self
-                .end(Which::Id(&held.id), Some(HeldOutcome::Removed))
+                .end(
+                    Which::For(&held.id, &held.for_device),
+                    Some(HeldOutcome::Removed),
+                )
                 .await;
         }
         if let Some(old) = &self.dir {
@@ -970,13 +982,14 @@ mod tests {
         let (s, _) = store();
         admit(&s, "a", "laptop", 1).unwrap();
         admit(&s, "b", "laptop", 1).unwrap();
-        admit(&s, "c", "tablet", 1).unwrap();
-        let one = || s.end(Which::Id("a"), None);
+        // The same send held for another device stays (#438).
+        admit(&s, "a", "tablet", 1).unwrap();
+        let one = || s.end(Which::For("a", "laptop"), None);
         assert_eq!(one().await.unwrap().len(), 1);
         assert!(one().await.unwrap().is_empty());
         let device = s.end(Which::Device("laptop"), None).await.unwrap();
         assert_eq!(device.len(), 1);
-        assert_eq!(s.list()[0].id, "c");
+        assert_eq!(s.list()[0].for_device, "tablet");
     }
 
     #[tokio::test]
@@ -985,7 +998,7 @@ mod tests {
         let mut rx = s.events.subscribe();
         let held = admit(&s, "a", "laptop", 1).unwrap();
         assert_eq!(rx.try_recv().unwrap(), CoreEvent::Held(vec![held]));
-        s.end(Which::Id("a"), None).await.unwrap();
+        s.end(Which::For("a", "laptop"), None).await.unwrap();
         assert_eq!(rx.try_recv().unwrap(), CoreEvent::Held(vec![]));
     }
 
@@ -1011,7 +1024,6 @@ mod tests {
             let woken = s.wake.notified();
             let which = match outcome {
                 HeldOutcome::Expired => Which::ExpiredBy(u64::MAX),
-                HeldOutcome::Removed => Which::Id("a"),
                 _ => Which::For("a", "laptop"),
             };
             assert_eq!(s.end(which, Some(outcome)).await.unwrap().len(), 1);

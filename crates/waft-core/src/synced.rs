@@ -84,6 +84,16 @@ pub(crate) struct Entry {
     /// See [`Contact::introduced`]: it stays so on my other devices.
     #[serde(default)]
     pub introduced: bool,
+    /// What its `Hello` said, so a device that hasn't met it yet can hold
+    /// and wake sends for it (#438); its own `Hello` wins once it connects.
+    #[serde(default)]
+    pub seals: bool,
+    #[serde(default)]
+    pub receipts: bool,
+    #[serde(default)]
+    pub holds_for_contacts: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_id: Option<String>,
 }
 
 impl Entry {
@@ -105,6 +115,10 @@ impl Entry {
             photo: c.photo.clone(),
             devices: c.devices.clone(),
             introduced: c.introduced,
+            seals: c.seals,
+            receipts: c.receipts,
+            holds_for_contacts: c.holds_for_contacts,
+            push_id: c.push_id.clone(),
         }
     }
 
@@ -121,6 +135,10 @@ impl Entry {
             photo: None,
             devices: Vec::new(),
             introduced: false,
+            seals: false,
+            receipts: false,
+            holds_for_contacts: false,
+            push_id: None,
         }
     }
 
@@ -177,7 +195,7 @@ impl SyncStore {
         }
     }
 
-    fn removed_at(&self, id: &str) -> Option<u64> {
+    pub(crate) fn removed_at(&self, id: &str) -> Option<u64> {
         lock(&self.state)
             .removed
             .iter()
@@ -245,6 +263,7 @@ fn clean(e: Entry, me: &str) -> Option<Entry> {
         own_name,
         photo: e.photo.filter(|p| text::valid_photo(p)),
         devices,
+        push_id: e.push_id.filter(|p| crate::wire::valid_push_id(p)),
         ..e
     })
 }
@@ -505,6 +524,8 @@ impl Inner {
         }
         self.synced.set_removed(&e.id, None);
         let was_blocked = existing.as_ref().is_some_and(|c| c.blocked);
+        // Paired here directly: it may introduce others, whatever was synced.
+        let introduced = e.introduced && existing.as_ref().is_none_or(|c| c.introduced);
         let mut c = existing.unwrap_or_else(|| {
             let mut c = Contact::new(id.clone(), &e.own_name, e.kind);
             c.photo = e.photo.clone();
@@ -518,8 +539,15 @@ impl Inner {
             c.name = c.own_name.clone();
         }
         c.blocked = e.blocked;
-        c.introduced = e.introduced;
+        c.introduced = introduced;
         c.changed_ms = e.at_ms;
+        // Not met here yet: what it told my other device stands in.
+        if !c.online && c.last_seen_ms.is_none() {
+            c.seals = e.seals;
+            c.receipts = e.receipts;
+            c.holds_for_contacts = e.holds_for_contacts;
+            c.push_id = e.push_id;
+        }
         if c.blocked {
             c.online = false;
             c.accepted_drop_folders.clear();

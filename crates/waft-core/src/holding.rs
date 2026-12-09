@@ -186,6 +186,13 @@ impl Inner {
             }
             Err(e) => Err(e),
         };
+        #[cfg(test)]
+        let pulled = match pulled {
+            Ok(()) if again && self.fail_hold_retry.swap(false, Ordering::SeqCst) => {
+                Err(CoreError::network("the test failed this pull"))
+            }
+            pulled => pulled,
+        };
         let reply = match pulled {
             Ok(()) => {
                 self.held.wake.notify_one();
@@ -197,8 +204,11 @@ impl Inner {
             }
             Err(e) => {
                 log::warn!("a held send didn't arrive: {e}");
-                let which = Which::For(&msg.root, &msg.for_device);
-                let _ = self.held.end(which, None).await;
+                // A retry's copy arrived whole the first time: it stays.
+                if !again {
+                    let which = Which::For(&msg.root, &msg.for_device);
+                    let _ = self.held.end(which, None).await;
+                }
                 Reply::Failed {
                     reason: "failed".into(),
                 }
@@ -516,6 +526,9 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
     let skipped: Arc<Mutex<HashSet<(String, String)>>> = Arc::default();
     // When each held send's device was last pushed awake, for the follow-ups.
     let pushed: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
+    // When this loop first saw each held send: about when it arrived, or when
+    // this holder started (#428, #404).
+    let mut arrived: HashMap<(String, String), Instant> = HashMap::new();
     loop {
         // A retry that is due wakes the loop itself, not the next tick (#416).
         let now = Instant::now();
@@ -561,11 +574,18 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
         lock(&skipped).retain(|(key, _)| {
             (list.iter()).any(|h| *key == format!("copy {} {}", h.id, h.for_device))
         });
+        arrived.retain(|(id, to), _| list.iter().any(|h| h.id == *id && h.for_device == *to));
+        // A cancel no running offer will take back is forgotten.
+        let offering = lock(&busy).clone();
+        (this.held).retain_cancelled(|id, to| offering.contains(&format!("deliver {id} {to}")));
         for held in list {
+            let since = *(arrived.entry((held.id.clone(), held.for_device.clone()))).or_insert(now);
             // Beside a direct offer: it waits while its sender is online, and
-            // is offered once the sender has gone (closed Waft, out of reach).
+            // is offered once the sender has gone (closed Waft, out of reach):
+            // seen going, or not seen for a tick, since presence may lag.
             if this.held.standby(&held.id, &held.for_device) {
-                if online.contains(&held.from_device) {
+                let gone = before.contains(&held.from_device) || now >= since + hold_tick;
+                if online.contains(&held.from_device) || !gone {
                     continue;
                 }
                 let (id, to, from) = (&held.id, &held.for_device, &held.from_device);
@@ -602,7 +622,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
                 && held.copies.is_empty()
                 && let Some(other) = other
             {
-                jobs.push((key, other.id.0.clone(), Job::Copy(held)));
+                jobs.push((key, other.id.0.clone(), Job::Copy(held, since)));
             }
         }
         let copy_notices = this.held.copy_notices();
@@ -634,9 +654,12 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
                 retry_at.forget(&key);
             }
             // A copy waits one tick after the send arrived, so it doesn't
-            // race the sender's own second copy.
-            if matches!(job, Job::Copy(_)) && !retry_at.contains(&key) {
-                retry_at.failed(&key, now);
+            // race the sender's own second copy; a holder coming online later
+            // doesn't start that wait again (#428).
+            if let Job::Copy(_, since) = &job
+                && now < *since + hold_tick
+            {
+                retry_at.wait_until(&key, *since + hold_tick);
                 continue;
             }
             if !retry_at.take(&key, now, false) {
@@ -666,7 +689,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
                     }
                     Job::Notice(notice) => this.send_notice(notice).await,
                     Job::CopyNotice(notice) => this.send_copy_notice(notice).await,
-                    Job::Copy(held) => {
+                    Job::Copy(held, _) => {
                         let copied = match net::parse_id(&device) {
                             Ok(to) => this.copy_to_holder(&held, to).await,
                             Err(e) => Err(e),
@@ -737,6 +760,7 @@ fn wake_held(
 enum Job {
     Deliver(HeldSend),
     Notice(held::Notice),
-    Copy(HeldSend),
+    /// With when the send arrived.
+    Copy(HeldSend, Instant),
     CopyNotice(held::CopyNotice),
 }

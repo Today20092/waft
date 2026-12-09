@@ -124,6 +124,9 @@ pub(crate) struct Inner {
     /// Tests: the holder's next "Done" to a hand-off is never sent.
     #[cfg(test)]
     lose_hold_done: std::sync::atomic::AtomicBool,
+    /// Tests: the pull of the next retried hand-off fails.
+    #[cfg(test)]
+    fail_hold_retry: std::sync::atomic::AtomicBool,
     /// Tests: acts as a recipient from before #321, which signs no receipts.
     #[cfg(test)]
     no_receipts: std::sync::atomic::AtomicBool,
@@ -191,6 +194,8 @@ impl Core {
             cut_off: std::sync::Mutex::default(),
             #[cfg(test)]
             lose_hold_done: Default::default(),
+            #[cfg(test)]
+            fail_hold_retry: Default::default(),
             #[cfg(test)]
             no_receipts: Default::default(),
             #[cfg(test)]
@@ -261,6 +266,7 @@ impl Core {
             CoreEvent::DropFolders(self.drop_folders()),
             CoreEvent::DropFolderPending(self.drop_folder_pending()),
             CoreEvent::History(self.history()),
+            CoreEvent::Held(self.inner.held.list()),
         ]
     }
 
@@ -492,15 +498,23 @@ impl Core {
     /// Forgetting one of my devices takes it out of My devices everywhere first.
     pub fn forget_contact(&self, id: &ContactId) -> Result<()> {
         let _rt = self.rt();
-        self.inner.leave_my_device(id)?;
+        // Looked at before leaving, which makes a My device a Person: only a
+        // Person is forgotten on my other devices too.
         let person = self
             .inner
             .contacts
             .get(id)
             .filter(|c| c.kind == ContactKind::Person);
+        self.inner.leave_my_device(id)?;
         self.inner.forget_here(id)?;
         if let Some(c) = person {
-            self.inner.sync_forgotten(id, c.changed_ms);
+            // Never edited: its pairing is the change the removal must beat.
+            let last = if c.changed_ms == 0 {
+                c.paired_at_ms
+            } else {
+                c.changed_ms
+            };
+            self.inner.sync_forgotten(id, last);
         }
         Ok(())
     }
@@ -560,17 +574,32 @@ impl Core {
     /// network; a contact's desktop never.
     pub fn hand_to_holder(&self, send: HandOver) -> Result<()> {
         let _rt = self.rt();
-        let Some(holder) = self.inner.my_holders().into_iter().next() else {
+        let target = match &send {
+            HandOver::Queued { id } => {
+                let entry = (self.inner.outbox.get(id))
+                    .ok_or_else(|| CoreError::not_found("outbox entry"))?;
+                if entry.state != OutboxState::Queued {
+                    return Err(CoreError::invalid("this send isn't waiting"));
+                }
+                entry.contact
+            }
+            HandOver::Waiting { contact, .. } => contact.clone(),
+        };
+        // A holder the send is for doesn't hold it for itself.
+        let mut holders = self.inner.my_holders().into_iter();
+        let Some(holder) = holders.find(|h| h.id != target) else {
             return Err(CoreError::invalid(
                 "none of your desktops that hold sends is online",
             ));
         };
         match send {
             HandOver::Queued { id } => {
-                let entry = (self.inner.outbox.get(&id))
-                    .ok_or_else(|| CoreError::not_found("outbox entry"))?;
-                if entry.state != OutboxState::Queued {
-                    return Err(CoreError::invalid("this send isn't waiting"));
+                let to = self.inner.usable_contact(&target)?;
+                if !to.seals {
+                    return Err(CoreError::invalid(format!(
+                        "{} runs an older Waft that can't take held sends",
+                        to.name
+                    )));
                 }
                 platform::lock(&self.inner.outbox.hand_now).insert(id);
                 self.inner.outbox.wake.notify_one();
@@ -709,22 +738,25 @@ impl Core {
         self.inner.held.holding().await
     }
 
-    /// Drops one held send; its data goes with it, and its sender hears
-    /// "Not delivered: the holder removed it".
-    pub async fn drop_held(&self, id: String) -> Result<()> {
+    /// Drops the send `id` held for `for_device`; its data goes with it, and
+    /// its sender hears "Not delivered: the holder removed it".
+    pub async fn drop_held(&self, id: String, for_device: String) -> Result<()> {
         let removed = Some(wire::HeldOutcome::Removed);
-        self.inner.held.end(held::Which::Id(&id), removed).await?;
+        let which = held::Which::For(&id, &for_device);
+        self.inner.held.end(which, removed).await?;
         Ok(())
     }
 
     /// Moves held sends to `dir` (`None`: the app's own folder): copies them
     /// into a store there and records the folder. The shell restarts the app
-    /// to use it. Refused when the drive lacks room for what is held.
-    pub async fn move_held_dir(&self, dir: Option<String>) -> Result<()> {
-        if self.inner.held.move_to(dir.as_deref()).await? {
+    /// to use it. Refused when the drive lacks room for what is held. Returns
+    /// whether it moved: `false` when `dir` is the folder already in use.
+    pub async fn move_held_dir(&self, dir: Option<String>) -> Result<bool> {
+        let moved = self.inner.held.move_to(dir.as_deref()).await?;
+        if moved {
             self.inner.settings.set_held_dir(dir)?;
         }
-        Ok(())
+        Ok(moved)
     }
 
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
@@ -747,8 +779,9 @@ impl Core {
         if profile_changed || holds_changed || push_changed {
             self.inner.announce_to_contacts();
         }
-        if holds_changed {
-            // Contacts choose holders from the shared list (decision 6).
+        if holds_changed || settings.device_name != before.device_name {
+            // Contacts choose holders from the shared list (decision 6) and
+            // name my devices from it.
             self.inner.share_with_contacts();
         }
         if settings.discoverability != before.discoverability {
