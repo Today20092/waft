@@ -62,10 +62,13 @@ const statusKeys = {
 	heldRemoved: 'history.status.failed',
 } as const
 
-/** A send a holder delivered reads "Delivered" (ADR 0013). */
+/** A send a holder delivered reads "Delivered" (ADR 0013); without the
+ * recipient's receipt, it is the holder's word (#321). */
 function statusKey(rec: HistoryRecord) {
 	if (rec.route === 'held' && rec.outcome.kind === 'completed')
-		return 'history.status.delivered'
+		return rec.unverified
+			? 'history.status.deliveredUnverified'
+			: 'history.status.delivered'
 	return statusKeys[rec.outcome.kind]
 }
 

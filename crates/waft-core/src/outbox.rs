@@ -24,7 +24,7 @@ use crate::transfer::{
     Content, HandOff, HoldAsk, Recipient, RecipientState, SendItem, TransferChange, TransferEvent,
     TransferId, TransferOutcome,
 };
-use crate::wire::{HeldOutcome, Request};
+use crate::wire::{HeldOutcome, Receipt, Request};
 use crate::{Inner, net};
 
 const KEY: &str = "outbox";
@@ -75,6 +75,9 @@ const HOLD_RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(12 * 60)
 };
+
+/// The note on an entry whose files are gone (#321).
+pub(crate) const FILES_GONE: &str = "The file was moved or deleted, so this can't be sent again";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
@@ -500,6 +503,22 @@ impl Outbox {
             .collect()
     }
 
+    /// A queued entry whose files were moved or deleted can't be sent: it goes
+    /// stale with a note saying so, so it isn't tried again until the user
+    /// keeps it (#321).
+    pub(crate) fn files_gone(&self, id: &OutboxId) {
+        let _ = self.change(|entries| {
+            if let Some(e) = entries
+                .iter_mut()
+                .find(|e| &e.id == id && e.state == OutboxState::Queued)
+            {
+                e.state = OutboxState::Stale;
+                e.note = Some(FILES_GONE.into());
+            }
+            Ok(())
+        });
+    }
+
     pub(crate) fn set_note(&self, id: &OutboxId, note: Option<String>) {
         let _ = self.change(|entries| {
             if let Some(e) = entries.iter_mut().find(|e| &e.id == id) {
@@ -511,15 +530,18 @@ impl Outbox {
 
     /// `holder`'s copy of `root` for `for_device` ended. The entry closes,
     /// and is returned, when `last` (delivered, declined) or when no other
-    /// holder keeps a copy; otherwise only that holder leaves it. `ending`
-    /// runs before a closing entry leaves the list, with the Outbox lock held:
-    /// it must not touch the Outbox.
+    /// holder keeps a copy; otherwise only that holder leaves it. With
+    /// `requeue`, an entry whose last copy ended undelivered goes back to the
+    /// queue with that note instead (#321). `ending` runs before a closing
+    /// entry leaves the list, with the Outbox lock held: it must not touch the
+    /// Outbox.
     fn take_held(
         &self,
         holder: &str,
         root: &str,
         for_device: &str,
         last: bool,
+        requeue: Option<String>,
         ending: impl FnOnce(&OutboxEntry),
     ) -> Option<OutboxEntry> {
         let mut taken = None;
@@ -546,6 +568,12 @@ impl Outbox {
                 let next = copies.remove(0);
                 *h = next.holder;
                 *holder_name = next.holder_name;
+            } else if let (false, Some(note)) = (last, requeue) {
+                let entry = &mut entries[index];
+                entry.state = OutboxState::Queued;
+                entry.note = Some(note);
+                // A fresh week's wait: the copy may have been kept longer.
+                entry.waiting_since_ms = now_ms();
             } else if last || h.0 == holder {
                 ending(&entries[index]);
                 taken = Some(entries.remove(index));
@@ -782,7 +810,29 @@ impl Inner {
         root: &str,
         for_device: &str,
         outcome: HeldOutcome,
+        receipt: Option<Receipt>,
     ) -> bool {
+        // Only the recipient's signed receipt proves delivery (#321). An older
+        // recipient signs none, so its holder's word stands, marked as such;
+        // otherwise a holder's word alone only says its copy is gone.
+        let to = self.contacts.get(&ContactId(for_device.to_owned()));
+        let proven =
+            (receipt.as_ref()).is_some_and(|r| self.signed_by_recipient(r, root, to.as_ref()));
+        let mut unverified = false;
+        let outcome = match outcome {
+            HeldOutcome::Delivered if proven => outcome,
+            HeldOutcome::Delivered if to.as_ref().is_some_and(|c| c.receipts) => {
+                HeldOutcome::Removed
+            }
+            HeldOutcome::Delivered => {
+                unverified = true;
+                outcome
+            }
+            other => other,
+        };
+        // Straight from the recipient: it settles the entry whichever holder
+        // keeps it, and is never told again.
+        let direct = proven && receipt.as_ref().is_some_and(|r| r.by.to_string() == holder);
         // Cancelled here: it ended at the holder before the cancel arrived.
         if let Some(cancel) = self.outbox.take_cancel(holder, root, for_device) {
             if matches!(outcome, HeldOutcome::Delivered)
@@ -804,24 +854,56 @@ impl Inner {
         });
         // shortcut: a notice for a cancelled send is told again while another
         // send to the same device waits; harmless, it settles nothing.
-        if !held && handing_over {
+        if !held && handing_over && !direct {
             return false;
         }
+        let keeper = entries.iter().find_map(|e| match &e.state {
+            OutboxState::Held {
+                holder: h, root: r, ..
+            } if r == root && e.contact.0 == for_device => Some(h.0.clone()),
+            _ => None,
+        });
+        let holder = keeper
+            .filter(|_| direct)
+            .unwrap_or_else(|| holder.to_owned());
         let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
+        // The last copy gone undelivered: it waits here again, to be held
+        // again or sent direct (#321).
+        let requeue = match outcome {
+            HeldOutcome::Expired => Some("The held copy expired, so it waits here again"),
+            HeldOutcome::Removed => Some("The holder no longer has it, so it waits here again"),
+            _ => None,
+        };
         let outcome = match outcome {
             HeldOutcome::Delivered => TransferOutcome::Completed,
             HeldOutcome::Declined => TransferOutcome::Declined,
             HeldOutcome::Expired => TransferOutcome::HeldExpired,
             HeldOutcome::Removed => TransferOutcome::HeldRemoved,
         };
+        let requeue = requeue.map(str::to_owned);
         self.outbox
-            .take_held(holder, root, for_device, last, |entry| {
+            .take_held(&holder, root, for_device, last, requeue, |entry| {
                 let to = Recipient::Contact {
                     id: entry.contact.clone(),
                 };
+                let id = TransferId(entry.id.0.clone());
+                if unverified {
+                    self.history.mark_unverified(&id);
+                }
                 self.record_held_end(entry.id.clone(), entry.items.clone(), to, true, outcome);
             });
+        // An entry back in the queue is looked at now.
+        self.outbox.wake.notify_one();
         true
+    }
+
+    /// Whether `receipt` for `root` is signed by the device it was for, or by
+    /// another of the recipient's that may collect it (decision 8).
+    fn signed_by_recipient(&self, receipt: &Receipt, root: &str, to: Option<&Contact>) -> bool {
+        let Some(to) = to else { return false };
+        let theirs =
+            receipt.by.to_string() == to.id.0 || self.other_devices(to).contains(&receipt.by);
+        theirs && receipt.checks_out(root, &to.id.0)
     }
 
     /// Cancels an entry in any state: stops its running delivery, or asks
@@ -948,7 +1030,17 @@ impl Inner {
         if let Some(content) = kept.filter(|c| c.changed().is_none()) {
             return Ok(content);
         }
-        let mut content = self.import(&entry.items).await?;
+        let mut content = match self.import(&entry.items).await {
+            Ok(content) => content,
+            Err(e) => {
+                // A file moved or deleted since: say so, and stop trying (#321).
+                let (_, gone) = self.still_there(entry.items.clone()).await;
+                if !gone.is_empty() {
+                    self.outbox.files_gone(&entry.id);
+                }
+                return Err(e);
+            }
+        };
         content.drop_folder =
             (entry.drop_folder.as_deref()).and_then(|id| self.drop_folders.tag(id));
         let content = Arc::new(content);
@@ -1614,9 +1706,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             let to = vec![Recipient::Contact { id: target }];
             let content = match this.entry_content(&entry, &cache).await {
                 Ok(content) => content,
-                // shortcut: an entry that can't be read (a file gone missing)
-                // stays queued and backs off; surface it once there's a
-                // diagnostics event.
+                // Gone files made it stale; any other failure backs off.
                 Err(_) => {
                     backoff.failed(&entry.id, now);
                     continue;
@@ -2175,18 +2265,42 @@ mod tests {
             .unwrap();
         assert!(outbox.set_held(&entry.id, held(), None));
         // The first copy expires: the second holder keeps it.
-        assert_eq!(outbox.take_held("h1", "r", "c", false, |_| {}), None);
+        assert_eq!(outbox.take_held("h1", "r", "c", false, None, |_| {}), None);
         assert!(matches!(&outbox.list()[0].state,
             OutboxState::Held { holder, copies, .. } if holder.0 == "h2" && copies.is_empty()));
-        assert!(outbox.take_held("h2", "r", "c", false, |_| {}).is_some());
+        assert!(
+            outbox
+                .take_held("h2", "r", "c", false, None, |_| {})
+                .is_some()
+        );
         // Delivered by either: closed at once; the other's word changes nothing.
         let entry = outbox
             .enqueue(ContactId("c".into()), vec![item()], None)
             .unwrap();
         assert!(outbox.set_held(&entry.id, held(), None));
-        assert!(outbox.take_held("h2", "r", "c", true, |_| {}).is_some());
-        assert_eq!(outbox.take_held("h1", "r", "c", true, |_| {}), None);
+        assert!(
+            outbox
+                .take_held("h2", "r", "c", true, None, |_| {})
+                .is_some()
+        );
+        assert_eq!(outbox.take_held("h1", "r", "c", true, None, |_| {}), None);
         assert!(outbox.list().is_empty());
+        // The last copy expires: back to the queue, not closed (#321).
+        let entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
+        assert!(outbox.set_held(&entry.id, held(), None));
+        let again = || Some("again".to_owned());
+        assert_eq!(
+            outbox.take_held("h1", "r", "c", false, again(), |_| {}),
+            None
+        );
+        assert_eq!(
+            outbox.take_held("h2", "r", "c", false, again(), |_| {}),
+            None
+        );
+        assert_eq!(outbox.list()[0].state, OutboxState::Queued);
+        assert_eq!(outbox.list()[0].note, again());
     }
 
     #[tokio::test(start_paused = true)]

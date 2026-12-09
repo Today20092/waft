@@ -46,6 +46,8 @@
 
 **Held send**: a sealed send a holder keeps for one device until it is delivered, expires, or is removed; the sender's Outbox shows it as held. In code: `HeldSend`, `OutboxState::Held`. When one of the sender's or recipient's own desktops takes it, a second own desktop keeps a copy too (`HeldSend.copies`), and another of the recipient's devices may collect it instead (`IncomingOffer.insteadOf`).
 
+**Receipt**: the recipient's signed word that it has a held send, made with its device key. The holder only passes it on, and the recipient also sends it straight to the sender. The sender closes a held send as delivered only on a receipt that checks out (ADR 0013, "custody of a held send"). In code: `wire::Receipt`, `HeldEnded.receipt`.
+
 **Outbox**: sends waiting for an offline Contact. A send to a Contact that is offline goes there by itself (the send returns its entry instead of a Transfer); the core delivers it when the Contact comes online. The UI only lists and cancels.
 
 **Push ID**: a random name an Android phone gives only its Contacts, so their Outbox can ask api.usewaft.app to wake it through Google's push service when it is closed (ADR 0016). Not the push service's own token, which only the server knows. **Wake by push** is the setting that turns it on.

@@ -49,6 +49,10 @@ pub struct HistoryEntry {
     /// nobody did. `Core::resend` without recipients uses it too.
     #[serde(default)]
     pub send_again_to: Vec<Recipient>,
+    /// A held send whose holder said it was delivered, to a recipient too
+    /// old to sign a receipt (#321): the holder's word, not the recipient's.
+    #[serde(default)]
+    pub unverified: bool,
 }
 
 /// The one copy of Send again's default.
@@ -66,6 +70,7 @@ struct Details {
     sources: Vec<SendItem>,
     saved_to: Option<String>,
     peer_name: Option<String>,
+    unverified: bool,
     /// Sends to people: each Recipient named, and the device that took it.
     taken: Vec<(Recipient, Recipient)>,
 }
@@ -158,6 +163,14 @@ impl History {
 
     pub(crate) fn remember_saved(&self, id: &TransferId, saved_to: Option<String>) {
         lock(&self.details).entry(id.clone()).or_default().saved_to = saved_to;
+    }
+
+    /// A held send's delivery rests on its holder's word only (#321).
+    pub(crate) fn mark_unverified(&self, id: &TransferId) {
+        lock(&self.details)
+            .entry(id.clone())
+            .or_default()
+            .unverified = true;
     }
 
     pub(crate) fn remember_peer_name(&self, id: &TransferId, name: String) {
@@ -280,6 +293,7 @@ impl History {
                     saved_to: details.saved_to,
                     peer_name: details.peer_name,
                     missed,
+                    unverified: details.unverified,
                 });
             }
             TransferChange::Recipient { recipient, state } => {

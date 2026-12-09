@@ -27,7 +27,7 @@ use crate::held::{self, HeldFor, HeldSend, Which};
 use crate::outbox::Backoff;
 use crate::platform::lock;
 use crate::transfer::Withdrawn;
-use crate::wire::{self, HeldOutcome, HoldMsg, Reply, Request};
+use crate::wire::{self, HeldOutcome, HoldMsg, Receipt, Reply, Request};
 use crate::{Inner, net};
 
 /// How often held sends are tried for recipients presence can't vouch for.
@@ -212,13 +212,14 @@ impl Inner {
     }
 
     /// Answers `HeldEnded` on the sender: the Outbox entry closes and History
-    /// gets its row.
+    /// gets its row. From the recipient itself, it carries its receipt (#321).
     pub(crate) async fn on_held_ended(
         &self,
         conn: Connection,
         root: String,
         for_device: String,
         outcome: HeldOutcome,
+        receipt: Option<Receipt>,
         mut send: SendStream,
     ) {
         let holder = conn.remote_id().to_string();
@@ -231,7 +232,7 @@ impl Inner {
         if copy.is_some() {
             let _ = self.held.end(Which::For(&root, &for_device), None).await;
         }
-        let reply = if self.settle_held(&holder, &root, &for_device, outcome) {
+        let reply = if self.settle_held(&holder, &root, &for_device, outcome, receipt) {
             Reply::Done
         } else {
             // Any other reply keeps the notice; the holder tells again.
@@ -309,7 +310,7 @@ impl Inner {
                 }
                 match ended {
                     // "Leave it for my phone": that device isn't asked again.
-                    Ok(HeldOutcome::Declined) if other => {
+                    Ok((HeldOutcome::Declined, _)) if other => {
                         self.held.skip_device(&held.id, &held.for_device, &device);
                         ended = Err(CoreError::network("left for the device it is for"));
                     }
@@ -319,9 +320,12 @@ impl Inner {
             }
         }
         match ended {
-            Ok(outcome) => {
+            Ok((outcome, receipt)) => {
                 let which = Which::For(&held.id, &held.for_device);
-                let _ = self.held.end(which, Some(outcome)).await;
+                let _ = match outcome {
+                    HeldOutcome::Delivered => self.held.end_delivered(which, receipt).await,
+                    _ => self.held.end(which, Some(outcome)).await,
+                };
                 true
             }
             Err(e) => {
@@ -360,6 +364,10 @@ impl Inner {
     }
 
     async fn send_notice(&self, notice: held::Notice) -> bool {
+        #[cfg(test)]
+        if self.mute_notices.load(Ordering::SeqCst) {
+            return false;
+        }
         let Ok(peer) = net::parse_id(&notice.to) else {
             self.held.told(&notice);
             return true;
@@ -368,6 +376,7 @@ impl Inner {
             root: notice.root.clone(),
             for_device: notice.for_device.clone(),
             outcome: notice.outcome,
+            receipt: notice.receipt.clone(),
         };
         let heard = matches!(self.ask(peer, &request).await, Ok(Reply::Done));
         if heard {

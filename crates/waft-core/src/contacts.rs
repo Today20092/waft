@@ -130,6 +130,11 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub introduced: bool,
+    /// Signs a receipt for each held send it gets (#321): a held send to it
+    /// closes only on that receipt.
+    #[serde(default)]
+    #[specta(skip)]
+    pub receipts: bool,
 }
 
 impl Contact {
@@ -167,6 +172,7 @@ impl Contact {
             push_id: None,
             changed_ms: 0,
             introduced: false,
+            receipts: false,
         }
     }
 }
@@ -352,6 +358,7 @@ impl Contacts {
             c.holds_for_contacts = profile.holds_contacts;
             c.holds_now = profile.holds_now;
             c.push_id = profile.push;
+            c.receipts = profile.receipts;
             if let Ok(name) = valid_name(&profile.name) {
                 if !c.renamed {
                     c.name = name.clone();
@@ -773,6 +780,7 @@ mod tests {
             push_id: None,
             changed_ms: 0,
             introduced: false,
+            receipts: false,
         }
     }
 

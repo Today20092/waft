@@ -58,6 +58,10 @@ pub(crate) struct Profile {
     /// Contacts get it: `Inner::profile` leaves it out, `contact_profile` adds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<String>,
+    /// Signs a [`Receipt`] for each held send it gets (#321): its sender then
+    /// closes a held send only on that receipt. Older peers send none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub receipts: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -80,6 +84,8 @@ struct UncheckedProfile {
     holds_now: bool,
     #[serde(default)]
     push: Option<String>,
+    #[serde(default)]
+    receipts: bool,
 }
 
 impl From<UncheckedProfile> for Profile {
@@ -98,6 +104,7 @@ impl From<UncheckedProfile> for Profile {
             holds_contacts: raw.holds_contacts,
             holds_now: raw.holds_now,
             push: raw.push.filter(|p| valid_push_id(p)),
+            receipts: raw.receipts,
         }
     }
 }
@@ -166,11 +173,54 @@ pub(crate) enum Request {
         copies: Vec<String>,
     },
     /// From a holder to the sender: how a held send ended. Answered with `Done`.
+    /// Also from the recipient to the sender, with its receipt (#321).
     HeldEnded {
         root: String,
         for_device: String,
         outcome: HeldOutcome,
+        /// The recipient's signed receipt, which a holder only passes on.
+        /// Older holders and recipients send none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<Receipt>,
     },
+}
+
+/// A recipient's signed word that it has a held send (#321): its device key
+/// signs the send's root and the device it was for. The sender closes a held
+/// send only on one that checks out, whoever passes it on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Receipt {
+    /// The device that has it: the one it was for, or another of the
+    /// recipient's that collected it (decision 8).
+    pub by: iroh::EndpointId,
+    pub sig: Vec<u8>,
+}
+
+const RECEIPT: &[u8] = b"waft/receipt/1\0";
+
+fn receipt_bytes(root: &str, for_device: &str) -> Vec<u8> {
+    [RECEIPT, root.as_bytes(), b"\0", for_device.as_bytes()].concat()
+}
+
+impl Receipt {
+    pub(crate) fn sign(me: &iroh::SecretKey, root: &str, for_device: &str) -> Self {
+        let sig = me.sign(&receipt_bytes(root, for_device));
+        Self {
+            by: me.public(),
+            sig: sig.to_bytes().to_vec(),
+        }
+    }
+
+    /// Whether `by` signed this for `root` and `for_device`.
+    pub(crate) fn checks_out(&self, root: &str, for_device: &str) -> bool {
+        let Ok(sig) = <[u8; iroh::Signature::LENGTH]>::try_from(self.sig.as_slice()) else {
+            return false;
+        };
+        let sig = iroh::Signature::from_bytes(&sig);
+        self.by
+            .verify(&receipt_bytes(root, for_device), &sig)
+            .is_ok()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -259,6 +309,10 @@ pub(crate) struct OfferMsg {
     /// Older peers ignore it and refuse either way.
     #[serde(default, skip_serializing_if = "is_false")]
     pub person: bool,
+    /// A holder that reads a [`Reply::Receipt`] before `Done` (#321). Older
+    /// holders leave it out, so they never get one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub receipt: bool,
 }
 
 /// Which Drop folder a send comes from: its stable id and its name, shown in
@@ -331,6 +385,9 @@ pub(crate) enum Reply {
     /// The request link an offer named no longer works (#140). Sent only to
     /// an offer that named one, so older senders never see it.
     LinkExpired,
+    /// The recipient's receipt for a held send, just before its `Done`; sent
+    /// only to a holder whose offer set `receipt`.
+    Receipt(Receipt),
 }
 
 /// Control messages written in this process, for `pnpm bench counts`: its test
@@ -480,6 +537,7 @@ mod tests {
                 holds_contacts: false,
                 holds_now: false,
                 push: None,
+                receipts: false,
             })
             .unwrap();
             assert_eq!(serde_json::from_str::<Profile>(&sent).unwrap().kind, kind);
@@ -511,6 +569,7 @@ mod tests {
             }),
             request: None,
             person: true,
+            receipt: false,
         };
         let sent = serde_json::to_string(&offer).unwrap();
         // OfferMsg as it was before #159.
@@ -546,5 +605,48 @@ mod tests {
                 name: "Scans".into()
             }
         );
+    }
+
+    /// A receipt checks out only for its own send, device and signer, and a
+    /// held end with none reads as it did before #321, both ways.
+    #[test]
+    fn a_receipt_checks_out_only_for_what_it_signed_and_older_peers_skip_it() {
+        let phone = iroh::SecretKey::generate();
+        let receipt = Receipt::sign(&phone, "root", "phone");
+        assert!(receipt.checks_out("root", "phone"));
+        assert!(!receipt.checks_out("other", "phone"));
+        assert!(!receipt.checks_out("root", "laptop"));
+        let forged = Receipt {
+            by: iroh::SecretKey::generate().public(),
+            ..receipt.clone()
+        };
+        assert!(!forged.checks_out("root", "phone"));
+        let cut = Receipt {
+            sig: receipt.sig[1..].to_vec(),
+            ..receipt.clone()
+        };
+        assert!(!cut.checks_out("root", "phone"));
+
+        let older = r#"{"HeldEnded":{"root":"r","for_device":"d","outcome":"Delivered"}}"#;
+        let read: Request = serde_json::from_str(older).unwrap();
+        assert!(matches!(read, Request::HeldEnded { receipt: None, .. }));
+        let none = Request::HeldEnded {
+            root: "r".into(),
+            for_device: "d".into(),
+            outcome: HeldOutcome::Delivered,
+            receipt: None,
+        };
+        assert_eq!(serde_json::to_string(&none).unwrap(), older);
+        let signed = Request::HeldEnded {
+            root: "r".into(),
+            for_device: "d".into(),
+            outcome: HeldOutcome::Delivered,
+            receipt: Some(receipt.clone()),
+        };
+        let sent = serde_json::to_string(&signed).unwrap();
+        let Request::HeldEnded { receipt: back, .. } = serde_json::from_str(&sent).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(back, Some(receipt));
     }
 }

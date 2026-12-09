@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::platform::{DeviceKind, Platform, Storage, load_json, lock, save_json};
-use crate::wire::HeldOutcome;
+use crate::wire::{HeldOutcome, Receipt};
 
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
@@ -94,6 +94,9 @@ pub(crate) struct Notice {
     pub root: String,
     pub for_device: String,
     pub outcome: HeldOutcome,
+    /// The recipient's receipt for a delivered send, passed on (#321).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Receipt>,
 }
 
 /// Which held sends [`HeldStore::end`] ends.
@@ -350,7 +353,13 @@ impl HeldStore {
 
     /// Keeps one notice for each of `removed`'s senders, unless one of
     /// `except` is the sender (it was removed).
-    fn tell(&self, removed: &[HeldSend], outcome: HeldOutcome, except: &[&str]) {
+    fn tell(
+        &self,
+        removed: &[HeldSend],
+        outcome: HeldOutcome,
+        except: &[&str],
+        receipt: Option<&Receipt>,
+    ) {
         let mut notices = lock(&self.notices);
         let mut next = notices.clone();
         // Delivered or declined, the other copy goes too (decision 9).
@@ -364,6 +373,7 @@ impl HeldStore {
                         root: h.id.clone(),
                         for_device: h.for_device.clone(),
                         outcome,
+                        receipt: receipt.cloned(),
                     });
                 }
             }
@@ -371,6 +381,35 @@ impl HeldStore {
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
+    }
+
+    /// Recipient side: `to`, the sender of a held send this device got,
+    /// hears its receipt directly too (#321), until it answers.
+    pub(crate) fn queue_receipt(
+        &self,
+        to: String,
+        root: String,
+        for_device: String,
+        receipt: Receipt,
+    ) {
+        let notice = Notice {
+            to,
+            root,
+            for_device,
+            outcome: HeldOutcome::Delivered,
+            receipt: Some(receipt),
+        };
+        let mut notices = lock(&self.notices);
+        if notices.contains(&notice) {
+            return;
+        }
+        let mut next = notices.clone();
+        next.push(notice);
+        if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
+            *notices = next;
+        }
+        drop(notices);
+        self.wake.notify_one();
     }
 
     /// The sender heard `notice`.
@@ -441,7 +480,19 @@ impl HeldStore {
         which: Which<'_>,
         notice: Option<HeldOutcome>,
     ) -> Result<Vec<HeldSend>> {
-        let ended = self.close(which, notice)?;
+        let ended = self.close(which, notice, None)?;
+        free(&self.blobs, &ended).await;
+        Ok(ended)
+    }
+
+    /// [`Self::end`] for a delivered send: its notices carry the recipient's
+    /// receipt, when it gave one.
+    pub(crate) async fn end_delivered(
+        &self,
+        which: Which<'_>,
+        receipt: Option<Receipt>,
+    ) -> Result<Vec<HeldSend>> {
+        let ended = self.close(which, Some(HeldOutcome::Delivered), receipt.as_ref())?;
         free(&self.blobs, &ended).await;
         Ok(ended)
     }
@@ -449,7 +500,7 @@ impl HeldStore {
     /// [`Self::end`] for a caller that can't wait: the data is freed in the
     /// background.
     pub(crate) fn end_soon(&self, which: Which<'_>, notice: Option<HeldOutcome>) {
-        match self.close(which, notice) {
+        match self.close(which, notice, None) {
             Ok(ended) if !ended.is_empty() => {
                 let blobs = self.blobs.clone();
                 n0_future::task::spawn(async move { free(&blobs, &ended).await });
@@ -459,7 +510,12 @@ impl HeldStore {
         }
     }
 
-    fn close(&self, which: Which<'_>, notice: Option<HeldOutcome>) -> Result<Vec<HeldSend>> {
+    fn close(
+        &self,
+        which: Which<'_>,
+        notice: Option<HeldOutcome>,
+        receipt: Option<&Receipt>,
+    ) -> Result<Vec<HeldSend>> {
         let ended = match which {
             Which::Id(id) => self.remove(|h| h.id == id),
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
@@ -474,7 +530,7 @@ impl HeldStore {
                 Which::Device(d) => vec![d],
                 _ => Vec::new(),
             };
-            self.tell(&ended, outcome, &except);
+            self.tell(&ended, outcome, &except, receipt);
         }
         self.wake.notify_one();
         Ok(ended)
@@ -886,6 +942,7 @@ mod tests {
                 root: "a".into(),
                 for_device: "laptop".into(),
                 outcome,
+                receipt: None,
             };
             assert_eq!(s.notices(), vec![notice]);
             // The holding loop hears of it.

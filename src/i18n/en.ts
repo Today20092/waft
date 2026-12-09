@@ -221,6 +221,7 @@ export const en = {
 	'history.status.cancelled': 'Cancelled',
 	'history.status.expired': 'Link expired',
 	'history.status.delivered': 'Delivered',
+	'history.status.deliveredUnverified': 'Delivered, the holder says',
 	'history.waiting': 'Waiting to send · {count}',
 	'history.status.heldExpired': 'Expired: not delivered',
 	'history.sendAgain': 'Send again',

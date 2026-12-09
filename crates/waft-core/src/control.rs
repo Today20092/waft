@@ -77,9 +77,10 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
             root,
             for_device,
             outcome,
+            receipt,
         } => {
             inner
-                .on_held_ended(conn, root, for_device, outcome, send)
+                .on_held_ended(conn, root, for_device, outcome, receipt, send)
                 .await
         }
         // Only a short code's rendezvous endpoint answers `Locate`.
