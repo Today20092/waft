@@ -208,13 +208,23 @@ function wav(samples) {
 const ffmpeg = (args) =>
 	execFileSync('ffmpeg', ['-v', 'error', '-y', ...args], { maxBuffer: 1 << 26 })
 
+// The files are checked with this meter, so check the meter first: a full-scale 1 kHz sine
+// reads -3.0 on a BS.1770 meter.
+const sine = new Float32Array(SR).map((_, i) =>
+	Math.sin((2 * Math.PI * 1000 * i) / SR)
+)
+if (Math.abs(loudness(sine) + 3) > 0.1)
+	throw new Error(
+		`the loudness meter reads ${loudness(sine).toFixed(2)} for its -3.0 reference`
+	)
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'waft-sounds-'))
 try {
 	for (const cue of Object.keys(MELODY)) {
 		const target = cue === 'tap' ? TAP_LUFS : EVENT_LUFS
 		const dry = render(cue)
 		const src = path.join(tmp, `${cue}.wav`)
-		const mp3 = path.join(OUT, `${cue}.mp3`)
+		const mp3 = path.join(tmp, `${cue}.mp3`)
 		let gain = 10 ** ((target - loudness(dry)) / 20)
 		let decoded, L, peak
 		// The encoder trims some highs, which lowers the reading: measure what ships and correct.
@@ -266,6 +276,9 @@ try {
 				`${cue}.mp3 missed its target (${target} LUFS, peak <= -1 dBFS)`
 			)
 	}
+	// Replace the shipped files only once all five pass, never a mix of old and new.
+	for (const cue of Object.keys(MELODY))
+		fs.copyFileSync(path.join(tmp, `${cue}.mp3`), path.join(OUT, `${cue}.mp3`))
 } finally {
 	fs.rmSync(tmp, { recursive: true, force: true })
 }
