@@ -41,6 +41,70 @@ fn redial_after(fails: u32) -> Duration {
         .min(MAX_REDIAL)
 }
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+/// mDNS hearing a contact cuts its redial wait short at most this often, so a
+/// contact that keeps refusing can't set off a dial storm.
+const HEARD_EVERY: Duration = Duration::from_secs(10);
+
+/// Presence's dials: which are out, and who waits after failing.
+#[derive(Default)]
+struct Redials {
+    /// Bumped by a network change: a dial started before it says nothing
+    /// about the new network.
+    generation: u64,
+    /// Peers with a dial out, and the generation it started in.
+    dialing: HashMap<EndpointId, u64>,
+    /// Per peer: failed dials in a row and when the next one may go out.
+    backoff: HashMap<EndpointId, (u32, Instant)>,
+    /// When mDNS last cut each peer's wait short.
+    heard: HashMap<EndpointId, Instant>,
+}
+
+impl Redials {
+    /// Starts a dial to `peer` unless it is waiting out a failure or one
+    /// started on this network is out; returns that dial's generation.
+    fn start(&mut self, peer: EndpointId, now: Instant) -> Option<u64> {
+        let waiting = self.backoff.get(&peer).is_some_and(|(_, next)| now < *next);
+        if waiting || self.dialing.get(&peer) == Some(&self.generation) {
+            return None;
+        }
+        self.dialing.insert(peer, self.generation);
+        Some(self.generation)
+    }
+
+    /// A dial started in `generation` at `started` ended.
+    fn finish(&mut self, peer: EndpointId, generation: u64, ok: bool, started: Instant) {
+        if self.dialing.get(&peer) == Some(&generation) {
+            self.dialing.remove(&peer);
+        }
+        if ok {
+            self.backoff.remove(&peer);
+        } else if generation == self.generation {
+            let (fails, next) = self.backoff.entry(peer).or_insert((0, started));
+            *fails += 1;
+            *next = started + redial_after(*fails);
+        }
+    }
+
+    /// A network change or unblock: everyone may be reachable again.
+    fn wake(&mut self) {
+        self.generation += 1;
+        self.backoff.clear();
+    }
+
+    /// mDNS heard `peer`: its wait ends, unless that happened lately.
+    fn heard(&mut self, peer: EndpointId, now: Instant) -> bool {
+        if self
+            .heard
+            .get(&peer)
+            .is_some_and(|at| now < *at + HEARD_EVERY)
+        {
+            return false;
+        }
+        self.heard.insert(peer, now);
+        self.backoff.remove(&peer);
+        true
+    }
+}
 
 /// A contact's device key (its iroh endpoint id).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -185,10 +249,11 @@ pub(crate) struct Contacts {
     /// Each with whether it is the one both sides keep (see `connected`).
     links: Mutex<HashMap<EndpointId, (Connection, bool)>>,
     /// Wakes presence to dial contacts now (start-up, network change).
-    pub(crate) wake: Arc<Notify>,
+    wake: Arc<Notify>,
     /// Wakes presence to redial a contact whose link just closed, keeping the
     /// others' backoff.
     redial: Arc<Notify>,
+    redials: Mutex<Redials>,
 }
 
 impl Contacts {
@@ -206,7 +271,35 @@ impl Contacts {
             links: Mutex::new(HashMap::new()),
             wake: Arc::new(Notify::new()),
             redial: Arc::new(Notify::new()),
+            redials: Mutex::default(),
         }
+    }
+
+    /// Dials every contact without a link now, whatever their backoff, and
+    /// lets no dial already out on the old network add one.
+    pub(crate) fn wake(&self) {
+        lock(&self.redials).wake();
+        self.wake.notify_one();
+    }
+
+    /// mDNS heard `peer` on the LAN: dials it now, rate-limited.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "no mDNS in browsers")
+    )]
+    pub(crate) fn heard_nearby(&self, peer: EndpointId) {
+        if lock(&self.redials).heard(peer, Instant::now()) {
+            self.redial.notify_one();
+        }
+    }
+
+    /// Whether presence waits before dialling `peer` again.
+    #[cfg(test)]
+    pub(crate) fn backed_off(&self, peer: EndpointId) -> bool {
+        lock(&self.redials)
+            .backoff
+            .get(&peer)
+            .is_some_and(|(_, next)| Instant::now() < *next)
     }
 
     pub(crate) fn list(&self) -> Vec<Contact> {
@@ -559,10 +652,10 @@ impl Inner {
         if let Some(contact) = self.contacts.by_peer(peer) {
             self.greet_with_group(&contact);
         }
-        let ours = net::own_ips(&self.node.endpoint);
+        let endpoint = self.node.endpoint.clone();
         let (watched, routed) = (conn.clone(), inner.clone());
         n0_future::task::spawn(async move {
-            net::watch_route(&watched, &ours, |route| {
+            net::watch_route(&watched, &endpoint, |route| {
                 let Some(inner) = routed.upgrade() else {
                     return;
                 };
@@ -612,6 +705,13 @@ impl Inner {
         };
         #[cfg(not(target_family = "wasm"))]
         let (ok, probe) = (sent.is_some(), profile.is_none());
+        // Where a stranger's Probe came from, to dial it back: it may be in
+        // no address lookup.
+        #[cfg(not(target_family = "wasm"))]
+        let back = iroh::EndpointAddr::from_parts(
+            peer,
+            conn.paths().iter().map(|p| p.remote_addr().clone()),
+        );
         if wire::write(&mut send, &reply).await.is_err() {
             return;
         }
@@ -633,7 +733,7 @@ impl Inner {
             if self.nearby.start_lookup(&id) {
                 let inner = self.clone();
                 n0_future::task::spawn(async move {
-                    inner.clone().look_up(peer.into()).await;
+                    inner.clone().look_up(back).await;
                     inner.nearby.end_lookup(&id);
                 });
             }
@@ -719,6 +819,44 @@ impl Inner {
     }
 }
 
+/// How long this device's addresses must hold still before a change counts:
+/// a switch drops one interface and brings up another within moments.
+#[cfg(not(target_family = "wasm"))]
+const ADDRESSES_SETTLE: Duration = Duration::from_millis(500);
+
+/// Wakes presence when this device's own IP addresses change (another Wi-Fi,
+/// a cable, a VPN). iroh notices that by itself on desktop, but contacts that
+/// failed on the old network would wait out their backoff. Phones also call
+/// [`crate::Core::network_changed`]; waking twice costs nothing.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn run_address_watch(inner: Weak<Inner>) {
+    use n0_future::StreamExt;
+    let Some(mut addrs) = inner
+        .upgrade()
+        .map(|i| iroh::Watcher::stream(i.node.endpoint.watch_addr()))
+    else {
+        return;
+    };
+    let mut last = None;
+    while addrs.next().await.is_some() {
+        sleep(ADDRESSES_SETTLE).await;
+        let Some(this) = inner.upgrade() else { return };
+        if this.node.endpoint.is_closed() {
+            return;
+        }
+        let mut now = net::own_ips(&this.node.endpoint);
+        now.sort_unstable();
+        now.dedup();
+        if last
+            .replace(now.clone())
+            .is_some_and(|before| before != now)
+        {
+            log::debug!("this device's addresses changed: dialling contacts now");
+            this.contacts.wake();
+        }
+    }
+}
+
 /// Keeps a control connection to every contact that is reachable, so presence
 /// and sends use a warm route.
 pub(crate) async fn run_presence(inner: Weak<Inner>) {
@@ -728,9 +866,6 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
     else {
         return;
     };
-    let dialing = Arc::new(Mutex::new(std::collections::HashSet::new()));
-    // Per peer: failed dials in a row and when the next one may go out.
-    let backoff = Arc::new(Mutex::new(HashMap::<EndpointId, (u32, Instant)>::new()));
     loop {
         {
             let Some(this) = inner.upgrade() else { return };
@@ -744,35 +879,27 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
                     continue;
                 };
                 if this.contacts.link(peer).is_some() {
-                    lock(&backoff).remove(&peer);
+                    lock(&this.contacts.redials).backoff.remove(&peer);
                     continue;
                 }
-                let waiting = lock(&backoff)
-                    .get(&peer)
-                    .is_some_and(|(_, next)| Instant::now() < *next);
-                if contact.blocked || waiting || !lock(&dialing).insert(peer) {
+                if contact.blocked {
                     continue;
                 }
-                let (this, dialing, backoff) = (this.clone(), dialing.clone(), backoff.clone());
+                let Some(generation) = lock(&this.contacts.redials).start(peer, Instant::now())
+                else {
+                    continue;
+                };
+                let this = this.clone();
                 n0_future::task::spawn(async move {
-                    let dialed = this.dial(peer).await;
-                    let mut backoff = lock(&backoff);
-                    if dialed.is_ok() {
-                        backoff.remove(&peer);
-                    } else {
-                        let (fails, next) = backoff.entry(peer).or_insert((0, started));
-                        *fails += 1;
-                        *next = started + redial_after(*fails);
-                    }
-                    drop(backoff);
-                    lock(&dialing).remove(&peer);
+                    let ok = this.dial(peer).await.is_ok();
+                    lock(&this.contacts.redials).finish(peer, generation, ok, started);
                 });
             }
         }
         tokio::select! {
             () = sleep(PRESENCE_EVERY) => {}
-            // A network change or unblock: everyone may be reachable again.
-            () = wake.notified() => lock(&backoff).clear(),
+            // `Contacts::wake` already cleared the backoff.
+            () = wake.notified() => {}
             () = redial.notified() => {}
         }
     }
@@ -782,6 +909,46 @@ pub(crate) async fn run_presence(inner: Weak<Inner>) {
 mod tests {
     use super::*;
     use crate::platform::MemoryStorage;
+
+    fn some_peer() -> EndpointId {
+        iroh::SecretKey::generate().public()
+    }
+
+    /// A dial still out on the old network when it changes can't make the
+    /// contact wait out a backoff, and doesn't hold up a fresh dial.
+    #[test]
+    fn a_dial_from_before_a_network_change_leaves_no_backoff() {
+        let (mut r, peer, now) = (Redials::default(), some_peer(), Instant::now());
+        let stale = r.start(peer, now).unwrap();
+        assert_eq!(r.start(peer, now), None, "one dial at a time per network");
+        r.wake();
+        let fresh = r.start(peer, now).expect("the new network dials at once");
+        r.finish(peer, stale, false, now);
+        assert!(
+            !r.backoff.contains_key(&peer),
+            "the stale failure is ignored"
+        );
+        assert_eq!(r.start(peer, now), None, "the fresh dial is still out");
+        r.finish(peer, fresh, false, now);
+        assert!(r.start(peer, now).is_none(), "a fresh failure waits");
+    }
+
+    /// mDNS hearing a contact ends its wait, but at most every `HEARD_EVERY`,
+    /// so one that keeps refusing is dialled no more often than that.
+    #[test]
+    fn mdns_cuts_a_wait_short_at_most_every_few_seconds() {
+        let (mut r, peer, now) = (Redials::default(), some_peer(), Instant::now());
+        let dial = r.start(peer, now).unwrap();
+        r.finish(peer, dial, false, now);
+        assert!(r.start(peer, now).is_none());
+        assert!(r.heard(peer, now));
+        let dial = r.start(peer, now).expect("heard: dials now");
+        r.finish(peer, dial, false, now);
+        let soon = now + HEARD_EVERY / 2;
+        assert!(!r.heard(peer, soon), "heard again too soon");
+        assert!(r.start(peer, soon).is_none(), "still waits");
+        assert!(r.heard(peer, now + HEARD_EVERY));
+    }
 
     #[test]
     fn unreachable_contacts_are_redialled_less_and_less_often() {

@@ -340,7 +340,7 @@ impl ProtocolHandler for Rendezvous {
 }
 
 impl Inner {
-    pub(crate) async fn create_invite_link(&self) -> Result<InviteLink> {
+    pub(crate) async fn create_invite_link(self: &Arc<Self>) -> Result<InviteLink> {
         let token = data_encoding::BASE32_NOPAD
             .encode(&random_bytes::<16>())
             .to_lowercase();
@@ -348,7 +348,6 @@ impl Inner {
         // Never hand out a link that can't be joined (#192).
         let addr = net::dialable_addr(&self.node.endpoint).await?;
         let expires_at_ms = now_ms() + INVITE_TTL_MS;
-        let rendezvous = self.start_rendezvous(&code).await?;
         let payload = serde_json::to_vec(&LinkPayload {
             addr,
             token: token.clone(),
@@ -367,14 +366,37 @@ impl Inner {
                 shut_down(old.rendezvous);
             }
             invites.push(Invite {
-                token,
+                token: token.clone(),
                 code: code.clone(),
                 expires_at_ms,
-                rendezvous: Some(rendezvous.clone()),
+                rendezvous: None,
             });
         }
+        // The link and QR don't need the rendezvous: show them while it binds.
+        // A joiner typing the code meanwhile retries until it answers.
+        let (inner, device, short) = (
+            Arc::downgrade(self),
+            self.node.endpoint.clone(),
+            code.clone(),
+        );
         n0_future::task::spawn(async move {
-            sleep(Duration::from_millis(INVITE_TTL_MS)).await;
+            let rendezvous = match start_rendezvous(device, &short).await {
+                Ok(router) => router,
+                Err(e) => {
+                    log::warn!("this invite's code won't work: {e}");
+                    return;
+                }
+            };
+            let kept = inner.upgrade().is_some_and(|inner| {
+                let mut invites = lock(&inner.pairing.invites);
+                // Gone already: redeemed, withdrawn or replaced.
+                let open = invites.iter_mut().find(|i| i.token == token);
+                open.map(|i| i.rendezvous = Some(rendezvous.clone()))
+                    .is_some()
+            });
+            if kept {
+                sleep(Duration::from_millis(INVITE_TTL_MS)).await;
+            }
             let _ = rendezvous.shutdown().await;
         });
         Ok(InviteLink {
@@ -383,43 +405,41 @@ impl Inner {
             expires_at_ms,
         })
     }
+}
 
-    /// An endpoint whose key the short code derives, published to DNS and mDNS
-    /// so the joiner can find this device by the code alone.
-    async fn start_rendezvous(&self, code: &str) -> Result<Router> {
-        // Tests find it in memory like every test endpoint, not through mDNS that drops packets under load.
-        #[cfg(test)]
-        let builder = Endpoint::builder(presets::Minimal).address_lookup(net::test_lan::Lan);
-        #[cfg(not(test))]
-        let builder = Endpoint::builder(presets::N0);
-        let builder = builder
-            .relay_mode(net::relay_mode())
-            .transport_config(
-                iroh::endpoint::QuicTransportConfig::builder()
-                    // One `Locate` per joiner; a peer can't open streams without end.
-                    .max_concurrent_bidi_streams(8u32.into())
-                    .build(),
-            )
-            .secret_key(rendezvous_key(code));
-        #[cfg(not(any(test, target_family = "wasm")))]
-        let builder = builder.address_lookup(
-            iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(net::mdns::SERVICE),
-        );
-        let endpoint = builder.bind().await.map_err(CoreError::network)?;
-        Ok(Router::builder(endpoint)
-            .accept(
-                CONTROL_ALPN,
-                Rendezvous {
-                    device: self.node.endpoint.clone(),
-                },
-            )
-            .spawn())
-    }
+/// An endpoint whose key the short code derives, published to DNS and mDNS
+/// so the joiner can find `device` by the code alone.
+async fn start_rendezvous(device: Endpoint, code: &str) -> Result<Router> {
+    // Tests find it in memory like every test endpoint, not through mDNS that drops packets under load.
+    #[cfg(test)]
+    let builder = Endpoint::builder(presets::Minimal).address_lookup(net::test_lan::Lan);
+    #[cfg(not(test))]
+    let builder = Endpoint::builder(presets::N0);
+    let builder = builder
+        .relay_mode(net::relay_mode())
+        .transport_config(
+            iroh::endpoint::QuicTransportConfig::builder()
+                // One `Locate` per joiner; a peer can't open streams without end.
+                .max_concurrent_bidi_streams(8u32.into())
+                .build(),
+        )
+        .secret_key(rendezvous_key(code));
+    #[cfg(not(any(test, target_family = "wasm")))]
+    let builder = builder.address_lookup(
+        iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(net::mdns::SERVICE),
+    );
+    let endpoint = builder.bind().await.map_err(CoreError::network)?;
+    Ok(Router::builder(endpoint)
+        .accept(CONTROL_ALPN, Rendezvous { device })
+        .spawn())
+}
 
+impl Inner {
     pub(crate) async fn pair_by_code(self: &Arc<Self>, code: &str) -> Result<Contact> {
         let code = normalize_code(code)?;
         let rendezvous = rendezvous_key(&code).public();
-        // The rendezvous may still be publishing itself; keep trying a little.
+        // The rendezvous may still be binding or publishing itself; keep
+        // trying a little, soon at first: 0.3 s, 0.6 s, 1.2 s, then every 2 s.
         let mut tries = 0;
         let conn = loop {
             let attempt = timeout(
@@ -429,9 +449,9 @@ impl Inner {
             .await;
             match attempt {
                 Ok(Ok(conn)) => break conn,
-                _ if tries < 5 => {
+                _ if tries < 7 => {
+                    sleep(Duration::from_millis(300 << tries).min(Duration::from_secs(2))).await;
                     tries += 1;
-                    sleep(Duration::from_secs(2)).await;
                 }
                 _ => return Err(CoreError::network("no device answered this code")),
             }

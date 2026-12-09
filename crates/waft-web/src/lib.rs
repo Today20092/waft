@@ -332,6 +332,23 @@ fn settle<T: Serialize>(result: waft_core::Result<T>) -> Result<JsValue, JsValue
     }
 }
 
+/// Tells the core when the browser comes back online (Wi-Fi back, a laptop
+/// waking), so contacts reconnect now instead of after their backoff. The
+/// browser fires `online` once per change: nothing to debounce.
+fn reconnect_when_online(core: &Arc<Core>) {
+    let core = Arc::downgrade(core);
+    let online = Closure::<dyn FnMut()>::new(move || {
+        if let Some(core) = core.upgrade() {
+            wasm_bindgen_futures::spawn_local(async move { core.network_changed().await });
+        }
+    });
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback("online", online.as_ref().unchecked_ref());
+    }
+    // It listens for the page's lifetime.
+    online.forget();
+}
+
 #[wasm_bindgen]
 pub struct WaftCore {
     core: Arc<Core>,
@@ -355,9 +372,9 @@ impl WaftCore {
         let core = Core::start(Arc::new(platform), storage)
             .await
             .map_err(|e| to_js(&e).unwrap_or_else(|e| e))?;
-        Ok(WaftCore {
-            core: Arc::new(core),
-        })
+        let core = Arc::new(core);
+        reconnect_when_online(&core);
+        Ok(WaftCore { core })
     }
 
     /// Calls `listener` with every `CoreEvent`.

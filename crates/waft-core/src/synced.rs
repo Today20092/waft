@@ -474,7 +474,7 @@ impl Inner {
                 self.drop_peer(&id);
             } else if was_blocked.get(&id) == Some(&true) || !c.online {
                 // Met through my other device, or unblocked: dial it now.
-                self.contacts.wake.notify_one();
+                self.contacts.wake();
             }
         }
         digested
