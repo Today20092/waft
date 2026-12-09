@@ -5219,6 +5219,40 @@ fn note_of(core: &Core) -> Option<String> {
     core.outbox().first().and_then(|e| e.note.clone())
 }
 
+fn wake_of(core: &Core) -> Option<WakeStage> {
+    core.outbox().first().map(|e| e.wake)
+}
+
+/// A send to an offline phone that can be woken says so while the wake has
+/// time to work, then that the phone didn't answer (#399).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_phone_says_it_is_waking_it_then_that_it_did_not_answer() {
+    let mut a = Device::start("Alpha").await;
+    let r = Device::start("Romeo").await;
+    *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let to = vec![Recipient::Contact { id: r_id }];
+    let sent = a
+        .core
+        .send(vec![a.file("wake.txt", b"wake")], to)
+        .await
+        .unwrap();
+    assert_eq!(sent.queued.len(), 1);
+    let started = std::time::Instant::now();
+    a.until(|core| wake_of(core) == Some(WakeStage::Waking))
+        .await;
+    a.until(|core| wake_of(core) == Some(WakeStage::NoAnswer))
+        .await;
+    assert!(started.elapsed() >= crate::outbox::WAKE_WAIT / 2, "waited");
+    assert_eq!(a.core.outbox()[0].state, OutboxState::Queued);
+    for d in [a, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A send to an offline phone that can be woken waits for the wake before a
 /// holder takes it; the holder then wakes it too, and the next send to the
 /// phone that didn't wake skips the wait.
@@ -5235,7 +5269,7 @@ async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
         .await
         .unwrap();
     assert_eq!(sent.queued.len(), 1);
-    a.until(|core| note_of(core).as_deref() == Some("Waking Romeo…"))
+    a.until(|core| wake_of(core) == Some(WakeStage::Waking))
         .await;
     assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
     quiet_for(Duration::from_secs(1)).await;
@@ -5465,7 +5499,7 @@ async fn handing_a_queued_send_to_my_holder_skips_the_wake_wait() {
         .await
         .unwrap();
     let id = sent.queued[0].id.clone();
-    a.until(|core| note_of(core).as_deref() == Some("Waking Romeo…"))
+    a.until(|core| wake_of(core) == Some(WakeStage::Waking))
         .await;
     a.core.hand_to_holder(HandOver::Queued { id }).unwrap();
     a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
@@ -5491,7 +5525,7 @@ async fn a_woken_phone_that_comes_online_in_the_wait_gets_the_send_direct() {
         )
         .await
         .unwrap();
-    a.until(|core| note_of(core).as_deref() == Some("Waking Romeo…"))
+    a.until(|core| wake_of(core) == Some(WakeStage::Waking))
         .await;
     let mut r = r.restart().await;
     let got = r.incoming().await;

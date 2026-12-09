@@ -3,10 +3,12 @@ import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
+	type DeviceKind,
 	errorMessage,
 	type HandOver,
 	type OutboxState,
 	useClient,
+	type WakeStage,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { percent } from '@/lib/format'
@@ -42,6 +44,32 @@ export function handOverStatus(
 	if (state?.kind === 'held' && mine(state.holder))
 		return t('handOver.held', { holder: state.holderName })
 	return undefined
+}
+
+/**
+ * What a send waiting for an offline contact says, from where the core's wake
+ * of them stands (#399): "Waking Sara’s phone…", then that it didn't answer.
+ * `devices` counts the person's devices it may go to.
+ */
+export function waitingStatus(
+	wake: WakeStage,
+	name: string,
+	devices: number,
+	kind: DeviceKind | undefined,
+	t: ReturnType<typeof useTranslation>['t']
+): string {
+	// Only phones and tablets give a push ID, so only they are woken.
+	const device = t(
+		kind === 'tablet' ? 'outboxScreen.tablet' : 'outboxScreen.phone'
+	)
+	if (devices > 1)
+		return t(
+			wake === 'waking' ? 'outboxScreen.wakingAny' : 'outboxScreen.firstOnline',
+			{ name }
+		)
+	if (wake === 'waking') return t('outboxScreen.waking', { name, device })
+	if (wake === 'noAnswer') return t('outboxScreen.noAnswer', { name, device })
+	return t('outboxScreen.backOnline', { name })
 }
 
 /** "Omar and Sara", "Omar, Sara and 2 more": who a hand-over is for. */

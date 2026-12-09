@@ -975,6 +975,8 @@ export type OutboxEntry_Deserialize = {
 	 *  entry. Cleared on a restart, which ends that offer.
 	 */
 	alongside?: TransferId | null,
+	/**  Whether its Contact is being woken, while it waits for them. */
+	wake?: WakeStage,
 };
 
 export type OutboxEntry_Serialize = {
@@ -998,6 +1000,8 @@ export type OutboxEntry_Serialize = {
 	 *  entry. Cleared on a restart, which ends that offer.
 	 */
 	alongside: TransferId | null,
+	/**  Whether its Contact is being woken, while it waits for them. */
+	wake: WakeStage,
 };
 
 export type OutboxId = string;
@@ -1693,6 +1697,18 @@ export type UsageReport = {
 	bytes_direct: number,
 	bytes_relay: number,
 };
+
+/**
+ *  Where the wake of an offline Contact stands, for a waiting send's row
+ *  (ADR 0016, #399).
+ */
+export type WakeStage = 
+/**  Not woken: online, no push ID, or blocked. */
+"none" | 
+/**  Woken, inside `WAKE_WAIT`. */
+"waking" | 
+/**  Woken, and `WAKE_WAIT` passed without it coming online. */
+"noAnswer";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

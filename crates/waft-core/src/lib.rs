@@ -50,7 +50,7 @@ pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
-pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState};
+pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeStage};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;

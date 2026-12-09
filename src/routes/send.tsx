@@ -26,6 +26,7 @@ import {
 	handHint,
 	handOverStatus,
 	myHolder,
+	waitingStatus,
 } from '@/components/sections/HandToHolder'
 import {
 	type Recipient as ProgressRow,
@@ -490,17 +491,22 @@ export function SendPage() {
 						}),
 						stage: 'held',
 					}
+				const entry = outbox.find((e) => e.id === id)
 				if (state?.kind === 'queued') handTo({ kind: 'queued', id })
 				return {
 					contact,
 					value: 0,
-					status: t(
+					status:
 						state?.kind === 'stale'
-							? 'outboxScreen.stale'
-							: (d?.ids.length ?? 0) > 1
-								? 'outboxScreen.waitingAnyDevice'
-								: 'outboxScreen.waitingOnline'
-					),
+							? t('outboxScreen.stale')
+							: waitingStatus(
+									entry?.wake ?? 'none',
+									contact.name,
+									d?.ids.length ?? 0,
+									d?.contact?.deviceKind,
+									t
+								),
+					shimmer: entry?.wake === 'waking' && state?.kind !== 'stale',
 					stage: 'offline',
 				}
 			}
@@ -518,7 +524,7 @@ export function SendPage() {
 					: {
 							contact,
 							value: 0,
-							status: t('sendScreen.asking'),
+							status: t('sendScreen.connecting', { name: contact.name }),
 							stage: 'asking',
 						}
 			const key = sender.keyOf(recipient)

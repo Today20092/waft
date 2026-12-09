@@ -42,6 +42,7 @@ export type {
 	TransferOutcome,
 	UpdateInfo,
 	UsageReport,
+	WakeStage,
 } from './bindings'
 
 import type {

@@ -7,6 +7,7 @@ import {
 	HandButton,
 	handOverStatus,
 	myHolder,
+	waitingStatus,
 } from '@/components/sections/HandToHolder'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
@@ -111,13 +112,16 @@ export function OutboxPage() {
 			]
 		}
 		if (send.note) return [send.note, 'warning']
+		const device = deviceOf(send)
 		return [
-			t(
-				deviceCount(send) > 1
-					? 'outboxScreen.waitingAnyDevice'
-					: 'outboxScreen.waitingOnline'
+			waitingStatus(
+				send.wake,
+				device?.name ?? '',
+				deviceCount(send),
+				device?.deviceKind,
+				t
 			),
-			'muted',
+			send.wake === 'noAnswer' ? 'warning' : 'muted',
 		]
 	}
 	/** How many of the person's devices may take it (#129). */
