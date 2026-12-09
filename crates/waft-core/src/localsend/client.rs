@@ -24,6 +24,14 @@ use super::{API, Info, LocalSend, Peer, encode};
 use crate::error::{CoreError, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an answer, or an upload, may go without progress: the server's
+/// body timeout. Short in tests, so a stall shows in seconds.
+#[cfg(not(test))]
+const IDLE: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const IDLE: Duration = Duration::from_secs(3);
+/// How long the person on the other device may take to choose.
+const CHOOSE_WAIT: Duration = Duration::from_secs(10 * 60);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 const CHUNK: usize = 256 * 1024;
 const MAX_ANSWER: usize = 4 << 20;
@@ -106,26 +114,38 @@ impl Client {
             .map_err(CoreError::network)
     }
 
+    /// Posts `value` and waits up to `wait` for the answer's head.
     async fn post_json(
         &self,
         path: &str,
         value: &impl serde::Serialize,
+        wait: Duration,
     ) -> Result<Response<Incoming>> {
         let bytes = Bytes::from(serde_json::to_vec(value).map_err(CoreError::network)?);
         let length = bytes.len() as u64;
         let body = Full::new(bytes)
             .map_err(|never| match never {})
             .boxed_unsync();
-        self.post(path, body, length).await
+        within(wait, self.post(path, body, length)).await
     }
 }
 
-async fn read_json<T: serde::de::DeserializeOwned>(response: Response<Incoming>) -> Result<T> {
-    let bytes = Limited::new(response.into_body(), MAX_ANSWER)
-        .collect()
+/// `request`, or an error once `wait` passes. Dropping a request closes its
+/// connection.
+async fn within<T>(wait: Duration, request: impl Future<Output = Result<T>>) -> Result<T> {
+    timeout(wait, request)
         .await
-        .map_err(CoreError::network)?
-        .to_bytes();
+        .map_err(|_| CoreError::network("the device stopped answering"))?
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(response: Response<Incoming>) -> Result<T> {
+    let collect = async {
+        Limited::new(response.into_body(), MAX_ANSWER)
+            .collect()
+            .await
+            .map_err(CoreError::network)
+    };
+    let bytes = within(IDLE, collect).await?.to_bytes();
     serde_json::from_slice(&bytes)
         .map_err(|_| CoreError::network("the device's answer is unreadable"))
 }
@@ -134,7 +154,9 @@ impl LocalSend {
     /// Introduces this device to `peer` (the answer to its announcement).
     pub(crate) async fn register(&self, me: &Info, peer: &Peer) -> Result<Info> {
         let client = Client::new(self, peer)?;
-        let response = client.post_json(&format!("{API}/register"), me).await?;
+        let response = client
+            .post_json(&format!("{API}/register"), me, IDLE)
+            .await?;
         if response.status() != StatusCode::OK {
             return Err(CoreError::network(format!(
                 "the device answered {}",
@@ -178,7 +200,7 @@ impl LocalSend {
             let client = client.clone();
             n0_future::task::spawn(async move {
                 let response = client
-                    .post_json(&format!("{API}/prepare-upload"), &prepare)
+                    .post_json(&format!("{API}/prepare-upload"), &prepare, CHOOSE_WAIT)
                     .await?;
                 let accepted: Accepted = match response.status() {
                     StatusCode::OK => read_json(response).await?,
@@ -224,10 +246,20 @@ impl LocalSend {
             let request = client.post(&path, file_body(store, file.hash, sent.clone()), file.size);
             tokio::pin!(request);
             let mut tick = tokio::time::interval(PROGRESS_EVERY);
+            // A receiver that stops reading, or never answers, stalls here.
+            let (mut seen, mut moved) = (0, tokio::time::Instant::now());
             let response = loop {
                 tokio::select! {
                     r = &mut request => break r?,
-                    _ = tick.tick() => step(Step::Progress { done: done + sent.load(Ordering::Relaxed), total }),
+                    _ = tick.tick() => {
+                        let now = sent.load(Ordering::Relaxed);
+                        if now != seen {
+                            (seen, moved) = (now, tokio::time::Instant::now());
+                        } else if moved.elapsed() >= IDLE {
+                            return Err(CoreError::network("the device stopped receiving"));
+                        }
+                        step(Step::Progress { done: done + now, total });
+                    }
                 }
             };
             match response.status() {
@@ -284,7 +316,7 @@ impl Drop for CancelOnDrop {
                 let empty = Full::new(Bytes::new())
                     .map_err(|never| match never {})
                     .boxed_unsync();
-                let _ = client.post(&path, empty, 0).await;
+                let _ = within(IDLE, client.post(&path, empty, 0)).await;
             });
         }
     }
