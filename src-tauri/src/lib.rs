@@ -794,11 +794,7 @@ pub fn run() {
             };
             platform.set_presence(core.wants_presence());
             #[cfg(target_os = "android")]
-            {
-                android::set_push(core.settings().wake_by_push);
-                let woken = platform.clone();
-                android::on_wake(move || woken.hold_awake());
-            }
+            android::set_push(core.settings().wake_by_push);
             usage::spawn(core.clone());
             #[cfg(desktop)]
             updater::spawn(app.handle().clone(), core.clone());
@@ -824,6 +820,8 @@ pub fn run() {
             let watched = core.clone();
             #[cfg(target_os = "android")]
             let mut wake_by_push = core.settings().wake_by_push;
+            #[cfg(target_os = "android")]
+            let attached = platform.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 use tokio::sync::broadcast::error::RecvError;
                 loop {
@@ -914,8 +912,8 @@ pub fn run() {
             }
             #[cfg(target_os = "android")]
             {
-                // The plugin calls `core.network_changed()` and delivers shares.
-                android::attach(app.handle().clone(), core.clone());
+                // The plugin calls `core.network_changed()`, delivers shares and push wakes.
+                android::attach(app.handle().clone(), core.clone(), attached);
                 android::set_theme(core.settings().theme);
                 // The setup sheet asks for notifications and the local network.
             }

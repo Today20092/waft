@@ -12,9 +12,12 @@ use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Wry};
 use waft_core::{ContactId, Core, CoreError, SendItem};
 
+use crate::platform::AppPlatform;
+
 static PLUGIN: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
+static PLATFORM: OnceLock<Arc<AppPlatform>> = OnceLock::new();
 
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("waft")
@@ -26,9 +29,10 @@ pub fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
-/// Hands the started core and app to the JNI callbacks below.
-pub fn attach(app: AppHandle, core: Arc<Core>) {
+/// Hands the started core, app and platform to the JNI callbacks below.
+pub fn attach(app: AppHandle, core: Arc<Core>, platform: Arc<AppPlatform>) {
     let _ = APP.set(app);
+    let _ = PLATFORM.set(platform);
     let _ = CORE.set(core);
 }
 
@@ -54,13 +58,20 @@ fn call<T: serde::de::DeserializeOwned>(
 struct Active {
     active: bool,
     transfer: bool,
+    steady: bool,
 }
 
 /// Starts, updates or stops the foreground service: `active` keeps the
-/// endpoint reachable, `transfer` holds the wake and Wi-Fi locks. False when
-/// Android refused it.
-pub fn set_background_service(active: bool, transfer: bool) -> bool {
-    match call::<serde_json::Value>("setBackgroundService", Active { active, transfer }) {
+/// endpoint reachable, `transfer` holds the wake and Wi-Fi locks, and
+/// `steady` (`active` without a push wake) is remembered across an update.
+/// False when Android refused it.
+pub fn set_background_service(active: bool, transfer: bool, steady: bool) -> bool {
+    let args = Active {
+        active,
+        transfer,
+        steady,
+    };
+    match call::<serde_json::Value>("setBackgroundService", args) {
         Ok(_) => true,
         Err(err) => {
             eprintln!("waft: background service: {err}");
@@ -610,6 +621,13 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
     foreground: jni::sys::jboolean,
 ) {
     FOREGROUND.store(foreground != 0, Ordering::Relaxed);
+    // A background-service start Android refused while away is allowed now.
+    // Off this (main) thread: the plugin call waits for it.
+    if foreground != 0
+        && let Some(platform) = PLATFORM.get()
+    {
+        tauri::async_runtime::spawn_blocking(|| platform.update_background());
+    }
     // Back on screen after a doze: refresh the network and redial contacts now,
     // so presence is current within a dial, not the next tick or a long backoff.
     if foreground != 0
@@ -669,17 +687,20 @@ struct PushId {
 }
 
 /// This phone's push ID (ADR 0016), or `None` without Google Play Services.
-/// Asked once: the ID never changes and Play Services rarely come or go.
+/// Kept once Kotlin answers: the ID never changes and Play Services rarely
+/// come or go. A failed call (the plugin not loaded yet) is asked again.
 pub fn push_id() -> Option<String> {
     static ID: OnceLock<Option<String>> = OnceLock::new();
-    ID.get_or_init(|| match call::<PushId>("pushId", ()) {
-        Ok(push) => push.id,
+    if let Some(id) = ID.get() {
+        return id.clone();
+    }
+    match call::<PushId>("pushId", ()) {
+        Ok(push) => ID.get_or_init(|| push.id).clone(),
         Err(err) => {
             log::warn!("push ID: {err}");
             None
         }
-    })
-    .clone()
+    }
 }
 
 #[derive(Serialize)]
@@ -695,25 +716,21 @@ pub fn set_push(enabled: bool) {
     }
 }
 
-static ON_WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
-
-/// What a push wake does besides redialling Contacts: the shell keeps the
-/// background service up for a while.
-pub fn on_wake(hook: impl Fn() + Send + Sync + 'static) {
-    let _ = ON_WAKE.set(Box::new(hook));
-}
-
-/// Called by `WakeService` when a push wake arrives while the core runs:
-/// Contacts are dialled again, so a waiting offer arrives.
+/// Called by `WakeService` when a push wake arrives while Waft's library is
+/// loaded: the background service stays up a while and Contacts are dialled
+/// again, so a waiting offer arrives. False tells it to show its plain
+/// notification instead: the core hasn't started yet, or Android refused the
+/// service (unless the core's notifications are off).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WakeService_nativeWake(
     _env: JNIEnv,
     _this: JObject,
-) {
-    if let Some(hook) = ON_WAKE.get() {
-        hook();
-    }
-    if let Some(core) = CORE.get().cloned() {
-        tauri::async_runtime::spawn(async move { core.network_changed().await });
-    }
+) -> jni::sys::jboolean {
+    let (Some(platform), Some(core)) = (PLATFORM.get(), CORE.get().cloned()) else {
+        return 0;
+    };
+    let up = platform.hold_awake();
+    let quiet = !core.settings().notifications;
+    tauri::async_runtime::spawn(async move { core.network_changed().await });
+    (up || quiet).into()
 }

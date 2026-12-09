@@ -2,15 +2,19 @@ package app.usewaft.android
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.tasks.Tasks
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -18,7 +22,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
-import kotlin.concurrent.thread
+import java.util.concurrent.Executors
 
 /**
  * Push wake-up (ADR 0016): this phone's push ID and key, and its registration
@@ -56,42 +60,106 @@ object Push {
 
   fun enabled(context: Context) = prefs(context).getBoolean("enabled", false)
 
+  /** One at a time, so an off then on can't delete the token the on just registered. */
+  private val worker = Executors.newSingleThreadExecutor()
+
   /** Wake by push turned on (registers, refreshing the token each start) or off (unregisters). */
+  @Synchronized
   fun setEnabled(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean("enabled", enabled).apply()
-    if (!available(context)) return
+    prefs(context).edit().putBoolean("enabled", enabled).putBoolean("synced", false).apply()
+    sync(context)
+  }
+
+  /** A new FCM token: register it. */
+  @Synchronized
+  fun tokenChanged(context: Context) {
+    prefs(context).edit().putBoolean("synced", false).apply()
+    sync(context)
+  }
+
+  @Synchronized
+  private fun markSynced(context: Context, enabled: Boolean) {
+    // The switch moved meanwhile: the sync queued behind this one catches up.
+    if (enabled(context) == enabled) prefs(context).edit().putBoolean("synced", true).apply()
+  }
+
+  /**
+   * Brings api.usewaft.app in line with the switch. Until that lands it runs
+   * again whenever Waft comes back on screen or the network changes.
+   */
+  fun sync(context: Context) {
     val app = context.applicationContext
-    val messaging = FirebaseMessaging.getInstance()
-    if (enabled) {
-      messaging.token.addOnSuccessListener { register(app, it) }
-    } else {
-      post(app, "unregister", JSONObject())
-      messaging.deleteToken()
+    // Not before the shell first set the switch, or a fresh install would delete its token.
+    if (!available(app) || !prefs(app).contains("enabled")) return
+    worker.execute {
+      if (prefs(app).getBoolean("synced", false)) return@execute
+      val enabled = enabled(app)
+      try {
+        val messaging = FirebaseMessaging.getInstance()
+        if (enabled) {
+          post(app, "register", JSONObject().put("token", Tasks.await(messaging.token)))
+        } else {
+          post(app, "unregister", JSONObject())
+          Tasks.await(messaging.deleteToken())
+        }
+        markSynced(app, enabled)
+      } catch (e: Exception) {
+        Log.w("waft", "push ${if (enabled) "register" else "unregister"}: ${e.javaClass.simpleName} ${e.message}")
+      }
     }
   }
 
-  fun register(context: Context, token: String) = post(context, "register", JSONObject().put("token", token))
-
+  /** Throws unless the Worker answers 2xx. */
   private fun post(context: Context, path: String, body: JSONObject) {
     val (id, key) = ids(context)
     body.put("id", id).put("key", key)
-    thread(name = "waft-push") {
-      try {
-        val connection = URL(API + path).openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 15_000
-        connection.doOutput = true
-        connection.setRequestProperty("Content-Type", "application/json")
-        connection.outputStream.use { it.write(body.toString().toByteArray()) }
-        val status = connection.responseCode
-        if (status !in 200..299) Log.w("waft", "push $path: $status")
-        connection.disconnect()
-      } catch (e: Exception) {
-        // Tried again on the next start.
-        Log.w("waft", "push $path: ${e.javaClass.simpleName}")
-      }
+    val connection = URL(API + path).openConnection() as HttpURLConnection
+    try {
+      connection.requestMethod = "POST"
+      connection.connectTimeout = 15_000
+      connection.readTimeout = 15_000
+      connection.doOutput = true
+      connection.setRequestProperty("Content-Type", "application/json")
+      connection.outputStream.use { it.write(body.toString().toByteArray()) }
+      val status = connection.responseCode
+      if (status !in 200..299) throw java.io.IOException("HTTP $status")
+    } finally {
+      connection.disconnect()
     }
+  }
+}
+
+/**
+ * Keeps the CPU and Wi-Fi up through a push wake's window, so Doze can't
+ * suspend the phone before the core reconnects and the offer arrives. The
+ * wake lock's timeout ends it on elapsed time even if nothing else runs.
+ */
+object WakeWindow {
+  const val MS = 120_000L // The shell's WAKE_WINDOW.
+
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var wifiLock: WifiManager.WifiLock? = null
+  private val handler = Handler(Looper.getMainLooper())
+  private val release = Runnable { synchronized(this) { wifiLock?.takeIf { it.isHeld }?.release() } }
+
+  @Synchronized
+  fun hold(context: Context) {
+    val app = context.applicationContext
+    val wake = wakeLock ?: app.getSystemService(PowerManager::class.java)
+      ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "waft:wake")
+      ?.apply { setReferenceCounted(false) }
+      ?.also { wakeLock = it }
+    wake?.acquire(MS) // Again on each wake: restarts the timeout.
+    @Suppress("DEPRECATION") // HIGH_PERF still works; LOW_LATENCY is for screen-on use.
+    val mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF
+    val wifi = wifiLock ?: app.getSystemService(WifiManager::class.java)
+      ?.createWifiLock(mode, "waft:wake")
+      ?.apply { setReferenceCounted(false) }
+      ?.also { wifiLock = it }
+    if (wifi?.isHeld == false) wifi.acquire()
+    // Runs while the wake lock keeps the CPU up, so on time.
+    handler.removeCallbacks(release)
+    handler.postDelayed(release, MS)
   }
 }
 
@@ -103,15 +171,17 @@ object Push {
  * notification asks to open Waft.
  */
 class WakeService : FirebaseMessagingService() {
-  private external fun nativeWake()
+  /** True when the core took the wake (or its notifications are off), false to show [showWaiting]. */
+  private external fun nativeWake(): Boolean
 
-  override fun onNewToken(token: String) {
-    if (Push.enabled(this)) Push.register(this, token)
-  }
+  override fun onNewToken(token: String) = Push.tokenChanged(this)
 
   override fun onMessageReceived(message: RemoteMessage) {
     if (message.data["wake"] == null) return
-    if (coreRunning) nativeWake() else showWaiting()
+    if (!coreRunning) return showWaiting()
+    WakeWindow.hold(this)
+    // False also before the core has started, or when Android refused the background service.
+    if (!nativeWake()) showWaiting()
   }
 
   private fun showWaiting() {
@@ -119,17 +189,11 @@ class WakeService : FirebaseMessagingService() {
       val channel = NotificationChannel(CHANNEL, "Waiting for you", NotificationManager.IMPORTANCE_HIGH)
       getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
-    val open = PendingIntent.getActivity(
-      this,
-      0,
-      packageManager.getLaunchIntentForPackage(packageName),
-      PendingIntent.FLAG_IMMUTABLE,
-    )
     val notification = NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_waft)
       .setContentTitle("Something is waiting for you")
       .setContentText("Open Waft to receive it.")
-      .setContentIntent(open)
+      .setContentIntent(PresenceService.openApp(this))
       .setAutoCancel(true)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .build()
@@ -144,7 +208,7 @@ class WakeService : FirebaseMessagingService() {
     const val CHANNEL = "wake"
     const val NOTIFICATION_ID = 2
 
-    /** Set once the Rust core runs in this process (the plugin has loaded). */
+    /** Whether Waft's plugin, and so the Rust library, is loaded with an Activity in this process. */
     @Volatile
     var coreRunning = false
   }

@@ -1154,6 +1154,11 @@ export type Permissions_Deserialize = {
 	 *  desktop) or can't report it (iOS, which asks on first use).
 	 */
 	localNetwork?: Access | null,
+	/**
+	 *  Whether a push can wake Waft here (ADR 0016): Android with Google Play
+	 *  Services. Without it Wake by push can't work, so the UI hides it.
+	 */
+	pushWake?: boolean,
 };
 
 export type Permissions_Serialize = {
@@ -1163,6 +1168,11 @@ export type Permissions_Serialize = {
 	 *  desktop) or can't report it (iOS, which asks on first use).
 	 */
 	localNetwork: Access | null,
+	/**
+	 *  Whether a push can wake Waft here (ADR 0016): Android with Google Play
+	 *  Services. Without it Wake by push can't work, so the UI hides it.
+	 */
+	pushWake: boolean,
 };
 
 /**

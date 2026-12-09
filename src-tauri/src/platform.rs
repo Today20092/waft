@@ -156,8 +156,9 @@ pub struct AppPlatform {
     transfer_active: AtomicBool,
     /// Asked for by the shell while this device should stay reachable.
     presence: AtomicBool,
-    /// What the Android service was last told: (presence, transfer).
-    service_running: Mutex<(bool, bool)>,
+    /// What the Android service was last told: (presence, transfer, steady
+    /// presence without a push wake's window).
+    service_running: Mutex<(bool, bool, bool)>,
     /// Counts push wakes; the newest one's window keeps the service up.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     woken: AtomicU64,
@@ -182,18 +183,20 @@ impl AppPlatform {
             data_dir,
             transfer_active: AtomicBool::new(false),
             presence: AtomicBool::new(false),
-            service_running: Mutex::new((false, false)),
+            service_running: Mutex::new((false, false, false)),
             woken: AtomicU64::new(0),
             woken_now: AtomicBool::new(false),
         }
     }
 
-    /// A push wake arrived: stay reachable for [`WAKE_WINDOW`].
+    /// A push wake arrived: stay reachable for [`WAKE_WINDOW`]. False when
+    /// Android refused the background service. `WakeService` holds a wake lock
+    /// for the same window, so this sleep isn't frozen by Doze.
     #[cfg(target_os = "android")]
-    pub fn hold_awake(self: &Arc<Self>) {
+    pub fn hold_awake(self: &Arc<Self>) -> bool {
         let this_wake = self.woken.fetch_add(1, Ordering::SeqCst) + 1;
         self.woken_now.store(true, Ordering::SeqCst);
-        self.update_background();
+        let up = self.update_background();
         let platform = self.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(WAKE_WINDOW).await;
@@ -202,6 +205,7 @@ impl AppPlatform {
                 platform.update_background();
             }
         });
+        up
     }
 
     /// Keeps the device reachable in the background (Android foreground
@@ -211,26 +215,31 @@ impl AppPlatform {
         self.update_background();
     }
 
-    fn update_background(&self) {
+    /// Tells the service what is wanted now; false when Android refused it.
+    pub(crate) fn update_background(&self) -> bool {
+        let steady = self.presence.load(Ordering::SeqCst);
         let want = (
-            self.presence.load(Ordering::SeqCst) || self.woken_now.load(Ordering::SeqCst),
+            steady || self.woken_now.load(Ordering::SeqCst),
             self.transfer_active.load(Ordering::SeqCst),
+            steady,
         );
         let mut running = self
             .service_running
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if *running == want {
-            return;
+            return true;
         }
         // Recorded only once Android accepts, so a refused start is retried
-        // on the next change (and by the plugin when the app comes back).
+        // on the next change and when the app comes back on screen. A want
+        // that returns to what was recorded drops the refused one with it.
         #[cfg(mobile)]
-        if !mobile::set_background_service(want.0, want.1) {
-            return;
+        if !mobile::set_background_service(want.0, want.1, want.2) {
+            return false;
         }
         // Desktop keeps running in the tray, so it needs nothing here.
         *running = want;
+        true
     }
 
     fn legacy_path(&self, name: &str) -> PathBuf {

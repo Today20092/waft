@@ -9,7 +9,11 @@ describe('PermissionList', () => {
 		const onAsk = vi.fn()
 		render(
 			<PermissionList
-				permissions={{ notifications: 'blocked', localNetwork: 'ask' }}
+				permissions={{
+					notifications: 'blocked',
+					localNetwork: 'ask',
+					pushWake: false,
+				}}
 				onAsk={onAsk}
 			/>
 		)
@@ -21,7 +25,11 @@ describe('PermissionList', () => {
 
 		render(
 			<PermissionList
-				permissions={{ notifications: 'granted', localNetwork: null }}
+				permissions={{
+					notifications: 'granted',
+					localNetwork: null,
+					pushWake: false,
+				}}
 				onAsk={onAsk}
 			/>
 		)
@@ -33,16 +41,28 @@ describe('PermissionList', () => {
 	it('needs attention only while something is off', () => {
 		expect(needsAttention(undefined)).toBe(false)
 		expect(
-			needsAttention({ notifications: 'granted', localNetwork: null })
+			needsAttention({
+				notifications: 'granted',
+				localNetwork: null,
+				pushWake: false,
+			})
 		).toBe(false)
 		expect(
-			needsAttention({ notifications: 'granted', localNetwork: 'blocked' })
+			needsAttention({
+				notifications: 'granted',
+				localNetwork: 'blocked',
+				pushWake: false,
+			})
 		).toBe(true)
 	})
 })
 
 describe('shouldOpen', () => {
-	const granted = { notifications: 'granted', localNetwork: null } as const
+	const granted = {
+		notifications: 'granted',
+		localNetwork: null,
+		pushWake: false,
+	} as const
 	it('opens for a permission never asked or a name never chosen, once', () => {
 		// Windows: nothing to ask, but the host name is what contacts see.
 		expect(
@@ -50,7 +70,11 @@ describe('shouldOpen', () => {
 		).toBe(true)
 		expect(
 			shouldOpen({
-				permissions: { notifications: 'ask', localNetwork: null },
+				permissions: {
+					notifications: 'ask',
+					localNetwork: null,
+					pushWake: false,
+				},
 				deviceName: 'Desk',
 				dismissed: false,
 			})

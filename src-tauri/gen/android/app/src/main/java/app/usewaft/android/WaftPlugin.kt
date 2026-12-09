@@ -77,6 +77,8 @@ class PushArgs {
 class ActiveArgs {
   var active: Boolean = false
   var transfer: Boolean = false
+  /** `active` without a push wake's window: what to remember across an update. */
+  var steady: Boolean = false
 }
 
 @InvokeArg
@@ -165,8 +167,26 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private val notifyNetwork = Runnable {
     nativeVpnTakesLan(vpnTakesLan())
     nativeNetworkChanged()
+    Push.sync(activity)
   }
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+  /**
+   * Android drops multicast packets without this lock, which silences Nearby
+   * (mDNS) and LocalSend discovery. Held while Waft is on screen, whether or
+   * not `PresenceService` runs (it holds its own in the background).
+   */
+  private val multicastLock by lazy {
+    activity.applicationContext.getSystemService(WifiManager::class.java)
+      ?.createMulticastLock("waft-foreground")
+      ?.apply { setReferenceCounted(false) }
+  }
+
+  private fun holdMulticast(hold: Boolean) {
+    val lock = multicastLock ?: return
+    if (hold && !lock.isHeld) lock.acquire()
+    if (!hold && lock.isHeld) lock.release()
+  }
 
   override fun load(webView: WebView) {
     WakeService.coreRunning = true
@@ -181,11 +201,16 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     networkCallback = callback
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
+    holdMulticast(true)
     localNetwork = granted(LOCAL_NETWORK)
     handleShare(activity.intent)
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    // Wakes show the plain notification until an Activity loads the plugin again.
+    WakeService.coreRunning = false
+    holdMulticast(false)
+    handler.removeCallbacks(notifyNetwork)
     hotspot?.close()
     hotspot = null
     networkCallback?.let {
@@ -880,6 +905,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun permissionStates() = JSObject().apply {
     put("notifications", notificationAccess())
     if (Build.VERSION.SDK_INT >= 36) put("localNetwork", access("localNetwork"))
+    put("pushWake", Push.available(activity))
   }
 
   private fun access(alias: String) = when (getPermissionState(alias)) {
@@ -1053,14 +1079,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
-    pendingService = null
-    PresenceService.remember(activity, args.active)
+    PresenceService.remember(activity, args.steady)
     try {
       PresenceService.set(activity, args.active, args.transfer)
       invoke.resolve()
     } catch (e: Exception) {
-      // Android 12+ refuses to start one from the background: retried on resume.
-      pendingService = args
+      // Android 12+ refuses to start one from the background: the shell asks again on resume.
       invoke.reject(e.message ?: "background service refused")
     }
   }
@@ -1073,12 +1097,10 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
-  /// A service start Android refused while the app was in the background.
-  private var pendingService: ActiveArgs? = null
-
   override fun onPause(activity: AppCompatActivity) {
     super.onPause(activity)
     nativeForeground(false)
+    holdMulticast(false)
   }
 
   /** The system's dark mode flipped while the app was open. */
@@ -1087,6 +1109,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
     nativeForeground(true)
+    holdMulticast(true)
+    Push.sync(activity)
     // Just allowed (the dialog pauses the app): reach the LAN and Nearby now.
     if (!localNetwork && granted(LOCAL_NETWORK)) {
       localNetwork = true
@@ -1094,13 +1118,6 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }
     // The system theme may have flipped while away ("system" follows it).
     applyTheme()
-    val args = pendingService ?: return
-    pendingService = null
-    try {
-      PresenceService.set(activity, args.active, args.transfer)
-    } catch (e: Exception) {
-      pendingService = args
-    }
   }
 
   companion object {
