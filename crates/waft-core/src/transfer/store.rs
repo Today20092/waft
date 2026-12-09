@@ -85,6 +85,14 @@ impl Leases {
         }
         // The entry would point at the user's file, which they may move or edit
         // before the same content arrives again (the store never deletes External files).
+        self.retire(blobs, hash).await;
+        Ok(())
+    }
+
+    /// Deletes an entry nothing needs any more: at once, or when its last
+    /// lease drops.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn retire(&self, blobs: &Blobs, hash: Hash) {
         let leased = match lock(&self.0).get_mut(&hash) {
             Some(held) => {
                 held.doomed = true;
@@ -95,7 +103,6 @@ impl Leases {
         if !leased {
             delete(blobs, vec![hash]).await;
         }
-        Ok(())
     }
 }
 
