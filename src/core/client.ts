@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import { en } from '@/i18n/en'
 import type { commands } from './bindings'
 import type { CoreError, CoreEvent, ExternalItems, UpdateInfo } from './types'
 
@@ -55,7 +56,20 @@ export class WaftError extends Error {
  * notifications use too. */
 export function describeError(error: CoreError): string {
 	const { kind, ...vars } = error
-	return capitalize(t(`error.${kind}`, vars))
+	const key = `error.${kind}`
+	// A kind the UI doesn't know yet (a newer core) still gets a message.
+	if (!(key in en)) return 'Something went wrong.'
+	return capitalize(t(key as keyof typeof en, vars))
+}
+
+/** Wraps a rejected core call as a {@link WaftError}; anything else (a wasm
+ * crash, a bug in the page) passes through unchanged. */
+export function asWaftError(thrown: unknown): unknown {
+	const isCoreError =
+		typeof thrown === 'object' &&
+		thrown !== null &&
+		typeof (thrown as { kind?: unknown }).kind === 'string'
+	return isCoreError ? new WaftError(thrown as CoreError) : thrown
 }
 
 /** A message for any thrown value, for toasts and inline errors. */
@@ -71,12 +85,11 @@ function capitalize(text: string): string {
 
 /** Strips the generated `{ status }` wrapper, throwing a {@link WaftError} on failure. */
 export function unwrap(result: unknown): unknown {
-	if (result && typeof result === 'object' && 'status' in result) {
-		const r = result as
-			| { status: 'ok'; data: unknown }
-			| { status: 'error'; error: CoreError }
-		if (r.status === 'error') throw new WaftError(r.error)
-		return r.data
-	}
+	const status = (result as { status?: unknown } | null)?.status
+	// A plain result may have its own `status` (DropFolder does).
+	if (status === 'error')
+		throw new WaftError((result as { error: CoreError }).error)
+	if (status === 'ok' && 'data' in (result as object))
+		return (result as { data: unknown }).data
 	return result
 }

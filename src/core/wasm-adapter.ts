@@ -1,8 +1,8 @@
 import { pickBrowserFiles } from '@/lib/browser-files'
 import { commands } from './bindings'
 import { type BrowserHost, createBrowserHost } from './browser-host'
-import { unwrap, type WaftClient, WaftError } from './client'
-import type { CoreError, CoreEvent, Permissions } from './types'
+import { asWaftError, unwrap, type WaftClient, WaftError } from './client'
+import type { CoreEvent, Permissions } from './types'
 
 /** The shape of `crates/waft-web`'s `WaftCore` as wasm-bindgen exports it. */
 type WasmCore = {
@@ -88,8 +88,19 @@ export const browserShell = {
 	dismissCrash: async () => {},
 } satisfies Partial<WaftClient>
 
-/** The browser client: the same core compiled to wasm, same command names. */
-export async function createWasmClient(): Promise<WaftClient> {
+let started: Promise<WaftClient> | undefined
+
+/**
+ * The browser client: the same core compiled to wasm, same command names.
+ * Started once per page: StrictMode runs the start effect twice, and two cores
+ * would share one device key while the UI listens to only one of them.
+ */
+export function createWasmClient(): Promise<WaftClient> {
+	started ??= startWasmClient()
+	return started
+}
+
+async function startWasmClient(): Promise<WaftClient> {
 	const wasm = (await import(/* @vite-ignore */ MODULE_URL).catch(() => {
 		throw new Error(
 			'the browser core is missing. Run `pnpm build:wasm`, then reload.'
@@ -97,13 +108,20 @@ export async function createWasmClient(): Promise<WaftClient> {
 	})) as WasmModule
 	await wasm.default()
 	const core = await wasm.WaftCore.start(await createBrowserHost()).catch(
-		(error: CoreError) => {
-			throw new WaftError(error)
+		(error: unknown) => {
+			throw asWaftError(error)
 		}
 	)
 	const listeners = new Set<(event: CoreEvent) => void>()
 	core.subscribe((event) => {
-		for (const listener of listeners) listener(event)
+		// Kept apart like Tauri's: one throwing listener doesn't stop the rest.
+		for (const listener of listeners) {
+			try {
+				listener(event)
+			} catch (error) {
+				reportError(error)
+			}
+		}
 	})
 
 	// The generated commands call Tauri's `invoke`; here it reaches the wasm
@@ -127,7 +145,7 @@ export async function createWasmClient(): Promise<WaftClient> {
 						)
 					} catch (error) {
 						// Commands that can't fail aren't wrapped in a result.
-						throw new WaftError(error as CoreError)
+						throw asWaftError(error)
 					}
 					return unwrap(result)
 				},
