@@ -4258,6 +4258,100 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     a.core.shutdown().await;
 }
 
+/// The files in `dir` whose names end in `.waft-part`.
+fn part_files(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".waft-part"))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_cancelled_midway_leaves_no_part_file() {
+    let a = Device::start("a").await;
+    let inner = &a.core.inner;
+    let dir = tempfile::tempdir().unwrap();
+    // Two names, one content: the second is copied from the first on a blocking thread.
+    let tag = inner
+        .node
+        .store
+        .add_bytes(vec![7u8; 64 << 20])
+        .temp_tag()
+        .await
+        .unwrap();
+    let hash = tag.hash();
+    let folder = ReceiveSink::Directory {
+        path: dir.path().to_string_lossy().into(),
+    };
+    let target = inner.target(&folder, 1).await.unwrap();
+    let files = vec![("a.bin".into(), hash), ("b.bin".into(), hash)];
+    let mut save = Box::pin(target.save(&inner.node.store, &inner.transfers.leases, files, None));
+    // Cancelled once the first file is saved and the second's copy is under way.
+    let mut stopped = false;
+    for _ in 0..100_000 {
+        let done = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(save.as_mut(), cx).is_ready())
+        })
+        .await;
+        if done {
+            break;
+        }
+        if dir.path().join("a.bin").exists() {
+            stopped = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stopped, "the save finished before it could be cancelled");
+    drop(save);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !part_files(dir.path()).is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(part_files(dir.path()), Vec::<std::ffi::OsString>::new());
+    assert!(
+        !dir.path().join("b.bin").exists(),
+        "a cancelled file was saved"
+    );
+    a.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
+    let a = Device::start("a").await;
+    let inner = &a.core.inner;
+    let dir = tempfile::tempdir().unwrap();
+    let tag = inner
+        .node
+        .store
+        .add_bytes(b"the only copy".to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    // Nothing can be renamed over a folder that has something in it.
+    std::fs::create_dir(dir.path().join("photo.jpg")).unwrap();
+    std::fs::write(dir.path().join("photo.jpg").join("x"), b"").unwrap();
+    let folder = ReceiveSink::Directory {
+        path: dir.path().to_string_lossy().into(),
+    };
+    let target = inner.target(&folder, 1).await.unwrap();
+    let files = vec![("photo.jpg".into(), tag.hash())];
+    let saved = target
+        .save(&inner.node.store, &inner.transfers.leases, files, None)
+        .await;
+    let error = saved
+        .expect_err("a failed rename reported success")
+        .to_string();
+    assert!(error.contains("photo (1).jpg"), "not reported: {error}");
+    assert_eq!(
+        std::fs::read(dir.path().join("photo (1).jpg")).unwrap(),
+        b"the only copy"
+    );
+    assert_eq!(part_files(dir.path()), Vec::<std::ffi::OsString>::new());
+    a.core.shutdown().await;
+}
+
 /// Android calls sync commands from its IPC thread, which has no Tokio runtime.
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_methods_work_from_a_thread_without_a_runtime() {
