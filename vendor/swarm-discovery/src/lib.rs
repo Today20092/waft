@@ -594,4 +594,79 @@ mod tests {
         // Stop the discoverers
         drop(guard1);
     }
+
+    // Added by Waft (see WAFT.md): with the default 10 s cadence, these find
+    // a peer within 2 s only through the startup query or an announcement.
+    fn loopback(service: &str, id: &str) -> Discoverer {
+        Discoverer::new(service.to_string(), id.to_string())
+            .with_multicast_interfaces_v4(vec![Ipv4Addr::new(127, 0, 0, 1)])
+    }
+
+    fn watch(d: Discoverer, target: &str) -> (Discoverer, mpsc::UnboundedReceiver<Peer>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let target = target.to_string();
+        let d = d.with_callback(move |id, peer| {
+            if id == target {
+                tx.send(peer.clone()).ok();
+            }
+        });
+        (d, rx)
+    }
+
+    async fn until(rx: &mut mpsc::UnboundedReceiver<Peer>, f: impl Fn(&Peer) -> bool) -> Peer {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let peer = rx.recv().await.expect("discoverer stopped");
+                if f(&peer) {
+                    return peer;
+                }
+            }
+        })
+        .await
+        .expect("peer not found within 2 s")
+    }
+
+    const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+
+    #[tokio::test]
+    async fn a_new_peer_finds_others_with_its_first_query() {
+        let handle = tokio::runtime::Handle::current();
+        let _old = loopback("waft_startup", "old")
+            .with_addrs(8000, vec![LOCAL])
+            .spawn(&handle)
+            .expect("spawn old");
+        // Let the old peer's own startup query pass, so only the new one's can find it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        let (new, mut rx) = watch(loopback("waft_startup", "new"), "old");
+        let _new = new.spawn(&handle).expect("spawn new");
+        until(&mut rx, |p| !p.addrs().is_empty()).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peer_announces_when_its_addresses_and_txt_arrive() {
+        let handle = tokio::runtime::Handle::current();
+        let (listener, mut rx) = watch(loopback("waft_announce", "listener"), "late");
+        let _listener = listener.spawn(&handle).expect("spawn listener");
+        let late = loopback("waft_announce", "late")
+            .spawn(&handle)
+            .expect("spawn late");
+        // Both startup queries pass while `late` has nothing to answer with.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        late.add(8000, vec![LOCAL]);
+        until(&mut rx, |p| p.addrs() == [(LOCAL, 8000)]).await;
+
+        late.set_txt_attribute("user-data".to_string(), Some("hi".to_string()))
+            .expect("valid txt");
+        until(&mut rx, |p| {
+            p.txt_attribute("user-data") == Some(Some("hi"))
+        })
+        .await;
+    }
 }

@@ -27,7 +27,7 @@ specta-typescript = "0.0.15"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 
-# One-line fix so mDNS survives large packets on Windows; see vendor/swarm-discovery.
+# mDNS survives large packets on Windows and finds peers at once; see vendor/swarm-discovery/WAFT.md.
 [patch.crates-io]
 swarm-discovery = { path = "vendor/swarm-discovery" }
 # Makes `Blobs::delete` public so moved-out or descriptor-backed entries leave the store at once;
