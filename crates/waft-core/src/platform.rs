@@ -13,6 +13,7 @@ use specta::Type;
 pub use n0_future::boxed::BoxFuture;
 
 use crate::error::{CoreError, Result};
+use crate::pairing::PairRequestId;
 use crate::transfer::{ItemSource, SendItem, TransferId};
 
 /// What sort of device this is, so others can show a phone apart from a laptop.
@@ -221,6 +222,13 @@ pub enum Notification {
         id: TransferId,
         name: Option<String>,
         count: u32,
+        /// A held send for another of my devices, by name: "Take it here instead?".
+        #[serde(rename = "insteadOf")]
+        instead_of: Option<String>,
+        /// The sender's Drop folder it comes from: accepting lets its later
+        /// sends arrive unasked, so the notification sends the user to the app.
+        #[serde(rename = "dropFolder")]
+        drop_folder: Option<String>,
     },
     /// `id`'s offer was declined; its notification offers Undo
     /// (`Core::undo_decline`) until the sender is told.
@@ -232,15 +240,21 @@ pub enum Notification {
         id: TransferId,
     },
     /// `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
-    /// for `names`. `name` is the sender's, `None` when it isn't a contact.
-    /// `OfferClosed` takes it away once answered.
+    /// for `names`. `name` is the sender's as its offer named it, `None`
+    /// when unknown. `OfferClosed` takes it away once answered.
     ReceiveConflict {
         id: TransferId,
         name: Option<String>,
         names: Vec<String>,
     },
+    /// `PairClosed` takes it away.
     PairRequest {
+        id: PairRequestId,
         name: String,
+    },
+    /// `id`'s pair request was answered, expired or withdrawn: its notification goes.
+    PairClosed {
+        id: PairRequestId,
     },
     Received {
         count: u32,

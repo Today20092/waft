@@ -765,11 +765,10 @@ pub fn run() {
             }
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
-            let platform = Arc::new(platform::AppPlatform::new(
-                app.handle().clone(),
-                data_dir,
-                separate,
-            ));
+            let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
+            // Before the core starts, so its first notifications keep their buttons.
+            let answers = Arc::new(std::sync::OnceLock::new());
+            platform::answer_from_notifications(app.handle(), answers.clone());
             let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
             {
                 Ok(core) => Arc::new(core),
@@ -810,7 +809,7 @@ pub fn run() {
             {
                 let _ = window.navigate(url);
             }
-            platform::answer_from_notifications(app.handle(), core.clone());
+            let _ = answers.set(core.clone());
 
             #[cfg(target_os = "android")]
             android::set_share_targets(&core.contacts());
@@ -863,7 +862,15 @@ pub fn run() {
                     }
                     #[cfg(target_os = "android")]
                     if matches!(event, None | Some(CoreEvent::Transfer(_))) {
-                        android::show_progress(&watched);
+                        use waft_core::{TransferChange, TransferEvent};
+                        let progress = matches!(
+                            event,
+                            Some(CoreEvent::Transfer(TransferEvent {
+                                change: TransferChange::Progress { .. },
+                                ..
+                            }))
+                        );
+                        android::show_progress(&watched, progress);
                     }
                 }
             });

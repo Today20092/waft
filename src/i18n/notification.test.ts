@@ -19,9 +19,31 @@ describe('notificationText', () => {
 			'A nearby device wants to send you files',
 			'3 items',
 		],
+		[
+			{
+				key: 'incomingOffer',
+				id: 't',
+				name: 'Sam',
+				count: 1,
+				insteadOf: 'Phone',
+			},
+			'A send for Phone is waiting. Take it here instead?',
+			'1 item',
+		],
+		[
+			{
+				key: 'incomingOffer',
+				id: 't',
+				name: 'Sam',
+				count: 1,
+				dropFolder: 'Scans',
+			},
+			'Sam wants to keep sending you files',
+			'From Scans. Open Waft to choose: accepting lets its later files arrive without asking.',
+		],
 		// A peer's name is text, never a template.
 		[
-			{ key: 'pairRequest', name: '{name} {count}' },
+			{ key: 'pairRequest', id: 'p', name: '{name} {count}' },
 			'Pair request',
 			'{name} {count} wants to pair with this device',
 		],

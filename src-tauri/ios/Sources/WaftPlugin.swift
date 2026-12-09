@@ -27,6 +27,8 @@ class ActiveArgs: Decodable {
 class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   private var theme = "system"
   private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+  // What Rust last asked for: a transfer runs, so keep a background task.
+  private var transferRunning = false
   private var pendingFolder: Invoke?
   // Read in load (on the main thread). Commands run on Tauri's IPC queue while
   // app setup holds the main thread waiting for them, so they never wait on it.
@@ -46,7 +48,10 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
     let center = NotificationCenter.default
     center.addObserver(
       forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
-    ) { _ in waftForeground(true) }
+    ) { [weak self] _ in
+      waftForeground(true)
+      self?.beginBackgroundTask()
+    }
     center.addObserver(
       forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
     ) { _ in waftForeground(false) }
@@ -133,17 +138,23 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   @objc public func setBackgroundService(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ActiveArgs.self)
     DispatchQueue.main.async {
+      self.transferRunning = args.transfer
       if args.transfer {
-        if self.backgroundTask == .invalid {
-          self.backgroundTask = UIApplication.shared.beginBackgroundTask(
-            withName: "Waft transfer"
-          ) { self.endBackgroundTask() }
-        }
+        self.beginBackgroundTask()
       } else {
         self.endBackgroundTask()
       }
     }
     invoke.resolve()
+  }
+
+  /// Also called on coming back on screen: a task iOS expired while the
+  /// transfer ran on is asked for again, for the next time the person leaves.
+  private func beginBackgroundTask() {
+    guard transferRunning, backgroundTask == .invalid else { return }
+    backgroundTask = UIApplication.shared.beginBackgroundTask(
+      withName: "Waft transfer"
+    ) { self.endBackgroundTask() }
   }
 
   private func endBackgroundTask() {

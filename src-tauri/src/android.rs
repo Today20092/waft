@@ -89,8 +89,10 @@ struct ProgressArgs {
 }
 
 /// Shows the running transfers on the foreground service's notification, at
-/// most once a second, so someone who left the app sees the send go on.
-pub fn show_progress(core: &Core) {
+/// most once a second for `progress` alone, so someone who left the app sees
+/// the send go on. A transfer starting or ending always shows at once: no
+/// later progress might come to correct a skipped one.
+pub fn show_progress(core: &Core, progress: bool) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use waft_core::{Direction, Recipient};
@@ -98,7 +100,7 @@ pub fn show_progress(core: &Core) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        if progress && last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
             return;
         }
         *last = Some(Instant::now());
