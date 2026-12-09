@@ -345,14 +345,14 @@ mod tests {
         }
     }
 
-    /// A deflated entry, as Python's `zipfile` writes it (made here by hand).
-    #[tokio::test]
-    async fn a_deflated_entry_is_inflated() {
+    /// A one-entry deflated zip, as Python's `zipfile` writes it (made here by
+    /// hand), with its central directory's `size`, `count` and `offset`
+    /// fields set as given.
+    fn deflated_zip(data: &[u8], size: u32, count: u16, offset: u32) -> Vec<u8> {
         use std::io::Write;
-        let data = b"wormhole ".repeat(1000);
         let mut deflate =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        deflate.write_all(&data).unwrap();
+        deflate.write_all(data).unwrap();
         let packed = deflate.finish().unwrap();
         let name = b"x.txt";
         let mut zip = Vec::new();
@@ -360,7 +360,7 @@ mod tests {
         for v in [20, 0, 8, 0, DATE] {
             put16(&mut zip, v);
         }
-        put32(&mut zip, crc32fast::hash(&data));
+        put32(&mut zip, crc32fast::hash(data));
         put32(&mut zip, packed.len() as u32);
         put32(&mut zip, data.len() as u32);
         put16(&mut zip, name.len() as u16);
@@ -372,30 +372,81 @@ mod tests {
         for v in [20, 20, 0, 8, 0, DATE] {
             put16(&mut zip, v);
         }
-        put32(&mut zip, crc32fast::hash(&data));
+        put32(&mut zip, crc32fast::hash(data));
         put32(&mut zip, packed.len() as u32);
-        put32(&mut zip, data.len() as u32);
+        put32(&mut zip, size);
         put16(&mut zip, name.len() as u16);
         zip.extend_from_slice(&[0; 12]);
-        put32(&mut zip, 0);
+        put32(&mut zip, offset);
         zip.extend_from_slice(name);
         let length = zip.len() as u32 - start;
         put32(&mut zip, END);
         put32(&mut zip, 0);
-        put16(&mut zip, 1);
-        put16(&mut zip, 1);
+        put16(&mut zip, count);
+        put16(&mut zip, count);
         put32(&mut zip, length);
         put32(&mut zip, start);
         put16(&mut zip, 0);
+        zip
+    }
+
+    /// Lists `zip` and extracts its first file, collecting the bytes.
+    async fn read_back(zip: Vec<u8>) -> Result<Vec<u8>> {
         let mut reader = std::io::Cursor::new(zip.clone());
-        let found = list(&mut reader, zip.len() as u64).await.unwrap();
+        let found = list(&mut reader, zip.len() as u64).await?;
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        extract(&mut reader, &found[0], &tx).await.unwrap();
+        let file = found.first().ok_or_else(damaged)?;
+        let extracted = extract(&mut reader, file, &tx).await;
         drop(tx);
         let mut got = Vec::new();
         while let Some(chunk) = rx.recv().await {
             got.extend_from_slice(&chunk.unwrap());
         }
-        assert_eq!(got, data);
+        extracted.map(|()| got)
+    }
+
+    #[tokio::test]
+    async fn a_deflated_entry_is_inflated() {
+        let data = b"wormhole ".repeat(1000);
+        let zip = deflated_zip(&data, data.len() as u32, 1, 0);
+        assert_eq!(read_back(zip).await.unwrap(), data);
+    }
+
+    /// A damaged or hostile zip is an error, never a panic or a runaway read.
+    #[tokio::test]
+    async fn a_bad_zip_is_refused() {
+        let data = b"wormhole ".repeat(1000);
+        let good = || deflated_zip(&data, data.len() as u32, 1, 0);
+        let end = good().len() - 22;
+        let mut directory_cut = good();
+        directory_cut.drain(end - 10..end);
+        let mut directory_too_long = good();
+        let length = get32(&directory_too_long, end + 12);
+        directory_too_long[end + 12..end + 16].copy_from_slice(&(length + 100).to_le_bytes());
+        let cases = [
+            ("truncated directory", directory_cut),
+            ("directory past the end", directory_too_long),
+            ("no end record", good()[..end].to_vec()),
+            ("empty", Vec::new()),
+            (
+                "offset past the end",
+                deflated_zip(&data, data.len() as u32, 1, 1 << 30),
+            ),
+            (
+                "more inflated bytes than declared",
+                deflated_zip(&data, 100, 1, 0),
+            ),
+            (
+                "fewer inflated bytes than declared",
+                deflated_zip(&data, data.len() as u32 + 1, 1, 0),
+            ),
+            (
+                "more entries than the directory holds",
+                deflated_zip(&data, data.len() as u32, 2, 0),
+            ),
+        ];
+        for (case, zip) in cases {
+            assert!(read_back(zip).await.is_err(), "{case}");
+        }
     }
 }

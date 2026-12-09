@@ -11,7 +11,7 @@ use data_encoding::HEXLOWER;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -30,6 +30,12 @@ const MAX_RECORD: usize = 64 << 20;
 /// How long one record (or the receiver's ack) may take to cross before the
 /// other side counts as gone.
 const IDLE: Duration = Duration::from_secs(120);
+/// The most of the other side's direct and relay hints this side dials: a
+/// legitimate peer sends one or two of each, and every hint is a connection.
+const MAX_DIRECT: usize = 8;
+const MAX_RELAYS: usize = 4;
+/// The most incoming connections the listener handshakes with at once.
+const MAX_ACCEPTING: usize = 8;
 
 /// Which end of the transfer this side is: the protocol isn't symmetric.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,12 +66,14 @@ impl Hints {
         })
     }
 
-    /// Reads the other side's `transit` message; hint types we can't use are skipped.
+    /// Reads the other side's `transit` message; hint types we can't use, and
+    /// hints pointing at this device itself, are skipped, and only the first
+    /// [`MAX_DIRECT`] and [`MAX_RELAYS`] are kept.
     pub(super) fn from_json(transit: &Value) -> Self {
         let tcp = |hint: &Value| {
             let host = hint["hostname"].as_str()?;
             let port = u16::try_from(hint["port"].as_u64()?).ok()?;
-            (hint["type"] == "direct-tcp-v1").then(|| (host.to_owned(), port))
+            (hint["type"] == "direct-tcp-v1" && !is_self(host)).then(|| (host.to_owned(), port))
         };
         let mut hints = Self::default();
         for hint in transit["hints-v1"].as_array().into_iter().flatten() {
@@ -75,8 +83,27 @@ impl Hints {
             } else if let Some(direct) = tcp(hint) {
                 hints.direct.push(direct);
             }
+            if hints.direct.len() >= MAX_DIRECT && hints.relays.len() >= MAX_RELAYS {
+                break;
+            }
         }
+        hints.direct.truncate(MAX_DIRECT);
+        hints.relays.truncate(MAX_RELAYS);
         hints
+    }
+}
+
+/// Whether a peer's hint names this device (loopback) or no address at all:
+/// dialing it would only reach local services, never the peer.
+// shortcut: a host name is checked only as `localhost`, not resolved; resolve
+// it first if a peer abuses names that point at loopback.
+fn is_self(host: &str) -> bool {
+    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(ip) => {
+            let ip = ip.to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        }
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
     }
 }
 
@@ -171,9 +198,15 @@ pub(super) async fn connect(
         let (keys, tx) = (keys.clone(), tx.clone());
         tries.spawn(async move {
             let mut accepting = JoinSet::new();
-            while let Ok((stream, from)) = listener.accept().await {
+            let room = std::sync::Arc::new(Semaphore::new(MAX_ACCEPTING));
+            // Waiting for room first leaves extra connections in the backlog.
+            while let Ok(permit) = room.clone().acquire_owned().await
+                && let Ok((stream, from)) = listener.accept().await
+            {
+                while accepting.try_join_next().is_some() {}
                 let (keys, tx) = (keys.clone(), tx.clone());
                 accepting.spawn(async move {
+                    let _permit = permit;
                     if let Ok(stream) = handshake(stream, &keys).await {
                         let _ = tx.send((stream, direct_route(from.ip()))).await;
                     }
@@ -362,4 +395,84 @@ impl Pipe {
 
 fn stalled() -> CoreError {
     CoreError::network("the other Wormhole app stopped responding")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A peer can't make this side dial thousands of hints, or itself.
+    #[test]
+    fn hints_are_capped_and_never_point_here() {
+        let tcp = |host: &str, port: u16| json!({ "type": "direct-tcp-v1", "hostname": host, "port": port });
+        let mut list: Vec<Value> = [
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+            "[::1]",
+            "::",
+            "::ffff:127.0.0.1",
+            "LocalHost",
+        ]
+        .into_iter()
+        .map(|h| tcp(h, 80))
+        .collect();
+        list.extend((1..=15_000).map(|port| tcp("192.168.1.5", port)));
+        let relays: Vec<Value> = (1..=100).map(|port| tcp("relay.example", port)).collect();
+        list.push(json!({ "type": "relay-v1", "hints": [tcp("127.0.0.2", 1)] }));
+        list.push(json!({ "type": "relay-v1", "hints": relays }));
+        let hints = Hints::from_json(&json!({ "hints-v1": list }));
+        let ports = |v: &[(String, u16)]| v.iter().map(|(_, p)| *p).collect::<Vec<_>>();
+        assert_eq!(ports(&hints.direct), (1..=8).collect::<Vec<_>>());
+        assert!(hints.direct.iter().all(|(h, _)| h == "192.168.1.5"));
+        assert_eq!(ports(&hints.relays), (1..=4).collect::<Vec<_>>());
+        assert!(hints.relays.iter().all(|(h, _)| h == "relay.example"));
+    }
+
+    /// The listener handshakes with at most `MAX_ACCEPTING` connections at
+    /// once; the next waits until one of them goes.
+    #[tokio::test]
+    async fn the_listener_limits_connections_at_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ours = Listener {
+            listener: Some(listener),
+            hints: Hints::default(),
+        };
+        let waiting = tokio::spawn(async move {
+            let none = Hints::default();
+            connect([0; 32], Role::Receiver, ours, &none).await
+        });
+        let hello = Keys {
+            transit: [0; 32],
+            role: Role::Receiver,
+            side: String::new(),
+        }
+        .handshake(Role::Receiver);
+        let greeted = |mut s: TcpStream, wait: Duration| {
+            let len = hello.len();
+            async move {
+                let mut got = vec![0; len];
+                let ok = matches!(timeout(wait, s.read_exact(&mut got)).await, Ok(Ok(_)));
+                (s, ok)
+            }
+        };
+        let mut first = Vec::new();
+        for _ in 0..MAX_ACCEPTING {
+            let (s, ok) = greeted(
+                TcpStream::connect(addr).await.unwrap(),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(ok, "one of the first connections got no handshake");
+            first.push(s);
+        }
+        let extra = TcpStream::connect(addr).await.unwrap();
+        let (extra, ok) = greeted(extra, Duration::from_millis(300)).await;
+        assert!(!ok, "a connection over the limit was handshaken");
+        drop(first.pop());
+        let (_extra, ok) = greeted(extra, Duration::from_secs(5)).await;
+        assert!(ok, "a freed slot wasn't reused");
+        waiting.abort();
+    }
 }
