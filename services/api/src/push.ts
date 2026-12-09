@@ -58,12 +58,15 @@ export async function register(body: unknown, env: PushEnv): Promise<Result> {
 	return row ? ok : bad('key', 403)
 }
 
-/** Forgets a push ID (Wake by push turned off). */
+/** Forgets a push ID's token (Wake by push turned off). The key hash stays until the ID goes
+ * stale, so nobody else can claim the ID: Contacts know it. */
 export async function unregister(body: unknown, env: PushEnv): Promise<Result> {
 	const id = field(body, 'id')
 	const key = field(body, 'key')
 	if (!id || !ID.test(id) || !key || !ID.test(key)) return bad('id')
-	await env.DB.prepare('DELETE FROM push WHERE id = ?1 AND key_hash = ?2')
+	await env.DB.prepare(
+		'UPDATE push SET token = NULL WHERE id = ?1 AND key_hash = ?2'
+	)
 		.bind(id, await sha256(key))
 		.run()
 	return ok
@@ -80,30 +83,55 @@ export async function wake(
 	const now = Date.now()
 	// One conditional update both checks and takes the minute, so two wakes can't race.
 	const row = await env.DB.prepare(
-		'UPDATE push SET woken = ?2 WHERE id = ?1 AND woken <= ?3 RETURNING token'
+		`UPDATE push SET woken = ?2
+		 WHERE id = ?1 AND token IS NOT NULL AND woken <= ?3 RETURNING token`
 	)
 		.bind(id, now, now - WAKE_EVERY_MS)
 		.first<{ token: string }>()
 	if (!row) {
 		const known = await env.DB.prepare(
-			'SELECT 1 AS known FROM push WHERE id = ?1'
+			'SELECT token IS NOT NULL AS live FROM push WHERE id = ?1'
 		)
 			.bind(id)
-			.first()
-		return known ? bad('slow_down', 429) : bad('unknown', 404)
+			.first<{ live: number }>()
+		return known?.live ? bad('slow_down', 429) : bad('unknown', 404)
 	}
 	const sent = await sendWake(env, row.token, fetcher)
+	if (sent === 'sent') return ok
 	if (sent === 'gone') {
-		await env.DB.prepare('DELETE FROM push WHERE id = ?1').bind(id).run()
-		return bad('unknown', 404)
+		// Only the token that failed: the phone may have registered a new one meanwhile.
+		const dropped = await env.DB.prepare(
+			`UPDATE push SET token = NULL, woken = 0
+			 WHERE id = ?1 AND token = ?2 RETURNING id`
+		)
+			.bind(id, row.token)
+			.first()
+		if (dropped) return bad('unknown', 404)
 	}
-	return sent === 'sent' ? ok : bad('unavailable', 502)
+	// No wake went out, so give the minute back (the earlier stamp was over a minute old anyway).
+	await env.DB.prepare('UPDATE push SET woken = 0 WHERE id = ?1 AND woken = ?2')
+		.bind(id, now)
+		.run()
+	return bad('unavailable', 502)
+}
+
+/** FCM's answers that mean the token will never work again. */
+const GONE = new Set(['UNREGISTERED', 'INVALID_ARGUMENT', 'SENDER_ID_MISMATCH'])
+
+/** The FcmError code in an FCM v1 error body, if any. */
+async function fcmErrorCode(res: Response): Promise<string | undefined> {
+	const body = (await res.json().catch(() => undefined)) as
+		| { error?: { details?: { errorCode?: unknown }[] } }
+		| undefined
+	const code = body?.error?.details?.find((d) => d?.errorCode)?.errorCode
+	return typeof code === 'string' ? code : undefined
 }
 
 async function sendWake(
 	env: PushEnv,
 	token: string,
-	fetcher: Fetcher
+	fetcher: Fetcher,
+	retry = true
 ): Promise<'sent' | 'gone' | 'failed'> {
 	try {
 		const account = serviceAccount(env)
@@ -120,15 +148,27 @@ async function sendWake(
 					message: {
 						token,
 						data: { wake: '1' },
-						android: { priority: 'HIGH', ttl: '300s' },
+						// Wakes queued while the phone is offline arrive as one.
+						android: {
+							priority: 'HIGH',
+							ttl: '300s',
+							collapse_key: 'waft-wake',
+						},
 					},
 				}),
 			}
 		)
 		if (res.ok) return 'sent'
-		// FCM answers 404 (UNREGISTERED) for an uninstalled app or a dropped token.
-		if (res.status === 404) return 'gone'
-		console.error('fcm send failed', res.status)
+		// A cached OAuth token Google no longer takes: mint a new one, once.
+		if (res.status === 401 && retry) {
+			forgetAccessToken()
+			return await sendWake(env, token, fetcher, false)
+		}
+		// UNREGISTERED (404) for an uninstalled app or dropped token, INVALID_ARGUMENT (400)
+		// or SENDER_ID_MISMATCH (403) for a token that was never ours. Any other 404 isn't proof.
+		const code = await fcmErrorCode(res)
+		if (code && GONE.has(code)) return 'gone'
+		console.error('fcm send failed', res.status, code)
 		return 'failed'
 	} catch (e) {
 		console.error('fcm send failed', e instanceof Error ? e.message : 'error')

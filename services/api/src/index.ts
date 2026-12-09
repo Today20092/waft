@@ -496,8 +496,10 @@ export default {
 			return ping(request, env)
 		if (request.method === 'POST' && Object.hasOwn(PUSH, pathname)) {
 			// Each register saves a row for 270 days and each wake costs queries, so cap them per IP.
+			// Wakes count apart, so heavy waking behind one NAT can't stop its phones registering.
 			const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
-			if (!(await env.PUSH_LIMIT.limit({ key: ip })).success)
+			const bucket = pathname === '/push/wake' ? 'wake' : 'register'
+			if (!(await env.PUSH_LIMIT.limit({ key: `${bucket}:${ip}` })).success)
 				return json({ error: 'slow_down' }, 429)
 			const { status, body } = await PUSH[pathname](
 				await readJson(request, 8_000),

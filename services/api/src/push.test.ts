@@ -16,12 +16,10 @@ import {
 /** D1 over an in-memory SQLite with the real migration. */
 function d1() {
 	const db = new DatabaseSync(':memory:')
-	db.exec(
-		readFileSync(
-			new URL('../migrations/0004_push.sql', import.meta.url),
-			'utf8'
+	for (const file of ['0004_push.sql', '0006_push_keep_owner.sql'])
+		db.exec(
+			readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8')
 		)
-	)
 	const prepare = (sql: string) => ({
 		bind: (...args: (string | number)[]) => {
 			const statement = db.prepare(sql)
@@ -38,14 +36,42 @@ let env: PushEnv & { db: DatabaseSync }
 let publicKey: CryptoKey
 /** What the fake Google saw, and how FCM should answer. */
 let calls: { url: string; init?: RequestInit }[]
-let fcmStatus: number
+let fcm: () => Response | Promise<Response>
+let oauthMinted: number
+
+/** An FCM v1 error, with its FcmError code when given. */
+const fcmError = (status: number, errorCode?: string) => () =>
+	Response.json(
+		{
+			error: {
+				code: status,
+				details: errorCode
+					? [
+							{
+								'@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError',
+								errorCode,
+							},
+						]
+					: [],
+			},
+		},
+		{ status }
+	)
 
 const fakeGoogle: Fetcher = async (url, init) => {
 	calls.push({ url, init })
 	if (url === 'https://oauth2.googleapis.com/token')
-		return Response.json({ access_token: 'oauth-1', expires_in: 3600 })
-	return new Response('{}', { status: fcmStatus })
+		return Response.json({
+			access_token: `oauth-${++oauthMinted}`,
+			expires_in: 3600,
+		})
+	return fcm()
 }
+
+const fcmCalls = () => calls.filter((c) => c.url.includes('fcm'))
+const tokenOf = () =>
+	(env.db.prepare('SELECT token FROM push').get() as { token: string | null })
+		.token
 
 const ID = 'aaaaaaaaaaaaaaaaaaaaaa'
 const KEY = 'kkkkkkkkkkkkkkkkkkkkkk'
@@ -75,7 +101,8 @@ beforeEach(async () => {
 	})
 	env = { db, DB, FCM_SERVICE_ACCOUNT }
 	calls = []
-	fcmStatus = 200
+	fcm = () => new Response('{}')
+	oauthMinted = 0
 	forgetAccessToken()
 })
 
@@ -106,12 +133,25 @@ test('register: saves a token, refreshes it with the same key, refuses another k
 	assert.equal((await register({ id: ID, key: KEY }, env)).status, 400)
 })
 
-test('unregister: needs the key', async () => {
+test("unregister: needs the key, and keeps the ID its owner's", async () => {
 	await register({ id: ID, key: KEY, token: 't1' }, env)
 	await unregister({ id: ID, key: 'x'.repeat(22) }, env)
-	assert.ok(env.db.prepare('SELECT 1 FROM push').get())
+	assert.equal(tokenOf(), 't1')
 	await unregister({ id: ID, key: KEY }, env)
-	assert.equal(env.db.prepare('SELECT 1 FROM push').get(), undefined)
+	assert.equal(tokenOf(), null)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404)
+	// #437: a former Contact knows the ID but can't take it over.
+	const taken = await register(
+		{ id: ID, key: 'x'.repeat(22), token: 'evil' },
+		env
+	)
+	assert.equal(taken.status, 403)
+	assert.equal(
+		(await register({ id: ID, key: KEY, token: 't2' }, env)).status,
+		200
+	)
+	assert.equal(tokenOf(), 't2')
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 200)
 })
 
 test('wake: sends one empty high-priority message, then waits a minute', async () => {
@@ -131,13 +171,13 @@ test('wake: sends one empty high-priority message, then waits a minute', async (
 		message: {
 			token: 'fcm-token',
 			data: { wake: '1' },
-			android: { priority: 'HIGH', ttl: '300s' },
+			android: { priority: 'HIGH', ttl: '300s', collapse_key: 'waft-wake' },
 		},
 	})
 
 	const again = await wake({ id: ID }, env, fakeGoogle)
 	assert.equal(again.status, 429, 'once a minute per push ID')
-	assert.equal(calls.filter((c) => c.url.includes('fcm')).length, 1)
+	assert.equal(fcmCalls().length, 1)
 
 	// A minute later it may wake again.
 	env.db.prepare('UPDATE push SET woken = woken - ?').run(WAKE_EVERY_MS)
@@ -153,12 +193,89 @@ test('wake: unknown IDs and dropped tokens are 404, and a dropped token is forgo
 	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404)
 	assert.equal((await wake({ id: '../x' }, env, fakeGoogle)).status, 400)
 	await register({ id: ID, key: KEY, token: 'old' }, env)
-	fcmStatus = 404
+	fcm = fcmError(404, 'UNREGISTERED')
 	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404)
-	assert.equal(env.db.prepare('SELECT 1 FROM push').get(), undefined)
-	await register({ id: ID, key: KEY, token: 'new' }, env)
-	fcmStatus = 500
+	assert.equal(tokenOf(), null)
+	// The owner's key still holds the ID; nobody else's does.
+	assert.equal(
+		(await register({ id: ID, key: 'x'.repeat(22), token: 'evil' }, env))
+			.status,
+		403
+	)
+	assert.equal(
+		(await register({ id: ID, key: KEY, token: 'new' }, env)).status,
+		200
+	)
+	fcm = fcmError(500)
 	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
+})
+
+test('wake: tokens FCM calls invalid are dropped; other errors keep the token', async () => {
+	for (const [status, code] of [
+		[400, 'INVALID_ARGUMENT'],
+		[403, 'SENDER_ID_MISMATCH'],
+	] as const) {
+		await register({ id: ID, key: KEY, token: 'bad' }, env)
+		fcm = fcmError(status, code)
+		assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404, code)
+		assert.equal(tokenOf(), null, code)
+	}
+	await register({ id: ID, key: KEY, token: 'good' }, env)
+	for (const reply of [fcmError(404), fcmError(403, 'PERMISSION_DENIED')]) {
+		fcm = reply
+		assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
+		assert.equal(tokenOf(), 'good', 'a 404 without UNREGISTERED is not proof')
+	}
+})
+
+test('wake: a token registered while FCM drops the old one survives', async () => {
+	await register({ id: ID, key: KEY, token: 'old' }, env)
+	fcm = async () => {
+		// The phone refreshes its token while the wake for the old one is in flight.
+		await register({ id: ID, key: KEY, token: 'fresh' }, env)
+		return fcmError(404, 'UNREGISTERED')()
+	}
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
+	assert.equal(tokenOf(), 'fresh')
+	fcm = () => new Response('{}')
+	assert.equal(
+		(await wake({ id: ID }, env, fakeGoogle)).status,
+		200,
+		'the retry may wake at once'
+	)
+	assert.equal(
+		JSON.parse(String(fcmCalls().at(-1)?.init?.body)).message.token,
+		'fresh'
+	)
+})
+
+test('wake: a failed send gives the minute back', async () => {
+	await register({ id: ID, key: KEY, token: 'fcm-token' }, env)
+	fcm = fcmError(502)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
+	fcm = () => new Response('{}')
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 200)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 429)
+})
+
+test('wake: a 401 mints a new OAuth token and retries once', async () => {
+	await register({ id: ID, key: KEY, token: 'fcm-token' }, env)
+	assert.equal(await accessToken(env, fakeGoogle), 'oauth-1')
+	fcm = () => {
+		const auth = new Headers(fcmCalls().at(-1)?.init?.headers).get(
+			'Authorization'
+		)
+		return auth === 'Bearer oauth-1' ? fcmError(401)() : new Response('{}')
+	}
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 200)
+	assert.equal(fcmCalls().length, 2)
+	assert.equal(oauthMinted, 2)
+
+	// A second 401 in a row is a failure, not a loop.
+	env.db.prepare('UPDATE push SET woken = 0').run()
+	fcm = fcmError(401)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
+	assert.equal(fcmCalls().length, 4)
 })
 
 test('accessToken: signs an RS256 JWT for the FCM scope', async () => {
