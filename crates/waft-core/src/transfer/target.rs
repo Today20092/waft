@@ -356,6 +356,13 @@ impl Part {
     /// peer sends, in this receive or another, and no file already there is it.
     fn beside(target: &Path) -> Self {
         let file = target.file_name().unwrap_or_default().to_string_lossy();
+        // Nothing reads the name back, so shorten it: with the tag and suffix
+        // a full 255-byte name would pass the file system's limit.
+        let mut end = file.len().min(200);
+        while !file.is_char_boundary(end) {
+            end -= 1;
+        }
+        let file = &file[..end];
         loop {
             let mut tag = [0u8; 8];
             getrandom::fill(&mut tag).expect("the OS random source is available");
@@ -485,6 +492,16 @@ mod tests {
 
     use super::*;
     use crate::platform::BoxFuture;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_part_for_the_longest_name_fits_the_file_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = Part::beside(&dir.path().join("é".repeat(127) + "x"));
+        let name = part.path().file_name().unwrap().len();
+        assert!(name <= 255, "part name is {name} bytes");
+        std::fs::write(part.path(), b"x").unwrap();
+    }
 
     /// A host target in memory: the files already there, and what was asked.
     #[derive(Default)]
