@@ -24,6 +24,7 @@ export interface Env {
 	EMAIL: SendEmail
 	FEEDBACK_LIMIT: RateLimit
 	PING_LIMIT: RateLimit
+	PUSH_LIMIT: RateLimit
 	INBOX_REPO: string
 	/** Accounts that file inbox issues, comma-separated: GITHUB_TOKEN's owner, and the inbox
 	 * repo's workflow (github-actions[bot]) while the Worker has no token. */
@@ -494,6 +495,10 @@ export default {
 		if (request.method === 'POST' && pathname === '/ping')
 			return ping(request, env)
 		if (request.method === 'POST' && Object.hasOwn(PUSH, pathname)) {
+			// Each register saves a row for 270 days and each wake costs queries, so cap them per IP.
+			const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
+			if (!(await env.PUSH_LIMIT.limit({ key: ip })).success)
+				return json({ error: 'slow_down' }, 429)
 			const { status, body } = await PUSH[pathname](
 				await readJson(request, 8_000),
 				env

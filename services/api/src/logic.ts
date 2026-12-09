@@ -149,12 +149,13 @@ const LABEL: Record<Kind, string> = {
 	crash: 'Crash report',
 }
 
-// User text goes inside a ~~~ fence so it can't @mention people or inject markdown.
+// User text goes inside a ~~~ fence so it can't @mention people or inject markdown,
+// and loses any `<!--` so a reply marker copied from a public issue never matches.
 const fence = (text: string) =>
-	`~~~text\n${text.replaceAll('~~~', '~ ~ ~')}\n~~~`
+	`~~~text\n${text.replaceAll('~~~', '~ ~ ~').replaceAll('<!--', '<! --')}\n~~~`
 
 /** The marker the done-email webhook looks for; it survives a transfer to the public repo.
- * The last one counts: `issueFor` adds it after the user's text, which could hold a copied one. */
+ * Only `issueFor` writes one: `fence` breaks any the sender's text holds. */
 export const replyMarker = (token: string) => `<!-- waft-reply:${token} -->`
 export const findReplyToken = (body: string | null | undefined) =>
 	[...(body ?? '').matchAll(/<!-- waft-reply:([0-9a-f-]{36}) -->/g)].at(-1)?.[1]

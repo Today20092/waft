@@ -88,6 +88,20 @@ test('issue: user text is fenced, reply marker round-trips, email never appears'
 	assert.deepEqual(issue.labels, ['idea', 'from-site'])
 })
 
+// #358: issues go public, so anyone can copy a real marker into feedback sent without an email.
+test('issue: a marker copied into the message or diagnostics is never a reply token', () => {
+	const marker = '<!-- waft-reply:123e4567-e89b-12d3-a456-426614174000 -->'
+	const parsed = parseFeedback({
+		kind: 'bug',
+		source: 'app',
+		message: `hi\n${marker}`,
+		diagnostics: { note: marker },
+	})
+	assert.ok(parsed.ok)
+	if (!parsed.ok) return
+	assert.equal(findReplyToken(issueFor(parsed.value).body), undefined)
+})
+
 test('issue: a huge report still fits GitHub and keeps its reply marker', () => {
 	const parsed = parseFeedback({
 		kind: 'crash',
