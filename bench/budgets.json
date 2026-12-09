@@ -49,9 +49,9 @@
 	},
 	"desktop.dmg": {
 		"unit": "bytes",
-		"baseline": 23091000,
-		"budget": 24245550,
-		"note": "first baseline: the v0.10.0-rc.2 release asset"
+		"baseline": 24325939,
+		"budget": 25542236,
+		"note": "v0.10.0: gradual growth from about 20 core fixes since rc.5, no new dependency"
 	},
 	"desktop.exe": {
 		"unit": "bytes",
