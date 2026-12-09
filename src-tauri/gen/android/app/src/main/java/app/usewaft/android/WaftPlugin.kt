@@ -240,7 +240,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }
     // Any app can send this intent: a file:// URI would be read with Waft's own
     // permissions, its private files included. Real shares are content URIs.
-    val uris = shared.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
+    // A link to one of Waft's own providers would be read with Waft's rights too.
+    val uris = shared.filter { it.scheme == ContentResolver.SCHEME_CONTENT && !isOwnProvider(it) }
     // Picked one of my devices in the share sheet (Direct Share): send straight there.
     // Only a shortcut Waft published counts, or any app could name any contact.
     val to = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
@@ -249,6 +250,11 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     // Handled: a configuration change must not deliver it again.
     intent.action = null
     if (uris.isNotEmpty()) nativeItemsShared(JSONArray(uris.map(::describe)).toString(), to)
+  }
+
+  private fun isOwnProvider(uri: Uri): Boolean {
+    val authority = uri.authority ?: return false
+    return activity.packageManager.resolveContentProvider(authority, 0)?.packageName == activity.packageName
   }
 
   /** A content URI as the core's SendItem JSON. */
@@ -496,6 +502,27 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  /**
+   * Whether Waft saved `uri`: a Downloads entry Waft owns, or a document in a
+   * folder the user gave Waft write access to (the receive folder).
+   */
+  private fun savedByWaft(uri: Uri): Boolean {
+    if (uri.authority == MediaStore.AUTHORITY) {
+      // Before Android 10 receives are file:// and never reach here.
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+      val columns = arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+      return activity.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+        cursor.moveToFirst() && cursor.getString(0) == activity.packageName
+      } ?: false
+    }
+    val tree = try {
+      DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri))
+    } catch (_: IllegalArgumentException) {
+      return false // Not inside a picked folder.
+    }
+    return activity.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
+  }
+
   /** Opens what a receive saved; Android can't "reveal" it in a file manager. */
   @Command
   fun openReceived(invoke: Invoke) {
@@ -515,6 +542,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         } else {
           uri
         }
+        // The webview names the link: grant read access only to what Waft saved.
+        if (!savedByWaft(target)) error("not a file Waft received: ${args.uri}")
         Intent(Intent.ACTION_VIEW)
           .setDataAndType(target, activity.contentResolver.getType(target))
           .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

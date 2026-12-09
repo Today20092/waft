@@ -33,12 +33,14 @@ async function sending(shell: Partial<WaftClient> = {}) {
 		},
 		onExternalItems: () => () => {},
 		listTransfers: async () => [],
-		takeExternalItems: async () => ({
-			items: [
-				{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
-			],
-			to: null,
-		}),
+		takeExternalItems: async () => [
+			{
+				items: [
+					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+				],
+				to: null,
+			},
+		],
 		listContacts: async () => [
 			{
 				id: 'sam',
@@ -229,12 +231,14 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 			onEvent: () => () => {},
 			onExternalItems: () => () => {},
 			listTransfers: async () => [],
-			takeExternalItems: async () => ({
-				items: [
-					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
-				],
-				to: 'sam',
-			}),
+			takeExternalItems: async () => [
+				{
+					items: [
+						{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+					],
+					to: 'sam',
+				},
+			],
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],
@@ -278,12 +282,14 @@ describe('a person with two devices (#129)', () => {
 			onEvent: () => () => {},
 			onExternalItems: () => () => {},
 			listTransfers: async () => [],
-			takeExternalItems: async () => ({
-				items: [
-					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
-				],
-				to: null,
-			}),
+			takeExternalItems: async () => [
+				{
+					items: [
+						{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+					],
+					to: null,
+				},
+			],
 			listContacts: async () => [
 				sara('phone', false, [
 					{ id: 'laptop', name: 'L', deviceKind: 'computer', holds: false },
@@ -327,13 +333,15 @@ describe('the Sending screen', () => {
 		vi.useRealTimers()
 	})
 
-	const two = async () => ({
-		items: [
-			{ name: 'a.jpg', size: 10, source: { kind: 'path', path: 'a.jpg' } },
-			{ name: 'b.mp4', size: 30, source: { kind: 'path', path: 'b.mp4' } },
-		],
-		to: null,
-	})
+	const two = async () => [
+		{
+			items: [
+				{ name: 'a.jpg', size: 10, source: { kind: 'path', path: 'a.jpg' } },
+				{ name: 'b.mp4', size: 30, source: { kind: 'path', path: 'b.mp4' } },
+			],
+			to: null,
+		},
+	]
 
 	it('says which file is on its way', async () => {
 		const send = await sending({
@@ -527,12 +535,14 @@ describe('a Wormhole code share', () => {
 			},
 			onExternalItems: () => () => {},
 			listTransfers: async () => [],
-			takeExternalItems: async () => ({
-				items: [
-					{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
-				],
-				to: null,
-			}),
+			takeExternalItems: async () => [
+				{
+					items: [
+						{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+					],
+					to: null,
+				},
+			],
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],
@@ -597,10 +607,12 @@ describe('changing what to send', () => {
 			onEvent: () => () => {},
 			onExternalItems: () => () => {},
 			listTransfers: async () => [],
-			takeExternalItems: async () => ({
-				items: ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(file),
-				to: null,
-			}),
+			takeExternalItems: async () => [
+				{
+					items: ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(file),
+					to: null,
+				},
+			],
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],

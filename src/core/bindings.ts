@@ -82,9 +82,10 @@ export const commands = {
 	shareText: (text: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("share_text", { text }, options)),
 	/**
 	 *  Items dropped or shared before the UI was listening (a share that launched
-	 *  the app). Call once at startup; later ones arrive as `ExternalItems` events.
+	 *  the app), one entry per share. Call once at startup; later ones arrive as
+	 *  `ExternalItems` events.
 	 */
-	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<ExternalItems_Serialize>("take_external_items", undefined, options),
+	takeExternalItems: (options?: InvokeOptions) => __TAURI_INVOKE<ExternalItems_Serialize[]>("take_external_items", undefined, options),
 	/**  The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`. */
 	takeExternalLink: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_external_link", undefined, options),
 	/**  Whether this device's firewall keeps others from connecting to Waft. */

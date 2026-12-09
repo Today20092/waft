@@ -52,7 +52,7 @@ async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
 	const client = {
 		onEvent: () => () => {},
 		onExternalItems: () => () => {},
-		takeExternalItems: async () => ({ items: [], to: null }),
+		takeExternalItems: async () => [],
 		listHistory: async () => rows,
 		listContacts: async () => [contact('sam', 'Sam'), contact('ana', 'Ana')],
 		listNearby: async () => [],

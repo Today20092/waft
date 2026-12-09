@@ -48,7 +48,7 @@ export const browserShell = {
 	revealInFolder: () => unavailable('showing files in a folder'),
 	// The page shares through the Web Share API itself (ShareLink).
 	shareText: () => unavailable('sharing from here'),
-	takeExternalItems: async () => ({ items: [], to: null }),
+	takeExternalItems: async () => [],
 	// A share, pairing or request link opens the page itself (usewaft.app/receive#<ticket>,
 	// usewaft.app/pair#<invite>, usewaft.app/request#<device>.<token>). Taken once: the fragment is cleared so a
 	// reload doesn't open it again.
