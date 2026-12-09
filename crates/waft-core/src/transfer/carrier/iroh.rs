@@ -887,7 +887,14 @@ impl Inner {
         let guests = self.node.guests.clone();
         guests.invite(root, holder);
         let _revoke = Defer(Some(move || guests.revoke(root, holder)));
-        let conn = self.control_conn(holder).await?;
+        // One not known to be online (the recipient's own) gets the short dial,
+        // so the next holder isn't kept waiting (#416).
+        let online = (self.contacts.get(&ContactId(holder.to_string()))).is_some_and(|c| c.online);
+        let conn = if online {
+            self.control_conn(holder).await?
+        } else {
+            self.held_dial(holder).await?
+        };
         let (mut send, mut recv) = timeout(HOLD_ANSWER, conn.open_bi())
             .await
             .map_err(|_| CoreError::network("the holder didn't answer"))?
@@ -1036,11 +1043,12 @@ impl Inner {
         }
         let mut wait = ANSWER_WAIT;
         let id = root.to_string();
+        // A cancel ends the held record, which says so with `Held`.
+        let mut events = self.events.subscribe();
         let cancelled = async {
-            loop {
-                n0_future::time::sleep(CANCEL_CHECK).await;
-                if self.held.take_cancelled(&id, held_for) {
-                    return;
+            while !self.held.take_cancelled(&id, held_for) {
+                if let Err(tokio::sync::broadcast::error::RecvError::Closed) = events.recv().await {
+                    std::future::pending::<()>().await;
                 }
             }
         };
@@ -1070,9 +1078,6 @@ impl Inner {
         }
     }
 }
-
-/// How often a held send being downloaded is checked for its sender's cancel.
-const CANCEL_CHECK: Duration = Duration::from_secs(1);
 
 /// Why a holder takes back a held offer still waiting for its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

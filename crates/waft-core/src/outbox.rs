@@ -49,6 +49,21 @@ thread_local! {
         const { std::cell::Cell::new(RETRY_TICK) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own [`HOLD_RETRY`] for the Cores it starts, as `TEST_RETRY_TICK`.
+    pub(crate) static TEST_HOLD_RETRY: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(HOLD_RETRY) };
+}
+
+/// The wait between offers to holders a Core starting now uses.
+pub(crate) fn hold_retry() -> Duration {
+    #[cfg(test)]
+    return TEST_HOLD_RETRY.get();
+    #[cfg(not(test))]
+    HOLD_RETRY
+}
+
 /// The tick a Core starting now uses.
 pub(crate) fn retry_tick() -> Duration {
     #[cfg(test)]
@@ -805,7 +820,7 @@ impl<K: Eq + std::hash::Hash + Clone> Backoff<K> {
     }
 
     /// The first wait that ends after `time`.
-    fn next_after(&self, time: Instant) -> Option<Instant> {
+    pub(crate) fn next_after(&self, time: Instant) -> Option<Instant> {
         let ends = self.next.values().map(|w| w.ends);
         ends.filter(|ends| *ends > time).min()
     }
@@ -1143,6 +1158,46 @@ impl Inner {
         let content = Arc::new(content);
         lock(cache).entry(entry.id.clone()).or_default().plain = Some(content.clone());
         Ok(content)
+    }
+
+    /// Sends a queued entry direct to `target` once its import came back.
+    fn send_queued(
+        self: &Arc<Self>,
+        entry: &OutboxEntry,
+        target: ContactId,
+        content: Result<Arc<Content>>,
+        backoff: &mut Backoff,
+        deliveries: &mut HashMap<TransferId, OutboxId>,
+        waited: &mut HashSet<OutboxId>,
+    ) {
+        let now = Instant::now();
+        // Gone files made it stale; any other failure backs off.
+        let Ok(content) = content else {
+            backoff.failed(&entry.id, now);
+            return;
+        };
+        // The read can take minutes: a Cancel or a Drop folder pause during
+        // it wins (#353).
+        let still_due = (self.outbox.get(&entry.id)).is_some_and(|e| Outbox::sendable(&e))
+            && !(entry.drop_folder.as_deref()).is_some_and(|id| self.drop_folders.is_stopped(id));
+        if !still_due {
+            // Not a failed try: a resumed folder sends without a wait.
+            backoff.forget(&entry.id);
+            return;
+        }
+        let to = vec![Recipient::Contact { id: target }];
+        match self.send_imported(content, entry.items.clone(), to, false) {
+            Ok(transfer) => {
+                deliveries.insert(transfer.clone(), entry.id.clone());
+                (self.outbox).set_state(&entry.id, OutboxState::Delivering { transfer });
+                // It went direct: a note about holding is stale.
+                waited.remove(&entry.id);
+                if entry.note.is_some() {
+                    self.outbox.set_note(&entry.id, None);
+                }
+            }
+            Err(_) => backoff.failed(&entry.id, now),
+        }
     }
 
     /// My own devices that hold sends and are online now, those on the same
@@ -1577,7 +1632,7 @@ impl Inner {
 /// Delivers queued entries: on presence changes, when one is queued and on a
 /// timer, with backoff per entry, and follows each delivery's transfer to its
 /// end. Hands entries a holder may take to one (ADR 0013).
-pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
+pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_retry: Duration) {
     let Some((mut rx, wake)) = inner
         .upgrade()
         .map(|i| (i.events.subscribe(), i.outbox.wake.clone()))
@@ -1590,7 +1645,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
     let cache: Arc<Cache> = Arc::default();
     let mut backoff = Backoff::default();
     // When each entry may be offered to holders again, and the hand-offs running.
-    let holds = Arc::new(Mutex::new(Backoff::new(HOLD_RETRY, HOLD_RETRY)));
+    let holds = Arc::new(Mutex::new(Backoff::new(hold_retry, hold_retry)));
     let holding: Arc<Mutex<HashSet<OutboxId>>> = Arc::default();
     // When each offline Contact with queued or held entries may be woken again.
     let mut wakes: Backoff<ContactId> = Backoff::default();
@@ -1609,6 +1664,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
     let mut looked = Instant::now();
     // Who was online then, to tell who has come back since.
     let mut online: Vec<ContactId> = Vec::new();
+    // Imports for direct sends run beside the loop, one per entry, so reading a
+    // big send never holds up the others (#416); each comes back here.
+    let (imported_tx, mut imported_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(OutboxEntry, ContactId, Result<Arc<Content>>)>();
+    let mut importing: HashSet<OutboxId> = HashSet::new();
     loop {
         let no_answer = (woken.values().map(|at| *at + WAKE_WAIT)).filter(|t| *t > looked);
         let retry = [
@@ -1628,6 +1688,12 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
             _ = tick.tick() => (None, false),
             () = wake.notified() => (None, false),
             () = sleep_until(retry.unwrap_or(looked)), if retry.is_some() => (None, false),
+            Some((entry, target, content)) = imported_rx.recv() => {
+                let Some(this) = inner.upgrade() else { return };
+                importing.remove(&entry.id);
+                this.send_queued(&entry, target, content, &mut backoff, &mut deliveries, &mut waited);
+                continue;
+            }
         };
         let Some(this) = inner.upgrade() else { return };
         if this.node.endpoint.is_closed() {
@@ -1809,7 +1875,9 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         this.usage.count_stale(this.outbox.mark_stale());
         for entry in this.outbox.due(&reachable) {
             // A no or Pause stopped its Drop folder: kept until it resumes.
-            if (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id)) {
+            if importing.contains(&entry.id)
+                || (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id))
+            {
                 continue;
             }
             let Some(target) = reach.get(&entry.contact).cloned() else {
@@ -1820,41 +1888,12 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 continue;
             }
             returned.remove(&entry.id);
-            let to = vec![Recipient::Contact { id: target }];
-            let content = match this.entry_content(&entry, &cache).await {
-                Ok(content) => content,
-                // Gone files made it stale; any other failure backs off.
-                Err(_) => {
-                    backoff.failed(&entry.id, now);
-                    continue;
-                }
-            };
-            // The read can take minutes: a Cancel or a Drop folder pause
-            // during it wins (#353).
-            let still_due = this
-                .outbox
-                .get(&entry.id)
-                .is_some_and(|e| Outbox::sendable(&e))
-                && !(entry.drop_folder.as_deref())
-                    .is_some_and(|id| this.drop_folders.is_stopped(id));
-            if !still_due {
-                // Not a failed try: a resumed folder sends without a wait.
-                backoff.forget(&entry.id);
-                continue;
-            }
-            match this.send_imported(content, entry.items.clone(), to, false) {
-                Ok(transfer) => {
-                    deliveries.insert(transfer.clone(), entry.id.clone());
-                    this.outbox
-                        .set_state(&entry.id, OutboxState::Delivering { transfer });
-                    // It went direct: a note about holding is stale.
-                    waited.remove(&entry.id);
-                    if entry.note.is_some() {
-                        this.outbox.set_note(&entry.id, None);
-                    }
-                }
-                Err(_) => backoff.failed(&entry.id, now),
-            }
+            importing.insert(entry.id.clone());
+            let (this, cache, imported) = (this.clone(), cache.clone(), imported_tx.clone());
+            n0_future::task::spawn(async move {
+                let content = this.entry_content(&entry, &cache).await;
+                let _ = imported.send((entry, target, content));
+            });
         }
         let contacts = this.contacts.list();
         // Not while another of the person's devices is online to take it direct.
@@ -1872,6 +1911,17 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
         let right_away = contacts.iter().any(|c| {
             c.kind == ContactKind::MyDevice && c.holds && c.holds_now && c.online && !c.blocked
         });
+        // A holder that came online: the sends that waited for one go now,
+        // and a wait for a wake too once one takes sends right away (#416).
+        let new_holder = contacts.iter().any(|c| {
+            ((c.kind == ContactKind::MyDevice && c.holds)
+                || (c.kind == ContactKind::Person && c.holds_for_contacts))
+                && online.contains(&c.id)
+                && !online_before.contains(&c.id)
+        });
+        if new_holder {
+            lock(&holds).retain(|id| !right_away && waited.contains(id));
+        }
         for entry in holdable {
             if lock(&holding).contains(&entry.id) {
                 continue;
@@ -1891,6 +1941,16 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                 continue;
             }
             if !handed && !lock(&holds).take(&entry.id, now, false) {
+                continue;
+            }
+            // No holder to try: no try, so no wait; a holder coming online looks again.
+            let mine: Vec<ContactId> = this.my_holders().into_iter().map(|c| c.id).collect();
+            let any_holder = contact.is_some_and(|to| {
+                (this.holders_for(to).iter())
+                    .any(|(h, ..)| !handed || mine.contains(&ContactId(h.to_string())))
+            });
+            if !any_holder {
+                lock(&tried).insert(entry.id.clone());
                 continue;
             }
             if waited.remove(&entry.id) && !handed {
@@ -1968,8 +2028,9 @@ mod tests {
         fn keep_alive(&self, _: bool) {}
 
         fn read_item(&self, _: ItemSource) -> BoxFuture<Result<ItemData>> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            let gate = self.gate.clone();
+            // Only the first read waits at the gate.
+            let first = self.reads.fetch_add(1, Ordering::SeqCst) == 0;
+            let gate = self.gate.clone().filter(|_| first);
             Box::pin(async move {
                 if let Some((began, release)) = gate {
                     began.notify_one();
@@ -2129,6 +2190,99 @@ mod tests {
         .await;
         assert!(started.is_err(), "a cancelled send never starts");
         assert_eq!(core.history().len(), 1, "only the Cancelled row");
+        core.shutdown().await;
+    }
+
+    /// A big send still being read doesn't hold up another contact's (#416).
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_import_does_not_block_another_contacts_delivery() {
+        let (began, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let platform = Arc::new(CountingPlatform {
+            gate: Some((began.clone(), release.clone())),
+            ..Default::default()
+        });
+        let core = Core::start(platform, Arc::new(MemoryStorage::default()))
+            .await
+            .unwrap();
+        let mut events = core.subscribe();
+        core.set_discoverability(Discoverability::ContactsOnly)
+            .unwrap();
+        let online = |name: &str| Contact {
+            online: true,
+            ..Contact::new(
+                ContactId(iroh::SecretKey::generate().public().to_string()),
+                name,
+                DeviceKind::default(),
+            )
+        };
+        let (slow, other) = (online("Slow"), online("Other"));
+        core.inner.contacts.upsert(slow.clone()).unwrap();
+        core.inner.contacts.upsert(other.clone()).unwrap();
+        core.enqueue(slow.id, vec![item()]).unwrap();
+        began.notified().await;
+        core.enqueue(other.id, vec![item()]).unwrap();
+
+        let started = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::Started { .. },
+                    ..
+                }) = events.recv().await.unwrap()
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(started.is_ok(), "the other send started while one was read");
+        release.notify_one();
+        core.shutdown().await;
+    }
+
+    /// A direct send that queues itself as unreachable is tried again at
+    /// once, not on the next retry tick (#416).
+    #[tokio::test(start_paused = true)]
+    async fn an_unreachable_send_that_queues_itself_wakes_delivery() {
+        TEST_RETRY_TICK.set(Duration::from_secs(60 * 60));
+        let core = Core::start(
+            Arc::new(CountingPlatform::default()),
+            Arc::new(MemoryStorage::default()),
+        )
+        .await
+        .unwrap();
+        let mut events = core.subscribe();
+        core.set_discoverability(Discoverability::ContactsOnly)
+            .unwrap();
+        let contact = Contact {
+            online: true,
+            ..Contact::new(
+                ContactId(iroh::SecretKey::generate().public().to_string()),
+                "Cut off",
+                DeviceKind::default(),
+            )
+        };
+        core.inner.contacts.upsert(contact.clone()).unwrap();
+        let to = Recipient::Contact { id: contact.id };
+        core.send(vec![item()], vec![to]).await.unwrap();
+
+        // The direct try, then the queued entry's own, long before the tick.
+        let tries = tokio::time::timeout(Duration::from_secs(5 * 60), async {
+            let mut started = 0;
+            while started < 2 {
+                if let CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::Started { .. },
+                    ..
+                }) = events.recv().await.unwrap()
+                {
+                    started += 1;
+                }
+            }
+        })
+        .await;
+        assert!(tries.is_ok(), "the queued entry waited for the tick");
         core.shutdown().await;
     }
 
