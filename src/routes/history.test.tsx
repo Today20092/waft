@@ -37,6 +37,7 @@ const row = (
 	missed: [],
 	sendAgainTo: [sam],
 	unverified: false,
+	alreadyHere: false,
 	...more,
 })
 
@@ -89,6 +90,10 @@ describe('History rows', () => {
 			row('held-late', { kind: 'heldExpired' }, 'held'),
 			row('held-gone', { kind: 'heldRemoved' }, 'held'),
 			row('held-word', { kind: 'completed' }, 'held', { unverified: true }),
+			row('same', { kind: 'completed' }, null, {
+				direction: 'receive',
+				alreadyHere: true,
+			}),
 		])
 		expect(status('direct-no.txt')).toMatch(/Declined/)
 		expect(status('held-no.txt')).toMatch(/Declined/)
@@ -97,6 +102,8 @@ describe('History rows', () => {
 		expect(status('held-gone.txt')).toMatch(/Failed/)
 		// An older recipient signed no receipt: the holder's word (#321).
 		expect(status('held-word.txt')).toMatch(/Delivered, the holder says/)
+		// Every file was already there, byte for byte (#400).
+		expect(status('same.txt')).toMatch(/Already on this device/)
 		// Each status is its own row's.
 		expect(status('held-yes.txt')).not.toMatch(/Failed|Declined|Expired/)
 	})

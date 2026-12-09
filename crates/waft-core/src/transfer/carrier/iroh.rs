@@ -558,12 +558,14 @@ impl Inner {
     /// name given with its hash, in one request on the root so a link share
     /// still opens it, holding at most one chunk. With `keeping`, files an
     /// earlier try saved are skipped and the one it cut off carries on from
-    /// its part. Returns what each file's `close` gave.
+    /// its part. A file `here` says is already there isn't fetched. Returns
+    /// what each written file's `close` gave.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::transfer) async fn stream_blobs(
         &self,
         fetch: &Fetch<'_>,
         files: &[(String, Hash)],
+        here: &[Option<String>],
         key: Option<crate::seal::ContentKey>,
         out: &dyn FileSink,
         mut keeping: Option<&mut Keeping<'_>>,
@@ -577,7 +579,7 @@ impl Inner {
         let mut done = keeping.as_ref().map_or(0, |k| k.now.saved_bytes);
         // The cut-off file is reopened first: what it holds decides what to ask for.
         let from = match keeping.as_deref_mut() {
-            Some(k) if first < files.len() => {
+            Some(k) if first < files.len() && here[first].is_none() => {
                 let (held, part) = out
                     .resume(files[first].0.clone(), k.now.part.clone())
                     .await?;
@@ -590,8 +592,9 @@ impl Inner {
         let mut request = iroh_blobs::protocol::GetRequest::builder()
             .root(ChunkRanges::empty())
             .next(ChunkRanges::empty());
-        for index in 0..files.len() {
+        for (index, here) in here.iter().enumerate() {
             request = request.next(match (index.cmp(&first), from) {
+                _ if here.is_some() => ChunkRanges::empty(),
                 (std::cmp::Ordering::Less, _) => ChunkRanges::empty(),
                 (std::cmp::Ordering::Equal, Some(from)) => from.ranges(),
                 _ => ChunkRanges::all(),

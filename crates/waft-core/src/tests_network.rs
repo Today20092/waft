@@ -235,6 +235,18 @@ impl FileSink for TreeSink {
         let _ = std::fs::remove_file(kept);
         Box::pin(async { Ok(()) })
     }
+
+    fn existing(&self, path: String) -> BoxFuture<Result<Option<crate::Existing>>> {
+        let file = std::fs::File::open(self.at(&path)).ok();
+        let existing = file.and_then(|f| {
+            Some(crate::Existing {
+                at: format!("content://saved/{path}"),
+                len: f.metadata().ok()?.len(),
+                bytes: Box::new(f),
+            })
+        });
+        Box::pin(async move { Ok(existing) })
+    }
 }
 
 impl TestPlatform {
@@ -761,7 +773,10 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
             .notes
             .lock()
             .unwrap()
-            .contains(&Notification::Received { count: 1 })
+            .contains(&Notification::Received {
+                count: 1,
+                already_here: false,
+            })
     })
     .await;
 
@@ -777,21 +792,33 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert_eq!(row.sources, vec![item]);
 
     let received = a.core.history().into_iter().find(|h| h.id == got).unwrap();
-    assert!(received.saved_to.unwrap().ends_with("hello.txt"));
+    assert!(received.saved_to.as_ref().unwrap().ends_with("hello.txt"));
 
-    // Resend: same bytes, same name, so the receiver is asked about the conflict.
+    // Resend: same bytes, same name, so it is the same file: nothing is asked
+    // or saved again, and History points at the file already there (#400).
     let a_id = a.id();
     b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
         .await;
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
-    let conflict = a.conflict().await;
-    assert_eq!(conflict.transfer, got);
-    assert_eq!(conflict.names, vec!["hello.txt".to_owned()]);
-    a.core.resolve_conflict(&got, false).unwrap();
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
-    assert_eq!(a.downloaded("hello (1).txt"), b"hello over the lan");
+    assert!(a.core.questions().conflicts.is_empty());
+    assert!(!a.platform.downloads.path().join("hello (1).txt").exists());
+    let row = a.core.history().into_iter().find(|h| h.id == got).unwrap();
+    assert!(row.already_here);
+    assert_eq!(row.saved_to, received.saved_to);
+    a.until(|_| {
+        a.platform
+            .notes
+            .lock()
+            .unwrap()
+            .contains(&Notification::Received {
+                count: 1,
+                already_here: true,
+            })
+    })
+    .await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -4251,6 +4278,39 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
     b.core.shutdown().await;
 }
 
+/// A file an Android folder already has, byte for byte, isn't fetched or
+/// written again: the receive ends as received and History points at it (#400).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_android_receive_of_a_file_already_there_skips_it() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    let item = b.big_file("same.bin", 2);
+    let sent = b
+        .core
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+
+    // Any write now fails, so finishing proves nothing was written.
+    stop_writes_after(&a, 0, false);
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert!(a.core.questions().conflicts.is_empty());
+    assert!(a.downloaded_matches("same.bin", &item));
+    let row = a.core.history().into_iter().find(|r| r.id == got).unwrap();
+    assert!(row.already_here);
+    assert_eq!(row.saved_to.as_deref(), Some("content://saved/same.bin"));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// Declining a send of the same files on purpose drops the kept part, and a
 /// folder that can't append starts the file afresh but still finishes it.
 #[tokio::test(flavor = "multi_thread")]
@@ -4345,7 +4405,13 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     let target = inner.target(&sink, 1).await.unwrap();
     let files = vec![("photo.jpg".into(), missing)];
     let saved = target
-        .save(&inner.node.store, &inner.transfers.leases, files, None)
+        .save(
+            &inner.node.store,
+            &inner.transfers.leases,
+            files,
+            &[None],
+            None,
+        )
         .await;
     assert!(saved.is_err(), "a failed write reported success");
     let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
@@ -4384,7 +4450,13 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
     };
     let target = inner.target(&folder, 1).await.unwrap();
     let files = vec![("a.bin".into(), hash), ("b.bin".into(), hash)];
-    let mut save = Box::pin(target.save(&inner.node.store, &inner.transfers.leases, files, None));
+    let mut save = Box::pin(target.save(
+        &inner.node.store,
+        &inner.transfers.leases,
+        files,
+        &[None, None],
+        None,
+    ));
     // Cancelled once the first file is saved and the second's copy is under way.
     // Not as soon as a.bin lands: b's copy is then only queued, so its part file
     // would appear after the check below found none.
@@ -4441,7 +4513,13 @@ async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
     let target = inner.target(&folder, 1).await.unwrap();
     let files = vec![("photo.jpg".into(), tag.hash())];
     let saved = target
-        .save(&inner.node.store, &inner.transfers.leases, files, None)
+        .save(
+            &inner.node.store,
+            &inner.transfers.leases,
+            files,
+            &[None],
+            None,
+        )
         .await;
     let error = saved
         .expect_err("a failed rename reported success")

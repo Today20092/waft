@@ -53,6 +53,10 @@ pub struct HistoryEntry {
     /// old to sign a receipt (#321): the holder's word, not the recipient's.
     #[serde(default)]
     pub unverified: bool,
+    /// A receive whose every file was already here, byte for byte: nothing
+    /// was saved again, and `saved_to` is where the files already were.
+    #[serde(default)]
+    pub already_here: bool,
 }
 
 /// The one copy of Send again's default.
@@ -71,6 +75,7 @@ struct Details {
     saved_to: Option<String>,
     peer_name: Option<String>,
     unverified: bool,
+    already_here: bool,
     /// Sends to people: each Recipient named, and the device that took it.
     taken: Vec<(Recipient, Recipient)>,
 }
@@ -171,6 +176,14 @@ impl History {
             .entry(id.clone())
             .or_default()
             .unverified = true;
+    }
+
+    /// Every file of this receive was already here (see [`HistoryEntry::already_here`]).
+    pub(crate) fn mark_already_here(&self, id: &TransferId) {
+        lock(&self.details)
+            .entry(id.clone())
+            .or_default()
+            .already_here = true;
     }
 
     pub(crate) fn remember_peer_name(&self, id: &TransferId, name: String) {
@@ -294,6 +307,7 @@ impl History {
                     peer_name: details.peer_name,
                     missed,
                     unverified: details.unverified,
+                    already_here: details.already_here,
                 });
             }
             TransferChange::Recipient { recipient, state } => {

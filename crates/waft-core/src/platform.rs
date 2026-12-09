@@ -188,6 +188,20 @@ pub trait FileSink: Send + Sync {
     fn discard(&self, _kept: String) -> BoxFuture<Result<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// The file already at `path`, opened for reading, so the core can tell
+    /// whether an arriving file is the same one. `None` when the host can't
+    /// read it back: the core then asks keep both or replace as usual.
+    fn existing(&self, _path: String) -> BoxFuture<Result<Option<Existing>>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// A file already in a receive's destination, opened to compare its bytes.
+pub struct Existing {
+    /// Where it is, as `FileSink::close` would say.
+    pub at: String,
+    pub len: u64,
+    pub bytes: Box<dyn std::io::Read + Send>,
 }
 
 /// A notification the core asks the platform to show: a message key and its
@@ -211,11 +225,22 @@ pub enum Notification {
     OfferClosed {
         id: TransferId,
     },
+    /// `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
+    /// for `names`. `name` is the sender's, `None` when it isn't a contact.
+    /// `OfferClosed` takes it away once answered.
+    ReceiveConflict {
+        id: TransferId,
+        name: Option<String>,
+        names: Vec<String>,
+    },
     PairRequest {
         name: String,
     },
     Received {
         count: u32,
+        /// Every file was already here, byte for byte, so none was saved again.
+        #[serde(rename = "alreadyHere")]
+        already_here: bool,
     },
     Sent {
         count: u32,

@@ -1,5 +1,5 @@
-//! System notifications: an incoming offer, a pair request, a finished
-//! transfer. Follows the event stream, like History, and respects Settings.
+//! System notifications: an incoming offer, a pair request, a receive
+//! waiting on keep both or replace, a finished transfer. Follows the event stream, like History, and respects Settings.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
@@ -9,16 +9,20 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::Inner;
 use crate::event::CoreEvent;
 use crate::platform::Notification;
-use crate::transfer::{Direction, TransferChange, TransferEvent, TransferId, TransferOutcome};
+use crate::transfer::{
+    Direction, Recipient, TransferChange, TransferEvent, TransferId, TransferOutcome,
+};
 
 pub(crate) async fn run_notifications(inner: Weak<Inner>) {
     let Some(mut rx) = inner.upgrade().map(|i| i.events.subscribe()) else {
         return;
     };
-    // Direction and item count of each running transfer.
-    let mut running: HashMap<TransferId, (Direction, u32)> = HashMap::new();
+    // Direction, item count and first recipient of each running transfer.
+    let mut running: HashMap<TransferId, (Direction, u32, Option<Recipient>)> = HashMap::new();
     // Offers that showed a notification, to take it away when they end.
     let mut offered: HashSet<TransferId> = HashSet::new();
+    // Receives asking keep both or replace, to take the question away once answered.
+    let mut asking: HashSet<TransferId> = HashSet::new();
     loop {
         let event = match rx.recv().await {
             Ok(event) => event,
@@ -41,11 +45,43 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
             CoreEvent::PairRequest(request) if request.incoming => {
                 Some(Notification::PairRequest { name: request.name })
             }
+            CoreEvent::Questions(questions) => {
+                let now: HashSet<_> = questions.conflicts.iter().map(|c| &c.transfer).collect();
+                for id in asking.iter().filter(|id| !now.contains(id)) {
+                    this.platform
+                        .notify(Notification::OfferClosed { id: id.clone() });
+                }
+                asking.retain(|id| now.contains(id));
+                let new = questions
+                    .conflicts
+                    .into_iter()
+                    .filter(|c| !asking.contains(&c.transfer));
+                for conflict in new.collect::<Vec<_>>() {
+                    let name = match running.get(&conflict.transfer) {
+                        Some((_, _, Some(Recipient::Contact { id }))) => {
+                            this.contacts.get(id).map(|c| c.name)
+                        }
+                        _ => None,
+                    };
+                    if this.settings.get().notifications {
+                        asking.insert(conflict.transfer.clone());
+                        this.platform.notify(Notification::ReceiveConflict {
+                            id: conflict.transfer,
+                            name,
+                            names: conflict.names,
+                        });
+                    }
+                }
+                None
+            }
             CoreEvent::Transfer(TransferEvent { id, change }) => match change {
                 TransferChange::Started {
-                    direction, items, ..
+                    direction,
+                    items,
+                    recipients,
                 } => {
-                    running.insert(id, (direction, items.len() as u32));
+                    let first = recipients.into_iter().next();
+                    running.insert(id, (direction, items.len() as u32, first));
                     None
                 }
                 TransferChange::Finished { outcome } => {
@@ -53,11 +89,16 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                         this.platform
                             .notify(Notification::OfferClosed { id: id.clone() });
                     }
-                    running
-                        .remove(&id)
-                        .and_then(|(direction, count)| match (direction, outcome) {
+                    running.remove(&id).and_then(|(direction, count, _)| {
+                        match (direction, outcome) {
                             (Direction::Receive, TransferOutcome::Completed) => {
-                                Some(Notification::Received { count })
+                                Some(Notification::Received {
+                                    count,
+                                    already_here: this
+                                        .history
+                                        .get(&id)
+                                        .is_some_and(|e| e.already_here),
+                                })
                             }
                             (Direction::Send, TransferOutcome::Completed) => {
                                 Some(Notification::Sent { count })
@@ -94,7 +135,8 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                                 | TransferOutcome::HeldExpired
                                 | TransferOutcome::Declined,
                             ) => None,
-                        })
+                        }
+                    })
                 }
                 _ => None,
             },
@@ -233,7 +275,10 @@ mod tests {
             Notification::PairRequest {
                 name: "Bravo".into(),
             },
-            Notification::Received { count: 2 },
+            Notification::Received {
+                count: 2,
+                already_here: false,
+            },
             Notification::Sent { count: 2 },
             Notification::TransferFailed {
                 error,
@@ -246,6 +291,46 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        assert_eq!(*platform.0.lock().unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_conflict_question_shows_until_it_goes() {
+        let platform = Arc::new(Recorder::default());
+        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let id = TransferId("in".into());
+        let asking = crate::event::Questions {
+            conflicts: vec![crate::transfer::ReceiveConflict {
+                transfer: id.clone(),
+                names: vec!["a.txt".into()],
+            }],
+            ..Default::default()
+        };
+        core.inner.events.emit(started("in", Direction::Receive));
+        // Asked once, however often the questions change while it waits.
+        core.inner.events.emit(CoreEvent::Questions(asking.clone()));
+        core.inner.events.emit(CoreEvent::Questions(asking));
+        core.inner
+            .events
+            .emit(CoreEvent::Questions(crate::event::Questions::default()));
+        let expected = [
+            Notification::ReceiveConflict {
+                id: id.clone(),
+                name: None,
+                names: vec!["a.txt".into()],
+            },
+            Notification::OfferClosed { id },
+        ];
+        for _ in 0..200 {
+            if platform.0.lock().unwrap().len() >= expected.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(*platform.0.lock().unwrap(), expected);
     }
 }

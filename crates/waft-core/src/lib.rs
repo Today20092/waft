@@ -55,7 +55,8 @@ pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
 pub use platform::{
-    BoxFuture, DeviceKind, FileSink, ItemData, MemoryStorage, Notification, Platform, Storage,
+    BoxFuture, DeviceKind, Existing, FileSink, ItemData, MemoryStorage, Notification, Platform,
+    Storage,
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{

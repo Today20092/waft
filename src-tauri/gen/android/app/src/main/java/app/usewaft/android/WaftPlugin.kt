@@ -598,20 +598,49 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     val args = invoke.parseArgs(CreateArgs::class.java)
     Thread {
       try {
-        val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
-        val name = args.name.substringAfterLast('/')
-        val exists = when {
-          args.treeUri != null -> find(Uri.parse(args.treeUri), args.name) != null
-          Build.VERSION.SDK_INT >= 29 -> downloadsEntry(name, folders) != null
-          else -> File(legacyDownloads(folders), name).exists()
-        }
         val response = JSObject()
-        response.put("exists", exists)
+        response.put("exists", received(args) != null)
         invoke.resolve(response)
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not look for ${args.name}")
       }
     }.start()
+  }
+
+  /**
+   * The received file named `name`, opened for reading, so the core can tell
+   * whether an arriving file is the same one: a descriptor, its URI and size.
+   * `fd` is null when there is none, or it can't be read.
+   */
+  @Command
+  fun readReceived(invoke: Invoke) {
+    val args = invoke.parseArgs(CreateArgs::class.java)
+    Thread {
+      val response = JSObject()
+      try {
+        val uri = received(args)
+        val pfd = uri?.let { activity.contentResolver.openFileDescriptor(it, "r") }
+        if (uri != null && pfd != null) {
+          response.put("len", pfd.statSize.coerceAtLeast(0))
+          response.put("fd", pfd.detachFd())
+          response.put("uri", uri.toString())
+        }
+      } catch (e: Exception) {
+        // Unreadable reads as different: the core asks as usual.
+      }
+      invoke.resolve(response)
+    }.start()
+  }
+
+  /** Where the received file `args.name` ("Trip/a.jpg") is, in Downloads or the picked folder. */
+  private fun received(args: CreateArgs): Uri? {
+    val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
+    val name = args.name.substringAfterLast('/')
+    return when {
+      args.treeUri != null -> find(Uri.parse(args.treeUri), args.name)
+      Build.VERSION.SDK_INT >= 29 -> downloadsEntry(name, folders)
+      else -> File(legacyDownloads(folders), name).takeIf { it.exists() }?.let { Uri.fromFile(it) }
+    }
   }
 
   /** Publishes a written file under its real name, or deletes an unfinished one. */

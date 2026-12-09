@@ -21,10 +21,13 @@ const OFFER_ACTIONS: &str = "offer";
 const RESEND_ACTIONS: &str = "resend";
 /// The action type of a declined offer's notification: one Undo button.
 const DECLINED_ACTIONS: &str = "declined";
+/// The action type of a receive's keep-both-or-replace question.
+const CONFLICT_ACTIONS: &str = "conflict";
 
 /// Lets an offer's notification answer it: its buttons accept or decline (and
 /// then undo), and a tap opens the window, where the offer's sheet waits. A
-/// failed send's button sends it again to whoever missed it.
+/// receive's name question is answered the same way. A failed send's button
+/// sends it again to whoever missed it.
 pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
     let handle = app.clone();
     let result = app.notification().on_action(move |done| {
@@ -49,6 +52,8 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
             Button::Accept => core.respond_to_offer(&id, true),
             Button::Decline => core.respond_to_offer(&id, false),
             Button::Undo => core.undo_decline(&id),
+            Button::KeepBoth => core.resolve_conflict(&id, false),
+            Button::Replace => core.resolve_conflict(&id, true),
         };
         // Not found: answered in the app first, or the sender gave up.
         if let Err(err) = result {
@@ -93,7 +98,24 @@ fn declined_actions(id: &TransferId) -> ActionType {
         .build()
 }
 
-/// One notification per offer: declining or undoing replaces it in place.
+/// Keep both, then Replace, for `id`'s receive, named as [`offer_actions`] does.
+fn conflict_actions(id: &TransferId) -> ActionType {
+    let (keep_both, replace) = notification_text::conflict_actions();
+    ActionType::builder(CONFLICT_ACTIONS)
+        .actions(vec![
+            Action::builder(format!("keepBoth:{}", id.0), keep_both).build(),
+            // Writes over files, so not from a locked screen (iOS; on Android
+            // every button opens the app, which asks to unlock first).
+            Action::builder(format!("replace:{}", id.0), replace)
+                .destructive(true)
+                .requires_authentication(true)
+                .build(),
+        ])
+        .build()
+}
+
+/// One notification per offer, and so per receive: declining or undoing, or
+/// its name question, replaces it in place.
 fn offer_notification_id(id: &TransferId) -> i32 {
     id.0.bytes()
         .fold(17i32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()))
@@ -104,6 +126,8 @@ enum Button {
     Accept,
     Decline,
     Undo,
+    KeepBoth,
+    Replace,
 }
 
 /// The offer a button answers, and how.
@@ -113,6 +137,8 @@ fn offer_answer(action_id: &str) -> Option<(TransferId, Button)> {
         "accept" => Button::Accept,
         "decline" => Button::Decline,
         "undo" => Button::Undo,
+        "keepBoth" => Button::KeepBoth,
+        "replace" => Button::Replace,
         _ => return None,
     };
     Some((TransferId(id.to_owned()), button))
@@ -467,6 +493,11 @@ impl Platform for AppPlatform {
             Notification::OfferDeclined { id } => {
                 Some((Some(id), declined_actions(id), DECLINED_ACTIONS))
             }
+            Notification::ReceiveConflict { id, .. } => {
+                // A swipe can't lose it: the receive waits on it.
+                builder = builder.ongoing();
+                Some((Some(id), conflict_actions(id), CONFLICT_ACTIONS))
+            }
             Notification::TransferFailed {
                 resend: Some(id), ..
             } => Some((None, resend_actions(id), RESEND_ACTIONS)),
@@ -606,7 +637,12 @@ mod tests {
             offer_answer("decline:t1"),
             Some((t1.clone(), Button::Decline))
         );
-        assert_eq!(offer_answer("undo:t1"), Some((t1, Button::Undo)));
+        assert_eq!(offer_answer("undo:t1"), Some((t1.clone(), Button::Undo)));
+        assert_eq!(
+            offer_answer("keepBoth:t1"),
+            Some((t1.clone(), Button::KeepBoth))
+        );
+        assert_eq!(offer_answer("replace:t1"), Some((t1, Button::Replace)));
         assert_eq!(offer_answer("tap"), None);
         assert_eq!(offer_answer("dismiss:t1"), None);
     }
