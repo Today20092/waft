@@ -284,33 +284,68 @@ impl PartialFileStorage {
     }
 
     fn write_batch(&mut self, size: u64, batch: &[BaoContentItem]) -> io::Result<()> {
+        // Waft: adjacent writes are joined into one `write_all_at` per run, and
+        // the size goes to the batch's last slot once, instead of one syscall
+        // per hash, per leaf and per size slot.
         let tree = BaoTree::new(size, IROH_BLOCK_SIZE);
+        let mut outboard = Coalesce::new(&mut self.outboard);
+        let mut data = Coalesce::new(&mut self.data);
+        let mut last_slot = None;
         for item in batch {
             match item {
                 BaoContentItem::Parent(parent) => {
                     if let Some(offset) = tree.pre_order_offset(parent.node) {
                         let o0 = offset * 64;
-                        self.outboard
-                            .write_all_at(o0, parent.pair.0.as_bytes().as_slice())?;
-                        self.outboard
-                            .write_all_at(o0 + 32, parent.pair.1.as_bytes().as_slice())?;
+                        outboard.write(o0, parent.pair.0.as_bytes())?;
+                        outboard.write(o0 + 32, parent.pair.1.as_bytes())?;
                     }
                 }
                 BaoContentItem::Leaf(leaf) => {
-                    let o0 = leaf.offset;
-                    // one size slot per chunk group
-                    let index = size_slot(leaf.offset);
-                    trace!(
-                        "write_batch f={:?} o={} l={}",
-                        self.data,
-                        o0,
-                        leaf.data.len()
-                    );
-                    self.data.write_all_at(o0, leaf.data.as_ref())?;
-                    let size = tree.size();
-                    self.sizes.write_all_at(index, &size.to_le_bytes())?;
+                    trace!("write_batch o={} l={}", leaf.offset, leaf.data.len());
+                    data.write(leaf.offset, leaf.data.as_ref())?;
+                    // one size slot per chunk group; only the last one is read back
+                    last_slot = last_slot.max(Some(size_slot(leaf.offset)));
                 }
             }
+        }
+        outboard.flush()?;
+        data.flush()?;
+        if let Some(index) = last_slot {
+            self.sizes.write_all_at(index, &tree.size().to_le_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+/// Waft: joins writes to adjacent offsets into one `write_all_at`.
+struct Coalesce<W> {
+    target: W,
+    start: u64,
+    buf: Vec<u8>,
+}
+
+impl<W: WriteAt> Coalesce<W> {
+    fn new(target: W) -> Self {
+        Self {
+            target,
+            start: 0,
+            buf: Vec::new(),
+        }
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        if self.start + self.buf.len() as u64 != offset {
+            self.flush()?;
+            self.start = offset;
+        }
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buf.is_empty() {
+            self.target.write_all_at(self.start, &self.buf)?;
+            self.buf.clear();
         }
         Ok(())
     }
@@ -800,5 +835,37 @@ impl BaoFileStorageSubscriber {
             }
             e = self.receiver.changed() => Ok(e.anyerr()?),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Coalesce;
+
+    /// Waft: counts the writes that reach the target.
+    #[derive(Default)]
+    struct Counted(Vec<u8>, usize);
+
+    impl bao_tree::io::sync::WriteAt for Counted {
+        fn write_at(&mut self, offset: u64, buf: &[u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            self.0.write_at(offset, buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn coalesce_joins_adjacent_writes_only() {
+        let mut target = Counted::default();
+        let mut c = Coalesce::new(&mut target);
+        c.write(0, b"ab").unwrap();
+        c.write(2, b"cd").unwrap();
+        c.write(8, b"xy").unwrap();
+        c.flush().unwrap();
+        assert_eq!(target.1, 2);
+        assert_eq!(target.0, b"abcd\0\0\0\0xy");
     }
 }

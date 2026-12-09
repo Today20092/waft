@@ -1228,15 +1228,21 @@ async fn import_bao_impl(
     trace!("importing bao: {} {} bytes", ctx.id.fmt_short(), size);
     let mut batch = Vec::<BaoContentItem>::new();
     let mut ranges = ChunkRanges::empty();
+    // Waft: write once about 1 MiB of leaves has come, not after every
+    // leaf pair, so a large file takes ~64x fewer batches.
+    const BATCH_BYTES: usize = 1024 * 1024;
+    let mut batch_bytes = 0;
     while let Some(item) = rx.recv().await? {
         // if the batch is not empty, the last item is a leaf and the current item is a parent, write the batch
-        if !batch.is_empty() && batch[batch.len() - 1].is_leaf() && item.is_parent() {
+        if batch_bytes >= BATCH_BYTES && batch[batch.len() - 1].is_leaf() && item.is_parent() {
             let bitfield = Bitfield::new_unchecked(ranges, size.into());
             ctx.write_batch(&batch, &bitfield).await?;
             batch.clear();
+            batch_bytes = 0;
             ranges = ChunkRanges::empty();
         }
         if let BaoContentItem::Leaf(leaf) = &item {
+            batch_bytes += leaf.data.len();
             let leaf_range = chunk_range(leaf);
             if is_validated(size, &leaf_range) && size.get() != leaf.offset + leaf.data.len() as u64
             {

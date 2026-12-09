@@ -386,9 +386,10 @@ impl Sink<ChunkNum> for OutboardProgress {
     type Error = irpc::channel::SendError;
 
     async fn send(&mut self, offset: ChunkNum) -> std::result::Result<(), Self::Error> {
-        // if offset.0 % 1024 != 0 {
-        //     return Ok(());
-        // }
+        // Waft: one message per MiB, not per 16 KiB leaf; OutboardDone still ends it.
+        if offset.0 % 1024 != 0 {
+            return Ok(());
+        }
         self.0
             .try_send(AddProgressItem::OutboardProgress(offset.to_bytes()))
             .await?;
@@ -410,7 +411,10 @@ async fn compute_outboard(
     let send_progress = OutboardProgress::ref_cast_mut(tx);
     let mut data = source.read();
     data.rewind()?;
-    let (hash, outboard) = if outboard_size > options.inline.max_outboard_inlined {
+    // Waft: up to this size the outboard is built in memory and written to its
+    // file at once, not as one 64-byte write per parent. 16 MiB covers 4 GiB files.
+    const OUTBOARD_IN_MEMORY: u64 = 16 * 1024 * 1024;
+    let (hash, outboard) = if outboard_size > OUTBOARD_IN_MEMORY {
         // outboard will eventually be stored as a file, so compute it directly to a file
         // we don't know the hash yet, so we need to create a temp file
         let outboard_path = TempPath::new(options.path.temp_file_name());
@@ -434,7 +438,14 @@ async fn compute_outboard(
             data: &mut outboard_file,
         };
         init_outboard(data, &mut outboard, send_progress).await??;
-        (outboard.root, MemOrFile::Mem(Bytes::from(outboard_file)))
+        let root = outboard.root;
+        if outboard_size > options.inline.max_outboard_inlined {
+            let outboard_path = TempPath::new(options.path.temp_file_name());
+            File::create(&outboard_path)?.write_all(&outboard_file)?;
+            (root, MemOrFile::File(outboard_path))
+        } else {
+            (root, MemOrFile::Mem(Bytes::from(outboard_file)))
+        }
     };
     Ok(ImportEntry {
         hash: hash.into(),
