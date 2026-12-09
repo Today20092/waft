@@ -509,9 +509,11 @@ async fn an_upload_the_receiver_stops_reading_fails_and_closes() {
             .unwrap();
         let head = read_request(&mut prepare, true).await;
         assert!(head.starts_with("POST /api/localsend/v2/prepare-upload"));
+        // One request per connection, as some LocalSend servers do: the
+        // upload must come on a new one.
         let reply = r#"{"sessionId":"s","files":{"0":"t"}}"#;
         let answer = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
             reply.len()
         );
         prepare.write_all(answer.as_bytes()).await.unwrap();
@@ -562,6 +564,129 @@ async fn an_upload_the_receiver_stops_reading_fails_and_closes() {
     })
     .await
     .expect("the connection closes");
+}
+
+/// A LocalSend device that keeps connections open: its prepare-upload
+/// connection carries an upload too, six files go over four connections,
+/// four at a time, and progress adds up across them.
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_reuse_connections_four_at_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use http_body_util::{BodyExt, Full};
+    use hyper_util::rt::TokioIo;
+
+    let a = Device::start("Alpha").await;
+    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let listener = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
+    let peer = super::Peer {
+        addr: listener.local_addr().unwrap(),
+        fingerprint: phone.fingerprint.clone(),
+    };
+    let acceptor = tokio_rustls::TlsAcceptor::from(phone.server_config().unwrap());
+    let sizes = [10, 200_000, 3, 70_000, 1, 500_000];
+    let connections = Arc::new(AtomicUsize::new(0));
+    let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server = {
+        let (connections, now, most, got) =
+            (connections.clone(), now.clone(), most.clone(), got.clone());
+        tokio::spawn(async move {
+            loop {
+                let tcp = listener.accept().await.unwrap().0;
+                connections.fetch_add(1, Ordering::SeqCst);
+                let stream = acceptor.accept(tcp).await.unwrap();
+                let (now, most, got) = (now.clone(), most.clone(), got.clone());
+                let service = hyper::service::service_fn(
+                    move |req: hyper::Request<hyper::body::Incoming>| {
+                        let (now, most, got) = (now.clone(), most.clone(), got.clone());
+                        async move {
+                            let path = req.uri().to_string();
+                            let reply = if path.contains("/prepare-upload") {
+                                req.into_body().collect().await.unwrap();
+                                let files: serde_json::Map<String, Value> = (0..sizes.len())
+                                    .map(|i| (i.to_string(), json!(format!("t{i}"))))
+                                    .collect();
+                                json!({ "sessionId": "s", "files": files }).to_string()
+                            } else {
+                                let at_once = now.fetch_add(1, Ordering::SeqCst) + 1;
+                                most.fetch_max(at_once, Ordering::SeqCst);
+                                // Held long enough for the others to arrive.
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                let body = req.into_body().collect().await.unwrap().to_bytes();
+                                got.lock().unwrap().push((path, body.len()));
+                                now.fetch_sub(1, Ordering::SeqCst);
+                                String::new()
+                            };
+                            Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(
+                                bytes::Bytes::from(reply),
+                            )))
+                        }
+                    },
+                );
+                tokio::spawn(
+                    hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service),
+                );
+            }
+        })
+    };
+    let mut files = Vec::new();
+    for (i, size) in sizes.iter().enumerate() {
+        let blob = a
+            .core
+            .inner
+            .node
+            .store
+            .add_bytes(vec![i as u8; *size])
+            .temp_tag()
+            .await
+            .unwrap();
+        files.push((
+            super::OutFile {
+                name: format!("{i}.bin"),
+                hash: blob.hash(),
+                size: *size as u64,
+            },
+            blob,
+        ));
+    }
+    let (files, _tags): (Vec<_>, Vec<_>) = files.into_iter().unzip();
+    let me = a.core.inner.localsend_info(None);
+    let mut progress = Vec::new();
+    let sent = a
+        .core
+        .inner
+        .localsend
+        .upload(&me, &peer, &a.core.inner.node.store, files, |step| {
+            if let super::client::Step::Progress { done, total } = step {
+                progress.push((done, total));
+            }
+        });
+    assert_eq!(tokio::time::timeout(WAIT, sent).await.unwrap(), Ok(true));
+    server.abort();
+    let mut got = got.lock().unwrap().clone();
+    got.sort();
+    let want: Vec<_> = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, size)| {
+            (
+                format!("/api/localsend/v2/upload?sessionId=s&fileId={i}&token=t{i}"),
+                *size,
+            )
+        })
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!(most.load(Ordering::SeqCst), 4, "uploads at once");
+    assert_eq!(connections.load(Ordering::SeqCst), 4, "connections");
+    let total = sizes.iter().sum::<usize>() as u64;
+    assert_eq!(progress.last(), Some(&(total, total)));
+    assert!(
+        progress.windows(2).all(|w| w[0].0 <= w[1].0),
+        "{progress:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -32,7 +32,8 @@ use crate::transfer::Pushed;
 const MAX_JSON: usize = 4 << 20;
 const MAX_FILES: usize = 32 * 1024;
 const MAX_CONNECTIONS: usize = 32;
-const MAX_CONNECTIONS_PER_IP: usize = 4;
+/// Room for a sender's four uploads at once plus connections it keeps open.
+const MAX_CONNECTIONS_PER_IP: usize = 8;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A sender that stops sending headers, or body bytes, this long is dropped,
 /// so idle connections can't hold every slot.
@@ -133,11 +134,10 @@ pub(super) async fn serve(
                 let (inner, client) = (inner.clone(), client.clone());
                 async move { Ok::<_, std::convert::Infallible>(handle(inner, ip, client, req).await) }
             });
-            // One request per connection, as LocalSend apps send them.
+            // Kept open between requests: a sender reuses it for the next file.
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_TIMEOUT)
-                .keep_alive(false)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });

@@ -1,12 +1,8 @@
 //! Wormhole's directory mode sends a folder as one zip whose size the offer
 //! states up front. Waft writes stored (uncompressed) entries, so the size is
-//! known before reading a byte, and reads stored or deflated entries through
-//! the central directory, as every zip writer fills it in. Written from
-//! PKWARE's APPNOTE.TXT.
-
-use std::io;
-
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
+//! known before reading a byte, and unpacks stored or deflated entries as the
+//! zip arrives, checking them against its central directory at the end.
+//! Written from PKWARE's APPNOTE.TXT.
 
 use crate::error::{CoreError, Result};
 
@@ -149,156 +145,356 @@ fn get32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-/// One file in a received zip, as its central directory describes it.
-#[derive(Debug)]
-pub(super) struct Found {
-    pub name: String,
-    pub size: u64,
-    compressed: u64,
-    deflated: bool,
-    crc: u32,
-    offset: u64,
-}
-
 fn damaged() -> CoreError {
     CoreError::invalid("the folder's zip is damaged")
 }
 
-/// The files in a zip of `len` bytes (folders inside are skipped).
-pub(super) async fn list<R: AsyncRead + AsyncSeek + Unpin>(
-    zip: &mut R,
-    len: u64,
-) -> Result<Vec<Found>> {
-    let io = |_: io::Error| damaged();
-    // The end record is the last 22 bytes, unless a comment follows it.
-    let tail_len = len.min(22 + 0xFFFF);
-    let mut tail = vec![0; tail_len as usize];
-    zip.seek(io::SeekFrom::Start(len - tail_len))
-        .await
-        .map_err(io)?;
-    zip.read_exact(&mut tail).await.map_err(io)?;
-    let end = (0..tail.len().saturating_sub(21))
-        .rev()
-        .find(|&i| get32(&tail, i) == END)
-        .ok_or_else(damaged)?;
-    let count = get16(&tail, end + 10);
-    let (length, start) = (get32(&tail, end + 12), get32(&tail, end + 16));
-    // shortcut: zip64 (folders over 4 GB) is refused; see `Plan::new`.
-    if count == u16::MAX || length == u32::MAX || start == u32::MAX {
-        return Err(CoreError::invalid(
-            "folders over 4 GB can't be received by code yet",
-        ));
-    }
-    if u64::from(length) > MAX_DIRECTORY || u64::from(start) + u64::from(length) > len {
-        return Err(damaged());
-    }
-    let mut dir = vec![0; length as usize];
-    zip.seek(io::SeekFrom::Start(start.into()))
-        .await
-        .map_err(io)?;
-    zip.read_exact(&mut dir).await.map_err(io)?;
-    let mut found = Vec::new();
-    let mut at = 0;
-    for _ in 0..count {
-        if at + 46 > dir.len() || get32(&dir, at) != CENTRAL {
-            return Err(damaged());
-        }
-        let flags = get16(&dir, at + 8);
-        let method = get16(&dir, at + 10);
-        let crc = get32(&dir, at + 16);
-        let (compressed, size) = (get32(&dir, at + 20), get32(&dir, at + 24));
-        let name_len = usize::from(get16(&dir, at + 28));
-        let rest = name_len + usize::from(get16(&dir, at + 30)) + usize::from(get16(&dir, at + 32));
-        let offset = get32(&dir, at + 42);
-        let name = dir.get(at + 46..at + 46 + name_len).ok_or_else(damaged)?;
-        let name = String::from_utf8(name.to_vec()).map_err(|_| damaged())?;
-        at += 46 + rest;
-        if name.ends_with('/') {
-            continue;
-        }
-        if compressed == u32::MAX || size == u32::MAX || offset == u32::MAX {
-            return Err(CoreError::invalid(
-                "folders over 4 GB can't be received by code yet",
-            ));
-        }
-        if flags & 1 != 0 || !matches!(method, 0 | 8) {
-            return Err(CoreError::invalid(
-                "the folder's zip uses encryption or compression Waft can't read",
-            ));
-        }
-        found.push(Found {
-            name,
-            size: size.into(),
-            compressed: compressed.into(),
-            deflated: method == 8,
-            crc,
-            offset: offset.into(),
-        });
-    }
-    Ok(found)
+/// What [`Unpack::feed`] found, in order.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Piece {
+    /// A file starts; its bytes follow.
+    File(String),
+    Bytes(bytes::Bytes),
+    /// The file's bytes all arrived, with the CRC and size the zip states.
+    End,
 }
 
-/// Reads one file's bytes out of the zip, handing them to `out` in chunks,
-/// and checks its size and CRC.
-pub(super) async fn extract<R: AsyncRead + AsyncSeek + Unpin>(
-    zip: &mut R,
-    file: &Found,
-    out: &tokio::sync::mpsc::Sender<io::Result<bytes::Bytes>>,
-) -> Result<()> {
-    let io = |_: io::Error| damaged();
-    let mut local = [0; 30];
-    zip.seek(io::SeekFrom::Start(file.offset))
-        .await
-        .map_err(io)?;
-    zip.read_exact(&mut local).await.map_err(io)?;
-    if get32(&local, 0) != LOCAL {
-        return Err(damaged());
-    }
-    let skip = i64::from(get16(&local, 26)) + i64::from(get16(&local, 28));
-    zip.seek(io::SeekFrom::Current(skip)).await.map_err(io)?;
-    let mut inflate = file.deflated.then(|| flate2::Decompress::new(false));
-    let mut crc = crc32fast::Hasher::new();
-    let (mut left, mut produced) = (file.compressed, 0u64);
-    let mut input = vec![0; CHUNK];
-    let mut output = vec![0; CHUNK];
-    let mut emit = async |data: &[u8]| -> Result<()> {
-        produced += data.len() as u64;
-        if produced > file.size {
+/// Unpacks a zip as its bytes arrive, without seeking or keeping it: each
+/// entry's local header, its stored or deflated bytes and any data
+/// descriptor, then the central directory, which must list the same entries.
+/// Folders inside are skipped.
+#[derive(Default)]
+pub(super) struct Unpack {
+    /// Bytes not yet unpacked, from `at`.
+    buf: Vec<u8>,
+    at: usize,
+    /// Bytes of the zip unpacked so far.
+    offset: u64,
+    state: State,
+    seen: Vec<Seen>,
+    /// Where the central directory starts.
+    directory: u64,
+    inflated: Vec<u8>,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Header,
+    Data(Box<Unpacking>),
+    Descriptor(Box<Unpacking>),
+    Directory,
+}
+
+/// The entry being unpacked.
+struct Unpacking {
+    seen: Seen,
+    deflate: Option<flate2::Decompress>,
+    /// Compressed bytes still to come, when the local header says.
+    left: Option<u64>,
+    /// Its CRC and sizes follow its bytes.
+    descriptor: bool,
+    crc: crc32fast::Hasher,
+    size: u64,
+    compressed: u64,
+}
+
+/// An entry as its local header (or descriptor) states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    name: String,
+    offset: u64,
+    crc: u32,
+    compressed: u32,
+    size: u32,
+}
+
+fn too_big() -> CoreError {
+    CoreError::invalid("folders over 4 GB can't be received by code yet")
+}
+
+impl Unpack {
+    /// Takes the zip's next bytes, adding what they complete to `out`.
+    pub(super) fn feed(&mut self, data: &[u8], out: &mut Vec<Piece>) -> Result<()> {
+        self.buf.extend_from_slice(data);
+        while self.step(out)? {}
+        if !matches!(self.state, State::Directory) {
+            self.buf.drain(..self.at);
+            self.at = 0;
+        } else if self.buf.len() - self.at > (MAX_DIRECTORY + 22 + 0xFFFF) as usize {
             return Err(damaged());
         }
-        crc.update(data);
-        out.send(Ok(bytes::Bytes::copy_from_slice(data)))
-            .await
-            .map_err(|_| CoreError::invalid("cancelled"))
-    };
-    while left > 0 {
-        let n = (left as usize).min(CHUNK);
-        zip.read_exact(&mut input[..n]).await.map_err(io)?;
-        left -= n as u64;
-        let Some(inflate) = inflate.as_mut() else {
-            emit(&input[..n]).await?;
-            continue;
+        Ok(())
+    }
+
+    /// Checks the zip ended where it should: after a central directory that
+    /// lists exactly the entries unpacked.
+    pub(super) fn finish(self) -> Result<()> {
+        let State::Directory = self.state else {
+            return Err(damaged());
         };
-        let mut pos = 0;
-        loop {
-            let before = (inflate.total_in(), inflate.total_out());
-            let status = inflate
-                .decompress(&input[pos..n], &mut output, flate2::FlushDecompress::None)
-                .map_err(|_| damaged())?;
-            let used = (inflate.total_in() - before.0) as usize;
-            let made = (inflate.total_out() - before.1) as usize;
-            pos += used;
-            emit(&output[..made]).await?;
-            let stuck = used == 0 && made == 0;
-            if stuck || status == flate2::Status::StreamEnd || (pos == n && made < output.len()) {
-                break;
+        let dir = &self.buf[self.at..];
+        let end = (0..dir.len().saturating_sub(21))
+            .rev()
+            .find(|&i| get32(dir, i) == END)
+            .ok_or_else(damaged)?;
+        let count = get16(dir, end + 10);
+        let (length, start) = (get32(dir, end + 12), get32(dir, end + 16));
+        if count == u16::MAX || length == u32::MAX || start == u32::MAX {
+            return Err(too_big());
+        }
+        if usize::from(count) != self.seen.len()
+            || length as usize != end
+            || u64::from(start) != self.directory
+        {
+            return Err(damaged());
+        }
+        let mut at = 0;
+        for seen in &self.seen {
+            if at + 46 > end || get32(dir, at) != CENTRAL {
+                return Err(damaged());
+            }
+            let name_len = usize::from(get16(dir, at + 28));
+            let rest =
+                name_len + usize::from(get16(dir, at + 30)) + usize::from(get16(dir, at + 32));
+            let name = dir.get(at + 46..at + 46 + name_len).ok_or_else(damaged)?;
+            let listed = Seen {
+                name: String::from_utf8(name.to_vec()).map_err(|_| damaged())?,
+                offset: get32(dir, at + 42).into(),
+                crc: get32(dir, at + 16),
+                compressed: get32(dir, at + 20),
+                size: get32(dir, at + 24),
+            };
+            if listed != *seen {
+                return Err(damaged());
+            }
+            at += 46 + rest;
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, n: usize) {
+        self.at += n;
+        self.offset += n as u64;
+    }
+
+    /// Unpacks what it can; `false` once it needs more bytes.
+    fn step(&mut self, out: &mut Vec<Piece>) -> Result<bool> {
+        let b = &self.buf[self.at..];
+        match std::mem::take(&mut self.state) {
+            State::Header => {
+                if b.len() < 4 {
+                    return Ok(false);
+                }
+                if matches!(get32(b, 0), CENTRAL | END) {
+                    self.directory = self.offset;
+                    self.state = State::Directory;
+                    return Ok(true);
+                }
+                if get32(b, 0) != LOCAL {
+                    return Err(damaged());
+                }
+                if b.len() < 30 {
+                    return Ok(false);
+                }
+                let name_len = usize::from(get16(b, 26));
+                let header = 30 + name_len + usize::from(get16(b, 28));
+                if b.len() < header {
+                    return Ok(false);
+                }
+                let (flags, method) = (get16(b, 6), get16(b, 8));
+                if flags & 1 != 0 || !matches!(method, 0 | 8) {
+                    return Err(CoreError::invalid(
+                        "the folder's zip uses encryption or compression Waft can't read",
+                    ));
+                }
+                let (crc, compressed, size) = (get32(b, 14), get32(b, 18), get32(b, 22));
+                if compressed == u32::MAX || size == u32::MAX {
+                    return Err(too_big());
+                }
+                let name =
+                    String::from_utf8(b[30..30 + name_len].to_vec()).map_err(|_| damaged())?;
+                let descriptor = flags & 8 != 0;
+                if !name.ends_with('/') {
+                    out.push(Piece::File(name.clone()));
+                }
+                let entry = Unpacking {
+                    seen: Seen {
+                        name,
+                        offset: self.offset,
+                        crc,
+                        compressed,
+                        size,
+                    },
+                    deflate: (method == 8).then(|| flate2::Decompress::new(false)),
+                    // With a descriptor the header's sizes are zero: a
+                    // deflated entry ends by itself, a stored one at its
+                    // descriptor.
+                    left: (!descriptor).then_some(compressed.into()),
+                    descriptor,
+                    crc: crc32fast::Hasher::new(),
+                    size: 0,
+                    compressed: 0,
+                };
+                self.advance(header);
+                self.state = State::Data(Box::new(entry));
+                Ok(true)
+            }
+            State::Data(mut entry) => {
+                let ended = self.data(&mut entry, out)?;
+                self.state = match (ended, entry.descriptor) {
+                    (false, _) => State::Data(entry),
+                    (true, true) => State::Descriptor(entry),
+                    (true, false) => {
+                        let Seen {
+                            crc,
+                            compressed,
+                            size,
+                            ..
+                        } = entry.seen;
+                        self.end(*entry, (crc, compressed, size), out)?
+                    }
+                };
+                Ok(ended)
+            }
+            State::Descriptor(entry) => {
+                // A signature is optional; at least the central directory's
+                // end record follows, so waiting for 16 bytes is safe.
+                if b.len() < 16 {
+                    self.state = State::Descriptor(entry);
+                    return Ok(false);
+                }
+                let skip = if get32(b, 0) == DESCRIPTOR { 4 } else { 0 };
+                let stated = (get32(b, skip), get32(b, skip + 4), get32(b, skip + 8));
+                self.advance(skip + 12);
+                self.state = self.end(*entry, stated, out)?;
+                Ok(true)
+            }
+            State::Directory => {
+                self.state = State::Directory;
+                Ok(false)
             }
         }
     }
-    drop(emit);
-    if produced != file.size || crc.finalize() != file.crc {
+
+    /// Unpacks the entry's bytes in the buffer; `true` once they all came.
+    fn data(&mut self, e: &mut Unpacking, out: &mut Vec<Piece>) -> Result<bool> {
+        let avail = self.buf.len() - self.at;
+        // Out while it runs, so `emit` can borrow the entry; an error ends
+        // the unpack anyway.
+        if let Some(mut deflate) = e.deflate.take() {
+            let input = e.left.map_or(avail, |left| avail.min(left as usize));
+            self.inflated.resize(CHUNK, 0);
+            let (mut used, mut ended) = (0, false);
+            loop {
+                let before = (deflate.total_in(), deflate.total_out());
+                let status = deflate
+                    .decompress(
+                        &self.buf[self.at + used..self.at + input],
+                        &mut self.inflated,
+                        flate2::FlushDecompress::None,
+                    )
+                    .map_err(|_| damaged())?;
+                let took = (deflate.total_in() - before.0) as usize;
+                let made = (deflate.total_out() - before.1) as usize;
+                used += took;
+                emit(e, &self.inflated[..made], out)?;
+                if status == flate2::Status::StreamEnd {
+                    ended = true;
+                    break;
+                }
+                if took == 0 && made == 0 {
+                    break;
+                }
+            }
+            e.deflate = Some(deflate);
+            self.advance(used);
+            e.compressed += used as u64;
+            if let Some(left) = e.left.as_mut() {
+                *left -= used as u64;
+                if (*left == 0) != ended {
+                    return Err(damaged());
+                }
+            }
+            return Ok(ended);
+        }
+        if let Some(left) = e.left {
+            let n = avail.min(left as usize);
+            emit(e, &self.buf[self.at..self.at + n], out)?;
+            self.advance(n);
+            e.left = Some(left - n as u64);
+            e.compressed += n as u64;
+            return Ok(left == n as u64);
+        }
+        // Stored with a descriptor: the bytes end at the first descriptor
+        // signature whose CRC and sizes match everything before it.
+        loop {
+            let b = &self.buf[self.at..];
+            let Some(k) = b.windows(4).position(|w| w == DESCRIPTOR.to_le_bytes()) else {
+                // A signature may straddle the next bytes.
+                let n = b.len().saturating_sub(3);
+                emit(e, &b[..n], out)?;
+                e.compressed += n as u64;
+                self.advance(n);
+                return Ok(false);
+            };
+            emit(e, &b[..k], out)?;
+            e.compressed += k as u64;
+            self.advance(k);
+            let b = &self.buf[self.at..];
+            if b.len() < 16 {
+                return Ok(false);
+            }
+            let size = u64::from(get32(b, 8));
+            if get32(b, 4) == e.crc.clone().finalize()
+                && size == e.size
+                && u64::from(get32(b, 12)) == e.size
+            {
+                return Ok(true);
+            }
+            // Not the end: the signature's first byte is data.
+            emit(e, &b[..1], out)?;
+            e.compressed += 1;
+            self.advance(1);
+        }
+    }
+
+    /// Ends `e`, checking it against what the zip `stated` for it.
+    fn end(
+        &mut self,
+        mut e: Unpacking,
+        (crc, compressed, size): (u32, u32, u32),
+        out: &mut Vec<Piece>,
+    ) -> Result<State> {
+        if e.crc.finalize() != crc
+            || e.size != u64::from(size)
+            || e.compressed != u64::from(compressed)
+        {
+            return Err(damaged());
+        }
+        (e.seen.crc, e.seen.compressed, e.seen.size) = (crc, compressed, size);
+        if !e.seen.name.ends_with('/') {
+            out.push(Piece::End);
+        }
+        self.seen.push(e.seen);
+        Ok(State::Header)
+    }
+}
+
+/// Hands on an entry's unpacked bytes. A folder holds none.
+fn emit(e: &mut Unpacking, data: &[u8], out: &mut Vec<Piece>) -> Result<()> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    e.size += data.len() as u64;
+    if e.size > u64::from(u32::MAX) {
+        return Err(too_big());
+    }
+    if e.seen.name.ends_with('/') {
         return Err(damaged());
     }
+    e.crc.update(data);
+    out.push(Piece::Bytes(bytes::Bytes::copy_from_slice(data)));
     Ok(())
 }
 
@@ -306,13 +502,49 @@ pub(super) async fn extract<R: AsyncRead + AsyncSeek + Unpin>(
 mod tests {
     use super::*;
 
-    /// A plan's bytes, written in order, are a zip `list` and `extract` read
-    /// back, with the size the plan promised.
-    #[tokio::test]
-    async fn a_planned_zip_reads_back() {
+    /// Unpacks `zip` fed `record` bytes at a time: each file's name and bytes.
+    fn unpack(zip: &[u8], record: usize) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut unpack = Unpack::default();
+        let mut pieces = Vec::new();
+        for part in zip.chunks(record) {
+            unpack.feed(part, &mut pieces)?;
+        }
+        unpack.finish()?;
+        let (mut files, mut open) = (Vec::<(String, Vec<u8>)>::new(), false);
+        for piece in pieces {
+            match piece {
+                Piece::File(name) => {
+                    assert!(!open, "a file started inside another");
+                    open = true;
+                    files.push((name, Vec::new()));
+                }
+                Piece::Bytes(b) => files.last_mut().unwrap().1.extend_from_slice(&b),
+                Piece::End => open = false,
+            }
+        }
+        assert!(!open, "a file never ended");
+        Ok(files)
+    }
+
+    fn owned(files: &[(&str, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+        files
+            .iter()
+            .map(|(n, d)| ((*n).to_owned(), d.clone()))
+            .collect()
+    }
+
+    /// A plan's bytes, written in order, unpack however they're split into
+    /// records, to the size the plan promised: even a file holding descriptor
+    /// signatures, which only end it when the CRC and size after them match.
+    #[test]
+    fn a_planned_zip_unpacks_in_any_records() {
+        let mut tricky = vec![7; 100_000];
+        tricky.splice(500..500, DESCRIPTOR.to_le_bytes());
+        tricky.extend(DESCRIPTOR.to_le_bytes());
         let files = [
             ("a.txt", b"hello".to_vec()),
-            ("sub/b.bin", vec![7; 100_000]),
+            ("sub/b.bin", tricky),
+            ("empty", Vec::new()),
         ];
         let mut plan = Plan::new(
             files
@@ -329,50 +561,54 @@ mod tests {
         }
         zip.extend(plan.directory());
         assert_eq!(zip.len() as u64, plan.size());
-        let mut reader = std::io::Cursor::new(zip.clone());
-        let found = list(&mut reader, zip.len() as u64).await.unwrap();
-        assert_eq!(found.len(), 2);
-        for (f, (name, data)) in found.iter().zip(&files) {
-            assert_eq!(f.name, *name);
-            let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-            extract(&mut reader, f, &tx).await.unwrap();
-            drop(tx);
-            let mut got = Vec::new();
-            while let Some(chunk) = rx.recv().await {
-                got.extend_from_slice(&chunk.unwrap());
-            }
-            assert_eq!(&got, data);
+        for record in [1, 3, 7, 4096, zip.len()] {
+            assert_eq!(
+                unpack(&zip, record).unwrap(),
+                owned(&files),
+                "records of {record}"
+            );
         }
     }
 
-    /// A one-entry deflated zip, as Python's `zipfile` writes it (made here by
-    /// hand), with its central directory's `size`, `count` and `offset`
-    /// fields set as given.
-    fn deflated_zip(data: &[u8], size: u32, count: u16, offset: u32) -> Vec<u8> {
+    /// A one-entry deflated zip, with its central directory's `size`, `count`
+    /// and `offset` fields set as given. Sizes in the local header, as
+    /// Python's `zipfile` writes it, or after the data in a descriptor, as
+    /// Go's `archive/zip` does (made here by hand).
+    fn deflated_zip(data: &[u8], size: u32, count: u16, offset: u32, descriptor: bool) -> Vec<u8> {
         use std::io::Write;
         let mut deflate =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         deflate.write_all(data).unwrap();
         let packed = deflate.finish().unwrap();
+        let (crc, flags) = (crc32fast::hash(data), if descriptor { 8 } else { 0 });
         let name = b"x.txt";
         let mut zip = Vec::new();
         put32(&mut zip, LOCAL);
-        for v in [20, 0, 8, 0, DATE] {
+        for v in [20, flags, 8, 0, DATE] {
             put16(&mut zip, v);
         }
-        put32(&mut zip, crc32fast::hash(data));
-        put32(&mut zip, packed.len() as u32);
-        put32(&mut zip, data.len() as u32);
+        if descriptor {
+            zip.extend_from_slice(&[0; 12]);
+        } else {
+            put32(&mut zip, crc);
+            put32(&mut zip, packed.len() as u32);
+            put32(&mut zip, data.len() as u32);
+        }
         put16(&mut zip, name.len() as u16);
         put16(&mut zip, 0);
         zip.extend_from_slice(name);
         zip.extend_from_slice(&packed);
+        if descriptor {
+            for v in [DESCRIPTOR, crc, packed.len() as u32, data.len() as u32] {
+                put32(&mut zip, v);
+            }
+        }
         let start = zip.len() as u32;
         put32(&mut zip, CENTRAL);
-        for v in [20, 20, 0, 8, 0, DATE] {
+        for v in [20, 20, flags, 8, 0, DATE] {
             put16(&mut zip, v);
         }
-        put32(&mut zip, crc32fast::hash(data));
+        put32(&mut zip, crc);
         put32(&mut zip, packed.len() as u32);
         put32(&mut zip, size);
         put16(&mut zip, name.len() as u16);
@@ -390,63 +626,68 @@ mod tests {
         zip
     }
 
-    /// Lists `zip` and extracts its first file, collecting the bytes.
-    async fn read_back(zip: Vec<u8>) -> Result<Vec<u8>> {
-        let mut reader = std::io::Cursor::new(zip.clone());
-        let found = list(&mut reader, zip.len() as u64).await?;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        let file = found.first().ok_or_else(damaged)?;
-        let extracted = extract(&mut reader, file, &tx).await;
-        drop(tx);
-        let mut got = Vec::new();
-        while let Some(chunk) = rx.recv().await {
-            got.extend_from_slice(&chunk.unwrap());
-        }
-        extracted.map(|()| got)
-    }
-
-    #[tokio::test]
-    async fn a_deflated_entry_is_inflated() {
+    #[test]
+    fn a_deflated_entry_is_inflated() {
         let data = b"wormhole ".repeat(1000);
-        let zip = deflated_zip(&data, data.len() as u32, 1, 0);
-        assert_eq!(read_back(zip).await.unwrap(), data);
+        for descriptor in [false, true] {
+            let zip = deflated_zip(&data, data.len() as u32, 1, 0, descriptor);
+            for record in [1, 100, zip.len()] {
+                let files = unpack(&zip, record).unwrap();
+                assert_eq!(
+                    files,
+                    owned(&[("x.txt", data.clone())]),
+                    "{descriptor} {record}"
+                );
+            }
+        }
     }
 
     /// A damaged or hostile zip is an error, never a panic or a runaway read.
-    #[tokio::test]
-    async fn a_bad_zip_is_refused() {
+    #[test]
+    fn a_bad_zip_is_refused() {
         let data = b"wormhole ".repeat(1000);
-        let good = || deflated_zip(&data, data.len() as u32, 1, 0);
+        let good = || deflated_zip(&data, data.len() as u32, 1, 0, false);
         let end = good().len() - 22;
         let mut directory_cut = good();
         directory_cut.drain(end - 10..end);
         let mut directory_too_long = good();
         let length = get32(&directory_too_long, end + 12);
         directory_too_long[end + 12..end + 16].copy_from_slice(&(length + 100).to_le_bytes());
+        let mut bad_crc = deflated_zip(&data, data.len() as u32, 1, 0, true);
+        let descriptor = bad_crc.len() - 22 - 46 - 5 - 16;
+        bad_crc[descriptor + 4] ^= 1;
+        let mut flipped = good();
+        flipped[40] ^= 0xFF;
         let cases = [
             ("truncated directory", directory_cut),
             ("directory past the end", directory_too_long),
             ("no end record", good()[..end].to_vec()),
+            ("cut in the data", good()[..40].to_vec()),
             ("empty", Vec::new()),
+            ("not a zip", b"hello, this is not a zip at all".to_vec()),
+            ("data altered", flipped),
+            ("descriptor's CRC wrong", bad_crc),
             (
-                "offset past the end",
-                deflated_zip(&data, data.len() as u32, 1, 1 << 30),
+                "offset not where the entry was",
+                deflated_zip(&data, data.len() as u32, 1, 1 << 30, false),
             ),
             (
-                "more inflated bytes than declared",
-                deflated_zip(&data, 100, 1, 0),
+                "directory says fewer inflated bytes",
+                deflated_zip(&data, 100, 1, 0, false),
             ),
             (
-                "fewer inflated bytes than declared",
-                deflated_zip(&data, data.len() as u32 + 1, 1, 0),
+                "directory says more inflated bytes",
+                deflated_zip(&data, data.len() as u32 + 1, 1, 0, false),
             ),
             (
                 "more entries than the directory holds",
-                deflated_zip(&data, data.len() as u32, 2, 0),
+                deflated_zip(&data, data.len() as u32, 2, 0, false),
             ),
         ];
         for (case, zip) in cases {
-            assert!(read_back(zip).await.is_err(), "{case}");
+            for record in [1, zip.len().max(1)] {
+                assert!(unpack(&zip, record).is_err(), "{case}, records of {record}");
+            }
         }
     }
 }

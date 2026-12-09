@@ -16,10 +16,10 @@ mod tls;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::Inner;
 use crate::error::Result;
@@ -92,6 +92,8 @@ pub(crate) struct LocalSend {
     port: AtomicU16,
     /// The one upload session LocalSend allows at a time.
     session: Mutex<Option<server::Session>>,
+    /// Asks discovery to announce now, not at its next tick.
+    announce_now: Arc<Notify>,
 }
 
 impl LocalSend {
@@ -102,6 +104,7 @@ impl LocalSend {
             enabled: watch::Sender::new(false),
             port: AtomicU16::new(0),
             session: Mutex::new(None),
+            announce_now: Arc::default(),
         })
     }
 
@@ -115,6 +118,12 @@ impl LocalSend {
         if !on {
             lock(&self.session).take();
         }
+    }
+
+    /// Announces this device again at once: the network changed, so devices
+    /// on the new one haven't heard of it.
+    pub(crate) fn announce_now(&self) {
+        self.announce_now.notify_one();
     }
 
     /// The port the listener is on, while it runs.

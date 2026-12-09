@@ -7,6 +7,9 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
+use bytes::Bytes;
+use crypto_secretbox::aead::{AeadInPlace, KeyInit};
+use crypto_secretbox::{Key, Nonce, Tag, XSalsa20Poly1305};
 use data_encoding::HEXLOWER;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,7 +18,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::{derive_key, open};
+use super::derive_key;
 use crate::error::{CoreError, Result};
 use crate::net::is_local;
 use crate::platform::random_bytes;
@@ -23,8 +26,13 @@ use crate::transfer::Route;
 
 /// How long both sides try to find a connection before giving up.
 const CONNECT_WAIT: Duration = Duration::from_secs(60);
-/// Direct hints get a head start before the relay is tried.
-const RELAY_DELAY: Duration = Duration::from_secs(2);
+/// Direct hints get a head start before the relay is tried: on a LAN they
+/// connect within milliseconds, and dialing the public relay for every LAN
+/// send would load it for nothing.
+const RELAY_DELAY: Duration = Duration::from_millis(300);
+/// A record's nonce and Poly1305 tag, before its ciphertext.
+const NONCE: usize = 24;
+const TAG: usize = 16;
 /// The biggest record this side reads; the spec's suggested default.
 const MAX_RECORD: usize = 64 << 20;
 /// How long one record (or the receiver's ack) may take to cross before the
@@ -114,8 +122,8 @@ pub(super) struct Listener {
 }
 
 /// Listens for direct connections and lists the addresses to reach this side
-/// (its LAN address) and `relay`.
-pub(super) async fn listen(relay: &str) -> Listener {
+/// (`ours`, the device's own addresses, and its LAN address) and `relay`.
+pub(super) async fn listen(relay: &str, ours: &[IpAddr]) -> Listener {
     let mut hints = Hints::default();
     if let Some((host, port)) = relay.rsplit_once(':')
         && let Ok(port) = port.parse()
@@ -123,10 +131,22 @@ pub(super) async fn listen(relay: &str) -> Listener {
         hints.relays.push((host.to_owned(), port));
     }
     let listener = TcpListener::bind("0.0.0.0:0").await.ok();
-    if let (Some(listener), Some(ip)) = (&listener, lan_address())
-        && let Ok(addr) = listener.local_addr()
+    if let Some(port) = listener
+        .as_ref()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
     {
-        hints.direct.push((ip.to_string(), addr.port()));
+        let mut ips: Vec<IpAddr> = lan_address().into_iter().collect();
+        // The listener is IPv4 only, and the other side dials at most MAX_DIRECT.
+        for ip in ours.iter().map(|ip| ip.to_canonical()) {
+            if ip.is_ipv4() && is_local(ip) && !ip.is_loopback() && !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+        ips.truncate(MAX_DIRECT);
+        hints
+            .direct
+            .extend(ips.iter().map(|ip| (ip.to_string(), port)));
     }
     Listener { listener, hints }
 }
@@ -203,6 +223,7 @@ pub(super) async fn connect(
             while let Ok(permit) = room.clone().acquire_owned().await
                 && let Ok((stream, from)) = listener.accept().await
             {
+                let _ = stream.set_nodelay(true);
                 while accepting.try_join_next().is_some() {}
                 let (keys, tx) = (keys.clone(), tx.clone());
                 accepting.spawn(async move {
@@ -220,6 +241,7 @@ pub(super) async fn connect(
             let Ok(stream) = TcpStream::connect((host.as_str(), port)).await else {
                 return;
             };
+            let _ = stream.set_nodelay(true);
             let route = stream
                 .peer_addr()
                 .map_or(Route::Direct, |a| direct_route(a.ip()));
@@ -247,6 +269,7 @@ pub(super) async fn connect(
                 tracing::debug!(%host, port, "wormhole: transit relay unreachable");
                 return;
             };
+            let _ = stream.set_nodelay(true);
             if stream.write_all(&keys.relay_handshake()).await.is_err()
                 || !expect(&mut stream, b"ok\n").await
             {
@@ -279,10 +302,13 @@ pub(super) async fn connect(
         Role::Sender => (b"transit_record_sender_key", b"transit_record_receiver_key"),
         Role::Receiver => (b"transit_record_receiver_key", b"transit_record_sender_key"),
     };
+    let cipher =
+        |purpose| XSalsa20Poly1305::new(Key::from_slice(&derive_key(&transit_key, purpose)));
     let pipe = Pipe {
         stream,
-        send_key: derive_key(&transit_key, send),
-        read_key: derive_key(&transit_key, read),
+        send_cipher: cipher(send),
+        read_cipher: cipher(read),
+        out: Vec::new(),
         sent: 0,
         read: 0,
     };
@@ -331,8 +357,10 @@ async fn expect(stream: &mut TcpStream, expected: &[u8]) -> bool {
 /// The chosen connection, carrying encrypted records each way.
 pub(super) struct Pipe {
     stream: TcpStream,
-    send_key: [u8; 32],
-    read_key: [u8; 32],
+    send_cipher: XSalsa20Poly1305,
+    read_cipher: XSalsa20Poly1305,
+    /// The next record going out, reused: length, nonce, tag, ciphertext.
+    out: Vec<u8>,
     sent: u64,
     read: u64,
 }
@@ -349,43 +377,57 @@ impl Pipe {
     pub(super) async fn send(&mut self, plain: &[u8]) -> Result<()> {
         let nonce = nonce(self.sent);
         self.sent += 1;
-        let record = super::seal_with(&self.send_key, &nonce, plain);
-        let len = u32::try_from(record.len()).map_err(|_| CoreError::invalid("record too big"))?;
-        let writing = async {
-            self.stream.write_all(&len.to_be_bytes()).await?;
-            self.stream.write_all(&record).await
-        };
-        match timeout(IDLE, writing).await {
+        let len = u32::try_from(NONCE + TAG + plain.len())
+            .map_err(|_| CoreError::invalid("record too big"))?;
+        self.out.clear();
+        self.out.extend_from_slice(&len.to_be_bytes());
+        self.out.extend_from_slice(&nonce);
+        self.out.extend_from_slice(&[0; TAG]);
+        self.out.extend_from_slice(plain);
+        let (head, body) = self.out.split_at_mut(4 + NONCE + TAG);
+        let tag = self
+            .send_cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&nonce), b"", body)
+            .expect("secretbox encrypts any length");
+        head[4 + NONCE..].copy_from_slice(&tag);
+        // One write: the length alone would go out as its own tiny packet.
+        match timeout(IDLE, self.stream.write_all(&self.out)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(CoreError::network("the other Wormhole app hung up")),
             Err(_) => Err(stalled()),
         }
     }
 
-    pub(super) async fn read(&mut self) -> Result<Vec<u8>> {
+    pub(super) async fn read(&mut self) -> Result<Bytes> {
         timeout(IDLE, self.read_now())
             .await
             .map_err(|_| stalled())?
     }
 
-    async fn read_now(&mut self) -> Result<Vec<u8>> {
+    async fn read_now(&mut self) -> Result<Bytes> {
         let gone = |_| CoreError::network("the other Wormhole app hung up");
         let mut len = [0; 4];
         self.stream.read_exact(&mut len).await.map_err(gone)?;
         let len = u32::from_be_bytes(len) as usize;
-        if !(24..=MAX_RECORD).contains(&len) {
+        if !(NONCE + TAG..=MAX_RECORD).contains(&len) {
             return Err(CoreError::network(
                 "the other Wormhole app sent a bad record",
             ));
         }
         let mut record = vec![0; len];
         self.stream.read_exact(&mut record).await.map_err(gone)?;
-        if record[..24] != nonce(self.read) {
+        let n = nonce(self.read);
+        if record[..NONCE] != n {
             return Err(CoreError::network("a Wormhole record arrived out of order"));
         }
         self.read += 1;
-        open(&self.read_key, &record)
-            .ok_or_else(|| CoreError::network("a Wormhole record didn't decrypt"))
+        let (head, body) = record.split_at_mut(NONCE + TAG);
+        let tag = Tag::clone_from_slice(&head[NONCE..]);
+        self.read_cipher
+            .decrypt_in_place_detached(Nonce::from_slice(&n), b"", body, &tag)
+            .map_err(|_| CoreError::network("a Wormhole record didn't decrypt"))?;
+        // The plaintext, in place: no second buffer.
+        Ok(Bytes::from(record).slice(NONCE + TAG..))
     }
 
     pub(super) async fn shutdown(&mut self) {

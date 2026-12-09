@@ -22,6 +22,9 @@ pub(super) async fn run(inner: Weak<Inner>) {
     // No multicast here: the server still answers devices that find us, and
     // devices it heard from still leave Nearby when they go quiet.
     let socket = socket().ok();
+    let Some(announce_now) = inner.upgrade().map(|i| i.localsend.announce_now.clone()) else {
+        return;
+    };
     let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
     let mut buf = vec![0u8; 16 * 1024];
     loop {
@@ -32,6 +35,7 @@ pub(super) async fn run(inner: Weak<Inner>) {
             }
         };
         tokio::select! {
+            () = announce_now.notified() => tick.reset_immediately(),
             _ = tick.tick() => {
                 let Some(this) = inner.upgrade() else { return };
                 this.nearby.forget_quiet_localsend(FORGET_AFTER);
