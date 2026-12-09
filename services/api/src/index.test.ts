@@ -26,5 +26,10 @@ test('push routes answer 429 once the IP is over its limit, before touching D1',
 		)
 		assert.equal(res.status, 429, path)
 	}
-	assert.deepEqual(keys, Array(3).fill('203.0.113.7'))
+	// #437: wakes have their own bucket, so they can't starve registers on a shared IP.
+	assert.deepEqual(keys, [
+		'register:203.0.113.7',
+		'register:203.0.113.7',
+		'wake:203.0.113.7',
+	])
 })
