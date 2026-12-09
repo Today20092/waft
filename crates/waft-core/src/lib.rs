@@ -269,7 +269,10 @@ impl Core {
         self.inner.contacts.wake.notify_one();
         // A VPN coming or going decides whether Nearby can be heard.
         #[cfg(not(target_family = "wasm"))]
-        self.inner.check_multicast();
+        {
+            self.inner.check_multicast();
+            self.inner.localsend.announce_now();
+        }
     }
 
     pub async fn shutdown(&self) {

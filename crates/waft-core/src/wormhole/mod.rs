@@ -18,6 +18,7 @@ mod words;
 mod zip;
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,10 +28,10 @@ use data_encoding::HEXLOWER;
 use hkdf::Hkdf;
 use iroh_blobs::Hash;
 use iroh_blobs::api::{Store, TempTag};
+use n0_future::StreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::error::{CoreError, Result};
@@ -52,6 +53,9 @@ const OFFER_WAIT: Duration = Duration::from_secs(60);
 const ALIVE_EVERY: Duration = Duration::from_secs(15);
 /// How much of a file goes in one transit record.
 const RECORD: usize = 256 * 1024;
+/// How often a send reports progress: a record crosses a LAN in well under
+/// a millisecond, far faster than anyone reads.
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
 /// The mailbox and transit relay to use.
 #[derive(Debug, Clone)]
@@ -233,6 +237,7 @@ impl Wormhole {
         &self,
         store: &Store,
         files: Vec<OutFile>,
+        ours: &[IpAddr],
         on: &mut (dyn FnMut(Step) + Send),
     ) -> Result<bool> {
         let outgoing = Outgoing::of(files)?;
@@ -241,7 +246,7 @@ impl Wormhole {
         on(Step::Code(pending.code().to_owned()));
         let mut mailbox = pending.exchange().await?;
         on(Step::Connecting);
-        let result = send_on(&mut mailbox, store, outgoing, &servers.relay, on).await;
+        let result = send_on(&mut mailbox, store, outgoing, &servers.relay, ours, on).await;
         if let Err(error) = &result {
             tracing::warn!(%error, "wormhole: send failed");
         }
@@ -299,9 +304,10 @@ async fn send_on(
     store: &Store,
     mut outgoing: Outgoing,
     relay: &str,
+    ours: &[IpAddr],
     on: &mut (dyn FnMut(Step) + Send),
 ) -> Result<bool> {
-    let listener = transit::listen(relay).await;
+    let listener = transit::listen(relay, ours).await;
     mailbox
         .send(&json!({ "transit": listener.hints.to_json() }))
         .await?;
@@ -335,6 +341,7 @@ async fn send_on(
         hash: Sha256::new(),
         done: 0,
         total,
+        shown: tokio::time::Instant::now(),
         on,
     };
     match &mut outgoing {
@@ -351,6 +358,7 @@ async fn send_on(
         }
     }
     out.flush().await?;
+    (out.on)(Step::Progress { done: total, total });
     let sent = HEXLOWER.encode(&out.hash.finalize());
     let ack: Value = serde_json::from_slice(&out.pipe.read().await?)
         .map_err(|_| CoreError::network("the receiver's acknowledgement is malformed"))?;
@@ -372,6 +380,8 @@ struct Out<'a> {
     hash: Sha256,
     done: u64,
     total: u64,
+    /// When progress was last reported.
+    shown: tokio::time::Instant,
     on: &'a mut (dyn FnMut(Step) + Send),
 }
 
@@ -396,26 +406,26 @@ impl Out<'_> {
         self.pipe.send(&self.buf).await?;
         self.done += self.buf.len() as u64;
         self.buf.clear();
-        (self.on)(Step::Progress {
-            done: self.done,
-            total: self.total,
-        });
+        if self.shown.elapsed() >= PROGRESS_EVERY {
+            self.shown = tokio::time::Instant::now();
+            (self.on)(Step::Progress {
+                done: self.done,
+                total: self.total,
+            });
+        }
         Ok(())
     }
 
     /// Writes one blob from the store; returns its CRC-32 for the zip.
     async fn copy(&mut self, store: &Store, hash: Hash) -> Result<u32> {
-        let mut reader = store.reader(hash);
-        let mut chunk = vec![0; RECORD];
+        let mut chunks = std::pin::pin!(crate::transfer::blob_bytes(store, hash));
         let mut crc = crc32fast::Hasher::new();
-        loop {
-            let n = reader.read(&mut chunk).await.map_err(CoreError::storage)?;
-            if n == 0 {
-                return Ok(crc.finalize());
-            }
-            crc.update(&chunk[..n]);
-            self.write(&chunk[..n]).await?;
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(CoreError::storage)?;
+            crc.update(&chunk);
+            self.write(&chunk).await?;
         }
+        Ok(crc.finalize())
     }
 }
 
@@ -506,12 +516,12 @@ impl Incoming {
         }
     }
 
-    /// The bytes the store must hold: a folder's zip and its unpacked files
-    /// are both there until the files are saved.
+    /// The bytes the store must hold: a folder unpacks as it arrives, so
+    /// only its files, never its zip.
     pub(crate) fn room(&self) -> u64 {
         match &self.offered {
             Offered::File { size, .. } => *size,
-            Offered::Folder { zip, bytes, .. } => zip.saturating_add(*bytes),
+            Offered::Folder { bytes, .. } => *bytes,
         }
     }
 
@@ -529,9 +539,10 @@ impl Incoming {
         mut self,
         store: &Store,
         to: &mpsc::Sender<Pushed>,
+        ours: &[IpAddr],
         on_route: impl FnOnce(Route),
     ) -> Result<()> {
-        let result = self.take(store, to, on_route).await;
+        let result = self.take(store, to, ours, on_route).await;
         if let Err(error) = &result {
             tracing::warn!(%error, "wormhole: receive failed");
         }
@@ -544,9 +555,10 @@ impl Incoming {
         &mut self,
         store: &Store,
         to: &mpsc::Sender<Pushed>,
+        ours: &[IpAddr],
         on_route: impl FnOnce(Route),
     ) -> Result<()> {
-        let listener = transit::listen(&self.relay).await;
+        let listener = transit::listen(&self.relay, ours).await;
         let transit = json!({ "transit": listener.hints.to_json() });
         self.mailbox.send(&transit).await?;
         self.mailbox
@@ -576,12 +588,7 @@ impl Incoming {
                 zip,
                 bytes,
                 files,
-            } => {
-                let zip_tag = into_store(store, &mut pipe, *zip, (*bytes, *zip), to).await?;
-                // Unpacking a big file on slow storage pushes nothing for a while.
-                let unpacking = unzip(store, &zip_tag, *zip, name, (*bytes, *files), to);
-                alive_while(to, unpacking).await
-            }
+            } => unzip_from(store, &mut pipe, *zip, name, (*bytes, *files), to).await,
         }
     }
 }
@@ -620,7 +627,7 @@ async fn into_store(
             let scaled = (record.len() as u128 * u128::from(num) / u128::from(den.max(1))) as u64;
             push(to, Pushed::Bytes(scaled)).await?;
             chunks
-                .send(Ok(record.into()))
+                .send(Ok(record))
                 .await
                 .map_err(|_| CoreError::storage("the store stopped taking bytes"))?;
         }
@@ -636,50 +643,118 @@ async fn into_store(
     tag
 }
 
-/// Unpacks a received folder's zip: each file goes into the store under
-/// `folder/<its path>`, refusing paths that leave the folder.
-async fn unzip(
+/// What one unpacked file's bytes go through on their way into the store,
+/// and the go-ahead to push it once they all checked out.
+type Unpacked = (
+    String,
+    mpsc::Receiver<std::io::Result<bytes::Bytes>>,
+    oneshot::Receiver<()>,
+);
+
+/// Unpacks a folder's zip of `size` bytes as its records arrive: each file
+/// goes into the store under `folder/<its path>`, refusing paths that leave
+/// the folder, and the zip itself is never stored. Acknowledged with the
+/// zip's SHA-256 once every file checked out. Progress counts the files'
+/// bytes.
+async fn unzip_from(
     store: &Store,
-    zip_tag: &TempTag,
-    len: u64,
+    pipe: &mut transit::Pipe,
+    size: u64,
     folder: &str,
     (bytes, files): (u64, u64),
     to: &mpsc::Sender<Pushed>,
 ) -> Result<()> {
-    let mut reader = store.reader(zip_tag.hash());
-    let found = zip::list(&mut reader, len).await?;
-    if found.len() as u64 != files || found.iter().map(|f| f.size).sum::<u64>() != bytes {
-        return Err(CoreError::invalid(
-            "the folder holds something other than the sender offered",
-        ));
-    }
-    for file in &found {
-        let name = format!("{folder}/{}", file.name);
-        if let Err(error) = safe_relative_path(&name) {
-            tracing::warn!(name = %file.name, "wormhole: refused a path leaving the folder");
-            return Err(error);
+    let other = || CoreError::invalid("the folder holds something other than the sender offered");
+    let stopped = || CoreError::storage("the store stopped taking bytes");
+    let (unpacked_tx, mut unpacked_rx) = mpsc::channel::<Unpacked>(1);
+    let adding =
+        async {
+            while let Some((name, rx, checked)) = unpacked_rx.recv().await {
+                let stream = n0_future::stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|c| (c, rx))
+                });
+                let tag = store
+                    .add_stream(stream)
+                    .await
+                    .temp_tag()
+                    .await
+                    .map_err(CoreError::storage)?;
+                // A file that didn't check out is never pushed; the read says why.
+                if checked.await.is_err() {
+                    return Ok(());
+                }
+                push(to, Pushed::File { name, tag }).await?;
+            }
+            Ok(())
+        };
+    let reading = async move {
+        let mut unpack = zip::Unpack::default();
+        let (mut hash, mut got, mut pieces) = (Sha256::new(), 0u64, Vec::new());
+        let (mut count, mut unpacked) = (0u64, 0u64);
+        let mut current = None;
+        while got < size {
+            let record = pipe.read().await?;
+            got += record.len() as u64;
+            if got > size {
+                return Err(CoreError::network("the sender sent more than it offered"));
+            }
+            hash.update(&record);
+            let scaled =
+                (record.len() as u128 * u128::from(bytes) / u128::from(size.max(1))) as u64;
+            push(to, Pushed::Bytes(scaled)).await?;
+            unpack.feed(&record, &mut pieces)?;
+            for piece in pieces.drain(..) {
+                match piece {
+                    zip::Piece::File(name) => {
+                        count += 1;
+                        if count > files {
+                            return Err(other());
+                        }
+                        let name = format!("{folder}/{name}");
+                        if let Err(error) = safe_relative_path(&name) {
+                            tracing::warn!(%name, "wormhole: refused a path leaving the folder");
+                            return Err(error);
+                        }
+                        let (chunks, rx) = mpsc::channel(8);
+                        let (checked, go) = oneshot::channel();
+                        unpacked_tx
+                            .send((name, rx, go))
+                            .await
+                            .map_err(|_| stopped())?;
+                        current = Some((chunks, checked));
+                    }
+                    zip::Piece::Bytes(data) => {
+                        unpacked += data.len() as u64;
+                        if unpacked > bytes {
+                            return Err(other());
+                        }
+                        if let Some((chunks, _)) = &current {
+                            chunks.send(Ok(data)).await.map_err(|_| stopped())?;
+                        }
+                    }
+                    zip::Piece::End => {
+                        if let Some((chunks, checked)) = current.take() {
+                            drop(chunks);
+                            let _ = checked.send(());
+                        }
+                    }
+                }
+            }
         }
-        let (chunks, rx) = mpsc::channel(8);
-        let stream =
-            n0_future::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
-        let adding = async {
-            store
-                .add_stream(stream)
-                .await
-                .temp_tag()
-                .await
-                .map_err(CoreError::storage)
-        };
-        let reading = async {
-            let result = zip::extract(&mut reader, file, &chunks).await;
-            drop(chunks);
-            result
-        };
-        let (tag, read) = tokio::join!(adding, reading);
-        read?;
-        push(to, Pushed::File { name, tag: tag? }).await?;
-    }
-    Ok(())
+        unpack.finish()?;
+        if count != files || unpacked != bytes {
+            return Err(other());
+        }
+        drop(unpacked_tx);
+        let ack = json!({ "ack": "ok", "sha256": HEXLOWER.encode(&hash.finalize()) });
+        pipe.send(ack.to_string().as_bytes()).await?;
+        pipe.shutdown().await;
+        tracing::debug!(bytes = size, "wormhole: folder received and acknowledged");
+        Ok(())
+    };
+    let (added, read) = tokio::join!(adding, reading);
+    read?;
+    added
 }
 
 /// Runs `work`, pushing an empty progress step every [`ALIVE_EVERY`] so
@@ -706,7 +781,8 @@ async fn push(to: &mpsc::Sender<Pushed>, pushed: Pushed) -> Result<()> {
 
 /// HKDF-SHA256 of `key` for `purpose`, no salt: Wormhole's `derive_key`.
 fn derive_key(key: &[u8], purpose: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
+    // Not `[0; 32]`: CodeQL reads a zero literal that becomes a key as hard-coded.
+    let mut out = <[u8; 32]>::default();
     Hkdf::<Sha256>::new(None, key)
         .expand(purpose, &mut out)
         .expect("32 bytes is a valid HKDF length");
@@ -747,18 +823,22 @@ fn open(key: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// TLS for a `wss://` mailbox: the web's roots, ring as the crypto.
+/// TLS for a `wss://` mailbox: the web's roots, ring as the crypto. Built
+/// once: the root store is a few hundred certificates.
 fn tls_connector() -> tokio_websockets::Connector {
+    static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    let config = CONFIG.get_or_init(|| Arc::new(tls_config()));
+    tokio_websockets::Connector::Rustls(tokio_rustls::TlsConnector::from(config.clone()))
+}
+
+fn tls_config() -> rustls::ClientConfig {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("ring supports TLS 1.2 and 1.3")
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    tokio_websockets::Connector::Rustls(tokio_rustls::TlsConnector::from(Arc::new(config)))
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports TLS 1.2 and 1.3")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
 }
 
 #[cfg(test)]

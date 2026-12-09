@@ -2,8 +2,8 @@
 //! upload API to send. Transfer maps the steps to its own states.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -14,14 +14,15 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
+use n0_future::{BufferedStreamExt, StreamExt};
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::{API, Info, LocalSend, Peer, encode};
 use crate::error::{CoreError, Result};
+use crate::platform::lock;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an answer, or an upload, may go without progress: the server's
@@ -33,7 +34,8 @@ const IDLE: Duration = Duration::from_secs(3);
 /// How long the person on the other device may take to choose.
 const CHOOSE_WAIT: Duration = Duration::from_secs(10 * 60);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
-const CHUNK: usize = 256 * 1024;
+/// Files uploading at once, each on its own connection.
+const UPLOADS_AT_ONCE: usize = 4;
 const MAX_ANSWER: usize = 4 << 20;
 
 /// One file to upload, already in the blob store.
@@ -70,12 +72,16 @@ enum Answer {
 }
 
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
+type Sender = hyper::client::conn::http1::SendRequest<Body>;
 
-/// Requests to one device, each on its own connection.
+/// Requests to one device over HTTP/1.1 connections it keeps open between
+/// requests; a device that closes after each answer gets a new one each time.
 #[derive(Clone)]
 struct Client {
     peer: Peer,
     tls: tokio_rustls::TlsConnector,
+    /// Connections free for another request once their last answer is read.
+    idle: Arc<Mutex<Vec<Sender>>>,
 }
 
 impl Client {
@@ -83,35 +89,67 @@ impl Client {
         Ok(Self {
             peer: peer.clone(),
             tls: local.identity.client_config(&peer.fingerprint)?.into(),
+            idle: Arc::default(),
         })
     }
 
-    async fn post(&self, path: &str, body: Body, length: u64) -> Result<Response<Incoming>> {
+    async fn dial(&self) -> Result<Sender> {
         let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(self.peer.addr))
             .await
             .map_err(|_| CoreError::network("the device didn't answer"))?
             .map_err(CoreError::network)?;
+        let _ = tcp.set_nodelay(true);
         let name = rustls::pki_types::ServerName::IpAddress(self.peer.addr.ip().into());
         let io = timeout(CONNECT_TIMEOUT, self.tls.connect(name, tcp))
             .await
             .map_err(|_| CoreError::network("the device didn't answer"))?
             .map_err(CoreError::network)?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
             .await
             .map_err(CoreError::network)?;
-        // Ends by itself once the request and its answer are done.
+        // Ends once the device closes it, or every sender for it is dropped.
         n0_future::task::spawn(async move {
             let _ = conn.await;
         });
-        let request = Request::post(path)
+        Ok(sender)
+    }
+
+    async fn post(&self, path: &str, body: Body, length: u64) -> Result<Response<Incoming>> {
+        let mut request = Request::post(path)
             .header(hyper::header::HOST, self.peer.addr.to_string())
             .header(hyper::header::CONTENT_LENGTH, length)
             .body(body)
             .map_err(CoreError::network)?;
-        sender
-            .send_request(request)
-            .await
-            .map_err(CoreError::network)
+        loop {
+            let (mut sender, reused) = match self.take_idle().await {
+                Some(sender) => (sender, true),
+                None => (self.dial().await?, false),
+            };
+            match sender.try_send_request(request).await {
+                Ok(response) => {
+                    // Free for the next request once this answer is read.
+                    lock(&self.idle).push(sender);
+                    return Ok(response);
+                }
+                Err(mut error) => match error.take_message() {
+                    // A kept connection the device closed meanwhile: the
+                    // request never went out, so it goes on a new one.
+                    Some(back) if reused => request = back,
+                    _ => return Err(CoreError::network(error.into_error())),
+                },
+            }
+        }
+    }
+
+    /// A kept connection, once its last answer is read. One the device
+    /// closed (it answered `Connection: close`, or hung up) is dropped.
+    async fn take_idle(&self) -> Option<Sender> {
+        loop {
+            let mut sender = lock(&self.idle).pop()?;
+            if sender.ready().await.is_ok() {
+                return Some(sender);
+            }
+        }
     }
 
     /// Posts `value` and waits up to `wait` for the answer's head.
@@ -232,72 +270,71 @@ impl LocalSend {
             .filter(|(i, _)| accepted.files.contains_key(&i.to_string()))
             .map(|(_, f)| f.size)
             .sum();
-        let mut done = 0;
-        for (i, file) in files.iter().enumerate() {
-            let Some(token) = accepted.files.get(&i.to_string()) else {
-                continue;
-            };
-            let sent = Arc::new(AtomicU64::new(0));
-            let path = format!(
-                "{API}/upload?sessionId={}&fileId={i}&token={}",
-                encode(&accepted.session_id),
-                encode(token)
-            );
-            let request = client.post(&path, file_body(store, file.hash, sent.clone()), file.size);
-            tokio::pin!(request);
-            let mut tick = tokio::time::interval(PROGRESS_EVERY);
-            // A receiver that stops reading, or never answers, stalls here.
-            let (mut seen, mut moved) = (0, tokio::time::Instant::now());
-            let response = loop {
-                tokio::select! {
-                    r = &mut request => break r?,
-                    _ = tick.tick() => {
-                        let now = sent.load(Ordering::Relaxed);
-                        if now != seen {
-                            (seen, moved) = (now, tokio::time::Instant::now());
-                        } else if moved.elapsed() >= IDLE {
-                            return Err(CoreError::network("the device stopped receiving"));
-                        }
-                        step(Step::Progress { done: done + now, total });
+        let sent = Arc::new(AtomicU64::new(0));
+        // Each upload owns what it needs: borrowing here trips the compiler's
+        // `Send` check on the spawned transfer.
+        let uploads: Vec<_> = files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, file)| {
+                let token = accepted.files.get(&i.to_string())?;
+                let path = format!(
+                    "{API}/upload?sessionId={}&fileId={i}&token={}",
+                    encode(&accepted.session_id),
+                    encode(token)
+                );
+                let (client, size) = (client.clone(), file.size);
+                let body = file_body(store, file.hash, sent.clone());
+                Some(async move { check_upload(client.post(&path, body, size).await?) })
+            })
+            .collect();
+        let mut uploads = n0_future::stream::iter(uploads).buffered_unordered(UPLOADS_AT_ONCE);
+        let mut tick = tokio::time::interval(PROGRESS_EVERY);
+        // A receiver that stops reading, or never answers, stalls here.
+        let (mut seen, mut moved) = (0, tokio::time::Instant::now());
+        loop {
+            tokio::select! {
+                uploaded = uploads.next() => match uploaded {
+                    Some(result) => result?,
+                    None => break,
+                },
+                _ = tick.tick() => {
+                    let now = sent.load(Ordering::Relaxed);
+                    if now != seen {
+                        (seen, moved) = (now, tokio::time::Instant::now());
+                    } else if moved.elapsed() >= IDLE {
+                        return Err(CoreError::network("the device stopped receiving"));
                     }
+                    step(Step::Progress { done: now.min(total), total });
                 }
-            };
-            match response.status() {
-                StatusCode::OK => {}
-                StatusCode::UNPROCESSABLE_ENTITY => {
-                    return Err(CoreError::network("a file arrived damaged on the device"));
-                }
-                StatusCode::FORBIDDEN | StatusCode::CONFLICT => {
-                    return Err(CoreError::network("the device stopped the transfer"));
-                }
-                other => return Err(CoreError::network(format!("the device answered {other}"))),
             }
-            done += file.size;
-            step(Step::Progress { done, total });
         }
+        step(Step::Progress { done: total, total });
         cancel.0 = None;
         Ok(true)
     }
 }
 
+/// What a device's answer to one upload means.
+fn check_upload(response: Response<Incoming>) -> Result<()> {
+    match response.status() {
+        StatusCode::OK => Ok(()),
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            Err(CoreError::network("a file arrived damaged on the device"))
+        }
+        StatusCode::FORBIDDEN | StatusCode::CONFLICT => {
+            Err(CoreError::network("the device stopped the transfer"))
+        }
+        other => Err(CoreError::network(format!("the device answered {other}"))),
+    }
+}
+
 /// A file's bytes from the store, counting what has been read.
 fn file_body(store: &Store, hash: Hash, sent: Arc<AtomicU64>) -> Body {
-    let reader = store.reader(hash);
-    let chunks = n0_future::stream::unfold(Some(reader), move |reader| {
-        let sent = sent.clone();
-        async move {
-            let mut reader = reader?;
-            let mut buf = vec![0; CHUNK];
-            match reader.read(&mut buf).await {
-                Ok(0) => None,
-                Ok(n) => {
-                    buf.truncate(n);
-                    sent.fetch_add(n as u64, Ordering::Relaxed);
-                    Some((Ok(Frame::data(Bytes::from(buf))), Some(reader)))
-                }
-                Err(e) => Some((Err(e), None)),
-            }
-        }
+    let chunks = crate::transfer::blob_bytes(store, hash).map(move |chunk| {
+        let chunk = chunk?;
+        sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        Ok(Frame::data(chunk))
     });
     BodyExt::boxed_unsync(StreamBody::new(chunks))
 }

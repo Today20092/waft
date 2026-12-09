@@ -50,6 +50,8 @@ pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 use carrier::iroh::{RECEIVER_CANCELLED, SENDER_CANCELLED};
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use content::blob_bytes;
 use kept::{Keeping, Kept};
 pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};

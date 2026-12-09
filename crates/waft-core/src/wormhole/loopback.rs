@@ -351,6 +351,66 @@ async fn not_a_code_or_link_says_so() {
     assert!(error.to_string().contains("Wormhole code"), "{error}");
 }
 
+/// A send reports progress at most every 200 ms however fast records cross,
+/// and always reports its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn send_progress_is_throttled() {
+    let servers = servers().await;
+    let a = device("A", &servers).await;
+    let mut b = device("B", &servers).await;
+    let size = 32u64 << 20;
+    let store = &a.core.inner.node.store;
+    let blob = store
+        .add_bytes(vec![5u8; size as usize])
+        .temp_tag()
+        .await
+        .unwrap();
+    let files = vec![super::OutFile {
+        name: "big.bin".into(),
+        hash: blob.hash(),
+        size,
+    }];
+    let (code_tx, code_rx) = tokio::sync::oneshot::channel();
+    let mut code_tx = Some(code_tx);
+    let mut progress = Vec::new();
+    let sending = async {
+        let mut on = |step| match step {
+            super::Step::Code(code) => {
+                if let Some(tx) = code_tx.take() {
+                    let _ = tx.send(code);
+                }
+            }
+            super::Step::Progress { done, total } => {
+                progress.push((tokio::time::Instant::now(), done, total));
+            }
+            _ => {}
+        };
+        a.core.inner.wormhole.send(store, files, &[], &mut on).await
+    };
+    let receiving = async {
+        let code = code_rx.await.unwrap();
+        let got = b
+            .core
+            .receive(offer(&code), ReceiveSink::DownloadDir)
+            .await
+            .unwrap();
+        b.finished(&got).await
+    };
+    let (sent, received) = tokio::join!(sending, receiving);
+    assert_eq!(sent, Ok(true));
+    assert_eq!(received, TransferOutcome::Completed);
+    let records = size / super::RECORD as u64;
+    assert!(
+        (progress.len() as u64) < records / 4,
+        "{} reports",
+        progress.len()
+    );
+    assert_eq!(progress.last().map(|p| (p.1, p.2)), Some((size, size)));
+    for w in progress[..progress.len() - 1].windows(2) {
+        assert!(w[1].0 - w[0].0 >= super::PROGRESS_EVERY, "{progress:?}");
+    }
+}
+
 /// A sender written by hand, through the relay, offering a zip with a path
 /// that climbs out of its folder.
 #[tokio::test(flavor = "multi_thread")]
@@ -396,7 +456,7 @@ async fn a_zip_that_leaves_its_folder_is_refused() {
             .unwrap();
         assert_eq!(route, Route::Relay);
         pipe.send(&bytes).await.unwrap();
-        pipe.read().await.unwrap()
+        pipe.read().await.ok()
     });
     let got = b
         .core
@@ -408,9 +468,13 @@ async fn a_zip_that_leaves_its_folder_is_refused() {
         matches!(outcome, TransferOutcome::Failed { .. }),
         "{outcome:?}"
     );
-    // The sender got its acknowledgement (the bytes arrived) before the unzip refused.
-    let ack: Value = serde_json::from_slice(&sender.await.unwrap()).unwrap();
-    assert_eq!(ack["ack"], "ok");
+    // Refused at the entry's header, as the zip arrived: never acknowledged.
+    let ack = sender.await.unwrap();
+    assert!(
+        ack.as_ref()
+            .is_none_or(|a| serde_json::from_slice::<Value>(a).map_or(true, |a| a["ack"] != "ok")),
+        "{ack:?}"
+    );
     let downloads = b.downloads_dir();
     assert!(!downloads.join("evil.txt").exists());
     assert!(!downloads.parent().unwrap().join("evil.txt").exists());

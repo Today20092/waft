@@ -273,6 +273,41 @@ async fn seal_blob(
     Ok((tag?, size?))
 }
 
+/// A stored blob's bytes in whole chunk groups (as [`seal_blob`] reads them,
+/// not the 1 KiB reads of `store.reader`), ending in an error if the store
+/// holds less than the blob's size.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn blob_bytes(
+    store: &iroh_blobs::api::Store,
+    hash: Hash,
+) -> impl n0_future::Stream<Item = std::io::Result<bytes::Bytes>> + Send + 'static {
+    use iroh_blobs::api::blobs::EncodedItem;
+    use n0_future::StreamExt;
+    let items = Box::pin(
+        store
+            .export_bao(hash, iroh_blobs::protocol::ChunkRanges::all())
+            .stream(),
+    );
+    n0_future::stream::unfold(Some((items, None, 0u64)), |state| async move {
+        let (mut items, mut expected, mut got) = state?;
+        loop {
+            match items.next().await {
+                Some(EncodedItem::Size(n)) => expected = Some(n),
+                Some(EncodedItem::Leaf(leaf)) => {
+                    got += leaf.data.len() as u64;
+                    return Some((Ok(leaf.data), Some((items, expected, got))));
+                }
+                Some(EncodedItem::Parent(_)) => {}
+                Some(EncodedItem::Error(e)) => return Some((Err(std::io::Error::other(e)), None)),
+                Some(EncodedItem::Done) | None => {
+                    let short = std::io::Error::other("a sent file is incomplete in the store");
+                    return (expected != Some(got)).then_some((Err(short), None));
+                }
+            }
+        }
+    })
+}
+
 /// An item's name made safe to write: `/`-separated plain parts.
 fn clean(name: &str) -> Result<String> {
     let name = name.trim();
