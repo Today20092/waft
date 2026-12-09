@@ -548,7 +548,10 @@ export type HeldSend_Deserialize = {
 	size: number,
 	expiresAtMs: number,
 	group: HeldFor,
-	/**  The other holders keeping a copy (decision 7): at most one. */
+	/**
+	 *  The other holders keeping a copy (decision 7): valid device ids, at
+	 *  most [`MAX_COPIES`].
+	 */
 	copies?: string[],
 };
 
@@ -562,7 +565,10 @@ export type HeldSend_Serialize = {
 	size: number,
 	expiresAtMs: number,
 	group: HeldFor,
-	/**  The other holders keeping a copy (decision 7): at most one. */
+	/**
+	 *  The other holders keeping a copy (decision 7): valid device ids, at
+	 *  most [`MAX_COPIES`].
+	 */
 	copies: string[],
 };
 
