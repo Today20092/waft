@@ -26,6 +26,7 @@ import {
 	handHint,
 	handOverStatus,
 	myHolder,
+	waitingStatus,
 } from '@/components/sections/HandToHolder'
 import {
 	type Recipient as ProgressRow,
@@ -469,7 +470,8 @@ export function SendPage() {
 			// Offline: the Outbox keeps it, maybe on a holder, until they're back.
 			if (attempt.outbox && !attempt.transfer) {
 				const id = attempt.outbox
-				const state = outbox.find((e) => e.id === id)?.state
+				const entry = outbox.find((e) => e.id === id)
+				const state = entry?.state
 				const handing = handOverStatus(state, allContacts, t)
 				if (state?.kind === 'copying' && handing)
 					return {
@@ -494,13 +496,17 @@ export function SendPage() {
 				return {
 					contact,
 					value: 0,
-					status: t(
+					status:
 						state?.kind === 'stale'
-							? 'outboxScreen.stale'
-							: (d?.ids.length ?? 0) > 1
-								? 'outboxScreen.waitingAnyDevice'
-								: 'outboxScreen.waitingOnline'
-					),
+							? t('outboxScreen.stale')
+							: waitingStatus(
+									entry?.wake ?? 'none',
+									contact.name,
+									d?.ids.length ?? 0,
+									d?.contact?.deviceKind,
+									t
+								),
+					shimmer: entry?.wake === 'waking' && state?.kind !== 'stale',
 					stage: 'offline',
 				}
 			}
@@ -518,7 +524,7 @@ export function SendPage() {
 					: {
 							contact,
 							value: 0,
-							status: t('sendScreen.asking'),
+							status: t('sendScreen.connecting', { name: contact.name }),
 							stage: 'asking',
 						}
 			const key = sender.keyOf(recipient)

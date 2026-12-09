@@ -89,6 +89,7 @@ export const en = {
 	'sendScreen.sendMore': 'Send more',
 	'sendScreen.cancel': 'Cancel',
 	'sendScreen.asking': 'Asking…',
+	'sendScreen.connecting': 'Connecting to {name}…',
 	'sendScreen.waitingAccept': 'Waiting for them to accept',
 	'sendScreen.delivered': 'Delivered',
 	'sendScreen.heldRemoved': 'Not delivered: the holder removed it',
@@ -234,7 +235,15 @@ export const en = {
 	'outboxScreen.emptyBody':
 		'Sends to contacts who are offline wait here and go out when they come online.',
 	'outboxScreen.waitingOnline': 'Waiting for them to come online',
-	'outboxScreen.waitingAnyDevice': 'Asks on their devices once one is online',
+	'outboxScreen.waking': 'Waking {name}’s {device}…',
+	'outboxScreen.wakingAny': 'Waking {name}’s devices…',
+	'outboxScreen.noAnswer':
+		'{name}’s {device} didn’t answer. It sends when Waft opens there.',
+	'outboxScreen.backOnline': 'Sends when {name} is back online',
+	'outboxScreen.firstOnline':
+		'Sends to the first of {name}’s devices that comes online',
+	'outboxScreen.phone': 'phone',
+	'outboxScreen.tablet': 'tablet',
 	'handOver.button': 'Hand to {holder}',
 	'handOver.label': 'Hand the send for {name} to {holder}',
 	'handOver.hint':

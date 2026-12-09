@@ -146,6 +146,7 @@ const heldSend: OutboxEntry = {
 	note: null,
 	dropFolder: null,
 	alongside: null,
+	wake: 'none',
 }
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
@@ -223,9 +224,10 @@ const handRows = [
 		stage: 'asking' as const,
 	},
 	{
-		contact: { ...sara, presence: 'offline' as const },
+		contact: { ...sara, device: 'Pixel 7', presence: 'offline' as const },
 		value: 0,
-		status: 'Waking Sara…',
+		status: 'Waking Sara’s phone…',
+		shimmer: true,
 		stage: 'offline' as const,
 	},
 	{
@@ -657,9 +659,10 @@ export const flows: Flow[] = [
 									stage: 'held',
 								},
 								{
-									contact: { ...sara, presence: 'offline' },
+									contact: { ...sara, device: 'Pixel 7', presence: 'offline' },
 									value: 0,
-									status: 'Waiting for them to come online',
+									status:
+										'Sara’s phone didn’t answer. It sends when Waft opens there.',
 									stage: 'offline',
 								},
 							]}
@@ -1770,8 +1773,8 @@ export const flows: Flow[] = [
 						<ContactList
 							rows={[
 								{
-									contact: { ...sara, presence: 'offline' },
-									status: 'report.pdf · Waking Sara…',
+									contact: { ...sara, device: 'Pixel 7', presence: 'offline' },
+									status: 'report.pdf · Waking Sara’s phone…',
 									trailing: handAction(
 										'Hand to Office PC',
 										'Hand the send for Sara to Office PC'

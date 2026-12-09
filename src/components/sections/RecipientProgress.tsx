@@ -8,6 +8,7 @@ import {
 	useState,
 } from 'react'
 import { SlidingNumber } from '@/components/motion/sliding-number'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
@@ -39,6 +40,8 @@ export interface Recipient {
 	file?: number
 	/** What to do next on this row (Send again), shown instead of the percent. */
 	action?: ReactNode
+	/** The status is work in progress, like a wake (#399). */
+	shimmer?: boolean
 }
 
 /** What a send carries; given, each row draws its route from it. */
@@ -142,7 +145,11 @@ export function RecipientProgress({
 									toneText[r.tone ?? 'default']
 								)}
 							>
-								{r.status}
+								{r.shimmer ? (
+									<TextShimmer as="span">{r.status}</TextShimmer>
+								) : (
+									r.status
+								)}
 							</motion.div>
 							{r.hint && (
 								<p className="text-muted-foreground text-xs">{r.hint}</p>

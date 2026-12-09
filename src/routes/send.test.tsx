@@ -1,11 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { waitingStatus } from '@/components/sections/HandToHolder'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
 import type { CoreEvent, Route, TransferStatus } from '@/core/types'
+import { t } from '@/i18n'
 import { SendPage } from './send'
 
 // The installed app; a browser always goes through the relay.
@@ -293,6 +295,35 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 	})
 })
 
+describe('the line of a send waiting for an offline contact (#399)', () => {
+	it.each([
+		['none', 1, 'phone', 'Sends when Sara is back online'],
+		['waking', 1, 'phone', 'Waking Sara’s phone…'],
+		['waking', 1, 'tablet', 'Waking Sara’s tablet…'],
+		[
+			'noAnswer',
+			1,
+			'phone',
+			'Sara’s phone didn’t answer. It sends when Waft opens there.',
+		],
+		['waking', 2, 'phone', 'Waking Sara’s devices…'],
+		[
+			'none',
+			2,
+			'computer',
+			'Sends to the first of Sara’s devices that comes online',
+		],
+		[
+			'noAnswer',
+			2,
+			'phone',
+			'Sends to the first of Sara’s devices that comes online',
+		],
+	] as const)('%s, %d device(s), %s', (wake, devices, kind, line) => {
+		expect(waitingStatus(wake, 'Sara', devices, kind, t)).toBe(line)
+	})
+})
+
 describe('a person with two devices (#129)', () => {
 	afterEach(cleanup)
 
@@ -390,10 +421,10 @@ describe('the Sending screen', () => {
 				queued: [{ ...entry, state: { kind: 'queued' } }],
 			}),
 		} as unknown as Partial<WaftClient>)
-	const outbox = (state: object | null) =>
+	const outbox = (state: object | null, wake = 'none') =>
 		({
 			kind: 'outbox',
-			data: state ? [{ ...entry, state }] : [],
+			data: state ? [{ ...entry, state, wake }] : [],
 		}) as unknown as CoreEvent
 
 	/** The core's record of how a held send ended, under the entry's id. */
@@ -422,7 +453,7 @@ describe('the Sending screen', () => {
 
 	it('keeps an offline contact on screen until a holder delivers it', async () => {
 		const send = await queued()
-		expect(text(/^Waiting for them to come online/)).not.toBeNull()
+		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
 		expect(screen.getByRole('heading', { name: 'Sending' })).toBeTruthy()
 
 		send.emit(
@@ -465,7 +496,7 @@ describe('the Sending screen', () => {
 		// A list from before the send queued it: not a sign the entry left.
 		send.emit({ kind: 'outbox', data: [] } as unknown as CoreEvent)
 		expect(text(/Cancelled/)).toBeNull()
-		expect(text(/^Waiting for them to come online/)).not.toBeNull()
+		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
 	})
 
 	it('goes back to waiting when a delivery fails and the Outbox queues it again', async () => {
@@ -475,7 +506,19 @@ describe('the Sending screen', () => {
 		expect(text(/^Sam: Sending$/)).not.toBeNull()
 
 		send.emit(outbox({ kind: 'queued' }))
-		expect(text(/^Waiting for them to come online/)).not.toBeNull()
+		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
+	})
+
+	it('says while it wakes an offline phone, then that it did not answer (#399)', async () => {
+		const send = await queued()
+		send.emit(outbox({ kind: 'queued' }, 'waking'))
+		expect(text(/^Waking Sam’s phone…$/)).not.toBeNull()
+		send.emit(outbox({ kind: 'queued' }, 'noAnswer'))
+		expect(
+			text(/^Sam’s phone didn’t answer\. It sends when Waft opens there\.$/)
+		).not.toBeNull()
+		send.emit(outbox({ kind: 'queued' }, 'none'))
+		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
 	})
 
 	it('says Cancelled when the send leaves the Outbox without ending', async () => {
