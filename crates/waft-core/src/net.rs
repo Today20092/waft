@@ -369,16 +369,12 @@ pub(crate) fn own_ips(endpoint: &Endpoint) -> Vec<IpAddr> {
         .collect()
 }
 
-fn is_local(ip: IpAddr) -> bool {
-    match ip {
+/// Whether `ip` is on this device's networks (private, link-local or
+/// loopback, IPv4-mapped included).
+pub(crate) fn is_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
         IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => is_local(IpAddr::V4(v4)),
-            None => {
-                let first = v6.segments()[0];
-                v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
-            }
-        },
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 
@@ -783,5 +779,22 @@ mod tests {
             "a shared public IPv4 isn't a LAN"
         );
         assert_eq!(route_of(&ip("203.0.113.8"), &ours), Route::Direct);
+    }
+
+    #[test]
+    fn only_local_addresses_count() {
+        for ip in [
+            "192.168.1.5",
+            "10.0.0.1",
+            "169.254.1.1",
+            "127.0.0.1",
+            "fe80::1",
+            "fd00::1",
+        ] {
+            assert!(is_local(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "100.71.29.14", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!is_local(ip.parse().unwrap()), "{ip}");
+        }
     }
 }

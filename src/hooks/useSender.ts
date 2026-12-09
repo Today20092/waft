@@ -35,7 +35,8 @@ export type SendAttempt = {
 	filesGone?: boolean
 }
 
-const isFilesGone = (error: unknown) =>
+/** Whether a send failed because every file was moved or deleted. */
+export const isFilesGone = (error: unknown) =>
 	error instanceof WaftError && error.error.kind === 'filesGone'
 
 /** The selection, the sends started from it, and the link and code shares. */

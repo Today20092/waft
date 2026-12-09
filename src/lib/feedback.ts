@@ -1,13 +1,13 @@
 // Sends feedback and crash reports to api.usewaft.app. Every caller (the
 // feedback sheet, the crash prompt) goes through sendFeedback.
 
-export const FEEDBACK_URL = 'https://api.usewaft.app/feedback'
+const FEEDBACK_URL = 'https://api.usewaft.app/feedback'
 export const PRIVACY_URL = 'https://usewaft.app/privacy'
 export const TURNSTILE_SITE_KEY = '0x4AAAAAAGfHEy8P0kWMy6xW'
 
-export type FeedbackKind = 'bug' | 'idea' | 'other' | 'crash'
+type FeedbackKind = 'bug' | 'idea' | 'other' | 'crash'
 
-export type FeedbackReport = {
+type FeedbackReport = {
 	kind: FeedbackKind
 	source: 'app' | 'web' | 'site'
 	message: string

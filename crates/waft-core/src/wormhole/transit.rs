@@ -17,7 +17,7 @@ use tokio::time::timeout;
 
 use super::{derive_key, open};
 use crate::error::{CoreError, Result};
-use crate::localsend::is_local;
+use crate::net::is_local;
 use crate::platform::random_bytes;
 use crate::transfer::Route;
 

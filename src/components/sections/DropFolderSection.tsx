@@ -79,7 +79,7 @@ function RowButton({
 }
 
 /** A Drop folder as its contact's page shows it. */
-export type DropFolderView = Pick<DropFolder, 'id' | 'path' | 'status'>
+type DropFolderView = Pick<DropFolder, 'id' | 'path' | 'status'>
 
 /** The folder's status, which the core works out, in plain words. */
 function useStatus(name: string) {

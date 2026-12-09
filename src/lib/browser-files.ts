@@ -22,7 +22,7 @@ function register(entry: File | BrowserFolder, item: Omit<SendItem, 'source'>) {
  * picked or dropped folder (paths like "Trip/a.jpg") become one folder item,
  * as the core describes a folder on desktop and Android.
  */
-export function registerBrowserFiles(
+function registerBrowserFiles(
 	picked: Iterable<File>,
 	paths?: string[]
 ): SendItem[] {

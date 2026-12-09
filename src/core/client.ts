@@ -74,7 +74,6 @@ export function asWaftError(thrown: unknown): unknown {
 
 /** A message for any thrown value, for toasts and inline errors. */
 export function errorMessage(thrown: unknown): string {
-	if (thrown instanceof WaftError) return thrown.message
 	if (thrown instanceof Error) return thrown.message
 	return 'Something went wrong.'
 }

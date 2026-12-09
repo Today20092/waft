@@ -18,7 +18,7 @@ export const MAX_NODES = 8
 
 export type LinkState = 'direct' | 'relay' | 'offline'
 
-export function linkOf(c: Contact): LinkState {
+function linkOf(c: Contact): LinkState {
 	if (!c.online) return 'offline'
 	return c.route === 'relay' ? 'relay' : 'direct'
 }

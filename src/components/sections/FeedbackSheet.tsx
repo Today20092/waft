@@ -38,7 +38,7 @@ import { version } from '../../../package.json'
 
 type Kind = 'bug' | 'idea' | 'other'
 
-export type FeedbackPrefill = {
+type FeedbackPrefill = {
 	kind?: Kind
 	message?: string
 	/** The `CoreError` kind being reported, added to the diagnostics. */
@@ -177,7 +177,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 type Status = 'idle' | 'sending' | FeedbackResult
 
 /** The form inside the sheet: kind, message, optional email, removable diagnostics. */
-export function FeedbackForm({
+function FeedbackForm({
 	prefill,
 	onClose,
 }: {

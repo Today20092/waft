@@ -32,8 +32,8 @@ import {
 	useHistory,
 	useOutbox,
 	useTransfers,
-	WaftError,
 } from '@/core'
+import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import { itemsTitle, percent, pickId, routeLabel, toFace } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
@@ -172,8 +172,7 @@ export function HistoryPage() {
 			(error) =>
 				set({
 					error: errorMessage(error),
-					filesGone:
-						error instanceof WaftError && error.error.kind === 'filesGone',
+					filesGone: isFilesGone(error),
 				})
 		)
 	}

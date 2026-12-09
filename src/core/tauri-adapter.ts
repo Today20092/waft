@@ -18,37 +18,23 @@ export function createTauriClient(): WaftClient {
 			WaftClient,
 			'onEvent' | 'onExternalItems' | 'onExternalLink' | 'onUpdate'
 		>),
-		onEvent(listener) {
-			const stop = events.coreUpdate.listen((event) =>
-				listener(event.payload as CoreEvent)
-			)
-			return () => {
-				stop.then((unlisten) => unlisten())
-			}
-		},
-		onExternalItems(listener) {
-			const stop = events.externalItems.listen((event) =>
-				listener(event.payload)
-			)
-			return () => {
-				stop.then((unlisten) => unlisten())
-			}
-		},
-		onExternalLink(listener) {
-			const stop = events.externalLink.listen((event) =>
-				listener(event.payload)
-			)
-			return () => {
-				stop.then((unlisten) => unlisten())
-			}
-		},
-		onUpdate(listener) {
-			const stop = events.updateChanged.listen((event) =>
-				listener(event.payload)
-			)
-			return () => {
-				stop.then((unlisten) => unlisten())
-			}
-		},
+		onEvent: (listener) =>
+			follow(events.coreUpdate, (payload) => listener(payload as CoreEvent)),
+		onExternalItems: (listener) => follow(events.externalItems, listener),
+		onExternalLink: (listener) => follow(events.externalLink, listener),
+		onUpdate: (listener) => follow(events.updateChanged, listener),
+	}
+}
+
+/** Passes each payload of a Tauri event to `listener`; returns the unsubscribe. */
+function follow<T>(
+	event: {
+		listen: (handler: (e: { payload: T }) => void) => Promise<() => void>
+	},
+	listener: (payload: T) => void
+) {
+	const stop = event.listen((e) => listener(e.payload))
+	return () => {
+		stop.then((unlisten) => unlisten())
 	}
 }
