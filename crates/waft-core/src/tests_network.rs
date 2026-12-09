@@ -4658,6 +4658,41 @@ async fn a_far_future_shared_device_does_not_beat_my_real_holder() {
     }
 }
 
+/// Mallory lists Alpha's device and a made-up holder as hers. Alpha doesn't
+/// list her back, so my sends to Alpha never reach Mallory, the made-up
+/// device never holds for Alpha, and my sends to Mallory never reach Alpha (#347).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_claiming_another_contacts_device_gets_none_of_its_sends() {
+    let (a, mut p) = paired().await;
+    let m = Device::start("Mallory").await;
+    pair(&mut p, &m).await;
+    let (a_id, p_id, m_id) = (a.id(), p.id(), m.id());
+    let made_up = ContactId(iroh::SecretKey::generate().public().to_string());
+    let claim = |id: &ContactId, holds: bool| SharedDevice {
+        id: id.clone(),
+        name: "Mine".into(),
+        device_kind: DeviceKind::Computer,
+        holds,
+        at_ms: crate::history::now_ms(),
+    };
+    m.core.inner.send_to(
+        &p_id,
+        wire::Request::SharedDevices(vec![claim(&a_id, false), claim(&made_up, true)]),
+    );
+    p.until(|core| contact_of(core, &m_id).is_some_and(|c| c.devices.iter().any(|d| d.id == a_id)))
+        .await;
+
+    let alpha = contact_of(&p.core, &a_id).unwrap();
+    assert_eq!(p.core.inner.person_reach(&alpha), vec![a_id.clone()]);
+    let devices = p.core.inner.person_devices(&alpha);
+    assert!(devices.is_empty(), "{devices:?}");
+    let mallory = contact_of(&p.core, &m_id).unwrap();
+    assert_eq!(p.core.inner.person_reach(&mallory), vec![m_id.clone()]);
+    for d in [a, p, m] {
+        d.core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contact_sees_the_other_devices_in_my_group() {
     let (mut a, b) = paired().await;
