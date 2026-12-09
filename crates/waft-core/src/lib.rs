@@ -130,6 +130,12 @@ pub(crate) struct Inner {
     /// Tests: this holder's notices never reach their senders.
     #[cfg(test)]
     mute_notices: std::sync::atomic::AtomicBool,
+    /// Tests: blob connections this device dialled.
+    #[cfg(test)]
+    blob_dials: std::sync::atomic::AtomicU64,
+    /// Tests: the next offer's check connection closes before its answer.
+    #[cfg(test)]
+    close_offer_conn: std::sync::atomic::AtomicBool,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
@@ -189,6 +195,10 @@ impl Core {
             no_receipts: Default::default(),
             #[cfg(test)]
             mute_notices: Default::default(),
+            #[cfg(test)]
+            blob_dials: Default::default(),
+            #[cfg(test)]
+            close_offer_conn: Default::default(),
             reservations: Default::default(),
             history,
             node,

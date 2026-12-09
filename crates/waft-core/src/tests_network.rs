@@ -8296,6 +8296,62 @@ async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
     b.core.shutdown().await;
 }
 
+/// Blob connections `d` dialled so far.
+fn blob_dials(d: &Device) -> u64 {
+    (d.core.inner.blob_dials).load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A direct send downloads over the connection its offer was checked on,
+/// and dials a fresh one if that closed before the answer (#410).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_send_reuses_its_offer_check_connection() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    for (name, close, dials) in [("one.txt", false, 1), ("two.txt", true, 3)] {
+        (a.core.inner.close_offer_conn).store(close, std::sync::atomic::Ordering::SeqCst);
+        let item = b.file(name, name.as_bytes());
+        let sent = (b.core)
+            .send_one(vec![item], Recipient::Contact { id: a.id() })
+            .await
+            .unwrap();
+        let got = a.incoming().await;
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+        assert_eq!(a.downloaded(name), name.as_bytes());
+        assert_eq!(blob_dials(&a), dials, "after {name}");
+    }
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A held send, offered by the holder, also downloads over the connection
+/// its offer was checked on (#410).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_send_reuses_its_offer_check_connection() {
+    let (mut a, h) = paired().await;
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.accept_from(&a_id);
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    send_held(&mut a, &r_id, "away.txt", b"held").await;
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("away.txt"), b"held");
+    assert_eq!(blob_dials(&r), 1);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// Connections each step opens, summed over both devices. Every new QUIC
 /// connection costs a handshake (at least one round trip), so these counts are
 /// what `pnpm bench counts` holds to a budget (bench/budgets.json).

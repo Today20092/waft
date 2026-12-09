@@ -1418,13 +1418,17 @@ impl Inner {
         let listed = async {
             let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
             let (files, listing) = self.fetch_files(&self.node.inbox, &conn, root).await?;
+            #[cfg(test)]
+            if (self.close_offer_conn).swap(false, std::sync::atomic::Ordering::SeqCst) {
+                conn.close(0u32.into(), b"test");
+            }
             let opened = match &offer.sealed {
                 Some(sealed) => Some(self.open_sealed(sealed, root, &files)?),
                 None => None,
             };
-            Ok::<_, CoreError>((files, opened, listing))
+            Ok::<_, CoreError>((files, opened, listing, conn))
         };
-        let (files, opened, listing) = listed
+        let (files, opened, listing, conn) = listed
             .await
             .inspect_err(|e| log::warn!("offer refused: couldn't read its list of files: {e}"))
             .ok()?;
@@ -1501,6 +1505,7 @@ impl Inner {
             instead_of,
             listing,
             requested,
+            conn,
         })
     }
 
@@ -1598,6 +1603,7 @@ impl Inner {
             instead_of,
             listing: _listing,
             requested,
+            conn,
         }) = self.check_offer(peer, offer).await
         else {
             self.end_held_receive(held_root.as_deref(), false);
@@ -1739,7 +1745,7 @@ impl Inner {
                         from,
                         root,
                         total,
-                        conn: None,
+                        conn: Some(conn),
                         fallback: Some((peer, addr)),
                         opened,
                     };
@@ -2631,6 +2637,9 @@ struct CheckedOffer {
     /// Keeps the listing from the inbox's GC while the offer waits for its
     /// answer; dropped with the offer, whichever way it ends.
     listing: TempTag,
+    /// The blob connection the listing came over, reused for the download;
+    /// dropped (and so closed) with a refused or declined offer.
+    conn: Connection,
 }
 
 /// A receive's open sink, its folder, and its hold on the record of what it wrote.
@@ -2642,7 +2651,7 @@ struct Fetch<'a> {
     from: Recipient,
     root: Hash,
     total: u64,
-    /// An open blob connection (link receives).
+    /// An open blob connection: a link's, or the one an offer was checked over.
     conn: Option<Connection>,
     /// Who to dial otherwise, and the addresses to fall back on.
     fallback: Option<(EndpointId, EndpointAddr)>,
