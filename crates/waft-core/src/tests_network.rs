@@ -6576,6 +6576,272 @@ async fn cancelling_a_send_kept_twice_deletes_both_copies() {
     }
 }
 
+// A holder copies to a second own holder that comes online later (#322)
+
+/// Longer than two holding ticks in tests (5 s each): enough for a holder to
+/// have tried a copy if it was going to.
+const COPY_QUIET: Duration = Duration::from_secs(12);
+
+/// `a` with own holders `names`, each known to the first as one that holds,
+/// then all but the first switched off, and Romeo (accepts `a`, off).
+async fn first_holder_only(names: &[&str]) -> (Device, Vec<Device>, Device) {
+    let mut a = Device::start("Alpha").await;
+    let mut holders = Vec::new();
+    for name in names {
+        holders.push(own_holder(&mut a, name).await);
+    }
+    for h in &holders[1..] {
+        let id = h.id();
+        (holders[0])
+            .until(|core| contact_of(core, &id).is_some_and(|c| c.holds))
+            .await;
+    }
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    r.accept_from(&a.id());
+    for h in &holders[1..] {
+        h.core.shutdown().await;
+        seen_offline(&a, &h.id()).await;
+    }
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    (a, holders, r)
+}
+
+/// Whether `d` holds one send, from `from`, with `copies` as its other holders.
+fn holds_one(d: &Core, from: &ContactId, copies: &[&ContactId]) -> bool {
+    let copies: Vec<String> = copies.iter().map(|c| c.0.clone()).collect();
+    let list = d.inner.held.list();
+    list.len() == 1 && list[0].from_device == from.0 && list[0].copies == copies
+}
+
+/// The second holder was off during the hand-off and the sender went: once
+/// on, it gets a copy from the first holder, and delivers after the first
+/// drops its own. The sender, back, sees one delivered send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_copies_a_send_to_my_other_holder_that_comes_online_later() {
+    let (mut a, holders, r) = first_holder_only(&["Holder1", "Holder2"]).await;
+    let [h1, h2] = <[Device; 2]>::try_from(holders).ok().unwrap();
+    let (a_id, r_id, h1_id, h2_id) = (a.id(), r.id(), h1.id(), h2.id());
+    let body = b"copied later";
+    let entry = send_held(&mut a, &r_id, "later.txt", body).await;
+    assert!(matches!(&entry.state,
+        OutboxState::Held { holder, copies, .. } if *holder == h1_id && copies.is_empty()));
+    a.core.shutdown().await;
+
+    let h2 = h2.restart().await;
+    h2.until(|core| holds_one(core, &a_id, &[&h1_id])).await;
+    h1.until(|core| holds_one(core, &a_id, &[&h2_id])).await;
+
+    // The first copy goes; Romeo gets the send from the second.
+    let id = h1.core.inner.held.list()[0].id.clone();
+    h1.core.drop_held(id).await.unwrap();
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("later.txt"), body);
+    h2.until(|core| core.inner.held.list().is_empty()).await;
+
+    // Back on, the sender hears of the copy, then of both ends: one row.
+    let a = a.restart().await;
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    let history = a.core.history();
+    let sent = history
+        .iter()
+        .filter(|row| row.direction == Direction::Send);
+    assert_eq!(sent.count(), 1, "the sender sees one outcome");
+    assert_eq!(received(&r), 1, "delivered once");
+    for d in [a, h1, h2, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The copy delivers before the sender heard of it: the first holder tells
+/// the sender, with the recipient's receipt, so the send closes as delivered
+/// instead of going back to the queue (#321, #322).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_delivered_before_the_sender_heard_of_it_passes_on_the_receipt() {
+    let (mut a, holders, r) = first_holder_only(&["Holder1", "Holder2"]).await;
+    let [h1, h2] = <[Device; 2]>::try_from(holders).ok().unwrap();
+    let (a_id, r_id, h1_id, h2_id) = (a.id(), r.id(), h1.id(), h2.id());
+    let entry = send_held(&mut a, &r_id, "relayed.txt", b"receipt relayed").await;
+    a.core.shutdown().await;
+    let h2 = h2.restart().await;
+    h2.until(|core| holds_one(core, &a_id, &[&h1_id])).await;
+    h1.until(|core| holds_one(core, &a_id, &[&h2_id])).await;
+
+    // Holder1 is off, so Holder2 delivers, and only Holder1 can tell the sender.
+    h1.core.shutdown().await;
+    let mut r = r.restart().await;
+    (r.core.inner.mute_notices).store(true, std::sync::atomic::Ordering::SeqCst);
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    let h1 = h1.restart().await;
+    for h in [&h1, &h2] {
+        h.until(|core| core.inner.held.list().is_empty()).await;
+    }
+    let to_sender = h1.core.inner.held.notices();
+    let to_sender = to_sender.iter().find(|n| n.to == a_id.0);
+    assert!(
+        to_sender.is_some_and(|n| n.receipt.is_some()),
+        "Holder1 passes on the receipt"
+    );
+
+    let a = a.restart().await;
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    let row = a
+        .core
+        .history()
+        .into_iter()
+        .find(|row| row.id.0 == entry.id.0);
+    assert!(row.is_some_and(|row| !row.unverified));
+    assert!(a.core.outbox().is_empty(), "not queued again");
+    for d in [a, h1, h2, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A full holder is skipped without a note, the next gets the copy, the
+/// sender learns its name, and no copy is copied on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_copies_once_and_skips_a_full_holder() {
+    let (mut a, holders, r) = first_holder_only(&["Holder1", "Holder2", "Holder3"]).await;
+    let [h1, h2, h3] = <[Device; 3]>::try_from(holders).ok().unwrap();
+    let (a_id, r_id, h1_id, h3_id) = (a.id(), r.id(), h1.id(), h3.id());
+    let entry = send_held(&mut a, &r_id, "once.txt", b"one more copy").await;
+    a.core.shutdown().await;
+
+    let h2 = h2.restart().await;
+    let limit = h2.core.settings().hold_limit_bytes;
+    (h2.core.inner.held)
+        .admit(
+            "filler".into(),
+            "x".into(),
+            "y".into(),
+            limit,
+            HeldFor::Contacts,
+            7,
+            limit,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+    quiet_for(COPY_QUIET).await;
+    assert!(
+        holds_one(&h1.core, &a_id, &[]),
+        "nothing copied to a full holder"
+    );
+    assert_eq!(h2.core.inner.held.list().len(), 1, "only the filler");
+
+    let h3 = h3.restart().await;
+    h3.until(|core| holds_one(core, &a_id, &[&h1_id])).await;
+    h1.until(|core| holds_one(core, &a_id, &[&h3_id])).await;
+    let a = a.restart().await;
+    let want = vec![HeldCopy {
+        holder: h3_id.clone(),
+        holder_name: "Holder3".into(),
+    }];
+    a.until(|core| {
+        core.outbox().iter().any(|e| {
+            e.id == entry.id
+                && matches!(&e.state, OutboxState::Held { copies, .. } if *copies == want)
+        })
+    })
+    .await;
+
+    // Room on Holder2 now: still two copies, none copied on.
+    let filler = held::Which::Id("filler");
+    h2.core.inner.held.end(filler, None).await.unwrap();
+    quiet_for(COPY_QUIET).await;
+    assert!(h2.core.inner.held.list().is_empty(), "a copy is made once");
+    assert!(holds_one(&h1.core, &a_id, &[&h3_id]));
+    assert!(holds_one(&h3.core, &a_id, &[&h1_id]));
+    for d in [a, h1, h2, h3] {
+        d.core.shutdown().await;
+    }
+    drop(r);
+}
+
+/// Cancelled once the copy is made, before the sender heard of it, both
+/// copies go: the first holder passes the cancel on.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_send_a_holder_copied_deletes_both_copies() {
+    let (mut a, holders, r) = first_holder_only(&["Holder1", "Holder2"]).await;
+    let [h1, h2] = <[Device; 2]>::try_from(holders).ok().unwrap();
+    let (a_id, r_id, h1_id, h2_id) = (a.id(), r.id(), h1.id(), h2.id());
+    let entry = send_held(&mut a, &r_id, "gone.txt", b"cancelled").await;
+    a.core.shutdown().await;
+    let h2 = h2.restart().await;
+    h2.until(|core| holds_one(core, &a_id, &[&h1_id])).await;
+    h1.until(|core| holds_one(core, &a_id, &[&h2_id])).await;
+    // The sender never hears of the copy, so only the first holder can tell it.
+    let OutboxState::Held { root, .. } = &entry.state else {
+        unreachable!()
+    };
+    assert!(h1.core.inner.held.take_copy_notice(root, &r_id.0));
+
+    let a = a.restart().await;
+    let only_h1 = |core: &Core| {
+        core.outbox().iter().any(|e| {
+            e.id == entry.id
+                && matches!(&e.state, OutboxState::Held { copies, .. } if copies.is_empty())
+        })
+    };
+    assert!(only_h1(&a.core), "the sender doesn't list the copy");
+    a.core.cancel_outbox(&entry.id).unwrap();
+    for h in [&h1, &h2] {
+        h.until(|core| core.inner.held.list().is_empty()).await;
+    }
+    for d in [a, h1, h2] {
+        d.core.shutdown().await;
+    }
+    drop(r);
+}
+
+/// A contact's desktop keeps a contact's send to itself: it never copies it
+/// to its owner's other holder, and never takes a copy from another holder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contacts_desktop_neither_makes_nor_takes_a_copy() {
+    let (mut a, mut c) = paired().await;
+    holds(&c, false, true);
+    let c_id = c.id();
+    a.until(|core| contact_of(core, &c_id).is_some_and(|x| x.holds_for_contacts))
+        .await;
+    // Bravo's own holder, which Alpha doesn't know.
+    let d = own_holder(&mut c, "Delta").await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    send_held(&mut a, &r_id, "theirs.txt", b"a contact's").await;
+    quiet_for(COPY_QUIET).await;
+    assert!(holds_one(&c.core, &a.id(), &[]), "the only copy");
+    assert!(d.core.inner.held.list().is_empty(), "never copied");
+
+    // Alpha's own holder, which knows Bravo, tries to hand it a copy anyway.
+    let h = own_holder(&mut a, "Holder").await;
+    pair(&mut c, &h).await;
+    let mine = send_held(&mut a, &r_id, "mine.txt", b"mine").await;
+    let OutboxState::Held { root, .. } = &mine.state else {
+        unreachable!()
+    };
+    let held = h.core.inner.held.list();
+    let held = held.iter().find(|s| s.id == *root).unwrap();
+    let to = net::parse_id(&c_id.0).unwrap();
+    let answer = h.core.inner.copy_to_holder(held, to).await;
+    assert!(
+        matches!(answer, Ok(crate::transfer::HandOff::Refused)),
+        "{answer:?}"
+    );
+    assert_eq!(c.core.inner.held.list().len(), 1, "no copy taken");
+    for d in [a, c, d, h] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A held send's History row is recorded before its entry leaves the Outbox,
 /// so the Send screen never sees it gone with its end unknown.
 #[tokio::test(flavor = "multi_thread")]

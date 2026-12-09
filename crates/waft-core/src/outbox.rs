@@ -583,6 +583,32 @@ impl Outbox {
         taken
     }
 
+    /// `holder` made a copy of `root` for `for_device` on `copy` (#322): the
+    /// entry lists it. False if no entry is held there.
+    fn add_copy(&self, holder: &str, root: &str, for_device: &str, copy: HeldCopy) -> bool {
+        let mut added = false;
+        let _ = self.change(|entries| {
+            for e in entries.iter_mut().filter(|e| e.contact.0 == for_device) {
+                if let OutboxState::Held {
+                    holder: h,
+                    root: r,
+                    copies,
+                    ..
+                } = &mut e.state
+                    && h.0 == holder
+                    && r == root
+                {
+                    if copy.holder != *h && !copies.iter().any(|c| c.holder == copy.holder) {
+                        copies.push(copy.clone());
+                    }
+                    added = true;
+                }
+            }
+            Ok(())
+        });
+        added
+    }
+
     /// Keeps waiting for a stale entry: another 7 days.
     pub(crate) fn keep(&self, id: &OutboxId) -> Result<()> {
         self.change(|entries| {
@@ -846,6 +872,16 @@ impl Inner {
         let ours = || entries.iter().filter(|e| e.contact.0 == for_device);
         let held =
             ours().any(|e| matches!(&e.state, OutboxState::Held { root: r, .. } if r == root));
+        let listed = ours().any(|e| {
+            matches!(&e.state, OutboxState::Held { root: r, holder: h, copies, .. }
+                if r == root && (h.0 == holder || copies.iter().any(|c| c.holder.0 == holder)))
+        });
+        // A copy another holder made that this device hasn't heard of yet
+        // (#322): told again once that holder says, so its end isn't lost.
+        // The recipient's own receipt is no holder's word: it settles now.
+        if held && !listed && !direct {
+            return false;
+        }
         let handing_over = ours().any(|e| {
             matches!(
                 e.state,
@@ -968,6 +1004,35 @@ impl Inner {
         };
         let outcome = TransferOutcome::Completed;
         self.record_held_end(entry.clone(), row.sources, to, true, outcome);
+    }
+
+    /// A holder of a send from here copied it to another own holder (#322):
+    /// the entry says "Held on A and B", and a cancel reaches both.
+    pub(crate) fn held_copied(
+        &self,
+        holder: &str,
+        root: &str,
+        for_device: &str,
+        copies: Vec<String>,
+    ) -> bool {
+        let to = self.contacts.get(&ContactId(for_device.to_owned()));
+        let shared = to.map(|to| self.person_devices(&to)).unwrap_or_default();
+        let name = |id: &str| {
+            let contact = self.contacts.get(&ContactId(id.to_owned())).map(|c| c.name);
+            let shared = || shared.iter().find(|d| d.id.0 == id).map(|d| d.name.clone());
+            contact
+                .or_else(shared)
+                .unwrap_or_else(|| "another desktop".into())
+        };
+        // Untrusted: one valid device id, as a holder makes one copy.
+        let copy = copies.into_iter().find(|c| net::parse_id(c).is_ok());
+        copy.is_some_and(|copy| {
+            let copy = HeldCopy {
+                holder_name: name(&copy),
+                holder: ContactId(copy),
+            };
+            self.outbox.add_copy(holder, root, for_device, copy)
+        })
     }
 
     /// Holders to try for `to`, best first (decision 6): the recipient's own,

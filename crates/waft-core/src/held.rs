@@ -19,6 +19,7 @@ use crate::wire::{HeldOutcome, Receipt};
 
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
+const COPY_NOTICES: &str = "held_copy_notices";
 const RECEIVED: &str = "held_received";
 /// How many held sends a recipient remembers having, to answer repeat offers.
 const RECEIVED_KEEP: usize = 500;
@@ -99,6 +100,16 @@ pub(crate) struct Notice {
     pub receipt: Option<Receipt>,
 }
 
+/// A second copy this holder made (#322), kept until the send's sender hears
+/// of it, so it can cancel and close the send on either holder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CopyNotice {
+    pub to: String,
+    pub root: String,
+    pub for_device: String,
+    pub copy: String,
+}
+
 /// Which held sends [`HeldStore::end`] ends.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Which<'a> {
@@ -132,6 +143,7 @@ pub(crate) struct HeldStore {
     pub(crate) wake: Arc<Notify>,
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
+    copy_notices: Mutex<Vec<CopyNotice>>,
     /// Recipient side: held sends this device already has, by root.
     received: Mutex<Vec<String>>,
     /// Recipient side: held sends being received now, by root.
@@ -164,6 +176,7 @@ impl HeldStore {
     ) -> Self {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
+        let copy_notices = load_json(storage.as_ref(), COPY_NOTICES);
         let received = load_json(storage.as_ref(), RECEIVED);
         Self {
             storage,
@@ -175,6 +188,7 @@ impl HeldStore {
             wake: Arc::default(),
             items: Mutex::new(items),
             notices: Mutex::new(notices),
+            copy_notices: Mutex::new(copy_notices),
             received: Mutex::new(received),
             receiving: Mutex::default(),
             just_got: Mutex::default(),
@@ -410,6 +424,72 @@ impl HeldStore {
         }
         drop(notices);
         self.wake.notify_one();
+    }
+
+    /// Tells `h`'s other holders it was cancelled here, so their copy goes
+    /// too: one the sender didn't know of hears no cancel of its own (#322).
+    pub(crate) fn tell_copies(&self, h: &HeldSend) {
+        let mut notices = lock(&self.notices);
+        let mut next = notices.clone();
+        next.extend(h.copies.iter().map(|to| Notice {
+            to: to.clone(),
+            root: h.id.clone(),
+            for_device: h.for_device.clone(),
+            outcome: HeldOutcome::Removed,
+            receipt: None,
+        }));
+        if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
+            *notices = next;
+        }
+    }
+
+    /// This holder copied `id` to `copy` (#322): it lists that copy, and its
+    /// sender hears of it on its next contact. False if it isn't held here.
+    pub(crate) fn copied(&self, id: &str, for_device: &str, copy: String) -> bool {
+        let Some(from) = (self.list().into_iter())
+            .find(|h| h.id == id && h.for_device == for_device)
+            .map(|h| h.from_device)
+        else {
+            return false;
+        };
+        if !self.edit(id, for_device, |r| r.send.copies = vec![copy.clone()]) {
+            return false;
+        }
+        let notice = CopyNotice {
+            to: from,
+            root: id.to_owned(),
+            for_device: for_device.to_owned(),
+            copy,
+        };
+        self.change_copy_notices(|n| n.push(notice));
+        true
+    }
+
+    /// Copies whose sender hasn't heard of them yet.
+    pub(crate) fn copy_notices(&self) -> Vec<CopyNotice> {
+        lock(&self.copy_notices).clone()
+    }
+
+    /// Drops the copy notice for `id` and returns whether there was one.
+    pub(crate) fn take_copy_notice(&self, id: &str, for_device: &str) -> bool {
+        let mut found = false;
+        self.change_copy_notices(|n| {
+            n.retain(|c| {
+                let this = c.root == id && c.for_device == for_device;
+                found |= this;
+                !this
+            });
+        });
+        found
+    }
+
+    fn change_copy_notices(&self, change: impl FnOnce(&mut Vec<CopyNotice>)) {
+        let mut notices = lock(&self.copy_notices);
+        let mut next = notices.clone();
+        change(&mut next);
+        if save_json(self.storage.as_ref(), COPY_NOTICES, &next).is_ok() {
+            *notices = next;
+        }
     }
 
     /// The sender heard `notice`.

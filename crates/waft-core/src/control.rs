@@ -69,7 +69,11 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
             copies,
         } => {
             let from = conn.remote_id().to_string();
-            let mine = inner.held.set_copies(&root, &for_device, &from, copies);
+            // To a holder from the sender, or to the sender from its holder (#322).
+            let mine = inner
+                .held
+                .set_copies(&root, &for_device, &from, copies.clone())
+                || inner.held_copied(&from, &root, &for_device, copies);
             let reply = if mine { Reply::Done } else { Reply::Refused };
             let _ = wire::write(&mut send, &reply).await;
         }

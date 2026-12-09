@@ -31,7 +31,7 @@ Issue #128 lets a desktop hold a send while its recipient is off. ADR 0012 makes
 
 Consequences:
 
-- The second copy is pulled from the sender during the same hand-off, not from the first holder later: a second own holder that comes online after the sender went offline gets no copy.
+- ~~The second copy is pulled from the sender during the same hand-off, not from the first holder later: a second own holder that comes online after the sender went offline gets no copy.~~ No longer so: see "A holder makes the second copy" below.
 - If the other holder is off when the send is delivered, its copy goes when it hears the notice, or when it next offers and the recipient answers it has it. A different device that collected it doesn't count: the target could still be offered the second copy in that window.
 
 ## Addendum: a contact who shows online but can't be reached (2026-12-06)
@@ -118,3 +118,18 @@ Consequences:
 - An older holder doesn't ask for a receipt, so its "delivered" from a newer recipient doesn't close the entry; the recipient's own receipt does. If the entry went back to the queue first and the sender reaches the recipient before that receipt, the recipient gets the send twice. A second copy beats a lost send.
 - A holder that lies about delivery costs a second copy, never a lost send.
 - A recipient keeps a receipt for a sender that never comes back, as a holder keeps a notice.
+
+## Addendum: a holder makes the second copy (2026-12-09)
+
+The second copy (decision 7) was pulled only from the sender during the hand-off, so a send ended up on one holder whenever the sender went offline before a second own holder came online (#322). This is the "spray" half of spray-and-wait for a known small group: the copy count stays at 2.
+
+- **Who copies:** a holder that keeps the only copy of a send for its own group (`HeldFor::MyDevices`, no other holder listed, not standby) hands it to one of its own My devices that holds and is online, with the same `Hold`. It waits one holding tick after the send arrives, so it doesn't race the sender's own second copy. A full or refusing holder is skipped without a note, until the send ends. A contact's desktop never copies.
+- **Who takes it:** a `Hold` whose sealed header names another sender is taken only from a member of this device's group, and only when it would hold that send for My devices; a contact's desktop refuses it. The new holder records the header's signer as the sender, so the sender's cancel and notices work as for its own hand-off, lists the copying holder as the other copy before it pulls, so a copy is never copied on, and pulls the ciphertext from that holder through its guest list.
+- **Both know:** each holder lists the other from the hand-off itself, without `HoldCopies` between them.
+- **The sender learns:** the copying holder keeps a note (`held_copy_notices`) and sends the sender `HoldCopies { copies: [B] }` on its next contact; the sender adds B to the entry ("Held on A and B"). Any answer clears the note, since an older sender can't take it. The holder holds back its own end notice for that send until the sender has heard of the copy, so an end there moves the entry to B instead of closing it.
+- **One outcome:** a `HeldEnded` from a holder the sender doesn't list yet is answered "not held here yet" and told again. When B's delivered or declined notice drops A's copy before the sender heard of B, A tells the sender that end itself. A cancel on A tells B (`HeldEnded` with `Removed` from a listed copy), so B's copy goes and its open offer ends without "done", also when the sender never heard of B.
+
+Consequences:
+
+- A copy costs one more upload, from the first holder, and room on the second, for every send to a group with two holders online at different times.
+- A holder that comes online before the copying holder's next tick waits up to a minute for its copy.

@@ -860,7 +860,21 @@ impl Inner {
             .sealed
             .clone()
             .ok_or_else(|| CoreError::invalid("only a sealed send can be held"))?;
-        let (guests, root) = (self.node.guests.clone(), content.root);
+        let held = (content.root, content.total, sealed);
+        self.hold_at(holder, held, for_device, ask, copied).await
+    }
+
+    /// [`Self::hand_off`] of the sealed send at `root` of `size` bytes, which
+    /// a holder also uses to copy a send it keeps to another holder (#322).
+    pub(crate) async fn hold_at(
+        &self,
+        holder: EndpointId,
+        (root, size, sealed): (Hash, u64, crate::seal::Sealed),
+        for_device: EndpointId,
+        ask: HoldAsk,
+        copied: impl Fn(u64),
+    ) -> Result<HandOff> {
+        let guests = self.node.guests.clone();
         guests.invite(root, holder);
         let _revoke = Defer(Some(move || guests.revoke(root, holder)));
         let conn = self.control_conn(holder).await?;
@@ -871,7 +885,7 @@ impl Inner {
         let hold = Request::Hold(HoldMsg {
             root: root.to_string(),
             for_device: for_device.to_string(),
-            size: content.total,
+            size,
             sealed: Box::new(sealed),
             addr: self.node.endpoint.addr(),
             also: ask.also,
