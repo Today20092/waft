@@ -60,7 +60,9 @@ impl Target {
             }
             Self::Host { sink, .. } => sink.existing(name.to_owned()).await.ok()??,
         };
-        // Size first: a file of another size costs no hashing.
+        // Size first: a file too big to be this one costs no hashing.
+        // shortcut: `max` is the whole receive, as a streamed receive learns each
+        // size only as it arrives; pass exact sizes if hashing before the question drags.
         if existing.len > max {
             return None;
         }
