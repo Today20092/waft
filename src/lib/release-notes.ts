@@ -18,8 +18,7 @@ export interface ReleaseNotes {
 	notes: string[]
 }
 
-export const RELEASES_API =
-	'https://api.github.com/repos/Today20092/waft/releases'
+const RELEASES_API = 'https://api.github.com/repos/Today20092/waft/releases'
 
 export function parseNotes(body: string): string[] {
 	const section =

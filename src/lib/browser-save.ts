@@ -362,7 +362,7 @@ export async function createBrowserSink(
 
 // ---------- a store-only zip, enough to bundle a receive into one download ----------
 
-export type ZipEntry = { path: string; data: Blob; crc: number; size: number }
+type ZipEntry = { path: string; data: Blob; crc: number; size: number }
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
 	let c = n

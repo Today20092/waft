@@ -39,7 +39,7 @@ function openDb(): Promise<IDBDatabase> {
  * WebCrypto keeps non-extractable, so neither the key nor plaintext secrets sit
  * in storage that a dump of the profile, or a script reading storage, could copy.
  */
-export async function openSecretStore(db?: IDBDatabase) {
+async function openSecretStore(db?: IDBDatabase) {
 	const database = db ?? (await openDb())
 	const tx = (mode: IDBTransactionMode) =>
 		database.transaction(STORE, mode).objectStore(STORE)
@@ -89,7 +89,7 @@ export async function openSecretStore(db?: IDBDatabase) {
  * doesn't sleep mid-transfer. The browser drops the lock when the tab is hidden;
  * it's taken again when the tab comes back.
  */
-export function createWakeLock() {
+function createWakeLock() {
 	let wanted = false
 	let lock: WakeLockSentinel | null = null
 

@@ -5,7 +5,7 @@ import { buzz, type Haptic } from '@/lib/haptics'
 import { play, resumeOnGesture, type Sound } from '@/lib/sounds'
 
 /** What Waft plays for an event: a sound, a phone haptic, or both. */
-export type Cue = { sound?: Sound; haptic?: Haptic }
+type Cue = { sound?: Sound; haptic?: Haptic }
 
 /**
  * The cue for a core event, or null for none. Once per transfer: `started`

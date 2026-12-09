@@ -18,8 +18,9 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 
-use super::{API, Info, PORT, is_local, query, tls};
+use super::{API, Info, PORT, query, tls};
 use crate::Inner;
+use crate::net::is_local;
 use crate::platform::lock;
 use crate::settings::Discoverability;
 use crate::text::safe_relative_path;

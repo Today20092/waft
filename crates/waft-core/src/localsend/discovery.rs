@@ -60,7 +60,7 @@ impl Inner {
         let Ok(info) = serde_json::from_slice::<Info>(message) else {
             return;
         };
-        if !super::is_local(from)
+        if !crate::net::is_local(from)
             || !info.has_fingerprint()
             || info
                 .fingerprint

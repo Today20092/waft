@@ -14,10 +14,10 @@ export const EXTRAS = [
 	'headphones',
 	'glasses',
 ] as const
-export const STYLES = ['flat', '3d'] as const
+const STYLES = ['flat', '3d'] as const
 export const FEELS = ['calm', 'smooth', 'bouncy'] as const
 export const ENERGIES = ['still', 'lively', 'playful'] as const
-export const MOODS = [
+const MOODS = [
 	'none',
 	'happy',
 	'excited',
@@ -26,7 +26,7 @@ export const MOODS = [
 	'sleepy',
 ] as const
 
-export type BodyColor = keyof typeof BODY_COLORS
+type BodyColor = keyof typeof BODY_COLORS
 export type Sky = keyof typeof SKIES
 export type Mood = (typeof MOODS)[number]
 

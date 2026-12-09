@@ -4,7 +4,7 @@ import { SKIES } from './palette'
 import type { Recipe } from './recipe'
 
 /** Paints a sky as it looks at rest: its base and three soft glows. */
-export function paintSky(
+function paintSky(
 	ctx: CanvasRenderingContext2D,
 	size: number,
 	sky: Recipe['sky']

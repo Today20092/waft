@@ -13,7 +13,7 @@ const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
  * overshoots and wobbles. `hop` scales jumps; `breath` the idle breathing rate;
  * `rebound` how much of a landing comes back as a second, smaller bounce.
  */
-export const FEEL = {
+const FEEL = {
 	calm: { k: 120, d: 20, hop: 0.6, breath: 1.6, wobble: 0.5, rebound: 0 },
 	smooth: { k: 230, d: 30, hop: 0.8, breath: 2.2, wobble: 0.7, rebound: 0.1 },
 	bouncy: { k: 300, d: 9, hop: 1, breath: 2.6, wobble: 1.2, rebound: 0.24 },
