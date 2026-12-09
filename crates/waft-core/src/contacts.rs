@@ -29,6 +29,9 @@ const KEY: &str = "contacts";
 const PRESENCE_EVERY: Duration = Duration::from_secs(30);
 /// The longest wait between dials to a contact that stays unreachable.
 const MAX_REDIAL: Duration = Duration::from_secs(600);
+/// The most contacts a device keeps, blocked ones included (#348): each is
+/// redialled and synced, so the list can't grow without end.
+pub(crate) const MAX_CONTACTS: usize = 512;
 
 /// The wait before redialling a contact after `fails` failed dials in a row:
 /// [`PRESENCE_EVERY`], doubling up to [`MAX_REDIAL`].
@@ -122,6 +125,11 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub changed_ms: u64,
+    /// Became a contact because another contact listed it (ADR 0017), not by
+    /// pairing: it can't introduce others in turn (#348).
+    #[serde(default)]
+    #[specta(skip)]
+    pub introduced: bool,
 }
 
 impl Contact {
@@ -158,6 +166,7 @@ impl Contact {
             save_dir: None,
             push_id: None,
             changed_ms: 0,
+            introduced: false,
         }
     }
 }
@@ -266,11 +275,17 @@ impl Contacts {
         })
     }
 
-    /// Adds or replaces a contact.
+    /// Adds or replaces a contact. A new one past [`MAX_CONTACTS`] is refused.
     pub(crate) fn upsert(&self, contact: Contact) -> Result<()> {
         self.change(|list| {
+            let full = list.len() >= MAX_CONTACTS;
             match list.iter_mut().find(|c| c.id == contact.id) {
                 Some(existing) => *existing = contact,
+                None if full => {
+                    return Err(CoreError::invalid(format!(
+                        "Waft keeps at most {MAX_CONTACTS} contacts. Forget one to add another."
+                    )));
+                }
                 None => list.push(contact),
             }
             Ok(())
@@ -444,6 +459,7 @@ impl Inner {
             .get(&id)
             .unwrap_or_else(|| Contact::new(id.clone(), &profile.name, profile.kind));
         contact.blocked = false;
+        contact.introduced = false;
         contact.paired_at_ms = now_ms();
         contact.touch();
         if let Ok(name) = valid_name(&profile.name) {
@@ -756,7 +772,21 @@ mod tests {
             save_dir: None,
             push_id: None,
             changed_ms: 0,
+            introduced: false,
         }
+    }
+
+    #[test]
+    fn a_new_contact_past_the_cap_is_refused_with_why() {
+        let (c, _) = contacts();
+        for i in 1..MAX_CONTACTS {
+            c.upsert(contact(&i.to_string())).unwrap();
+        }
+        let err = c.upsert(contact("one too many")).unwrap_err();
+        assert!(err.to_string().contains("at most 512 contacts"), "{err}");
+        assert!(c.get(&ContactId("one too many".into())).is_none());
+        // Changing one already kept still works at the cap.
+        c.upsert(contact("a")).unwrap();
     }
 
     fn contacts() -> (Contacts, Arc<MemoryStorage>) {

@@ -4693,6 +4693,67 @@ async fn a_contact_claiming_another_contacts_device_gets_none_of_its_sends() {
     }
 }
 
+/// Mallory lists a made-up device X1 as hers; X1 says hello and becomes my
+/// contact, here and on my other device. X1 then lists X2, but a contact
+/// that was only introduced can't introduce: X2 stays a stranger on both (#348).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_introduced_contact_cannot_introduce_another() {
+    let (mut p, b) = paired().await;
+    make_mine(&p, &b).await;
+    let m = Device::start("Mallory").await;
+    pair(&mut p, &m).await;
+    let p_id = p.id();
+    let (x1, x2) = (raw_endpoint(vec![]).await, raw_endpoint(vec![]).await);
+    let id_of = |ep: &iroh::Endpoint| ContactId(ep.id().to_string());
+    let (x1_id, x2_id) = (id_of(&x1), id_of(&x2));
+    let claim = |id: &ContactId| SharedDevice {
+        id: id.clone(),
+        name: "Mine".into(),
+        device_kind: DeviceKind::Computer,
+        holds: false,
+        at_ms: crate::history::now_ms(),
+    };
+    // One request from `from` to a device, on its own connection.
+    let ask = async |from: &iroh::Endpoint, to: &Device, request: wire::Request| {
+        let conn = from
+            .connect(to.core.inner.node.endpoint.addr(), CONTROL_ALPN)
+            .await
+            .unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        wire::write(&mut send, &request).await.unwrap();
+        wire::read::<wire::Reply>(&mut recv).await.unwrap()
+    };
+
+    m.core
+        .inner
+        .send_to(&p_id, wire::Request::SharedDevices(vec![claim(&x1_id)]));
+    p.until(|core| contact_of(core, &m.id()).is_some_and(|c| !c.devices.is_empty()))
+        .await;
+    let reply = ask(&x1, &p, wire::Request::Hello(profile("X1"))).await;
+    assert!(matches!(reply, wire::Reply::Hello(_)), "{reply:?}");
+    assert!(contact_of(&p.core, &x1_id).unwrap().introduced);
+    b.until(|core| contact_of(core, &x1_id).is_some_and(|c| c.introduced))
+        .await;
+
+    for device in [&p, &b] {
+        let reply = ask(
+            &x1,
+            device,
+            wire::Request::SharedDevices(vec![claim(&x2_id)]),
+        )
+        .await;
+        assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
+        let reply = ask(&x2, device, wire::Request::Hello(profile("X2"))).await;
+        assert!(matches!(reply, wire::Reply::Refused), "{reply:?}");
+        assert!(contact_of(&device.core, &x2_id).is_none());
+    }
+    x1.close().await;
+    x2.close().await;
+    for d in [p, b, m] {
+        d.core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contact_sees_the_other_devices_in_my_group() {
     let (mut a, b) = paired().await;

@@ -66,6 +66,9 @@ pub(crate) struct Entry {
     pub photo: Option<String>,
     #[serde(default)]
     pub devices: Vec<SharedDevice>,
+    /// See [`Contact::introduced`]: it stays so on my other devices.
+    #[serde(default)]
+    pub introduced: bool,
 }
 
 impl Entry {
@@ -86,6 +89,7 @@ impl Entry {
             kind: c.device_kind,
             photo: c.photo.clone(),
             devices: c.devices.clone(),
+            introduced: c.introduced,
         }
     }
 
@@ -101,6 +105,7 @@ impl Entry {
             kind: DeviceKind::default(),
             photo: None,
             devices: Vec::new(),
+            introduced: false,
         }
     }
 
@@ -399,6 +404,7 @@ impl Inner {
             c.name = c.own_name.clone();
         }
         c.blocked = e.blocked;
+        c.introduced = e.introduced;
         c.changed_ms = e.at_ms;
         if c.blocked {
             c.online = false;
@@ -417,7 +423,8 @@ impl Inner {
     }
 
     /// A stranger saying hello that one of my Person contacts lists among its
-    /// own devices (ADR 0017): that person's, so it becomes a contact.
+    /// own devices (ADR 0017): that person's, so it becomes a contact. Only a
+    /// contact paired with, here or on my other devices, can introduce (#348).
     pub(crate) fn introduced(
         self: &Arc<Self>,
         peer: EndpointId,
@@ -425,12 +432,16 @@ impl Inner {
     ) -> Option<Contact> {
         let id = ContactId(peer.to_string());
         let listed = self.contacts.list().iter().any(|c| {
-            c.kind == ContactKind::Person && !c.blocked && c.devices.iter().any(|d| d.id == id)
+            c.kind == ContactKind::Person
+                && !c.blocked
+                && !c.introduced
+                && c.devices.iter().any(|d| d.id == id)
         });
         if !listed {
             return None;
         }
         let mut contact = Contact::new(id.clone(), &profile.name, profile.kind);
+        contact.introduced = true;
         contact.touch();
         self.contacts.upsert(contact).ok()?;
         self.nearby.forget(&id.0);
