@@ -9318,3 +9318,132 @@ async fn handing_to_a_holder_skips_the_target_and_refuses_an_older_recipient() {
         d.core.shutdown().await;
     }
 }
+
+/// Reads `root`'s listing from `from` into `to`'s inbox, as an offer's check does.
+async fn read_listing(
+    to: &Device,
+    from: &Device,
+    root: iroh_blobs::Hash,
+) -> (Vec<(String, u64)>, iroh_blobs::api::TempTag) {
+    let (ti, fi) = (&to.core.inner, &from.core.inner);
+    fi.node.guests.invite(root, ti.node.endpoint.id());
+    let conn = ti
+        .blob_conn(Some((fi.node.endpoint.id(), fi.node.endpoint.addr())))
+        .await
+        .unwrap();
+    ti.fetch_files(&ti.node.inbox, &conn, root).await.unwrap()
+}
+
+/// An offer's listing comes in one request (#411): it proves every size and
+/// keeps small files whole, so the download after a yes skips them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_keeps_small_files_and_proves_big_ones() {
+    let a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    let small = vec![1u8; 1000];
+    let block = vec![2u8; 1024];
+    let over = vec![4u8; 1025];
+    let big = vec![3u8; 100 * 1024];
+    let items = vec![
+        b.file("small.txt", &small),
+        b.file("block.bin", &block),
+        b.file("over.bin", &over),
+        b.file("empty.txt", b""),
+        b.file("big.bin", &big),
+    ];
+    let content = b.core.inner.import(&items).await.unwrap();
+    let (files, _listing) = read_listing(&a, &b, content.root).await;
+    let sizes: Vec<_> = files.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+    assert_eq!(
+        sizes,
+        [
+            ("small.txt", 1000),
+            ("block.bin", 1024),
+            ("over.bin", 1025),
+            ("empty.txt", 0),
+            ("big.bin", 100 * 1024)
+        ]
+    );
+    let inbox = a.core.inner.node.inbox.blobs();
+    for kept in [&small, &block] {
+        assert!(inbox.has(iroh_blobs::Hash::new(kept)).await.unwrap());
+    }
+    for proven in [&over, &big] {
+        assert!(!inbox.has(iroh_blobs::Hash::new(proven)).await.unwrap());
+    }
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// An offer nobody answered yet keeps at most 16 MiB of its small files (64
+/// KiB in tests), so a stranger can't fill the disk with offers; every size
+/// is still proven.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_offer_keeps_no_more_than_its_cap() {
+    let a = Device::start("Alpha").await;
+    let b = Device::start("Bravo").await;
+    let count = 70usize;
+    let bodies: Vec<Vec<u8>> = (0..count)
+        .map(|i| {
+            let mut body = vec![0u8; 1024];
+            body[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            body
+        })
+        .collect();
+    let items: Vec<_> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| b.file(&format!("f{i}.bin"), body))
+        .collect();
+    let content = b.core.inner.import(&items).await.unwrap();
+    let (files, _listing) = read_listing(&a, &b, content.root).await;
+    assert_eq!(files.len(), count);
+    assert!(files.iter().all(|(_, s)| *s == 1024));
+    let inbox = a.core.inner.node.inbox.blobs();
+    let mut kept = 0u64;
+    for body in &bodies {
+        if inbox.has(iroh_blobs::Hash::new(body)).await.unwrap() {
+            kept += body.len() as u64;
+        }
+    }
+    assert_eq!(kept, 64 << 10, "kept more or less than the cap");
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A link whose listing was read but whose files never were isn't served:
+/// it expires (#411).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_only_listed_still_expires() {
+    let a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    *crate::platform::lock(&b.core.inner.transfers.link_lifetime) =
+        std::time::Duration::from_secs(3);
+    let big = b.big_file("big.bin", 2);
+    let sent = b.core.send_one(vec![big], Recipient::Link).await.unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                change: TransferChange::LinkReady { url, .. },
+                ..
+            }) => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let ticket = crate::transfer::parse_link(&url).unwrap();
+    let endpoint = net::ephemeral_endpoint().await.unwrap();
+    let conn = endpoint
+        .connect(ticket.addr().clone(), iroh_blobs::ALPN)
+        .await
+        .unwrap();
+    let ai = &a.core.inner;
+    let (files, _listing) = ai
+        .fetch_files(&ai.node.inbox, &conn, ticket.hash())
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Expired);
+    endpoint.close().await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}

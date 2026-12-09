@@ -248,7 +248,8 @@ fn moved(before: Option<Look>, after: Option<Look>, size: Option<u64>) -> bool {
     after != before && after.zip(size).is_some_and(|((len, _), size)| len == size)
 }
 
-/// Partial downloads are tagged `waft-recv-<started ms>-<root>` and kept a week.
+/// Partial downloads are tagged `waft-recv-<root>-<started ms>` and kept a
+/// week. Older versions wrote `waft-recv-<started ms>-<root>`.
 const PARTIAL_TAG: &str = "waft-recv-";
 const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -256,22 +257,21 @@ const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) struct Partial {
     name: String,
     root: Hash,
-    started: u64,
 }
 
 impl Partial {
     pub(crate) fn new(root: Hash) -> Self {
         let started = now_ms();
         Self {
-            name: format!("{PARTIAL_TAG}{started}-{root}"),
+            // Padded so a root's older downloads sort before this one.
+            name: format!("{PARTIAL_TAG}{root}-{started:020}"),
             root,
-            started,
         }
     }
 
     /// Keeps what arrives from now on, replacing older downloads of the root.
     pub(crate) async fn keep(&self, blobs: &Blobs) -> Result<()> {
-        let (root, started) = (self.root, self.started);
+        let root = self.root;
         // Tag first: dropping the older tags first would leave the root
         // unprotected for a moment, and a GC then would delete it.
         blobs
@@ -279,7 +279,13 @@ impl Partial {
             .set(&self.name, HashAndFormat::hash_seq(root))
             .await
             .map_err(CoreError::storage)?;
-        drop_partials(blobs, |ms, r| r == root && ms < started).await;
+        // A range delete, not a listing: listing forces the store to commit
+        // to disk at once, on every receive.
+        let older = format!("{PARTIAL_TAG}{root}-");
+        let _ = blobs
+            .tags()
+            .delete_range(older.as_str()..self.name.as_str())
+            .await;
         Ok(())
     }
 
@@ -322,7 +328,10 @@ async fn drop_partials(blobs: &Blobs, drop: impl Fn(u64, Hash) -> bool) {
         let parsed = name
             .strip_prefix(PARTIAL_TAG)
             .and_then(|rest| rest.split_once('-'))
-            .and_then(|(ms, root)| Some((ms.parse().ok()?, root.parse().ok()?)));
+            .and_then(|(a, b)| match (a.parse(), b.parse()) {
+                (Ok(root), Ok(ms)) => Some((ms, root)),
+                _ => Some((a.parse().ok()?, b.parse().ok()?)),
+            });
         // Unreadable names are ours too (the prefix says so): drop them.
         if parsed.is_none_or(|(ms, root)| drop(ms, root)) {
             let _ = tags.delete(&name).await;
@@ -466,6 +475,18 @@ mod tests {
             .await;
         assert_eq!(left, vec![fresh.name.clone()]);
         assert_eq!(partials(&store).await, vec![content]);
+        // Keeping a download replaces the root's older one, and only that.
+        let other = Hash::new(b"other");
+        let earlier = format!("{PARTIAL_TAG}{root}-{:020}", 5);
+        tags.set(&earlier, content).await.unwrap();
+        tags.set(&Partial::new(other).name, HashAndFormat::hash_seq(other))
+            .await
+            .unwrap();
+        fresh.keep(&store).await.unwrap();
+        let roots: Vec<Hash> = partials(&store).await.iter().map(|c| c.hash).collect();
+        assert_eq!(roots.len(), 2);
+        assert!(roots.contains(&root) && roots.contains(&other));
+        drop_partials(&store, |_, r| r == other).await;
         fresh.release(&store).await;
         assert!(partials(&store).await.is_empty());
     }
