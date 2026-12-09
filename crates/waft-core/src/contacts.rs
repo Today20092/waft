@@ -221,8 +221,11 @@ impl Contacts {
         self.get(&ContactId(peer.to_string()))
     }
 
+    /// Checked on every incoming stream, so it clones nothing (a contact
+    /// carries a photo of up to 256 KB).
     pub(crate) fn is_blocked(&self, peer: EndpointId) -> bool {
-        self.by_peer(peer).is_some_and(|c| c.blocked)
+        let id = peer.to_string();
+        lock(&self.list).iter().any(|c| c.blocked && c.id.0 == id)
     }
 
     pub(crate) fn rename(&self, id: &ContactId, name: &str) -> Result<()> {
@@ -283,19 +286,35 @@ impl Contacts {
 
     /// Adds or replaces a contact. A new one past [`MAX_CONTACTS`] is refused.
     pub(crate) fn upsert(&self, contact: Contact) -> Result<()> {
+        self.upsert_all(vec![contact]).map(|_| ())
+    }
+
+    /// Adds or replaces each contact in one write and one event; the ones it
+    /// took, in order. A contact past [`MAX_CONTACTS`] is left out.
+    pub(crate) fn upsert_all(&self, contacts: Vec<Contact>) -> Result<Vec<ContactId>> {
+        let mut taken = Vec::new();
+        if contacts.is_empty() {
+            return Ok(taken);
+        }
         self.change(|list| {
-            let full = list.len() >= MAX_CONTACTS;
-            match list.iter_mut().find(|c| c.id == contact.id) {
-                Some(existing) => *existing = contact,
-                None if full => {
-                    return Err(CoreError::invalid(format!(
-                        "Waft keeps at most {MAX_CONTACTS} contacts. Forget one to add another."
-                    )));
+            for contact in contacts {
+                let id = contact.id.clone();
+                let full = list.len() >= MAX_CONTACTS;
+                match list.iter_mut().find(|c| c.id == contact.id) {
+                    Some(existing) => *existing = contact,
+                    None if full => continue,
+                    None => list.push(contact),
                 }
-                None => list.push(contact),
+                taken.push(id);
+            }
+            if taken.is_empty() {
+                return Err(CoreError::invalid(format!(
+                    "Waft keeps at most {MAX_CONTACTS} contacts. Forget one to add another."
+                )));
             }
             Ok(())
-        })
+        })?;
+        Ok(taken)
     }
 
     /// The live control connection to `peer`, if it is online.
@@ -348,9 +367,10 @@ impl Contacts {
                 }
             }
         };
+        // No `last_seen_ms` here: it shows only while offline, and leaving it
+        // spares a disk write on every connect (see `change`).
         let _ = self.update(&ContactId(peer.to_string()), |c| {
             c.online = true;
-            c.last_seen_ms = Some(now_ms());
             c.photo = profile.photo;
             c.device_kind = profile.kind;
             c.seals = profile.seals;
@@ -417,6 +437,8 @@ impl Contacts {
     }
 
     /// Applies `edit` to a copy, persists it, then swaps it in and announces it.
+    /// A change only to presence (`online`, `route`) isn't written: `load`
+    /// clears both anyway.
     fn change(&self, edit: impl FnOnce(&mut Vec<Contact>) -> Result<()>) -> Result<()> {
         let mut list = lock(&self.list);
         let mut next = list.clone();
@@ -424,12 +446,26 @@ impl Contacts {
         if next == *list {
             return Ok(());
         }
-        save_json(self.storage.as_ref(), KEY, &next)?;
+        if !same_on_disk(&list, &mut next) {
+            save_json(self.storage.as_ref(), KEY, &next)?;
+        }
         *list = next.clone();
         drop(list);
         self.events.emit(CoreEvent::Contacts(next));
         Ok(())
     }
+}
+
+/// Whether `new` differs from `old` only in presence, which isn't saved.
+fn same_on_disk(old: &[Contact], new: &mut [Contact]) -> bool {
+    old.len() == new.len()
+        && old.iter().zip(new.iter_mut()).all(|(o, n)| {
+            let online = std::mem::replace(&mut n.online, o.online);
+            let route = std::mem::replace(&mut n.route, o.route);
+            let same = o == n;
+            (n.online, n.route) = (online, route);
+            same
+        })
 }
 
 /// Between two live links to one contact: keep the new one unless the old one
@@ -802,6 +838,35 @@ mod tests {
         let c = Contacts::load(storage.clone(), EventBus::new());
         c.upsert(contact("a")).unwrap();
         (c, storage)
+    }
+
+    #[test]
+    fn presence_changes_stay_off_disk_and_a_batch_is_one_write() {
+        let (c, storage) = contacts();
+        let a = ContactId("a".into());
+        let saved = || storage.load(KEY).unwrap();
+        let before = saved();
+        let events = c.events.subscribe();
+        c.update(&a, |c| {
+            c.online = true;
+            c.route = Some(crate::Route::Relay);
+        })
+        .unwrap();
+        c.update(&a, |c| c.route = Some(crate::Route::Direct))
+            .unwrap();
+        assert_eq!(saved(), before, "presence isn't written");
+        assert!(c.get(&a).unwrap().online, "but is kept and announced");
+        assert_eq!(events.len(), 2);
+
+        c.rename(&a, "Mum").unwrap();
+        assert_ne!(saved(), before, "a real change still saves");
+
+        let mut events = c.events.subscribe();
+        let taken = c.upsert_all(vec![contact("b"), contact("c")]).unwrap();
+        assert_eq!(taken.len(), 2);
+        assert_eq!(events.len(), 1, "one event for the batch");
+        assert!(matches!(events.try_recv(), Ok(CoreEvent::Contacts(l)) if l.len() == 3));
+        assert!(c.upsert_all(Vec::new()).unwrap().is_empty());
     }
 
     #[test]

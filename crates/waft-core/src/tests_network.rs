@@ -4980,6 +4980,104 @@ async fn a_device_that_was_off_catches_up_and_a_removed_one_stops_hearing() {
     }
 }
 
+/// Shuts a device down, keeping what it needs to start again.
+async fn off(d: Device) -> (Arc<TestPlatform>, Arc<MemoryStorage>) {
+    let Device {
+        core,
+        platform,
+        storage,
+        ..
+    } = d;
+    core.shutdown().await;
+    (platform, storage)
+}
+
+/// Digests and photos-plus-entries a device was sent by its other devices.
+fn heard(d: &Device) -> (usize, usize) {
+    *crate::platform::lock(&d.core.inner.synced.heard)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let s = Device::start("Sara").await;
+    let photo = SettingsPatch {
+        photo: Some(PHOTO.into()),
+        ..SettingsPatch::default()
+    };
+    s.core.patch_settings(photo.clone()).unwrap();
+    pair(&mut a, &s).await;
+    a.core.patch_settings(photo).unwrap();
+    let s_id = s.id();
+    b.until(|core| {
+        sara_on(core, &s_id, |c| c.photo.is_some())
+            && core.settings().photo.as_deref() == Some(PHOTO)
+    })
+    .await;
+
+    // Nothing changed: each side hears the other's digest and nothing more.
+    let (platform, storage) = off(b).await;
+    let before = heard(&a);
+    let b = Device::open(platform, storage).await;
+    b.until(|_| heard(&b).0 == 1).await;
+    a.until(|_| heard(&a).0 == before.0 + 1).await;
+    quiet_for(Duration::from_millis(500)).await;
+    assert_eq!(heard(&b).1, 0, "no photo or contact came again");
+    assert_eq!(heard(&a).1, before.1);
+
+    // Changed on one side while the other was off: that entry alone goes.
+    let (platform, storage) = off(b).await;
+    a.core.rename_contact(&s_id, "Sis").unwrap();
+    let b = Device::open(platform, storage).await;
+    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis"))
+        .await;
+    quiet_for(Duration::from_millis(500)).await;
+    assert_eq!(heard(&b).1, 1);
+
+    // And the other way round.
+    let (platform, storage) = off(a).await;
+    b.core.rename_contact(&s_id, "Sister").unwrap();
+    let a = Device::open(platform, storage).await;
+    a.until(|core| sara_on(core, &s_id, |c| c.name == "Sister"))
+        .await;
+    quiet_for(Duration::from_millis(500)).await;
+    assert_eq!(heard(&a).1, 1);
+    assert!(sara_on(&b.core, &s_id, |c| c.name == "Sister"));
+    for d in [a, b, s] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_from_before_digests_still_syncs_both_ways() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let s = Device::start("Sara").await;
+    pair(&mut a, &s).await;
+    let s_id = s.id();
+    b.until(|core| contact_of(core, &s_id).is_some()).await;
+
+    // b runs a version that sends everything on connect and reads no digest.
+    use crate::platform::Storage;
+    b.storage.save(synced::BEFORE_DIGESTS, "1").unwrap();
+    let (platform, storage) = off(b).await;
+    a.core.rename_contact(&s_id, "Sis").unwrap();
+    let b = Device::open(platform, storage).await;
+    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis"))
+        .await;
+
+    let (platform, storage) = off(a).await;
+    b.core.rename_contact(&s_id, "Sister").unwrap();
+    let a = Device::open(platform, storage).await;
+    a.until(|core| sara_on(core, &s_id, |c| c.name == "Sister"))
+        .await;
+    assert_eq!(heard(&a).0, 0, "b sent no digest");
+    for d in [a, b, s] {
+        d.core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_from_a_newer_version_leaves_the_link_working() {
     let (a, b) = paired().await;

@@ -388,6 +388,10 @@ pub(crate) enum Reply {
     /// The recipient's receipt for a held send, just before its `Done`; sent
     /// only to a holder whose offer set `receipt`.
     Receipt(Receipt),
+    /// A member read the digest a synced greeting carried and sends back what
+    /// is newer; sent only to a greeting with one, so older members never see
+    /// it (#414).
+    Digested,
 }
 
 /// Control messages written in this process, for `pnpm bench counts`: its test
@@ -398,10 +402,12 @@ pub(crate) static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
     #[cfg(test)]
     WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let body = serde_json::to_vec(msg).map_err(CoreError::network)?;
-    let len = u32::try_from(body.len()).map_err(CoreError::network)?;
-    send.write_all(&len.to_be_bytes()).await.map_err(closed)?;
-    send.write_all(&body).await.map_err(closed)
+    // Length and body in one buffer: one write, one QUIC frame for small messages.
+    let mut buf = vec![0u8; 4];
+    serde_json::to_writer(&mut buf, msg).map_err(CoreError::network)?;
+    let len = u32::try_from(buf.len() - 4).map_err(CoreError::network)?;
+    buf[..4].copy_from_slice(&len.to_be_bytes());
+    send.write_all(&buf).await.map_err(closed)
 }
 
 /// Reads one message that is due soon: the peer has [`START_WAIT`] to begin it.

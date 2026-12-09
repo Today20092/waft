@@ -419,7 +419,10 @@ impl Inner {
                 let id = contact.id.clone();
                 n0_future::task::spawn(async move { inner.send_ask(&id).await });
             }
-            (ContactKind::Person, _) => {
+            // A device never in a group has nothing to share: the receiver
+            // drops the sender from the list, leaving it empty (#414). One
+            // that left a group still sends, so contacts clear what it shared.
+            (ContactKind::Person, _) if !self.group.entries().is_empty() => {
                 self.send_to(&contact.id, Request::SharedDevices(self.shared_devices()));
             }
             _ => {}
@@ -442,7 +445,7 @@ impl Inner {
 
     /// Sends `request` on the live link and waits for the reply. An older peer
     /// that doesn't know the request drops the stream: an error, nothing more.
-    async fn request(&self, id: &ContactId, request: &Request) -> Result<Reply> {
+    pub(crate) async fn request(&self, id: &ContactId, request: &Request) -> Result<Reply> {
         let peer = net::parse_id(&id.0)?;
         let conn = self
             .contacts
@@ -522,8 +525,11 @@ impl Inner {
             }
             // Contacts, rules and photo (ADR 0017): only from a member.
             Request::Synced(synced) if self.group.is_member(&id.0) => {
-                self.on_synced(synced);
-                Reply::Done
+                if self.on_synced(id, synced) {
+                    Reply::Digested
+                } else {
+                    Reply::Done
+                }
             }
             Request::SharedDevices(list) if contact.kind == ContactKind::Person => {
                 let me = self.node.device_id();
