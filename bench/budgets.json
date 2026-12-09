@@ -15,25 +15,25 @@
 		"unit": "count",
 		"baseline": 2,
 		"budget": 2,
-		"note": "first baseline, measured on main at aa5bb94"
+		"note": "Skip empty SharedDevices greetings on pair and reconnect (#414)"
 	},
 	"counts.pair.messages": {
 		"unit": "count",
-		"baseline": 11,
-		"budget": 11,
-		"note": "first baseline: control messages per step, the same in 12 of 12 runs (#269)"
+		"baseline": 7,
+		"budget": 7,
+		"note": "Skip empty SharedDevices greetings on pair and reconnect (#414)"
 	},
 	"counts.send.connections": {
 		"unit": "count",
 		"baseline": 4,
 		"budget": 4,
-		"note": "first baseline, measured on main at aa5bb94"
+		"note": "Skip empty SharedDevices greetings on pair and reconnect (#414)"
 	},
 	"counts.send.messages": {
 		"unit": "count",
 		"baseline": 4,
 		"budget": 4,
-		"note": "first baseline: control messages per step, the same in 12 of 12 runs (#269)"
+		"note": "Skip empty SharedDevices greetings on pair and reconnect (#414)"
 	},
 	"desktop.appimage": {
 		"unit": "bytes",
