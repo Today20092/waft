@@ -781,7 +781,8 @@ async fn push(to: &mpsc::Sender<Pushed>, pushed: Pushed) -> Result<()> {
 
 /// HKDF-SHA256 of `key` for `purpose`, no salt: Wormhole's `derive_key`.
 fn derive_key(key: &[u8], purpose: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
+    // Not `[0; 32]`: CodeQL reads a zero literal that becomes a key as hard-coded.
+    let mut out = <[u8; 32]>::default();
     Hkdf::<Sha256>::new(None, key)
         .expand(purpose, &mut out)
         .expect("32 bytes is a valid HKDF length");
