@@ -31,6 +31,12 @@ const BODY_TIMEOUT: Duration = if cfg!(test) {
 /// until the bytes really arrive.
 const READ_STEP: usize = 16 * 1024;
 
+/// This build's `waft/control/1` level, raised when a peer must know a newer
+/// feature is there before using it. 0 is v0.10.0 and older, which send none:
+/// their features read from the profile's flags instead. 1 adds signed
+/// receipts (#321) and holder-to-holder copies (#322).
+pub(crate) const PROTOCOL_VERSION: u16 = 1;
+
 /// What a device tells others about itself. Cleaned when received: the name
 /// loses hidden characters and length, a photo that isn't a small PNG, JPEG or
 /// WebP data URL is dropped.
@@ -62,6 +68,16 @@ pub(crate) struct Profile {
     /// closes a held send only on that receipt. Older peers send none.
     #[serde(default, skip_serializing_if = "is_false")]
     pub receipts: bool,
+    /// The sender's [`PROTOCOL_VERSION`]; older peers send none (0).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub protocol: u16,
+    /// The sender's app version, such as "0.11.0"; older peers send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+}
+
+fn is_zero(n: &u16) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {
@@ -86,6 +102,10 @@ struct UncheckedProfile {
     push: Option<String>,
     #[serde(default)]
     receipts: bool,
+    #[serde(default)]
+    protocol: u16,
+    #[serde(default)]
+    app_version: Option<String>,
 }
 
 impl From<UncheckedProfile> for Profile {
@@ -105,8 +125,18 @@ impl From<UncheckedProfile> for Profile {
             holds_now: raw.holds_now,
             push: raw.push.filter(|p| valid_push_id(p)),
             receipts: raw.receipts,
+            protocol: raw.protocol,
+            app_version: raw.app_version.filter(|v| valid_version(v)),
         }
     }
+}
+
+/// A version as releases name them ("0.11.0-rc.1"): short, and only the
+/// characters semver uses.
+fn valid_version(v: &str) -> bool {
+    (1..=32).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
 }
 
 /// A push ID as phones make them: 16 to 64 URL-safe base64 characters, as
@@ -392,6 +422,9 @@ pub(crate) enum Reply {
     /// is newer; sent only to a greeting with one, so older members never see
     /// it (#414).
     Digested,
+    /// A request this version doesn't know, from a newer peer: the stream
+    /// ends, the connection stays. Older peers read it as not understood.
+    Unsupported,
 }
 
 /// Control messages written in this process, for `pnpm bench counts`: its test
@@ -423,6 +456,16 @@ pub(crate) async fn read_within<T: DeserializeOwned>(
     recv: &mut RecvStream,
     wait: Duration,
 ) -> Result<T> {
+    parse(&read_body(recv, wait).await?)
+}
+
+/// Reads a message's JSON as `T`.
+pub(crate) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(|_| CoreError::network("control message not understood"))
+}
+
+/// [`read_within`] before parsing: the message's bytes.
+pub(crate) async fn read_body(recv: &mut RecvStream, wait: Duration) -> Result<Vec<u8>> {
     let slow = |_| CoreError::network("control message too slow");
     let mut len = [0u8; 4];
     n0_future::time::timeout(wait, recv.read_exact(&mut len))
@@ -433,7 +476,7 @@ pub(crate) async fn read_within<T: DeserializeOwned>(
     if len > MAX_MESSAGE {
         return Err(CoreError::network("control message too large"));
     }
-    let body = n0_future::time::timeout(BODY_TIMEOUT, async {
+    n0_future::time::timeout(BODY_TIMEOUT, async {
         let mut body = Vec::new();
         while body.len() < len {
             let start = body.len();
@@ -443,8 +486,7 @@ pub(crate) async fn read_within<T: DeserializeOwned>(
         Ok::<_, CoreError>(body)
     })
     .await
-    .map_err(slow)??;
-    serde_json::from_slice(&body).map_err(|_| CoreError::network("control message not understood"))
+    .map_err(slow)?
 }
 
 /// Why a stream or connection to a peer failed, in our own words.
@@ -544,6 +586,8 @@ mod tests {
                 holds_now: false,
                 push: None,
                 receipts: false,
+                protocol: 0,
+                app_version: None,
             })
             .unwrap();
             assert_eq!(serde_json::from_str::<Profile>(&sent).unwrap().kind, kind);
@@ -556,6 +600,34 @@ mod tests {
             "an older peer sends none"
         );
         assert_eq!(kind(r#"{"name":"x","kind":"toaster"}"#), Computer);
+    }
+
+    /// v0.10.0 profiles carry neither field and read as level 0; ours send
+    /// them only when set, and a version that isn't one is dropped.
+    #[test]
+    fn a_profile_names_its_protocol_and_version_only_when_set() {
+        let p: Profile = serde_json::from_str(r#"{"name":"x","seals":true}"#).unwrap();
+        assert_eq!((p.protocol, p.app_version.as_deref()), (0, None));
+        let sent = serde_json::to_string(&p).unwrap();
+        assert!(
+            !sent.contains("protocol") && !sent.contains("app_version"),
+            "{sent}"
+        );
+
+        let newer = Profile {
+            protocol: PROTOCOL_VERSION,
+            app_version: Some("0.11.0-rc.1".into()),
+            ..p
+        };
+        let back: Profile = serde_json::from_str(&serde_json::to_string(&newer).unwrap()).unwrap();
+        assert_eq!(back, newer);
+        let version = |v: &str| {
+            let json = serde_json::json!({ "name": "x", "app_version": v });
+            serde_json::from_value::<Profile>(json).unwrap().app_version
+        };
+        assert_eq!(version("1.2.3+build.4").as_deref(), Some("1.2.3+build.4"));
+        assert_eq!(version("1.0 <script>"), None);
+        assert_eq!(version(&"1".repeat(33)), None);
     }
 
     #[test]

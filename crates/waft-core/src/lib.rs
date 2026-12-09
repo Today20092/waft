@@ -127,9 +127,9 @@ pub(crate) struct Inner {
     /// Tests: the pull of the next retried hand-off fails.
     #[cfg(test)]
     fail_hold_retry: std::sync::atomic::AtomicBool,
-    /// Tests: acts as a recipient from before #321, which signs no receipts.
+    /// Tests: acts as v0.10.0 (protocol 0), which signs no receipts (#321).
     #[cfg(test)]
-    no_receipts: std::sync::atomic::AtomicBool,
+    older: std::sync::atomic::AtomicBool,
     /// Tests: this holder's notices never reach their senders.
     #[cfg(test)]
     mute_notices: std::sync::atomic::AtomicBool,
@@ -197,7 +197,7 @@ impl Core {
             #[cfg(test)]
             fail_hold_retry: Default::default(),
             #[cfg(test)]
-            no_receipts: Default::default(),
+            older: Default::default(),
             #[cfg(test)]
             mute_notices: Default::default(),
             #[cfg(test)]
@@ -820,9 +820,18 @@ impl Inner {
     /// Whether this device signs a receipt for each held send it gets (#321).
     pub(crate) fn signs_receipts(&self) -> bool {
         #[cfg(test)]
-        return !self.no_receipts.load(std::sync::atomic::Ordering::SeqCst);
+        return !self.older.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(test))]
         true
+    }
+
+    /// The `waft/control/1` level this device tells others.
+    fn protocol(&self) -> u16 {
+        #[cfg(test)]
+        if self.older.load(std::sync::atomic::Ordering::SeqCst) {
+            return 0;
+        }
+        wire::PROTOCOL_VERSION
     }
 
     /// What this device tells other devices about itself.
@@ -839,6 +848,8 @@ impl Inner {
             holds_now: holder && settings.hold_for_my_devices && settings.hold_right_away,
             push: None,
             receipts: self.signs_receipts(),
+            protocol: self.protocol(),
+            app_version: Some(env!("CARGO_PKG_VERSION").into()),
         }
     }
 

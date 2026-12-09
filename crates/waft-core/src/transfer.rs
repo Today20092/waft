@@ -1819,7 +1819,8 @@ impl Inner {
     /// arrives (#321). Older senders don't read one, so they get none.
     fn receipt_to_sender(&self, sender: EndpointId, root: &str, for_device: &str) {
         let to = sender.to_string();
-        let reads = (self.contacts.get(&ContactId(to.clone()))).is_some_and(|c| c.receipts);
+        let reads =
+            (self.contacts.get(&ContactId(to.clone()))).is_some_and(|c| c.supports_receipts());
         if let Some(receipt) = self.held_receipt(root, for_device).filter(|_| reads) {
             (self.held).queue_receipt(to, root.to_owned(), for_device.to_owned(), receipt);
         }

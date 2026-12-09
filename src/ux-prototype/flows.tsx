@@ -79,6 +79,8 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	seals: true,
 	holds: false,
 	holdsForContacts: false,
+	protocol: 1,
+	appVersion: null,
 	online: true,
 	lastSeenMs: null,
 	photo: null,

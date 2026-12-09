@@ -20,6 +20,8 @@ const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	seals: true,
 	holds: false,
 	holdsForContacts: false,
+	protocol: 1,
+	appVersion: null,
 	online: true,
 	lastSeenMs: null,
 	photo: null,

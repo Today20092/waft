@@ -41,7 +41,13 @@ pub(crate) async fn serve(inner: Weak<Inner>, conn: Connection) {
 
 async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut recv: RecvStream) {
     // A request starts right away; a stream that stays silent is dropped.
-    let Ok(request) = wire::read::<Request>(&mut recv).await else {
+    let Ok(body) = wire::read_body(&mut recv, wire::START_WAIT).await else {
+        return;
+    };
+    // A newer peer's request this version can't read: said so, so the peer
+    // doesn't wait or retry, and the connection stays up for what it can.
+    let Ok(request) = wire::parse::<Request>(&body) else {
+        let _ = wire::write(&mut send, &Reply::Unsupported).await;
         return;
     };
     match request {

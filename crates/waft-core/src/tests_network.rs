@@ -3332,6 +3332,8 @@ fn profile(name: &str) -> wire::Profile {
         holds_now: false,
         push: None,
         receipts: false,
+        protocol: 0,
+        app_version: None,
     }
 }
 
@@ -5191,6 +5193,8 @@ async fn a_member_from_before_digests_still_syncs_both_ways() {
     }
 }
 
+/// A newer peer's request this version doesn't know is answered
+/// `Unsupported`, and the link carries what both understand (#442).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_from_a_newer_version_leaves_the_link_working() {
     let (a, b) = paired().await;
@@ -5205,10 +5209,8 @@ async fn a_request_from_a_newer_version_leaves_the_link_working() {
     wire::write(&mut send, &serde_json::json!({ "SomethingNew": [1, 2] }))
         .await
         .unwrap();
-    assert!(
-        wire::read::<wire::Reply>(&mut recv).await.is_err(),
-        "dropped"
-    );
+    let reply = wire::read::<wire::Reply>(&mut recv).await;
+    assert!(matches!(reply, Ok(wire::Reply::Unsupported)), "{reply:?}");
 
     // The same link still carries what both understand.
     a.core
@@ -5711,6 +5713,44 @@ async fn a_direct_offer_waiting_for_its_answer_gets_a_copy_that_a_yes_drops() {
     assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);
     a.until(|core| core.outbox().is_empty()).await;
     h.until(|core| core.inner.held.list().is_empty()).await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A v0.9 holder would offer a copy kept beside an open prompt at once,
+/// asking Romeo twice: it gets none, and the direct offer goes on (#442).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_holder_gets_no_copy_beside_a_waiting_offer() {
+    let (mut a, h) = paired().await;
+    // Level 0 and not taking sends right away: v0.9, as far as Alpha can tell.
+    (h.core.inner.older).store(true, std::sync::atomic::Ordering::SeqCst);
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds && c.protocol == 0))
+        .await;
+    let mut r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && c.seals))
+        .await;
+    let to = vec![Recipient::Contact { id: r_id.clone() }];
+    let file = a.file("wait.txt", b"one prompt");
+    let transfer = a.core.send(vec![file], to).await.unwrap().transfer.unwrap();
+    let offer = r.offered().await;
+    let waiting = HandOver::Waiting {
+        transfer: transfer.clone(),
+        contact: r_id.clone(),
+    };
+    let err = a.core.hand_to_holder(waiting).unwrap_err();
+    assert!(err.to_string().contains("older Waft"), "{err}");
+    assert!(a.core.outbox().is_empty(), "no copy queued");
+
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(a.finished(&transfer).await, TransferOutcome::Completed);
+    assert!(h.core.inner.held.list().is_empty(), "never held");
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
@@ -6688,7 +6728,7 @@ async fn an_older_recipients_held_send_closes_on_the_holders_word_marked_unverif
     a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
         .await;
     let mut r = Device::start("Romeo").await;
-    (r.core.inner.no_receipts).store(true, std::sync::atomic::Ordering::SeqCst);
+    (r.core.inner.older).store(true, std::sync::atomic::Ordering::SeqCst);
     pair(&mut a, &r).await;
     let (a_id, r_id) = (a.id(), r.id());
     a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && !c.receipts))
@@ -7244,6 +7284,43 @@ async fn a_holder_copies_once_and_skips_a_full_holder() {
         d.core.shutdown().await;
     }
     drop(r);
+}
+
+/// Holder2 runs v0.10.0, which can't take another holder's copy: Holder1
+/// keeps the only one rather than ask it (#442). Newer, it gets the copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_copies_nothing_to_an_older_holder() {
+    let mut a = Device::start("Alpha").await;
+    let h1 = own_holder(&mut a, "Holder1").await;
+    let h2 = Device::start("Holder2").await;
+    (h2.core.inner.older).store(true, std::sync::atomic::Ordering::SeqCst);
+    pair(&mut a, &h2).await;
+    make_mine(&a, &h2).await;
+    let (a_id, h1_id, h2_id) = (a.id(), h1.id(), h2.id());
+    h1.until(|core| contact_of(core, &h2_id).is_some_and(|c| c.online && c.protocol == 0))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    send_held(&mut a, &r_id, "older.txt", b"kept once").await;
+    a.core.shutdown().await;
+
+    // Holding now, still at level 0.
+    holds(&h2, true, false);
+    h1.until(|core| contact_of(core, &h2_id).is_some_and(|c| c.holds && c.protocol == 0))
+        .await;
+    quiet_for(COPY_QUIET).await;
+    assert!(holds_one(&h1.core, &a_id, &[]), "the only copy");
+    assert!(h2.core.inner.held.list().is_empty(), "never asked");
+
+    (h2.core.inner.older).store(false, std::sync::atomic::Ordering::SeqCst);
+    holds(&h2, true, true);
+    h2.until(|core| holds_one(core, &a_id, &[&h1_id])).await;
+    for d in [a, h1, h2, r] {
+        d.core.shutdown().await;
+    }
 }
 
 /// Cancelled once the copy is made, before the sender heard of it, both

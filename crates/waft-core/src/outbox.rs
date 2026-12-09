@@ -907,7 +907,7 @@ impl Inner {
         let mut unverified = false;
         let outcome = match outcome {
             HeldOutcome::Delivered if proven => outcome,
-            HeldOutcome::Delivered if to.as_ref().is_some_and(|c| c.receipts) => {
+            HeldOutcome::Delivered if to.as_ref().is_some_and(Contact::supports_receipts) => {
                 HeldOutcome::Removed
             }
             HeldOutcome::Delivered => {
@@ -1404,6 +1404,12 @@ impl Inner {
             return Err(CoreError::invalid(format!(
                 "{} runs an older Waft that can't take held sends",
                 to.name
+            )));
+        }
+        if !holder.supports_standby() {
+            return Err(CoreError::invalid(format!(
+                "{} runs an older Waft that can't keep a copy beside a send",
+                holder.name
             )));
         }
         let items = self.history.sources(transfer);
