@@ -569,23 +569,24 @@ impl Transfers {
 
     /// Accepts (into the default place) or declines a pending incoming offer.
     pub(crate) fn respond(&self, id: &TransferId, accept: bool) -> Result<()> {
-        let answer = lock(&self.running)
-            .get_mut(id)
-            .and_then(|r| r.answer.take());
-        let Some(answer) = answer else {
-            match lock(&self.withdrawn).get(id) {
-                Some(true) => return Err(CoreError::invalid("Already delivered")),
-                Some(false) => {
-                    return Err(CoreError::invalid(
-                        "This send was already taken or withdrawn",
-                    ));
-                }
-                None => {}
-            }
-            return Err(CoreError::not_found("offer"));
-        };
-        let _ = answer.send(accept.then(default_sink));
+        let _ = self.take_answer(id)?.send(accept.then(default_sink));
         Ok(())
+    }
+
+    /// Takes the waiting answer for an offer, or says why there is none: both
+    /// ways to accept give the same message for a withdrawn or delivered offer.
+    fn take_answer(&self, id: &TransferId) -> Result<oneshot::Sender<Option<ReceiveSink>>> {
+        if let Some(answer) = lock(&self.running)
+            .get_mut(id)
+            .and_then(|r| r.answer.take())
+        {
+            return Ok(answer);
+        }
+        Err(match lock(&self.withdrawn).get(id) {
+            Some(true) => CoreError::invalid("Already delivered"),
+            Some(false) => CoreError::invalid("This send was already taken or withdrawn"),
+            None => CoreError::not_found("offer"),
+        })
     }
 
     /// Takes back a decline still in its undo window: the offer is asked again.
@@ -601,11 +602,7 @@ impl Transfers {
     /// Accepts an offer into `sink`: a folder chosen for it (tests: the
     /// browser's sink on desktop).
     pub(crate) fn respond_into(&self, id: &TransferId, sink: ReceiveSink) -> Result<()> {
-        let answer = lock(&self.running)
-            .get_mut(id)
-            .and_then(|r| r.answer.take())
-            .ok_or_else(|| CoreError::not_found("offer"))?;
-        let _ = answer.send(Some(sink));
+        let _ = self.take_answer(id)?.send(Some(sink));
         Ok(())
     }
 

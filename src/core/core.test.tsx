@@ -219,6 +219,46 @@ describe('usePrompts', () => {
 		expect(result.current.pair?.id).toBe('b')
 	})
 
+	it('puts a question back when answering it fails, so it can be retried', async () => {
+		const { client, emit } = fakeClient()
+		vi.mocked(client.questions).mockResolvedValue(none)
+		const accept = vi.fn(async () => {
+			throw new Error('That folder cannot be written')
+		})
+		const decline = vi.fn(async () => {
+			throw new Error('offer not found')
+		})
+		Object.assign(client, { acceptOfferInto: accept, respondToOffer: decline })
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		const offer = {
+			id: 't1',
+			from: 'c1',
+			items: [],
+			sender: null,
+			insteadOf: null,
+			dropFolder: null,
+			declined: false,
+		}
+		act(() => emit(questions({ offers: [offer] })))
+		await act(() =>
+			expect(result.current.acceptOfferInto('C:/locked')).rejects.toThrow()
+		)
+		expect(result.current.offer?.id).toBe('t1')
+		// A failed decline isn't left showing as declined.
+		await act(() =>
+			expect(result.current.respondToOffer(false)).rejects.toThrow()
+		)
+		expect(result.current.offer?.declined).toBe(false)
+		// And it can be answered again.
+		await act(() =>
+			expect(result.current.acceptOfferInto('C:/locked')).rejects.toThrow()
+		)
+		expect(accept).toHaveBeenCalledTimes(2)
+	})
+
 	it('holds a decline for Undo, then a second no tells the sender', async () => {
 		const { client, emit } = fakeClient()
 		vi.mocked(client.questions).mockResolvedValue(none)

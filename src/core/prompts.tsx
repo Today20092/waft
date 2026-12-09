@@ -26,6 +26,13 @@ export function usePrompts() {
 	// twice, so a double tap can't reach the next one.
 	const [answered] = useState(() => new Set<string>())
 	const [, rerender] = useReducer((n: number) => n + 1, 0)
+	// A failed call puts the question back, so the user can try again.
+	const undoOnFail = (sent: Promise<null>, undo: () => void) =>
+		sent.catch((error: unknown) => {
+			undo()
+			rerender()
+			throw error
+		})
 	const open = <T,>(list: T[] | undefined, key: (item: T) => string) =>
 		list?.find((item) => !answered.has(key(item)))
 	const answer = <T,>(
@@ -36,7 +43,7 @@ export function usePrompts() {
 		if (!item || answered.has(key(item))) return null
 		answered.add(key(item))
 		rerender()
-		return send(item)
+		return undoOnFail(send(item), () => answered.delete(key(item)))
 	}
 
 	const offerKey = (o: { id: string }) => `offer:${o.id}`
@@ -55,9 +62,13 @@ export function usePrompts() {
 		// The map, not this render's offer: a double tap holds once.
 		if (!offer || (declining.get(offer.id) ?? offer.declined) === declined)
 			return null
-		declining.set(offer.id, declined)
+		const { id } = offer
+		const before = declining.get(id)
+		declining.set(id, declined)
 		rerender()
-		return send(offer.id)
+		return undoOnFail(send(id), () =>
+			before === undefined ? declining.delete(id) : declining.set(id, before)
+		)
 	}
 	const pair = open(questions?.pairRequests, pairKey)
 	const conflict = open(questions?.conflicts, conflictKey)
