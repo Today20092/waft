@@ -123,6 +123,12 @@ pub trait Platform: Send + Sync {
     fn wake(&self, push_id: String) {
         let _ = push_id;
     }
+
+    /// Whether `wake` sends anything; without it a send doesn't wait for a
+    /// wake before a holder takes it (the browser, ADR 0016).
+    fn can_wake(&self) -> bool {
+        false
+    }
 }
 
 /// An item opened for sending.

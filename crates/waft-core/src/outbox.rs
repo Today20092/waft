@@ -1865,21 +1865,41 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
                         )
                 })
         };
-        wakes.retain(waiting);
-        woken.retain(|c, _| waiting(c));
-        for contact in this.contacts.list() {
-            let Some(push_id) = contact.push_id.filter(|_| !contact.blocked) else {
+        // Every offline device of the person that can be woken, not only the
+        // one the send names (#435); none where this device sends no wakes.
+        let contacts = this.contacts.list();
+        let can_wake = this.platform.can_wake();
+        let pushable = |id: &ContactId| {
+            (contacts.iter()).any(|c| &c.id == id && c.push_id.is_some() && !c.blocked)
+        };
+        let wake_reach: HashMap<ContactId, Vec<ContactId>> = (contacts.iter())
+            .filter(|c| can_wake && waiting(&c.id))
+            .map(|c| {
+                let reach = this.person_reach(c).into_iter();
+                let devices = reach.filter(|d| !online.contains(d) && pushable(d));
+                (c.id.clone(), devices.collect::<Vec<_>>())
+            })
+            .filter(|(_, devices)| !devices.is_empty())
+            .collect();
+        let wanted = |c: &ContactId| wake_reach.values().any(|d| d.contains(c));
+        wakes.retain(wanted);
+        woken.retain(|c, _| wanted(c));
+        for contact in &contacts {
+            let Some(push_id) = contact.push_id.clone() else {
                 continue;
             };
-            if waiting(&contact.id) && wakes.take(&contact.id, now, false) {
+            if wanted(&contact.id) && wakes.take(&contact.id, now, false) {
                 wakes.failed(&contact.id, now);
                 this.platform.wake(push_id);
                 woken.entry(contact.id.clone()).or_insert(now);
             }
         }
-        // What each waiting send's row says about the wake (#399).
+        // What each waiting send's row says about the wake (#399): from the
+        // first of the person's devices woken.
         for e in &entries {
-            let stage = match woken.get(&e.contact).filter(|_| waiting(&e.contact)) {
+            let first = (wake_reach.get(&e.contact))
+                .and_then(|devices| devices.iter().filter_map(|d| woken.get(d)).min());
+            let stage = match first {
                 None => WakeStage::None,
                 Some(at) if now < *at + WAKE_WAIT => WakeStage::Waking,
                 Some(_) => WakeStage::NoAnswer,
@@ -1967,7 +1987,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
             // to come online and take the send direct.
             let wakeable = !right_away
                 && !handed
-                && contact.is_some_and(|c| !c.online && c.push_id.is_some())
+                && wake_reach.contains_key(&entry.contact)
                 && !unwoken.contains(&entry.contact);
             if wakeable && !lock(&holds).contains(&entry.id) {
                 lock(&holds).wait_until(&entry.id, now + WAKE_WAIT);

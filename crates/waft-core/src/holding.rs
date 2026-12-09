@@ -57,6 +57,8 @@ const WAKE_FOLLOW_UPS: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(30),
 ];
+/// How long a phone stays awake after a push wake (ADR 0016).
+const WAKE_AWAKE: Duration = Duration::from_secs(120);
 /// The holder's first wake of a held send's device, a minute after it took
 /// the send (the sender woke it just before), doubling to an hour.
 const WAKE_FIRST: Duration = if cfg!(test) {
@@ -645,7 +647,10 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
         lock(&wakes).retain(|key| jobs.iter().any(|(k, ..)| k == key));
         lock(&pushed).retain(|key, _| jobs.iter().any(|(k, ..)| k == key));
         for (key, device, job) in jobs {
-            if offline(&device) || lock(&busy).contains(&key) {
+            // Pushed awake a moment ago: dialled while it is awake, though
+            // presence still has it offline (#435).
+            let awake = (lock(&pushed).get(&key)).is_some_and(|at| now < *at + WAKE_AWAKE);
+            if (offline(&device) && !awake) || lock(&busy).contains(&key) {
                 continue;
             }
             let mut retry_at = lock(&retry);

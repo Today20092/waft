@@ -11,7 +11,12 @@ waft-core = { path = "../waft-core" }
 # Free space for the holding limit (already in the tree through the shell).
 fs4 = "0.13"
 log = "0.4"
+# The push wake's one POST, on the same TLS stack as the desktop shell's.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 serde.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 toml = "1"
 # Only for its `log` feature, so the core's tracing reaches the logger.
@@ -19,6 +24,7 @@ tracing = { version = "0.1", features = ["log"] }
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["net", "io-util"] }
 
 [lints]
 workspace = true

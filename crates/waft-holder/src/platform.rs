@@ -3,12 +3,44 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use waft_core::{CoreError, Notification, Platform, Result};
+
+const WAKE_URL: &str = "https://api.usewaft.app/push/wake";
 
 fn failed(reason: impl ToString) -> CoreError {
     CoreError::Platform {
         reason: reason.to_string(),
+    }
+}
+
+/// Built on webpki roots and ring, as the desktop shell's client is.
+fn client() -> std::result::Result<reqwest::Client, Box<dyn std::error::Error>> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(Duration::from_secs(30))
+        .build()?)
+}
+
+/// Asks the API at `url` to wake the device behind `push_id`; failures are logged.
+async fn post_wake(client: &reqwest::Client, url: &str, push_id: String) {
+    let body = serde_json::json!({ "id": push_id });
+    match client.post(url).json(&body).send().await {
+        Ok(response) if response.status().is_success() => {}
+        // 429 (woken in the last minute) and 404 (push turned off) are expected.
+        Ok(response) => log::info!("push wake: {}", response.status()),
+        Err(err) => log::warn!("push wake not sent: {err}"),
     }
 }
 
@@ -79,6 +111,19 @@ impl Platform for HolderPlatform {
     fn free_space(&self) -> Option<u64> {
         fs4::available_space(&self.held_dir).ok()
     }
+
+    fn can_wake(&self) -> bool {
+        true
+    }
+
+    fn wake(&self, push_id: String) {
+        static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+        let Some(client) = CLIENT.get_or_init(|| client().ok()) else {
+            log::warn!("push wake not sent: no HTTP client");
+            return;
+        };
+        tokio::spawn(post_wake(client, WAKE_URL, push_id));
+    }
 }
 
 #[cfg(test)]
@@ -107,5 +152,30 @@ mod tests {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[tokio::test]
+    async fn a_wake_posts_the_push_id() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/push/wake", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !String::from_utf8_lossy(&request).contains(r#""id":"push-1""#) {
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0, "closed early");
+                request.extend_from_slice(&buf[..n]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        post_wake(&client().unwrap(), &url, "push-1".into()).await;
+        let request = server.await.unwrap();
+        assert!(request.starts_with("POST /push/wake "), "{request}");
     }
 }

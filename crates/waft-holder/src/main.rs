@@ -129,6 +129,7 @@ async fn start(config: &Config) -> Result<Core, String> {
         hold_for_my_devices: Some(true),
         hold_limit_bytes: config.hold_limit_gb.map(|gb| gb.saturating_mul(1 << 30)),
         hold_keep_days: config.hold_keep_days,
+        hold_right_away: Some(config.hold_right_away),
         ..SettingsPatch::default()
     })
     .map_err(err)?;

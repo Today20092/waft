@@ -7785,12 +7785,16 @@ version = "0.10.0"
 dependencies = [
  "fs4",
  "log",
+ "reqwest",
+ "rustls",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "toml",
  "tracing",
  "waft-core",
+ "webpki-roots",
 ]
 
 [[package]]
