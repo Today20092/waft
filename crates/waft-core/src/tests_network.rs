@@ -1533,6 +1533,65 @@ async fn blocking_mid_transfer_cuts_it_off() {
     b.core.shutdown().await;
 }
 
+/// A revoke cuts off the guest's fetch of what it revoked, though nothing
+/// checks each chunk (#412), and leaves its fetch of another send running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoke_cuts_off_only_the_fetch_it_revokes() {
+    use iroh_blobs::api::remote::GetProgressItem;
+    use n0_future::StreamExt;
+    let b = Device::start("Bravo").await;
+    let node = &b.core.inner.node;
+    let mut tags = Vec::new();
+    for seed in [1u8, 2] {
+        let tag = node.store.add_bytes(vec![seed; 64 << 20]).temp_tag().await;
+        tags.push(tag.unwrap());
+    }
+    let (one, two) = (tags[0].hash(), tags[1].hash());
+    let guest = raw_endpoint(vec![]).await;
+    node.guests.invite(one, guest.id());
+    node.guests.invite(two, guest.id());
+    let mine = iroh_blobs::store::mem::MemStore::new();
+    // Each fetch on its own connection, as each receive opens one.
+    let mut fetches = Vec::new();
+    for hash in [one, two] {
+        let conn = guest
+            .connect(node.endpoint.addr(), iroh_blobs::ALPN)
+            .await
+            .unwrap();
+        let content = iroh_blobs::HashAndFormat::raw(hash);
+        let mut fetch = Box::pin(mine.remote().fetch(conn, content).stream());
+        // Under way before the revoke.
+        let first = tokio::time::timeout(WAIT, fetch.next()).await.unwrap();
+        assert!(
+            matches!(first, Some(GetProgressItem::Progress(_))),
+            "{first:?}"
+        );
+        fetches.push(fetch);
+    }
+    node.guests.revoke(one, guest.id());
+    /// Whether the fetch completes.
+    async fn end(mut fetch: impl n0_future::Stream<Item = GetProgressItem> + Unpin) -> bool {
+        loop {
+            match fetch.next().await {
+                Some(GetProgressItem::Progress(_)) => continue,
+                Some(GetProgressItem::Done(_)) => break true,
+                Some(GetProgressItem::Error(_)) | None => break false,
+            }
+        }
+    }
+    let mut fetches = fetches.into_iter();
+    let (cut, kept) = (fetches.next().unwrap(), fetches.next().unwrap());
+    let (cut, kept) = tokio::time::timeout(WAIT, async { tokio::join!(end(cut), end(kept)) })
+        .await
+        .unwrap();
+    assert!(!cut, "the revoked fetch was cut off");
+    assert!(kept, "the other fetch carried on");
+    assert!(mine.blobs().has(two).await.unwrap());
+    assert!(!mine.blobs().has(one).await.unwrap());
+
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_share_works_when_the_relay_never_comes_online() {
     let mut a = Device::start("Alpha").await;

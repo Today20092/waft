@@ -356,8 +356,12 @@ async fn save_in_folder(
         // until its new content is whole.
         let part = Part::beside(&target);
         let part = match (key, first.get(hash)) {
-            // Sealed: decrypted on the way out; the ciphertext waits for GC.
-            (Some(_), _) => decrypt_to(Pieces::new(store, *hash, key, index), part).await?,
+            // Sealed: decrypted on the way out, then the ciphertext goes.
+            (Some(_), _) => {
+                let part = decrypt_to(Pieces::new(store, *hash, key, index), part).await?;
+                leases.retire(store, *hash).await;
+                part
+            }
             (None, Some(&i)) => {
                 let from = saved[i].clone();
                 blocking(part, move |to| {
@@ -490,7 +494,8 @@ async fn copy(pieces: &mut Pieces, sink: &dyn FileSink) -> Result<()> {
 }
 
 /// Writes a sealed blob's plaintext into `part`, decrypting and writing on a
-/// blocking thread; stops early once the receive is cancelled.
+/// blocking thread; stops early once the receive is cancelled. No `sync_all`,
+/// like an unsealed save: it stalled every file of a folder.
 #[cfg(not(target_family = "wasm"))]
 async fn decrypt_to(mut pieces: Pieces, part: Part) -> Result<Part> {
     use std::io::Write;
@@ -505,18 +510,23 @@ async fn decrypt_to(mut pieces: Pieces, part: Part) -> Result<Part> {
             }
             file.write_all(&piece).map_err(CoreError::storage)?;
         }
-        file.sync_all().map_err(CoreError::storage)
+        Ok(())
     })
     .await;
     drop(waiting);
     written
 }
 
-/// A stored blob read a piece at a time, decrypted when the send is sealed.
+/// A stored blob read a piece of about [`super::SINK_CHUNK`] at a time,
+/// decrypted when the send is sealed.
 #[cfg(not(target_family = "wasm"))]
 struct Pieces {
-    reader: iroh_blobs::api::blobs::BlobReader,
-    buf: Vec<u8>,
+    // Not `store.reader`: it reads 1 KiB at a time, about 30 MB/s; whole
+    // chunk groups read about 8x faster (as `seal_blob` does).
+    items: n0_future::boxed::BoxStream<iroh_blobs::api::blobs::EncodedItem>,
+    /// The size the store reports, and the bytes read so far.
+    expected: Option<u64>,
+    read: u64,
     dec: Option<crate::seal::Decryptor>,
 }
 
@@ -528,35 +538,48 @@ impl Pieces {
         key: Option<ContentKey>,
         index: usize,
     ) -> Self {
+        use n0_future::StreamExt;
+        let ranges = iroh_blobs::protocol::ChunkRanges::all();
         Self {
-            reader: store.reader(hash),
-            buf: vec![0; super::SINK_CHUNK],
+            // Fused: the stream panics if asked again after it ends.
+            items: Box::pin(store.export_bao(hash, ranges).stream().fuse()),
+            expected: None,
+            read: 0,
             dec: key.map(|k| crate::seal::Decryptor::new(&k, index as u32)),
         }
     }
 
-    /// The next piece, `None` at the end. Empty pieces are skipped.
+    /// The next piece, `None` at the end. Never empty.
     async fn next(&mut self) -> Result<Option<Vec<u8>>> {
-        use tokio::io::AsyncReadExt;
-        loop {
-            let n = self
-                .reader
-                .read(&mut self.buf)
-                .await
-                .map_err(CoreError::storage)?;
-            let piece = match (n, &mut self.dec) {
-                (0, None) => return Ok(None),
-                (0, Some(_)) => {
-                    let last = self.dec.take().expect("matched Some").finish()?;
-                    return Ok((!last.is_empty()).then_some(last));
+        use iroh_blobs::api::blobs::EncodedItem;
+        use n0_future::StreamExt;
+        let mut piece = Vec::with_capacity(super::SINK_CHUNK);
+        while piece.len() < super::SINK_CHUNK {
+            match self.items.next().await {
+                Some(EncodedItem::Size(n)) => self.expected = Some(n),
+                Some(EncodedItem::Leaf(leaf)) => {
+                    self.read += leaf.data.len() as u64;
+                    match &mut self.dec {
+                        None => piece.extend_from_slice(&leaf.data),
+                        Some(dec) => dec.update_into(&leaf.data, &mut piece)?,
+                    }
                 }
-                (n, None) => self.buf[..n].to_vec(),
-                (n, Some(dec)) => dec.update(&self.buf[..n])?,
-            };
-            if !piece.is_empty() {
-                return Ok(Some(piece));
+                Some(EncodedItem::Parent(_)) => {}
+                Some(EncodedItem::Error(e)) => return Err(CoreError::storage(e)),
+                Some(EncodedItem::Done) | None => {
+                    if self.expected != Some(self.read) {
+                        return Err(CoreError::storage(
+                            "a received file is incomplete in the store",
+                        ));
+                    }
+                    if let Some(dec) = self.dec.take() {
+                        piece.extend(dec.finish()?);
+                    }
+                    break;
+                }
             }
         }
+        Ok((!piece.is_empty()).then_some(piece))
     }
 }
 

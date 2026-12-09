@@ -16,7 +16,7 @@
 //!   served the bytes, and that the signed header names it among the
 //!   recipients, so a recipient can't pass the send on as the sender's.
 
-use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::aead::{Aead, AeadInPlace, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use hkdf::Hkdf;
@@ -320,29 +320,40 @@ impl Encryptor {
 
     /// The ciphertext ready so far.
     pub(crate) fn update(&mut self, data: &[u8]) -> Vec<u8> {
-        self.buf.extend_from_slice(data);
         let mut out = Vec::new();
-        while self.buf.len() > CHUNK {
-            let rest = self.buf.split_off(CHUNK);
-            let chunk = std::mem::replace(&mut self.buf, rest);
-            out.extend(self.seal_chunk(&chunk, false));
-        }
+        self.update_into(data, &mut out);
         out
+    }
+
+    /// Appends the ciphertext ready so far to `out`.
+    pub(crate) fn update_into(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        self.buf.extend_from_slice(data);
+        // A cursor, then one shift of what is left: splitting the buffer at
+        // each chunk copied the rest every time, quadratic in a big piece.
+        let mut at = 0;
+        while self.buf.len() - at > CHUNK {
+            self.seal_into(at..at + CHUNK, false, out);
+            at += CHUNK;
+        }
+        self.buf.drain(..at);
     }
 
     /// The last chunk.
     pub(crate) fn finish(mut self) -> Vec<u8> {
-        let chunk = std::mem::take(&mut self.buf);
-        self.seal_chunk(&chunk, true)
+        let mut out = Vec::with_capacity(self.buf.len() + TAG);
+        self.seal_into(0..self.buf.len(), true, &mut out);
+        out
     }
 
-    fn seal_chunk(&mut self, chunk: &[u8], last: bool) -> Vec<u8> {
-        let sealed = self
+    fn seal_into(&mut self, chunk: std::ops::Range<usize>, last: bool, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(&self.buf[chunk]);
+        let tag = self
             .cipher
-            .encrypt(&chunk_nonce(self.counter, last), chunk)
+            .encrypt_in_place_detached(&chunk_nonce(self.counter, last), b"", &mut out[start..])
             .expect("ChaCha20-Poly1305 encrypts any chunk this size");
+        out.extend_from_slice(&tag);
         self.counter += 1;
-        sealed
     }
 }
 
@@ -371,29 +382,55 @@ impl Decryptor {
 
     /// The plaintext ready so far.
     pub(crate) fn update(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        self.buf.extend_from_slice(data);
         let mut out = Vec::new();
-        while self.buf.len() > CHUNK + TAG {
-            let rest = self.buf.split_off(CHUNK + TAG);
-            let chunk = std::mem::replace(&mut self.buf, rest);
-            out.extend(self.open_chunk(&chunk, false)?);
-        }
+        self.update_into(data, &mut out)?;
         Ok(out)
+    }
+
+    /// Appends the plaintext ready so far to `out`.
+    pub(crate) fn update_into(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        self.buf.extend_from_slice(data);
+        // A cursor, as in `Encryptor::update_into`.
+        let mut at = 0;
+        while self.buf.len() - at > SEALED_CHUNK {
+            self.open_into(at..at + SEALED_CHUNK, false, out)?;
+            at += SEALED_CHUNK;
+        }
+        self.buf.drain(..at);
+        Ok(())
     }
 
     /// The last chunk; fails if the file was cut short.
     pub(crate) fn finish(mut self) -> Result<Vec<u8>> {
-        let chunk = std::mem::take(&mut self.buf);
-        self.open_chunk(&chunk, true)
+        let mut out = Vec::with_capacity(self.buf.len());
+        self.open_into(0..self.buf.len(), true, &mut out)?;
+        Ok(out)
     }
 
-    fn open_chunk(&mut self, chunk: &[u8], last: bool) -> Result<Vec<u8>> {
-        let plain = self
-            .cipher
-            .decrypt(&chunk_nonce(self.counter, last), chunk)
-            .map_err(|_| CoreError::invalid("a received file was changed on the way"))?;
+    fn open_into(
+        &mut self,
+        chunk: std::ops::Range<usize>,
+        last: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let changed = || CoreError::invalid("a received file was changed on the way");
+        let chunk = &self.buf[chunk];
+        let (body, tag) = chunk.split_at(chunk.len().checked_sub(TAG).ok_or_else(changed)?);
+        let start = out.len();
+        out.extend_from_slice(body);
+        let opened = self.cipher.decrypt_in_place_detached(
+            &chunk_nonce(self.counter, last),
+            b"",
+            &mut out[start..],
+            chacha20poly1305::Tag::from_slice(tag),
+        );
+        if opened.is_err() {
+            // Never hand on a changed chunk's bytes.
+            out.truncate(start);
+            return Err(changed());
+        }
         self.counter += 1;
-        Ok(plain)
+        Ok(())
     }
 }
 
@@ -427,12 +464,32 @@ mod tests {
         for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 3 * CHUNK + 7] {
             let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
             // Pieces that cut chunks anywhere, as a stream arrives.
-            for piece in [1000, CHUNK, CHUNK + TAG + 3] {
+            for piece in [1000, CHUNK, CHUNK + TAG + 3, 16 * CHUNK + 5] {
                 let sealed = encrypt(&key, 3, &data, piece);
                 assert_eq!(sealed.len() as u64, sealed_len(len as u64), "len {len}");
                 assert_eq!(decrypt(&key, 3, &sealed, piece + 5).unwrap(), data);
             }
         }
+    }
+
+    /// The stream is ADR 0012's chunks, whatever pieces it is fed in: each
+    /// chunk sealed alone, its counter in the nonce, the last one flagged.
+    #[test]
+    fn the_stream_is_the_chunks_sealed_one_by_one() {
+        let key = new_key();
+        let data: Vec<u8> = (0..2 * CHUNK + 9).map(|i| (i % 249) as u8).collect();
+        let cipher = file_cipher(&key, 4);
+        let chunks: Vec<&[u8]> = data.chunks(CHUNK).collect();
+        let want: Vec<u8> = chunks
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| {
+                let last = i + 1 == chunks.len();
+                cipher.encrypt(&chunk_nonce(i as u64, last), *c).unwrap()
+            })
+            .collect();
+        assert_eq!(encrypt(&key, 4, &data, data.len()), want);
+        assert_eq!(encrypt(&key, 4, &data, 777), want);
     }
 
     #[test]

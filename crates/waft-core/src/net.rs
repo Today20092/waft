@@ -11,6 +11,7 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
+use iroh_blobs::protocol::ERR_PERMISSION;
 use iroh_blobs::provider::events::{
     AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
     ThrottleMode,
@@ -152,7 +153,10 @@ impl Node {
     /// Starts accepting connections: `control` for `waft/control/1`, the blob
     /// store (behind the guest list) for iroh-blobs.
     pub(crate) fn serve(&self, control: impl iroh::protocol::ProtocolHandler) {
-        let blobs = iroh_blobs::BlobsProtocol::new(&self.store, Some(self.guests.clone().sender()));
+        let blobs = Guarded {
+            blobs: iroh_blobs::BlobsProtocol::new(&self.store, Some(self.guests.clone().sender())),
+            guests: self.guests.clone(),
+        };
         let router = Router::builder(self.endpoint.clone())
             .accept(CONTROL_ALPN, control)
             .accept(iroh_blobs::ALPN, blobs)
@@ -402,8 +406,9 @@ pub(crate) async fn watch_route(
 }
 
 /// Who may fetch what from the device's blob store: an invite per (transfer
-/// root, guest). Checked when a connection opens, on every request, and on
-/// every chunk, so a revoked guest is cut off mid-transfer.
+/// root, guest). Checked when a connection opens and on every request; a
+/// revoke closes the connections still fetching what it revoked, so a revoked
+/// guest is cut off mid-transfer without a check on every chunk.
 #[derive(Default)]
 pub(crate) struct Guests {
     inner: Mutex<GuestState>,
@@ -415,6 +420,9 @@ struct GuestState {
     /// a new request may start.
     invites: HashMap<(Hash, EndpointId), (usize, Instant)>,
     conns: HashMap<u64, EndpointId>,
+    /// Every open blob connection, so a revoke can close one.
+    handles: HashMap<u64, Connection>,
+    /// Requests still being served.
     requests: HashMap<(u64, u64), Hash>,
 }
 
@@ -447,13 +455,14 @@ impl Guests {
                 state.invites.remove(&(root, guest));
             }
         }
+        state.cut_revoked();
     }
 
     /// Drops `guest` from every invite (block, forget).
     pub(crate) fn revoke_everywhere(&self, guest: EndpointId) {
-        lock(&self.inner)
-            .invites
-            .retain(|(_, invited), _| *invited != guest);
+        let mut state = lock(&self.inner);
+        state.invites.retain(|(_, invited), _| *invited != guest);
+        state.cut_revoked();
     }
 
     fn check(&self, msg: &ProviderMessage) -> Option<std::result::Result<(), AbortReason>> {
@@ -484,11 +493,6 @@ impl Guests {
                 }
                 ok
             }
-            ProviderMessage::Throttle(msg) => {
-                let hash = state.requests.get(&(msg.connection_id, msg.request_id));
-                hash.copied()
-                    .is_some_and(|hash| state.admits(msg.connection_id, hash))
-            }
             _ => false,
         };
         Some(if allowed {
@@ -498,8 +502,8 @@ impl Guests {
         })
     }
 
-    /// An [`EventSender`] that asks this guest list about every connection,
-    /// request and chunk. Pattern from iroh-blobs' `examples/limit.rs` (MIT/Apache-2.0).
+    /// An [`EventSender`] that asks this guest list about every connection
+    /// and request. Pattern from iroh-blobs' `examples/limit.rs` (MIT/Apache-2.0).
     fn sender(self: Arc<Self>) -> EventSender {
         let mask = EventMask {
             connected: ConnectMode::Intercept,
@@ -508,7 +512,8 @@ impl Guests {
             push: RequestMode::Disabled,
             // Refused in `check`: it would tell anyone which blobs this device has.
             observe: ObserveMode::Intercept,
-            throttle: ThrottleMode::Intercept,
+            // A per-chunk check cost a cross-task round trip every 16 KiB (#412).
+            throttle: ThrottleMode::None,
         };
         let (tx, mut rx) = EventSender::channel(64, mask);
         n0_future::task::spawn(async move {
@@ -519,10 +524,15 @@ impl Guests {
                         m.tx.send(v).await.ok();
                     }
                     (ProviderMessage::GetRequestReceived(m), Some(v)) => {
+                        let key = (m.connection_id, m.request_id);
+                        let mut updates = m.rx;
                         m.tx.send(v).await.ok();
-                    }
-                    (ProviderMessage::Throttle(m), Some(v)) => {
-                        m.tx.send(v).await.ok();
+                        // The updates end with the request: forget it then.
+                        let guests = self.clone();
+                        n0_future::task::spawn(async move {
+                            while let Ok(Some(_)) = updates.recv().await {}
+                            lock(&guests.inner).requests.remove(&key);
+                        });
                     }
                     (ProviderMessage::ObserveRequestReceived(m), Some(v)) => {
                         m.tx.send(v).await.ok();
@@ -555,6 +565,50 @@ impl GuestState {
             return false;
         };
         self.invites.contains_key(&(hash, *id))
+    }
+
+    /// Closes every connection still serving a request it no longer admits.
+    /// Receives each open their own connection, so other sends to the same
+    /// guest carry on.
+    fn cut_revoked(&self) {
+        for (&(conn, _), &hash) in &self.requests {
+            if !self.admits(conn, hash)
+                && let Some(handle) = self.handles.get(&conn)
+            {
+                handle.close(ERR_PERMISSION, b"revoked");
+            }
+        }
+    }
+}
+
+/// The blob store behind the guest list, which keeps each connection's handle
+/// while it is open so a revoke can close it.
+#[derive(Debug, Clone)]
+struct Guarded {
+    blobs: iroh_blobs::BlobsProtocol,
+    guests: Arc<Guests>,
+}
+
+impl iroh::protocol::ProtocolHandler for Guarded {
+    async fn accept(
+        &self,
+        conn: Connection,
+    ) -> std::result::Result<(), iroh::protocol::AcceptError> {
+        let id = conn.stable_id() as u64;
+        lock(&self.guests.inner).handles.insert(id, conn.clone());
+        let res = self.blobs.accept(conn).await;
+        lock(&self.guests.inner).handles.remove(&id);
+        res
+    }
+
+    async fn shutdown(&self) {
+        self.blobs.shutdown().await;
+    }
+}
+
+impl std::fmt::Debug for Guests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Guests")
     }
 }
 
