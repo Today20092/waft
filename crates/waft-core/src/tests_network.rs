@@ -6339,6 +6339,12 @@ async fn a_take_it_here_prompt_goes_once_delivered_elsewhere() {
     .expect("the prompt is withdrawn");
     let late = laptop.core.respond_to_offer(&offer.id, true).unwrap_err();
     assert!(late.to_string().contains("Already delivered"), "{late}");
+    // Accepting into a folder hears the same, not "offer not found" (#356).
+    let into = laptop
+        .core
+        .accept_offer_into(&offer.id, "C:/anywhere".into())
+        .unwrap_err();
+    assert_eq!(into.to_string(), late.to_string());
     for d in [a, h, laptop, phone] {
         d.core.shutdown().await;
     }
