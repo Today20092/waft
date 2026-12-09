@@ -172,6 +172,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # scripts/flaky-issues.mjs files FLAKY tests on main.
+      issues: write
     env:
       # Rust's bundled lld links faster than MSVC's link.exe (Windows only).
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
@@ -198,6 +202,13 @@ jobs:
       # .config/nextest.toml: a failing test gets two more tries and shows as FLAKY.
       - name: Tests (core, holder, shell)
         run: cargo nextest run -p waft-core -p waft-holder -p waft --profile ci
+      - name: File an issue for each FLAKY test (main only)
+        if: always() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OS: ${{ runner.os }}
+        run: node scripts/flaky-issues.mjs target/nextest/ci/junit.xml
       - name: Connection counts (bench/budgets.json)
         if: runner.os == 'Linux'
         run: node scripts/bench.mjs counts

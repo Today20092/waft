@@ -14,6 +14,45 @@ use crate::*;
 
 const WAIT: Duration = Duration::from_secs(60);
 
+// Fixed sleeps make tests flaky: on a busy CI runner "1 s is enough" stops
+// being true. To wait for something to happen, use `Device::until` (state) or
+// `Device::wait` (an event). Sleep only through these three, which say why,
+// and `no_bare_sleeps` keeps it so.
+
+/// The gap between checks in a polling loop that has its own timeout.
+async fn poll_gap(d: Duration) {
+    nap(d).await;
+}
+
+/// Proves something does *not* happen within `d`: it can only pass wrongly,
+/// never fail wrongly.
+async fn quiet_for(d: Duration) {
+    nap(d).await;
+}
+
+/// Pacing that is part of the scenario: a person's delay, a slow write, a
+/// timer window the test must span. Never use it to wait for a result.
+async fn pause(d: Duration) {
+    nap(d).await;
+}
+
+async fn nap(d: Duration) {
+    tokio::time::sleep(d).await;
+}
+
+#[test]
+fn no_bare_sleeps() {
+    let needle = concat!("time::", "sleep");
+    let bare = include_str!("tests_network.rs").matches(needle).count();
+    assert_eq!(
+        bare, 1,
+        "tests_network.rs calls {needle} outside `nap`. To wait for something to \
+         happen, use Device::until or Device::wait; a fixed sleep turns flaky on a \
+         busy runner. Only to prove nothing happens, or to pace the scenario, use \
+         quiet_for or pause."
+    );
+}
+
 pub(crate) struct TestPlatform {
     name: String,
     kind: DeviceKind,
@@ -403,8 +442,44 @@ impl Device {
     }
 
     /// Waits for the first event `pick` returns something for.
-    pub(crate) async fn wait<T>(&mut self, pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
-        next_event(&mut self.events, pick).await
+    #[track_caller]
+    pub(crate) fn wait<'a, T: 'a>(
+        &'a mut self,
+        pick: impl FnMut(&CoreEvent) -> Option<T> + 'a,
+    ) -> impl std::future::Future<Output = T> + 'a {
+        let at = std::panic::Location::caller();
+        async move {
+            match try_next_event(&mut self.events, pick).await {
+                Ok(found) => found,
+                Err(seen) => panic!(
+                    "event in time, waited at {at}\nevents seen meanwhile:\n{seen}\n{}",
+                    self.state()
+                ),
+            }
+        }
+    }
+
+    /// What a timed-out wait prints, so a flaky failure says where it stood.
+    fn state(&self) -> String {
+        let core = &self.core;
+        let short = |v: String| v.chars().take(4000).collect::<String>();
+        format!(
+            "{} at the timeout:\n  transfers: {}\n  outbox: {}\n  contacts: {}\n  history (newest 3): {}",
+            self.platform.name,
+            short(format!("{:?}", core.transfers())),
+            short(format!("{:?}", core.outbox())),
+            short(format!(
+                "{:?}",
+                core.contacts()
+                    .iter()
+                    .map(|c| (&c.name, c.online, c.holds))
+                    .collect::<Vec<_>>()
+            )),
+            short(format!(
+                "{:?}",
+                core.history().into_iter().take(3).collect::<Vec<_>>()
+            )),
+        )
     }
 
     pub(crate) async fn finished(&mut self, id: &TransferId) -> TransferOutcome {
@@ -430,11 +505,11 @@ impl Device {
         async move {
             let waited = tokio::time::timeout(WAIT, async {
                 while !check(&self.core) {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    poll_gap(Duration::from_millis(50)).await;
                 }
             });
             if waited.await.is_err() {
-                panic!("state in time, waited at {at}");
+                panic!("state in time, waited at {at}\n{}", self.state());
             }
         }
     }
@@ -560,23 +635,47 @@ impl Device {
 
 async fn next_event<T>(
     events: &mut broadcast::Receiver<CoreEvent>,
-    mut pick: impl FnMut(&CoreEvent) -> Option<T>,
+    pick: impl FnMut(&CoreEvent) -> Option<T>,
 ) -> T {
-    tokio::time::timeout(WAIT, async {
+    match try_next_event(events, pick).await {
+        Ok(found) => found,
+        Err(seen) => panic!("event in time; events seen meanwhile:\n{seen}"),
+    }
+}
+
+/// The first event `pick` returns something for, or, after [`WAIT`], the
+/// events that went by instead (the last 30, each cut short).
+async fn try_next_event<T>(
+    events: &mut broadcast::Receiver<CoreEvent>,
+    mut pick: impl FnMut(&CoreEvent) -> Option<T>,
+) -> Result<T, String> {
+    let mut seen = std::collections::VecDeque::new();
+    let found = tokio::time::timeout(WAIT, async {
         loop {
             match events.recv().await {
                 Ok(event) => {
                     if let Some(found) = pick(&event) {
                         return found;
                     }
+                    if seen.len() == 30 {
+                        seen.pop_front();
+                    }
+                    seen.push_back(format!("{event:?}").chars().take(300).collect::<String>());
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    seen.push_back(format!("({n} lagged)"))
+                }
                 Err(e) => panic!("events closed: {e}"),
             }
         }
     })
-    .await
-    .expect("event in time")
+    .await;
+    found.map_err(|_| {
+        seen.iter()
+            .map(|e| format!("  {e}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
@@ -851,7 +950,7 @@ async fn pairing_by_short_code_works_without_a_relay() {
     // Other software on a LAN sends mDNS packets over 1472 bytes. Windows
     // reports one as a receive error, which must not end discovery. Sent before
     // the invite exists, so the joiner can't have found its host already.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    pause(Duration::from_secs(1)).await;
     let other = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
     other.set_multicast_ttl_v4(0).unwrap(); // stays on this machine
     other.send_to(&[0; 4000], "224.0.0.251:5353").unwrap();
@@ -867,7 +966,7 @@ async fn pairing_by_short_code_works_without_a_relay() {
             core.respond_to_pair_request(&request.id, true).unwrap();
             codes.push(request.code.expect("a verification code"));
             // The joiner's person reads the code a moment after the host's.
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            pause(Duration::from_secs(2)).await;
         }
         assert_eq!(codes[0], codes[1], "both sides show the same code");
     };
@@ -895,7 +994,7 @@ async fn a_waiting_offer_keeps_its_list_of_files_from_the_gc() {
     let offer = a.offered().await;
     // Several inbox sweeps pass while the offer waits (it used to fail with
     // "encode error" once one deleted the listing).
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    pause(Duration::from_secs(2)).await;
     a.core.respond_to_offer(&offer.id, true).unwrap();
     assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
@@ -1778,7 +1877,7 @@ async fn a_dropped_link_reconnects_at_once() {
             if relinked && back(&a.core, &b_id) && back(&b.core, &a_id) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            poll_gap(Duration::from_millis(50)).await;
         }
     })
     .await
@@ -2531,12 +2630,12 @@ async fn an_offline_contact_with_a_push_id_is_woken_once_per_window() {
     let woken = || b.platform.wakes.lock().unwrap().clone();
     tokio::time::timeout(WAIT, async {
         while woken().is_empty() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            poll_gap(Duration::from_millis(50)).await;
         }
     })
     .await
     .expect("a wake in time");
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    quiet_for(Duration::from_secs(3)).await;
     assert_eq!(woken(), vec![PUSH.to_string()], "one wake per window");
 
     // Turning Wake by push off tells Contacts: the ID is gone once it reconnects.
@@ -3030,7 +3129,7 @@ async fn with_a_willing_host<T>(
                 }
             }
             joined = &mut joining => return (joined, asked),
-            () = tokio::time::sleep(WAIT) => panic!("pairing neither finished nor failed"),
+            () = pause(WAIT) => panic!("pairing neither finished nor failed"),
         }
     }
 }
@@ -3228,7 +3327,7 @@ async fn a_device_that_runs_two_exchanges_shows_each_side_a_different_code() {
             .await
             .unwrap();
         // Both users are being asked now; keep the connections up.
-        tokio::time::sleep(WAIT).await;
+        pause(WAIT).await;
         drop((near, far));
     });
 
@@ -4596,7 +4695,7 @@ async fn a_device_that_was_off_catches_up_and_a_removed_one_stops_hearing() {
     let b = Device::open(platform, storage).await;
     b.until(|core| sara_on(core, &s_id, |c| c.name == "Sister"))
         .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    quiet_for(Duration::from_millis(500)).await;
     assert!(sara_on(&a.core, &s_id, |c| c.name == "Sister"));
     // Its old copy of a forgotten contact doesn't bring it back.
     b.until(|core| contact_of(core, &t_id).is_none()).await;
@@ -4945,7 +5044,7 @@ async fn a_phone_that_can_be_woken_gets_a_while_before_my_holder_takes_it() {
     a.until(|core| note_of(core).as_deref() == Some("Waking Romeo…"))
         .await;
     assert_eq!(a.platform.wakes.lock().unwrap()[0], ROMEO_PUSH);
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    quiet_for(Duration::from_secs(1)).await;
     assert_eq!(
         a.core.outbox()[0].state,
         OutboxState::Queued,
@@ -5053,7 +5152,7 @@ async fn held_alongside(a: &Device, transfer: &TransferId) -> OutboxEntry {
             if let Some(entry) = held(&a.core) {
                 return entry;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            poll_gap(Duration::from_millis(50)).await;
         }
     })
     .await;
@@ -5361,7 +5460,7 @@ async fn a_lost_done_then_a_delivery_retry_still_delivers_once() {
     ai.outbox
         .set_state(&entry.id, OutboxState::Delivering { transfer });
     ai.outbox.wake.notify_one();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    pause(Duration::from_secs(1)).await;
     ai.outbox.set_state(&entry.id, OutboxState::Queued);
 
     let got = r.incoming().await;
@@ -5369,7 +5468,7 @@ async fn a_lost_done_then_a_delivery_retry_still_delivers_once() {
     assert_eq!(r.downloaded("again.txt"), body);
     // Sealed again, a second offer would wait on a name conflict and never end.
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    quiet_for(Duration::from_secs(2)).await;
     assert_eq!(received(&r), 1, "delivered twice");
     for d in [a, h, r] {
         d.core.shutdown().await;
@@ -5415,7 +5514,7 @@ async fn with_no_willing_holder_an_unreachable_send_stays_queued() {
     a.until(|core| core.inner.outbox.unreachable(&entry.id))
         .await;
     // Long enough for the holding loop to look (HOLD_TICK, HOLD_RETRY: 5 s).
-    tokio::time::sleep(Duration::from_secs(11)).await;
+    quiet_for(Duration::from_secs(11)).await;
     let [entry] = &a.core.outbox()[..] else {
         panic!("one entry: {:?}", a.core.outbox())
     };
@@ -5619,7 +5718,7 @@ async fn a_held_offer_at_startup_leaves_no_cancelled_rows() {
     let b = b.restart().await;
     b.until(|core| !core.questions().offers.is_empty()).await;
     // Long enough for holders to retry (HOLD_TICK) while the question waits.
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    quiet_for(Duration::from_secs(12)).await;
     let cancelled = |core: &Core| {
         core.history()
             .iter()
@@ -5884,7 +5983,7 @@ async fn a_holder_refuses_strangers_switched_off_groups_and_sends_that_dont_fit(
                     {
                         return answer;
                     }
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    poll_gap(Duration::from_millis(200)).await;
                 }
             })
             .await
@@ -6137,7 +6236,7 @@ async fn a_lost_done_reply_still_holds_and_delivers_once() {
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("lost.txt"), body);
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    quiet_for(Duration::from_secs(2)).await;
     assert_eq!(received(&r), 1, "delivered twice");
     for d in [a, h, r] {
         d.core.shutdown().await;
@@ -6394,7 +6493,7 @@ async fn ci_serves_a_link_to_the_simulator() {
         .await;
     let (_, ticket) = url.rsplit_once("receive#").unwrap();
     std::fs::write(out, format!("waft://receive#{ticket}")).unwrap();
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    pause(Duration::from_secs(600)).await;
 }
 
 /// The laptop's prompt for a send held for my phone; nobody answers it.
@@ -6565,8 +6664,10 @@ async fn drop_folder(b: &Device, to: &ContactId) -> PathBuf {
         .core
         .add_drop_folder(to, dir.to_string_lossy().into_owned())
         .unwrap();
+    // Watching once its starting record is kept: files saved from now on go.
+    b.until(|core| core.inner.drop_folders.sent(&folder.id).is_some())
+        .await;
     assert_eq!(b.core.drop_folders(), vec![folder]);
-    tokio::time::sleep(Duration::from_secs(1)).await;
     dir
 }
 
@@ -6589,7 +6690,7 @@ async fn a_drop_folder_sends_each_settled_file_once_and_survives_a_restart() {
     for _ in 0..6 {
         std::io::Write::write_all(&mut slow, &[7u8; 1000]).unwrap();
         slow.sync_all().unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        pause(Duration::from_millis(300)).await;
     }
     drop(slow);
     let got = a.incoming().await;
@@ -6599,14 +6700,14 @@ async fn a_drop_folder_sends_each_settled_file_once_and_survives_a_restart() {
     // Still watched after a restart.
     let b = b.restart().await;
     assert_eq!(b.core.drop_folders().len(), 1);
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Written before or after the watcher's first look, it is new to the kept record.
     std::fs::write(dir.join("after.txt"), b"after the restart").unwrap();
     let got = a.incoming().await;
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("after.txt"), b"after the restart");
 
     // Each once; the file already there isn't sent.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    quiet_for(Duration::from_secs(2)).await;
     assert_eq!(received_names(&a), ["after.txt", "scan.txt", "slow.bin"]);
 
     // Removed: later files stay put.
@@ -6614,7 +6715,7 @@ async fn a_drop_folder_sends_each_settled_file_once_and_survives_a_restart() {
     b.core.remove_drop_folder(&id).unwrap();
     assert!(b.core.drop_folders().is_empty());
     std::fs::write(dir.join("unsent.txt"), b"not watched").unwrap();
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    quiet_for(Duration::from_secs(2)).await;
     assert_eq!(received_names(&a).len(), 3);
 
     a.core.shutdown().await;
@@ -6657,7 +6758,7 @@ async fn a_drop_folder_catches_up_after_a_restart_and_never_sends_twice() {
     // Renamed: the receiver has its bytes, so they don't go again.
     std::fs::rename(dir.join("while-closed.txt"), dir.join("renamed.txt")).unwrap();
     // Rescans with nothing new send nothing.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    quiet_for(Duration::from_secs(3)).await;
     assert_eq!(
         received_names(&a),
         ["sent.txt", "sent.txt", "while-closed.txt"]
@@ -6677,7 +6778,7 @@ async fn a_drop_folder_file_whose_send_fails_goes_on_a_later_scan() {
     // Blocked on the sender's side: the send can't start or queue.
     b.core.set_contact_blocked(&a_id, true).unwrap();
     std::fs::write(dir.join("retry.txt"), b"not lost").unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    quiet_for(Duration::from_secs(3)).await;
     assert!(received_names(&a).is_empty());
     assert!(b.core.outbox().is_empty());
 
@@ -6734,7 +6835,7 @@ async fn an_unsent_drop_folder_file_never_leaves_and_goes_once_edited() {
     assert!(b.core.drop_folder_pending().is_empty());
 
     // It never leaves, it stays in the folder, and later scans skip it.
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    quiet_for(Duration::from_secs(4)).await;
     assert!(received_names(&a).is_empty());
     assert!(b.core.outbox().is_empty());
     assert_eq!(std::fs::read(dir.join("oops.txt")).unwrap(), b"wrong file");
@@ -6761,14 +6862,14 @@ async fn a_paused_drop_folder_sends_nothing_then_the_files_saved_meanwhile_go_on
     assert!(folder.paused && !folder.declined, "told apart from a no");
     std::fs::write(dir.join("one.txt"), b"one").unwrap();
     std::fs::write(dir.join("two.txt"), b"two").unwrap();
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    quiet_for(Duration::from_secs(4)).await;
     assert!(received_names(&a).is_empty());
     assert!(b.core.drop_folder_pending().is_empty());
 
     b.core.set_drop_folder_paused(&id, false).unwrap();
     let got = a.incoming().await;
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    quiet_for(Duration::from_secs(4)).await;
     assert_eq!(received_names(&a), ["one.txt", "two.txt"]);
 
     a.core.shutdown().await;
@@ -6786,17 +6887,17 @@ async fn a_file_waiting_when_its_folder_pauses_can_still_be_unsent_after_resumin
     b.until(|core| !core.drop_folder_pending().is_empty()).await;
     b.core.set_drop_folder_paused(&id, true).unwrap();
     // Paused for longer than the unsend delay.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    pause(Duration::from_secs(3)).await;
 
     b.core.set_drop_folder_paused(&id, false).unwrap();
     // Past a watcher tick: its delay starts again, so it hasn't gone yet.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    quiet_for(Duration::from_millis(500)).await;
     let pending = b.core.drop_folder_pending();
     assert_eq!(pending.len(), 1, "still waiting after resume");
     b.core
         .unsend_drop_file(&pending[0].folder, &pending[0].path)
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    quiet_for(Duration::from_secs(3)).await;
     assert!(received_names(&a).is_empty());
 
     a.core.shutdown().await;
@@ -6821,7 +6922,9 @@ async fn an_empty_drop_folder_without_a_record_still_catches_up_after_restarts()
     storage.save("drop_folders_sent", "{}").unwrap();
     // The watcher builds a starting record from the empty folder and keeps it.
     let b = Device::open(platform, storage).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let id = b.core.drop_folders()[0].id.clone();
+    b.until(|core| core.inner.drop_folders.sent(&id).is_some())
+        .await;
     let Device {
         core,
         platform,
@@ -7051,7 +7154,7 @@ async fn declining_a_drop_folder_pauses_it_and_one_off_sends_still_ask() {
 
     // Paused: a file saved now waits, and a one-off send is asked as usual.
     std::fs::write(dir.join("two.txt"), b"second").unwrap();
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    pause(Duration::from_secs(2)).await;
     let item = b.file("once.txt", b"one-off");
     b.core
         .send_one(vec![item], Recipient::Contact { id: a.id() })
@@ -7068,7 +7171,7 @@ async fn declining_a_drop_folder_pauses_it_and_one_off_sends_still_ask() {
         .enqueue(a.id(), vec![item], Some(id.clone()))
         .unwrap();
     (b.core.inner.events).emit(CoreEvent::Contacts(b.core.contacts()));
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    quiet_for(Duration::from_secs(2)).await;
     assert_eq!(b.core.outbox()[0].state, OutboxState::Queued);
 
     // Tried again: what was saved meanwhile goes, and it asks again.
@@ -7174,7 +7277,7 @@ async fn bench_counts() {
     // let it go quiet, so its replies count here and not in the send.
     loop {
         let before = wire::WRITES.load(Relaxed);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        poll_gap(Duration::from_millis(300)).await;
         if wire::WRITES.load(Relaxed) == before {
             break;
         }
@@ -7251,7 +7354,7 @@ async fn bench_timings() {
                     .push(ms(started));
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            poll_gap(Duration::from_millis(10)).await;
         }
 
         let started = Instant::now();
@@ -7345,7 +7448,7 @@ async fn contacts_find_each_other_through_the_dht_while_dns_is_down() {
     let alpha = a.core.inner.node.endpoint.id();
     tokio::time::timeout(WAIT, async {
         while net.on_dht(alpha).await.is_none() {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            poll_gap(Duration::from_millis(200)).await;
         }
     })
     .await
