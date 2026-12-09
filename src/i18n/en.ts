@@ -194,6 +194,8 @@ export const en = {
 	'incomingRequest.insteadOf':
 		'A send for {device} is waiting. Take it here instead?',
 	'incomingRequest.leaveIt': 'Leave it',
+	'incomingRequest.left': 'Left for {device}',
+	'incomingRequest.leftNote': 'It keeps waiting for {device}.',
 	'incomingRequest.takeHere': 'Take it here',
 	'incomingRequest.dropFolderTitle':
 		'{name} wants to keep sending you files from {folder}',
@@ -250,6 +252,7 @@ export const en = {
 	'handOver.more': '{count} more',
 	'handOver.copying': 'Copying to {holder}… {percent}%',
 	'handOver.held': 'Held on {holder} · you can close Waft',
+	'handOver.heldTwice': 'Held on {holder} and {other} · you can close Waft',
 	'outboxScreen.sendingSoon': 'Sending now',
 	'outboxScreen.stale': 'Waited a week. Still send?',
 	'outboxScreen.keepTrying': 'Keep trying',
@@ -258,6 +261,10 @@ export const en = {
 	'outboxScreen.discardHeld':
 		"{name} hasn't got it yet. Discard and {holder} deletes its copy, also if it's offline now.",
 	'outboxScreen.discardSending': 'It is sending now. Discard stops it.',
+	'outboxScreen.discardCopying':
+		"{name} hasn't got it yet. Discard stops copying it to {holder}.",
+	'outboxScreen.discardGone':
+		'Discard it, then send the files again from where they are now.',
 	'outboxScreen.held': 'Held on {holder}: delivers when {name} is online',
 	'outboxScreen.heldTwice':
 		'Held on {holder} and {other}: delivers when {name} is online',
@@ -295,7 +302,7 @@ export const en = {
 	'contacts.isMyDeviceHint':
 		'Both devices confirm. Your devices stay in step and your contacts see them.',
 	'contacts.myDeviceWaiting':
-		'Waiting for {name}. Open Waft there and tap It’s mine. Turn off to cancel.',
+		'Waiting for {name} to confirm it’s yours. Turn off to cancel.',
 	'contacts.myDeviceAsked': '{name} says it’s your device. Turn on to confirm.',
 	'dropFolder.title': 'Drop folder',
 	'dropFolder.hint':
@@ -356,6 +363,7 @@ export const en = {
 	'devices.route.cancel': 'Cancel send',
 	'devices.route.close': 'Close route',
 	'devices.holdsSends': 'Holds sends while devices are off',
+	'devices.waitingHere': 'This device holds a send for it until it’s online',
 	'devices.count': { one: '{count} device', other: '{count} devices' },
 	'devices.askTitle': '{name} says it’s your device',
 	'devices.askBody':
@@ -485,7 +493,9 @@ export const en = {
 		"They won't be able to send you files or see this device. You can unblock them from Contacts.",
 	'contacts.removeTitle': 'Remove {name}?',
 	'contacts.removeBody':
-		'Your nickname, favourite and settings for them are lost. To add them again, both devices must pair again.',
+		'They’re removed from your other devices too, with your nickname, favourite and settings for them. To add them again, both devices must pair again.',
+	'contacts.removeMineBody':
+		'It leaves My devices on all your devices, and its settings here are lost. To add it again, both devices must pair again.',
 	'contacts.blockedToast': '{name} blocked',
 	'contacts.unblockedToast': '{name} unblocked',
 	'contacts.sendTo': 'Send to {name}',
@@ -648,6 +658,9 @@ export const en = {
 		'Holding is off. Sends wait on the device that sent them.',
 	'holding.limit': 'Storage limit',
 	'holding.limitHint': 'Shared by everyone. 1 GB up to {max} GB free.',
+	'holding.limitHintUnknown': 'Shared by everyone. 1 GB or more.',
+	'holding.limitHintFull':
+		'Less than 1 GB is free on this disk, so new sends may not fit.',
 	'holding.keepFor': 'Keep for',
 	'holding.keepForHint': '1 to 30 days',
 	'holding.folder': 'Kept in',

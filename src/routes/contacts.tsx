@@ -11,6 +11,7 @@ import {
 	DropFolderSection,
 } from '@/components/sections/DropFolderSection'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
+import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
@@ -78,9 +79,14 @@ export function ContactsPage({
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
 
+	// A "this is my device" ask stays on its row after its toast is gone.
+	const asks = (d: Contact) => d.myDeviceRequest === 'received' && !d.blocked
 	const row = (d: Contact): ContactRow => ({
 		contact: toFace(d),
-		status: presenceLabel(d, t),
+		status: asks(d)
+			? t('devices.askTitle', { name: d.name })
+			: presenceLabel(d, t),
+		tone: asks(d) ? 'warning' : undefined,
 		onClick: () => setOpenId(d.id),
 	})
 
@@ -330,6 +336,24 @@ export function ContactDetailPage({
 						: presenceLabel(device, t)}
 				</div>
 			</div>
+			{device.myDeviceRequest === 'received' && !device.blocked && (
+				<StatusNotice
+					tone="info"
+					title={t('devices.askTitle', { name: name_ })}
+				>
+					<div className="flex flex-col gap-2">
+						{t('devices.askBody')}
+						<div className="flex gap-2">
+							<Button size="sm" onClick={() => setMine(true)}>
+								{t('devices.confirm')}
+							</Button>
+							<Button size="sm" variant="ghost" onClick={() => setMine(false)}>
+								{t('devices.decline')}
+							</Button>
+						</div>
+					</div>
+				</StatusNotice>
+			)}
 			{editing ? (
 				<div className="flex flex-col gap-2">
 					<form
@@ -421,6 +445,8 @@ export function ContactDetailPage({
 									? t('contacts.myDeviceAsked', { name: device.name })
 									: t('contacts.isMyDeviceHint'),
 						on: isMine || device.myDeviceRequest === 'sent',
+						// A blocked device can't answer, so it can't confirm either.
+						disabled: device.blocked,
 						onChange: (on) => setMine(on),
 					},
 				]}
@@ -495,7 +521,7 @@ export function ContactDetailPage({
 				open={confirmRemove}
 				onOpenChange={setConfirmRemove}
 				title={t('contacts.removeTitle', { name: device.name })}
-				body={t('contacts.removeBody')}
+				body={t(isMine ? 'contacts.removeMineBody' : 'contacts.removeBody')}
 				action={t('contacts.remove')}
 				onConfirm={() => void remove()}
 			/>

@@ -22,9 +22,11 @@ import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
+	FILES_GONE,
 	HandButton,
 	handHint,
 	handOverStatus,
+	heldStatus,
 	myHolder,
 	waitingStatus,
 } from '@/components/sections/HandToHolder'
@@ -437,6 +439,11 @@ export function SendPage() {
 			if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
 			return undefined
 		}
+		// The standby copy a holder keeps beside an offer still waiting (ADR 0013).
+		const besideOf = ({ transfer, recipient: to }: SendAttempt) =>
+			transfer && to.kind === 'contact'
+				? outbox.find((e) => e.alongside === transfer && e.contact === to.id)
+				: undefined
 		// "Hand to Office PC" once, for everyone the send still waits for (ADR 0013).
 		const holder = myHolder(allContacts)
 		const handable: { send: HandOver; name: string }[] = []
@@ -472,7 +479,7 @@ export function SendPage() {
 				const id = attempt.outbox
 				const entry = outbox.find((e) => e.id === id)
 				const state = entry?.state
-				const handing = handOverStatus(state, allContacts, t)
+				const handing = handOverStatus(entry, allContacts, t)
 				if (state?.kind === 'copying' && handing)
 					return {
 						contact,
@@ -480,25 +487,17 @@ export function SendPage() {
 						status: handing,
 						stage: 'asking',
 					}
-				if (handing)
-					return { contact, value: 0, status: handing, stage: 'held' }
-				if (state?.kind === 'held')
-					return {
-						contact,
-						value: 0,
-						status: t('outboxScreen.held', {
-							holder: state.holderName,
-							name: contact.name,
-						}),
-						stage: 'held',
-					}
+				const held = handing ?? heldStatus(entry, contact.name, allContacts, t)
+				if (held) return { contact, value: 0, status: held, stage: 'held' }
 				if (state?.kind === 'queued') handTo({ kind: 'queued', id })
 				return {
 					contact,
 					value: 0,
 					status:
 						state?.kind === 'stale'
-							? t('outboxScreen.stale')
+							? entry?.note === FILES_GONE
+								? FILES_GONE
+								: t('outboxScreen.stale')
 							: waitingStatus(
 									entry?.wake ?? 'none',
 									contact.name,
@@ -601,14 +600,17 @@ export function SendPage() {
 					relay: !!route && transfer.routes[key] === 'relay',
 				}
 			}
+			// Still reaching them: not asked yet, so nothing to hand over.
+			if (state?.kind === 'connecting')
+				return {
+					contact,
+					value: 0,
+					status: t('sendScreen.connecting', { name: contact.name }),
+					stage: 'asking',
+				}
 			// Waiting for their answer: a copy beside it, or the button to make one.
-			const beside =
-				recipient.kind === 'contact'
-					? outbox.find(
-							(e) => e.alongside === transfer.id && e.contact === recipient.id
-						)
-					: undefined
-			const handing = handOverStatus(beside?.state, allContacts, t)
+			const beside = besideOf(attempt)
+			const handing = handOverStatus(beside, allContacts, t)
 			const seals = recipient.kind === 'contact' && d?.contact?.seals
 			if (!beside && seals && recipient.kind === 'contact')
 				handTo({
@@ -618,9 +620,14 @@ export function SendPage() {
 				})
 			return {
 				contact,
-				value: 0,
+				value:
+					beside?.state.kind === 'copying'
+						? percent(beside.state.done, beside.state.total)
+						: 0,
 				status: handing ?? t('sendScreen.waitingAccept'),
-				stage: 'asking',
+				// Held: settled, so the footer offers "Send more", not a Cancel
+				// that would end the offer and delete the held copy with it.
+				stage: beside?.state.kind === 'held' ? 'held' : 'asking',
 			}
 		})
 		// A row that ended declined or failed can be sent again, to that person only.

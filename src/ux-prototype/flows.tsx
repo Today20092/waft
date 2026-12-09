@@ -1438,6 +1438,25 @@ export const flows: Flow[] = [
 				),
 			},
 			{
+				id: 'left',
+				label: 'Left for the device it’s for · Undo',
+				screen: (
+					<SheetPreview title="Left for Ayoub’s iPad" behind={sendIdle}>
+						<DeclinedOffer
+							request={{
+								sender: sara,
+								title: '1 folder, 3 files',
+								totalSize: 1_600_000_000,
+								savesTo: 'Downloads/Waft',
+								insteadOf: 'Ayoub’s iPad',
+								declined: true,
+							}}
+							onUndo={() => {}}
+						/>
+					</SheetPreview>
+				),
+			},
+			{
 				id: 'progress',
 				label: 'Receiving',
 				screen: (
@@ -1786,7 +1805,14 @@ export const flows: Flow[] = [
 								},
 								{
 									contact: saraLaptop,
-									status: 'notes.txt · Held on Office PC · you can close Waft',
+									status:
+										'notes.txt · Held on Office PC and Laptop · you can close Waft',
+								},
+								{
+									contact: omar,
+									status:
+										"trip.mov · The file was moved or deleted, so this can't be sent again",
+									tone: 'warning',
 								},
 							]}
 						/>

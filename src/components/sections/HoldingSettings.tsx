@@ -100,7 +100,12 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 		settings.holdForContacts,
 		settings.holdRightAway
 	)
-	const maxGb = Math.floor((holding.maxLimitBytes ?? 1000 * GB) / GB)
+	// Free space: unknown (`null`), or under 1 GB, which still allows the 1 GB floor.
+	const freeGb =
+		holding.maxLimitBytes == null
+			? undefined
+			: Math.floor(holding.maxLimitBytes / GB)
+	const maxGb = Math.max(1, freeGb ?? 1000)
 
 	return (
 		<div className="flex flex-col gap-3">
@@ -163,7 +168,13 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 			<div className="flex flex-col divide-y divide-border/60 rounded-3xl bg-muted/60">
 				<NumberRow
 					label={t('holding.limit')}
-					hint={t('holding.limitHint', { max: maxGb })}
+					hint={
+						freeGb === undefined
+							? t('holding.limitHintUnknown')
+							: freeGb < 1
+								? t('holding.limitHintFull')
+								: t('holding.limitHint', { max: freeGb })
+					}
 					unit="GB"
 					value={toGb(settings.holdLimitBytes)}
 					min={1}
@@ -212,7 +223,7 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 				<div className="px-4 py-3.5">
 					<p className="m-0 text-sm">
 						{t('holding.usage', {
-							used: toGb(holding.usedBytes),
+							used: formatFileSize(holding.usedBytes),
 							limit: toGb(settings.holdLimitBytes),
 						})}
 					</p>
@@ -255,8 +266,12 @@ function HeldList({
 }) {
 	const { t } = useTranslation()
 	const { data: contacts } = useContacts()
+	// A contact's device I'm not paired with is named in the devices they shared.
 	const name = (id: string) =>
-		contacts?.find((c) => c.id === id)?.name ?? t('holding.unknownDevice')
+		(
+			contacts?.find((c) => c.id === id) ??
+			contacts?.flatMap((c) => c.devices ?? []).find((d) => d.id === id)
+		)?.name ?? t('holding.unknownDevice')
 	return (
 		<section className="flex flex-col gap-2">
 			<h3 className="m-0 px-1 font-medium text-sm">{t('holding.held')}</h3>

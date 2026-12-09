@@ -16,6 +16,7 @@ import {
 	type OrbitLayout,
 	type OrbitNode,
 } from './devicesMap.logic'
+import { namesOf } from './HandToHolder'
 
 /** Line styles that read without colour: solid, dashed, dotted. */
 const dash: Record<LinkState, string | undefined> = {
@@ -25,7 +26,14 @@ const dash: Record<LinkState, string | undefined> = {
 }
 
 type Held = OutboxEntry & { state: { kind: 'held' } }
-const isHeld = (s: OutboxEntry): s is Held => s.state.kind === 'held'
+// A standby copy beside a direct offer is no route of its own (ADR 0013).
+const isHeld = (s: OutboxEntry): s is Held =>
+	s.state.kind === 'held' && !s.alongside
+/** Every holder keeping a held send: its first, and a second copy's. */
+const holdersOf = (s: Held) => [
+	s.state.holder,
+	...(s.state.copies ?? []).map((c) => c.holder),
+]
 
 /**
  * This device in the middle, every other device or person on a ring by how it
@@ -100,7 +108,7 @@ export function DevicesMap({
 			: t('sendScreen.items', { count: s.items.length })
 	// What is lit: a send's route, or one tapped node; the rest fades.
 	const lit = route
-		? new Set([keyOf(route.state.holder), keyOf(route.contact)])
+		? new Set([...holdersOf(route).map(keyOf), keyOf(route.contact)])
 		: null
 
 	const short = (n: OrbitNode) =>
@@ -113,8 +121,11 @@ export function DevicesMap({
 				? t('devices.seen', { ago: timeAgo(n.contact.lastSeenMs) })
 				: t('devices.link.offline')
 			: t('devices.connected', { link: t(`devices.link.${n.link}`) })
+	// A send this desktop holds waits for it; my own held sends show as routes.
+	const waitsHere = (n: OrbitNode) =>
+		n.waiting && !held.some((s) => keyOf(s.contact) === n.key)
 	const keptBy = (n: OrbitNode) =>
-		held.filter((s) => keyOf(s.state.holder) === n.key)
+		held.filter((s) => holdersOf(s).some((h) => keyOf(h) === n.key))
 
 	const openRoute = (id: string) => {
 		setSelected(null)
@@ -138,8 +149,16 @@ export function DevicesMap({
 							</span>
 							<span className="truncate text-muted-foreground text-xs">
 								{what(s)} ·{' '}
-								{t('devices.keptOn', { holder: s.state.holderName })} ·{' '}
-								{t('devices.showRoute')}
+								{t('devices.keptOn', {
+									holder: namesOf(
+										[
+											s.state.holderName,
+											...(s.state.copies ?? []).map((c) => c.holderName),
+										],
+										t
+									),
+								})}{' '}
+								· {t('devices.showRoute')}
 							</span>
 						</span>
 						<CaretRightIcon aria-hidden className="text-muted-foreground" />
@@ -188,7 +207,14 @@ export function DevicesMap({
 									<button
 										type="button"
 										aria-pressed={selected === n.key}
-										aria-label={`${n.contact.name}, ${full(n)}${n.holds ? `, ${t('devices.holdsSends')}` : ''}`}
+										aria-label={[
+											n.contact.name,
+											full(n),
+											n.holds && t('devices.holdsSends'),
+											waitsHere(n) && t('devices.waitingHere'),
+										]
+											.filter(Boolean)
+											.join(', ')}
 										onClick={() => {
 											setRouteId(null)
 											setSelected(n.key)
@@ -219,10 +245,12 @@ export function DevicesMap({
 													/>
 												</span>
 											)}
-											{n.waiting &&
-												!held.some((s) => keyOf(s.contact) === n.key) && (
-													<span className="absolute -top-0.5 -left-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background" />
-												)}
+											{waitsHere(n) && (
+												<span
+													aria-hidden
+													className="absolute -top-0.5 -left-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background"
+												/>
+											)}
 										</span>
 										<span className="w-full text-center leading-tight">
 											<span className="block truncate text-xs">
@@ -327,6 +355,15 @@ export function DevicesMap({
 							{t('devices.holdsSends')}
 						</p>
 					)}
+					{waitsHere(node) && (
+						<p className="flex items-center gap-2 text-sm">
+							<span
+								aria-hidden
+								className="size-2.5 shrink-0 rounded-full bg-primary"
+							/>
+							{t('devices.waitingHere')}
+						</p>
+					)}
 					{keptBy(node).map((s) => (
 						<button
 							key={s.id}
@@ -387,7 +424,9 @@ function Lines({
 	const { cx, cy, squash, rings, nodes, nodeOf } = layout
 	const outer = rings[rings.length - 1]?.r ?? 0
 	const at = (id: string) => nodes.find((n) => n.key === nodeOf.get(id))
-	const holderKey = route && nodeOf.get(route.state.holder)
+	const holderKeys = new Set(
+		route ? holdersOf(route).map((h) => nodeOf.get(h)) : []
+	)
 	return (
 		<svg
 			aria-hidden
@@ -426,7 +465,8 @@ function Lines({
 				/>
 			))}
 			{nodes.map((n) => {
-				const hot = n.key === selected || n.key === holderKey
+				const holds = holderKeys.has(n.key)
+				const hot = n.key === selected || holds
 				return (
 					<line
 						key={n.key}
@@ -437,7 +477,7 @@ function Lines({
 						stroke={hot ? 'var(--primary)' : 'currentColor'}
 						strokeWidth={hot ? 2.5 : 1.5}
 						strokeLinecap="round"
-						strokeDasharray={n.key === holderKey ? undefined : dash[n.link]}
+						strokeDasharray={holds ? undefined : dash[n.link]}
 						opacity={
 							lit && !hot
 								? 0.15
@@ -450,40 +490,43 @@ function Lines({
 					/>
 				)
 			})}
-			{held.map((s) => {
-				const from = at(s.state.holder)
-				const to = at(s.contact)
-				if (!from || !to || from === to) return null
-				const d = routePath([cx, cy], squash, outer, from, to)
-				const mine = route?.id === s.id
-				const faded =
-					(route && !mine) ||
-					(selected && selected !== from.key && selected !== to.key)
-				return (
-					<path
-						key={s.id}
-						d={d}
-						fill="none"
-						strokeLinejoin="round"
-						strokeWidth={mine ? 2.5 : 1.5}
-						strokeDasharray={mine ? '6 5' : '4 4'}
-						markerEnd={`url(#${arrow})`}
-						opacity={faded ? 0.25 : 1}
-						style={{ stroke: 'var(--primary)' }}
-					>
-						{/* A few seconds of flow, then still: no pause button needed (WCAG 2.2.2). */}
-						{mine && animate && (
-							<animate
-								attributeName="stroke-dashoffset"
-								from="22"
-								to="0"
-								dur="1s"
-								repeatCount="4"
-							/>
-						)}
-					</path>
-				)
-			})}
+			{/* One arc from each holder keeping it: two when it's kept twice. */}
+			{held.flatMap((s) =>
+				holdersOf(s).map((holder) => {
+					const from = at(holder)
+					const to = at(s.contact)
+					if (!from || !to || from === to) return null
+					const d = routePath([cx, cy], squash, outer, from, to)
+					const mine = route?.id === s.id
+					const faded =
+						(route && !mine) ||
+						(selected && selected !== from.key && selected !== to.key)
+					return (
+						<path
+							key={`${s.id}-${holder}`}
+							d={d}
+							fill="none"
+							strokeLinejoin="round"
+							strokeWidth={mine ? 2.5 : 1.5}
+							strokeDasharray={mine ? '6 5' : '4 4'}
+							markerEnd={`url(#${arrow})`}
+							opacity={faded ? 0.25 : 1}
+							style={{ stroke: 'var(--primary)' }}
+						>
+							{/* A few seconds of flow, then still: no pause button needed (WCAG 2.2.2). */}
+							{mine && animate && (
+								<animate
+									attributeName="stroke-dashoffset"
+									from="22"
+									to="0"
+									dur="1s"
+									repeatCount="4"
+								/>
+							)}
+						</path>
+					)
+				})
+			)}
 			{route &&
 				animate &&
 				(() => {

@@ -10,6 +10,7 @@ import {
 	type SendItem,
 	type TransferId,
 	useClient,
+	useCoreEvents,
 	useOutbox,
 	WaftError,
 } from '@/core'
@@ -60,6 +61,19 @@ export function useSender(onExternal?: () => void) {
 	// gone once it was seen: the list can lag the send that queued it.
 	const outbox = useOutbox().data
 	const seen = useRef(new Set<OutboxId>())
+	// Every list the core sends, not just the one rendered: a send delivered
+	// fast can queue, deliver and leave between two renders, and its row must
+	// still see it went, and by which try.
+	const tries = useRef(new Map<OutboxId, TransferId>())
+	useCoreEvents((event) => {
+		if (event.kind !== 'outbox') return
+		for (const e of event.data) {
+			seen.current.add(e.id)
+			if (e.state.kind === 'delivering')
+				tries.current.set(e.id, e.state.transfer)
+			else tries.current.delete(e.id)
+		}
+	})
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the Outbox already moved on
 	useEffect(() => {
 		if (!outbox) return
@@ -69,9 +83,14 @@ export function useSender(onExternal?: () => void) {
 			const next = current?.map((a) => {
 				if (!a.outbox || a.gone || !seen.current.has(a.outbox)) return a
 				const state = outbox.find((e) => e.id === a.outbox)?.state
-				// Gone: the core recorded its end, under the entry's id, before it left.
+				// Gone: its last try says how it ended, or for a held send the end
+				// the core recorded under the entry's id before it left.
 				const follow: SendAttempt = !state
-					? { ...a, gone: true, transfer: a.transfer ?? a.outbox }
+					? {
+							...a,
+							gone: true,
+							transfer: a.transfer ?? tries.current.get(a.outbox) ?? a.outbox,
+						}
 					: {
 							...a,
 							transfer:
@@ -127,9 +146,12 @@ export function useSender(onExternal?: () => void) {
 				const recipient: Recipient = { kind: 'contact', id: to }
 				setAttempts([{ recipient }])
 				client.send(more, [recipient]).then(
-					({ transfer }) => {
+					({ transfer, queued }) => {
 						if (transfer) return setAttempts([{ recipient, transfer }])
-						// Offline: the core queued it in the Outbox.
+						// Offline: the core queued it in the Outbox. Its row shows the
+						// wake and "Hand to…", as a send from this screen does.
+						const outbox = queued[0]?.id
+						if (outbox) return setAttempts([{ recipient, outbox }])
 						setAttempts(null)
 						setItems([])
 						toastManager.add({
@@ -272,9 +294,14 @@ export function useSender(onExternal?: () => void) {
 	const cancel = useCallback(
 		async (which: SendAttempt[]) => {
 			await Promise.allSettled(
-				// Offline contacts' sends stay in the Outbox, where they're cancelled.
+				// An offline contact's send is its Outbox entry: cancelling that also
+				// stops its copy to a holder, or its delivery running now.
 				which.flatMap((a) =>
-					a.transfer && !a.outbox ? [client.cancelTransfer(a.transfer)] : []
+					a.outbox
+						? [client.cancelOutbox(a.outbox)]
+						: a.transfer
+							? [client.cancelTransfer(a.transfer)]
+							: []
 				)
 			)
 		},

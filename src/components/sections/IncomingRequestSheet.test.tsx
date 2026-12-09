@@ -54,4 +54,19 @@ describe('an incoming offer', () => {
 		fireEvent.click(undo)
 		expect(onUndo).toHaveBeenCalledOnce()
 	})
+
+	it('left for the device it is for, does not say the sender is told', () => {
+		render(
+			<IncomingRequestSheet
+				request={{ ...request, insteadOf: 'Sam’s tablet', declined: true }}
+				onRespond={() => {}}
+				onUndo={() => {}}
+			/>
+		)
+		expect(screen.getByRole('status').textContent).toBe(
+			'It keeps waiting for Sam’s tablet.'
+		)
+		expect(screen.queryByText(/told|Declined/)).toBeNull()
+		expect(screen.getByText('Left for Sam’s tablet')).toBeTruthy()
+	})
 })
