@@ -4403,7 +4403,7 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
     drop(save);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !part_files(dir.path()).is_empty() && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        poll_gap(Duration::from_millis(20)).await;
     }
     assert_eq!(part_files(dir.path()), Vec::<std::ffi::OsString>::new());
     assert!(
