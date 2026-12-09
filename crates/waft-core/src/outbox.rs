@@ -899,15 +899,24 @@ impl Inner {
         receipt: Option<Receipt>,
     ) -> bool {
         // Only the recipient's signed receipt proves delivery (#321). An older
-        // recipient signs none, so its holder's word stands, marked as such;
-        // otherwise a holder's word alone only says its copy is gone.
+        // recipient signs none, and an older holder (v0.10.0) asks for none,
+        // so their word stands, marked as such (#443); otherwise a holder's
+        // word alone only says its copy is gone.
         let to = self.contacts.get(&ContactId(for_device.to_owned()));
         let proven =
             (receipt.as_ref()).is_some_and(|r| self.signed_by_recipient(r, root, to.as_ref()));
+        let older_holder = (self.contacts.get(&ContactId(holder.to_owned())))
+            .is_some_and(|c| !c.supports_receipts());
         let mut unverified = false;
         let outcome = match outcome {
-            HeldOutcome::Delivered if proven => outcome,
-            HeldOutcome::Delivered if to.as_ref().is_some_and(Contact::supports_receipts) => {
+            HeldOutcome::Delivered if proven => {
+                // It may have closed on an older holder's word already.
+                self.history.verify(root);
+                outcome
+            }
+            HeldOutcome::Delivered
+                if !older_holder && to.as_ref().is_some_and(Contact::supports_receipts) =>
+            {
                 HeldOutcome::Removed
             }
             HeldOutcome::Delivered => {
@@ -924,7 +933,7 @@ impl Inner {
             if matches!(outcome, HeldOutcome::Delivered)
                 && let Some(entry) = cancel.entry
             {
-                self.delivered_before_cancel(&entry, unverified);
+                self.delivered_before_cancel(&entry, unverified.then_some(root));
             }
             return true;
         }
@@ -962,7 +971,7 @@ impl Inner {
         let holder = keeper
             .filter(|_| direct)
             .unwrap_or_else(|| holder.to_owned());
-        let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
+        let last = outcome.is_last();
         // The last copy gone undelivered: it waits here again, to be held
         // again or sent direct (#321).
         let requeue = match outcome {
@@ -973,6 +982,12 @@ impl Inner {
         let outcome = match outcome {
             HeldOutcome::Delivered => TransferOutcome::Completed,
             HeldOutcome::Declined => TransferOutcome::Declined,
+            // Not a "no": the recipient's Waft can't open what an older one sealed.
+            HeldOutcome::Outdated => TransferOutcome::Failed {
+                error: CoreError::invalid(
+                    "it was sealed by an older version of Waft: update Waft on your devices and send it again",
+                ),
+            },
             HeldOutcome::Expired => TransferOutcome::HeldExpired,
             HeldOutcome::Removed => TransferOutcome::HeldRemoved,
         };
@@ -984,7 +999,7 @@ impl Inner {
                 };
                 let id = TransferId(entry.id.0.clone());
                 if unverified {
-                    self.history.mark_unverified(&id);
+                    self.history.mark_unverified(&id, root);
                 }
                 self.record_held_end(entry.id.clone(), entry.items.clone(), to, true, outcome);
             });
@@ -1056,7 +1071,7 @@ impl Inner {
     /// A send the user cancelled had reached its recipient before the cancel
     /// arrived: its History row says delivered, `unverified` when only the
     /// holder says so.
-    fn delivered_before_cancel(&self, entry: &OutboxId, unverified: bool) {
+    fn delivered_before_cancel(&self, entry: &OutboxId, unverified: Option<&str>) {
         let id = TransferId(entry.0.clone());
         let Some(row) = self.history.get(&id) else {
             return;
@@ -1064,8 +1079,8 @@ impl Inner {
         let Some(to) = row.recipients.into_iter().next() else {
             return;
         };
-        if unverified {
-            self.history.mark_unverified(&id);
+        if let Some(root) = unverified {
+            self.history.mark_unverified(&id, root);
         }
         let outcome = TransferOutcome::Completed;
         self.record_held_end(entry.clone(), row.sources, to, true, outcome);

@@ -53,6 +53,11 @@ pub struct HistoryEntry {
     /// old to sign a receipt (#321): the holder's word, not the recipient's.
     #[serde(default)]
     pub unverified: bool,
+    /// An unverified row's held send, so the recipient's own receipt, when
+    /// it comes, can verify it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub held_root: Option<String>,
     /// A receive whose every file was already here, byte for byte: nothing
     /// was saved again, and `saved_to` is where the files already were.
     #[serde(default)]
@@ -74,7 +79,8 @@ struct Details {
     sources: Vec<SendItem>,
     saved_to: Option<String>,
     peer_name: Option<String>,
-    unverified: bool,
+    /// The held send's root, when only its holder vouches for it.
+    unverified: Option<String>,
     already_here: bool,
     /// Sends to people: each Recipient named, and the device that took it.
     taken: Vec<(Recipient, Recipient)>,
@@ -171,11 +177,26 @@ impl History {
     }
 
     /// A held send's delivery rests on its holder's word only (#321).
-    pub(crate) fn mark_unverified(&self, id: &TransferId) {
+    pub(crate) fn mark_unverified(&self, id: &TransferId, root: &str) {
         lock(&self.details)
             .entry(id.clone())
             .or_default()
-            .unverified = true;
+            .unverified = Some(root.to_owned());
+    }
+
+    /// The recipient's own receipt for the held send at `root` arrived: a row
+    /// that rested on its holder's word now says delivered (#443).
+    pub(crate) fn verify(&self, root: &str) {
+        let mut entries = lock(&self.entries);
+        let Some(row) = (entries.iter_mut()).find(|e| e.held_root.as_deref() == Some(root)) else {
+            return;
+        };
+        row.unverified = false;
+        row.held_root = None;
+        let _ = save_json(self.storage.as_ref(), KEY, &*entries);
+        let snapshot = entries.clone();
+        drop(entries);
+        self.events.emit(CoreEvent::History(snapshot));
     }
 
     /// Every file of this receive was already here (see [`HistoryEntry::already_here`]).
@@ -306,7 +327,8 @@ impl History {
                     saved_to: details.saved_to,
                     peer_name: details.peer_name,
                     missed,
-                    unverified: details.unverified,
+                    unverified: details.unverified.is_some(),
+                    held_root: details.unverified,
                     already_here: details.already_here,
                 });
             }

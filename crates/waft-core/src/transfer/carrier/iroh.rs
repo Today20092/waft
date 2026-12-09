@@ -54,6 +54,9 @@ pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
 /// A holder tells a recipient downloading a held send that its sender
 /// cancelled it: the recipient stops, as for a direct send.
 pub(in crate::transfer) const SENDER_CANCELLED: &str = "cancelled by the sender";
+/// A recipient refuses a held send whose header was sealed before headers
+/// named their recipients (#377): a version mismatch, not a person's "no".
+pub(in crate::transfer) const SEALED_OUTDATED: &str = "sealed by an older version";
 
 impl Inner {
     /// Offers `content` to a device over `waft/control/1`, then follows the
@@ -1158,7 +1161,8 @@ impl Inner {
             drop_folder: None,
             request: None,
             person: false,
-            receipt: true,
+            // v0.10.0 holders (tests: `older`) ask for no receipt.
+            receipt: self.signs_receipts(),
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {
@@ -1188,6 +1192,10 @@ impl Inner {
             // tell "no" apart from "not now" if that shows up.
             Reply::Refused => return Ok((HeldOutcome::Declined, None)),
             Reply::Done => return Ok((HeldOutcome::Delivered, receipt)),
+            // Holders from before this read it as "try later", until it expires.
+            Reply::Failed { reason } if reason == SEALED_OUTDATED => {
+                return Ok((HeldOutcome::Outdated, None));
+            }
             other => return Err(receiver_stopped(other)),
         }
         let mut wait = ANSWER_WAIT;

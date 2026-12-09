@@ -381,7 +381,7 @@ impl HeldStore {
         let mut notices = lock(&self.notices);
         let mut next = notices.clone();
         // Delivered or declined, the other copy goes too (decision 9).
-        let ended = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
+        let ended = outcome.is_last();
         for h in removed {
             let copies = h.copies.iter().filter(|_| ended);
             for to in std::iter::once(&h.from_device).chain(copies) {

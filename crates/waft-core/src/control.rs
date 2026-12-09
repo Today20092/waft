@@ -6,7 +6,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 
 use crate::Inner;
-use crate::wire::{self, Reply, Request};
+use crate::wire::{self, HeldOutcome, Reply, Request};
 
 #[derive(Clone)]
 pub(crate) struct Control(pub(crate) Weak<Inner>);
@@ -88,7 +88,12 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
             for_device,
             outcome,
             receipt,
+            outdated,
         } => {
+            let outcome = match outcome {
+                HeldOutcome::Declined if outdated => HeldOutcome::Outdated,
+                other => other,
+            };
             inner
                 .on_held_ended(conn, root, for_device, outcome, receipt, send)
                 .await
