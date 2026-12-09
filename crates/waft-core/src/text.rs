@@ -109,8 +109,10 @@ pub(crate) fn valid_photo(photo: &str) -> bool {
 /// and Android.
 pub(crate) fn safe_relative_path(name: &str) -> Result<std::path::PathBuf> {
     let mut path = std::path::PathBuf::new();
+    // History and offers hold the whole name: a peer can't make it huge.
+    let short = name.len() <= MAX_PATH_BYTES;
     for part in name.split('/') {
-        if !safe_component(part) {
+        if !short || !safe_component(part) {
             return Err(CoreError::invalid(format!(
                 "unsafe file name {}",
                 quoted(name)
@@ -135,7 +137,12 @@ pub(crate) fn safe_name(part: &str) -> String {
             }
         })
         .collect();
-    out.truncate(out.trim_end_matches(['.', ' ']).len());
+    // Room for the "." and ".waft-part" a receiver saves under first, and a "_".
+    let mut end = out.len().min(MAX_PART_BYTES - ".x.waft-part".len());
+    while !out.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.truncate(out[..end].trim_end_matches(['.', ' ']).len());
     if out.is_empty() || !safe_component(&out) {
         out.insert(0, '_');
     }
@@ -149,9 +156,14 @@ const RESERVED: &[&str] = &[
     "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
+/// The longest name part and whole received name, in bytes.
+const MAX_PART_BYTES: usize = 255;
+const MAX_PATH_BYTES: usize = 4096;
+
 fn safe_component(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end();
     !part.is_empty()
+        && part.len() <= MAX_PART_BYTES
         && part != "."
         && part != ".."
         && !part.ends_with(['.', ' '])
@@ -178,6 +190,10 @@ mod tests {
         ] {
             let safe = safe_name(name);
             assert!(safe_relative_path(&safe).is_ok(), "{name:?} -> {safe:?}");
+        }
+        for long in ["x".repeat(300), "é".repeat(200)] {
+            let safe = safe_name(&long);
+            assert!(safe_relative_path(&safe).is_ok(), "{} bytes", safe.len());
         }
         assert_eq!(safe_name("Invoice?.pdf"), "Invoice_.pdf");
         assert_eq!(safe_name("photo.jpg"), "photo.jpg");
@@ -230,6 +246,17 @@ mod tests {
     fn received_names_cannot_escape_or_misbehave() {
         assert!(safe_relative_path("a/b.txt").is_ok());
         assert!(safe_relative_path("console.log").is_ok());
+        let part = "x".repeat(MAX_PART_BYTES);
+        assert!(safe_relative_path(&part).is_ok());
+        assert!(
+            safe_relative_path(&format!("{part}x")).is_err(),
+            "a part over 255 bytes"
+        );
+        let deep = vec![part.as_str(); 17].join("/");
+        assert!(deep.len() > MAX_PATH_BYTES && deep.len() < MAX_PATH_BYTES + 300);
+        assert!(safe_relative_path(&deep).is_err(), "a name over 4 KiB");
+        // 16 full parts and their slashes: 4095 bytes.
+        assert!(safe_relative_path(&deep[..MAX_PATH_BYTES - 1]).is_ok());
         for bad in [
             "../x",
             "a/../../x",

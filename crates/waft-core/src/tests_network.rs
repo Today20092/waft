@@ -2062,24 +2062,21 @@ async fn a_receive_into_a_picked_android_folder_reports_the_file_when_it_is_one(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_link_with_an_oversized_list_of_files_is_refused() {
-    let a = Device::start("Alpha").await;
+async fn a_name_too_long_to_save_is_shortened_by_its_sender() {
+    let mut a = Device::start("Alpha").await;
     let mut b = Device::start("Bravo").await;
-    // One name alone passes the 4 MiB a receiver reads for a share's names.
+    // A 4 MiB name would be refused by every receiver (a part over 255 bytes).
     let mut item = b.file("big", b"x");
     item.name = "n".repeat(4 << 20);
     let (_, url) = b.share(item).await;
-    let received = a
+    let got = a
         .core
         .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
-        .await;
-    assert_eq!(
-        received,
-        Err(CoreError::InvalidInput {
-            reason: "this share's list of files is unusable".into()
-        })
-    );
-    assert!(a.core.history().is_empty());
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    let name = &a.core.history()[0].items[0].name;
+    assert!(name.len() < 256 && name.chars().all(|c| c == 'n'), "{name}");
 
     a.core.shutdown().await;
     b.core.shutdown().await;

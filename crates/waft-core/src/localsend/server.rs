@@ -214,9 +214,10 @@ async fn handle(
             if let Some(fingerprint) = client {
                 info.fingerprint = fingerprint;
             }
-            if !info.fingerprint.is_empty() {
-                inner.nearby.saw_localsend(&info, ip, proven);
+            if !info.has_fingerprint() {
+                return status(StatusCode::BAD_REQUEST);
             }
+            inner.nearby.saw_localsend(&info, ip, proven);
             json(&inner.localsend_info(None))
         }
         (Method::POST, "/prepare-upload") => prepare(&inner, ip, client, req.into_body()).await,
@@ -262,7 +263,7 @@ async fn prepare(inner: &Arc<Inner>, ip: IpAddr, client: Option<String>, body: I
     // Every name must be safe to save and unique; a folder arrives as
     // "folder/sub/file" names.
     let mut names = HashSet::new();
-    let valid = !info.fingerprint.is_empty()
+    let valid = info.has_fingerprint()
         && !files.is_empty()
         && files.len() <= MAX_FILES
         && files.iter().all(|(key, f)| {

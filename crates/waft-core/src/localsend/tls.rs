@@ -107,6 +107,23 @@ impl Identity {
             .map_err(CoreError::platform)?;
         Ok(Arc::new(config))
     }
+
+    /// Like [`Identity::client_config`], without presenting a certificate: a
+    /// sender whose fingerprint is only its word.
+    #[cfg(test)]
+    pub(super) fn anonymous_client_config(fingerprint: &str) -> Arc<rustls::ClientConfig> {
+        let provider = provider();
+        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned {
+                fingerprint: fingerprint.to_owned(),
+                provider,
+            }))
+            .with_no_client_auth();
+        Arc::new(config)
+    }
 }
 
 /// Uppercase hex SHA-256 of a DER certificate, as LocalSend writes fingerprints.
