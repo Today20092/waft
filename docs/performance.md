@@ -108,6 +108,12 @@ An earlier run the same day, with a build going at the same time, gave discovery
 Worth a look: a 256 MiB send between two devices on one host runs at about 80 MiB/s, and 10,000
 1 KB files take about 21 s (2 ms a file).
 
+On 2026-12-09 (#422), timing inside one 256 MiB send on this PC: the sender's import took 0.17 s,
+moving the file out 0.01 s, and the receive 2.2 to 2.6 s. In the receive, the store's disk writes
+took 0.54 to 0.67 s (0.28 s after #422 batched them), and the rest was waiting for the next piece
+from the connection. So the gap is in the network path (QUIC, hashing, the sender's reads), not
+the receiver's disk.
+
 ## Numbers on 2026-12-09
 
 The same PC, `perf` profile, 1 run, `BENCH_SEND_MIB=32 BENCH_FILES=1000`, `BENCH_WAN_MIB=32`:

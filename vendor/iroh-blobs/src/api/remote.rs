@@ -902,15 +902,23 @@ async fn get_blob_ranges_impl<R: RecvStream>(
         .import_bao(hash, size, buffer_size)
         .await
         .map_err(|e| e!(GetError::LocalFailure, e.into()))?;
+    // Waft: report progress every 256 KiB, not per bao item, and the last
+    // count before the end, so a 256 MiB blob sends ~1k messages, not ~33k.
+    const PROGRESS_BYTES: u64 = 256 * 1024;
     let write = async move {
+        let (mut sent, mut read) = (0, 0);
         GetResult::Ok(loop {
             match content.next().await {
                 BlobContentNext::More((next, res)) => {
                     let item = res.map_err(|e| e!(GetError::Decode, e))?;
-                    progress
-                        .send(next.stats().payload_bytes_read)
-                        .await
-                        .map_err(|e| e!(GetError::LocalFailure, e.into()))?;
+                    read = next.stats().payload_bytes_read;
+                    if read - sent >= PROGRESS_BYTES {
+                        sent = read;
+                        progress
+                            .send(read)
+                            .await
+                            .map_err(|e| e!(GetError::LocalFailure, e.into()))?;
+                    }
                     handle
                         .tx
                         .send(item)
@@ -919,6 +927,12 @@ async fn get_blob_ranges_impl<R: RecvStream>(
                     content = next;
                 }
                 BlobContentNext::Done(end) => {
+                    if read != sent {
+                        progress
+                            .send(read)
+                            .await
+                            .map_err(|e| e!(GetError::LocalFailure, e.into()))?;
+                    }
                     drop(handle.tx);
                     break end;
                 }

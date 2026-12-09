@@ -12,7 +12,7 @@ Dependabot doesn't cover these crates, because two of them are vendored forks.
 
 - `iroh` and the `iroh-*` crates that `waft-core`, `waft-holder` and `waft-web` depend on, from
   crates.io.
-- `iroh-blobs`, vendored at `vendor/iroh-blobs` (`vendor/iroh-blobs/WAFT.md` names the patch).
+- `iroh-blobs`, vendored at `vendor/iroh-blobs` (`vendor/iroh-blobs/WAFT.md` names the patches, each marked `// Waft:`).
 - `swarm-discovery`, the mDNS library under `iroh-mdns-address-lookup`, vendored at
   `vendor/swarm-discovery` (the patch is the comment marked "Changed by Waft" in
   `src/receiver.rs`).
