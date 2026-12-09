@@ -342,29 +342,36 @@ impl Inner {
     /// A contact's other devices, merged from what every device of theirs
     /// shared: the one they share with may be off while another relays a
     /// change. The newest per device wins, as in [`merge`].
+    ///
+    /// Only both sides listing each other counts (#347): a contact that just
+    /// names `to`, or a device I'm paired with whose own list doesn't name
+    /// `to` back, is not theirs. A device I'm not paired with is taken on the
+    /// word of `to` or one of its confirmed devices.
     pub(crate) fn person_devices(&self, to: &Contact) -> Vec<SharedDevice> {
         if to.kind != ContactKind::Person {
             return Vec::new();
         }
-        let in_group = |c: &Contact| {
-            c.id == to.id
-                || to.devices.iter().any(|d| d.id == c.id)
-                || c.devices.iter().any(|d| d.id == to.id)
+        let contacts = self.contacts.list();
+        let lists = |c: &Contact, id: &ContactId| c.devices.iter().any(|d| &d.id == id);
+        let in_group = |c: &Contact| c.id == to.id || (lists(to, &c.id) && lists(c, &to.id));
+        let vouched = |id: &ContactId| match contacts.iter().find(|c| &c.id == id) {
+            Some(c) if c.kind == ContactKind::Person => lists(c, &to.id),
+            _ => true,
         };
         let mut merged: Vec<SharedDevice> = Vec::new();
-        for c in self.contacts.list() {
-            if c.kind != ContactKind::Person || !in_group(&c) {
+        for c in &contacts {
+            if c.kind != ContactKind::Person || !in_group(c) {
                 continue;
             }
-            for d in c.devices {
+            for d in &c.devices {
                 match merged.iter_mut().find(|m| m.id == d.id) {
-                    Some(m) if d.at_ms > m.at_ms => *m = d,
+                    Some(m) if d.at_ms > m.at_ms => *m = d.clone(),
                     Some(_) => {}
-                    None => merged.push(d),
+                    None => merged.push(d.clone()),
                 }
             }
         }
-        merged.retain(|d| d.id != to.id);
+        merged.retain(|d| d.id != to.id && vouched(&d.id));
         merged
     }
 
@@ -377,24 +384,14 @@ impl Inner {
             return reach;
         }
         let contacts = self.contacts.list();
+        let paired = |id: &ContactId| {
+            (contacts.iter()).any(|c| &c.id == id && !c.blocked && c.kind == ContactKind::Person)
+        };
         // A device that holds for its owner takes the send as a holder, not
         // in place of the one it names (ADR 0013).
-        let holds = |id: &ContactId| {
-            (contacts.iter()).any(|c| c.devices.iter().any(|d| &d.id == id && d.holds))
-        };
-        let theirs = |id: &ContactId| {
-            !holds(id)
-                && (contacts.iter())
-                    .any(|c| &c.id == id && !c.blocked && c.kind == ContactKind::Person)
-        };
-        // A contact whose shared list names `to` is theirs too, also before
-        // `to`'s own list arrived.
-        let listing = (contacts.iter())
-            .filter(|o| o.devices.iter().any(|d| d.id == to.id))
-            .map(|o| o.id.clone());
-        for id in (self.person_devices(to).into_iter().map(|d| d.id)).chain(listing) {
-            if theirs(&id) && !reach.contains(&id) {
-                reach.push(id);
+        for d in self.person_devices(to) {
+            if !d.holds && paired(&d.id) && !reach.contains(&d.id) {
+                reach.push(d.id);
             }
         }
         reach
