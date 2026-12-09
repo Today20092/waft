@@ -1,5 +1,5 @@
 import { CaretRightIcon } from '@phosphor-icons/react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { CopyButton } from '@/components/sections/CopyButton'
@@ -59,7 +59,7 @@ const statusKeys = {
 	expired: 'history.status.expired',
 	declined: 'history.status.declined',
 	heldExpired: 'history.status.heldExpired',
-	heldRemoved: 'history.status.failed',
+	heldRemoved: 'sendScreen.heldRemoved',
 } as const
 
 /** A send a holder delivered reads "Delivered" (ADR 0013); without the
@@ -88,7 +88,8 @@ function statusOf(
 /** A row sent again from here: how that is going, shown on the row. */
 interface Resent {
 	transfer?: string
-	queued?: boolean
+	/** The Outbox entry it waits in, for someone offline. */
+	queued?: string
 	missing?: number
 	error?: string
 	filesGone?: boolean
@@ -131,7 +132,15 @@ export function HistoryPage() {
 	const devices = useContacts().data ?? []
 	const client = useClient()
 	const navigate = useNavigate()
-	const waiting = useOutbox().data?.length ?? 0
+	const outbox = useOutbox().data
+	// A standby copy beside a direct offer isn't waiting to send (ADR 0013).
+	const waiting = outbox?.filter((e) => !e.alongside).length ?? 0
+	// Outbox entries a Send again queued that the list has shown: once one
+	// leaves, its own History row takes over. Seen first, as the list can lag.
+	const seenQueued = useRef(new Set<string>())
+	for (const e of outbox ?? []) seenQueued.current.add(e.id)
+	const leftOutbox = (id: string | undefined) =>
+		!!id && seenQueued.current.has(id) && !outbox?.some((e) => e.id === id)
 	// Receives (and sends started elsewhere) show here until they finish.
 	const transfers = useTransfers()
 	const running = Object.values(transfers)
@@ -171,7 +180,7 @@ export function HistoryPage() {
 			({ transfer, queued, missing }) =>
 				set({
 					transfer: transfer ?? undefined,
-					queued: queued.length > 0,
+					queued: queued[0]?.id,
 					missing: missing.length || undefined,
 				}),
 			(error) =>
@@ -226,7 +235,7 @@ export function HistoryPage() {
 				entry.status = again.error
 				entry.tone = 'error'
 				entry.action = sendAgainAction
-			} else if (again && !next?.outcome) {
+			} else if (again && !next?.outcome && !leftOutbox(again.queued)) {
 				// Sent again: the row follows it until it ends, then the new row takes over.
 				entry.tone = 'muted'
 				entry.status = again.missing

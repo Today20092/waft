@@ -53,6 +53,20 @@ export function usePrompts() {
 	// closes in between. A first decline only holds it (`declined`) until the
 	// core's undo window ends; Undo or a final answer comes after.
 	const [declining] = useState(() => new Map<string, boolean>())
+	if (questions) {
+		// Once the core says the same, its word counts again: an Undo from a
+		// notification then shows here. Closed questions are forgotten.
+		const keys = new Set([
+			...questions.offers.map(offerKey),
+			...questions.pairRequests.map(pairKey),
+			...questions.conflicts.map(conflictKey),
+		])
+		for (const key of answered) if (!keys.has(key)) answered.delete(key)
+		for (const [id, declined] of declining) {
+			const o = questions.offers.find((o) => o.id === id)
+			if (!o || o.declined === declined) declining.delete(id)
+		}
+	}
 	const offers = questions?.offers.map((o) => ({
 		...o,
 		declined: declining.get(o.id) ?? o.declined,

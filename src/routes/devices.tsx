@@ -17,7 +17,7 @@ import {
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
-import { IS_MOBILE, IS_WEB } from '@/lib/platform'
+import { formatFileSize } from '@/lib/format'
 import { ContactDetailPage } from './contacts'
 
 /**
@@ -34,7 +34,8 @@ export function DevicesPage({
 	const contacts = useContacts().data ?? []
 	const me = useMyDevice()
 	const settings = useSettings().data
-	const outbox = useOutbox().data ?? []
+	// A standby copy beside a direct offer is no held send on the map (ADR 0013).
+	const outbox = (useOutbox().data ?? []).filter((e) => !e.alongside)
 	const [holding, setHolding] = useState<Holding>()
 	const [heldChanged, setHeldChanged] = useState(0)
 	useCoreEvents((event) => {
@@ -62,8 +63,10 @@ export function DevicesPage({
 	const asking = contacts.filter(
 		(c) => c.myDeviceRequest === 'received' && !c.blocked
 	)
+	// A missing folder pauses holding: the map shouldn't say this device keeps sends.
 	const holds =
 		!!holding?.available &&
+		!holding?.folderMissing &&
 		!!settings &&
 		(settings.holdForMyDevices || settings.holdForContacts)
 	// Where a held send waits: what this desktop holds, and what I sent that a holder keeps.
@@ -120,7 +123,7 @@ export function DevicesPage({
 					me={{
 						id: me.id,
 						name: me.name,
-						kind: IS_WEB ? 'browser' : IS_MOBILE ? 'phone' : 'computer',
+						kind: me.deviceKind,
 					}}
 					contacts={contacts}
 					sends={outbox}
@@ -140,7 +143,7 @@ export function DevicesPage({
 					meHolds={
 						holds && holding && settings
 							? t('devices.holdsUsage', {
-									used: toGb(holding.usedBytes),
+									used: formatFileSize(holding.usedBytes),
 									limit: toGb(settings.holdLimitBytes),
 								})
 							: undefined

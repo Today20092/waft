@@ -6,12 +6,16 @@ import {
 	type DeviceKind,
 	errorMessage,
 	type HandOver,
-	type OutboxState,
+	type OutboxEntry,
 	useClient,
 	type WakeStage,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { percent } from '@/lib/format'
+
+/** The core's note on a send whose files moved or were deleted (`outbox::FILES_GONE`). */
+export const FILES_GONE =
+	"The file was moved or deleted, so this can't be sent again"
 
 /**
  * My own desktop that holds sends and is online now, one on this network
@@ -30,10 +34,11 @@ export function myHolder(contacts: Contact[] | undefined): Contact | undefined {
  * any other state, and for a contact's desktop.
  */
 export function handOverStatus(
-	state: OutboxState | undefined,
+	entry: Pick<OutboxEntry, 'state' | 'note'> | undefined,
 	contacts: Contact[] | undefined,
 	t: ReturnType<typeof useTranslation>['t']
 ): string | undefined {
+	const state = entry?.state
 	if (state?.kind === 'copying')
 		return t('handOver.copying', {
 			holder: state.holderName,
@@ -42,8 +47,38 @@ export function handOverStatus(
 	const mine = (id: string) =>
 		contacts?.some((c) => c.id === id && c.kind === 'myDevice')
 	if (state?.kind === 'held' && mine(state.holder))
-		return t('handOver.held', { holder: state.holderName })
+		return heldStatus(entry, '', contacts, t)
 	return undefined
+}
+
+/**
+ * What a held send says: the core's note when it has one ("Couldn't reach
+ * Sara from this device, so Office PC is delivering it"), else where it is
+ * held, a second copy too: "Held on Office PC and Laptop · you can close
+ * Waft" on my own desktops, "Held on Sam’s PC: delivers when Sara is online"
+ * on a contact's. `undefined` for any other state.
+ */
+export function heldStatus(
+	entry: Pick<OutboxEntry, 'state' | 'note'> | undefined,
+	name: string,
+	contacts: Contact[] | undefined,
+	t: ReturnType<typeof useTranslation>['t']
+): string | undefined {
+	const state = entry?.state
+	if (state?.kind !== 'held') return undefined
+	if (entry?.note) return entry.note
+	const holder = state.holderName
+	const other = state.copies?.[0]?.holderName
+	const mine = contacts?.some(
+		(c) => c.id === state.holder && c.kind === 'myDevice'
+	)
+	if (mine)
+		return other
+			? t('handOver.heldTwice', { holder, other })
+			: t('handOver.held', { holder })
+	return other
+		? t('outboxScreen.heldTwice', { holder, other, name })
+		: t('outboxScreen.held', { holder, name })
 }
 
 /**

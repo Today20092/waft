@@ -4,8 +4,10 @@ import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
 import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
 import {
+	FILES_GONE,
 	HandButton,
 	handOverStatus,
+	heldStatus,
 	myHolder,
 	waitingStatus,
 } from '@/components/sections/HandToHolder'
@@ -49,26 +51,27 @@ const suggested = () => {
 export function OutboxPage() {
 	const { t } = useTranslation()
 	const client = useClient()
-	const sends = useOutbox().data ?? []
+	// A standby copy beside a direct offer belongs to the Sending screen (ADR 0013).
+	const sends = (useOutbox().data ?? []).filter((s) => !s.alongside)
 	const devices = useContacts().data ?? []
 	const [openId, setOpenId] = useState<string | null>(null)
 	const settings = useSettings().data
 	const navigate = useNavigate()
 	const [dismissed, setDismissed] = useState(suggested)
-	// Once: a send waits undelivered and a desktop of mine doesn't hold yet (decision 2).
+	// Once: a send waits undelivered, no desktop of mine holds yet, and this
+	// desktop can (decision 2). Phones and the browser have no holding settings.
 	const thisDesktopIdle =
 		!IS_WEB &&
 		!IS_MOBILE &&
 		!!settings &&
 		!settings.holdForMyDevices &&
 		!settings.holdForContacts
-	const idleDesktop =
-		thisDesktopIdle ||
-		devices.some(
-			(d) => d.kind === 'myDevice' && d.deviceKind === 'computer' && !d.holds
-		)
+	const otherHolds = devices.some((d) => d.kind === 'myDevice' && d.holds)
 	const suggest =
-		!dismissed && idleDesktop && sends.some((s) => s.state.kind === 'queued')
+		!dismissed &&
+		thisDesktopIdle &&
+		!otherHolds &&
+		sends.some((s) => s.state.kind === 'queued')
 	const hideSuggestion = () => {
 		setDismissed(true)
 		try {
@@ -89,47 +92,38 @@ export function OutboxPage() {
 			? holder
 			: undefined
 	const statusOf = (send: OutboxEntry): [string, ContactRow['tone']] => {
-		const handing = handOverStatus(send.state, devices, t)
+		const device = deviceOf(send)
+		const handing =
+			handOverStatus(send, devices, t) ??
+			heldStatus(send, device?.name ?? '', devices, t)
 		if (handing) return [handing, 'muted']
 		if (send.state.kind === 'delivering')
 			return [t('outboxScreen.sendingSoon'), 'muted']
+		if (filesGone(send)) return [FILES_GONE, 'warning']
 		if (send.state.kind === 'stale') return [t('outboxScreen.stale'), 'warning']
-		if (send.state.kind === 'held') {
-			// Held although the contact shows online: the core says why.
-			if (send.note) return [send.note, 'muted']
-			return [
-				send.state.copies[0]
-					? t('outboxScreen.heldTwice', {
-							holder: send.state.holderName,
-							other: send.state.copies[0].holderName,
-							name: deviceOf(send)?.name ?? '',
-						})
-					: t('outboxScreen.held', {
-							holder: send.state.holderName,
-							name: deviceOf(send)?.name ?? '',
-						}),
-				'muted',
-			]
-		}
 		if (send.note) return [send.note, 'warning']
-		const device = deviceOf(send)
+		const count = deviceCount(send)
 		return [
 			waitingStatus(
 				send.wake,
 				device?.name ?? '',
-				deviceCount(send),
+				count,
 				device?.deviceKind,
 				t
 			),
-			send.wake === 'noAnswer' ? 'warning' : 'muted',
+			// With more devices it says it goes to the first online, no warning.
+			send.wake === 'noAnswer' && count <= 1 ? 'warning' : 'muted',
 		]
 	}
-	/** How many of the person's devices may take it (#129). */
+	/**
+	 * How many of the person's devices may take it (#129): not the ones that
+	 * only hold for them, as the core counts (`person_reach`).
+	 */
 	const deviceCount = (send: OutboxEntry) =>
 		devicesOfPerson(
 			devices.filter((d) => !d.blocked),
 			send.contact
-		).length
+		).filter((d) => d.id === send.contact || !d.holds).length
 	/** A person's row names how many devices it may go to, not the one picked. */
 	const faceOf = (d: Contact, send: OutboxEntry) => {
 		const count = deviceCount(send)
@@ -150,11 +144,20 @@ export function OutboxPage() {
 		close()
 		client.cancelOutbox(send.id).catch(fail)
 	}
+	// Stopped because its files are gone: trying again can't send it.
+	const filesGone = (send: OutboxEntry) =>
+		send.state.kind === 'stale' && send.note === FILES_GONE
 	/** What Discard does, answered before it's pressed. */
 	const discardHint = (send: OutboxEntry) => {
 		const name = deviceOf(send)?.name ?? ''
 		if (send.state.kind === 'delivering')
 			return t('outboxScreen.discardSending')
+		if (send.state.kind === 'copying')
+			return t('outboxScreen.discardCopying', {
+				name,
+				holder: send.state.holderName,
+			})
+		if (filesGone(send)) return t('outboxScreen.discardGone')
 		if (send.state.kind === 'held') {
 			const holder = send.state.copies[0]
 				? `${send.state.holderName}, ${send.state.copies[0].holderName}`
@@ -179,7 +182,7 @@ export function OutboxPage() {
 								size="sm"
 								onClick={() => {
 									hideSuggestion()
-									navigate(thisDesktopIdle ? '/devices#holding' : '/devices')
+									navigate('/devices#holding')
 								}}
 							>
 								{t('outboxScreen.suggestOpen')}
@@ -252,7 +255,7 @@ export function OutboxPage() {
 										size="lg"
 									/>
 								)}
-								{open.state.kind === 'stale' && (
+								{open.state.kind === 'stale' && !filesGone(open) && (
 									<Button size="lg" onClick={() => keep(open)}>
 										{t('outboxScreen.keepTrying')}
 									</Button>

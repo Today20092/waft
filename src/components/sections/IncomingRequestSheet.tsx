@@ -40,7 +40,10 @@ export interface AlwaysSaveHere {
 function useRequestTitle(request: IncomingRequest | null) {
 	const { t } = useTranslation()
 	const name = request?.sender.name ?? ''
-	if (request?.declined) return t('incomingRequest.declined')
+	if (request?.declined)
+		return request.insteadOf
+			? t('incomingRequest.left', { device: request.insteadOf })
+			: t('incomingRequest.declined')
 	if (request?.insteadOf)
 		return t('incomingRequest.insteadOf', { device: request.insteadOf })
 	if (request?.dropFolder)
@@ -66,10 +69,13 @@ export function DeclinedOffer({
 	return (
 		<div className="flex flex-col gap-3">
 			<p role="status" className="m-0 text-muted-foreground text-sm">
-				{t('incomingRequest.declinedNote', {
-					name: request.sender.name,
-					title: request.title,
-				})}
+				{/* Left for the device it's for: its holder keeps it, the sender isn't told. */}
+				{request.insteadOf
+					? t('incomingRequest.leftNote', { device: request.insteadOf })
+					: t('incomingRequest.declinedNote', {
+							name: request.sender.name,
+							title: request.title,
+						})}
 			</p>
 			<Button
 				size="lg"

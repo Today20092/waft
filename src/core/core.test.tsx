@@ -298,6 +298,34 @@ describe('usePrompts', () => {
 		expect(result.current.offer).toBeUndefined()
 	})
 
+	it('shows an Undo or decline made elsewhere, once the core echoed this one', async () => {
+		const { client, emit } = fakeClient()
+		vi.mocked(client.questions).mockResolvedValue(none)
+		Object.assign(client, { respondToOffer: vi.fn(async () => null) })
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => usePrompts(), { wrapper })
+		const offer = {
+			id: 't1',
+			from: 'c1',
+			items: [],
+			sender: null,
+			insteadOf: null,
+			dropFolder: null,
+			declined: false,
+		}
+		act(() => emit(questions({ offers: [offer] })))
+		await act(() => result.current.respondToOffer(false))
+		act(() => emit(questions({ offers: [{ ...offer, declined: true }] })))
+		// Undo from the system notification: the core says it's open again.
+		act(() => emit(questions({ offers: [offer] })))
+		expect(result.current.offer?.declined).toBe(false)
+		// And a decline from there shows here too.
+		act(() => emit(questions({ offers: [{ ...offer, declined: true }] })))
+		expect(result.current.offer?.declined).toBe(true)
+	})
+
 	it('closes whatever the core closed', () => {
 		const { emit, result } = setup()
 		act(() =>

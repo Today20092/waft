@@ -68,10 +68,13 @@ pub use usage::UsageReport;
 
 /// This device as others see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct MyDevice {
     /// The device key, shown in full when comparing devices.
     pub id: String,
     pub name: String,
+    /// Phone or tablet, computer or browser, as the platform says.
+    pub device_kind: DeviceKind,
 }
 
 /// What a send started: one Transfer to every Recipient reachable now, and an
@@ -276,6 +279,7 @@ impl Core {
         MyDevice {
             id: self.inner.node.device_id(),
             name: self.inner.device_name(),
+            device_kind: self.inner.platform.device_kind(),
         }
     }
 

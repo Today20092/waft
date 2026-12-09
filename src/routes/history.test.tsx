@@ -6,6 +6,7 @@ import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
 import type {
+	CoreEvent,
 	HistoryEntry,
 	Recipient,
 	Route,
@@ -99,7 +100,9 @@ describe('History rows', () => {
 		expect(status('held-no.txt')).toMatch(/Declined/)
 		expect(status('held-yes.txt')).toMatch(/Delivered/)
 		expect(status('held-late.txt')).toMatch(/Expired: not delivered/)
-		expect(status('held-gone.txt')).toMatch(/Failed/)
+		expect(status('held-gone.txt')).toMatch(
+			/Not delivered: the holder removed it/
+		)
 		// An older recipient signed no receipt: the holder's word (#321).
 		expect(status('held-word.txt')).toMatch(/Delivered, the holder says/)
 		// Every file was already there, byte for byte (#400).
@@ -125,5 +128,50 @@ describe('History rows', () => {
 		await showing([missedByAna], { resend } as Partial<WaftClient>)
 		fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
 		expect(resend).toHaveBeenCalledWith('two', null)
+	})
+
+	it('stops saying it waits once a send again leaves the Outbox', async () => {
+		const listeners = new Set<(e: CoreEvent) => void>()
+		const emit = (data: object[]) =>
+			act(() => {
+				for (const l of listeners) l({ kind: 'outbox', data } as CoreEvent)
+			})
+		const resend = vi.fn(async () => ({
+			transfer: null,
+			queued: [{ id: 'o1' }],
+			missing: [],
+		}))
+		const missedByAna = row(
+			'two',
+			{ kind: 'failed', error: { kind: 'network', reason: 'gone' } },
+			null,
+			{
+				sendAgainTo: [ana],
+				sources: [
+					{
+						name: 'two.txt',
+						size: 1,
+						source: { kind: 'path', path: 'two.txt' },
+					},
+				] as HistoryEntry['sources'],
+			} as Partial<HistoryEntry>
+		)
+		await showing([missedByAna], {
+			resend,
+			onEvent: (l: (e: CoreEvent) => void) => {
+				listeners.add(l)
+				return () => listeners.delete(l)
+			},
+		} as unknown as Partial<WaftClient>)
+		await act(async () =>
+			fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
+		)
+		expect(status('two.txt')).toMatch(/Waiting for them to come online/)
+		// A list from before it queued: still waiting.
+		emit([])
+		expect(status('two.txt')).toMatch(/Waiting for them to come online/)
+		emit([{ id: 'o1', contact: 'ana', items: [], state: { kind: 'queued' } }])
+		emit([])
+		expect(status('two.txt')).not.toMatch(/Waiting for them to come online/)
 	})
 })

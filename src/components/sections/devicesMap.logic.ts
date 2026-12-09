@@ -27,7 +27,11 @@ const rank: Record<LinkState, number> = { direct: 0, relay: 1, offline: 2 }
 const best = (links: LinkState[]) =>
 	[...links].sort((a, b) => rank[a] - rank[b])[0] ?? 'offline'
 
-/** One person: contacts that list each other's devices are the same person. */
+/**
+ * One person: paired contacts that each list the other are the same person
+ * (#347), as the core's `person_devices` counts them; one naming another alone
+ * claims nothing.
+ */
 export interface Person {
 	key: string
 	contacts: Contact[]
@@ -37,12 +41,11 @@ export interface Person {
 
 export function groupPeople(contacts: Contact[]): Person[] {
 	const people: Person[] = []
+	const lists = (c: Contact, id: string) =>
+		(c.devices ?? []).some((d) => d.id === id)
 	for (const c of contacts) {
-		const ids = new Set([c.id, ...(c.devices ?? []).map((d) => d.id)])
 		const same = people.filter((p) =>
-			p.contacts.some(
-				(o) => ids.has(o.id) || (o.devices ?? []).some((d) => d.id === c.id)
-			)
+			p.contacts.some((o) => lists(c, o.id) && lists(o, c.id))
 		)
 		const merged: Person = { key: c.id, contacts: [c], others: [] }
 		for (const p of same) {
@@ -52,8 +55,9 @@ export function groupPeople(contacts: Contact[]): Person[] {
 		merged.key = merged.contacts.map((o) => o.id).sort()[0] ?? c.id
 		people.push(merged)
 	}
+	// A paired device that didn't list them back isn't theirs, nor an "other".
+	const paired = new Set(contacts.map((c) => c.id))
 	for (const p of people) {
-		const paired = new Set(p.contacts.map((c) => c.id))
 		const seen = new Set<string>()
 		for (const d of p.contacts.flatMap((c) => c.devices ?? [])) {
 			if (paired.has(d.id) || seen.has(d.id)) continue
@@ -144,29 +148,34 @@ export function layoutOrbit({
 				contact: first,
 				person: true,
 				link: best(p.contacts.map(linkOf)),
+				// Holding for anyone, or for its owner, as their unpaired devices show.
 				holds:
-					p.contacts.some((c) => c.holdsForContacts) ||
+					p.contacts.some((c) => c.holdsForContacts || c.holds) ||
 					p.others.some((d) => d.holds),
 				waiting: ids.some((id) => waiting.has(id)),
 				count: ids.length,
+				// On a held send's route: always on the map, so its arc can be drawn.
+				route: ids.some((id) => waiting.has(id) || keeping.has(id)),
 				// Who earns a place when the map is full.
-				score:
-					ids.some((id) => waiting.has(id) || keeping.has(id)) ||
-					p.contacts.some((c) => c.favorite)
-						? 0
-						: 1 + rank[best(p.contacts.map(linkOf))],
+				score: p.contacts.some((c) => c.favorite)
+					? 0
+					: 1 + rank[best(p.contacts.map(linkOf))],
 			}
 		}
 	)
-	const room = Math.max(0, MAX_NODES - mine.length)
+	const routed = people.filter((p) => p.route)
+	const room = Math.max(0, MAX_NODES - mine.length - routed.length)
 	const kept = new Set(
-		[...people]
-			.sort((a, b) => a.score - b.score)
-			.slice(0, room)
-			.map((p) => p.key)
+		[
+			...routed,
+			...people
+				.filter((p) => !p.route)
+				.sort((a, b) => a.score - b.score)
+				.slice(0, room),
+		].map((p) => p.key)
 	)
 	// Kept people stay in their list order, so a node doesn't jump when another goes offline.
-	const strip = ({ score: _, ...p }: (typeof people)[number]) => p
+	const strip = ({ score: _, route: __, ...p }: (typeof people)[number]) => p
 	const placed = [...mine, ...people.filter((p) => kept.has(p.key)).map(strip)]
 
 	const R = Math.max(80, Math.min(MAX_R, width / 2 - LABEL_HALF))

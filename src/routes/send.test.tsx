@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { waitingStatus } from '@/components/sections/HandToHolder'
+import { FILES_GONE, waitingStatus } from '@/components/sections/HandToHolder'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
@@ -100,6 +100,7 @@ async function sending(shell: Partial<WaftClient> = {}) {
 		})
 	publish({})
 	return {
+		publish,
 		route: (route: Route) =>
 			publish({ route, routes: { 'contact:sam': route } }),
 		finish: () => publish({ outcome: { kind: 'completed' } }),
@@ -354,7 +355,10 @@ describe('a person with two devices (#129)', () => {
 				sara('phone', false, [
 					{ id: 'laptop', name: 'L', deviceKind: 'computer', holds: false },
 				]),
-				sara('laptop', true),
+				// Each lists the other: one person (#347).
+				sara('laptop', true, [
+					{ id: 'phone', name: 'P', deviceKind: 'phone', holds: false },
+				]),
 			],
 			listNearby: async () => [],
 			listOutbox: async () => [],
@@ -530,7 +534,121 @@ describe('the Sending screen', () => {
 		expect(text(/^Cancelled$/)).not.toBeNull()
 	})
 
-	it('cancels the sends under way and leaves offline ones in the Outbox', async () => {
+	it('follows a send delivered between two renders to how it ended', async () => {
+		const send = await queued()
+		send.emit(outbox({ kind: 'queued' }))
+		// Delivering by its own try, then done and gone, before React renders.
+		act(() => {
+			send.emit(outbox({ kind: 'delivering', transfer: 't1' }))
+			send.emit(outbox(null))
+		})
+		send.deliver()
+		expect(text(/Cancelled/)).toBeNull()
+		expect(text(/^Delivered$/)).not.toBeNull()
+	})
+
+	it('says why a send stopped when its files are gone', async () => {
+		const send = await queued()
+		send.emit({
+			kind: 'outbox',
+			data: [{ ...entry, state: { kind: 'stale' }, note: FILES_GONE }],
+		} as unknown as CoreEvent)
+		expect(text(new RegExp(`^${FILES_GONE}$`))).not.toBeNull()
+	})
+
+	it('cancels an offline send still copying to a holder, Outbox entry and all', async () => {
+		const cancelOutbox = vi.fn(async () => null)
+		const send = await sending({
+			send: async () => ({
+				transfer: null,
+				queued: [{ ...entry, state: { kind: 'queued' } }],
+			}),
+			cancelOutbox,
+		} as unknown as Partial<WaftClient>)
+		send.emit(
+			outbox({
+				kind: 'copying',
+				holder: 'pc',
+				holderName: 'Office PC',
+				done: 1,
+				total: 4,
+			})
+		)
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		expect(cancelOutbox).toHaveBeenCalledWith('o1')
+	})
+
+	describe('a copy kept beside an offer still waiting (ADR 0013)', () => {
+		const desk = {
+			id: 'pc',
+			name: 'Office PC',
+			kind: 'myDevice',
+			blocked: false,
+			pairedAtMs: 0,
+			online: false,
+		}
+		const sam_ = {
+			...desk,
+			id: 'sam',
+			name: 'Sam',
+			kind: 'person',
+			online: true,
+		}
+		const beside = (state: object) =>
+			({
+				kind: 'outbox',
+				data: [{ ...entry, alongside: 't1', state }],
+			}) as unknown as CoreEvent
+		const waiting = async () => {
+			const send = await sending({
+				listContacts: async () => [sam_, desk],
+			} as unknown as Partial<WaftClient>)
+			send.publish({ states: { 'contact:sam': { kind: 'waiting' } } })
+			return send
+		}
+
+		it('shows how far the copy got', async () => {
+			const send = await waiting()
+			send.emit(
+				beside({
+					kind: 'copying',
+					holder: 'pc',
+					holderName: 'Office PC',
+					done: 40,
+					total: 100,
+				})
+			)
+			expect(text(/^Copying to Office PC… 40%$/)).not.toBeNull()
+			expect(
+				screen.getByRole('progressbar').getAttribute('aria-valuenow')
+			).toBe('40')
+		})
+
+		it('once held, finishes without a Cancel that would delete the copy', async () => {
+			const send = await waiting()
+			send.emit(
+				beside({
+					kind: 'held',
+					holder: 'pc',
+					holderName: 'Office PC',
+					root: 'r',
+				})
+			)
+			expect(text(/^Held on Office PC · you can close Waft$/)).not.toBeNull()
+			expect(button('Cancel')).toBeNull()
+			expect(button('Send more')).not.toBeNull()
+		})
+	})
+
+	it('says it is still connecting, with nothing to hand over yet', async () => {
+		const send = await sending()
+		send.publish({ states: { 'contact:sam': { kind: 'connecting' } } })
+		expect(text(/^Connecting to Sam…$/)).not.toBeNull()
+		expect(text(/Waiting for them to accept/)).toBeNull()
+	})
+
+	it('cancels the sends under way and the offline ones in the Outbox', async () => {
 		const cancelTransfer = vi.fn(async () => null)
 		const cancelOutbox = vi.fn(async () => null)
 		await sending({
@@ -556,7 +674,7 @@ describe('the Sending screen', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
 		await wait(0)
 		expect(cancelTransfer).toHaveBeenCalledWith('t1')
-		expect(cancelOutbox).not.toHaveBeenCalled()
+		expect(cancelOutbox).toHaveBeenCalledWith('o1')
 	})
 
 	it('asks before stopping a send that has run a while', async () => {

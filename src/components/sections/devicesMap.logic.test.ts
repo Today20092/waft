@@ -35,6 +35,13 @@ const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
 	...extra,
 })
 
+const shared = (id: string, holds = false) => ({
+	id,
+	name: id,
+	deviceKind: 'computer' as const,
+	holds,
+})
+
 const ring = (layout: ReturnType<typeof layoutOrbit>, key: string) => {
 	const n = layout.nodes.find((n) => n.key === key)
 	// The ring's radius, undoing the ellipse's squash.
@@ -98,6 +105,22 @@ describe('devices orbit layout', () => {
 		expect(layout.nodes.find((n) => n.key === 'person:p11')?.waiting).toBe(true)
 	})
 
+	it('keeps a held send’s route on a map full of my own devices', () => {
+		const mine = Array.from({ length: MAX_NODES }, (_, i) =>
+			contact(`m${i}`, { kind: 'myDevice' })
+		)
+		const layout = layoutOrbit({
+			contacts: [...mine, contact('holder'), contact('sara'), contact('x')],
+			width: 360,
+			waiting: new Set(['sara']),
+			keeping: new Set(['holder']),
+		})
+		const keys = layout.nodes.map((n) => n.key)
+		expect(keys).toContain('person:sara')
+		expect(keys).toContain('person:holder')
+		expect(layout.hidden.map((n) => n.key)).toEqual(['person:x'])
+	})
+
 	it.each([300, 360, 800])('keeps nodes and labels inside %ipx', (width) => {
 		const layout = layoutOrbit({
 			contacts: Array.from({ length: 8 }, (_, i) =>
@@ -136,12 +159,8 @@ describe('devices orbit layout', () => {
 
 	it('treats contacts that share each other’s devices as one person', () => {
 		const people = groupPeople([
-			contact('phone', {
-				devices: [
-					{ id: 'laptop', name: 'L', deviceKind: 'computer', holds: false },
-				],
-			}),
-			contact('laptop'),
+			contact('phone', { devices: [shared('laptop')] }),
+			contact('laptop', { devices: [shared('phone')] }),
 			contact('other'),
 		])
 		expect(people.map((p) => p.contacts.map((c) => c.id).sort())).toEqual([
@@ -149,6 +168,33 @@ describe('devices orbit layout', () => {
 			['other'],
 		])
 		expect(people[0]?.others).toEqual([])
+	})
+
+	it('takes no one’s word alone: only both listing each other is one person', () => {
+		// Mallory claims Sam's laptop; the laptop doesn't list it back.
+		const people = groupPeople([
+			contact('mallory', { devices: [shared('laptop')] }),
+			contact('laptop'),
+		])
+		expect(people.map((p) => p.contacts.map((c) => c.id))).toEqual([
+			['mallory'],
+			['laptop'],
+		])
+		// Nor is the paired laptop one of Mallory's unpaired devices.
+		expect(people[0]?.others).toEqual([])
+	})
+
+	it('badges a person whose paired desktop holds for its owner', () => {
+		const layout = layoutOrbit({
+			contacts: [
+				contact('phone', { devices: [shared('pc')] }),
+				contact('pc', { holds: true, devices: [shared('phone')] }),
+			],
+			width: 360,
+		})
+		expect(layout.nodes.map((n) => [n.key, n.holds])).toEqual([
+			['person:pc', true],
+		])
 	})
 
 	it('sends to a person’s paired devices, but my own devices alone', () => {
@@ -160,7 +206,7 @@ describe('devices orbit layout', () => {
 		}
 		const contacts = [
 			contact('phone', { devices: [laptop] }),
-			contact('laptop'),
+			contact('laptop', { devices: [shared('phone')] }),
 			contact('mine', { kind: 'myDevice', devices: [laptop] }),
 		]
 		expect(

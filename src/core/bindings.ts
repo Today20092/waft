@@ -10,7 +10,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	patchSettings: (patch: SettingsPatch_Deserialize, options?: InvokeOptions) => typedError<Settings_Serialize, CoreError>(__TAURI_INVOKE("patch_settings", { patch }, options)),
-	myDevice: (options?: InvokeOptions) => __TAURI_INVOKE<MyDevice>("my_device", undefined, options),
+	myDevice: (options?: InvokeOptions) => __TAURI_INVOKE<MyDevice_Serialize>("my_device", undefined, options),
 	listContacts: (options?: InvokeOptions) => __TAURI_INVOKE<Contact_Serialize[]>("list_contacts", undefined, options),
 	pairByCode: (code: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_code", { code }, options)),
 	pairByLink: (link: string, options?: InvokeOptions) => typedError<Contact_Serialize, CoreError>(__TAURI_INVOKE("pair_by_link", { link }, options)),
@@ -844,11 +844,7 @@ export type ItemSummary_Serialize = {
 export type Method = "direct" | "relay" | "localSend" | "wormhole";
 
 /**  This device as others see it. */
-export type MyDevice = {
-	/**  The device key, shown in full when comparing devices. */
-	id: string,
-	name: string,
-};
+export type MyDevice = MyDevice_Serialize | MyDevice_Deserialize;
 
 /**  A "This is my device" waiting for the other side. */
 export type MyDeviceRequest = 
@@ -856,6 +852,24 @@ export type MyDeviceRequest =
 "sent" | 
 /**  The other device asked; confirm or decline here. */
 "received";
+
+/**  This device as others see it. */
+export type MyDevice_Deserialize = {
+	/**  The device key, shown in full when comparing devices. */
+	id: string,
+	name: string,
+	/**  Phone or tablet, computer or browser, as the platform says. */
+	deviceKind: DeviceKind_Deserialize,
+};
+
+/**  This device as others see it. */
+export type MyDevice_Serialize = {
+	/**  The device key, shown in full when comparing devices. */
+	id: string,
+	name: string,
+	/**  Phone or tablet, computer or browser, as the platform says. */
+	deviceKind: DeviceKind_Serialize,
+};
 
 /**  What a Nearby device runs. Only Waft devices can be paired. */
 export type NearbyApp = "waft" | "localSend";
