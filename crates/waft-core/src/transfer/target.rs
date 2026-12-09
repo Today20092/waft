@@ -37,11 +37,14 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    /// Whether a file is already at `name` (relative, `/`-separated).
-    pub(crate) async fn exists(&self, name: &str) -> Result<bool> {
+    /// What stands at `name` (relative, `/`-separated) now.
+    async fn look(&self, name: &str, folders: &Folders) -> Result<There> {
         match self {
-            Self::Folder(dir) => Ok(in_folder(dir, name)?.exists()),
-            Self::Host { sink, .. } => sink.exists(name.to_owned()).await,
+            Self::Folder(dir) => Ok(in_folder(dir, name, folders)?.1),
+            Self::Host { sink, .. } => Ok(match sink.exists(name.to_owned()).await? {
+                true => There::File,
+                false => There::Nothing,
+            }),
         }
     }
 
@@ -50,7 +53,7 @@ impl Target {
     async fn same(&self, name: &str, hash: Hash, max: u64) -> Option<String> {
         let existing = match self {
             Self::Folder(dir) => {
-                let path = in_folder(dir, name).ok()?;
+                let (path, _) = in_folder(dir, name, &Folders::default()).ok()?;
                 let file = std::fs::File::open(&path).ok()?;
                 crate::platform::Existing {
                     at: path.to_string_lossy().into_owned(),
@@ -69,17 +72,6 @@ impl Target {
         same_bytes(existing.bytes, hash)
             .await
             .then_some(existing.at)
-    }
-
-    /// Whether a folder stands at `name`: no file can replace it, so the file
-    /// is numbered instead of failing after the download.
-    fn is_folder(&self, name: &str) -> bool {
-        // shortcut: a *file* where an incoming folder goes ("Trip" vs "Trip/a.jpg")
-        // still fails at save; number the folder too if that comes up.
-        match self {
-            Self::Folder(dir) => in_folder(dir, name).is_ok_and(|path| path.is_dir()),
-            Self::Host { .. } => false,
-        }
     }
 
     /// The folder files land in, which names in it are reserved under.
@@ -219,10 +211,13 @@ where
     Ask: FnOnce(Vec<String>) -> Asked,
     Asked: Future<Output = Ended<bool>>,
 {
+    // Each folder on the way is checked for links once, not once per file.
+    let folders = Folders::default();
+    let folders = &folders;
     let mut taken = Vec::new();
     let mut here = vec![None; files.len()];
     for (index, (name, hash)) in files.iter().enumerate() {
-        if !target.exists(name).await? {
+        if target.look(name, folders).await? == There::Nothing {
             continue;
         }
         here[index] = match same_within {
@@ -234,11 +229,14 @@ where
         }
     }
     let replace = taken.is_empty() || ask(taken.clone()).await?;
+    let taken: HashSet<String> = taken.into_iter().collect();
     let _choosing = reserved.choosing.lock().await;
     let folder = target.folder();
     let at = folder.as_ref();
     let free_now = |name: String| async move {
-        Ok::<_, CoreError>(!reserved.has(at, &name) && !target.exists(&name).await?)
+        Ok::<_, CoreError>(
+            !reserved.has(at, &name) && target.look(&name, folders).await? == There::Nothing,
+        )
     };
     // Compared without case: on Windows and macOS disks "A.txt" and "a.txt" are
     // one file, and saving the second would replace the first.
@@ -251,13 +249,22 @@ where
             named.push((name, hash));
             continue;
         }
-        // A name an earlier file of this receive already has is numbered without asking.
-        let repeat = !claimed.insert(name.to_lowercase()) || target.is_folder(&name);
-        let keep = !repeat
+        // A name an earlier file of this receive already has is numbered without
+        // asking; so is one a folder stands at, which no file can replace.
+        // shortcut: a *file* where an incoming folder goes ("Trip" vs "Trip/a.jpg")
+        // still fails at save; number the folder too if that comes up.
+        let first = claimed.insert(name.to_lowercase());
+        let there = match first {
+            true => target.look(&name, folders).await?,
+            false => There::Nothing,
+        };
+        let keep = first
+            && there != There::Folder
+            && !reserved.has(at, &name)
             && if taken.contains(&name) {
-                replace && !reserved.has(at, &name)
+                replace
             } else {
-                free_now(name.clone()).await?
+                there == There::Nothing
             };
         if keep {
             named.push((name, hash));
@@ -313,18 +320,58 @@ async fn same_bytes(mut bytes: Box<dyn std::io::Read + Send>, hash: Hash) -> boo
     }
 }
 
-/// Where `name` lands under `dir`, refusing a path that leaves it.
-fn in_folder(dir: &Path, name: &str) -> Result<PathBuf> {
-    let rel = safe_relative_path(name)?;
-    #[cfg(not(target_family = "wasm"))]
-    if super::through_link(dir, &rel) {
-        return Err(CoreError::invalid(format!(
-            "{} would be saved through a link in the download folder",
-            crate::text::quoted(name)
-        )));
-    }
-    Ok(dir.join(rel))
+/// What stands at a path in a download folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum There {
+    Nothing,
+    File,
+    Folder,
 }
+
+/// Folders under a download folder already seen to be folders, not links:
+/// each later file under them looks at its own name only (#413).
+#[derive(Default)]
+struct Folders(std::sync::Mutex<HashSet<PathBuf>>);
+
+/// Where `name` lands under `dir` and what stands there now, refusing a path
+/// that leaves `dir` or passes through a symbolic link or junction, which
+/// could send a received file somewhere outside the download folder.
+fn in_folder(dir: &Path, name: &str, folders: &Folders) -> Result<(PathBuf, There)> {
+    let rel = safe_relative_path(name)?;
+    let full = dir.join(&rel);
+    let mut path = dir.to_path_buf();
+    for part in rel.components() {
+        path.push(part);
+        if lock(&folders.0).contains(&path) {
+            continue;
+        }
+        let there = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(CoreError::invalid(format!(
+                    "{} would be saved through a link in the download folder",
+                    crate::text::quoted(name)
+                )));
+            }
+            Ok(meta) if meta.is_dir() => {
+                lock(&folders.0).insert(path.clone());
+                There::Folder
+            }
+            Ok(_) => There::File,
+            // Nothing below a missing folder exists either.
+            Err(_) => return Ok((full, There::Nothing)),
+        };
+        if path == full {
+            return Ok((full, there));
+        }
+    }
+    // The last part was a folder seen before.
+    Ok((full, There::Folder))
+}
+
+/// Folder saves at once: one at a time, each small file waited on the
+/// disk (and on Windows its scanner) in turn (#413).
+#[cfg(not(target_family = "wasm"))]
+const SAVES: usize = 8;
 
 #[cfg(not(target_family = "wasm"))]
 async fn save_in_folder(
@@ -335,35 +382,124 @@ async fn save_in_folder(
     here: &[Option<String>],
     key: Option<ContentKey>,
 ) -> Result<Option<String>> {
+    use n0_future::{BufferedStreamExt, StreamExt};
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
-    let mut saved: Vec<PathBuf> = Vec::new();
-    // Names this receive writes, which a renamed fallback must not take.
-    let names: HashSet<String> = files.iter().map(|(n, _)| n.to_lowercase()).collect();
-    let mut kept_aside = Vec::new();
+    let mut saved: Vec<Option<PathBuf>> = here.iter().map(|h| h.as_ref().map(Into::into)).collect();
+    // Moved-out entries go in one delete once the save ends, however it ends.
+    let retiring = leases.retiring(store);
+    let save = Save {
+        dir: &dir,
+        store,
+        leases,
+        key,
+        retiring: &retiring,
+        names: files.iter().map(|(n, _)| n.to_lowercase()).collect(),
+        folders: Folders::default(),
+        aside: std::sync::Mutex::default(),
+    };
     // Files with the same content share one blob, which the first save moves
-    // out of the store: later ones copy that saved file.
-    let mut first: std::collections::HashMap<Hash, usize> = std::collections::HashMap::new();
+    // out of the store: later ones copy that saved file once it is there.
+    let mut first: HashMap<Hash, usize> = HashMap::new();
+    let (mut firsts, mut copies) = (Vec::new(), Vec::new());
     for (index, (name, hash)) in files.iter().enumerate() {
-        if let Some(at) = &here[index] {
-            saved.push(at.into());
+        if saved[index].is_some() {
             continue;
         }
-        let target = in_folder(&dir, name)?;
-        if let Some(parent) = target.parent() {
+        let (target, _) = in_folder(&dir, name, &save.folders)?;
+        match first.get(hash) {
+            Some(&from) if key.is_none() => copies.push((index, target, Some(from))),
+            _ => {
+                first.insert(*hash, index);
+                firsts.push((index, target, None));
+            }
+        }
+    }
+    // Every folder is made before the saves start, each once.
+    let mut made = HashSet::new();
+    for (_, target, _) in firsts.iter().chain(&copies) {
+        if let Some(parent) = target.parent()
+            && made.insert(parent.to_owned())
+        {
             std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
         }
+    }
+    for batch in [firsts, copies] {
+        let saves =
+            batch.into_iter().map(|(index, target, from)| {
+                let from: Option<PathBuf> = from.and_then(|i| saved[i].clone());
+                let (name, hash) = &files[index];
+                let save = &save;
+                async move {
+                    Ok::<_, CoreError>((index, save.one(index, name, *hash, target, from).await?))
+                }
+            });
+        let mut saves = n0_future::stream::iter(saves).buffered_unordered(SAVES);
+        let mut landed = Vec::new();
+        while let Some(done) = saves.next().await {
+            landed.push(done?);
+        }
+        drop(saves);
+        for (index, at) in landed {
+            saved[index] = Some(at);
+        }
+    }
+    let kept_aside = std::mem::take(&mut *lock(&save.aside));
+    drop(save);
+    retiring.finish().await;
+    if !kept_aside.is_empty() {
+        return Err(CoreError::storage(format!(
+            "couldn't replace the old file, so saved {}",
+            kept_aside.join(", ")
+        )));
+    }
+    // One file: reveal the file itself; several: the folder they went to.
+    let saved: Vec<PathBuf> = saved.into_iter().flatten().collect();
+    let shown = match saved.as_slice() {
+        [one] => one.clone(),
+        _ => dir,
+    };
+    Ok(Some(shown.to_string_lossy().into_owned()))
+}
+
+/// One folder save's shared state, which each file's save reads.
+#[cfg(not(target_family = "wasm"))]
+struct Save<'a> {
+    dir: &'a Path,
+    store: &'a iroh_blobs::api::Store,
+    leases: &'a super::store::Leases,
+    key: Option<ContentKey>,
+    retiring: &'a super::store::Retiring,
+    /// Names this receive writes, which a renamed fallback must not take.
+    names: HashSet<String>,
+    folders: Folders,
+    /// Files kept under another name; held while one picks its name.
+    aside: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Save<'_> {
+    /// Saves file `index` at `target`, copying `from` (the same content saved
+    /// already) when given; returns where it landed.
+    async fn one(
+        &self,
+        index: usize,
+        name: &str,
+        hash: Hash,
+        target: PathBuf,
+        from: Option<PathBuf>,
+    ) -> Result<PathBuf> {
+        let store = self.store;
         // Written beside the target, then renamed over it: a replaced file stays
         // until its new content is whole.
         let part = Part::beside(&target);
-        let part = match (key, first.get(hash)) {
+        let part = match (self.key, from) {
             // Sealed: decrypted on the way out, then the ciphertext goes.
             (Some(_), _) => {
-                let part = decrypt_to(Pieces::new(store, *hash, key, index), part).await?;
-                leases.retire(store, *hash).await;
+                let part = decrypt_to(Pieces::new(store, hash, self.key, index), part).await?;
+                self.retiring.add(hash);
                 part
             }
-            (None, Some(&i)) => {
-                let from = saved[i].clone();
+            (None, Some(from)) => {
                 blocking(part, move |to| {
                     std::fs::copy(&from, to)
                         .map(drop)
@@ -372,56 +508,48 @@ async fn save_in_folder(
                 .await?
             }
             (None, None) => {
-                leases.move_out(store, *hash, part.path()).await?;
+                self.leases
+                    .move_out(store, hash, part.path(), self.retiring)
+                    .await?;
                 part
             }
         };
-        let landed = match std::fs::rename(part.path(), &target) {
-            Ok(()) => target,
-            // The store's copy is gone, so the download is kept under another
-            // name rather than deleted (Windows: the old file is open elsewhere).
-            Err(error) => {
-                let aside = (1..)
-                    .map(|n| numbered(name, n))
-                    .find(|c| {
-                        !names.contains(&c.to_lowercase())
-                            && in_folder(&dir, c).is_ok_and(|p| !p.exists())
-                    })
-                    .expect("some numbered name is free");
-                let at = in_folder(&dir, &aside)?;
-                if std::fs::rename(part.path(), &at).is_err() {
-                    // Nowhere to put it: keep the part file rather than lose the data.
-                    let left = part.keep();
-                    return Err(CoreError::storage(format!(
-                        "couldn't save {} ({error}); the download is at {}",
-                        crate::text::quoted(name),
-                        left.display()
-                    )));
-                }
-                kept_aside.push(format!(
-                    "{} as {} ({error})",
-                    crate::text::quoted(name),
-                    crate::text::quoted(&aside)
-                ));
-                at
+        let error = match std::fs::rename(part.path(), &target) {
+            Ok(()) => {
+                part.keep();
+                return Ok(target);
             }
+            Err(error) => error,
         };
+        // The store's copy is gone, so the download is kept under another
+        // name rather than deleted (Windows: the old file is open elsewhere).
+        let mut aside = lock(&self.aside);
+        let free = (1..)
+            .map(|n| numbered(name, n))
+            .find(|c| {
+                !self.names.contains(&c.to_lowercase())
+                    && in_folder(self.dir, c, &self.folders)
+                        .is_ok_and(|(_, there)| there == There::Nothing)
+            })
+            .expect("some numbered name is free");
+        let (at, _) = in_folder(self.dir, &free, &self.folders)?;
+        if std::fs::rename(part.path(), &at).is_err() {
+            // Nowhere to put it: keep the part file rather than lose the data.
+            let left = part.keep();
+            return Err(CoreError::storage(format!(
+                "couldn't save {} ({error}); the download is at {}",
+                crate::text::quoted(name),
+                left.display()
+            )));
+        }
         part.keep();
-        first.entry(*hash).or_insert(saved.len());
-        saved.push(landed);
+        aside.push(format!(
+            "{} as {} ({error})",
+            crate::text::quoted(name),
+            crate::text::quoted(&free)
+        ));
+        Ok(at)
     }
-    if !kept_aside.is_empty() {
-        return Err(CoreError::storage(format!(
-            "couldn't replace the old file, so saved {}",
-            kept_aside.join(", ")
-        )));
-    }
-    // One file: reveal the file itself; several: the folder they went to.
-    let shown = match saved.as_slice() {
-        [one] => one.clone(),
-        _ => dir,
-    };
-    Ok(Some(shown.to_string_lossy().into_owned()))
 }
 
 /// A part file being written, deleted when dropped (a failed write, a
@@ -599,6 +727,33 @@ mod tests {
         let name = part.path().file_name().unwrap().len();
         assert!(name <= 255, "part name is {name} bytes");
         std::fs::write(part.path(), b"x").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_do_not_follow_links() {
+        let outside = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), downloads.path().join("docs")).unwrap();
+        let folders = Folders::default();
+        assert!(in_folder(downloads.path(), "docs/a.txt", &folders).is_err());
+        assert!(in_folder(downloads.path(), "docs", &folders).is_err());
+        let (_, there) = in_folder(downloads.path(), "other/a.txt", &folders).unwrap();
+        assert_eq!(there, There::Nothing);
+    }
+
+    #[test]
+    fn a_look_sees_files_and_folders_and_checks_each_folder_once() {
+        let downloads = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(downloads.path().join("Trip/day 1")).unwrap();
+        std::fs::write(downloads.path().join("Trip/day 1/a.jpg"), b"a").unwrap();
+        let folders = Folders::default();
+        let look = |name| in_folder(downloads.path(), name, &folders).unwrap().1;
+        assert_eq!(look("Trip/day 1/a.jpg"), There::File);
+        assert_eq!(look("Trip/day 1/b.jpg"), There::Nothing);
+        assert_eq!(look("Trip/day 1"), There::Folder);
+        assert_eq!(look("Trip/night/c.jpg"), There::Nothing);
+        assert_eq!(lock(&folders.0).len(), 2, "Trip and Trip/day 1");
     }
 
     /// A host target in memory: the files already there, and what was asked.
@@ -820,8 +975,10 @@ mod tests {
         std::fs::create_dir(dir.path().join("Trip")).unwrap();
         std::fs::write(dir.path().join("Trip/a.jpg"), b"x").unwrap();
         let folder = Target::Folder(dir.path().to_owned());
-        assert!(folder.exists("Trip/a.jpg").await.unwrap());
-        assert!(!folder.exists("Trip/b.jpg").await.unwrap());
-        assert!(folder.exists("../escape").await.is_err());
+        let folders = Folders::default();
+        let look = |name| folder.look(name, &folders);
+        assert_eq!(look("Trip/a.jpg").await.unwrap(), There::File);
+        assert_eq!(look("Trip/b.jpg").await.unwrap(), There::Nothing);
+        assert!(look("../escape").await.is_err());
     }
 }

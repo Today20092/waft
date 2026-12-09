@@ -442,11 +442,12 @@ impl Outbox {
         set
     }
 
-    /// The holder has `bytes` of a copying entry. Told on whole percents only,
-    /// so each step isn't saved.
+    /// The holder has `bytes` of a copying entry. Told on whole percents only.
+    /// Kept in memory, not saved: a copy cut off starts over anyway, and
+    /// rewriting the whole Outbox 100 times a copy costs more than it tells (#413).
     pub(crate) fn copied(&self, id: &OutboxId, bytes: u64) {
         let percent = |done: u64, total: u64| done.saturating_mul(100) / total.max(1);
-        let _ = self.change(|entries| {
+        let _ = self.change_unsaved(|entries| {
             if let Some(OutboxState::Copying { done, total, .. }) = entries
                 .iter_mut()
                 .find(|e| &e.id == id)
@@ -743,13 +744,28 @@ impl Outbox {
     }
 
     fn change(&self, edit: impl FnOnce(&mut Vec<OutboxEntry>) -> Result<()>) -> Result<()> {
+        self.change_then(true, edit)
+    }
+
+    /// A change shown but left for the next saved change to write.
+    fn change_unsaved(&self, edit: impl FnOnce(&mut Vec<OutboxEntry>) -> Result<()>) -> Result<()> {
+        self.change_then(false, edit)
+    }
+
+    fn change_then(
+        &self,
+        save: bool,
+        edit: impl FnOnce(&mut Vec<OutboxEntry>) -> Result<()>,
+    ) -> Result<()> {
         let mut entries = lock(&self.entries);
         let mut next = entries.clone();
         edit(&mut next)?;
         if next == *entries {
             return Ok(());
         }
-        save_json(self.storage.as_ref(), KEY, &next)?;
+        if save {
+            save_json(self.storage.as_ref(), KEY, &next)?;
+        }
         *entries = next.clone();
         drop(entries);
         lock(&self.misses).retain(|id, _| next.iter().any(|e| &e.id == id));

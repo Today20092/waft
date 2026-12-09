@@ -38,9 +38,16 @@ struct Referenced {
 
 /// A file's length and last change, if it can still be read.
 fn stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = std::fs::metadata(path).ok()?;
+    stamp_of(&std::fs::metadata(path).ok()?)
+}
+
+fn stamp_of(meta: &std::fs::Metadata) -> Option<(u64, std::time::SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
+
+/// Files of a sent folder hashed into the store at once: one at a time, each
+/// small file waited on the store's round trip (#413).
+const IMPORTS: usize = 16;
 
 impl Content {
     /// The first sent file that changed or vanished since it was imported.
@@ -85,7 +92,7 @@ impl Inner {
                 // spawn_blocking if describing a huge folder stalls transfers.
                 ItemData::Path(path) => {
                     let found = files_in(&name, &path)?;
-                    let size = found.iter().map(|(_, _, len)| len).sum();
+                    let size = found.iter().map(|(_, _, meta)| meta.len()).sum();
                     (size, path.is_dir().then_some(found.len() as u32))
                 }
             };
@@ -366,16 +373,24 @@ impl Import<'_> {
                 self.collection.push(name.to_owned(), hash);
             }
             ItemData::Path(path) => {
-                for (rel, file, len) in files_in(name, &path)? {
-                    let file = std::path::absolute(file).map_err(CoreError::platform)?;
-                    let before = stamp(&file);
-                    let tag = add_file(store, file.clone()).await?;
+                use n0_future::{BufferedStreamExt, StreamExt};
+                // In order, so the collection lists them as the walk found them.
+                let mut added = n0_future::stream::iter(files_in(name, &path)?)
+                    .map(|(rel, file, meta)| async move {
+                        let file = std::path::absolute(file).map_err(CoreError::platform)?;
+                        let tag = add_file(store, file.clone()).await?;
+                        Ok::<_, CoreError>((rel, file, meta, tag))
+                    })
+                    .buffered_ordered(IMPORTS);
+                while let Some(added) = added.next().await {
+                    let (rel, file, meta, tag) = added?;
+                    // The walk's look at the file, taken before it was read.
                     self.referenced.push(Referenced {
                         name: rel.clone(),
                         path: file,
-                        stamp: before,
+                        stamp: stamp_of(&meta),
                     });
-                    size += len;
+                    size += meta.len();
                     self.collection.push(rel, self.lease.add(tag));
                 }
             }
@@ -384,13 +399,13 @@ impl Import<'_> {
     }
 }
 
-/// Every file under `path` as (collection name, path, size). A file gives one
-/// entry named `name`; a folder gives `name/sub/file` entries.
+/// Every file under `path` as (collection name, path, metadata). A file gives
+/// one entry named `name`; a folder gives `name/sub/file` entries.
 #[cfg(not(target_family = "wasm"))]
-fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<(String, std::path::PathBuf, u64)>> {
+fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<Found>> {
     let meta = std::fs::metadata(path).map_err(CoreError::platform)?;
     if meta.is_file() {
-        return Ok(vec![(name.to_owned(), path.to_owned(), meta.len())]);
+        return Ok(vec![(name.to_owned(), path.to_owned(), meta)]);
     }
     let mut out = Vec::new();
     let mut entries: Vec<_> = std::fs::read_dir(path)
@@ -414,8 +429,11 @@ fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<(String, std::path
     Ok(out)
 }
 
+/// A file a sent path holds: its collection name, path and metadata.
+type Found = (String, std::path::PathBuf, std::fs::Metadata);
+
 #[cfg(target_family = "wasm")]
-fn files_in(_: &str, _: &std::path::Path) -> Result<Vec<(String, std::path::PathBuf, u64)>> {
+fn files_in(_: &str, _: &std::path::Path) -> Result<Vec<Found>> {
     Err(CoreError::unimplemented("files by path in the browser"))
 }
 
