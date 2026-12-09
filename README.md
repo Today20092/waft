@@ -31,12 +31,23 @@
 
 Waft moves files straight from one device to another. Nothing is stored on a server, there's no account to make, and there's no size limit.
 
-- **Your devices.** Pair your phone and computer once, then send between them from anywhere.
-- **People nearby.** Devices on the same Wi-Fi show up on their own. Tap a person and send.
-- **Everyone else.** Share a link or QR code. They can receive in a browser without installing anything.
-- **Real files.** Send whole folders, large videos and many files at once. Send an interrupted file again and it picks up where it stopped.
-- **Private.** Encrypted end to end. No accounts, no tracking, no ads.
-- **Works with LocalSend.** Waft sends to [LocalSend](https://localsend.org) devices and accepts [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
+### Who you can send to
+
+- **Your own devices.** Pair your phone and computer once, then send between them from anywhere. They accept from each other without asking, and keep your contacts, rules and photo the same on every device.
+- **People nearby.** Waft devices on the same Wi-Fi show up on their own. With no Wi-Fi, an Android phone can start a network for the others to join.
+- **Anyone, by link.** Share a link or QR code, and they receive in a browser without installing anything. A request link works the other way round: anyone who opens it can send files to you.
+- **People who are offline.** A desktop you choose holds the send, sealed so it can't read it, and delivers it within seconds of them coming back. A closed Android app is woken up to take it.
+
+### What you can send
+
+- **Whole folders, long videos, many files at once,** or a piece of text or a link that's ready to copy when it arrives. An interrupted file picks up where it stopped.
+- **Drop folders.** Files you save in a folder on your computer go to one person or device by themselves.
+- **Your choice of where files land,** with a folder for each contact or device if you like. On Windows, right-click a file and choose **Send with Waft**.
+
+### Private, and open to other apps
+
+- Encrypted end to end. No account, no tracking, no ads. Anonymous daily counts only if you allow them ([what's counted](https://usewaft.app/how-it-works)).
+- Sends to [LocalSend](https://localsend.org) devices in Nearby, and sends and receives with [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
 
 ## Download
 
@@ -48,7 +59,7 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 | Windows | [Installer (`.exe`)](https://github.com/Today20092/waft/releases) |
 | macOS | [Universal `.dmg`](https://github.com/Today20092/waft/releases) (not notarized yet, so allow it in Privacy & Security settings the first time) |
 | Linux | [AppImage or `.deb`](https://github.com/Today20092/waft/releases) |
-| Android | [APK](https://github.com/Today20092/waft/releases), or [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Today20092/waft) with **Include prereleases** turned on |
+| Android | [Google Play beta](https://usewaft.app/#download) (join the testers group first), [APK](https://github.com/Today20092/waft/releases), or [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Today20092/waft) with **Include prereleases** turned on |
 | Any browser | [usewaft.app/receive](https://usewaft.app/receive), no install |
 
 iPhone and iPad are planned.
@@ -75,17 +86,34 @@ The desktop app updates itself: when a new version is out, it says so at launch 
 
 ## How it works
 
-Every device has its own key. Waft connects devices directly, even across different networks, using [iroh](https://github.com/n0-computer/iroh). When a direct path isn't possible, traffic passes through a relay that only sees encrypted data. Connections use QUIC with TLS 1.3, and every file is checked with BLAKE3, so nothing arrives corrupted.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/send-routes-dark.png">
+    <img alt="How a send travels: straight from your device to theirs; through n0's relay if a network blocks that; or held by your desktop until they are online. Neither the relay nor the desktop can read the files." src="docs/diagrams/send-routes.png" width="800" height="360">
+  </picture>
+</p>
 
-[`docs/adr/`](docs/adr/) records the design decisions behind it.
+Every device has its own key. Waft connects devices directly, even across different networks, using [iroh](https://github.com/n0-computer/iroh). Connections use QUIC with TLS 1.3, and every file is checked with BLAKE3, so nothing arrives corrupted.
+
+- **If a network blocks the direct path,** the data goes through a relay run by n0, the makers of iroh. The relay passes on encrypted data and keeps nothing.
+- **If they're offline,** the send is sealed to their devices first ([ADR 0012](docs/adr/0012-sealed-sends.md)), so the desktop that holds it can deliver it but never open it ([ADR 0013](docs/adr/0013-holder-hand-off.md)).
+
+The website shows [who can see what](https://usewaft.app/how-it-works) along the way, and [`docs/adr/`](docs/adr/) records the design decisions behind it.
 
 ## Build from source
 
-Waft is a [Tauri 2](https://tauri.app) app. A React interface sits over one Rust core, which also runs in the browser as WebAssembly.
+Waft is a [Tauri 2](https://tauri.app) app. A React interface sits over one Rust core, which also runs in the browser as WebAssembly and, with no screen at all, as [`waft-holder`](crates/waft-holder) on an always-on machine.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/inside-waft-dark.png">
+    <img alt="Inside Waft, top to bottom: the React screens; WaftClient in src/core; the Tauri app, the browser build or waft-holder; waft-core; and the carriers iroh, LocalSend and Magic Wormhole." src="docs/diagrams/inside-waft.png" width="800" height="307">
+  </picture>
+</p>
 
 - [Build, test and run](AGENTS.md#build-and-test) (in AGENTS.md)
-- [Android builds](AGENTS.md#android) (in AGENTS.md)
-- [Words used in the code](GLOSSARY.md)
+- [Android builds](docs/android.md)
+- [Where each part of the code lives](AGENTS.md#module-map) and the [words used in it](GLOSSARY.md)
 - [Logo, colours and type](docs/brand/BRAND.md)
 
 Bug reports and ideas are welcome in [Issues](https://github.com/Today20092/waft/issues).
