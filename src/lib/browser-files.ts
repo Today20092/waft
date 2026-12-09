@@ -9,10 +9,24 @@ export interface BrowserFolder {
 // Browser `File`s and folders picked for sending, by the handle the core
 // refers to them with.
 const files = new Map<number, File | BrowserFolder>()
-let next = 1
+// Handles keep counting across reloads, in the same localStorage the core
+// keeps the Outbox and History in: a handle saved before a reload then names
+// nothing (the send fails as `filesGone`) instead of a file picked since (#440).
+const NEXT_KEY = 'waft.nextFileHandle'
+// Without storage the core keeps nothing across reloads either; a random
+// start just keeps handles apart from any earlier page.
+let next = 1 + Math.floor(Math.random() * 2 ** 30)
+
+function nextHandle() {
+	try {
+		next = Math.max(next, Number(localStorage.getItem(NEXT_KEY)) || 0)
+		localStorage.setItem(NEXT_KEY, String(next + 1))
+	} catch {}
+	return next++
+}
 
 function register(entry: File | BrowserFolder, item: Omit<SendItem, 'source'>) {
-	const handle = next++
+	const handle = nextHandle()
 	files.set(handle, entry)
 	return { ...item, source: { kind: 'browser', handle } } satisfies SendItem
 }
