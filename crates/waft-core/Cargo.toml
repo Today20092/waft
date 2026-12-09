@@ -28,6 +28,8 @@ specta.workspace = true
 bao-tree = { version = "0.17", default-features = false }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }
+# BBR congestion control for the QUIC transport (iroh doesn't re-export it); already in the tree through iroh.
+noq-proto = { version = "=1.6.0", default-features = false }
 tracing = "0.1"
 web-time = "1.1"
 

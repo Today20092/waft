@@ -153,8 +153,10 @@ impl Node {
     /// Starts accepting connections: `control` for `waft/control/1`, the blob
     /// store (behind the guest list) for iroh-blobs.
     pub(crate) fn serve(&self, control: impl iroh::protocol::ProtocolHandler) {
+        let events = self.guests.clone().sender();
         let blobs = Guarded {
-            blobs: iroh_blobs::BlobsProtocol::new(&self.store, Some(self.guests.clone().sender())),
+            blobs: iroh_blobs::BlobsProtocol::new(&self.store, None),
+            events,
             guests: self.guests.clone(),
         };
         let router = Router::builder(self.endpoint.clone())
@@ -246,14 +248,101 @@ pub(crate) async fn ephemeral_endpoint() -> Result<Endpoint> {
         .map_err(CoreError::network)
 }
 
-/// QUIC settings for every Waft endpoint. Flow-control windows stay at the
-/// defaults: on loopback (512 MiB, one stream, release) default 121-134 MB/s,
-/// 4/16, 8/32 and 16/64 MiB stream/connection windows 123-143 MB/s, all noise,
-/// since loopback is CPU-bound. Re-measure on a real high-RTT link before tuning.
+/// A new iroh-blobs connection. With a session ticket from an earlier blob
+/// connection to the same device it is `Early`: its first request leaves with
+/// the handshake, a round trip sooner (#418). A blob request is a
+/// content-addressed read, so a replay only serves the same bytes again;
+/// `waft/control/1` never does this, as its requests change state.
+#[derive(Debug, Clone)]
+pub(crate) enum BlobDial {
+    Full(Connection),
+    Early(iroh::endpoint::OutgoingZeroRttConnection),
+}
+
+impl From<Connection> for BlobDial {
+    fn from(conn: Connection) -> Self {
+        Self::Full(conn)
+    }
+}
+
+impl BlobDial {
+    pub(crate) async fn open(endpoint: &Endpoint, addr: EndpointAddr) -> Result<Self> {
+        let connecting = endpoint
+            .connect_with_opts(addr, iroh_blobs::ALPN, Default::default())
+            .await
+            .map_err(CoreError::network)?;
+        Ok(match connecting.into_0rtt() {
+            Ok(early) => Self::Early(early),
+            Err(connecting) => Self::Full(connecting.await.map_err(CoreError::network)?),
+        })
+    }
+
+    /// A stream for one request; in 0-RTT before the handshake ends.
+    pub(crate) async fn stream(&self) -> Result<iroh_blobs::get::StreamPair> {
+        let (id, opened) = match self {
+            Self::Full(conn) => (conn.stable_id(), conn.open_bi().await),
+            Self::Early(conn) => (conn.stable_id(), conn.open_bi().await),
+        };
+        let (send, recv) = opened.map_err(CoreError::network)?;
+        Ok(iroh_blobs::get::StreamPair::new(id as u64, recv, send))
+    }
+
+    /// The connection once its handshake ends.
+    pub(crate) async fn connection(&self) -> Result<Connection> {
+        use iroh::endpoint::ZeroRttStatus::{Accepted, Rejected};
+        match self {
+            Self::Full(conn) => Ok(conn.clone()),
+            Self::Early(conn) => match conn.handshake_completed().await {
+                Ok(Accepted(conn) | Rejected(conn)) => Ok(conn),
+                Err(e) => Err(CoreError::network(e)),
+            },
+        }
+    }
+
+    /// The finished connection if the peer refused the 0-RTT data (it lost
+    /// the ticket, or restarted): requests sent so far never reached it.
+    pub(crate) async fn refused(&self) -> Option<Connection> {
+        match self {
+            Self::Early(conn) => match conn.handshake_completed().await {
+                Ok(iroh::endpoint::ZeroRttStatus::Rejected(conn)) => Some(conn),
+                _ => None,
+            },
+            Self::Full(_) => None,
+        }
+    }
+}
+
+/// The most a peer may send ahead on one stream, and on one connection: one
+/// iroh-blobs stream carries a whole send, and QUIC caps it at window / RTT.
+/// noq's 1.25 MB default held `pnpm bench wan` to 14.4 MiB/s at 50 ms and
+/// 7.4 MiB/s at 100 ms; these windows (with CUBIC) gave 26.2 and 14.9. Phones
+/// and browsers take half, to bound the memory a slow reader can make us buffer.
+const WINDOWS: (u32, u32) = if cfg!(any(
+    target_os = "android",
+    target_os = "ios",
+    target_family = "wasm"
+)) {
+    (8 << 20, 16 << 20)
+} else {
+    (16 << 20, 32 << 20)
+};
+
+/// QUIC settings for every Waft endpoint.
 pub(crate) fn transport() -> QuicTransportConfig {
+    let (stream, conn) = WINDOWS;
     let builder = QuicTransportConfig::builder()
         // Requests are short and offers few; a peer can't open streams without end.
-        .max_concurrent_bidi_streams(32u32.into());
+        .max_concurrent_bidi_streams(32u32.into())
+        .stream_receive_window(stream.into())
+        .receive_window(conn.into())
+        // noq's 10 MB default would cap what we have in flight below the peer's window.
+        .send_window(conn.into())
+        // BBR, not CUBIC, which reads every lost datagram as congestion: in
+        // `pnpm bench wan` (32 MiB, 1 run) 100 ms with 1% loss went 0.2 -> 0.8
+        // MiB/s, and 50 ms, 100 ms and the relay 26.2/14.9/20.4 -> 27.1/16.1/25.2.
+        // On loopback (`pnpm bench net`, 2 rounds of 3) BBR and CUBIC, either
+        // window, all fell in 63-137 MiB/s, and peak memory in 61-66 MB.
+        .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()));
     match mobile_keep_alive() {
         // Presence holds one control connection per contact; keep it from idling out.
         None => builder.keep_alive_interval(Duration::from_secs(10)),
@@ -274,6 +363,15 @@ pub(crate) fn transport() -> QuicTransportConfig {
 fn mobile_keep_alive() -> Option<(Duration, Duration)> {
     cfg!(any(target_os = "android", target_os = "ios"))
         .then_some((Duration::from_secs(20), Duration::from_secs(45)))
+}
+
+#[cfg(test)]
+#[test]
+fn one_stream_fills_a_far_link_and_the_connection_holds_it() {
+    let (stream, conn) = WINDOWS;
+    assert!(stream <= conn, "one stream fits in the connection's window");
+    // 8 MiB lets one stream run at 80 MiB/s over a 100 ms round trip.
+    assert!(stream >= 8 << 20, "far above noq's 1.25 MB default");
 }
 
 #[cfg(test)]
@@ -422,7 +520,7 @@ struct GuestState {
     invites: HashMap<(Hash, EndpointId), (usize, Instant)>,
     conns: HashMap<u64, EndpointId>,
     /// Every open blob connection, so a revoke can close one.
-    handles: HashMap<u64, Connection>,
+    handles: HashMap<u64, iroh::endpoint::IncomingZeroRttConnection>,
     /// Requests still being served.
     requests: HashMap<(u64, u64), Hash>,
 }
@@ -587,24 +685,72 @@ impl GuestState {
 #[derive(Debug, Clone)]
 struct Guarded {
     blobs: iroh_blobs::BlobsProtocol,
+    events: EventSender,
     guests: Arc<Guests>,
 }
 
 impl iroh::protocol::ProtocolHandler for Guarded {
-    async fn accept(
+    /// Serves the whole connection, iroh's pattern for 0-RTT: a resumed
+    /// guest's first request is answered a round trip sooner (#418).
+    async fn on_accepting(
         &self,
-        conn: Connection,
-    ) -> std::result::Result<(), iroh::protocol::AcceptError> {
-        let id = conn.stable_id() as u64;
-        lock(&self.guests.inner).handles.insert(id, conn.clone());
-        let res = self.blobs.accept(conn).await;
-        lock(&self.guests.inner).handles.remove(&id);
-        res
+        accepting: iroh::endpoint::Accepting,
+    ) -> std::result::Result<Connection, iroh::protocol::AcceptError> {
+        // This also allows sending before the client proves who it is
+        // (0.5-RTT); nothing is served until `id` is known.
+        let conn = accepting.into_0rtt();
+        // A resumed session names its client from the ticket, which only that
+        // client can redeem (the PSK binder proves it; rustls sets the peer's
+        // certificate from it, and takes each ticket once, so no replay). A
+        // first connection waits for the certificate itself.
+        let id = match conn.remote_id() {
+            Ok(id) => id,
+            Err(_) => conn.handshake_completed().await?.remote_id(),
+        };
+        let stable = conn.stable_id() as u64;
+        lock(&self.guests.inner)
+            .handles
+            .insert(stable, conn.clone());
+        serve(&conn, id, self.blobs.store().clone(), self.events.clone()).await;
+        lock(&self.guests.inner).handles.remove(&stable);
+        Ok(conn.handshake_completed().await?)
+    }
+
+    async fn accept(&self, _: Connection) -> std::result::Result<(), iroh::protocol::AcceptError> {
+        Ok(())
     }
 
     async fn shutdown(&self) {
         self.blobs.shutdown().await;
     }
+}
+
+/// iroh-blobs' `provider::handle_connection` (MIT/Apache-2.0) on a connection
+/// that may still be in 0-RTT, with the client `id` the caller verified.
+async fn serve(
+    conn: &iroh::endpoint::IncomingZeroRttConnection,
+    id: EndpointId,
+    store: Store,
+    events: EventSender,
+) {
+    use iroh_blobs::provider::events::{ClientConnected, ConnectionClosed, HasErrorCode};
+    let connection_id = conn.stable_id() as u64;
+    let connected = || ClientConnected {
+        connection_id,
+        endpoint_id: Some(id),
+    };
+    if let Err(cause) = events.client_connected(connected).await {
+        conn.close(cause.code(), cause.reason());
+        return;
+    }
+    while let Ok((send, recv)) = conn.accept_bi().await {
+        let pair = iroh_blobs::provider::StreamPair::new(connection_id, recv, send, events.clone());
+        n0_future::task::spawn(iroh_blobs::provider::handle_stream(pair, store.clone()));
+    }
+    events
+        .connection_closed(|| ConnectionClosed { connection_id })
+        .await
+        .ok();
 }
 
 impl std::fmt::Debug for Guests {

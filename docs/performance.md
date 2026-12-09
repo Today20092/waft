@@ -70,7 +70,8 @@ only when it doesn't make Waft bigger or chattier.
   delays each datagram by half the round trip and can drop every n-th one, then through iroh's
   test relay on 127.0.0.1 with no direct path. It needs no network. Its tiny send counts round
   trips: at 100 ms, 790 ms is about 8. `BENCH_WAN_MIB` (32) sets the big send; the lossy link
-  sends at most 1 MiB, since 1% loss holds it near 0.14 MiB/s. On Windows the bench sets 1 ms
+  sends at most 1 MiB, since 1% loss holds it near 0.8 MiB/s (0.14 before BBR, #418). A 32 MiB
+  send is mostly the climb out of slow start, so it understates the windows' gain on a long send. On Windows the bench sets 1 ms
   timers (`timeBeginPeriod`); the default 15.6 ms tick would add up to that to each delay.
 - On a shared CI runner a change under about 20% is noise. On one PC, idle, about 10%.
 - Compare numbers from one machine only. On 2026-12-07 CI's Linux runner sent 256 MiB at 308 MiB/s
@@ -131,6 +132,30 @@ The same PC, `perf` profile, 1 run, `BENCH_SEND_MIB=32 BENCH_FILES=1000`, `BENCH
 Worth a look: two thirds of the 1,000-file send is the receiver saving them; a tiny send takes
 about 8 round trips; 1% loss cuts a 100 ms link from 7 MiB/s to 0.1 MiB/s; and the first send
 through a relay waits about a second.
+
+### QUIC windows, BBR and 0-RTT (#418)
+
+`net.rs` `transport()` raised the flow-control windows from noq's 1.25 MB to 16 MiB a stream and
+32 MiB a connection (8 and 16 MiB on phones and in the browser), and swapped CUBIC for BBR. The
+same PC, 1 run, `pnpm bench wan --compare origin/main`, a busy PC:
+
+| Metric                      | origin/main | Windows (CUBIC) | Windows + BBR |
+| --------------------------- | ----------- | --------------- | ------------- |
+| `wan.rtt50` big send        | 13.9-14.4   | 26.2            | 24.5-27.1     |
+| `wan.rtt100` big send       | 7.3-7.4     | 14.9            | 15.6-16.1     |
+| `wan.rtt100_loss1` big send | 0.1         | 0.2             | 0.8           |
+| `wan.relay` big send        | 23.6-24.7   | 20.4            | 25.2-25.6     |
+
+(MiB/s; ranges are separate runs.) Tiny sends didn't change: they wait on round trips, not
+bandwidth. On loopback, two rounds of `pnpm bench net` (3 runs each, `BENCH_FILES=1000`) put
+BBR and CUBIC, with either window, all in 63-137 MiB/s, and peak memory in 61-66 MB: noise.
+
+A blob download that has to dial again (the offer's check connection closed) now sends its
+request in 0-RTT when an earlier blob connection to that device left a session ticket, a round
+trip sooner; a refused 0-RTT attempt asks again once the handshake ends. The guest list still
+decides: a resumed session names its client from the ticket, so an uninvited or revoked guest
+is refused on 0-RTT too (`a_resumed_guest_fetches_in_0rtt_behind_the_guest_list`).
+`waft/control/1` stays 1-RTT, as its requests change state.
 
 ## Not measured here
 

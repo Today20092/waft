@@ -28,7 +28,7 @@ use crate::ContactId;
 use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
-use crate::net::{self, CONTROL_ALPN};
+use crate::net::{self, BlobDial, CONTROL_ALPN};
 use crate::platform::FileSink;
 use crate::text::safe_relative_path;
 use crate::transfer::kept::Keeping;
@@ -307,10 +307,14 @@ impl Inner {
     }
 
     /// Reports each new route `conn` takes until the returned handle drops.
-    fn follow_route(&self, conn: Connection, report: Reporter) -> AbortOnDropHandle<()> {
+    fn follow_route(&self, conn: impl Into<BlobDial>, report: Reporter) -> AbortOnDropHandle<()> {
         let endpoint = self.node.endpoint.clone();
         let mut last = None;
+        let dial = conn.into();
         AbortOnDropHandle::new(n0_future::task::spawn(async move {
+            let Ok(conn) = dial.connection().await else {
+                return;
+            };
             net::watch_route(&conn, &endpoint, |route| {
                 if last != Some(route) {
                     last = Some(route);
@@ -588,6 +592,25 @@ impl Inner {
             .map_err(|_| CoreError::network("couldn't connect to the sender"))
     }
 
+    /// A new blob connection to the sender, in 0-RTT when a session ticket
+    /// allows (see [`BlobDial`]).
+    async fn blob_dial(&self, fallback: Option<(EndpointId, EndpointAddr)>) -> Result<BlobDial> {
+        let (_, addr) = fallback.ok_or_else(|| CoreError::network("no sender address"))?;
+        #[cfg(test)]
+        {
+            (self.blob_dials).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let dial = timeout(CONNECT_TIMEOUT, BlobDial::open(&self.node.endpoint, addr))
+            .await
+            .map_err(|_| CoreError::network("the sender didn't answer"))?
+            .map_err(|_| CoreError::network("couldn't connect to the sender"))?;
+        #[cfg(test)]
+        if matches!(dial, BlobDial::Early(_)) {
+            (self.early_dials).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(dial)
+    }
+
     /// The open connection a receive came with, or a new one to its sender
     /// if that closed (an offer's check connection idles out while the
     /// person takes their time answering).
@@ -611,9 +634,15 @@ impl Inner {
     ) -> Result<()> {
         let store = &self.node.inbox;
         let content = HashAndFormat::hash_seq(fetch.root);
-        let conn = self.fetch_conn(fetch).await?;
+        // A fresh dial may send the request in 0-RTT (#418).
+        let mut dial = match fetch.conn.clone() {
+            Some(conn) if conn.close_reason().is_none() || fetch.fallback.is_none() => {
+                BlobDial::Full(conn)
+            }
+            _ => self.blob_dial(fetch.fallback.clone()).await?,
+        };
         report.report(Step::Transferring);
-        let _route = self.follow_route(conn.clone(), report.clone());
+        let _route = self.follow_route(dial.clone(), report.clone());
         // Scanned once: `fetch` would scan it again.
         let here = store
             .remote()
@@ -634,23 +663,39 @@ impl Inner {
                 .build(fetch.root),
             false => here.missing(),
         };
-        let mut progress = store.remote().execute_get(conn, request).stream();
-        let mut last = Instant::now();
-        while let Some(item) = progress.next().await {
-            match item {
-                iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
-                    if last.elapsed() < PROGRESS_EVERY {
-                        continue;
+        loop {
+            let mut progress = store
+                .remote()
+                .execute_get(dial.stream().await?, request.clone())
+                .stream();
+            let mut last = Instant::now();
+            let mut stopped = false;
+            while let Some(item) = progress.next().await {
+                match item {
+                    iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
+                        if last.elapsed() < PROGRESS_EVERY {
+                            continue;
+                        }
+                        last = Instant::now();
+                        tell(report, sender.as_deref_mut(), local + n, fetch.total).await?;
                     }
-                    last = Instant::now();
-                    tell(report, sender.as_deref_mut(), local + n, fetch.total).await?;
-                }
-                iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
-                // The error can quote the sender's reason for closing.
-                iroh_blobs::api::remote::GetProgressItem::Error(_) => {
-                    return Err(CoreError::network("the download stopped"));
+                    iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
+                    // The error can quote the sender's reason for closing.
+                    iroh_blobs::api::remote::GetProgressItem::Error(_) => {
+                        stopped = true;
+                        break;
+                    }
                 }
             }
+            if !stopped {
+                break;
+            }
+            // Refused 0-RTT data never reached the sender: ask again, 1-RTT.
+            dial = BlobDial::Full(
+                dial.refused()
+                    .await
+                    .ok_or_else(|| CoreError::network("the download stopped"))?,
+            );
         }
         tell(report, sender, fetch.total, fetch.total).await
     }

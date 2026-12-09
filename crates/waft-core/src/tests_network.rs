@@ -8488,7 +8488,98 @@ async fn a_direct_send_reuses_its_offer_check_connection() {
         assert_eq!(a.downloaded(name), name.as_bytes());
         assert_eq!(blob_dials(&a), dials, "after {name}");
     }
+    // The redial found a session ticket from the first send's connection (#418).
+    let early = (a.core.inner.early_dials).load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(early, 1, "the redial sent its request in 0-RTT");
     a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A guest back with a session ticket fetches in 0-RTT; the guest list still
+/// refuses what it isn't invited to, and a revoked guest, on 0-RTT too; a
+/// device that lost the ticket (a restart) refuses the 0-RTT data and the
+/// fetch goes again on the finished handshake (#418).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_guest_fetches_in_0rtt_behind_the_guest_list() {
+    use iroh_blobs::api::remote::GetProgressItem;
+    use n0_future::StreamExt;
+    async fn add(b: &Device, seed: u8) -> iroh_blobs::api::TempTag {
+        let store = &b.core.inner.node.store;
+        store
+            .add_bytes(vec![seed; 1 << 20])
+            .temp_tag()
+            .await
+            .unwrap()
+    }
+    /// Dials `b` and fetches `hash` into a new store: whether the dial was
+    /// early, and whether the fetch completed.
+    async fn fetch(
+        guest: &iroh::Endpoint,
+        b: &Device,
+        hash: iroh_blobs::Hash,
+    ) -> (net::BlobDial, bool) {
+        let addr = b.core.inner.node.endpoint.addr();
+        let dial = net::BlobDial::open(guest, addr).await.unwrap();
+        let mine = iroh_blobs::store::mem::MemStore::new();
+        let content = iroh_blobs::HashAndFormat::raw(hash);
+        let pair = dial.stream().await.unwrap();
+        let mut progress = Box::pin(mine.remote().fetch(pair, content).stream());
+        let done = tokio::time::timeout(WAIT, async {
+            loop {
+                match progress.next().await {
+                    Some(GetProgressItem::Progress(_)) => continue,
+                    Some(GetProgressItem::Done(_)) => break true,
+                    Some(GetProgressItem::Error(_)) | None => break false,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(done, mine.blobs().has(hash).await.unwrap());
+        (dial, done)
+    }
+    let early = |dial: &net::BlobDial| matches!(dial, net::BlobDial::Early(_));
+    let b = Device::start("Bravo").await;
+    let (one, two) = (add(&b, 1).await, add(&b, 2).await);
+    let guest = raw_endpoint(vec![]).await;
+    b.core.inner.node.guests.invite(one.hash(), guest.id());
+
+    let (dial, done) = fetch(&guest, &b, one.hash()).await;
+    assert!(!early(&dial) && done, "no ticket yet: 1-RTT");
+    let (dial, done) = fetch(&guest, &b, one.hash()).await;
+    assert!(early(&dial) && done, "back with a ticket: 0-RTT");
+    assert!(dial.refused().await.is_none(), "the 0-RTT data was taken");
+    let (dial, done) = fetch(&guest, &b, two.hash()).await;
+    assert!(early(&dial) && !done, "not invited to this one");
+    b.core.inner.node.guests.revoke(one.hash(), guest.id());
+    let (dial, done) = fetch(&guest, &b, one.hash()).await;
+    assert!(early(&dial) && !done, "revoked");
+
+    drop((one, two));
+    let b = b.restart().await;
+    let one = add(&b, 1).await;
+    b.core.inner.node.guests.invite(one.hash(), guest.id());
+    let (dial, done) = fetch(&guest, &b, one.hash()).await;
+    assert!(
+        early(&dial) && !done,
+        "a stale ticket's 0-RTT data is refused"
+    );
+    let conn = dial.refused().await.expect("refused, not failed");
+    let (_, done) = {
+        let dial = net::BlobDial::Full(conn);
+        let mine = iroh_blobs::store::mem::MemStore::new();
+        let content = iroh_blobs::HashAndFormat::raw(one.hash());
+        let got = mine
+            .remote()
+            .fetch(dial.stream().await.unwrap(), content)
+            .await;
+        (
+            dial,
+            got.is_ok() && mine.blobs().has(one.hash()).await.unwrap(),
+        )
+    };
+    assert!(done, "the fetch goes again on the finished handshake");
+
     b.core.shutdown().await;
 }
 

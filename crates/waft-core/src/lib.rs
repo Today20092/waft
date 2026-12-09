@@ -136,6 +136,9 @@ pub(crate) struct Inner {
     /// Tests: blob connections this device dialled.
     #[cfg(test)]
     blob_dials: std::sync::atomic::AtomicU64,
+    /// Tests: those of them that sent their first request in 0-RTT.
+    #[cfg(test)]
+    early_dials: std::sync::atomic::AtomicU64,
     /// Tests: the next offer's check connection closes before its answer.
     #[cfg(test)]
     close_offer_conn: std::sync::atomic::AtomicBool,
@@ -202,6 +205,8 @@ impl Core {
             mute_notices: Default::default(),
             #[cfg(test)]
             blob_dials: Default::default(),
+            #[cfg(test)]
+            early_dials: Default::default(),
             #[cfg(test)]
             close_offer_conn: Default::default(),
             reservations: Default::default(),
