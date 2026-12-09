@@ -227,6 +227,8 @@ impl Core {
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(drop_folder::run(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
+        n0_future::task::spawn(contacts::run_address_watch(weak.clone()));
+        #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(nearby::run_discovery(weak));
         Ok(Self {
             inner,
@@ -279,10 +281,12 @@ impl Core {
 
     /// Tells the endpoint the network changed. Android must call this from its
     /// connectivity callback (iroh can't see changes there itself); iOS calls
-    /// it from its path monitor so contacts reconnect at once.
+    /// it from its path monitor and the browser on `online`, so contacts
+    /// reconnect at once. Desktop needs no call: the core watches its own
+    /// addresses there.
     pub async fn network_changed(&self) {
         self.inner.node.network_changed().await;
-        self.inner.contacts.wake.notify_one();
+        self.inner.contacts.wake();
         // A VPN coming or going decides whether Nearby can be heard.
         #[cfg(not(target_family = "wasm"))]
         {
@@ -490,7 +494,7 @@ impl Core {
         if blocked {
             self.inner.drop_peer(id);
         } else {
-            self.inner.contacts.wake.notify_one();
+            self.inner.contacts.wake();
         }
         Ok(())
     }

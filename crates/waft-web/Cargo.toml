@@ -17,7 +17,7 @@ serde-wasm-bindgen = "0.6"
 tokio = { workspace = true, features = ["sync"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Storage", "Navigator"] }
+web-sys = { version = "0.3", features = ["EventTarget", "Window", "Storage", "Navigator"] }
 
 [lints]
 workspace = true

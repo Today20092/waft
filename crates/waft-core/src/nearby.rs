@@ -74,6 +74,10 @@ pub(crate) struct Nearby {
     asked: Mutex<HashMap<String, Option<String>>>,
     /// Lookups running now, so a burst of announcements dials once.
     asking: Mutex<HashSet<String>>,
+    /// Strangers mDNS reported and hasn't expired, with the profile token they
+    /// advertised: mDNS reports each once, so turning visible looks them up here.
+    #[cfg(not(target_family = "wasm"))]
+    heard: Mutex<HashMap<String, (iroh::EndpointAddr, Option<String>)>>,
     /// How to reach each listed LocalSend device, and when it was last heard;
     /// `true` once the device proved its fingerprint.
     #[cfg(not(target_family = "wasm"))]
@@ -92,6 +96,8 @@ impl Nearby {
             unavailable: Mutex::new(None),
             asked: Mutex::new(HashMap::new()),
             asking: Mutex::new(HashSet::new()),
+            #[cfg(not(target_family = "wasm"))]
+            heard: Mutex::new(HashMap::new()),
             #[cfg(not(target_family = "wasm"))]
             localsend: Mutex::new(HashMap::new()),
             #[cfg(not(target_family = "wasm"))]
@@ -194,7 +200,10 @@ impl Nearby {
 impl Inner {
     /// Applies Discoverability to mDNS: `off` still listens and resolves, so
     /// contacts are found on the LAN, but doesn't advertise.
-    pub(crate) fn apply_discoverability(&self, value: Discoverability) -> Result<()> {
+    pub(crate) fn apply_discoverability(
+        self: &std::sync::Arc<Self>,
+        value: Discoverability,
+    ) -> Result<()> {
         #[cfg(not(target_family = "wasm"))]
         {
             let advertise = value != Discoverability::Off;
@@ -207,7 +216,23 @@ impl Inner {
             self.localsend
                 .set_enabled(value == Discoverability::Everyone);
             match self.node.mdns.set(&self.node.endpoint, advertise) {
-                Ok(()) => self.check_multicast(),
+                Ok(started) => {
+                    self.check_multicast();
+                    // A kept mDNS won't report devices it already heard again.
+                    if !started && value == Discoverability::Everyone {
+                        let heard: Vec<_> = lock(&self.nearby.heard).values().cloned().collect();
+                        for (addr, version) in heard {
+                            // Some became Contacts since, and aren't strangers.
+                            if self
+                                .contacts
+                                .get(&crate::ContactId(addr.id.to_string()))
+                                .is_none()
+                            {
+                                self.consider(addr, version);
+                            }
+                        }
+                    }
+                }
                 Err(error) => self.nearby.set_unavailable(Some(NearbyUnavailable {
                     reason: error.to_string(),
                 })),
@@ -282,22 +307,12 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>) {
             let Some(this) = inner.upgrade() else { return };
             match event {
                 Some(DiscoveryEvent::Discovered { endpoint_info, .. }) => {
-                    let peer = endpoint_info.endpoint_id;
-                    let id = peer.to_string();
                     let version = endpoint_info.user_data().map(ToString::to_string);
-                    let skip = this.contacts.get(&crate::ContactId(id.clone())).is_some()
-                        || peer == this.node.endpoint.id()
-                        || !this.nearby.should_ask(&id, &version);
-                    if !skip {
-                        let addr = endpoint_info.into_endpoint_addr();
-                        n0_future::task::spawn(async move {
-                            let answered = this.clone().look_up(addr).await;
-                            this.nearby.asked(&id, version, answered);
-                        });
-                    }
+                    this.discovered(endpoint_info.into_endpoint_addr(), version);
                 }
                 Some(DiscoveryEvent::Expired { endpoint_id }) => {
                     let id = endpoint_id.to_string();
+                    lock(&this.nearby.heard).remove(&id);
                     lock(&this.nearby.asked).remove(&id);
                     this.nearby.edit(|d| d.retain(|d| d.id != id));
                 }
@@ -310,6 +325,49 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>) {
 
 #[cfg(not(target_family = "wasm"))]
 impl Inner {
+    /// mDNS reported a device at `addr` advertising profile token `version`.
+    pub(crate) fn discovered(
+        self: &std::sync::Arc<Self>,
+        addr: iroh::EndpointAddr,
+        version: Option<String>,
+    ) {
+        let peer = addr.id;
+        if peer == self.node.endpoint.id() {
+            return;
+        }
+        let Some(c) = self.contacts.get(&crate::ContactId(peer.to_string())) else {
+            self.consider(addr, version);
+            return;
+        };
+        // An offline Contact heard on the LAN is reachable now: don't leave
+        // it waiting out presence's backoff.
+        if !c.blocked && self.contacts.link(peer).is_none() {
+            self.contacts.heard_nearby(peer);
+        }
+    }
+
+    /// A stranger mDNS reported: remembers it, and looks it up unless it was
+    /// already asked with this profile token.
+    fn consider(self: &std::sync::Arc<Self>, addr: iroh::EndpointAddr, version: Option<String>) {
+        let id = addr.id.to_string();
+        {
+            let mut heard = lock(&self.nearby.heard);
+            if heard.len() >= MAX_ASKED && !heard.contains_key(&id) {
+                // shortcut: forget everyone rather than track age, as `asked` does.
+                heard.clear();
+            }
+            heard.insert(id.clone(), (addr.clone(), version.clone()));
+        }
+        if !self.nearby.should_ask(&id, &version) {
+            return;
+        }
+        let this = self.clone();
+        n0_future::task::spawn(async move {
+            let answered = this.clone().look_up(addr).await;
+            this.nearby.asked(&id, version, answered);
+        });
+    }
+
     /// Asks a discovered device for its profile and lists it if it answers.
     /// Only a device visible to everyone looks others up: even a `Probe`, which
     /// carries no profile, shows them this device's id.

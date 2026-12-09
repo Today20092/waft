@@ -969,6 +969,53 @@ async fn after_a_restart_contacts_reconnect_over_mdns_and_send() {
     b.core.shutdown().await;
 }
 
+/// A Contact waiting out presence's backoff reconnects as soon as mDNS hears
+/// it on the LAN, not when the wait (30 s to 10 min) ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn mdns_brings_back_a_backed_off_contact_at_once() {
+    let (a, b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let b_peer = crate::net::parse_id(&b_id.0).unwrap();
+    // `b` refuses `a`, so `a`'s redial fails and waits.
+    b.core.set_contact_blocked(&a_id, true).unwrap();
+    a.until(|core| core.inner.contacts.backed_off(b_peer)).await;
+    // Unblocked without waking `b`'s presence (its next tick is up to 30 s
+    // off): only `a` hearing `b` on mDNS can bring them together sooner.
+    // mDNS between test devices is slow and drops packets under load, so
+    // `a` is handed the announcement as mDNS would.
+    let _ = b.core.inner.contacts.update(&a_id, |c| c.blocked = false);
+    a.core
+        .inner
+        .discovered(b.core.inner.node.endpoint.addr(), None);
+    let online = a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online));
+    tokio::time::timeout(Duration::from_secs(10), online)
+        .await
+        .expect("back online well before the backoff ends");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// `contactsOnly` and `everyone` both advertise: switching between them keeps
+/// mDNS running instead of rebuilding its sockets.
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_between_contacts_only_and_everyone_keeps_mdns() {
+    let a = Device::start("Alpha").await;
+    let mdns = || a.core.inner.node.mdns.current().unwrap();
+    let before = mdns();
+    a.core
+        .set_discoverability(Discoverability::Everyone)
+        .unwrap();
+    a.core
+        .set_discoverability(Discoverability::ContactsOnly)
+        .unwrap();
+    assert!(Arc::ptr_eq(&before, &mdns()), "mDNS was rebuilt");
+    a.core.set_discoverability(Discoverability::Off).unwrap();
+    assert!(!Arc::ptr_eq(&before, &mdns()), "off stops advertising");
+
+    a.core.shutdown().await;
+}
+
 /// A short code carries no address: the joiner has to find the host over mDNS.
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_by_short_code_works_without_a_relay() {

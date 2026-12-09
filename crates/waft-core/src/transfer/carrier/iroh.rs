@@ -302,10 +302,10 @@ impl Inner {
 
     /// Reports each new route `conn` takes until the returned handle drops.
     fn follow_route(&self, conn: Connection, report: Reporter) -> AbortOnDropHandle<()> {
-        let ours = net::own_ips(&self.node.endpoint);
+        let endpoint = self.node.endpoint.clone();
         let mut last = None;
         AbortOnDropHandle::new(n0_future::task::spawn(async move {
-            net::watch_route(&conn, &ours, |route| {
+            net::watch_route(&conn, &endpoint, |route| {
                 if last != Some(route) {
                     last = Some(route);
                     report.report(Step::Route(route));

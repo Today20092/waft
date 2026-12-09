@@ -388,19 +388,20 @@ pub(crate) fn is_local(ip: IpAddr) -> bool {
 }
 
 /// Calls `on_route` with the connection's selected route now and whenever it
-/// changes. Returns when the connection closes.
+/// changes. Returns when the connection closes. Reads `endpoint`'s own
+/// addresses each time: a network switch changes them (a new IPv6 prefix).
 pub(crate) async fn watch_route(
     conn: &Connection,
-    ours: &[IpAddr],
+    endpoint: &Endpoint,
     mut on_route: impl FnMut(Route),
 ) {
     let mut events = conn.path_events();
     if let Some(path) = conn.paths().iter().find(|p| p.is_selected()) {
-        on_route(route_of(path.remote_addr(), ours));
+        on_route(route_of(path.remote_addr(), &own_ips(endpoint)));
     }
     while let Some(event) = events.next().await {
         if let iroh::endpoint::PathEvent::Selected { remote_addr, .. } = event {
-            on_route(route_of(&remote_addr, ours));
+            on_route(route_of(&remote_addr, &own_ips(endpoint)));
         }
     }
 }
@@ -636,6 +637,8 @@ pub(crate) mod mdns {
         /// A token that changes with this device's name and photo, carried in
         /// mDNS only (never published to DNS), so Nearby peers look it up again.
         version: RwLock<Option<UserData>>,
+        /// Whether `current` advertises, so a setting that keeps it doesn't rebuild.
+        advertising: RwLock<Option<bool>>,
         /// Fires when `current` is replaced, so subscribers resubscribe.
         pub(crate) swapped: Notify,
     }
@@ -651,18 +654,23 @@ pub(crate) mod mdns {
         }
 
         /// Starts (or restarts) mDNS; `advertise: false` listens and resolves only.
-        pub(crate) fn set(&self, endpoint: &Endpoint, advertise: bool) -> Result<()> {
+        /// Keeps a running mDNS that already advertises (or not) as asked, and
+        /// returns whether it started a new one. Publishes nothing: the caller
+        /// sets the version next, which publishes once.
+        pub(crate) fn set(&self, endpoint: &Endpoint, advertise: bool) -> Result<bool> {
+            let mut advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
+            if self.current().is_some() && *advertising == Some(advertise) {
+                return Ok(false);
+            }
             let next = MdnsAddressLookup::builder()
                 .service_name(SERVICE)
                 .advertise(advertise)
                 .build(endpoint.id())
                 .map_err(CoreError::network)?;
             *self.current.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(next));
-            if advertise {
-                self.republish(endpoint);
-            }
+            *advertising = Some(advertise);
             self.swapped.notify_waiters();
-            Ok(())
+            Ok(true)
         }
 
         /// Sets the profile token peers see (`None` hides it) and announces it.

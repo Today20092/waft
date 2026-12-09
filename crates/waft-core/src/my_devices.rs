@@ -313,7 +313,7 @@ impl Inner {
         }
         if added {
             // A device met through the group: dial it now, not on the next tick.
-            self.contacts.wake.notify_one();
+            self.contacts.wake();
         }
         for entry in self.group.entries() {
             if entry.id != me && (entry.member || changed.contains(&entry.id)) {
