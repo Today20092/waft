@@ -632,7 +632,6 @@ mod desktop {
         Ok(())
     }
 
-    #[cfg(windows)]
     /// A signature that doesn't verify, or doesn't name the version the feed
     /// announced, means a bad file: delete it and download again.
     fn is_bad_download(e: &tauri_plugin_updater::Error) -> bool {
@@ -646,6 +645,7 @@ mod desktop {
         )
     }
 
+    #[cfg(windows)]
     fn without_relaunch(app: &AppHandle, update: &Update) -> Result<Update> {
         let updater = updater(app, false).map_err(update_failed)?;
         // Quit waits for this, so don't let a stalled network hang it.
