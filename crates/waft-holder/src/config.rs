@@ -23,6 +23,7 @@ struct File {
     hold_keep_days: Option<u32>,
     device_name: Option<String>,
     log_level: Option<String>,
+    hold_right_away: Option<bool>,
 }
 
 /// The settings in force: file, then env, then defaults.
@@ -37,6 +38,8 @@ pub struct Config {
     pub hold_keep_days: Option<u32>,
     pub device_name: String,
     pub log_level: log::LevelFilter,
+    /// Takes sends at once, not after the sender's wait for a wake.
+    pub hold_right_away: bool,
 }
 
 /// `$HOME/.local/share/waft-holder`, or `waft-holder` here without a home.
@@ -87,6 +90,15 @@ impl Config {
             log_level: level.trim().parse().map_err(|_| {
                 format!("log level must be error, warn, info, debug or trace, not {level:?}")
             })?,
+            hold_right_away: env("WAFT_HOLDER_HOLD_RIGHT_AWAY")
+                .map(|v| {
+                    v.trim().parse().map_err(|_| {
+                        format!("WAFT_HOLDER_HOLD_RIGHT_AWAY must be true or false, not {v:?}")
+                    })
+                })
+                .transpose()?
+                .or(file.hold_right_away)
+                .unwrap_or(false),
         })
     }
 }
@@ -120,6 +132,11 @@ pub fn template(default_data: &Path) -> String {
 # How much to log: error, warn, info, debug or trace.
 # WAFT_HOLDER_LOG
 # log_level = "info"
+
+# Take sends at once, rather than after the sender gives a phone it woke a
+# while to answer.
+# WAFT_HOLDER_HOLD_RIGHT_AWAY
+# hold_right_away = false
 "#,
         data = default_data.display().to_string(),
     )
@@ -150,6 +167,7 @@ hold_limit_gb = 20
 hold_keep_days = 3
 device_name = "File name"
 log_level = "warn"
+hold_right_away = true
 "#;
 
     fn load(text: &str, env: &[(&str, &str)]) -> Result<Config, String> {
@@ -172,6 +190,7 @@ log_level = "warn"
                 hold_keep_days: None,
                 device_name: DEFAULT_NAME.into(),
                 log_level: log::LevelFilter::Info,
+                hold_right_away: false,
             }
         );
         let core = waft_core::Settings::default();
@@ -191,6 +210,7 @@ log_level = "warn"
         assert_eq!(config.hold_keep_days, Some(3));
         assert_eq!(config.device_name, "File name");
         assert_eq!(config.log_level, log::LevelFilter::Warn);
+        assert!(config.hold_right_away);
     }
 
     #[test]
@@ -202,6 +222,7 @@ log_level = "warn"
             ("WAFT_HOLDER_HOLD_KEEP_DAYS", "14"),
             ("WAFT_HOLDER_DEVICE_NAME", "Env name"),
             ("WAFT_HOLDER_LOG", "debug"),
+            ("WAFT_HOLDER_HOLD_RIGHT_AWAY", "false"),
         ];
         let config = load(FILE, &env).unwrap();
         assert_eq!(
@@ -213,6 +234,7 @@ log_level = "warn"
                 hold_keep_days: Some(14),
                 device_name: "Env name".into(),
                 log_level: log::LevelFilter::Debug,
+                hold_right_away: false,
             }
         );
         // The template names every one of them.
@@ -233,6 +255,7 @@ log_level = "warn"
     fn bad_values_and_unknown_keys_are_refused() {
         assert!(load(FILE, &[("WAFT_HOLDER_HOLD_LIMIT_GB", "lots")]).is_err());
         assert!(load(FILE, &[("WAFT_HOLDER_LOG", "loud")]).is_err());
+        assert!(load(FILE, &[("WAFT_HOLDER_HOLD_RIGHT_AWAY", "yes")]).is_err());
         assert!(
             load("hold_limit = 5", &[]).is_err(),
             "a typo is not ignored"

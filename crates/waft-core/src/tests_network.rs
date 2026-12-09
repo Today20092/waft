@@ -72,6 +72,8 @@ pub(crate) struct TestPlatform {
     push: Mutex<Option<String>>,
     /// The push IDs this device asked to wake: the fake push seam.
     wakes: Mutex<Vec<String>>,
+    /// Sends no wakes, as the browser (#435).
+    no_wake: std::sync::atomic::AtomicBool,
     /// Each call to keep the app running, in order.
     awake: Mutex<Vec<bool>>,
     /// The next picked-folder receive stops after this many bytes: failing
@@ -264,6 +266,7 @@ impl TestPlatform {
             gate: Mutex::default(),
             push: Mutex::default(),
             wakes: Mutex::default(),
+            no_wake: Default::default(),
             awake: Mutex::default(),
             sink_stop: Arc::default(),
         })
@@ -311,6 +314,10 @@ impl Platform for TestPlatform {
 
     fn wake(&self, push_id: String) {
         self.wakes.lock().unwrap().push(push_id);
+    }
+
+    fn can_wake(&self) -> bool {
+        !self.no_wake.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// `fd:<path>` stands in for an Android content URI: handed over as an open file.
@@ -6096,6 +6103,97 @@ async fn a_holder_tries_again_soon_after_waking_the_recipient() {
     r.core.respond_to_offer(&offer.id, true).unwrap();
     assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("woken.txt"), b"woken");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A holder that wakes a device it has as an offline contact dials it in the
+/// minutes it stays awake, though presence still says offline (#435).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_dials_a_woken_recipient_it_lists_as_offline() {
+    // No holder tick during the test: only the tries after the wake deliver.
+    crate::holding::TEST_HOLD_TICK.set(Duration::from_secs(600));
+    let (mut a, h) = paired().await;
+    holds(&h, false, true);
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    // The holder has Romeo as a contact, offline, as a synced one would be.
+    let romeo = Contact::new(r_id.clone(), "Romeo", DeviceKind::Computer);
+    h.core.inner.contacts.upsert(romeo).unwrap();
+
+    send_held(&mut a, &r_id, "woken.txt", b"woken").await;
+    let held = h.core.inner.held.list().remove(0);
+    (h.core.inner.held).set_push(&held.id, &r_id.0, ROMEO_PUSH.into());
+    h.core.inner.held.wake.notify_one();
+    let push = ROMEO_PUSH.to_string();
+    h.until(|_| h.platform.wakes.lock().unwrap().contains(&push))
+        .await;
+
+    // Woken, Romeo comes online; the holder doesn't hear of it, but dials.
+    let mut r = r.restart().await;
+    let offer = r.offered().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("woken.txt"), b"woken");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A send to a person's offline laptop, which gave no push ID, wakes their
+/// offline phone, which did (#435).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_persons_laptop_wakes_their_phone() {
+    let (phone, laptop) = paired().await;
+    *phone.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    make_mine(&phone, &laptop).await;
+    let mut p = Device::start("Papa").await;
+    pair(&mut p, &phone).await;
+    pair(&mut p, &laptop).await;
+    let (phone_id, laptop_id) = (phone.id(), laptop.id());
+    p.until(|core| {
+        contact_of(core, &phone_id)
+            .is_some_and(|c| c.push_id.is_some() && c.devices.iter().any(|d| d.id == laptop_id))
+    })
+    .await;
+    phone.core.shutdown().await;
+    laptop.core.shutdown().await;
+    seen_offline(&p, &phone_id).await;
+    seen_offline(&p, &laptop_id).await;
+
+    let to = vec![Recipient::Contact { id: laptop_id }];
+    let sent = p.core.send(vec![p.file("x.txt", b"x")], to).await.unwrap();
+    assert_eq!(sent.queued.len(), 1);
+    p.until(|core| wake_of(core) == Some(WakeStage::Waking))
+        .await;
+    assert_eq!(
+        *p.platform.wakes.lock().unwrap(),
+        vec![ROMEO_PUSH.to_string()]
+    );
+    p.core.shutdown().await;
+}
+
+/// Where this device sends no wakes (the browser), a send to a phone that
+/// could be woken neither says it is waking it nor waits before my holder
+/// takes it (#435).
+#[tokio::test(flavor = "multi_thread")]
+async fn without_wakes_a_send_skips_the_wake_wait() {
+    let (mut a, h, r) = holder_and_wakeable_contact().await;
+    a.platform
+        .no_wake
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let entry = send_held(&mut a, &r.id(), "now.txt", b"no wake").await;
+    assert!(started.elapsed() < crate::outbox::WAKE_WAIT, "no wait");
+    assert_eq!(entry.wake, WakeStage::None);
+    assert!(a.platform.wakes.lock().unwrap().is_empty());
     for d in [a, h, r] {
         d.core.shutdown().await;
     }

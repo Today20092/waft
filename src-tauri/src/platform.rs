@@ -538,6 +538,10 @@ impl Platform for AppPlatform {
         mobile::push_id()
     }
 
+    fn can_wake(&self) -> bool {
+        true
+    }
+
     fn wake(&self, push_id: String) {
         tauri::async_runtime::spawn(async move {
             static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> =
