@@ -455,3 +455,103 @@ async fn waft_sends_to_a_localsend_server_and_off_stops_it() {
     .await
     .expect("the listener stops");
 }
+
+/// Reads one request's head, and its body if `with_body`.
+async fn read_request(conn: &mut (impl AsyncReadExt + Unpin), with_body: bool) -> String {
+    let mut request = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = conn.read(&mut buf).await.unwrap();
+        assert!(n > 0, "the request ended early");
+        request.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&request).into_owned();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let length: usize = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")
+                        .map(str::to_owned)
+                })
+                .unwrap()
+                .parse()
+                .unwrap();
+            if !with_body || body.len() >= length {
+                return head.to_owned();
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_the_receiver_stops_reading_fails_and_closes() {
+    let a = Device::start("Alpha").await;
+    // A LocalSend device, played by hand: it accepts, then stops reading.
+    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let listener = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
+    let peer = super::Peer {
+        addr: listener.local_addr().unwrap(),
+        fingerprint: phone.fingerprint.clone(),
+    };
+    let acceptor = tokio_rustls::TlsAcceptor::from(phone.server_config().unwrap());
+    let receiver = tokio::spawn(async move {
+        let mut prepare = acceptor
+            .accept(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let head = read_request(&mut prepare, true).await;
+        assert!(head.starts_with("POST /api/localsend/v2/prepare-upload"));
+        let reply = r#"{"sessionId":"s","files":{"0":"t"}}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+            reply.len()
+        );
+        prepare.write_all(answer.as_bytes()).await.unwrap();
+        prepare.flush().await.unwrap();
+        let mut upload = acceptor
+            .accept(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let head = read_request(&mut upload, false).await;
+        assert!(head.starts_with("POST /api/localsend/v2/upload"));
+        (prepare, upload)
+    });
+    // Far more than the socket buffers hold, so the sender must wait on reads.
+    let size = 64 << 20;
+    let blob = a
+        .core
+        .inner
+        .node
+        .store
+        .add_bytes(vec![7; size])
+        .temp_tag()
+        .await
+        .unwrap();
+    let files = vec![super::OutFile {
+        name: "big.bin".into(),
+        hash: blob.hash(),
+        size: size as u64,
+    }];
+    let me = a.core.inner.localsend_info(None);
+    let upload = a
+        .core
+        .inner
+        .localsend
+        .upload(&me, &peer, &a.core.inner.node.store, files, |_| {});
+    let failed = tokio::time::timeout(Duration::from_secs(30), upload)
+        .await
+        .expect("fails after the idle time, not hanging");
+    assert_eq!(
+        failed,
+        Err(CoreError::network("the device stopped receiving"))
+    );
+
+    // The sender let go of the connection: reading on reaches its end.
+    let (_prepare, mut upload) = receiver.await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        let mut buf = vec![0; 1 << 16];
+        while matches!(upload.read(&mut buf).await, Ok(n) if n > 0) {}
+    })
+    .await
+    .expect("the connection closes");
+}
