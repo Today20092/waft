@@ -4384,6 +4384,13 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
     let files = vec![("a.bin".into(), hash), ("b.bin".into(), hash)];
     let mut save = Box::pin(target.save(&inner.node.store, &inner.transfers.leases, files, None));
     // Cancelled once the first file is saved and the second's copy is under way.
+    // Not as soon as a.bin lands: b's copy is then only queued, so its part file
+    // would appear after the check below found none.
+    let copying = || {
+        part_files(dir.path())
+            .iter()
+            .any(|n| n.to_string_lossy().starts_with(".b.bin."))
+    };
     let mut stopped = false;
     for _ in 0..100_000 {
         let done = std::future::poll_fn(|cx| {
@@ -4393,19 +4400,17 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
         if done {
             break;
         }
-        if dir.path().join("a.bin").exists() {
+        if copying() {
             stopped = true;
             break;
         }
         tokio::task::yield_now().await;
     }
     assert!(stopped, "the save finished before it could be cancelled");
+    assert!(dir.path().join("a.bin").exists());
     drop(save);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !part_files(dir.path()).is_empty() && std::time::Instant::now() < deadline {
-        poll_gap(Duration::from_millis(20)).await;
-    }
-    assert_eq!(part_files(dir.path()), Vec::<std::ffi::OsString>::new());
+    // The copy runs on to its end, then deletes its part file.
+    a.until(|_| part_files(dir.path()).is_empty()).await;
     assert!(
         !dir.path().join("b.bin").exists(),
         "a cancelled file was saved"
