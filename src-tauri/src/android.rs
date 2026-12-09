@@ -397,7 +397,7 @@ impl waft_core::FileSink for ReceivedFolder {
                 tree_uri: tree.as_deref(),
                 kept: None,
             };
-            let Reading { fd, uri, len } = call("openReceived", args)?;
+            let Reading { fd, uri, len } = call("readReceived", args)?;
             Ok(fd.map(|fd| waft_core::Existing {
                 at: uri,
                 len,

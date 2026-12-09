@@ -613,7 +613,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
    * `fd` is null when there is none, or it can't be read.
    */
   @Command
-  fun openReceived(invoke: Invoke) {
+  fun readReceived(invoke: Invoke) {
     val args = invoke.parseArgs(CreateArgs::class.java)
     Thread {
       val response = JSObject()
