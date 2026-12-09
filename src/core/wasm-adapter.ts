@@ -64,7 +64,7 @@ export const browserShell = {
 		return link
 	},
 	// A browser has no firewall rules of its own.
-	firewallBlocksWaft: async () => false,
+	firewallBlocksWaft: async () => 'no' as const,
 	allowThroughFirewall: () => unavailable('changing the firewall'),
 	openFirewallSettings: () => unavailable('changing the firewall'),
 	// Only notifications need allowing in a browser, and a page can't open its

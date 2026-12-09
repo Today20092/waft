@@ -54,7 +54,7 @@ async function sending(shell: Partial<WaftClient> = {}) {
 		listNearby: async () => [],
 		listOutbox: async () => [],
 		send: async () => ({ transfer: 't1', queued: [] }),
-		firewallBlocksWaft: async () => false,
+		firewallBlocksWaft: async () => 'no' as const,
 		...shell,
 	} as unknown as WaftClient
 	render(
@@ -159,9 +159,9 @@ describe('a send that stays on the relay', () => {
 	})
 
 	it('offers a fix when the firewall blocks Waft', async () => {
-		let blocked = true
+		let blocked: 'no' | 'fixable' = 'fixable'
 		const allowThroughFirewall = vi.fn(async () => {
-			blocked = false
+			blocked = 'no'
 			return null
 		})
 		const openFirewallSettings = vi.fn(async () => null)
@@ -189,7 +189,7 @@ describe('a send that stays on the relay', () => {
 		['the rule changes nothing', async () => null],
 	])('keeps the fix on offer when %s', async (_, allowThroughFirewall) => {
 		const send = await sending({
-			firewallBlocksWaft: async () => true,
+			firewallBlocksWaft: async () => 'fixable' as const,
 			allowThroughFirewall,
 		})
 		send.route('relay')
@@ -201,10 +201,39 @@ describe('a send that stays on the relay', () => {
 		expect(button('Firewall settings')).not.toBeNull()
 	})
 
+	it('offers no fix when only a public network blocks Waft', async () => {
+		const send = await sending({
+			firewallBlocksWaft: async () => 'publicOnly' as const,
+		})
+		send.route('relay')
+		await wait(5_000)
+		expect(text(/blocks Waft on public networks/)).not.toBeNull()
+		expect(button('Fix')).toBeNull()
+		expect(button('Firewall settings')).not.toBeNull()
+	})
+
+	it('says so when the fix leaves only a public network blocked', async () => {
+		let blocked: 'fixable' | 'publicOnly' = 'fixable'
+		const send = await sending({
+			firewallBlocksWaft: async () => blocked,
+			allowThroughFirewall: async () => {
+				blocked = 'publicOnly'
+				return null
+			},
+		})
+		send.route('relay')
+		await wait(5_000)
+		fireEvent.click(screen.getByRole('button', { name: 'Fix' }))
+		await wait(0)
+		expect(text(/blocks Waft on public networks/)).not.toBeNull()
+		expect(text(/still blocked/)).toBeNull()
+		expect(button('Fix')).toBeNull()
+	})
+
 	it('waits for Windows without asking twice or dropping focus', async () => {
 		const allowThroughFirewall = vi.fn(() => new Promise<null>(() => {}))
 		const send = await sending({
-			firewallBlocksWaft: async () => true,
+			firewallBlocksWaft: async () => 'fixable' as const,
 			allowThroughFirewall,
 		})
 		send.route('relay')
@@ -243,7 +272,7 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 			listNearby: async () => [],
 			listOutbox: async () => [],
 			send,
-			firewallBlocksWaft: async () => false,
+			firewallBlocksWaft: async () => 'no' as const,
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
@@ -299,7 +328,7 @@ describe('a person with two devices (#129)', () => {
 			listNearby: async () => [],
 			listOutbox: async () => [],
 			send,
-			firewallBlocksWaft: async () => false,
+			firewallBlocksWaft: async () => 'no' as const,
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
@@ -555,7 +584,7 @@ describe('a Wormhole code share', () => {
 			listNearby: async () => [],
 			listOutbox: async () => [],
 			send: async () => ({ transfer: 'w1', queued: [] }),
-			firewallBlocksWaft: async () => false,
+			firewallBlocksWaft: async () => 'no' as const,
 		} as unknown as WaftClient
 		render(
 			<MemoryRouter>
@@ -624,7 +653,7 @@ describe('changing what to send', () => {
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],
-			firewallBlocksWaft: async () => false,
+			firewallBlocksWaft: async () => 'no' as const,
 			...shell,
 		} as unknown as WaftClient
 		render(

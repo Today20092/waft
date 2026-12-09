@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
-import { errorMessage, useClient } from '@/core'
+import { errorMessage, type FirewallBlock, useClient } from '@/core'
 import { useTranslation } from '@/i18n'
 import { RELAY_LABEL_AFTER_MS } from '@/lib/format'
 
@@ -13,7 +13,7 @@ export function RelayHint() {
 	const { t } = useTranslation()
 	const client = useClient()
 	// Unset until the hint is due.
-	const [firewall, setFirewall] = useState<'clear' | 'blocked' | 'allowed'>()
+	const [firewall, setFirewall] = useState<FirewallBlock | 'allowed'>()
 	const [busy, setBusy] = useState(false)
 	const [problem, setProblem] = useState('')
 
@@ -21,8 +21,8 @@ export function RelayHint() {
 		let live = true
 		const timer = setTimeout(async () => {
 			// If the check fails, the plain hint still helps.
-			const blocked = await client.firewallBlocksWaft().catch(() => false)
-			if (live) setFirewall(blocked ? 'blocked' : 'clear')
+			const block = await client.firewallBlocksWaft().catch(() => 'no' as const)
+			if (live) setFirewall(block)
 		}, RELAY_LABEL_AFTER_MS)
 		return () => {
 			live = false
@@ -36,9 +36,11 @@ export function RelayHint() {
 		setProblem('')
 		// Saying no to the Windows prompt rejects; either way, ask the firewall.
 		await client.allowThroughFirewall().catch(() => {})
-		const blocked = await client.firewallBlocksWaft().catch(() => true)
-		setFirewall(blocked ? 'blocked' : 'allowed')
-		if (blocked) setProblem(t('relayHint.stillBlocked'))
+		const block = await client
+			.firewallBlocksWaft()
+			.catch(() => 'fixable' as const)
+		setFirewall(block === 'no' ? 'allowed' : block)
+		if (block === 'fixable') setProblem(t('relayHint.stillBlocked'))
 		setBusy(false)
 	}
 
@@ -49,21 +51,28 @@ export function RelayHint() {
 				{t('relayHint.allowedBody')}
 			</StatusNotice>
 		)
-	if (firewall === 'clear')
+	if (firewall === 'no')
 		return (
 			<StatusNotice tone="info" title={t('relayHint.title')}>
 				{t('relayHint.body')}
 			</StatusNotice>
 		)
+	// Fix never opens a public network, so it can't help there.
+	const fixable = firewall === 'fixable'
 	return (
-		<StatusNotice tone="warning" title={t('relayHint.blockedTitle')}>
-			<p>{t('relayHint.blockedBody')}</p>
+		<StatusNotice
+			tone="warning"
+			title={t(fixable ? 'relayHint.blockedTitle' : 'relayHint.publicTitle')}
+		>
+			<p>{t(fixable ? 'relayHint.blockedBody' : 'relayHint.publicBody')}</p>
 			{problem && <p className="text-foreground">{problem}</p>}
 			<div className="flex flex-wrap gap-2">
-				{/* Not `loading`: a disabled button loses keyboard focus. */}
-				<Button aria-disabled={busy} onClick={() => void fix()}>
-					{t(busy ? 'relayHint.fixing' : 'relayHint.fix')}
-				</Button>
+				{fixable && (
+					// Not `loading`: a disabled button loses keyboard focus.
+					<Button aria-disabled={busy} onClick={() => void fix()}>
+						{t(busy ? 'relayHint.fixing' : 'relayHint.fix')}
+					</Button>
+				)}
 				<Button
 					variant="outline"
 					onClick={() =>
