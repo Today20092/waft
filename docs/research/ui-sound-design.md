@@ -154,6 +154,12 @@ The meter falls about 7–9 dB per decade below 100 ms and is almost flat above 
 - Pre-render all buffers at start-up so the tap plays within the 20–70 ms latency window. Don't play the same event cue twice within about 1 s; the existing "play once" rule in `EventSounds.tsx` already handles a multi-recipient send.
 - Every cue keeps its visual state change, and on phones its haptic. Follow the mute and volume behaviour in `ui-sounds.md`.
 
+## 8. What Waft shipped (issue #401)
+
+- **Voice:** a plucked nylon string (Karplus-Strong), chosen by ear from eleven voices, all following §7. The owner rejected the bright glass and bell voices and every sampled click.
+- **Source:** `scripts/ui-sounds.mjs` renders the five files in `public/sounds` and measures the encoded MP3s again. It fails if one is more than 0.5 LU off target or peaks above −1 dBFS. To change a sound, edit the script and rerun it.
+- **Levels:** the files hold the §7 targets (events −18, `tap` −27, on the meter above). `src/lib/sounds.ts` plays all of them at one gain, 0.4, which puts the events near −26 LUFS. The Kenney sounds played at −21 to −33 LUFS, and `tap` at −41, so −18 at full gain would have been 8–15 dB louder than before. Raise `GAIN` if they turn out too quiet on phones.
+
 ## What I could not read or check
 
 - ISO 226:2023, ISO 532-1/-2/-3 and ISO 7029: abstracts only (paywalled).
