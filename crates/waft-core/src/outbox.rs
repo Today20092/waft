@@ -588,15 +588,16 @@ impl Outbox {
 
     /// The queued entries for `online` contacts; call `mark_stale` first.
     fn due(&self, online: &[ContactId]) -> Vec<OutboxEntry> {
-        // A copy still going to a holder goes direct too: direct wins.
         self.list()
             .into_iter()
-            .filter(|e| {
-                let copying =
-                    matches!(e.state, OutboxState::Copying { .. }) && e.alongside.is_none();
-                (e.state == OutboxState::Queued || copying) && online.contains(&e.contact)
-            })
+            .filter(|e| Self::sendable(e) && online.contains(&e.contact))
             .collect()
+    }
+
+    /// Queued, or a copy still going to a holder: direct wins over that copy.
+    fn sendable(e: &OutboxEntry) -> bool {
+        let copying = matches!(e.state, OutboxState::Copying { .. }) && e.alongside.is_none();
+        e.state == OutboxState::Queued || copying
     }
 
     pub(crate) fn set_state(&self, id: &OutboxId, state: OutboxState) {
@@ -1621,6 +1622,19 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration) {
                     continue;
                 }
             };
+            // The read can take minutes: a Cancel or a Drop folder pause
+            // during it wins (#353).
+            let still_due = this
+                .outbox
+                .get(&entry.id)
+                .is_some_and(|e| Outbox::sendable(&e))
+                && !(entry.drop_folder.as_deref())
+                    .is_some_and(|id| this.drop_folders.is_stopped(id));
+            if !still_due {
+                // Not a failed try: a resumed folder sends without a wait.
+                backoff.forget(&entry.id);
+                continue;
+            }
             match this.send_imported(content, entry.items.clone(), to, false) {
                 Ok(transfer) => {
                     deliveries.insert(transfer.clone(), entry.id.clone());
@@ -1729,6 +1743,8 @@ mod tests {
     #[derive(Default)]
     struct CountingPlatform {
         reads: AtomicUsize,
+        /// When set, a read says it began on the first and waits for the second.
+        gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     }
 
     impl Platform for CountingPlatform {
@@ -1750,7 +1766,14 @@ mod tests {
 
         fn read_item(&self, _: ItemSource) -> BoxFuture<Result<ItemData>> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(ItemData::Bytes(b"x".to_vec())) })
+            let gate = self.gate.clone();
+            Box::pin(async move {
+                if let Some((began, release)) = gate {
+                    began.notify_one();
+                    release.notified().await;
+                }
+                Ok(ItemData::Bytes(b"x".to_vec()))
+            })
         }
     }
 
@@ -1854,6 +1877,56 @@ mod tests {
         assert!(again.is_err(), "a second return waits its turn");
         assert_eq!(t.platform.reads.load(Ordering::SeqCst), 1);
         t.core.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_send_cancelled_while_its_files_are_read_never_starts() {
+        let (began, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let platform = Arc::new(CountingPlatform {
+            gate: Some((began.clone(), release.clone())),
+            ..Default::default()
+        });
+        let core = Core::start(platform, Arc::new(MemoryStorage::default()))
+            .await
+            .unwrap();
+        let mut events = core.subscribe();
+        core.set_discoverability(Discoverability::ContactsOnly)
+            .unwrap();
+        let contact = Contact {
+            online: true,
+            ..Contact::new(
+                ContactId(iroh::SecretKey::generate().public().to_string()),
+                "Online",
+                DeviceKind::default(),
+            )
+        };
+        core.inner.contacts.upsert(contact.clone()).unwrap();
+        let id = core.enqueue(contact.id, vec![item()]).unwrap().id;
+
+        began.notified().await;
+        core.cancel_outbox(&id).unwrap();
+        // The Cancelled row's own events.
+        while events.try_recv().is_ok() {}
+        release.notify_one();
+
+        let started = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let CoreEvent::Transfer(TransferEvent {
+                    change: TransferChange::Started { .. },
+                    ..
+                }) = events.recv().await.unwrap()
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(started.is_err(), "a cancelled send never starts");
+        assert_eq!(core.history().len(), 1, "only the Cancelled row");
+        core.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]
