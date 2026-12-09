@@ -19,6 +19,8 @@ const DAY_MS: u64 = 86_400_000;
 const BYTES_STEP: u64 = 10 * 1024 * 1024;
 /// The API's cap on each count.
 const MAX_COUNT: u32 = 100_000;
+/// The API's cap on each byte total (4 TiB); it refuses a larger one.
+const MAX_BYTES: u64 = 1 << 42;
 
 /// What one daily count contains. Field names are the API's (`/ping`), so the
 /// shell sends it as is, adding only the platform and version.
@@ -81,7 +83,7 @@ fn week(ms: u64) -> u64 {
 }
 
 fn round_bytes(bytes: u64) -> u64 {
-    bytes.saturating_add(BYTES_STEP / 2) / BYTES_STEP * BYTES_STEP
+    (bytes.saturating_add(BYTES_STEP / 2) / BYTES_STEP * BYTES_STEP).min(MAX_BYTES)
 }
 
 impl Usage {
@@ -351,6 +353,7 @@ mod tests {
         );
         assert_eq!(round_bytes(4 * MIB), 0);
         assert_eq!(round_bytes(5 * MIB), 10 * MIB);
+        assert_eq!(round_bytes(u64::MAX), MAX_BYTES);
     }
 
     #[test]

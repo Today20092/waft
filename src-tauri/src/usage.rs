@@ -2,7 +2,7 @@
 //! the core for today's report (`None` without consent or once taken today)
 //! and posts it. Only this loop may take the report: a UI call would use up the
 //! day's count. A failed send is kept and retried on the next tick while
-//! consent holds.
+//! consent holds; one the API refuses for good (a 4xx but 429) is dropped.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,7 +66,7 @@ pub(crate) fn client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
         .build()?)
 }
 
-/// Whether the API took it.
+/// Whether the report is done with: the API took it or refused it for good.
 async fn send(client: &reqwest::Client, report: &UsageReport) -> bool {
     let ping = Ping {
         platform: std::env::consts::OS,
@@ -77,11 +77,32 @@ async fn send(client: &reqwest::Client, report: &UsageReport) -> bool {
         Ok(response) if response.status().is_success() => true,
         Ok(response) => {
             log::warn!("usage count: refused with {}", response.status());
-            false
+            refused_for_good(response.status())
         }
         Err(err) => {
             log::warn!("usage count: not sent: {err}");
             false
         }
+    }
+}
+
+/// A 4xx other than 429 won't change on retry; keeping it would block every
+/// later day's count.
+fn refused_for_good(status: reqwest::StatusCode) -> bool {
+    status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refused_for_good;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn drops_a_refused_count_but_retries_rate_limits_and_server_errors() {
+        assert!(refused_for_good(StatusCode::BAD_REQUEST));
+        assert!(refused_for_good(StatusCode::NOT_FOUND));
+        assert!(!refused_for_good(StatusCode::TOO_MANY_REQUESTS));
+        assert!(!refused_for_good(StatusCode::INTERNAL_SERVER_ERROR));
+        assert!(!refused_for_good(StatusCode::SERVICE_UNAVAILABLE));
     }
 }
