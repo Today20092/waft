@@ -2043,7 +2043,9 @@ impl Inner {
             let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
             let files = self.collection_files(root).await?;
             let target = self.target(&sink, files.len()).await?;
-            let saved = self.save(id, &target, files, None, cancel.clone()).await?;
+            let saved = self
+                .save(id, &target, files, Some(total), None, cancel.clone())
+                .await?;
             drop(lease);
             report.report(Step::Saved(saved));
             Ok(End::Done)
@@ -2091,6 +2093,8 @@ impl Inner {
                     }
                     let target = self.target(&sink, files.len()).await?;
                     let folder = target.folder();
+                    // A sealed send's hashes are of its ciphertext, so never match a file.
+                    let same_within = key.is_none().then_some(fetch.total);
                     // Only a sink that keeps parts, and one receive at a time, records.
                     let claim = target
                         .sink()
@@ -2122,8 +2126,11 @@ impl Inner {
                             };
                             let rest = files.split_off(earlier.as_ref().map_or(0, |k| k.saved));
                             let ask = |taken| self.ask_conflict(id, taken, flag.clone());
-                            let (rest, _reserved) =
-                                target::names(&target, rest, ask, &self.reservations).await?;
+                            let (rest, here_rest, _reserved) =
+                                target::names(&target, rest, same_within, ask, &self.reservations)
+                                    .await?;
+                            let mut here = vec![None; files.len()];
+                            here.extend(here_rest);
                             files.extend(rest);
                             let mut keeping = ours.then(|| {
                                 let mut kept = earlier
@@ -2139,6 +2146,7 @@ impl Inner {
                                 .stream_blobs(
                                     &fetch,
                                     &files,
+                                    &here,
                                     key,
                                     &**out,
                                     keeping.as_mut(),
@@ -2147,15 +2155,20 @@ impl Inner {
                                 )
                                 .await?;
                             self.kept.remove(root, folder.as_deref());
+                            if here.iter().all(Option::is_some) {
+                                self.history.mark_already_here(id);
+                            }
                             // One file: reveal the file itself; several: their folder.
-                            match closed.as_slice() {
-                                [one] if files.len() == 1 => one.clone(),
+                            match (closed.as_slice(), here.as_slice()) {
+                                (_, [Some(at)]) => Some(at.clone()),
+                                ([one], _) if files.len() == 1 => one.clone(),
                                 _ => folder,
                             }
                         }
                         None => {
                             self.fetch_blobs(&fetch, &sink, &report, sender).await?;
-                            self.save(id, &target, files, key, flag.clone()).await?
+                            self.save(id, &target, files, same_within, key, flag.clone())
+                                .await?
                         }
                     };
                     partial.release(store).await;
@@ -2316,14 +2329,25 @@ impl Inner {
         id: &TransferId,
         target: &Target,
         files: Vec<(String, Hash)>,
+        same_within: Option<u64>,
         key: Option<crate::seal::ContentKey>,
         cancel: watch::Receiver<bool>,
     ) -> Ended<Option<String>> {
         let ask = |taken| self.ask_conflict(id, taken, cancel);
         // Reserved until saved: another receive into this folder numbers past them.
-        let (files, _reserved) = target::names(target, files, ask, &self.reservations).await?;
+        let (files, here, _reserved) =
+            target::names(target, files, same_within, ask, &self.reservations).await?;
+        if here.iter().all(Option::is_some) {
+            self.history.mark_already_here(id);
+        }
         Ok(target
-            .save(&self.node.inbox, &self.transfers.inbox_leases, files, key)
+            .save(
+                &self.node.inbox,
+                &self.transfers.inbox_leases,
+                files,
+                &here,
+                key,
+            )
             .await?)
     }
 

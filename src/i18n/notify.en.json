@@ -11,6 +11,16 @@
 	"notify.pairRequest.title": "Pair request",
 	"notify.pairRequest.body": "{name} wants to pair with this device",
 	"notify.received.title": "Received",
+	"notify.alreadyHere": "Already on this device",
+	"notify.conflict.title": "{name} is sending files with the same names as yours",
+	"notify.conflict.body": "{names}. The receive waits until you choose.",
+	"receiveScreen.conflictTitle": "Some files already exist",
+	"receiveScreen.keepBoth": "Keep both",
+	"receiveScreen.replace": "Replace",
+	"receiver.conflictsMore": {
+		"one": "and {count} more",
+		"other": "and {count} more"
+	},
 	"notify.sent.title": "Sent",
 	"notify.sending": "Sending",
 	"notify.sendingTo": "Sending to {name}",

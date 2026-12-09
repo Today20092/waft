@@ -45,6 +45,30 @@ impl Target {
         }
     }
 
+    /// Where the file at `name` is when it already holds exactly `hash`'s
+    /// bytes, `max` at most; `None` when it differs or can't be read back.
+    async fn same(&self, name: &str, hash: Hash, max: u64) -> Option<String> {
+        let existing = match self {
+            Self::Folder(dir) => {
+                let path = in_folder(dir, name).ok()?;
+                let file = std::fs::File::open(&path).ok()?;
+                crate::platform::Existing {
+                    at: path.to_string_lossy().into_owned(),
+                    len: file.metadata().ok()?.len(),
+                    bytes: Box::new(file),
+                }
+            }
+            Self::Host { sink, .. } => sink.existing(name.to_owned()).await.ok()??,
+        };
+        // Size first: a file of another size costs no hashing.
+        if existing.len > max {
+            return None;
+        }
+        same_bytes(existing.bytes, hash)
+            .await
+            .then_some(existing.at)
+    }
+
     /// Whether a folder stands at `name`: no file can replace it, so the file
     /// is numbered instead of failing after the download.
     fn is_folder(&self, name: &str) -> bool {
@@ -81,13 +105,18 @@ impl Target {
         store: &iroh_blobs::api::Store,
         leases: &super::store::Leases,
         files: Vec<(String, Hash)>,
+        here: &[Option<String>],
         key: Option<ContentKey>,
     ) -> Result<Option<String>> {
         match self {
-            Self::Folder(dir) => save_in_folder(dir, store, leases, files, key).await,
+            Self::Folder(dir) => save_in_folder(dir, store, leases, files, here, key).await,
             Self::Host { sink, folder } => {
                 let mut saved = Vec::new();
                 for (index, (name, hash)) in files.into_iter().enumerate() {
+                    if let Some(at) = &here[index] {
+                        saved.push(Some(at.clone()));
+                        continue;
+                    }
                     sink.open(name).await?;
                     let mut pieces = Pieces::new(store, hash, key, index);
                     let written = match copy(&mut pieces, &**sink).await {
@@ -118,6 +147,7 @@ impl Target {
         _: &iroh_blobs::api::Store,
         _: &super::store::Leases,
         _: Vec<(String, Hash)>,
+        _: &[Option<String>],
         _: Option<ContentKey>,
     ) -> Result<Option<String>> {
         Err(CoreError::unimplemented(
@@ -167,25 +197,37 @@ impl Drop for Reservation<'_> {
     }
 }
 
-/// The names `files` are saved under in `target`. When any is taken, `ask`
-/// gets those names and answers replace (`true`) or keep both; keep both
-/// gives each taken file the first "name (n).ext" free in the target and
-/// unused by this receive. A name another receive reserved, or one saved
-/// since the question, is numbered without asking. Keep the returned
-/// reservation until the files are saved.
+/// The names `files` are saved under in `target`. A taken name whose file
+/// already holds the same bytes (`same_within`: the most a file can be,
+/// `None` when the hashes can't match, as in a sealed send) isn't taken: its
+/// file is left as it is, and `here` says where it is, beside the names.
+/// When any other is taken, `ask` gets those names and answers replace
+/// (`true`) or keep both; keep both gives each taken file the first
+/// "name (n).ext" free in the target and unused by this receive. A name
+/// another receive reserved, or one saved since the question, is numbered
+/// without asking. Keep the returned reservation until the files are saved.
 pub(crate) async fn names<'r, Ask, Asked>(
     target: &Target,
     files: Vec<(String, Hash)>,
+    same_within: Option<u64>,
     ask: Ask,
     reserved: &'r Reservations,
-) -> Ended<(Vec<(String, Hash)>, Reservation<'r>)>
+) -> Ended<(Vec<(String, Hash)>, Vec<Option<String>>, Reservation<'r>)>
 where
     Ask: FnOnce(Vec<String>) -> Asked,
     Asked: Future<Output = Ended<bool>>,
 {
     let mut taken = Vec::new();
-    for (name, _) in &files {
-        if target.exists(name).await? {
+    let mut here = vec![None; files.len()];
+    for (index, (name, hash)) in files.iter().enumerate() {
+        if !target.exists(name).await? {
+            continue;
+        }
+        here[index] = match same_within {
+            Some(max) => target.same(name, *hash, max).await,
+            None => None,
+        };
+        if here[index].is_none() {
             taken.push(name.clone());
         }
     }
@@ -201,7 +243,12 @@ where
     let mut used: HashSet<String> = files.iter().map(|(name, _)| name.to_lowercase()).collect();
     let mut claimed = HashSet::new();
     let mut named = Vec::with_capacity(files.len());
-    for (name, hash) in files {
+    for ((name, hash), here) in files.into_iter().zip(&here) {
+        if here.is_some() {
+            claimed.insert(name.to_lowercase());
+            named.push((name, hash));
+            continue;
+        }
         // A name an earlier file of this receive already has is numbered without asking.
         let repeat = !claimed.insert(name.to_lowercase()) || target.is_folder(&name);
         let keep = !repeat
@@ -235,12 +282,33 @@ where
     }
     Ok((
         named,
+        here,
         Reservation {
             all: reserved,
             folder,
             names,
         },
     ))
+}
+
+/// Whether `bytes` hash to `hash`, read off the async threads.
+async fn same_bytes(mut bytes: Box<dyn std::io::Read + Send>, hash: Hash) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let hashed = tokio::task::spawn_blocking(move || {
+            let mut hasher = blake3::Hasher::new();
+            hasher
+                .update_reader(&mut bytes)
+                .map(|h| Hash::from(h.finalize()))
+        });
+        matches!(hashed.await, Ok(Ok(h)) if h == hash)
+    }
+    // The browser can't read back what it saved.
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (&mut bytes, hash);
+        false
+    }
 }
 
 /// Where `name` lands under `dir`, refusing a path that leaves it.
@@ -262,6 +330,7 @@ async fn save_in_folder(
     store: &iroh_blobs::api::Store,
     leases: &super::store::Leases,
     files: Vec<(String, Hash)>,
+    here: &[Option<String>],
     key: Option<ContentKey>,
 ) -> Result<Option<String>> {
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
@@ -273,6 +342,10 @@ async fn save_in_folder(
     // out of the store: later ones copy that saved file.
     let mut first: std::collections::HashMap<Hash, usize> = std::collections::HashMap::new();
     for (index, (name, hash)) in files.iter().enumerate() {
+        if let Some(at) = &here[index] {
+            saved.push(at.into());
+            continue;
+        }
         let target = in_folder(&dir, name)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
@@ -529,7 +602,20 @@ mod tests {
         fn finish(&self) -> BoxFuture<Result<()>> {
             Box::pin(async { Ok(()) })
         }
+        fn existing(&self, path: String) -> BoxFuture<Result<Option<crate::Existing>>> {
+            let bytes = self.files.lock().unwrap().get(&path).cloned();
+            Box::pin(async move {
+                Ok(bytes.map(|b| crate::Existing {
+                    at: format!("memory/{path}"),
+                    len: b.len() as u64,
+                    bytes: Box::new(std::io::Cursor::new(b)),
+                }))
+            })
+        }
     }
+
+    /// No size limit on a file already there that may be the same.
+    const ALL: Option<u64> = Some(u64::MAX);
 
     fn target(there: &[&str]) -> Target {
         let memory = Memory::default();
@@ -561,7 +647,7 @@ mod tests {
             *asked.lock().unwrap() = taken;
             async move { Ok(answer) }
         };
-        let (named, _) = names(&target(there), files(incoming), ask, &reserved)
+        let (named, _, _) = names(&target(there), files(incoming), ALL, ask, &reserved)
             .await
             .unwrap_or_else(|_| panic!("names failed"));
         let hashes: Vec<_> = named.iter().map(|(_, h)| *h).collect();
@@ -580,9 +666,15 @@ mod tests {
     async fn nothing_taken_asks_nothing() {
         let reserved = Reservations::default();
         let ask = |_| async { panic!("asked with nothing taken") };
-        let (asked, _) = names(&target(&["other.txt"]), files(&["a.txt"]), ask, &reserved)
-            .await
-            .unwrap_or_else(|_| panic!("names failed"));
+        let (asked, _, _) = names(
+            &target(&["other.txt"]),
+            files(&["a.txt"]),
+            ALL,
+            ask,
+            &reserved,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("names failed"));
         assert_eq!(asked[0].0, "a.txt");
     }
 
@@ -621,10 +713,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_already_there_byte_for_byte_is_pointed_at_not_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        // "a.txt" holds what arrives; "b.txt" is the same size but other bytes.
+        std::fs::write(dir.path().join("a.txt"), b"a.txt").unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"other").unwrap();
+        let folder = Target::Folder(dir.path().to_owned());
+        let asked = Mutex::new(Vec::new());
+        let ask = |taken| {
+            *asked.lock().unwrap() = taken;
+            async { Ok(false) }
+        };
+        let reserved = Reservations::default();
+        let (named, here, _) = names(&folder, files(&["a.txt", "b.txt"]), ALL, ask, &reserved)
+            .await
+            .unwrap_or_else(|_| panic!("names failed"));
+        assert_eq!(*asked.lock().unwrap(), ["b.txt"]);
+        let at = dir.path().join("a.txt").to_string_lossy().into_owned();
+        assert_eq!(here, [Some(at), None]);
+        let named: Vec<_> = named.into_iter().map(|(n, _)| n).collect();
+        assert_eq!(named, ["a.txt", "b (1).txt"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_compared_only_when_it_could_be_the_same() {
+        let memory = Memory::default();
+        memory
+            .files
+            .lock()
+            .unwrap()
+            .insert("a.txt".into(), b"a.txt".to_vec());
+        let host = Target::Host {
+            sink: Arc::new(memory),
+            folder: None,
+        };
+        let reserved = Reservations::default();
+        let ask = |_| async { Ok(true) };
+        let (_, here, _) = names(&host, files(&["a.txt"]), ALL, ask, &reserved)
+            .await
+            .unwrap_or_else(|_| panic!("names failed"));
+        assert_eq!(here, [Some("memory/a.txt".to_owned())]);
+        // Longer than the whole receive, or sealed (no limit): asked as usual.
+        for within in [Some(4), None] {
+            let ask = |_| async { Ok(true) };
+            let (_, here, _) = names(&host, files(&["a.txt"]), within, ask, &reserved)
+                .await
+                .unwrap_or_else(|_| panic!("names failed"));
+            assert_eq!(here, [None]);
+        }
+    }
+
+    #[tokio::test]
     async fn an_unanswered_question_ends_the_receive() {
         let reserved = Reservations::default();
         let ask = |_| async { Err(super::super::End::Cancelled) };
-        let ended = names(&target(&["a.txt"]), files(&["a.txt"]), ask, &reserved).await;
+        let ended = names(&target(&["a.txt"]), files(&["a.txt"]), ALL, ask, &reserved).await;
         assert!(matches!(ended, Err(super::super::End::Cancelled)));
     }
 
@@ -634,9 +777,15 @@ mod tests {
         std::fs::create_dir(dir.path().join("Trip")).unwrap();
         let folder = Target::Folder(dir.path().to_owned());
         let reserved = Reservations::default();
-        let (named, _) = names(&folder, files(&["Trip"]), |_| async { Ok(true) }, &reserved)
-            .await
-            .unwrap_or_else(|_| panic!("names failed"));
+        let (named, _, _) = names(
+            &folder,
+            files(&["Trip"]),
+            ALL,
+            |_| async { Ok(true) },
+            &reserved,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("names failed"));
         assert_eq!(named[0].0, "Trip (1)");
     }
 

@@ -31,6 +31,11 @@ pub fn offer_actions() -> (String, String) {
     (t("notify.accept"), t("notify.decline"))
 }
 
+/// The labels of a conflict notification's buttons, safe one first: keep both, replace.
+pub fn conflict_actions() -> (String, String) {
+    (t("receiveScreen.keepBoth"), t("receiveScreen.replace"))
+}
+
 /// The label of a failed send's button.
 pub fn send_again() -> String {
     t("notify.sendAgain")
@@ -83,11 +88,12 @@ fn file_size(bytes: u64) -> String {
 /// peer's name is never read as another one.
 pub fn text(note: &Notification) -> (String, String) {
     let en = en();
-    let items = |count: u32| {
+    let plural = |key: &str, count: usize| {
         let form = if count == 1 { "one" } else { "other" };
-        let message = en["notify.items"][form].as_str().unwrap_or_default();
+        let message = en[key][form].as_str().unwrap_or_default();
         message.replace("{count}", &count.to_string())
     };
+    let items = |count: u32| plural("notify.items", count as usize);
     match note {
         Notification::IncomingOffer { name, count, .. } => {
             let name = name.clone().unwrap_or_else(|| t("notify.nearbyDevice"));
@@ -100,11 +106,36 @@ pub fn text(note: &Notification) -> (String, String) {
         ),
         // Never shown: it takes the offer's notification away.
         Notification::OfferClosed { .. } => (String::new(), String::new()),
+        Notification::ReceiveConflict { name, names, .. } => {
+            let title = match name {
+                Some(name) => t("notify.conflict.title").replace("{name}", name),
+                None => t("receiveScreen.conflictTitle"),
+            };
+            // The first two; the receive screen shows the rest.
+            let mut listed = names.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+            if names.len() > 2 {
+                listed = format!(
+                    "{listed} {}",
+                    plural("receiver.conflictsMore", names.len() - 2)
+                );
+            }
+            (title, t("notify.conflict.body").replace("{names}", &listed))
+        }
         Notification::PairRequest { name } => (
             t("notify.pairRequest.title"),
             t("notify.pairRequest.body").replace("{name}", name),
         ),
-        Notification::Received { count } => (t("notify.received.title"), items(*count)),
+        Notification::Received {
+            count,
+            already_here,
+        } => {
+            let title = if *already_here {
+                t("notify.alreadyHere")
+            } else {
+                t("notify.received.title")
+            };
+            (title, items(*count))
+        }
         Notification::Sent { count } => (t("notify.sent.title"), items(*count)),
         Notification::TransferFailed { error, .. } => {
             let none = (None, "");
@@ -141,11 +172,12 @@ pub fn text(note: &Notification) -> (String, String) {
 mod tests {
     use waft_core::{CoreError, Notification, TransferId};
 
-    use super::{offer_actions, text};
+    use super::{conflict_actions, offer_actions, text};
 
     #[test]
     fn every_key_is_worded_from_the_ui_strings() {
         assert_eq!(offer_actions(), ("Accept".into(), "Decline".into()));
+        assert_eq!(conflict_actions(), ("Keep both".into(), "Replace".into()));
         assert_eq!(super::undo(), "Undo");
         assert_eq!(
             super::progress_title(Some(true), Some("Desk")),
@@ -204,7 +236,46 @@ mod tests {
                 "Pair request",
                 "{name} {count} wants to pair with this device",
             ),
-            (Notification::Received { count: 0 }, "Received", "0 items"),
+            (
+                Notification::ReceiveConflict {
+                    id: TransferId("t".into()),
+                    name: Some("Sam".into()),
+                    names: vec![
+                        "a.jpg".into(),
+                        "b.jpg".into(),
+                        "c.jpg".into(),
+                        "d.jpg".into(),
+                    ],
+                },
+                "Sam is sending files with the same names as yours",
+                "a.jpg, b.jpg and 2 more. The receive waits until you choose.",
+            ),
+            (
+                // A file's name is text, never a template.
+                Notification::ReceiveConflict {
+                    id: TransferId("t".into()),
+                    name: None,
+                    names: vec!["{names}.txt".into()],
+                },
+                "Some files already exist",
+                "{names}.txt. The receive waits until you choose.",
+            ),
+            (
+                Notification::Received {
+                    count: 0,
+                    already_here: false,
+                },
+                "Received",
+                "0 items",
+            ),
+            (
+                Notification::Received {
+                    count: 2,
+                    already_here: true,
+                },
+                "Already on this device",
+                "2 items",
+            ),
             (Notification::Sent { count: 1 }, "Sent", "1 item"),
             (
                 failed(CoreError::NotFound { what: reason() }),

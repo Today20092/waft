@@ -291,6 +291,7 @@ mod tests {
             missed: Vec::new(),
             send_again_to: Vec::new(),
             unverified: false,
+            already_here: false,
         }
     }
 

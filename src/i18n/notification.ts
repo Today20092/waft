@@ -19,6 +19,22 @@ export function notificationText(note: Notification) {
 		case 'offerDeclined':
 		case 'offerClosed':
 			return null
+		case 'receiveConflict': {
+			// The first two; the receive screen shows the rest.
+			const more = note.names.length - 2
+			const listed = note.names.slice(0, 2).join(', ')
+			return {
+				title: note.name
+					? t('notify.conflict.title', { name: note.name })
+					: t('receiveScreen.conflictTitle'),
+				body: t('notify.conflict.body', {
+					names:
+						more > 0
+							? `${listed} ${t('receiver.conflictsMore', { count: more })}`
+							: listed,
+				}),
+			}
+		}
 		case 'pairRequest':
 			return {
 				title: t('notify.pairRequest.title'),
@@ -27,7 +43,10 @@ export function notificationText(note: Notification) {
 		case 'received':
 		case 'sent':
 			return {
-				title: t(`notify.${note.key}.title`),
+				title:
+					note.key === 'received' && note.alreadyHere
+						? t('notify.alreadyHere')
+						: t(`notify.${note.key}.title`),
 				body: t('notify.items', { count: note.count }),
 			}
 		case 'transferFailed': {

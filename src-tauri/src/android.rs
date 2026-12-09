@@ -225,6 +225,16 @@ struct Exists {
     exists: bool,
 }
 
+/// A received file opened for reading; no `fd` when there is none.
+#[derive(Deserialize)]
+struct Reading {
+    fd: Option<i32>,
+    #[serde(default)]
+    uri: String,
+    #[serde(default)]
+    len: u64,
+}
+
 #[derive(Deserialize)]
 struct Saved {
     uri: String,
@@ -373,6 +383,27 @@ impl waft_core::FileSink for ReceivedFolder {
                 kept: None,
             };
             Ok(call::<Exists>("receivedExists", args)?.exists)
+        })
+    }
+
+    fn existing(
+        &self,
+        path: String,
+    ) -> waft_core::BoxFuture<waft_core::Result<Option<waft_core::Existing>>> {
+        self.blocking(move |tree, _| {
+            use std::os::fd::FromRawFd;
+            let args = CreateArgs {
+                name: &path,
+                tree_uri: tree.as_deref(),
+                kept: None,
+            };
+            let Reading { fd, uri, len } = call("openReceived", args)?;
+            Ok(fd.map(|fd| waft_core::Existing {
+                at: uri,
+                len,
+                // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
+                bytes: Box::new(unsafe { std::fs::File::from_raw_fd(fd) }),
+            }))
         })
     }
 

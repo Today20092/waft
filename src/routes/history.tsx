@@ -63,8 +63,10 @@ const statusKeys = {
 } as const
 
 /** A send a holder delivered reads "Delivered" (ADR 0013); without the
- * recipient's receipt, it is the holder's word (#321). */
+ * recipient's receipt, it is the holder's word (#321). A receive of files
+ * already here says so, not that it saved them again (#400). */
 function statusKey(rec: HistoryRecord) {
+	if (rec.alreadyHere) return 'notify.alreadyHere'
 	if (rec.route === 'held' && rec.outcome.kind === 'completed')
 		return rec.unverified
 			? 'history.status.deliveredUnverified'

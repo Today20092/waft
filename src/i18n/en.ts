@@ -1,5 +1,6 @@
 // English UI strings. Keys group by screen; `{name}` placeholders are filled by t().
-// `notify.*` and `error.*` live in JSON so the desktop and Android shell can read them too.
+// `notify.*`, `error.*` and the few UI strings a notification shares live in JSON so the
+// desktop and Android shell can read them too.
 import notify from './notify.en.json'
 
 export const en = {
@@ -178,14 +179,7 @@ export const en = {
 	'receiveScreen.iosTitle': 'Keep Waft open',
 	'receiveScreen.iosBody':
 		'iPhone pauses apps in the background, so stay on this screen until it finishes.',
-	'receiveScreen.conflictTitle': 'Some files already exist',
-	'receiveScreen.keepBoth': 'Keep both',
-	'receiveScreen.replace': 'Replace',
 	'receiver.connectingToSender': 'Connecting…',
-	'receiver.conflictsMore': {
-		one: 'and {count} more',
-		other: 'and {count} more',
-	},
 	'receiver.acceptInvite': 'Accept',
 	'receiver.declineInvite': 'Decline',
 	'receiver.nearbyInvite.fingerprintUnavailable':

@@ -621,6 +621,11 @@ export type HistoryEntry_Deserialize = {
 	 *  old to sign a receipt (#321): the holder's word, not the recipient's.
 	 */
 	unverified?: boolean,
+	/**
+	 *  A receive whose every file was already here, byte for byte: nothing
+	 *  was saved again, and `saved_to` is where the files already were.
+	 */
+	alreadyHere?: boolean,
 };
 
 export type HistoryEntry_Serialize = {
@@ -660,6 +665,11 @@ export type HistoryEntry_Serialize = {
 	 *  old to sign a receipt (#321): the holder's word, not the recipient's.
 	 */
 	unverified: boolean,
+	/**
+	 *  A receive whose every file was already here, byte for byte: nothing
+	 *  was saved again, and `saved_to` is where the files already were.
+	 */
+	alreadyHere: boolean,
 };
 
 /**  What the holder settings show. */
@@ -888,7 +898,15 @@ export type Notification_Deserialize =
  */
 { key: "offerDeclined"; id: TransferId } | 
 /**  `id`'s offer ended: its notification, if still shown, goes. */
-{ key: "offerClosed"; id: TransferId } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+{ key: "offerClosed"; id: TransferId } | 
+/**
+ *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
+ *  for `names`. `name` is the sender's, `None` when it isn't a contact.
+ *  `OfferClosed` takes it away once answered.
+ */
+{ key: "receiveConflict"; id: TransferId; name?: string | null; names: string[] } | { key: "pairRequest"; name: string } | { key: "received"; count: number; 
+/**  Every file was already here, byte for byte, so none was saved again. */
+alreadyHere: boolean } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
 /**
  *  A send's id, so the notification can send it again
  *  (`Core::resend`); `None` for a receive.
@@ -911,7 +929,15 @@ export type Notification_Serialize =
  */
 { key: "offerDeclined"; id: TransferId } | 
 /**  `id`'s offer ended: its notification, if still shown, goes. */
-{ key: "offerClosed"; id: TransferId } | { key: "pairRequest"; name: string } | { key: "received"; count: number } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+{ key: "offerClosed"; id: TransferId } | 
+/**
+ *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
+ *  for `names`. `name` is the sender's, `None` when it isn't a contact.
+ *  `OfferClosed` takes it away once answered.
+ */
+{ key: "receiveConflict"; id: TransferId; name: string | null; names: string[] } | { key: "pairRequest"; name: string } | { key: "received"; count: number; 
+/**  Every file was already here, byte for byte, so none was saved again. */
+alreadyHere: boolean } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
 /**
  *  A send's id, so the notification can send it again
  *  (`Core::resend`); `None` for a receive.

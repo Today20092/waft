@@ -25,7 +25,23 @@ describe('notificationText', () => {
 			'Pair request',
 			'{name} {count} wants to pair with this device',
 		],
-		[{ key: 'received', count: 0 }, 'Received', '0 items'],
+		[
+			{ key: 'receiveConflict', id: 't', name: 'Sam', names: ['a', 'b', 'c'] },
+			'Sam is sending files with the same names as yours',
+			'a, b and 1 more. The receive waits until you choose.',
+		],
+		// A file's name is text, never a template.
+		[
+			{ key: 'receiveConflict', id: 't', name: null, names: ['{names}'] },
+			'Some files already exist',
+			'{names}. The receive waits until you choose.',
+		],
+		[{ key: 'received', count: 0, alreadyHere: false }, 'Received', '0 items'],
+		[
+			{ key: 'received', count: 2, alreadyHere: true },
+			'Already on this device',
+			'2 items',
+		],
 		[{ key: 'sent', count: 1 }, 'Sent', '1 item'],
 		[
 			failed({ kind: 'notFound', what: 'why' }),
