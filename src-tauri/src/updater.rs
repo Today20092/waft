@@ -494,11 +494,23 @@ mod desktop {
             return;
         };
         let core = core.inner().clone();
-        // A plain thread: this may run on the async runtime, which can't block.
-        let _ = std::thread::spawn(move || {
-            tauri::async_runtime::block_on(tokio::time::timeout(SHUTDOWN_WAIT, core.shutdown()))
+        let _ = wait_on_thread(SHUTDOWN_WAIT, async move { core.shutdown().await });
+    }
+
+    /// Runs `work` to the end on a plain thread, giving up after `limit`. A
+    /// plain thread because the caller may be on the async runtime, which can't block.
+    fn wait_on_thread<F>(limit: Duration, work: F) -> std::result::Result<F::Output, &'static str>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        std::thread::spawn(move || {
+            // Build the timeout inside `block_on`: out here no runtime is entered, and it panics.
+            tauri::async_runtime::block_on(async move { tokio::time::timeout(limit, work).await })
         })
-        .join();
+        .join()
+        .map_err(|_| "it panicked")?
+        .map_err(|_| "it timed out")
     }
 
     /// The downloaded file for `update`, downloading it first unless an
@@ -649,13 +661,9 @@ mod desktop {
     fn without_relaunch(app: &AppHandle, update: &Update) -> Result<Update> {
         let updater = updater(app, false).map_err(update_failed)?;
         // Quit waits for this, so don't let a stalled network hang it.
-        let found = std::thread::spawn(move || {
-            tauri::async_runtime::block_on(tokio::time::timeout(QUIT_CHECK_WAIT, updater.check()))
-        })
-        .join()
-        .map_err(|_| update_failed("the update check panicked"))?
-        .map_err(|_| update_failed("the update check timed out"))?
-        .map_err(update_failed)?;
+        let found = wait_on_thread(QUIT_CHECK_WAIT, async move { updater.check().await })
+            .map_err(|e| update_failed(format!("the update check: {e}")))?
+            .map_err(update_failed)?;
         found
             .filter(|found| found.version == update.version)
             .ok_or_else(|| update_failed("the update changed"))
@@ -784,6 +792,17 @@ mod desktop {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             dir
+        }
+
+        #[test]
+        fn waits_on_a_plain_thread_without_a_runtime_entered() {
+            // The quit path calls this from the main thread, outside any runtime.
+            assert_eq!(wait_on_thread(SHUTDOWN_WAIT, async { 7 }), Ok(7));
+            let stalled = std::future::pending::<()>();
+            assert_eq!(
+                wait_on_thread(Duration::from_millis(10), stalled),
+                Err("it timed out")
+            );
         }
 
         #[test]
