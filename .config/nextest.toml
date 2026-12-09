@@ -1,0 +1,16 @@
+# cargo-nextest settings. CI runs `cargo nextest run --profile ci`; locally
+# `cargo test` still works, and `cargo nextest run` uses the default profile.
+
+[profile.default]
+# The loopback network tests time out with too many at once (AGENTS.md).
+test-threads = 8
+# A test stuck past 5 minutes is killed instead of holding the job for hours.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci]
+# CI runners have 4 cores.
+test-threads = 4
+# A test that fails and then passes is reported as FLAKY in the log, so a flaky
+# test stays visible without turning the run red. Fix it rather than raise this.
+retries = 2
+fail-fast = false

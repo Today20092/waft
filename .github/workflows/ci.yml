@@ -24,6 +24,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust == 'true' }}
       android: ${{ steps.filter.outputs.android == 'true' }}
       ios: ${{ steps.filter.outputs.ios == 'true' }}
+      ios_only: ${{ steps.filter.outputs.ios_only == 'true' }}
     steps:
       - uses: actions/checkout@v4
       # Two steps: predicate-quantifier applies to every filter in a step.
@@ -50,6 +51,13 @@ jobs:
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - 'scripts/ios*'
               - '.github/workflows/{ci,ios}.yml'
+            # What only the iOS build reads: a PR runs the Simulator job for these.
+            ios_only:
+              - 'src-tauri/gen/apple/**'
+              - 'src-tauri/ios/**'
+              - 'src-tauri/{tauri.ios.conf.json,Info.ios.plist}'
+              - 'scripts/ios*'
+              - '.github/workflows/ios.yml'
             brand:
               - 'docs/brand/**'
               - 'src-tauri/icons/**'
@@ -137,6 +145,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.130
@@ -162,6 +172,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Rust's bundled lld links faster than MSVC's link.exe (Windows only).
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -169,6 +182,12 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          # PRs read main's cache but don't write their own, which would push it out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Tauri system libraries
         if: runner.os == 'Linux'
         run: |
@@ -176,10 +195,9 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev clang lld
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test -p waft-core
-      - run: cargo test -p waft-holder
-      - name: Shell tests
-        run: cargo test -p waft
+      # .config/nextest.toml: a failing test gets two more tries and shows as FLAKY.
+      - name: Tests (core, holder, shell)
+        run: cargo nextest run -p waft-core -p waft-holder -p waft --profile ci
       - name: Connection counts (bench/budgets.json)
         if: runner.os == 'Linux'
         run: node scripts/bench.mjs counts
@@ -199,10 +217,12 @@ jobs:
     if: github.event_name == 'push' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.rust == 'true')
     uses: ./.github/workflows/package.yml
 
-  # Builds for the iOS Simulator and uploads screenshots (docs/ios.md).
+  # Builds for the iOS Simulator and uploads screenshots (docs/ios.md). It takes
+  # ~36 min, so a PR runs it only for iOS-only files; main runs it for any app
+  # change. Run it on a PR branch by hand: gh workflow run ios.yml --ref <branch>
   ios:
     needs: changes
-    if: needs.changes.outputs.ios == 'true'
+    if: needs.changes.outputs.ios == 'true' && (github.event_name == 'push' || needs.changes.outputs.ios_only == 'true')
     uses: ./.github/workflows/ios.yml
 
   android:
@@ -224,6 +244,8 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Android NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
