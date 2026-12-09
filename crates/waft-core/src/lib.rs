@@ -184,6 +184,7 @@ impl Core {
             events,
             platform,
         });
+        inner.held.sweep_orphans().await;
         inner.node.serve(control::Control(Arc::downgrade(&inner)));
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);

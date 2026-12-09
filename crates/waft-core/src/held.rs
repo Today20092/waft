@@ -24,6 +24,8 @@ const RECEIVED: &str = "held_received";
 const RECEIVED_KEEP: usize = 500;
 const HELD_TAG: &str = "waft-held-";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// The most other holders a sender may name for one send.
+const MAX_COPIES: usize = 8;
 
 /// Whose send it is: one of the user's own devices, or a contact's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -45,7 +47,8 @@ pub struct HeldSend {
     pub size: u64,
     pub expires_at_ms: u64,
     pub group: HeldFor,
-    /// The other holders keeping a copy (decision 7): at most one.
+    /// The other holders keeping a copy (decision 7): valid device ids, at
+    /// most [`MAX_COPIES`].
     #[serde(default)]
     pub copies: Vec<String>,
 }
@@ -139,6 +142,9 @@ pub(crate) struct HeldStore {
     // shortcut: an entry stays when no offer was running to take it; cancels
     // are rare and small, trim them if that ever grows.
     cancelled: Mutex<std::collections::HashSet<(String, String)>>,
+    /// A move to another folder runs or is done: new sends are refused until
+    /// the restart, since their data would land in the store being left.
+    moving: std::sync::atomic::AtomicBool,
 }
 
 /// How long a direct receive answers its held copy "done".
@@ -170,6 +176,7 @@ impl HeldStore {
             receiving: Mutex::default(),
             just_got: Mutex::default(),
             cancelled: Mutex::default(),
+            moving: Default::default(),
         }
     }
 
@@ -260,6 +267,12 @@ impl HeldStore {
             .list()
             .iter()
             .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        // Untrusted: only device ids, and few, so the holder dials no crowd.
+        let copies = copies
+            .into_iter()
+            .filter(|c| crate::net::parse_id(c).is_ok())
+            .take(MAX_COPIES)
+            .collect();
         theirs && self.edit(id, for_device, |r| r.send.copies = copies)
     }
 
@@ -385,6 +398,9 @@ impl HeldStore {
         also: Vec<String>,
     ) -> Result<HeldSend> {
         let mut items = lock(&self.items);
+        if self.moving.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(CoreError::invalid("held sends are moving"));
+        }
         if items
             .iter()
             .any(|r| r.send.id == id && r.send.for_device == for_device)
@@ -518,10 +534,32 @@ impl HeldStore {
     }
 }
 
+impl HeldStore {
+    /// Deletes held-send data whose record is gone: a tag delete that failed
+    /// or was cut off at shutdown, or a send that ended during a move.
+    pub(crate) async fn sweep_orphans(&self) {
+        use n0_future::StreamExt;
+        let Ok(tags) = self.blobs.tags().list_prefix(HELD_TAG).await else {
+            return;
+        };
+        let tags: Vec<_> = tags.filter_map(|t| t.ok()).collect().await;
+        // Listed before the records are read: a record is saved before its tag.
+        let kept: std::collections::HashSet<_> = lock(&self.items)
+            .iter()
+            .map(|r| tag(&r.send.id, &r.send.for_device))
+            .collect();
+        for t in tags {
+            if !kept.contains(&*String::from_utf8_lossy(t.name.as_ref())) {
+                let _ = self.blobs.tags().delete(t.name).await;
+            }
+        }
+    }
+}
+
 /// Lets the blob store collect what the removed entries kept.
 async fn free(blobs: &iroh_blobs::api::Store, removed: &[HeldSend]) {
     for held in removed {
-        // Best effort: an orphaned tag is cleared by the next drop of the same id.
+        // Best effort: [`HeldStore::sweep_orphans`] clears a tag left here.
         let _ = blobs.tags().delete(tag(&held.id, &held.for_device)).await;
     }
 }
@@ -626,6 +664,23 @@ impl HeldStore {
                 "that drive hasn't room for what is held",
             ));
         }
+        use std::sync::atomic::Ordering;
+        // Taken under the items lock, so no admit is half done; stays set once
+        // moved, until the restart opens the new store.
+        {
+            let _items = lock(&self.items);
+            if self.moving.swap(true, Ordering::SeqCst) {
+                return Err(CoreError::invalid("held sends are moving already"));
+            }
+        }
+        let moved = self.copy_to(target).await;
+        if moved.is_err() {
+            self.moving.store(false, Ordering::SeqCst);
+        }
+        moved
+    }
+
+    async fn copy_to(&self, target: PathBuf) -> Result<bool> {
         let (to, keep) = crate::net::open_store(Some(target), None).await?;
         let mut lost = Vec::new();
         for held in self.list() {
@@ -639,9 +694,11 @@ impl HeldStore {
                 lost.push(held);
             }
         }
-        let _ = to.sync_db().await;
+        let synced = to.sync_db().await;
         let _ = to.shutdown().await;
         drop(keep);
+        // Unsynced, the copies may not be there after the restart: stay put.
+        synced.map_err(CoreError::storage)?;
         for held in &lost {
             let _ = self
                 .end(Which::Id(&held.id), Some(HeldOutcome::Removed))
@@ -677,9 +734,13 @@ mod tests {
 
     const GB: u64 = 1 << 30;
 
-    struct Desktop;
+    /// A desktop, with its data folder when the test moves held sends.
+    struct Desktop(Option<PathBuf>);
 
     impl Platform for Desktop {
+        fn data_dir(&self) -> Option<PathBuf> {
+            self.0.clone()
+        }
         fn default_device_name(&self) -> String {
             String::new()
         }
@@ -698,7 +759,7 @@ mod tests {
         HeldStore::load(
             storage,
             events,
-            Arc::new(Desktop),
+            Arc::new(Desktop(None)),
             (**blobs).clone(),
             None,
             false,
@@ -853,11 +914,12 @@ mod tests {
     #[tokio::test]
     async fn a_delivered_send_tells_the_other_holder_too() {
         let (s, _) = holding_data().await;
-        assert!(s.set_copies("a", "laptop", "phone", vec!["desk".into()]));
+        let desk = iroh::SecretKey::from_bytes(&[1; 32]).public().to_string();
+        assert!(s.set_copies("a", "laptop", "phone", vec![desk.clone()]));
         let delivered = Some(HeldOutcome::Delivered);
         s.end(Which::For("a", "laptop"), delivered).await.unwrap();
         let to: Vec<_> = s.notices().into_iter().map(|n| n.to).collect();
-        assert_eq!(to, ["phone", "desk"]);
+        assert_eq!(to, ["phone".to_owned(), desk]);
     }
 
     #[tokio::test]
@@ -882,5 +944,94 @@ mod tests {
         assert_eq!(to.get_bytes(a.hash()).await.unwrap(), big);
         let copied = Collection::load(root, &*to).await.unwrap();
         assert_eq!(copied.len(), 2);
+    }
+
+    /// A store on a desktop whose data folder is `dir`, holding one whole
+    /// send from "phone" for "laptop". Returns it and the send's id.
+    async fn holding_whole(dir: &std::path::Path) -> (HeldStore, String) {
+        let blobs = iroh_blobs::store::mem::MemStore::new();
+        let s = HeldStore::load(
+            Arc::new(MemoryStorage::default()),
+            crate::event::EventBus::new(),
+            Arc::new(Desktop(Some(dir.into()))),
+            (*blobs).clone(),
+            None,
+            false,
+        );
+        let mut collection = iroh_blobs::format::collection::Collection::default();
+        let data = blobs
+            .add_bytes(b"sealed".to_vec())
+            .temp_tag()
+            .await
+            .unwrap();
+        collection.push("0".into(), data.hash());
+        let root = collection.store(&blobs).await.unwrap().hash();
+        let id = root.to_string();
+        admit(&s, &id, "laptop", 1).unwrap();
+        let seq = iroh_blobs::HashAndFormat::hash_seq(root);
+        blobs.tags().set(tag(&id, "laptop"), seq).await.unwrap();
+        (s, id)
+    }
+
+    #[tokio::test]
+    async fn a_send_arriving_during_a_move_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id) = holding_whole(dir.path()).await;
+        let folder = dir.path().join("elsewhere");
+        let (moved, arrived) = tokio::join!(s.move_to(folder.to_str()), async {
+            admit(&s, "b", "laptop", 1)
+        });
+        assert!(arrived.is_err(), "its data would stay in the old store");
+        assert!(moved.unwrap());
+        // The old store stays in use until the restart: still refused.
+        assert!(admit(&s, "c", "laptop", 1).is_err());
+        assert_eq!(s.list().len(), 1);
+
+        let (to, _keep) = crate::net::open_store(Some(folder.join(crate::net::HELD_STORE)), None)
+            .await
+            .unwrap();
+        assert!(to.tags().get(tag(&id, "laptop")).await.unwrap().is_some());
+        to.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_move_takes_sends_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = holding_whole(dir.path()).await;
+        let folder = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&folder).unwrap();
+        // A file where the store would go: it can't open.
+        std::fs::write(folder.join(crate::net::HELD_STORE), b"").unwrap();
+        assert!(s.move_to(folder.to_str()).await.is_err());
+        admit(&s, "b", "laptop", 1).unwrap();
+    }
+
+    #[tokio::test]
+    async fn data_with_no_record_is_swept() {
+        let (s, blobs) = holding_data().await;
+        let data = blobs.add_bytes(b"x".to_vec()).temp_tag().await.unwrap();
+        let raw = iroh_blobs::HashAndFormat::raw(data.hash());
+        blobs.tags().set(tag("gone", "laptop"), raw).await.unwrap();
+        blobs.tags().set("not-held", raw).await.unwrap();
+        assert_eq!(tags(&blobs).await, 3);
+        s.sweep_orphans().await;
+        let left: Vec<_> = {
+            use n0_future::StreamExt;
+            let list = blobs.tags().list().await.unwrap();
+            list.map(|t| t.unwrap().name.to_string()).collect().await
+        };
+        assert_eq!(left.len(), 2);
+        assert!(!left.iter().any(|t| t.contains("gone")));
+    }
+
+    #[tokio::test]
+    async fn the_copies_list_keeps_few_valid_ids() {
+        let (s, _) = holding_data().await;
+        let ids: Vec<String> = (0..12u8)
+            .map(|i| iroh::SecretKey::from_bytes(&[i; 32]).public().to_string())
+            .collect();
+        let copies = std::iter::once("not an id".to_owned()).chain(ids.clone());
+        assert!(s.set_copies("a", "laptop", "phone", copies.collect()));
+        assert_eq!(s.list()[0].copies, ids[..MAX_COPIES]);
     }
 }
