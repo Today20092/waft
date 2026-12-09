@@ -31,6 +31,7 @@ const browserPermissions = (): Permissions => ({
 				Notification.permission
 			],
 	localNetwork: null,
+	pushWake: false,
 })
 
 const unavailable = (feature: string) =>

@@ -21,7 +21,7 @@ import {
 	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { IS_ANDROID, IS_TAURI } from '@/lib/platform'
+import { IS_TAURI } from '@/lib/platform'
 
 const ROWS = [
 	{ key: 'notifications', Icon: BellIcon },
@@ -229,7 +229,7 @@ export function SetupSheet({
 							</p>
 						</div>
 					)}
-					{IS_ANDROID && (
+					{permissions?.pushWake && (
 						<p className="px-1 text-muted-foreground text-xs">
 							{t('setup.wakeByPush')}
 						</p>

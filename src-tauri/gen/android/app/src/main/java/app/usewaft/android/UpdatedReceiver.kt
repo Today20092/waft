@@ -2,7 +2,6 @@ package app.usewaft.android
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -28,17 +27,11 @@ class UpdatedReceiver : BroadcastReceiver() {
       val channel = NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT)
       context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
-    val open = PendingIntent.getActivity(
-      context,
-      0,
-      context.packageManager.getLaunchIntentForPackage(context.packageName),
-      PendingIntent.FLAG_IMMUTABLE,
-    )
     val notification = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_waft)
       .setContentTitle("Waft was updated")
       .setContentText("Open Waft so your devices and contacts can reach this phone again.")
-      .setContentIntent(open)
+      .setContentIntent(PresenceService.openApp(context))
       .setAutoCancel(true)
       .build()
     try {

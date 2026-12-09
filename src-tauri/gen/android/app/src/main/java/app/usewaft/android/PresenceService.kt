@@ -15,6 +15,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Keeps Waft reachable while it is in the background: Contacts can find it and
@@ -46,7 +47,10 @@ class PresenceService : Service() {
       )
     }
     presence = intent?.getBooleanExtra(EXTRA_PRESENCE, false) ?: false
-    val transfer = intent?.getBooleanExtra(EXTRA_TRANSFER, false) ?: false
+    val asked = intent?.getBooleanExtra(EXTRA_TRANSFER, false) ?: false
+    if (!asked) dataSyncSpent = false
+    // Android 15+ ended today's dataSync budget ([onTimeout]): asking again would crash.
+    val transfer = asked && !dataSyncSpent
     transferring = transfer
     if (!transfer) progress = null
     notification = if (transfer) progressNotification(this) else readyNotification()
@@ -56,12 +60,12 @@ class PresenceService : Service() {
       val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
       ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
     }
-    starting = false
+    if (starting.decrementAndGet() < 0) starting.set(0)
     if (!startAs(presence, transfer)) return START_NOT_STICKY
     if (transfer) holdTransferLocks() else releaseTransferLocks()
 
     // Android drops multicast packets without this lock, which silences mDNS
-    // and LocalSend discovery (both run only while this service does).
+    // and LocalSend discovery in the background (`WaftPlugin` holds its own on screen).
     if (multicastLock == null) {
       multicastLock = getSystemService(WifiManager::class.java)
         ?.createMulticastLock("waft-nearby")
@@ -76,6 +80,9 @@ class PresenceService : Service() {
 
   /** Android 15+: the daily `dataSync` budget ran out. Drop it within seconds or the app crashes. */
   override fun onTimeout(startId: Int, fgsType: Int) {
+    // Set until the core's transfers end (a start without `transfer`): the shell's record
+    // still says transfer, and a later start that repeats it must not ask for dataSync again.
+    dataSyncSpent = true
     releaseTransferLocks()
     transferring = false
     notification = readyNotification()
@@ -137,7 +144,7 @@ class PresenceService : Service() {
     transferring = false
     progress = null
     releaseTransferLocks()
-    multicastLock?.release()
+    multicastLock?.takeIf { it.isHeld }?.release()
     multicastLock = null
     super.onDestroy()
   }
@@ -150,8 +157,11 @@ class PresenceService : Service() {
     const val EXTRA_TRANSFER = "transfer"
     const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
 
-    /** A `startForegroundService` whose `onStartCommand` hasn't run yet. */
-    @Volatile private var starting = false
+    /** `startForegroundService` calls whose `onStartCommand` hasn't run yet. */
+    private val starting = AtomicInteger()
+
+    /** Android 15+ timed out today's `dataSync` budget during this run of transfers. */
+    @Volatile private var dataSyncSpent = false
 
     /**
      * The only way to start or stop this service (`scripts/check-android-services.mjs`).
@@ -163,13 +173,16 @@ class PresenceService : Service() {
       val intent = Intent(context, PresenceService::class.java)
         .putExtra(EXTRA_PRESENCE, presence)
         .putExtra(EXTRA_TRANSFER, transfer)
-      when {
-        presence || transfer -> {
-          starting = true
-          ContextCompat.startForegroundService(context, intent)
-        }
-        starting -> ContextCompat.startForegroundService(context, intent)
-        else -> context.stopService(intent)
+      if (!presence && !transfer && starting.get() == 0) {
+        context.stopService(intent)
+        return
+      }
+      starting.incrementAndGet()
+      try {
+        ContextCompat.startForegroundService(context, intent)
+      } catch (e: Exception) {
+        starting.decrementAndGet()
+        throw e
       }
     }
 
@@ -216,16 +229,18 @@ class PresenceService : Service() {
 
     private const val PROGRESS_MAX = 1000
 
-    private fun openApp(context: Context) = PendingIntent.getActivity(
+    /** Opens Waft; every notification Waft shows outside the app uses it. */
+    fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
       context,
       0,
-      context.packageManager.getLaunchIntentForPackage(context.packageName),
+      context.packageManager.getLaunchIntentForPackage(context.packageName)
+        ?: Intent(context, MainActivity::class.java),
       PendingIntent.FLAG_IMMUTABLE,
     )
 
     private fun prefs(context: Context) = context.getSharedPreferences("presence", Context.MODE_PRIVATE)
 
-    /** Remembers what the core last asked for, so [UpdatedReceiver] knows after an update. */
+    /** Remembers the core's steady presence (not a push wake's window), so [UpdatedReceiver] knows after an update. */
     fun remember(context: Context, wanted: Boolean) = prefs(context).edit().putBoolean("wanted", wanted).apply()
 
     fun wanted(context: Context) = prefs(context).getBoolean("wanted", false)

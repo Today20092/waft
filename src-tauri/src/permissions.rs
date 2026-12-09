@@ -30,6 +30,10 @@ pub struct Permissions {
     /// `None` where the system has no such permission (before Android 16,
     /// desktop) or can't report it (iOS, which asks on first use).
     pub local_network: Option<Access>,
+    /// Whether a push can wake Waft here (ADR 0016): Android with Google Play
+    /// Services. Without it Wake by push can't work, so the UI hides it.
+    #[serde(default)]
+    pub push_wake: bool,
 }
 
 /// What the system allows Waft right now.
@@ -48,6 +52,7 @@ pub async fn permissions() -> Result<Permissions> {
     Ok(Permissions {
         notifications: Access::Granted,
         local_network: None,
+        push_wake: false,
     })
 }
 

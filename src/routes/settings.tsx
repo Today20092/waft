@@ -562,8 +562,8 @@ export function SettingsPage() {
 					} satisfies Setting,
 				]
 			: []),
-		// Only Android wakes by push (ADR 0016); without Play services it stays always-on.
-		...(IS_ANDROID
+		// Only Android with Play services wakes by push (ADR 0016); without them it stays always-on.
+		...(permissions?.pushWake
 			? [
 					{
 						kind: 'toggle',

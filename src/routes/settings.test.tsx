@@ -16,7 +16,11 @@ import type { UpdateInfo } from '@/core/types'
 import { SettingsPage } from './settings'
 
 // The installed app: desktop unless a test says otherwise.
-const platform = vi.hoisted(() => ({ desktop: true, android: false }))
+const platform = vi.hoisted(() => ({
+	desktop: true,
+	android: false,
+	playServices: true,
+}))
 vi.mock('@/lib/platform', async (original) => ({
 	...(await original<typeof import('@/lib/platform')>()),
 	get IS_TAURI() {
@@ -77,7 +81,11 @@ async function openSettings(
 			installUpdatesAutomatically,
 			wakeByPush: true,
 		}),
-		permissions: async () => ({ notifications: 'granted', localNetwork: null }),
+		permissions: async () => ({
+			notifications: 'granted',
+			localNetwork: null,
+			pushWake: platform.android && platform.playServices,
+		}),
 		checkForUpdate,
 		installUpdate,
 		openAtLogin: async () => false,
@@ -346,6 +354,7 @@ describe('Wake by push', () => {
 	afterEach(() => {
 		cleanup()
 		platform.android = false
+		platform.playServices = true
 	})
 
 	const toggle = () => screen.queryByRole('switch', { name: /Wake by push/ })
@@ -361,6 +370,14 @@ describe('Wake by push', () => {
 	})
 
 	it('is not offered on a desktop', async () => {
+		await openSettings(null)
+
+		expect(toggle()).toBeNull()
+	})
+
+	it('is not offered on Android without Play services', async () => {
+		platform.android = true
+		platform.playServices = false
 		await openSettings(null)
 
 		expect(toggle()).toBeNull()

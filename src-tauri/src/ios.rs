@@ -98,7 +98,7 @@ struct Active {
 
 /// iOS has no foreground service: while `transfer` is set, a background task
 /// gives a transfer about 30 seconds to finish after the person leaves Waft.
-pub fn set_background_service(active: bool, transfer: bool) -> bool {
+pub fn set_background_service(active: bool, transfer: bool, _steady: bool) -> bool {
     match call::<serde_json::Value>("setBackgroundService", Active { active, transfer }) {
         Ok(_) => true,
         Err(err) => {
