@@ -138,6 +138,24 @@ describe('useSettings', () => {
 		expect(result.current.data?.theme).toBe('dark')
 		expect(client.getSettings).toHaveBeenCalledTimes(1)
 	})
+
+	it('keeps an event that arrives before the first load answers', async () => {
+		const { client, emit } = fakeClient()
+		let answer: (s: Settings) => void = () => {}
+		vi.mocked(client.getSettings).mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve
+			})
+		)
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+		const { result } = renderHook(() => useSettings(), { wrapper })
+		act(() => emit({ kind: 'settings', data: { ...settings, theme: 'dark' } }))
+		// The load read the old value before the change: it must not undo it.
+		await act(async () => answer(settings))
+		expect(result.current.data?.theme).toBe('dark')
+	})
 })
 
 describe('usePrompts', () => {

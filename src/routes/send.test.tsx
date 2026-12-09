@@ -423,6 +423,14 @@ describe('the Sending screen', () => {
 		expect(text(words)).not.toBeNull()
 	})
 
+	it('waits for a queued send that the Outbox list has not caught up with', async () => {
+		const send = await queued()
+		// A list from before the send queued it: not a sign the entry left.
+		send.emit({ kind: 'outbox', data: [] } as unknown as CoreEvent)
+		expect(text(/Cancelled/)).toBeNull()
+		expect(text(/^Waiting for them to come online/)).not.toBeNull()
+	})
+
 	it('goes back to waiting when a delivery fails and the Outbox queues it again', async () => {
 		const send = await queued()
 		send.emit(outbox({ kind: 'queued' }))
