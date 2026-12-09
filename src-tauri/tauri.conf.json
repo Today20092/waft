@@ -67,6 +67,7 @@
 			"endpoints": [
 				"https://github.com/Today20092/waft/releases/latest/download/latest.json"
 			],
+			"requireSignedVersion": true,
 			"windows": {
 				"installMode": "quiet"
 			}

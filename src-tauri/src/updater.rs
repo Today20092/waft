@@ -617,13 +617,7 @@ mod desktop {
         log::info!("installing the update to {}", update.version);
         if let Err(e) = update.install(bytes) {
             log::warn!("the update to {} didn't install: {e}", update.version);
-            // A signature that doesn't verify means a bad file: download again.
-            if matches!(
-                e,
-                tauri_plugin_updater::Error::Minisign(_)
-                    | tauri_plugin_updater::Error::Base64(_)
-                    | tauri_plugin_updater::Error::SignatureUtf8(_)
-            ) {
+            if is_bad_download(&e) {
                 let _ = std::fs::remove_file(&path);
                 *lock(&updates.ready) = None;
             }
@@ -636,6 +630,19 @@ mod desktop {
         }
         *lock(&updates.ready) = None;
         Ok(())
+    }
+
+    /// A signature that doesn't verify, or doesn't name the version the feed
+    /// announced, means a bad file: delete it and download again.
+    fn is_bad_download(e: &tauri_plugin_updater::Error) -> bool {
+        matches!(
+            e,
+            tauri_plugin_updater::Error::Minisign(_)
+                | tauri_plugin_updater::Error::Base64(_)
+                | tauri_plugin_updater::Error::SignatureUtf8(_)
+                | tauri_plugin_updater::Error::SignedVersionMismatch { .. }
+                | tauri_plugin_updater::Error::MissingSignedVersion
+        )
     }
 
     #[cfg(windows)]
@@ -788,6 +795,24 @@ mod desktop {
             assert!(!installs_unattended(false, true, true, true, false));
             assert!(!installs_unattended(false, true, false, false, false));
             assert!(!installs_unattended(false, true, false, true, true));
+        }
+
+        #[test]
+        fn a_download_signed_for_another_version_is_deleted() {
+            use tauri_plugin_updater::Error;
+            assert!(is_bad_download(&Error::SignedVersionMismatch {
+                signed: "0.9.0".into(),
+                announced: "0.9.1".into(),
+            }));
+            assert!(is_bad_download(&Error::MissingSignedVersion));
+            assert!(!is_bad_download(&Error::UnsupportedOs));
+        }
+
+        #[test]
+        fn the_updater_requires_the_signed_version_to_match_the_feed() {
+            let conf: serde_json::Value =
+                serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+            assert_eq!(conf["plugins"]["updater"]["requireSignedVersion"], true);
         }
 
         #[test]
