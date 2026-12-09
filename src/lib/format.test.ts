@@ -126,6 +126,8 @@ describe('toFace', () => {
 		seals: true,
 		holds: false,
 		holdsForContacts: false,
+		protocol: 1,
+		appVersion: null,
 		blocked: false,
 		pairedAtMs: 0,
 		online: true,

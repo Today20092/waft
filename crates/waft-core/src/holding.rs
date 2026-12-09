@@ -472,7 +472,11 @@ impl Inner {
             for_device: notice.for_device.clone(),
             copies: vec![notice.copy.clone()],
         };
+        let older = (self.contacts.get(&ContactId(notice.to.clone())))
+            .is_some_and(|c| !c.supports_holder_relay());
         let heard = match net::parse_id(&notice.to) {
+            // An older sender can't take it: nothing to tell.
+            Ok(_) if older => true,
             Ok(peer) => self.ask(peer, &request).await.is_ok(),
             Err(_) => true,
         };
@@ -497,7 +501,11 @@ impl Inner {
             outcome: notice.outcome,
             receipt: notice.receipt.clone(),
         };
-        let heard = matches!(self.ask(peer, &request).await, Ok(Reply::Done));
+        // A peer that can't read it never will: told, as far as it can be.
+        let heard = matches!(
+            self.ask(peer, &request).await,
+            Ok(Reply::Done | Reply::Unsupported)
+        );
         if heard {
             self.held.told(&notice);
         }
@@ -616,6 +624,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
             let other = contacts.iter().find(|c| {
                 c.kind == ContactKind::MyDevice
                     && c.holds
+                    && c.supports_holder_relay()
                     && online.contains(&c.id.0)
                     && ![&held.from_device, &held.for_device].contains(&&c.id.0)
                     && !lock(&skipped).contains(&(key.clone(), c.id.0.clone()))

@@ -199,9 +199,34 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub receipts: bool,
+    /// The `waft/control/1` level its profile gave; 0 for v0.10.0 and older.
+    #[serde(default)]
+    pub protocol: u16,
+    /// The app version its profile gave; `None` for v0.10.0 and older.
+    #[serde(default)]
+    pub app_version: Option<String>,
 }
 
+/// What a holder or sender can take, by its protocol level or, for v0.10.0
+/// and older (level 0), by the flags its profile set.
 impl Contact {
+    /// Keeps a copy unoffered beside a direct offer, and hears `HoldRelease`
+    /// (ADR 0013). v0.10.0 holders that take sends right away do; v0.9 ones
+    /// would offer it at once, prompting twice.
+    pub(crate) fn supports_standby(&self) -> bool {
+        self.protocol >= 1 || self.holds_now
+    }
+
+    /// Takes a holder's copy of a held send, and hears of it (#322).
+    pub(crate) fn supports_holder_relay(&self) -> bool {
+        self.protocol >= 1
+    }
+
+    /// Signs a receipt for each held send it gets (#321).
+    pub(crate) fn supports_receipts(&self) -> bool {
+        self.receipts
+    }
+
     /// Marks a change a person made (ADR 0017): later than any before it,
     /// so two changes in one millisecond still order.
     pub(crate) fn touch(&mut self) {
@@ -237,6 +262,8 @@ impl Contact {
             changed_ms: 0,
             introduced: false,
             receipts: false,
+            protocol: 0,
+            app_version: None,
         }
     }
 }
@@ -472,6 +499,8 @@ impl Contacts {
             c.holds_now = profile.holds_now;
             c.push_id = profile.push;
             c.receipts = profile.receipts;
+            c.protocol = profile.protocol;
+            c.app_version = profile.app_version;
             if let Ok(name) = valid_name(&profile.name) {
                 if !c.renamed {
                     c.name = name.clone();
@@ -986,6 +1015,8 @@ mod tests {
             changed_ms: 0,
             introduced: false,
             receipts: false,
+            protocol: 0,
+            app_version: None,
         }
     }
 
