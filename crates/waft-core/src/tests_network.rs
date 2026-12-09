@@ -7792,27 +7792,34 @@ async fn bench_counts() {
     b.core.shutdown().await;
 }
 
+/// A bench size from the environment, or `default`.
+fn bench_env(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
 /// Timings for `pnpm bench net`: each run starts two fresh devices on this host
 /// and times finding each other over mDNS, pairing, a tiny send, a big send and
-/// a send of many small files. Prints every sample; the script takes medians.
+/// a send of many small files (each also split into import, wire and save),
+/// and a restart until a tiny send gets through again. Prints every sample;
+/// the script takes medians.
 /// Sizes: BENCH_RUNS (3), BENCH_SEND_MIB (256), BENCH_FILES (10000).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "pnpm bench net runs it"]
 async fn bench_timings() {
     use std::time::Instant;
-    let env = |name: &str, default: usize| -> usize {
-        std::env::var(name)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(default)
-    };
     let (runs, mib, count) = (
-        env("BENCH_RUNS", 3),
-        env("BENCH_SEND_MIB", 256),
-        env("BENCH_FILES", 10_000),
+        bench_env("BENCH_RUNS", 3),
+        bench_env("BENCH_SEND_MIB", 256),
+        bench_env("BENCH_FILES", 10_000),
     );
     let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.0;
-    let mut samples: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+    let mut samples: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
+    let mut push = |metric: &str, value: f64| {
+        samples.entry(metric.to_owned()).or_default().push(value);
+    };
     for _ in 0..runs {
         let mut a = Device::start("Alpha").await;
         let mut b = Device::start("Bravo").await;
@@ -7829,10 +7836,7 @@ async fn bench_timings() {
         let b_id = b.id().0;
         while started.elapsed() < Duration::from_secs(15) {
             if a.core.nearby().iter().any(|d| d.id == b_id) {
-                samples
-                    .entry("net.discovery.ms")
-                    .or_default()
-                    .push(ms(started));
+                push("net.discovery.ms", ms(started));
                 break;
             }
             poll_gap(Duration::from_millis(10)).await;
@@ -7840,48 +7844,174 @@ async fn bench_timings() {
 
         let started = Instant::now();
         pair(&mut a, &b).await;
-        samples.entry("net.pair.ms").or_default().push(ms(started));
+        push("net.pair.ms", ms(started));
         a.accept_from(&b.id());
 
         let tiny = vec![b.file("tiny.txt", b"hello")];
-        samples
-            .entry("net.tiny_send.ms")
-            .or_default()
-            .push(timed_send(&mut a, &mut b, tiny).await);
+        push("net.tiny_send.ms", timed_send(&mut a, &mut b, tiny).await);
         let big = vec![b.big_file("big.bin", mib)];
-        let took = timed_send(&mut a, &mut b, big).await;
-        samples
-            .entry("net.big_send.mib_per_s")
-            .or_default()
-            .push(mib as f64 / (took / 1000.0));
+        let big = timed_phases(&mut a, &mut b, big).await;
+        push("net.big_send.mib_per_s", mib as f64 / (big.total / 1000.0));
         let many = (0..count)
             .map(|i| b.file(&format!("f{i}.txt"), &[b'x'; 1024]))
             .collect();
-        samples
-            .entry("net.many_files.ms")
-            .or_default()
-            .push(timed_send(&mut a, &mut b, many).await);
+        let many = timed_phases(&mut a, &mut b, many).await;
+        push("net.many_files.ms", many.total);
+        for (name, phases) in [("big_send", big), ("many_files", many)] {
+            push(&format!("net.{name}.import.ms"), phases.import);
+            push(&format!("net.{name}.wire.ms"), phases.wire);
+            push(&format!("net.{name}.save.ms"), phases.save);
+        }
+
+        // Only Bravo restarts, as in after_a_restart_contacts_reconnect_over_mdns_and_send.
+        // It finds Alpha again over mDNS: where multicast doesn't reach, no sample.
+        let started = Instant::now();
+        let mut b = b.restart().await;
+        let a_id = a.id();
+        let online = |b: &Device| b.core.contacts().iter().any(|c| c.id == a_id && c.online);
+        while !online(&b) && started.elapsed() < Duration::from_secs(15) {
+            poll_gap(Duration::from_millis(10)).await;
+        }
+        if online(&b) {
+            let tiny = vec![b.file("again.txt", b"hello")];
+            timed_send(&mut a, &mut b, tiny).await;
+            push("net.reconnect.ms", ms(started));
+        }
 
         a.core.shutdown().await;
         b.core.shutdown().await;
     }
-    let peak = peak_memory() as f64;
-    samples.insert("net.peak_memory.bytes", vec![peak]);
+    push("net.peak_memory.bytes", peak_memory() as f64);
     println!("BENCH {}", serde_json::json!(samples));
+}
+
+/// Timings for `pnpm bench wan`: two devices that reach each other only over
+/// the in-memory transport with a set round trip (and loss), then only through
+/// a relay on this host. Each times a tiny send and a big send's speed, offline.
+/// Sizes: BENCH_RUNS (3), BENCH_WAN_MIB (32; at most 1 on the lossy link,
+/// which runs near 0.14 MiB/s, as loss-based congestion control predicts).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "pnpm bench wan runs it"]
+async fn bench_wan() {
+    // Windows wakes timers every 15.6 ms by default, which would add up to
+    // that to each delayed datagram; 1 ms keeps the round trip as set.
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1);
+    }
+    let (runs, wan_mib) = (bench_env("BENCH_RUNS", 3), bench_env("BENCH_WAN_MIB", 32));
+    let (relay_map, relay_url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let relayed: net::EndpointHook = Arc::new(move |builder, _id| {
+        builder
+            .clear_ip_transports()
+            .relay_mode(iroh::RelayMode::Custom(relay_map.clone()))
+            .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+            .clear_address_lookup()
+            .address_lookup(memory_transport::AtRelay(relay_url.clone()))
+    });
+    // (name, one-way delay in ms, lose every n-th datagram, most MiB to send)
+    let links = [
+        ("rtt50", 25, 0, usize::MAX),
+        ("rtt100", 50, 0, usize::MAX),
+        ("rtt100_loss1", 50, 100, 1),
+    ];
+    let mut samples: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
+    for _ in 0..runs {
+        let mut hooks: Vec<(&str, usize, net::EndpointHook)> = links
+            .iter()
+            .map(|&(name, delay, drop_every, most)| {
+                let memory =
+                    memory_transport::Memory::with_link(Duration::from_millis(delay), drop_every);
+                let hook: net::EndpointHook =
+                    Arc::new(move |builder, id| memory.only_transport(builder, id));
+                (name, wan_mib.min(most), hook)
+            })
+            .collect();
+        hooks.push(("relay", wan_mib, relayed.clone()));
+        for (name, mib, hook) in hooks {
+            let mut a = net::ENDPOINT_HOOK
+                .scope(hook.clone(), Device::start("Alpha"))
+                .await;
+            let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
+            meet(&a, &b);
+            a.accept_from(&b.id());
+            let tiny = vec![b.file("tiny.txt", b"hello")];
+            let took = timed_send(&mut a, &mut b, tiny).await;
+            samples
+                .entry(format!("wan.{name}.tiny_send.ms"))
+                .or_default()
+                .push(took);
+            let big = vec![b.big_file("big.bin", mib)];
+            let took = timed_send(&mut a, &mut b, big).await;
+            samples
+                .entry(format!("wan.{name}.big_send.mib_per_s"))
+                .or_default()
+                .push(mib as f64 / (took / 1000.0));
+            if name == "relay" {
+                let row = b.core.history().into_iter().next().unwrap();
+                assert_eq!(row.route, Some(Route::Relay), "the relay carried it");
+            }
+            a.core.shutdown().await;
+            b.core.shutdown().await;
+        }
+    }
+    println!("BENCH {}", serde_json::json!(samples));
+}
+
+/// Makes `a` and `b` contacts by hand, as a link without an IP address can't pair them.
+fn meet(a: &Device, b: &Device) {
+    for (me, peer) in [(a, b), (b, a)] {
+        let contact = Contact::new(peer.id(), &peer.platform.name, DeviceKind::Computer);
+        me.core.inner.contacts.upsert(contact).unwrap();
+    }
 }
 
 /// Milliseconds for `b` to send `items` to `a`, which accepts it, until both finish.
 async fn timed_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> f64 {
+    timed_phases(a, b, items).await.total
+}
+
+/// Where one send's time goes, in milliseconds.
+struct Phases {
+    /// The sender reads and hashes the files (`send_one` returns).
+    import: f64,
+    /// The offer, its answer and the bytes, until the receiver has them all.
+    wire: f64,
+    /// The receiver moves the files into its folder and finishes.
+    save: f64,
+    /// Until both ends finish.
+    total: f64,
+}
+
+async fn timed_phases(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> Phases {
+    let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
     let started = std::time::Instant::now();
     let sent = b
         .core
         .send_one(items, Recipient::Contact { id: a.id() })
         .await
         .unwrap();
+    let import = ms(started);
     let got = a.incoming().await;
+    // The fetch ends with a last report of every byte.
+    a.wait(|e| match e {
+        CoreEvent::Transfer(TransferEvent {
+            id,
+            change: TransferChange::Progress { done, total, .. },
+        }) if *id == got && done == total => Some(()),
+        _ => None,
+    })
+    .await;
+    let fetched = ms(started);
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    let saved = ms(started);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
-    started.elapsed().as_secs_f64() * 1000.0
+    Phases {
+        import,
+        wire: fetched - import,
+        save: saved - fetched,
+        total: ms(started),
+    }
 }
 
 /// The most memory this process has held, in bytes.
@@ -7966,12 +8096,11 @@ async fn a_send_crosses_a_custom_transport_alone() {
         .scope(hook.clone(), Device::start("Alpha"))
         .await;
     let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
-    for (me, peer) in [(&a, &b), (&b, &a)] {
+    for me in [&a, &b] {
         let addr = me.core.inner.node.endpoint.addr();
         assert!(addr.addrs.is_empty(), "no IP or relay path: {addr:?}");
-        let contact = Contact::new(peer.id(), &peer.platform.name, DeviceKind::Computer);
-        me.core.inner.contacts.upsert(contact).unwrap();
     }
+    meet(&a, &b);
     a.accept_from(&b.id());
 
     let contents: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
@@ -8001,6 +8130,7 @@ mod memory_transport {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll, ready};
+    use std::time::Duration;
 
     use bytes::Bytes;
     use iroh::address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error, Item};
@@ -8012,10 +8142,12 @@ mod memory_transport {
     use iroh_base::CustomAddr;
     use n0_future::boxed::BoxStream;
     use tokio::sync::mpsc;
+    use tokio::time::{Instant, Sleep, sleep_until};
 
     const ID: u64 = 0x57;
 
-    type Packet = (CustomAddr, Bytes);
+    /// When it arrives, who sent it, and what it carries.
+    type Packet = (Instant, CustomAddr, Bytes);
 
     fn addr_of(id: EndpointId) -> CustomAddr {
         CustomAddr::from_parts(ID, id.as_bytes())
@@ -8029,9 +8161,25 @@ mod memory_transport {
         inboxes: Mutex<HashMap<CustomAddr, mpsc::Sender<Packet>>>,
         /// Bytes delivered across all ports.
         carried: AtomicU64,
+        /// Datagrams handed to the transport, for `drop_every`.
+        sent: AtomicU64,
+        /// Each datagram arrives this long after it was sent.
+        delay: Duration,
+        /// Every n-th datagram is lost (0: none): the same loss on every run.
+        drop_every: u64,
     }
 
     impl Memory {
+        /// A link with `delay` each way (half the round trip) that loses
+        /// every `drop_every`-th datagram (0: none), like a far-off peer.
+        pub(crate) fn with_link(delay: Duration, drop_every: u64) -> Self {
+            Self(Arc::new(Ports {
+                delay,
+                drop_every,
+                ..Default::default()
+            }))
+        }
+
         /// Puts endpoint `id` on this transport, with no IP or relay path.
         pub(crate) fn only_transport(&self, builder: Builder, id: EndpointId) -> Builder {
             builder
@@ -8046,6 +8194,20 @@ mod memory_transport {
 
         pub(crate) fn carried(&self) -> u64 {
             self.0.carried.load(Ordering::Relaxed)
+        }
+    }
+
+    /// Finds every endpoint at one relay: the bench's local relay.
+    #[derive(Debug, Clone)]
+    pub(crate) struct AtRelay(pub(crate) iroh::RelayUrl);
+
+    impl AddressLookup for AtRelay {
+        fn publish(&self, _data: &EndpointData) {}
+
+        fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
+            let data = EndpointData::from_iter([TransportAddr::Relay(self.0.clone())]);
+            let item = Item::new(EndpointInfo::from_parts(id, data), "relay", None);
+            Some(Box::pin(n0_future::stream::once(Ok(item))))
         }
     }
 
@@ -8071,7 +8233,13 @@ mod memory_transport {
 
     impl CustomTransport for Transport {
         fn bind(&self) -> io::Result<Box<dyn CustomEndpoint>> {
-            let (tx, inbox) = mpsc::channel(256);
+            // A delayed link holds a round trip of data in flight: room for it.
+            let room = if self.ports.delay.is_zero() {
+                256
+            } else {
+                1 << 16
+            };
+            let (tx, inbox) = mpsc::channel(room);
             self.ports
                 .inboxes
                 .lock()
@@ -8082,6 +8250,8 @@ mod memory_transport {
                 me: self.me.clone(),
                 ports: self.ports.clone(),
                 inbox,
+                held: None,
+                timer: Box::pin(sleep_until(Instant::now())),
             }))
         }
     }
@@ -8092,6 +8262,9 @@ mod memory_transport {
         addrs: n0_watcher::Watchable<Vec<CustomAddr>>,
         ports: Arc<Ports>,
         inbox: mpsc::Receiver<Packet>,
+        /// The next datagram, taken from `inbox` before it was due.
+        held: Option<Packet>,
+        timer: std::pin::Pin<Box<Sleep>>,
     }
 
     impl CustomEndpoint for Port {
@@ -8119,9 +8292,20 @@ mod memory_transport {
                 return Poll::Ready(Ok(0));
             };
             // One datagram per poll keeps this short; QUIC polls again.
-            let Some((from, data)) = ready!(self.inbox.poll_recv(cx)) else {
-                return Poll::Ready(Err(io::Error::other("transport closed")));
+            let (at, from, data) = match self.held.take() {
+                Some(packet) => packet,
+                None => match ready!(self.inbox.poll_recv(cx)) {
+                    Some(packet) => packet,
+                    None => return Poll::Ready(Err(io::Error::other("transport closed"))),
+                },
             };
+            if at > Instant::now() {
+                self.timer.as_mut().reset(at);
+                if self.timer.as_mut().poll(cx).is_pending() {
+                    self.held = Some((at, from, data));
+                    return Poll::Pending;
+                }
+            }
             buf[..data.len()].copy_from_slice(&data);
             meta.len = data.len();
             meta.stride = data.len();
@@ -8155,9 +8339,14 @@ mod memory_transport {
                 return Poll::Ready(Err(io::Error::other("no such port")));
             };
             let size = transmit.segment_size.unwrap_or(transmit.contents.len());
+            let at = Instant::now() + self.ports.delay;
             for datagram in transmit.contents.chunks(size) {
+                let n = self.ports.sent.fetch_add(1, Ordering::Relaxed) + 1;
+                if self.ports.drop_every > 0 && n.is_multiple_of(self.ports.drop_every) {
+                    continue;
+                }
                 // A full inbox drops the datagram, like a busy radio; QUIC resends.
-                let _ = inbox.try_send((self.me.clone(), Bytes::copy_from_slice(datagram)));
+                let _ = inbox.try_send((at, self.me.clone(), Bytes::copy_from_slice(datagram)));
             }
             Poll::Ready(Ok(()))
         }

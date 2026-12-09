@@ -71,8 +71,8 @@ iroh-blobs = { version = "0.105.0", default-features = false }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# The process's peak memory, for `pnpm bench net`.
-windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+# The process's peak memory, for `pnpm bench net`; 1 ms timers, for `pnpm bench wan`.
+windows-sys = { version = "0.61", features = ["Win32_Media", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # A local relay for the DHT fallback test (a DHT record carries the relay only).
