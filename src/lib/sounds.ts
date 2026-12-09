@@ -1,11 +1,14 @@
 // Short UI sounds through one shared Web Audio context (docs/research/ui-sounds.md §3).
-// The files are Kenney CC0 sounds in public/sounds (see its LICENSE.txt).
+// scripts/ui-sounds.mjs renders the files in public/sounds, loudness matched
+// (docs/research/ui-sound-design.md §7).
 
 export type Sound = 'send' | 'done' | 'failed' | 'incoming' | 'tap'
 
-const GAIN = 0.3
-/** A tap plays under the user's finger: keep it well below the event sounds. */
-const TAP_GAIN = 0.12
+/**
+ * One volume for every sound: the files already carry their relative levels (tap 9 LU
+ * under the rest). 0.4 puts the event sounds near -26 LUFS, about as loud as before.
+ */
+const GAIN = 0.4
 /** One send to five recipients can finish five times: play once. */
 const REPEAT_MS = 100
 
@@ -65,7 +68,7 @@ export function play(sound: Sound): void {
 			const source = ctx.createBufferSource()
 			source.buffer = buffer
 			const gain = ctx.createGain()
-			gain.gain.value = sound === 'tap' ? TAP_GAIN : GAIN
+			gain.gain.value = GAIN
 			source.connect(gain).connect(ctx.destination)
 			source.start()
 		})
