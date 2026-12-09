@@ -30,8 +30,11 @@ export const commands = {
 	requestNearbyPair: (deviceId: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("request_nearby_pair", { deviceId }, options)),
 	describePaths: (paths: string[], options?: InvokeOptions) => typedError<SendItem_Serialize[], CoreError>(__TAURI_INVOKE("describe_paths", { paths }, options)),
 	holding: (options?: InvokeOptions) => typedError<Holding_Serialize, CoreError>(__TAURI_INVOKE("holding", undefined, options)),
-	dropHeld: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("drop_held", { id }, options)),
-	/**  Moves held sends to `dir` (`None`: the app's folder), then restarts to use it. */
+	dropHeld: (id: string, forDevice: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("drop_held", { id, forDevice }, options)),
+	/**
+	 *  Moves held sends to `dir` (`None`: the app's folder), then restarts to use
+	 *  it; picking the folder already in use changes nothing.
+	 */
 	moveHeldDir: (dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("move_held_dir", { dir }, options)),
 	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
 	receive: (offer: Offer, sink: ReceiveSink, options?: InvokeOptions) => typedError<TransferId, CoreError>(__TAURI_INVOKE("receive", { offer, sink }, options)),

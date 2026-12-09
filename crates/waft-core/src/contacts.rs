@@ -514,9 +514,10 @@ impl Inner {
         self.contacts.upsert(contact)?;
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
-        self.sync_contact(&id);
         // shortcut: a setting changed during pairing reaches the peer on its next link.
         self.keep_link(peer, conn, profile, dialed, None);
+        // After the link, so my other devices get what its hello said (#438).
+        self.sync_contact(&id);
         self.contacts
             .get(&id)
             .ok_or_else(|| CoreError::not_found("contact"))
@@ -533,16 +534,17 @@ impl Inner {
         sent: Option<Profile>,
     ) {
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
-        let held_before = self.contacts.by_peer(peer).map(|c| c.holds);
+        let before = (self.contacts.by_peer(peer)).map(|c| (c.holds, c.own_name));
         let kept = self
             .contacts
             .connected(peer, conn.clone(), profile, lower_dialed);
-        // My device switched holding on or off: contacts choose holders from
-        // the list this device shares (decision 6), so it must hear the change.
+        // My device switched holding on or off, or was renamed: contacts
+        // choose holders from the list this device shares (decision 6), and
+        // name it from there, so they must hear the change.
         if let Some(c) = self.contacts.by_peer(peer)
             && c.kind == ContactKind::MyDevice
             && self.group.is_member(&c.id.0)
-            && held_before.is_some_and(|h| h != c.holds)
+            && before.is_some_and(|b| b != (c.holds, c.own_name))
         {
             self.share_with_contacts();
         }

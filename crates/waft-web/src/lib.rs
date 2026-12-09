@@ -438,7 +438,13 @@ impl WaftCore {
                 ),
                 // The page describes its own `File`s; paths error here.
                 "holding" => settle(Ok(core.holding().await)),
-                "drop_held" => settle(core.drop_held(from_js::<String>(arg("id"))?).await),
+                "drop_held" => settle(
+                    core.drop_held(
+                        from_js::<String>(arg("id"))?,
+                        from_js::<String>(arg("forDevice"))?,
+                    )
+                    .await,
+                ),
                 "move_held_dir" => settle(
                     core.move_held_dir(from_js::<Option<String>>(arg("dir"))?)
                         .await,

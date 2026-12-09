@@ -1400,8 +1400,11 @@ impl Inner {
         let instead_of = match &offer.for_device {
             None => None,
             Some(t) if held && *t != self.node.device_id() && self.group.is_member(t) => {
-                let entry = self.group.entries().into_iter().find(|e| e.id == *t)?;
-                Some(entry.name)
+                // Its name now; the group keeps the one it joined with.
+                match self.contacts.get(&ContactId(t.clone())) {
+                    Some(c) => Some(c.name),
+                    None => Some(self.group.entries().into_iter().find(|e| e.id == *t)?.name),
+                }
             }
             Some(_) => return None,
         };

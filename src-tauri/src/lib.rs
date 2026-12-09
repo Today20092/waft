@@ -167,16 +167,19 @@ async fn holding(core: CoreState<'_>) -> Result<Holding> {
 
 #[tauri::command]
 #[specta::specta]
-async fn drop_held(core: CoreState<'_>, id: String) -> Result<()> {
-    core.drop_held(id).await
+async fn drop_held(core: CoreState<'_>, id: String, for_device: String) -> Result<()> {
+    core.drop_held(id, for_device).await
 }
 
-/// Moves held sends to `dir` (`None`: the app's folder), then restarts to use it.
+/// Moves held sends to `dir` (`None`: the app's folder), then restarts to use
+/// it; picking the folder already in use changes nothing.
 #[tauri::command]
 #[specta::specta]
 async fn move_held_dir(app: AppHandle, core: CoreState<'_>, dir: Option<String>) -> Result<()> {
-    core.move_held_dir(dir).await?;
-    app.restart()
+    if core.move_held_dir(dir).await? {
+        app.restart()
+    }
+    Ok(())
 }
 
 #[tauri::command]
