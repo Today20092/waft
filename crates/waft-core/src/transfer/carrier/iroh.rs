@@ -493,28 +493,31 @@ impl Inner {
         Ok((files, listing))
     }
 
-    /// A blob connection to the sender over the warm route, falling back to the
-    /// addresses it sent with the offer.
+    /// A blob connection to the sender at the addresses it sent with the
+    /// offer. iroh adds them to what it already knows of the device, so a warm
+    /// route still wins, and a cold one never waits on the bare id first (#410).
     pub(crate) async fn blob_conn(
         &self,
         fallback: Option<(EndpointId, EndpointAddr)>,
     ) -> Result<Connection> {
-        let (peer, addr) = fallback.ok_or_else(|| CoreError::network("no sender address"))?;
+        let (_, addr) = fallback.ok_or_else(|| CoreError::network("no sender address"))?;
+        #[cfg(test)]
+        (self.blob_dials).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let endpoint: &Endpoint = &self.node.endpoint;
-        match timeout(CONNECT_TIMEOUT, endpoint.connect(peer, iroh_blobs::ALPN)).await {
-            Ok(Ok(conn)) => Ok(conn),
-            _ => timeout(CONNECT_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
-                .await
-                .map_err(|_| CoreError::network("the sender didn't answer"))?
-                .map_err(|_| CoreError::network("couldn't connect to the sender")),
-        }
+        timeout(CONNECT_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
+            .await
+            .map_err(|_| CoreError::network("the sender didn't answer"))?
+            .map_err(|_| CoreError::network("couldn't connect to the sender"))
     }
 
-    /// The open connection a receive came with, or a new one to its sender.
+    /// The open connection a receive came with, or a new one to its sender
+    /// if that closed (an offer's check connection idles out while the
+    /// person takes their time answering).
     async fn fetch_conn(&self, fetch: &Fetch<'_>) -> Result<Connection> {
         match fetch.conn.clone() {
-            Some(conn) => Ok(conn),
-            None => self.blob_conn(fetch.fallback.clone()).await,
+            Some(conn) if conn.close_reason().is_none() => Ok(conn),
+            Some(conn) if fetch.fallback.is_none() => Ok(conn),
+            _ => self.blob_conn(fetch.fallback.clone()).await,
         }
     }
 

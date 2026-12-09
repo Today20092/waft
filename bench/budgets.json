@@ -25,9 +25,9 @@
 	},
 	"counts.send.connections": {
 		"unit": "count",
-		"baseline": 4,
-		"budget": 4,
-		"note": "Skip empty SharedDevices greetings on pair and reconnect (#414)"
+		"baseline": 2,
+		"budget": 2,
+		"note": "Reuse offer-check blob connection for download (#410)"
 	},
 	"counts.send.messages": {
 		"unit": "count",
