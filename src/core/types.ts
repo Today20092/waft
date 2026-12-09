@@ -11,6 +11,7 @@ export type {
 	Direction,
 	Discoverability,
 	DownloadDir,
+	FirewallBlock,
 	HandOver,
 	HeldFor,
 	HeldSend,

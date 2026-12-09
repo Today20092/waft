@@ -2,7 +2,22 @@
 //! from reaching Waft, and the two ways to change that. Other platforms have no
 //! check.
 
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
 use crate::Result;
+
+/// Whether the firewall keeps other devices from reaching Waft, and whether
+/// Fix can change that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FirewallBlock {
+    No,
+    /// Blocked on a private or work network, which Fix opens.
+    Fixable,
+    /// Blocked only on a public network, which Fix never opens.
+    PublicOnly,
+}
 
 #[cfg(not(windows))]
 fn windows_only<T>() -> Result<T> {
@@ -25,11 +40,11 @@ async fn blocking<T: Send + 'static>(
 /// Whether this device's firewall keeps others from connecting to Waft.
 #[tauri::command]
 #[specta::specta]
-pub async fn firewall_blocks_waft() -> Result<bool> {
+pub async fn firewall_blocks_waft() -> Result<FirewallBlock> {
     #[cfg(windows)]
     return blocking(|| defender::blocks(&std::env::current_exe()?)).await;
     #[cfg(not(windows))]
-    Ok(false)
+    Ok(FirewallBlock::No)
 }
 
 /// Asks Windows (a UAC prompt) to let other devices connect to Waft.
@@ -68,6 +83,8 @@ pub use defender::exit_if_helper;
 mod defender {
     use std::path::Path;
 
+    use super::FirewallBlock;
+
     use windows::Win32::Foundation::{CloseHandle, E_FAIL, VARIANT_TRUE, WAIT_OBJECT_0};
     use windows::Win32::NetworkManagement::WindowsFirewall::{
         INetFwPolicy2, INetFwRule, NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK,
@@ -105,18 +122,74 @@ mod defender {
         profiles: i32,
     }
 
+    /// An inbound rule's protocol and what it does.
+    type Rules = [(i32, Rule)];
+
+    /// The rules that apply to `protocol`: its own and any-protocol ones.
+    fn for_protocol(rules: &Rules, protocol: i32) -> Vec<Rule> {
+        rules
+            .iter()
+            .filter(|(p, _)| *p == protocol || *p == NET_FW_IP_PROTOCOL_ANY.0)
+            .map(|(_, r)| *r)
+            .collect()
+    }
+
+    /// Waft needs both: UDP for iroh, TCP for LocalSend.
+    const PROTOCOLS: [i32; 2] = [NET_FW_IP_PROTOCOL_UDP.0, NET_FW_IP_PROTOCOL_TCP.0];
+
     /// Windows' order: a block rule beats any allow rule, and with neither the
-    /// profile's default applies. Blocked on any active network counts, since
-    /// the other device may be on that one.
-    fn is_blocked(profiles: &[Profile], rules: &[Rule]) -> bool {
-        profiles.iter().any(|profile| {
-            let has = |block| {
-                rules
+    /// profile's default applies.
+    fn is_blocked(profile: &Profile, rules: &[Rule]) -> bool {
+        let has = |block| {
+            rules
+                .iter()
+                .any(|r| r.block == block && r.profiles & profile.bit != 0)
+        };
+        profile.block_all || has(true) || (profile.default_block && !has(false))
+    }
+
+    /// Blocked on any active network counts, since the other device may be on
+    /// that one, and on either protocol: a UDP-only allow rule leaves TCP shut.
+    fn verdict(profiles: &[Profile], rules: &Rules) -> FirewallBlock {
+        let blocked = profiles
+            .iter()
+            .filter(|profile| {
+                PROTOCOLS
                     .iter()
-                    .any(|r| r.block == block && r.profiles & profile.bit != 0)
-            };
-            profile.block_all || has(true) || (profile.default_block && !has(false))
+                    .any(|&p| is_blocked(profile, &for_protocol(rules, p)))
+            })
+            .fold(0, |bits, profile| bits | profile.bit);
+        match blocked {
+            0 => FirewallBlock::No,
+            bits if bits & OPENED == 0 => FirewallBlock::PublicOnly,
+            _ => FirewallBlock::Fixable,
+        }
+    }
+
+    /// Whether enabled allow rules already open `profiles` to both protocols,
+    /// so the Fix needn't add another.
+    fn allowed_on(rules: &Rules, profiles: i32) -> bool {
+        PROTOCOLS.iter().all(|&p| {
+            let open = for_protocol(rules, p)
+                .iter()
+                .filter(|r| !r.block)
+                .fold(0, |bits, r| bits | r.profiles);
+            open & profiles == profiles
         })
+    }
+
+    /// Reads a rule's protocol, action and networks.
+    fn read(rule: &INetFwRule) -> Result<(i32, Rule)> {
+        // SAFETY: plain COM getters on a live interface.
+        unsafe {
+            Ok((
+                rule.Protocol()?,
+                Rule {
+                    block: rule.Action()? == NET_FW_ACTION_BLOCK,
+                    profiles: rule.Profiles()?,
+                },
+            ))
+        }
     }
 
     fn with_policy<T>(run: impl FnOnce(&INetFwPolicy2) -> Result<T>) -> Result<T> {
@@ -165,7 +238,7 @@ mod defender {
 
     /// Whether the firewall keeps other devices from reaching `program` over
     /// UDP (iroh) or TCP (LocalSend). Reading rules needs no extra rights.
-    pub(super) fn blocks(program: &Path) -> Result<bool> {
+    pub(super) fn blocks(program: &Path) -> Result<FirewallBlock> {
         with_policy(|policy| {
             let mut profiles = Vec::new();
             // SAFETY: plain COM getters on a live interface.
@@ -188,26 +261,9 @@ mod defender {
             }
             let rules = rules_for(policy, program)?
                 .iter()
-                // SAFETY: as above.
-                .map(|rule| unsafe {
-                    let read = Rule {
-                        block: rule.Action()? == NET_FW_ACTION_BLOCK,
-                        profiles: rule.Profiles()?,
-                    };
-                    Ok((rule.Protocol()?, read))
-                })
+                .map(read)
                 .collect::<Result<Vec<_>>>()?;
-            // Blocked if either protocol is: a UDP-only allow rule leaves TCP shut.
-            Ok([NET_FW_IP_PROTOCOL_UDP.0, NET_FW_IP_PROTOCOL_TCP.0]
-                .into_iter()
-                .any(|protocol| {
-                    let rules: Vec<Rule> = rules
-                        .iter()
-                        .filter(|(p, _)| *p == protocol || *p == NET_FW_IP_PROTOCOL_ANY.0)
-                        .map(|(_, r)| *r)
-                        .collect();
-                    is_blocked(&profiles, &rules)
-                }))
+            Ok(verdict(&profiles, &rules))
         })
     }
 
@@ -233,14 +289,24 @@ mod defender {
                 // on the networks being opened: a rule that also covers Public
                 // keeps blocking there. Disabled rather than removed: removal is
                 // by name, and names aren't unique.
+                let mut allows = Vec::new();
                 for rule in rules {
-                    if rule.Action()? != NET_FW_ACTION_BLOCK || rule.Profiles()? & OPENED == 0 {
+                    let (protocol, found) = read(&rule)?;
+                    if !found.block {
+                        allows.push((protocol, found));
                         continue;
                     }
-                    match keep_blocking(rule.Profiles()?) {
+                    if found.profiles & OPENED == 0 {
+                        continue;
+                    }
+                    match keep_blocking(found.profiles) {
                         0 => rule.SetEnabled(Default::default())?,
                         left => rule.SetProfiles(left)?,
                     }
+                }
+                // Each Fix would otherwise add one more identical rule.
+                if allowed_on(&allows, OPENED) {
+                    return Ok(());
                 }
                 let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
                 rule.SetName(&BSTR::from("Waft"))?;
@@ -312,6 +378,10 @@ mod defender {
 
         const PRIVATE: i32 = NET_FW_PROFILE2_PRIVATE.0;
         const PUBLIC: i32 = NET_FW_PROFILE2_PUBLIC.0;
+        const DOMAIN: i32 = NET_FW_PROFILE2_DOMAIN.0;
+        const UDP: i32 = NET_FW_IP_PROTOCOL_UDP.0;
+        const TCP: i32 = NET_FW_IP_PROTOCOL_TCP.0;
+        const ANY: i32 = NET_FW_IP_PROTOCOL_ANY.0;
 
         fn on(bit: i32) -> Profile {
             Profile {
@@ -335,6 +405,15 @@ mod defender {
             }
         }
 
+        /// Rules for any protocol, as Windows' own prompt and the Fix add them.
+        fn any(rules: &[Rule]) -> Vec<(i32, Rule)> {
+            rules.iter().map(|r| (ANY, *r)).collect()
+        }
+
+        fn is_blocked(profiles: &[Profile], rules: &[Rule]) -> bool {
+            verdict(profiles, &any(rules)) != FirewallBlock::No
+        }
+
         #[test]
         fn blocked_until_a_rule_allows_the_active_network() {
             assert!(is_blocked(&[on(PRIVATE)], &[]));
@@ -351,6 +430,52 @@ mod defender {
             assert!(!is_blocked(&[on(PRIVATE)], &rules));
             // Unless that network is in use too.
             assert!(is_blocked(&[on(PRIVATE), on(PUBLIC)], &rules));
+        }
+
+        #[test]
+        fn a_block_only_on_public_is_one_the_fix_cant_lift() {
+            // Café Wi-Fi after the Fix: Private is open, Public isn't.
+            let after_fix = any(&[allow_on(OPENED)]);
+            assert_eq!(
+                verdict(&[on(PUBLIC)], &after_fix),
+                FirewallBlock::PublicOnly
+            );
+            assert_eq!(
+                verdict(&[on(PRIVATE), on(PUBLIC)], &after_fix),
+                FirewallBlock::PublicOnly
+            );
+            // Private shut as well: the Fix still helps there.
+            assert_eq!(
+                verdict(&[on(PRIVATE), on(PUBLIC)], &[]),
+                FirewallBlock::Fixable
+            );
+            assert_eq!(verdict(&[on(DOMAIN)], &[]), FirewallBlock::Fixable);
+            assert_eq!(verdict(&[on(PRIVATE)], &after_fix), FirewallBlock::No);
+        }
+
+        #[test]
+        fn a_udp_only_rule_leaves_tcp_blocked() {
+            let rules = [(UDP, allow_on(PRIVATE))];
+            assert_eq!(verdict(&[on(PRIVATE)], &rules), FirewallBlock::Fixable);
+            let rules = [(UDP, allow_on(PRIVATE)), (TCP, allow_on(PRIVATE))];
+            assert_eq!(verdict(&[on(PRIVATE)], &rules), FirewallBlock::No);
+        }
+
+        #[test]
+        fn the_fix_adds_no_rule_when_one_already_allows_waft() {
+            assert!(!allowed_on(&[], OPENED));
+            // The rule an earlier Fix added.
+            assert!(allowed_on(&any(&[allow_on(OPENED)]), OPENED));
+            // Windows' own prompt: one rule per protocol, on every network.
+            let windows = [(UDP, allow_on(i32::MAX)), (TCP, allow_on(i32::MAX))];
+            assert!(allowed_on(&windows, OPENED));
+            // Split across rules still counts.
+            let split = any(&[allow_on(PRIVATE), allow_on(DOMAIN)]);
+            assert!(allowed_on(&split, OPENED));
+            // Private only, UDP only, or a block rule: add one.
+            assert!(!allowed_on(&any(&[allow_on(PRIVATE)]), OPENED));
+            assert!(!allowed_on(&[(UDP, allow_on(OPENED))], OPENED));
+            assert!(!allowed_on(&any(&[block_on(OPENED)]), OPENED));
         }
 
         #[test]

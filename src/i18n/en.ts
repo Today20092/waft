@@ -132,8 +132,10 @@ export const en = {
 	'relayHint.fix': 'Fix',
 	'relayHint.fixing': 'Waiting for Windows…',
 	'relayHint.settings': 'Firewall settings',
-	'relayHint.stillBlocked':
-		'Waft is still blocked. Fix never opens public networks: on one, change the network to private in Windows, or use the firewall settings.',
+	'relayHint.stillBlocked': 'Waft is still blocked. Try the firewall settings.',
+	'relayHint.publicTitle': 'Windows Firewall blocks Waft on public networks',
+	'relayHint.publicBody':
+		'This network is set to public, so Windows keeps other devices out. If you trust it, set it to private in Windows, or use the firewall settings.',
 	'relayHint.allowedTitle': 'Waft is allowed on your private network',
 	'relayHint.allowedBody':
 		'If this send stays on the relay, the next one should go straight across.',

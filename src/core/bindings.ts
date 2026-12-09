@@ -88,7 +88,7 @@ export const commands = {
 	/**  The `waft://` link that launched the app, once; later ones arrive as `ExternalLink`. */
 	takeExternalLink: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_external_link", undefined, options),
 	/**  Whether this device's firewall keeps others from connecting to Waft. */
-	firewallBlocksWaft: (options?: InvokeOptions) => typedError<boolean, CoreError>(__TAURI_INVOKE("firewall_blocks_waft", undefined, options)),
+	firewallBlocksWaft: (options?: InvokeOptions) => typedError<FirewallBlock, CoreError>(__TAURI_INVOKE("firewall_blocks_waft", undefined, options)),
 	/**  Asks Windows (a UAC prompt) to let other devices connect to Waft. */
 	allowThroughFirewall: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("allow_through_firewall", undefined, options)),
 	/**  Opens Windows' "Allow an app through the firewall" page. */
@@ -517,6 +517,16 @@ export type ExternalItems_Serialize = {
 
 /**  A `waft://` link opened from outside (a scanned QR code, a tapped link). */
 export type ExternalLink = string;
+
+/**
+ *  Whether the firewall keeps other devices from reaching Waft, and whether
+ *  Fix can change that.
+ */
+export type FirewallBlock = "no" | 
+/**  Blocked on a private or work network, which Fix opens. */
+"fixable" | 
+/**  Blocked only on a public network, which Fix never opens. */
+"publicOnly";
 
 /**  One send to hand to my own holder now (`Core::hand_to_holder`). */
 export type HandOver = 
