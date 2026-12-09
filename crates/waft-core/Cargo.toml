@@ -28,12 +28,13 @@ specta.workspace = true
 bao-tree = { version = "0.17", default-features = false }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }
-# BBR congestion control for the QUIC transport (iroh doesn't re-export it); already in the tree through iroh.
-noq-proto = { version = "=1.6.0", default-features = false }
 tracing = "0.1"
 web-time = "1.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# BBR congestion control for the QUIC transport (iroh doesn't re-export it); already in the tree through iroh. Native only:
+# browsers tunnel QUIC over the relay's TCP, where it saves no time but adds wasm size.
+noq-proto = { version = "=1.6.0", default-features = false }
 # Pinned: the tests use iroh's unstable custom transports (ADR 0018).
 iroh = "=1.6.0"
 iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }

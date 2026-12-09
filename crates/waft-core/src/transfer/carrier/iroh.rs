@@ -170,7 +170,7 @@ impl Inner {
             other => return Err(receiver_stopped(other).into()),
         }
         report.report(Step::Transferring);
-        let _route = self.follow_route(conn, report.clone());
+        let _route = self.follow_route(conn.into(), report.clone());
         let mut wait = ANSWER_WAIT;
         loop {
             match wire::read_within(&mut recv, wait)
@@ -306,11 +306,10 @@ impl Inner {
         .map_err(|_| CoreError::network("couldn't connect to the device"))
     }
 
-    /// Reports each new route `conn` takes until the returned handle drops.
-    fn follow_route(&self, conn: impl Into<BlobDial>, report: Reporter) -> AbortOnDropHandle<()> {
+    /// Reports each new route `dial` takes until the returned handle drops.
+    fn follow_route(&self, dial: BlobDial, report: Reporter) -> AbortOnDropHandle<()> {
         let endpoint = self.node.endpoint.clone();
         let mut last = None;
-        let dial = conn.into();
         AbortOnDropHandle::new(n0_future::task::spawn(async move {
             let Ok(conn) = dial.connection().await else {
                 return;
@@ -720,7 +719,7 @@ impl Inner {
     ) -> Result<Vec<Option<String>>> {
         let conn = self.fetch_conn(fetch).await?;
         report.report(Step::Transferring);
-        let _route = self.follow_route(conn.clone(), report.clone());
+        let _route = self.follow_route(conn.clone().into(), report.clone());
         let first = keeping.as_ref().map_or(0, |k| k.now.saved);
         let mut done = keeping.as_ref().map_or(0, |k| k.now.saved_bytes);
         // The cut-off file is reopened first: what it holds decides what to ask for.

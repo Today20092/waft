@@ -336,12 +336,16 @@ pub(crate) fn transport() -> QuicTransportConfig {
         .stream_receive_window(stream.into())
         .receive_window(conn.into())
         // noq's 10 MB default would cap what we have in flight below the peer's window.
-        .send_window(conn.into())
-        // BBR, not CUBIC, which reads every lost datagram as congestion: in
-        // `pnpm bench wan` (32 MiB, 1 run) 100 ms with 1% loss went 0.2 -> 0.8
-        // MiB/s, and 50 ms, 100 ms and the relay 26.2/14.9/20.4 -> 27.1/16.1/25.2.
-        // On loopback (`pnpm bench net`, 2 rounds of 3) BBR and CUBIC, either
-        // window, all fell in 63-137 MiB/s, and peak memory in 61-66 MB.
+        .send_window(conn.into());
+    // BBR, not CUBIC, which reads every lost datagram as congestion: in
+    // `pnpm bench wan` (32 MiB, 1 run) 100 ms with 1% loss went 0.2 -> 0.8
+    // MiB/s, and 50 ms, 100 ms and the relay 26.2/14.9/20.4 -> 27.1/16.1/25.2.
+    // On loopback (`pnpm bench net`, 2 rounds of 3) BBR and CUBIC, either
+    // window, all fell in 63-137 MiB/s, and peak memory in 61-66 MB.
+    // Native only: browsers reach peers over the relay's TCP, where BBR saves
+    // no time but adds wasm size.
+    #[cfg(not(target_family = "wasm"))]
+    let builder = builder
         .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()));
     match mobile_keep_alive() {
         // Presence holds one control connection per contact; keep it from idling out.
