@@ -4648,6 +4648,67 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
     c.core.shutdown().await;
 }
 
+/// A recipient can't pass a sealed send on as the sender's (#352): Bravo,
+/// sealed a send by Alpha, wraps its header key again for Charlie, who trusts
+/// Alpha, and offers it as held. The signed header doesn't name Charlie, so
+/// Charlie refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_send_passed_on_by_its_recipient_is_refused() {
+    let (mut a, b) = paired().await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    c.accept_from(&a.id());
+    let b_key = net::parse_id(&b.id().0).unwrap();
+    let c_key = net::parse_id(&c.id().0).unwrap();
+
+    let ai = &a.core.inner;
+    let content = ai
+        .import(&[a.file("secret.txt", b"for Bravo")])
+        .await
+        .unwrap();
+    let content = ai.seal_content(&content, &[b_key]).await.unwrap();
+    let (root, size, sealed) = (content.root, content.total, content.sealed.clone().unwrap());
+
+    // Bravo gets the ciphertext, as the recipient does, and can open it.
+    ai.node.guests.invite(root, b_key);
+    let bi = &b.core.inner;
+    let conn = bi
+        .blob_conn(Some((ai.node.endpoint.id(), ai.node.endpoint.addr())))
+        .await
+        .unwrap();
+    let (files, _) = bi.fetch_files(&bi.node.store, &conn, root).await.unwrap();
+    bi.node
+        .store
+        .remote()
+        .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
+        .complete()
+        .await
+        .unwrap();
+    assert!(bi.open_sealed(&sealed, root, &files).is_ok());
+
+    let passed = crate::seal::pass_on(bi.node.endpoint.secret_key(), &sealed, c_key);
+    let outcome = bi
+        .offer_held(
+            c_key,
+            root,
+            size,
+            passed,
+            &c.id().0,
+            None,
+            std::future::pending(),
+        )
+        .await;
+    assert!(
+        matches!(outcome, Ok(crate::wire::HeldOutcome::Declined)),
+        "Charlie took it"
+    );
+    assert!(!c.downloads_dir().join("secret.txt").exists());
+
+    for d in [a, b, c] {
+        d.core.shutdown().await;
+    }
+}
+
 // Holding (ADR 0013)
 
 fn holds(d: &Device, mine: bool, contacts: bool) {
