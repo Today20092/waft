@@ -486,10 +486,11 @@ async fn reveal_in_folder(app: AppHandle, path: String) -> Result<()> {
 }
 
 /// Items dropped or shared before the UI was listening (a share that launched
-/// the app). Call once at startup; later ones arrive as `ExternalItems` events.
+/// the app), one entry per share. Call once at startup; later ones arrive as
+/// `ExternalItems` events.
 #[tauri::command]
 #[specta::specta]
-fn take_external_items() -> external::ExternalItems {
+fn take_external_items() -> Vec<external::ExternalItems> {
     external::take()
 }
 

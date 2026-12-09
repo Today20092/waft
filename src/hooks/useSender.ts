@@ -142,7 +142,10 @@ export function useSender(onExternal?: () => void) {
 			external.current?.()
 		}
 		const stop = client.onExternalItems(add)
-		void client.takeExternalItems().then(add, () => {})
+		void client.takeExternalItems().then(
+			(shares) => shares.forEach(add),
+			() => {}
+		)
 		return stop
 	}, [client, t])
 

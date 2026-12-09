@@ -24,12 +24,10 @@ pub struct ExternalItems {
     pub to: Option<ContactId>,
 }
 
-/// Items that arrived before the UI first asked (a share that launched the
-/// app). `None` once the UI has taken them; from then on events suffice.
-static PENDING: Mutex<Option<ExternalItems>> = Mutex::new(Some(ExternalItems {
-    items: Vec::new(),
-    to: None,
-}));
+/// Shares that arrived before the UI first asked (a share that launched the
+/// app), each with its own target. `None` once the UI has taken them; from
+/// then on events suffice.
+static PENDING: Mutex<Option<Vec<ExternalItems>>> = Mutex::new(Some(Vec::new()));
 
 pub fn offer(app: Option<&AppHandle>, items: Vec<SendItem>, to: Option<ContactId>) {
     if items.is_empty() {
@@ -40,17 +38,14 @@ pub fn offer(app: Option<&AppHandle>, items: Vec<SendItem>, to: Option<ContactId
         (None, Some(app)) => {
             let _ = ExternalItems { items, to }.emit(app);
         }
-        (Some(buffer), _) => {
-            buffer.items.extend(items);
-            // The latest share decides where they go.
-            buffer.to = to;
-        }
+        // Kept apart: a later Direct Share must not send an earlier share's items.
+        (Some(buffer), _) => buffer.push(ExternalItems { items, to }),
         (None, None) => {}
     }
 }
 
 /// Everything buffered so far. After this call new items arrive only as events.
-pub fn take() -> ExternalItems {
+pub fn take() -> Vec<ExternalItems> {
     PENDING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -168,5 +163,23 @@ mod tests {
         let absolute = cwd.join("build.rs").display().to_string();
         let paths = paths_from_args(["waft".into(), absolute.clone()], cwd);
         assert_eq!(paths, [PathBuf::from(absolute)]);
+    }
+
+    #[test]
+    fn buffered_shares_keep_their_own_target() {
+        let item = |path: &str| -> SendItem {
+            serde_json::from_value(serde_json::json!({
+                "name": path, "size": 0, "source": { "kind": "path", "path": path }
+            }))
+            .unwrap()
+        };
+        offer(None, vec![item("x")], None);
+        offer(None, vec![item("y")], Some(ContactId("phone".into())));
+        let shares = take();
+        assert_eq!(shares.len(), 2);
+        assert_eq!((shares[0].items.len(), &shares[0].to), (1, &None));
+        assert_eq!(shares[1].items.len(), 1);
+        assert_eq!(shares[1].to, Some(ContactId("phone".into())));
+        assert!(take().is_empty());
     }
 }
