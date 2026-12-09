@@ -5,6 +5,13 @@
 	"notify.decline": "Decline",
 	"notify.sendAgain": "Send again",
 	"notify.undo": "Undo",
+	"tray.open": "Open Waft",
+	"tray.quit": "Quit Waft",
+	"tray.holding": {
+		"one": "Holding {count} send ({size})",
+		"other": "Holding {count} sends ({size})"
+	},
+	"tray.folderMissing": "Held folder unavailable",
 	"notify.offerDeclined.title": "Declined",
 	"notify.offerDeclined.body": "The sender is told in a few seconds.",
 	"notify.items": { "one": "{count} item", "other": "{count} items" },

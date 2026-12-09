@@ -889,7 +889,7 @@ pub fn run() {
             });
             #[cfg(desktop)]
             {
-                tray::init(app)?;
+                tray::init(app, core.clone())?;
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
                     let core = core.clone();

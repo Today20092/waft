@@ -33,6 +33,8 @@ export function ExternalLinks() {
 		const open = (url: string | null) => {
 			if (!url) return
 			if (url.includes('pair#')) setInvite(url)
+			// The desktop tray's "Holding…" line.
+			else if (url === 'waft://history') navigate('/history')
 			// A request link: send files to whoever made it.
 			else if (url.includes('request#'))
 				navigate('/', { state: { request: url } })
