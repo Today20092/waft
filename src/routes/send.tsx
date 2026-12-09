@@ -470,7 +470,8 @@ export function SendPage() {
 			// Offline: the Outbox keeps it, maybe on a holder, until they're back.
 			if (attempt.outbox && !attempt.transfer) {
 				const id = attempt.outbox
-				const state = outbox.find((e) => e.id === id)?.state
+				const entry = outbox.find((e) => e.id === id)
+				const state = entry?.state
 				const handing = handOverStatus(state, allContacts, t)
 				if (state?.kind === 'copying' && handing)
 					return {
@@ -491,7 +492,6 @@ export function SendPage() {
 						}),
 						stage: 'held',
 					}
-				const entry = outbox.find((e) => e.id === id)
 				if (state?.kind === 'queued') handTo({ kind: 'queued', id })
 				return {
 					contact,
