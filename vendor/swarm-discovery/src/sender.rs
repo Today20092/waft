@@ -12,9 +12,20 @@ use hickory_proto::{
     },
 };
 use rand::{rng, RngExt};
-use std::{collections::BTreeMap, net::IpAddr, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, net::IpAddr, ops::Range, str::FromStr, time::Duration};
+use tokio::time::Instant;
 
 const RESPONSE_DELAY: Duration = Duration::from_millis(100);
+
+// Changed by Waft (startup query and announcements; see WAFT.md): upstream
+// sleeps a full `tau` before its first query and never announces, so a new
+// peer is found only after up to `tau` (700 ms interactive, 10 s default).
+/// Jitter before the first query and before an announcement, so peers that
+/// start or change together don't all send at once (RFC 6762 §8.1 and §8.3).
+const STARTUP_JITTER: Range<Duration> = Duration::from_millis(10)..Duration::from_millis(30);
+/// The least time between two announcements, or an announcement and an
+/// answer, so address churn can't flood a busy LAN.
+const ANNOUNCE_COOLDOWN: Duration = Duration::from_millis(200);
 
 // a TTL of 0 is an mDNS "goodbye" packet per RFC 6762 §10.1 - it tells a
 // strictly RFC-compliant receiver (e.g. apple's mDNSResponder, which
@@ -40,6 +51,38 @@ pub enum MdnsMsg {
     Timeout(usize),
     SizeUpdate(usize),
     Update(guardian::Input),
+    Announce,
+}
+
+fn jitter() -> Duration {
+    rng().random_range(STARTUP_JITTER)
+}
+
+/// Debounces and rate-limits unsolicited announcements of our own records.
+#[derive(Debug, Default)]
+struct Announcer {
+    last_sent: Option<Instant>,
+    pending: bool,
+}
+
+impl Announcer {
+    /// Asks for an announcement; returns the delay to wait before sending
+    /// it, or `None` when one is already scheduled (it will carry this change).
+    fn schedule(&mut self, now: Instant, jitter: Duration) -> Option<Duration> {
+        if self.pending {
+            return None;
+        }
+        self.pending = true;
+        let cooldown = self.last_sent.map_or(Duration::ZERO, |t| {
+            (t + ANNOUNCE_COOLDOWN).saturating_duration_since(now)
+        });
+        Some(cooldown + jitter)
+    }
+
+    /// Records that our records went out (as an announcement or an answer).
+    fn sent(&mut self, now: Instant) {
+        self.last_sent = Some(now);
+    }
 }
 
 pub async fn sender(
@@ -65,6 +108,8 @@ pub async fn sender(
     let mut swarm_size = 1;
     let mut extra_delay = Duration::ZERO;
     let mut has_responded = false;
+    let mut announcer = Announcer::default();
+    let mut first_query = true;
 
     loop {
         let me = ctx.me();
@@ -73,7 +118,11 @@ pub async fn sender(
             // with the swarm size to keep the number of duplicates low
             let interval = tau * swarm_size as u32 / 10;
             let millionth = rng().random_range(0..1_000_000);
-            let delay = tau + interval / 1_000_000 * millionth;
+            let delay = if first_query {
+                jitter()
+            } else {
+                tau + interval / 1_000_000 * millionth
+            };
             tracing::debug!(?delay, "waiting for query");
             tokio::time::sleep(delay).await;
             me.send(MdnsMsg::Timeout(timeout_count));
@@ -102,14 +151,23 @@ pub async fn sender(
                         swarm_size = size;
                     }
                     MdnsMsg::Update(msg) => {
-                        response = update_response(&mut discoverer, &service_name, msg);
+                        on_update(
+                            ctx.me(),
+                            &mut discoverer,
+                            &service_name,
+                            &mut response,
+                            &mut announcer,
+                            msg,
+                        );
                     }
+                    MdnsMsg::Announce => announce(&sockets, &response, &mut announcer).await,
                 }
             } else {
                 return;
             }
         };
 
+        first_query = false;
         timeout_count += 1;
 
         let me = ctx.me();
@@ -149,6 +207,7 @@ pub async fn sender(
                         if let Some(response) = &response {
                             sockets.send_msg(response, mode).await;
                             has_responded = true;
+                            announcer.sent(Instant::now());
                         }
                         break;
                     }
@@ -156,8 +215,16 @@ pub async fn sender(
                         swarm_size = size;
                     }
                     MdnsMsg::Update(msg) => {
-                        response = update_response(&mut discoverer, &service_name, msg);
+                        on_update(
+                            ctx.me(),
+                            &mut discoverer,
+                            &service_name,
+                            &mut response,
+                            &mut announcer,
+                            msg,
+                        );
                     }
+                    MdnsMsg::Announce => announce(&sockets, &response, &mut announcer).await,
                     MdnsMsg::QueryV4 => {}
                     MdnsMsg::QueryV6 => {}
                     MdnsMsg::Timeout(_) => {}
@@ -166,6 +233,41 @@ pub async fn sender(
         }
 
         timeout_count += 1;
+    }
+}
+
+/// Applies an update to our records and schedules an announcement when we
+/// become announceable (no response before) or our TXT attributes changed.
+fn on_update(
+    me: ActoRef<MdnsMsg>,
+    discoverer: &mut Discoverer,
+    service_name: &Name,
+    response: &mut Option<Message>,
+    announcer: &mut Announcer,
+    msg: guardian::Input,
+) {
+    let txt = |d: &Discoverer| d.peers.get(&d.peer_id).map(|p| p.txt.clone());
+    let txt_before = txt(discoverer);
+    let was_announceable = response.is_some();
+    *response = update_response(discoverer, service_name, msg);
+    if response.is_none() || (was_announceable && txt(discoverer) == txt_before) {
+        return;
+    }
+    if let Some(delay) = announcer.schedule(Instant::now(), jitter()) {
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            me.send(MdnsMsg::Announce);
+        });
+    }
+}
+
+/// Sends our current records unsolicited (RFC 6762 §8.3), if we have any.
+async fn announce(sockets: &Sockets, response: &Option<Message>, announcer: &mut Announcer) {
+    announcer.pending = false;
+    if let Some(response) = response {
+        tracing::debug!("announcing");
+        sockets.send_msg(response, Mode::Any).await;
+        announcer.sent(Instant::now());
     }
 }
 
@@ -322,5 +424,49 @@ fn update_response(
             // Interface changes don't affect the response content
             None
         }
+    }
+}
+
+// Added by Waft: tests for the startup query and announcements (see WAFT.md).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const J: Duration = Duration::from_millis(20);
+
+    #[test]
+    fn jitter_stays_small() {
+        for _ in 0..1000 {
+            assert!(STARTUP_JITTER.contains(&jitter()));
+        }
+    }
+
+    #[test]
+    fn first_announcement_waits_only_the_jitter() {
+        let mut a = Announcer::default();
+        assert_eq!(a.schedule(Instant::now(), J), Some(J));
+    }
+
+    #[test]
+    fn changes_while_pending_join_the_scheduled_announcement() {
+        let mut a = Announcer::default();
+        let now = Instant::now();
+        assert!(a.schedule(now, J).is_some());
+        assert_eq!(a.schedule(now, J), None);
+        assert_eq!(a.schedule(now + J, J), None);
+    }
+
+    #[test]
+    fn announcements_keep_the_cooldown() {
+        let mut a = Announcer::default();
+        let now = Instant::now();
+        a.sent(now);
+        let soon = now + Duration::from_millis(50);
+        assert_eq!(
+            a.schedule(soon, J),
+            Some(ANNOUNCE_COOLDOWN - Duration::from_millis(50) + J)
+        );
+        a.pending = false;
+        assert_eq!(a.schedule(now + ANNOUNCE_COOLDOWN * 3, J), Some(J));
     }
 }

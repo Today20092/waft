@@ -14,8 +14,8 @@ Dependabot doesn't cover these crates, because two of them are vendored forks.
   crates.io.
 - `iroh-blobs`, vendored at `vendor/iroh-blobs` (`vendor/iroh-blobs/WAFT.md` names the patch).
 - `swarm-discovery`, the mDNS library under `iroh-mdns-address-lookup`, vendored at
-  `vendor/swarm-discovery` (the patch is the comment marked "Changed by Waft" in
-  `src/receiver.rs`).
+  `vendor/swarm-discovery` (`vendor/swarm-discovery/WAFT.md` names the patches; each is marked
+  "Changed by Waft" or "Added by Waft" in the source).
 
 Both forks are wired in by `[patch.crates-io]` in the root `Cargo.toml`.
 
