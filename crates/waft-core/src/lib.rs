@@ -450,10 +450,10 @@ impl Core {
             .inner
             .contacts
             .get(id)
-            .is_some_and(|c| c.kind == ContactKind::Person);
+            .filter(|c| c.kind == ContactKind::Person);
         self.inner.forget_here(id)?;
-        if person {
-            self.inner.sync_forgotten(id);
+        if let Some(c) = person {
+            self.inner.sync_forgotten(id, c.changed_ms);
         }
         Ok(())
     }

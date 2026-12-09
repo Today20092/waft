@@ -11,7 +11,7 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 
 use crate::contacts::{Contact, ContactId, ContactKind};
-use crate::history::now_ms;
+use crate::history::{now_ms, peer_ms};
 use crate::my_devices::SharedDevice;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::SettingsPatch;
@@ -203,10 +203,12 @@ fn clean(e: Entry, me: &str) -> Option<Entry> {
         .take(64)
         .map(|d| SharedDevice {
             name: text::clean_name(&d.name),
+            at_ms: d.at_ms.min(now_ms()),
             ..d
         })
         .collect();
     Some(Entry {
+        at_ms: peer_ms(e.at_ms),
         name,
         own_name,
         photo: e.photo.filter(|p| text::valid_photo(p)),
@@ -266,8 +268,10 @@ impl Inner {
     }
 
     /// Forgets a contact here and leaves a removal entry for my other devices.
-    pub(crate) fn sync_forgotten(self: &Arc<Self>, id: &ContactId) {
-        self.synced.set_removed(&id.0, Some(now_ms()));
+    /// `last_ms` is when the contact last changed, so the removal comes after.
+    pub(crate) fn sync_forgotten(self: &Arc<Self>, id: &ContactId, last_ms: u64) {
+        let at = now_ms().max(last_ms.saturating_add(1));
+        self.synced.set_removed(&id.0, Some(at));
         self.sync_contact(id);
     }
 
@@ -333,8 +337,10 @@ impl Inner {
 
     /// Takes what another member sent: the newer entry wins.
     pub(crate) fn on_synced(self: &Arc<Self>, synced: Synced) {
-        if let Some(p) = synced.profile
-            && p.at_ms > self.synced.profile_ms()
+        if let Some(p) = synced.profile.map(|p| SyncedProfile {
+            at_ms: peer_ms(p.at_ms),
+            ..p
+        }) && p.at_ms > self.synced.profile_ms()
         {
             let patch = SettingsPatch {
                 photo: Some(p.photo.unwrap_or_default()),
@@ -445,6 +451,22 @@ mod tests {
         let parts = batches(vec![e.clone(), e.clone(), Entry::removal("b", 1)]);
         assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
         assert!(batches(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_far_future_stamp_from_a_peer_is_capped() {
+        let id = iroh::SecretKey::generate().public().to_string();
+        let mut e = Entry::removal(&id, u64::MAX);
+        e.devices = vec![SharedDevice {
+            id: ContactId(iroh::SecretKey::generate().public().to_string()),
+            name: "Phone".into(),
+            device_kind: DeviceKind::Phone,
+            holds: true,
+            at_ms: u64::MAX,
+        }];
+        let e = clean(e, "me").unwrap();
+        let soon = now_ms() + 2 * 60 * 60 * 1000;
+        assert!(e.at_ms < soon && e.devices[0].at_ms <= now_ms(), "{e:?}");
     }
 
     #[test]

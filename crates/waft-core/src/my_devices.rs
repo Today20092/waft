@@ -15,7 +15,7 @@ use specta::Type;
 
 use crate::contacts::{Contact, ContactId, ContactKind, Contacts};
 use crate::error::{CoreError, Result};
-use crate::history::now_ms;
+use crate::history::{now_ms, peer_ms};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::wire::{self, Reply, Request};
 use crate::{DeviceKind, Inner, net, text};
@@ -151,13 +151,18 @@ impl Group {
     }
 
     fn set(&self, contact: &Contact, member: bool, me: &str) -> Result<Vec<String>> {
+        // After the entry it replaces, even one stamped a little ahead.
+        let last = lock(&self.entries)
+            .iter()
+            .find(|e| e.id == contact.id.0)
+            .map_or(0, |e| e.at_ms.saturating_add(1));
         self.merge(
             vec![Entry {
                 id: contact.id.0.clone(),
                 name: contact.name.clone(),
                 kind: contact.device_kind,
                 member,
-                at_ms: now_ms(),
+                at_ms: now_ms().max(last),
             }],
             me,
         )
@@ -171,6 +176,8 @@ fn clean_shared(list: Vec<SharedDevice>, skip: &[&str]) -> Vec<SharedDevice> {
         .take(MAX_DEVICES)
         .map(|d| SharedDevice {
             name: clean_or_device(&d.name),
+            // When the sharer last heard from it: never later than now.
+            at_ms: d.at_ms.min(now_ms()),
             ..d
         })
         .collect()
@@ -181,6 +188,7 @@ fn clean_entries(list: Vec<Entry>) -> Vec<Entry> {
         .filter(|e| net::parse_id(&e.id).is_ok())
         .map(|e| Entry {
             name: clean_or_device(&e.name),
+            at_ms: peer_ms(e.at_ms),
             ..e
         })
         .collect()

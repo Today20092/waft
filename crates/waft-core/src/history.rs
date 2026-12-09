@@ -312,6 +312,15 @@ impl History {
     }
 }
 
+/// How far ahead of this clock a peer's time stamp may be.
+const PEER_AHEAD_MS: u64 = 60 * 60 * 1000;
+
+/// A time stamp a peer sent for a change, capped near this clock: newest-wins
+/// merges would otherwise let one set far ahead on purpose win forever (#346).
+pub(crate) fn peer_ms(at_ms: u64) -> u64 {
+    at_ms.min(now_ms().saturating_add(PEER_AHEAD_MS))
+}
+
 pub(crate) fn now_ms() -> u64 {
     web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)

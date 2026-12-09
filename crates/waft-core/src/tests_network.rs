@@ -4379,6 +4379,95 @@ async fn my_devices_sync_across_the_group_and_a_removal_reaches_everyone() {
     }
 }
 
+/// A stolen member stamps itself far ahead so its removal would always lose;
+/// the stamp is capped on arrival and removing it still works (#346).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_stamping_itself_far_ahead_can_still_be_removed() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    make_mine(&a, &c).await;
+    let (a_id, b_id, c_id) = (a.id(), b.id(), c.id());
+    b.until(|core| kind_of(core, &c_id) == Some(ContactKind::MyDevice))
+        .await;
+
+    let ahead = my_devices::Entry {
+        id: c_id.0.clone(),
+        name: "Charlie".into(),
+        kind: DeviceKind::Computer,
+        member: true,
+        at_ms: u64::MAX,
+    };
+    c.core
+        .inner
+        .send_to(&a_id, wire::Request::MyDevices(vec![ahead]));
+    let now = crate::history::now_ms();
+    a.until(|core| {
+        core.inner
+            .group
+            .entries()
+            .iter()
+            .any(|e| e.id == c_id.0 && e.at_ms > now + 60_000)
+    })
+    .await;
+    let stored = a.core.inner.group.entries();
+    let stored = stored.iter().find(|e| e.id == c_id.0).unwrap();
+    assert!(stored.at_ms <= now + 2 * 60 * 60 * 1000, "{stored:?}");
+
+    a.core.set_contact_kind(&c_id, ContactKind::Person).unwrap();
+    b.until(|core| kind_of(core, &c_id) == Some(ContactKind::Person))
+        .await;
+    assert_eq!(kind_of(&a.core, &c_id), Some(ContactKind::Person));
+    assert_eq!(kind_of(&a.core, &b_id), Some(ContactKind::MyDevice));
+    for d in [a, b, c] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Another contact lists my holder as last heard far in the future; my own
+/// newer list, which says it holds, still wins (#346).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_far_future_shared_device_does_not_beat_my_real_holder() {
+    let (mut a, h) = paired().await;
+    make_mine(&a, &h).await;
+    let mut p = Device::start("Papa").await;
+    pair(&mut a, &p).await;
+    let m = Device::start("Mallory").await;
+    pair(&mut p, &m).await;
+    let (a_id, h_id, p_id, m_id) = (a.id(), h.id(), p.id(), m.id());
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id)))
+        .await;
+
+    // Mallory claims to be in a's group, with h last heard at the end of time.
+    let fake = |id: &ContactId| SharedDevice {
+        id: id.clone(),
+        name: "Fake".into(),
+        device_kind: DeviceKind::Computer,
+        holds: false,
+        at_ms: u64::MAX,
+    };
+    m.core.inner.send_to(
+        &p_id,
+        wire::Request::SharedDevices(vec![fake(&h_id), fake(&a_id)]),
+    );
+    p.until(|core| contact_of(core, &m_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id)))
+        .await;
+
+    holds(&h, true, false);
+    p.until(|core| {
+        contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.holds))
+    })
+    .await;
+    let to = contact_of(&p.core, &a_id).unwrap();
+    let picked = p.core.inner.person_devices(&to);
+    let holder = picked.iter().find(|d| d.id == h_id).unwrap();
+    assert!(holder.holds, "{picked:?}");
+    for d in [a, h, p, m] {
+        d.core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contact_sees_the_other_devices_in_my_group() {
     let (mut a, b) = paired().await;
