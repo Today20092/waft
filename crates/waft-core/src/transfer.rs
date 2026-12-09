@@ -1081,6 +1081,8 @@ impl Inner {
                                 })?;
                             // This try counts towards handing it to a holder (#162).
                             inner.outbox.missed(&entry.id);
+                            // Looked at now (a holder may take it), not on the next tick.
+                            inner.outbox.wake.notify_one();
                             if to.len() == 1 {
                                 inner.history.forget(task_id);
                             }

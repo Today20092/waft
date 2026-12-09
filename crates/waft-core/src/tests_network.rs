@@ -5753,6 +5753,72 @@ async fn with_no_willing_holder_an_unreachable_send_stays_queued() {
     }
 }
 
+/// A send queued while no holder was online goes to my holder as soon as it
+/// comes online, not after the wait between offers to holders (#416).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_queued_with_no_holder_online_goes_to_one_that_comes_online() {
+    // Ten minutes between offers: only the holder's return hands it on in time.
+    crate::outbox::TEST_HOLD_RETRY.set(Duration::from_secs(600));
+    let (a, h, r) = holder_and_offline_contact().await;
+    let (h_id, r_id) = (h.id(), r.id());
+    h.core.shutdown().await;
+    seen_offline(&a, &h_id).await;
+    let to = vec![Recipient::Contact { id: r_id }];
+    let file = a.file("later.txt", b"held later");
+    let sent = a.core.send(vec![file], to).await.unwrap();
+    assert_eq!(sent.queued.len(), 1);
+    // The Outbox looks while no holder is online.
+    quiet_for(Duration::from_secs(3)).await;
+    assert_eq!(a.core.outbox()[0].state, OutboxState::Queued);
+
+    let h = h.restart().await;
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
+        .await;
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A holder that wakes the device a held send is for, a stranger to it, tries
+/// it again within the couple of minutes it stays awake, not on its next
+/// tick (#416).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_tries_again_soon_after_waking_the_recipient() {
+    // No holder tick during the test: only the tries after the wake deliver.
+    crate::holding::TEST_HOLD_TICK.set(Duration::from_secs(600));
+    let (mut a, h) = paired().await;
+    holds(&h, false, true);
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    send_held(&mut a, &r_id, "woken.txt", b"woken").await;
+    // Its first try, while Romeo is off, has ended (a held dial: 10 s).
+    quiet_for(Duration::from_secs(11)).await;
+    // A contact's desktop learns no push ID; given here, as an own holder would.
+    let held = h.core.inner.held.list().remove(0);
+    (h.core.inner.held).set_push(&held.id, &r_id.0, ROMEO_PUSH.into());
+    h.core.inner.held.wake.notify_one();
+    let push = ROMEO_PUSH.to_string();
+    h.until(|_| h.platform.wakes.lock().unwrap().contains(&push))
+        .await;
+
+    // Woken, Romeo comes online; the holder doesn't hear of it, but tries.
+    let mut r = r.restart().await;
+    let offer = r.offered().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("woken.txt"), b"woken");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// My desktop turning holding on after my devices were shared still reaches my
 /// contacts: the device they know relays the change (found by hand, #128).
 #[tokio::test(flavor = "multi_thread")]

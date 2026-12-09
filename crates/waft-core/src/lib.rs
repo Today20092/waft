@@ -199,8 +199,12 @@ impl Core {
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
-        n0_future::task::spawn(outbox::run_delivery(weak.clone(), outbox::retry_tick()));
-        n0_future::task::spawn(holding::run_holding(weak.clone()));
+        n0_future::task::spawn(outbox::run_delivery(
+            weak.clone(),
+            outbox::retry_tick(),
+            outbox::hold_retry(),
+        ));
+        n0_future::task::spawn(holding::run_holding(weak.clone(), holding::hold_tick()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(localsend::run(weak.clone()));

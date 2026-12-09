@@ -9,7 +9,7 @@
 //!
 //! [`HeldStore`]: crate::held::HeldStore
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -36,8 +36,27 @@ const HOLD_TICK: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(60)
 };
-/// How often a held offer waiting for its answer checks whether to withdraw.
-const WITHDRAW_CHECK: Duration = Duration::from_secs(1);
+#[cfg(test)]
+thread_local! {
+    /// A test's own [`HOLD_TICK`] for the Cores it starts, as `TEST_RETRY_TICK`.
+    pub(crate) static TEST_HOLD_TICK: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(HOLD_TICK) };
+}
+
+/// The holding tick a Core starting now uses.
+pub(crate) fn hold_tick() -> Duration {
+    #[cfg(test)]
+    return TEST_HOLD_TICK.get();
+    #[cfg(not(test))]
+    HOLD_TICK
+}
+/// After a push wake, a held send is tried again this long after it, inside
+/// the couple of minutes the phone stays awake (ADR 0016), then as usual.
+const WAKE_FOLLOW_UPS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
 /// The holder's first wake of a held send's device, a minute after it took
 /// the send (the sender woke it just before), doubling to an hour.
 const WAKE_FIRST: Duration = if cfg!(test) {
@@ -369,8 +388,9 @@ impl Inner {
     /// came online.
     async fn withdraw_when(&self, held: &HeldSend, other: bool) -> Withdrawn {
         let target = ContactId(held.for_device.clone());
+        // Subscribed before the first look, so no change slips between.
+        let mut rx = self.events.subscribe();
         loop {
-            n0_future::time::sleep(WITHDRAW_CHECK).await;
             if self.held.header(&held.id, &held.for_device).is_none() {
                 if self.held.take_cancelled(&held.id, &held.for_device) {
                     return Withdrawn::Cancelled;
@@ -379,6 +399,16 @@ impl Inner {
             }
             if other && self.contacts.get(&target).is_some_and(|c| c.online) {
                 return Withdrawn::TargetBack;
+            }
+            // A cancel or delivery ends the record (`Held`); a return is `Contacts`.
+            loop {
+                match rx.recv().await {
+                    Ok(CoreEvent::Held(_) | CoreEvent::Contacts(_)) | Err(RecvError::Lagged(_)) => {
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Closed) => std::future::pending::<()>().await,
+                }
             }
         }
     }
@@ -465,18 +495,18 @@ impl Inner {
 
 /// The holder's loop: expiry, delivery when a recipient is reachable, and
 /// notices to senders.
-pub(crate) async fn run_holding(inner: Weak<Inner>) {
+pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
     let Some((mut rx, wake)) = inner
         .upgrade()
         .map(|i| (i.events.subscribe(), i.held.wake.clone()))
     else {
         return;
     };
-    let mut tick = n0_future::time::interval(HOLD_TICK);
+    let mut tick = n0_future::time::interval(hold_tick);
     let busy: Arc<Mutex<HashSet<String>>> = Arc::default();
     // When each key may be tried again after a failed try: its device coming
     // online skips the wait.
-    let retry = Arc::new(Mutex::new(Backoff::new(HOLD_TICK, HOLD_TICK)));
+    let retry = Arc::new(Mutex::new(Backoff::new(hold_tick, hold_tick)));
     // When each held send's device may be woken again (ADR 0013, "wake first,
     // then hold"); a failed offer wakes it once early.
     let wakes: Arc<Mutex<Backoff<String>>> =
@@ -484,24 +514,34 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
     let mut online: Vec<String> = Vec::new();
     // Holders that were full or refused a copy of a send, by its copy key.
     let skipped: Arc<Mutex<HashSet<(String, String)>>> = Arc::default();
+    // When each held send's device was last pushed awake, for the follow-ups.
+    let pushed: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
     loop {
-        tokio::select! {
+        // A retry that is due wakes the loop itself, not the next tick (#416).
+        let now = Instant::now();
+        let due = [lock(&retry).next_after(now), lock(&wakes).next_after(now)];
+        let due = due.into_iter().flatten().min();
+        let swept = tokio::select! {
             event = rx.recv() => match event {
-                Ok(CoreEvent::Contacts(_)) | Err(RecvError::Lagged(_)) => {}
+                Ok(CoreEvent::Contacts(_)) | Err(RecvError::Lagged(_)) => false,
                 Ok(_) => continue,
                 Err(RecvError::Closed) => return,
             },
-            _ = tick.tick() => {}
-            () = wake.notified() => {}
-        }
+            _ = tick.tick() => true,
+            () = wake.notified() => false,
+            () = n0_future::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => false,
+        };
         let Some(this) = inner.upgrade() else { return };
         if this.node.endpoint.is_closed() {
             return;
         }
-        // The first tick fires at once, so these also run at startup.
-        crate::transfer::store::sweep_partials(&this.node.inbox).await;
-        this.sweep_kept().await;
-        this.held.expire(crate::history::now_ms()).await;
+        // Only on ticks, off the delivery path; the first fires at once, so
+        // these also run at startup.
+        if swept {
+            crate::transfer::store::sweep_partials(&this.node.inbox).await;
+            this.sweep_kept().await;
+            this.held.expire(crate::history::now_ms()).await;
+        }
         let contacts = this.contacts.list();
         let online_now: Vec<String> = contacts
             .iter()
@@ -532,8 +572,13 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
                 this.held.set_standby(id, to, from, false);
             }
             let key = format!("deliver {} {}", held.id, held.for_device);
-            if !online.contains(&held.for_device) {
-                wake_held(&this, &wakes, &key, &held, now, false);
+            if !online.contains(&held.for_device)
+                && wake_held(&this, &wakes, &key, &held, now, false)
+            {
+                lock(&pushed).insert(key.clone(), now);
+                if !lock(&busy).contains(&key) {
+                    lock(&retry).wait_until(&key, now + WAKE_FOLLOW_UPS[0]);
+                }
             }
             // The device it is for, or another of the recipient's (decision 8).
             let device = this
@@ -578,6 +623,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
         }
         lock(&retry).retain(|key| jobs.iter().any(|(k, ..)| k == key));
         lock(&wakes).retain(|key| jobs.iter().any(|(k, ..)| k == key));
+        lock(&pushed).retain(|key, _| jobs.iter().any(|(k, ..)| k == key));
         for (key, device, job) in jobs {
             if offline(&device) || lock(&busy).contains(&key) {
                 continue;
@@ -598,21 +644,23 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
             }
             drop(retry_at);
             lock(&busy).insert(key.clone());
-            let (this, busy, retry, wake, wakes, skipped) = (
+            let (this, busy, retry, wake, wakes, skipped, pushed) = (
                 this.clone(),
                 busy.clone(),
                 retry.clone(),
                 wake.clone(),
                 wakes.clone(),
                 skipped.clone(),
+                pushed.clone(),
             );
             n0_future::task::spawn(async move {
                 let work = HoldWork::start(&this);
                 let done = match job {
                     Job::Deliver(held) => {
                         let done = this.deliver_held(held.clone()).await;
-                        if !done {
-                            wake_held(&this, &wakes, &key, &held, Instant::now(), true);
+                        let now = Instant::now();
+                        if !done && wake_held(&this, &wakes, &key, &held, now, true) {
+                            lock(&pushed).insert(key.clone(), now);
                         }
                         done
                     }
@@ -637,11 +685,15 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
                         }
                     }
                 };
+                let now = Instant::now();
+                // Pushed awake a moment ago: tried again soon, while it is awake.
+                let follow_up = (lock(&pushed).get(&key))
+                    .and_then(|at| WAKE_FOLLOW_UPS.iter().map(|d| *at + *d).find(|t| *t > now));
                 let mut retry = lock(&retry);
-                if done {
-                    retry.forget(&key);
-                } else {
-                    retry.failed(&key, Instant::now());
+                match follow_up {
+                    _ if done => retry.forget(&key),
+                    Some(at) => retry.wait_until(&key, at),
+                    None => retry.failed(&key, now),
                 }
                 drop(retry);
                 drop(work);
@@ -657,7 +709,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>) {
 
 /// Wakes the device `held` is for when its sender gave its push ID and the
 /// wait allows: first a minute after the send was taken, then doubling, and
-/// once early after a failed offer.
+/// once early after a failed offer. Says whether it woke it.
 fn wake_held(
     this: &Inner,
     wakes: &Mutex<Backoff<String>>,
@@ -665,9 +717,9 @@ fn wake_held(
     held: &HeldSend,
     now: Instant,
     failed_offer: bool,
-) {
+) -> bool {
     let Some(push) = this.held.push(&held.id, &held.for_device) else {
-        return;
+        return false;
     };
     let mut wakes = lock(wakes);
     let key = key.to_string();
@@ -677,7 +729,9 @@ fn wake_held(
         wakes.failed(&key, now);
         drop(wakes);
         this.platform.wake(push);
+        return true;
     }
+    false
 }
 
 enum Job {
