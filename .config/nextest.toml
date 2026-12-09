@@ -14,3 +14,8 @@ test-threads = 4
 # test stays visible without turning the run red. Fix it rather than raise this.
 retries = 2
 fail-fast = false
+
+# target/nextest/ci/junit.xml: scripts/flaky-issues.mjs files an issue for each
+# FLAKY test on main.
+[profile.ci.junit]
+path = "junit.xml"
