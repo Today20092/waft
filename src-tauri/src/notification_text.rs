@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use serde_json::Value;
-use waft_core::{CoreError, Notification};
+use waft_core::{CoreError, Holding, Notification};
 
 /// English: the fallback, and so far the only language.
 const EN: &str = include_str!("../../src/i18n/notify.en.json");
@@ -16,6 +16,13 @@ fn en() -> &'static Value {
 
 fn t(key: &str) -> String {
     en()[key].as_str().unwrap_or(key).to_owned()
+}
+
+/// `key`'s `one` or `other` form, with `{count}` filled in.
+fn plural(key: &str, count: usize) -> String {
+    let form = if count == 1 { "one" } else { "other" };
+    let message = en()[key][form].as_str().unwrap_or_default();
+    message.replace("{count}", &count.to_string())
 }
 
 fn capitalize(text: &str) -> String {
@@ -60,6 +67,26 @@ pub fn progress_title(sending: Option<bool>, name: Option<&str>) -> String {
     }
 }
 
+/// The tray's labels: open, quit.
+#[cfg_attr(mobile, allow(dead_code))]
+pub fn tray_actions() -> (String, String) {
+    (t("tray.open"), t("tray.quit"))
+}
+
+/// The tray's status line: what this desktop holds for others (ADR 0013), or
+/// that its folder is gone while holding is on. `None` when there's nothing to say.
+#[cfg_attr(mobile, allow(dead_code))]
+pub fn tray_status(holding: &Holding, holding_on: bool) -> Option<String> {
+    if holding.folder_missing && holding_on {
+        return Some(t("tray.folderMissing"));
+    }
+    if holding.items.is_empty() {
+        return None;
+    }
+    let size: u64 = holding.items.iter().map(|h| h.size).sum();
+    Some(plural("tray.holding", holding.items.len()).replace("{size}", &file_size(size)))
+}
+
 /// `12 MB of 40 MB`, in the units the app shows.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn progress_body(done: u64, total: u64) -> String {
@@ -87,12 +114,6 @@ fn file_size(bytes: u64) -> String {
 /// The title and body to show. Each message has at most one placeholder, so a
 /// peer's name is never read as another one.
 pub fn text(note: &Notification) -> (String, String) {
-    let en = en();
-    let plural = |key: &str, count: usize| {
-        let form = if count == 1 { "one" } else { "other" };
-        let message = en[key][form].as_str().unwrap_or_default();
-        message.replace("{count}", &count.to_string())
-    };
     let items = |count: u32| plural("notify.items", count as usize);
     match note {
         Notification::IncomingOffer { name, count, .. } => {
@@ -170,9 +191,45 @@ pub fn text(note: &Notification) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use waft_core::{CoreError, Notification, TransferId};
+    use waft_core::{CoreError, HeldFor, HeldSend, Holding, Notification, TransferId};
 
-    use super::{conflict_actions, offer_actions, text};
+    use super::{conflict_actions, offer_actions, text, tray_actions, tray_status};
+
+    #[test]
+    fn tray_says_what_is_held() {
+        let held = |size| HeldSend {
+            id: "h".into(),
+            from_device: "a".into(),
+            for_device: "b".into(),
+            size,
+            expires_at_ms: 0,
+            group: HeldFor::MyDevices,
+            copies: vec![],
+        };
+        let holding = |items: Vec<HeldSend>, folder_missing| Holding {
+            available: true,
+            items,
+            used_bytes: 0,
+            max_limit_bytes: None,
+            folder_missing,
+        };
+        assert_eq!(tray_actions(), ("Open Waft".into(), "Quit Waft".into()));
+        assert_eq!(tray_status(&holding(vec![], false), true), None);
+        assert_eq!(
+            tray_status(&holding(vec![held(25_165_824)], false), true).as_deref(),
+            Some("Holding 1 send (24 MB)")
+        );
+        assert_eq!(
+            tray_status(&holding(vec![held(100 << 20), held(40 << 20)], false), true).as_deref(),
+            Some("Holding 2 sends (140 MB)")
+        );
+        assert_eq!(
+            tray_status(&holding(vec![held(1)], true), true).as_deref(),
+            Some("Held folder unavailable")
+        );
+        // Holding off: a missing folder doesn't matter, and there's nothing held.
+        assert_eq!(tray_status(&holding(vec![], true), false), None);
+    }
 
     #[test]
     fn every_key_is_worded_from_the_ui_strings() {
