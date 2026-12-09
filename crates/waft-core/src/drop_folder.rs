@@ -574,6 +574,7 @@ mod watch {
     ) -> Option<Vec<(PathBuf, Option<Sent>)>> {
         let now = Instant::now();
         let waiting = &mut state.waiting;
+        let changing = &state.changing;
         let mut due = Vec::new();
         inner.drop_folders.pending_change(|pending| {
             let listed: HashSet<String> = (pending.iter())
@@ -596,7 +597,9 @@ mod watch {
                 });
             }
             waiting.retain(|path, w| {
-                let go = w.at <= now;
+                // Changing again since it settled (a write that paused): it
+                // goes once it settles again, not half-written.
+                let go = w.at <= now && !changing.contains_key(path);
                 if go {
                     due.push((path.clone(), w.before.take()));
                 }
