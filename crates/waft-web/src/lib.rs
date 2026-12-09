@@ -11,9 +11,9 @@ use js_sys::{Function, Promise};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_core::{
-    BoxFuture, ContactId, ContactKind, Core, CoreError, DeviceKind, Discoverability, FileSink,
-    ItemData, ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform, ReceiveSink,
-    Recipient, SendItem, SettingsPatch, Storage, TransferId,
+    BoxFuture, ContactId, ContactKind, Core, CoreError, CoreEvent, DeviceKind, Discoverability,
+    FileSink, ItemData, ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform,
+    ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -363,16 +363,19 @@ impl WaftCore {
     /// Calls `listener` with every `CoreEvent`.
     pub fn subscribe(&self, listener: Function) {
         let mut rx = self.core.subscribe();
+        let core = self.core.clone();
         wasm_bindgen_futures::spawn_local(async move {
             use tokio::sync::broadcast::error::RecvError;
+            let send = |event: &CoreEvent| {
+                if let Ok(value) = to_js(event) {
+                    let _ = listener.call1(&JsValue::NULL, &value);
+                }
+            };
             loop {
                 match rx.recv().await {
-                    Ok(event) => {
-                        if let Ok(value) = to_js(&event) {
-                            let _ = listener.call1(&JsValue::NULL, &value);
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => continue,
+                    Ok(event) => send(&event),
+                    // Skipped events may have changed state the page shows: send it whole.
+                    Err(RecvError::Lagged(_)) => core.snapshot().iter().for_each(send),
                     Err(RecvError::Closed) => break,
                 }
             }

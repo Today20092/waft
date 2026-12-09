@@ -18,11 +18,38 @@ export function createTauriClient(): WaftClient {
 			WaftClient,
 			'onEvent' | 'onExternalItems' | 'onExternalLink' | 'onUpdate'
 		>),
-		onEvent: (listener) =>
-			follow(events.coreUpdate, (payload) => listener(payload as CoreEvent)),
+		onEvent: onCoreUpdate,
 		onExternalItems: (listener) => follow(events.externalItems, listener),
 		onExternalLink: (listener) => follow(events.externalLink, listener),
 		onUpdate: (listener) => follow(events.updateChanged, listener),
+	}
+}
+
+const coreListeners = new Set<(event: CoreEvent) => void>()
+let stopCoreUpdates: (() => void) | undefined
+
+/**
+ * Every hook's `onEvent` shares one `core-update` IPC listener (like the wasm
+ * adapter), opened with the first and closed with the last.
+ */
+function onCoreUpdate(listener: (event: CoreEvent) => void) {
+	// A fresh function each time, so the same listener added twice is removed once per call.
+	const entry = (event: CoreEvent) => listener(event)
+	coreListeners.add(entry)
+	stopCoreUpdates ??= follow(events.coreUpdate, (payload) => {
+		// Kept apart: one throwing listener doesn't stop the rest.
+		for (const each of coreListeners) {
+			try {
+				each(payload as CoreEvent)
+			} catch (error) {
+				reportError(error)
+			}
+		}
+	})
+	return () => {
+		if (!coreListeners.delete(entry) || coreListeners.size) return
+		stopCoreUpdates?.()
+		stopCoreUpdates = undefined
 	}
 }
 

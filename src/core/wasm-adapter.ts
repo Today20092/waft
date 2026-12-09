@@ -101,17 +101,22 @@ export function createWasmClient(): Promise<WaftClient> {
 }
 
 async function startWasmClient(): Promise<WaftClient> {
-	const wasm = (await import(/* @vite-ignore */ MODULE_URL).catch(() => {
-		throw new Error(
-			'the browser core is missing. Run `pnpm build:wasm`, then reload.'
-		)
-	})) as WasmModule
-	await wasm.default()
-	const core = await wasm.WaftCore.start(await createBrowserHost()).catch(
-		(error: unknown) => {
-			throw asWaftError(error)
-		}
-	)
+	// The module downloads and compiles while IndexedDB opens and the secrets decrypt.
+	const [wasm, host] = await Promise.all([
+		(async () => {
+			const module = (await import(/* @vite-ignore */ MODULE_URL).catch(() => {
+				throw new Error(
+					'the browser core is missing. Run `pnpm build:wasm`, then reload.'
+				)
+			})) as WasmModule
+			await module.default()
+			return module
+		})(),
+		createBrowserHost(),
+	])
+	const core = await wasm.WaftCore.start(host).catch((error: unknown) => {
+		throw asWaftError(error)
+	})
 	const listeners = new Set<(event: CoreEvent) => void>()
 	core.subscribe((event) => {
 		// Kept apart like Tauri's: one throwing listener doesn't stop the rest.

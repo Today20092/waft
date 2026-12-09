@@ -302,8 +302,13 @@ const ADDR_WAIT: Duration = Duration::from_secs(20);
 /// This endpoint's address once it carries a route a peer can dial: a browser
 /// has none until its home relay connects, and a link without one can't be joined.
 pub(crate) async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr> {
-    let mut addrs = iroh::Watcher::stream(endpoint.watch_addr());
     let found = n0_future::time::timeout(ADDR_WAIT, async {
+        // A browser shows its relay URL while the WebSocket handshake still runs;
+        // only `online` says a peer dialing that relay will reach it.
+        if cfg!(target_family = "wasm") {
+            endpoint.online().await;
+        }
+        let mut addrs = iroh::Watcher::stream(endpoint.watch_addr());
         while let Some(addr) = addrs.next().await {
             if !addr.addrs.is_empty() {
                 return Some(addr);

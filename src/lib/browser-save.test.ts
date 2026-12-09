@@ -90,6 +90,42 @@ test('cancelling the save dialog aborts instead of downloading anyway', async ()
 	}
 })
 
+test('a lone file downloads as it is, unzipped', async () => {
+	vi.resetModules()
+	const downloads: { name: string; blob: Blob }[] = []
+	const blobs = new Map<string, Blob>()
+	vi.stubGlobal('document', {
+		createElement: () => {
+			const a = { href: '', download: '', click: () => {} }
+			a.click = () =>
+				downloads.push({ name: a.download, blob: blobs.get(a.href)! })
+			return a
+		},
+	})
+	vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+		const url = `blob:${blobs.size}`
+		blobs.set(url, blob as Blob)
+		return url
+	})
+	vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+	try {
+		const { createBrowserSink } = await import('./browser-save')
+		const sink = await createBrowserSink(undefined, 1)
+		await sink.open('Trip/a.txt')
+		await sink.write(bytes('hel'))
+		await sink.write(bytes('lo'))
+		await sink.close()
+		await sink.finish()
+		expect(downloads.map((d) => d.name)).toEqual(['a.txt'])
+		expect(
+			new TextDecoder().decode(await downloads[0]!.blob.arrayBuffer())
+		).toBe('hello')
+	} finally {
+		vi.unstubAllGlobals()
+		vi.restoreAllMocks()
+	}
+})
+
 test('a download of several files goes wholly into one zip, none into the save dialog', async () => {
 	vi.resetModules()
 	const picked: string[] = []

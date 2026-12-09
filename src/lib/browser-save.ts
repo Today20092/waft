@@ -307,7 +307,8 @@ function downloadSink(files: number): BrowserSink {
 			if (streamed) return streamed.write(chunk)
 			const file = current()
 			file.pending.push(chunk)
-			file.crc = crc32(chunk, file.crc)
+			// Only a zip needs the CRC; a lone file downloads as it is.
+			if (files !== 1) file.crc = crc32(chunk, file.crc)
 			file.size += chunk.length
 			if (file.pending.length >= FOLD_EVERY) fold(file)
 		},

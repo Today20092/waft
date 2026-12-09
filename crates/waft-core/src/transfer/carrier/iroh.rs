@@ -346,7 +346,14 @@ impl Inner {
             .spawn();
         // Never fail because no relay came online: the ticket then carries direct addresses.
         net::wait_for_relay(&endpoint).await;
-        let ticket = BlobTicket::new(endpoint.addr(), content.root, BlobFormat::HashSeq);
+        let addr = endpoint.addr();
+        // A browser has only its relay, and a ticket with no address can't be opened.
+        let addr = if addr.addrs.is_empty() || cfg!(target_family = "wasm") {
+            net::dialable_addr(&endpoint).await?
+        } else {
+            addr
+        };
+        let ticket = BlobTicket::new(addr, content.root, BlobFormat::HashSeq);
         let expires_at_ms = now_ms() + lifetime.as_millis() as u64;
         report.report(Step::LinkReady {
             url: format!("{LINK_PREFIX}{ticket}"),
@@ -659,8 +666,8 @@ impl Inner {
                             budget.take(len)?;
                             done += len;
                             let plain = match &mut dec {
-                                Some(dec) => dec.update(data)?,
-                                None => data.to_vec(),
+                                Some(dec) => std::borrow::Cow::Owned(dec.update(data)?),
+                                None => std::borrow::Cow::Borrowed(data),
                             };
                             skip_into(&mut chunk, &plain, &mut skip);
                             if chunk.len() >= SINK_CHUNK {
