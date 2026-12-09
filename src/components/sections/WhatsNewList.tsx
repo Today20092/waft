@@ -3,7 +3,7 @@ import type { ReleaseNotes } from '@/lib/release-notes'
 import { cn } from '@/lib/utils'
 
 /**
- * The "What's new" bullets of recent releases, newest first. The one this
+ * The "What's new" and "Fixes" bullets of recent releases, newest first. The one this
  * app runs leads at full strength; earlier ones step back, since they only
  * fill in what someone skipped.
  */
@@ -50,20 +50,34 @@ export function WhatsNewList({
 								})}
 							</time>
 						</div>
-						<ul
-							className={cn(
-								'flex list-disc flex-col gap-1.5 pl-5 text-sm marker:text-muted-foreground/60',
-								!mine && 'text-muted-foreground'
-							)}
-						>
-							{r.notes.map((n, i) => (
-								// biome-ignore lint/suspicious/noArrayIndexKey: a release may repeat a line, and the list never reorders.
-								<li key={i}>{n}</li>
-							))}
-						</ul>
+						<Bullets lines={r.notes} muted={!mine} />
+						{r.fixes.length > 0 && (
+							<>
+								<h4 className="mt-1 font-medium text-muted-foreground text-xs">
+									{t('whatsNew.fixes')}
+								</h4>
+								<Bullets lines={r.fixes} muted={!mine} />
+							</>
+						)}
 					</li>
 				)
 			})}
 		</ol>
+	)
+}
+
+function Bullets({ lines, muted }: { lines: string[]; muted: boolean }) {
+	return (
+		<ul
+			className={cn(
+				'flex list-disc flex-col gap-1.5 pl-5 text-sm marker:text-muted-foreground/60',
+				muted && 'text-muted-foreground'
+			)}
+		>
+			{lines.map((n, i) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: a release may repeat a line, and the list never reorders.
+				<li key={i}>{n}</li>
+			))}
+		</ul>
 	)
 }

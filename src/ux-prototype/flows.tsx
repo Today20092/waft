@@ -346,6 +346,10 @@ const releaseNotes: ReleaseNotes[] = [
 			'“Check now” in Settings → About looks for an update straight away.',
 			'The About and privacy links open in your browser, and a held send that was delivered now leaves the Outbox.',
 		],
+		fixes: [
+			'Received files stay safe if you cancel a save.',
+			'Cancelling a held send now always works.',
+		],
 	},
 	{
 		version: '0.10.0-rc.3',
@@ -357,6 +361,7 @@ const releaseNotes: ReleaseNotes[] = [
 			'Take files out of a send before you send it, and see time left while a send runs.',
 			'Your Waftling is now a 3D vinyl toy that acts out its mood.',
 		],
+		fixes: [],
 	},
 	{
 		version: '0.10.0-rc.2',
@@ -366,6 +371,7 @@ const releaseNotes: ReleaseNotes[] = [
 			'A new Devices map: your devices and contacts circle this one, closer when the link is faster. Tap one to see how it is connected and send to it.',
 			'See where a send is waiting: the map draws its route from the device keeping it to the person it is for, and you can cancel it there.',
 		],
+		fixes: [],
 	},
 ]
 const allReleases = (

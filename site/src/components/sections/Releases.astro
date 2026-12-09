@@ -27,8 +27,16 @@ const anchor = (version: string) => `v${version}`
 							</time>
 						</header>
 						<ul class="notes">
-							{r.notes.length > 0 ? r.notes.map((note) => <li>{note}</li>) : <li>Fixes and improvements.</li>}
+							{r.notes.length > 0 ? r.notes.map((note) => <li>{note}</li>) : r.fixes.length === 0 && <li>Fixes and improvements.</li>}
 						</ul>
+						{r.fixes.length > 0 && (
+							<>
+								<h3 class="fixes">Fixes</h3>
+								<ul class="notes">
+									{r.fixes.map((fix) => <li>{fix}</li>)}
+								</ul>
+							</>
+						)}
 						<a class="text-link" href={r.url}>
 							Downloads and full notes<span class="sr-only"> for {r.version}</span>
 							<Icon name="ArrowUpRight" />
@@ -181,6 +189,11 @@ const anchor = (version: string) => `v${version}`
 	.rel-head time {
 		flex-basis: 100%;
 		font-size: 0.9375rem;
+	}
+	.fixes {
+		margin-top: 1rem;
+		font-size: 0.9375rem;
+		font-weight: 600;
 	}
 	.notes {
 		margin: 1rem 0 1.25rem;

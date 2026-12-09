@@ -18,6 +18,7 @@ const releases = defineCollection({
 		date: z.coerce.date(),
 		prerelease: z.boolean(),
 		notes: z.array(z.string()),
+		fixes: z.array(z.string()),
 		downloads: z.partialRecord(
 			z.enum(['windows', 'macos', 'linux', 'android']),
 			z.url()
