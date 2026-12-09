@@ -101,3 +101,20 @@ Consequences:
 
 - A cancel still can't beat a delivery already under way (Two Generals): the row then says delivered.
 - A recipient who never opens Waft keeps the plain notification. A push that clears it could also hide another sender's waiting send, and the Worker allows one wake a minute per push ID, so there is none.
+
+## Addendum: custody of a held send (2026-12-09)
+
+A send that enters the Outbox should never be lost without a word: it ends only when the recipient proves they have it, or when the sender cancels it, the recipient declines it, or it goes Stale (#321). Three gaps broke that. The last copy's expiry closed the entry as "Expired: not delivered". "Delivered" was the holder's word alone. A file moved or deleted before a retry failed silently.
+
+- **Signed receipt:** a recipient signs `Receipt { by, sig }` with its device key over the held send's root and the device it was for (`waft/receipt/1`). It writes `Reply::Receipt` just before `Done`, to a holder that set `OfferMsg.receipt`. That includes a repeat offer it answers "done". The holder keeps the receipt in its notice and passes it on in `HeldEnded.receipt`.
+- **Straight to the sender too:** the recipient also queues `HeldEnded { outcome: Delivered, receipt }` to the sender in its own notice queue, which the holding loop sends whenever the sender is reachable. It does this only for senders whose profile says `receipts`. Receipts are idempotent: the sender settles on the first one that checks out, and answers `Done` to later ones without changing anything.
+- **Only a receipt closes it:** the sender closes a held entry as delivered only on a receipt signed by the device it was for, or by another device of the recipient that may collect it (decision 8). From a holder, "delivered" with no receipt, or with a bad one, counts only as "my copy is gone": the entry stays open. The exception is a recipient whose profile lacks `receipts` (an older version). Then the holder's word still closes the entry, and History marks the row `unverified` ("Delivered, the holder says").
+- **The last copy goes back to the queue:** a copy that expires, or that its holder drops or removes, leaves the entry. When it was the last copy, the entry goes back to `Queued` with a note ("The held copy expired, so it waits here again"). Its week's wait starts again, so it is held again or sent direct. It no longer closes as "Expired: not delivered" or "Not delivered: the holder removed it". Those outcomes stay only for older History rows.
+- **Missing files say so:** the Outbox keeps source paths, not copies. When a queued entry's files can't be read again because one was moved or deleted, the entry goes Stale with the note "The file was moved or deleted, so this can't be sent again", and isn't tried until the user keeps it.
+- **Compatibility:** `Profile.receipts`, `OfferMsg.receipt` and `HeldEnded.receipt` are optional and left out when unset. `Reply::Receipt` goes only to a holder that asked for it.
+
+Consequences:
+
+- An older holder doesn't ask for a receipt, so its "delivered" from a newer recipient doesn't close the entry; the recipient's own receipt does. If the entry went back to the queue first and the sender reaches the recipient before that receipt, the recipient gets the send twice. A second copy beats a lost send.
+- A holder that lies about delivery costs a second copy, never a lost send.
+- A recipient keeps a receipt for a sender that never comes back, as a holder keeps a notice.

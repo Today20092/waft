@@ -102,6 +102,7 @@ async function receiveFile(
 				peerName: null,
 				missed: [],
 				sendAgainTo: [],
+				unverified: false,
 			},
 		],
 	})

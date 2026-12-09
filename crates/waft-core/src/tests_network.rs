@@ -1337,6 +1337,7 @@ async fn raw_offer_stream(
         drop_folder: None,
         request: None,
         person: false,
+        receipt: false,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -3190,6 +3191,7 @@ fn profile(name: &str) -> wire::Profile {
         holds_contacts: false,
         holds_now: false,
         push: None,
+        receipts: false,
     }
 }
 
@@ -5079,7 +5081,7 @@ async fn a_sealed_send_passed_on_by_its_recipient_is_refused() {
         )
         .await;
     assert!(
-        matches!(outcome, Ok(crate::wire::HeldOutcome::Declined)),
+        matches!(outcome, Ok((crate::wire::HeldOutcome::Declined, None))),
         "Charlie took it"
     );
     assert!(!c.downloads_dir().join("secret.txt").exists());
@@ -5959,7 +5961,8 @@ async fn a_contacts_desktop_holds_my_send_for_anyone() {
 }
 
 /// A held send that is cancelled, dropped, expired, or whose recipient the
-/// holder removes is deleted, and its sender is told.
+/// holder removes is deleted, and its sender is told. Only a cancel ends it
+/// there: the others put it back in the sender's queue (#321).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
     let (mut b, h) = paired().await;
@@ -5989,24 +5992,239 @@ async fn a_held_send_ends_when_cancelled_dropped_expired_or_removed() {
     assert_eq!(row.outcome, TransferOutcome::Cancelled);
 
     // Dropped by the holder.
-    send_held(&mut a, &b_id, "two.txt", b"2").await;
+    let entry = send_held(&mut a, &b_id, "two.txt", b"2").await;
     let id = h.core.holding().await.items[0].id.clone();
     h.core.drop_held(id).await.unwrap();
-    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::HeldRemoved);
+    back_in_queue(&a, &entry).await;
+    a.core.cancel_outbox(&entry.id).unwrap();
+    h.until(held_here(0)).await;
 
     // Kept past its time.
-    send_held(&mut a, &b_id, "three.txt", b"3").await;
+    let entry = send_held(&mut a, &b_id, "three.txt", b"3").await;
     h.core.inner.held.expire(u64::MAX).await;
     h.until(held_here(0)).await;
-    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::HeldExpired);
-    assert_eq!(a.core.history()[0].route, Some(Route::Held));
+    back_in_queue(&a, &entry).await;
+    a.core.cancel_outbox(&entry.id).unwrap();
+    h.until(held_here(0)).await;
 
     // The phone leaves My devices: what the desktop held for it goes.
-    send_held(&mut a, &b_id, "four.txt", b"4").await;
+    let entry = send_held(&mut a, &b_id, "four.txt", b"4").await;
     h.core.set_contact_kind(&b_id, ContactKind::Person).unwrap();
     h.until(held_here(0)).await;
-    assert_eq!(held_ended(&a, &b_id).await, TransferOutcome::HeldRemoved);
+    back_in_queue(&a, &entry).await;
     for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Waits until `held`'s copy ended and the entry left that copy behind,
+/// still waiting in the Outbox with no History row (#321).
+async fn back_in_queue(a: &Device, held: &OutboxEntry) {
+    let OutboxState::Held { root, .. } = &held.state else {
+        panic!("held: {held:?}")
+    };
+    a.until(|core| {
+        (core.outbox().iter()).any(|e| {
+            e.id == held.id && !matches!(&e.state, OutboxState::Held { root: r, .. } if r == root)
+        })
+    })
+    .await;
+    let rows = a.core.history();
+    assert!(rows.iter().all(|r| r.id.0 != held.id.0), "{rows:?}");
+}
+
+/// Alpha with its own holder Bravo and Romeo, a Contact who is now off.
+async fn holder_and_offline_contact() -> (Device, Device, Device) {
+    let (mut a, h) = paired().await;
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    r.accept_from(&a_id);
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    (a, h, r)
+}
+
+/// The holder of `held` stops holding and its copy expires: the entry is
+/// back in Alpha's queue, saying why (#321).
+async fn expire_only_copy(a: &Device, h: &Device, held: &OutboxEntry) {
+    let h_id = h.id();
+    holds(h, false, false);
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| !c.holds))
+        .await;
+    h.core.inner.held.expire(u64::MAX).await;
+    back_in_queue(a, held).await;
+    let entry = a.core.outbox().remove(0);
+    assert_eq!(entry.state, OutboxState::Queued);
+    let note = entry.note.unwrap_or_default();
+    assert!(note.contains("expired"), "{note}");
+}
+
+/// The only holder's copy expires before the recipient is back, while the
+/// sender is online: the send goes back to the queue and arrives (#321).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_whose_only_held_copy_expires_is_queued_again_and_arrives() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let body = b"expired on the desktop, sent anyway";
+    let entry = send_held(&mut a, &r_id, "again.txt", body).await;
+    expire_only_copy(&a, &h, &entry).await;
+
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("again.txt"), body);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A held send queued again whose file was moved or deleted meanwhile says
+/// so, and isn't tried again until the user keeps it (#321).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_send_whose_file_is_gone_says_so_and_stops_trying() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let entry = send_held(&mut a, &r_id, "gone.txt", b"soon gone").await;
+    std::fs::remove_file(a.data_dir().join("gone.txt")).unwrap();
+    expire_only_copy(&a, &h, &entry).await;
+
+    // Romeo is back: the send would go direct, but its file is gone.
+    let r = r.restart().await;
+    a.until(|core| {
+        core.outbox()
+            .first()
+            .is_some_and(|e| e.state == OutboxState::Stale)
+    })
+    .await;
+    let note = a.core.outbox()[0].note.clone();
+    assert_eq!(note.as_deref(), Some(crate::outbox::FILES_GONE));
+    quiet_for(Duration::from_secs(3)).await;
+    assert_eq!(a.core.outbox()[0].state, OutboxState::Stale, "tried again");
+    assert_eq!(received(&r), 0);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A holder that says a send was delivered, without the recipient's signed
+/// receipt or with one it signed itself, doesn't close it: its word only
+/// says its copy is gone, so the send is held again (#321).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holders_word_without_the_recipients_receipt_leaves_the_send_open() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let (a_id, r_id) = (a.id(), r.id());
+    let alpha = crate::net::parse_id(&a_id.0).unwrap();
+    let mut entry = send_held(&mut a, &r_id, "open.txt", b"not yet").await;
+    let forged =
+        |root: &str| wire::Receipt::sign(h.core.inner.node.endpoint.secret_key(), root, &r_id.0);
+    for forge in [false, true] {
+        let OutboxState::Held { root, .. } = entry.state.clone() else {
+            unreachable!()
+        };
+        let said = wire::Request::HeldEnded {
+            root: root.clone(),
+            for_device: r_id.0.clone(),
+            outcome: wire::HeldOutcome::Delivered,
+            receipt: forge.then(|| forged(&root)),
+        };
+        let reply = h.core.inner.ask(alpha, &said).await.unwrap();
+        assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
+        back_in_queue(&a, &entry).await;
+        // The lying holder keeps its copy; drop it so Romeo gets one.
+        let which = crate::held::Which::For(&root, &r_id.0);
+        h.core.inner.held.end(which, None).await.unwrap();
+        // Held again, under a new root.
+        a.until(|core| {
+            (core.outbox().iter())
+                .any(|e| matches!(&e.state, OutboxState::Held { root: r, .. } if *r != root))
+        })
+        .await;
+        entry = a.core.outbox().remove(0);
+    }
+
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    assert_eq!(received(&r), 1);
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The recipient tells the sender its receipt itself: that closes the send
+/// when the holder's word never arrives, and the holder's late word, with
+/// the same receipt, changes nothing (#321).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recipients_own_receipt_closes_a_held_send_the_holder_never_reports() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let entry = send_held(&mut a, &r_id, "told.txt", b"told by Romeo").await;
+    let mute = &h.core.inner.mute_notices;
+    mute.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    assert!(!a.core.history()[0].unverified);
+    r.until(|core| core.inner.held.notices().is_empty()).await;
+    assert_eq!(
+        h.core.inner.held.notices().len(),
+        1,
+        "the holder's word waits"
+    );
+
+    mute.store(false, std::sync::atomic::Ordering::SeqCst);
+    h.core.inner.held.wake.notify_one();
+    h.until(|core| core.inner.held.notices().is_empty()).await;
+    let rows = a.core.history();
+    assert_eq!(rows.iter().filter(|row| row.id.0 == entry.id.0).count(), 1);
+    assert_eq!(rows[0].outcome, TransferOutcome::Completed);
+    assert!(a.core.outbox().is_empty());
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A recipient from before #321 signs no receipt: its holder's word still
+/// closes the send, marked as the holder's word.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_recipients_held_send_closes_on_the_holders_word_marked_unverified() {
+    let (mut a, h) = paired().await;
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
+        .await;
+    let mut r = Device::start("Romeo").await;
+    (r.core.inner.no_receipts).store(true, std::sync::atomic::Ordering::SeqCst);
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && !c.receipts))
+        .await;
+    r.accept_from(&a_id);
+    // Out of Alpha's reach, so Bravo delivers it.
+    let peer = crate::net::parse_id(&r_id.0).unwrap();
+    crate::platform::lock(&a.core.inner.cut_off).insert(peer);
+
+    send_unreachable(&mut a, &r_id, "old.txt", b"no receipt").await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    assert!(a.core.history()[0].unverified);
+    assert!(
+        r.core.inner.held.notices().is_empty(),
+        "it sends no receipt"
+    );
+    for d in [a, h, r] {
         d.core.shutdown().await;
     }
 }
@@ -6064,11 +6282,14 @@ async fn a_cancel_the_holder_missed_is_told_again_later() {
         true,
         TransferOutcome::Cancelled,
     );
+    // With the recipient's receipt, which the holder passes on (#321).
+    let receipt = wire::Receipt::sign(b.core.inner.node.endpoint.secret_key(), &root, &b_id.0);
     assert!(a.core.inner.settle_held(
         &holder.0,
         &root,
         &b_id.0,
-        crate::wire::HeldOutcome::Delivered
+        crate::wire::HeldOutcome::Delivered,
+        Some(receipt),
     ));
     let rows: Vec<_> = a
         .core
@@ -6625,6 +6846,32 @@ async fn phone_laptop_and_holder() -> (Device, Device, Device, Device) {
     seen_offline(&h, &laptop_id).await;
 
     (a, phone, h, laptop)
+}
+
+/// A holder that is one of the recipient's own devices can't sign the
+/// receipt itself: only the device that got the send can (#321).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recipients_own_holder_cannot_sign_its_receipt() {
+    let (mut a, phone, h, laptop) = phone_laptop_and_holder().await;
+    let (a_id, phone_id) = (a.id(), phone.id());
+    let entry = send_held(&mut a, &phone_id, "own.txt", b"not by the desk").await;
+    let OutboxState::Held { root, .. } = entry.state.clone() else {
+        unreachable!()
+    };
+    let me = h.core.inner.node.endpoint.secret_key();
+    let said = wire::Request::HeldEnded {
+        root: root.clone(),
+        for_device: phone_id.0.clone(),
+        outcome: wire::HeldOutcome::Delivered,
+        receipt: Some(wire::Receipt::sign(me, &root, &phone_id.0)),
+    };
+    let alpha = crate::net::parse_id(&a_id.0).unwrap();
+    let reply = h.core.inner.ask(alpha, &said).await.unwrap();
+    assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
+    back_in_queue(&a, &entry).await;
+    for d in [a, phone, h, laptop] {
+        d.core.shutdown().await;
+    }
 }
 
 /// A send held for my phone is offered to my laptop when the laptop comes on

@@ -1559,11 +1559,20 @@ impl Inner {
         // A held send kept twice (ADR 0013, decision 7) is taken once: a
         // repeat offer hears it is here, one during the receive "not now".
         let held_root = offer.held.then(|| offer.root.clone());
+        // A held send's receipt (#321), for a holder that reads one, signed
+        // for the device it was for.
+        let for_device = (offer.for_device.clone()).unwrap_or_else(|| self.node.device_id());
+        let receipt = (held_root.as_deref())
+            .and_then(|root| self.held_receipt(root, &for_device))
+            .filter(|_| offer.receipt);
         // Only the sender itself names its Drop folder, never a holder.
         let tag = offer.drop_folder.take().filter(|_| !offer.held);
         if let Some(root) = &held_root {
             let reply = match self.held.begin_receiving(root) {
-                Some(true) => Some(Reply::Done),
+                Some(true) => {
+                    write_receipt(&mut send, receipt.as_ref()).await;
+                    Some(Reply::Done)
+                }
                 Some(false) => Some(Reply::Failed {
                     reason: "busy".into(),
                 }),
@@ -1608,6 +1617,7 @@ impl Inner {
         {
             self.end_held_receive(held_root.as_deref(), got);
             let reply = if got {
+                write_receipt(&mut send, receipt.as_ref()).await;
                 Reply::Done
             } else {
                 Reply::Failed {
@@ -1683,7 +1693,13 @@ impl Inner {
             left.store(true, std::sync::atomic::Ordering::Relaxed);
         };
         let (held_at, same_at) = (held_root.as_deref(), same_key.as_deref());
+        // Who sealed a held send: they hear its receipt directly too.
+        let signer = opened
+            .as_ref()
+            .map(|o| o.sender)
+            .filter(|_| held_at.is_some());
         let (left, elsewhere, recv) = (&left, &elsewhere, &recv);
+        let for_device = &for_device;
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
             let asked_drop = approving.is_some();
             if let (Some(sink), Some(tag), Recipient::Contact { id }) = (&sink, approving, &from) {
@@ -1750,6 +1766,12 @@ impl Inner {
             if let Some(key) = same_at {
                 self.held.end_direct(key, end == End::Done);
             }
+            if end == End::Done
+                && let (Some(signer), Some(root)) = (signer, held_at)
+            {
+                write_receipt(&mut send, receipt.as_ref()).await;
+                self.receipt_to_sender(signer, root, for_device);
+            }
             let reply = match &end {
                 End::Done => Reply::Done,
                 // Fixed words: the error may name local paths or the user.
@@ -1771,6 +1793,23 @@ impl Inner {
             .await;
         self.end_held_receive(held_root.as_deref(), false);
         self.end_held_receive(same_key.as_deref(), false);
+    }
+
+    /// This device's receipt for the held send at `root` (#321).
+    fn held_receipt(&self, root: &str, for_device: &str) -> Option<wire::Receipt> {
+        let me = self.node.endpoint.secret_key();
+        (self.signs_receipts()).then(|| wire::Receipt::sign(me, root, for_device))
+    }
+
+    /// The sender of a held send this device got hears its receipt directly
+    /// too, the next time it is reachable, in case the holder's word never
+    /// arrives (#321). Older senders don't read one, so they get none.
+    fn receipt_to_sender(&self, sender: EndpointId, root: &str, for_device: &str) {
+        let to = sender.to_string();
+        let reads = (self.contacts.get(&ContactId(to.clone()))).is_some_and(|c| c.receipts);
+        if let Some(receipt) = self.held_receipt(root, for_device).filter(|_| reads) {
+            (self.held).queue_receipt(to, root.to_owned(), for_device.to_owned(), receipt);
+        }
     }
 
     fn end_held_receive(&self, root: Option<&str>, had: bool) {
@@ -2535,6 +2574,13 @@ enum Consent<'a> {
 }
 
 /// The device a Recipient names; `None` for a link or a Wormhole code.
+/// Writes a held send's receipt before its "done", when the holder reads one.
+async fn write_receipt(send: &mut SendStream, receipt: Option<&wire::Receipt>) {
+    if let Some(receipt) = receipt {
+        let _ = wire::write(send, &Reply::Receipt(receipt.clone())).await;
+    }
+}
+
 fn device_id(recipient: &Recipient) -> Option<&str> {
     match recipient {
         Recipient::Contact { id } => Some(&id.0),

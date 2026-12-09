@@ -36,6 +36,7 @@ const row = (
 	peerName: null,
 	missed: [],
 	sendAgainTo: [sam],
+	unverified: false,
 	...more,
 })
 
@@ -87,12 +88,15 @@ describe('History rows', () => {
 			row('held-yes', { kind: 'completed' }, 'held'),
 			row('held-late', { kind: 'heldExpired' }, 'held'),
 			row('held-gone', { kind: 'heldRemoved' }, 'held'),
+			row('held-word', { kind: 'completed' }, 'held', { unverified: true }),
 		])
 		expect(status('direct-no.txt')).toMatch(/Declined/)
 		expect(status('held-no.txt')).toMatch(/Declined/)
 		expect(status('held-yes.txt')).toMatch(/Delivered/)
 		expect(status('held-late.txt')).toMatch(/Expired: not delivered/)
 		expect(status('held-gone.txt')).toMatch(/Failed/)
+		// An older recipient signed no receipt: the holder's word (#321).
+		expect(status('held-word.txt')).toMatch(/Delivered, the holder says/)
 		// Each status is its own row's.
 		expect(status('held-yes.txt')).not.toMatch(/Failed|Declined|Expired/)
 	})

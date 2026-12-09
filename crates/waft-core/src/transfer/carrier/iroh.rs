@@ -109,6 +109,7 @@ impl Inner {
                 _ => None,
             },
             person: race.is_some(),
+            receipt: false,
         });
         wire::write(&mut send, &offer).await.map_err(gone)?;
         if !decided() {
@@ -946,8 +947,9 @@ impl Inner {
     }
 
     /// The holder offers a held send for `held_for` to its recipient and
-    /// follows it to the end; an error means try again later. A cancel from
-    /// its sender during the download stops the recipient.
+    /// follows it to the end, with the recipient's receipt when it is
+    /// delivered (#321); an error means try again later. A cancel from its
+    /// sender during the download stops the recipient.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn offer_held(
         &self,
@@ -958,7 +960,7 @@ impl Inner {
         held_for: &str,
         for_device: Option<String>,
         withdraw: impl Future<Output = Withdrawn>,
-    ) -> Result<HeldOutcome> {
+    ) -> Result<(HeldOutcome, Option<wire::Receipt>)> {
         let guests = self.node.guests.clone();
         guests.invite(root, peer);
         let _revoke = Defer(Some(move || guests.revoke(root, peer)));
@@ -976,6 +978,7 @@ impl Inner {
             drop_folder: None,
             request: None,
             person: false,
+            receipt: true,
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {
@@ -990,13 +993,21 @@ impl Inner {
                 return Err(CoreError::network("offer withdrawn"));
             }
         };
+        // It already has this send, from another holder (decision 7): its
+        // receipt, then "done".
+        let (answer, mut receipt) = match answer {
+            Reply::Receipt(r) => {
+                let next = wire::read(&mut recv).await.map_err(receiver_stopped)?;
+                (next, Some(r))
+            }
+            other => (other, None),
+        };
         match answer {
             Reply::Accepted => self.node.guests.refresh(root, peer),
             // shortcut: any refusal ends the held send, a busy receiver's too;
             // tell "no" apart from "not now" if that shows up.
-            Reply::Refused => return Ok(HeldOutcome::Declined),
-            // It already has this send, from another holder (decision 7).
-            Reply::Done => return Ok(HeldOutcome::Delivered),
+            Reply::Refused => return Ok((HeldOutcome::Declined, None)),
+            Reply::Done => return Ok((HeldOutcome::Delivered, receipt)),
             other => return Err(receiver_stopped(other)),
         }
         let mut wait = ANSWER_WAIT;
@@ -1025,9 +1036,10 @@ impl Inner {
             match read.map_err(receiver_stopped)? {
                 Reply::Progress { done } if done >= size => wait = SAVE_WAIT,
                 Reply::Progress { .. } => {}
-                Reply::Done => return Ok(HeldOutcome::Delivered),
+                Reply::Receipt(r) => receipt = Some(r),
+                Reply::Done => return Ok((HeldOutcome::Delivered, receipt)),
                 Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
-                    return Ok(HeldOutcome::Declined);
+                    return Ok((HeldOutcome::Declined, None));
                 }
                 other => return Err(receiver_stopped(other)),
             }

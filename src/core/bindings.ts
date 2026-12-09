@@ -616,6 +616,11 @@ export type HistoryEntry_Deserialize = {
 	 *  nobody did. `Core::resend` without recipients uses it too.
 	 */
 	sendAgainTo?: Recipient[],
+	/**
+	 *  A held send whose holder said it was delivered, to a recipient too
+	 *  old to sign a receipt (#321): the holder's word, not the recipient's.
+	 */
+	unverified?: boolean,
 };
 
 export type HistoryEntry_Serialize = {
@@ -650,6 +655,11 @@ export type HistoryEntry_Serialize = {
 	 *  nobody did. `Core::resend` without recipients uses it too.
 	 */
 	sendAgainTo: Recipient[],
+	/**
+	 *  A held send whose holder said it was delivered, to a recipient too
+	 *  old to sign a receipt (#321): the holder's word, not the recipient's.
+	 */
+	unverified: boolean,
 };
 
 /**  What the holder settings show. */

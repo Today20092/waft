@@ -290,6 +290,7 @@ mod tests {
             peer_name: None,
             missed: Vec::new(),
             send_again_to: Vec::new(),
+            unverified: false,
         }
     }
 

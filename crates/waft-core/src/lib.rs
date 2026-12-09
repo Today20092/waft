@@ -123,6 +123,12 @@ pub(crate) struct Inner {
     /// Tests: the holder's next "Done" to a hand-off is never sent.
     #[cfg(test)]
     lose_hold_done: std::sync::atomic::AtomicBool,
+    /// Tests: acts as a recipient from before #321, which signs no receipts.
+    #[cfg(test)]
+    no_receipts: std::sync::atomic::AtomicBool,
+    /// Tests: this holder's notices never reach their senders.
+    #[cfg(test)]
+    mute_notices: std::sync::atomic::AtomicBool,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
@@ -178,6 +184,10 @@ impl Core {
             cut_off: std::sync::Mutex::default(),
             #[cfg(test)]
             lose_hold_done: Default::default(),
+            #[cfg(test)]
+            no_receipts: Default::default(),
+            #[cfg(test)]
+            mute_notices: Default::default(),
             reservations: Default::default(),
             history,
             node,
@@ -734,6 +744,14 @@ impl Inner {
         }
     }
 
+    /// Whether this device signs a receipt for each held send it gets (#321).
+    pub(crate) fn signs_receipts(&self) -> bool {
+        #[cfg(test)]
+        return !self.no_receipts.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        true
+    }
+
     /// What this device tells other devices about itself.
     fn profile(&self) -> wire::Profile {
         let settings = self.settings.get();
@@ -747,6 +765,7 @@ impl Inner {
             holds_contacts: holder && settings.hold_for_contacts,
             holds_now: holder && settings.hold_for_my_devices && settings.hold_right_away,
             push: None,
+            receipts: self.signs_receipts(),
         }
     }
 
