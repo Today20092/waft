@@ -13,7 +13,8 @@
 //!   recipient device: one X25519 exchange per device with a fresh ephemeral
 //!   key, using the device's Ed25519 key in Montgomery form (as age does for
 //!   ssh-ed25519). The recipient checks the sender's signature, not whoever
-//!   served the bytes.
+//!   served the bytes, and that the signed header names it among the
+//!   recipients, so a recipient can't pass the send on as the sender's.
 
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
@@ -56,6 +57,10 @@ struct Body {
     root: Hash,
     key: ContentKey,
     files: Vec<(String, u64)>,
+    /// The devices it is sealed for. Headers sealed before it was added
+    /// leave it out, and are refused.
+    #[serde(default)]
+    recipients: Vec<EndpointId>,
     /// The plaintext collection's root, so a recipient asked for the same send
     /// directly can tell it is the same (ADR 0013, "take sends right away").
     /// Older senders leave it out.
@@ -138,10 +143,17 @@ pub(crate) fn seal(
         root,
         key: *key,
         files,
+        recipients: recipients.to_vec(),
         plain,
     })
     .map_err(|e| CoreError::invalid(e.to_string()))?;
-    let sig = sender.sign(&[SIGNED, &body].concat());
+    seal_body(sender, recipients, &body)
+}
+
+/// Signs `body` and seals it for each of `recipients`.
+fn seal_body(sender: &SecretKey, recipients: &[EndpointId], body: &[u8]) -> Result<Sealed> {
+    let me = sender.public();
+    let sig = sender.sign(&[SIGNED, body].concat());
     let header_key = random();
     let e = random();
     let eph = MontgomeryPoint::mul_base_clamped(e).to_bytes();
@@ -158,7 +170,7 @@ pub(crate) fn seal(
         .encrypt(
             &chunk_nonce(0, true),
             Payload {
-                msg: &[body.as_slice(), &sig.to_bytes()].concat(),
+                msg: &[body, &sig.to_bytes()].concat(),
                 aad: &[me.as_bytes().as_slice(), &eph].concat(),
             },
         )
@@ -191,17 +203,23 @@ impl Sealed {
     }
 }
 
-/// Opens a header sealed to `me`, checking the sender's signature.
-pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
+/// The header key from the slot wrapped for `me`.
+fn header_key(me: &SecretKey, sealed: &Sealed) -> Result<[u8; 32]> {
     let mine = me.public().as_verifying_key().to_montgomery();
     let shared = MontgomeryPoint(sealed.eph).mul_clamped(me.as_signing_key().to_scalar_bytes());
     let wrap = wrap(shared, &sealed.eph, &mine.to_bytes())?;
-    let header_key = sealed
+    sealed
         .slots
         .iter()
         .find_map(|slot| wrap.decrypt(&chunk_nonce(0, true), slot.as_slice()).ok())
-        .ok_or_else(sealed_wrong)?;
-    let header_key: [u8; 32] = header_key.try_into().map_err(|_| sealed_wrong())?;
+        .ok_or_else(sealed_wrong)?
+        .try_into()
+        .map_err(|_| sealed_wrong())
+}
+
+/// Opens a header sealed to `me`, checking the sender's signature.
+pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
+    let header_key = header_key(me, sealed)?;
     let plain = ChaCha20Poly1305::new(&header_key.into())
         .decrypt(
             &chunk_nonce(0, true),
@@ -225,6 +243,15 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
     if body.sender != sealed.sender {
         return Err(sealed_wrong());
     }
+    // A recipient could wrap the header key again for someone else.
+    if body.recipients.is_empty() {
+        return Err(CoreError::invalid(
+            "this send was sealed by an older version of Waft: ask the sender to send it again",
+        ));
+    }
+    if !body.recipients.contains(&me.public()) {
+        return Err(sealed_wrong());
+    }
     Ok(Opened {
         sender: body.sender,
         root: body.root,
@@ -232,6 +259,46 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
         files: body.files,
         plain: body.plain,
     })
+}
+
+/// What a dishonest recipient could do: wrap the header key it opened again
+/// for `to`, keeping the sender's signed header.
+#[cfg(test)]
+pub(crate) fn pass_on(me: &SecretKey, sealed: &Sealed, to: EndpointId) -> Sealed {
+    let header_key = header_key(me, sealed).unwrap();
+    let cipher = ChaCha20Poly1305::new(&header_key.into());
+    let aad = |eph: &[u8; 32]| [sealed.sender.as_bytes().as_slice(), eph].concat();
+    let signed = cipher
+        .decrypt(
+            &chunk_nonce(0, true),
+            Payload {
+                msg: &sealed.body,
+                aad: &aad(&sealed.eph),
+            },
+        )
+        .unwrap();
+    let e = random();
+    let eph = MontgomeryPoint::mul_base_clamped(e).to_bytes();
+    let theirs = to.as_verifying_key().to_montgomery();
+    let slot = wrap(theirs.mul_clamped(e), &eph, &theirs.to_bytes())
+        .unwrap()
+        .encrypt(&chunk_nonce(0, true), header_key.as_slice())
+        .unwrap();
+    let body = cipher
+        .encrypt(
+            &chunk_nonce(0, true),
+            Payload {
+                msg: &signed,
+                aad: &aad(&eph),
+            },
+        )
+        .unwrap();
+    Sealed {
+        sender: sealed.sender,
+        eph,
+        slots: vec![slot],
+        body,
+    }
 }
 
 /// Encrypts one file as it streams. A full chunk waits until more follows,
@@ -467,6 +534,25 @@ mod tests {
         let mut claimed = sealed.clone();
         claimed.sender = SecretKey::generate().public();
         assert!(open(&phone, &claimed).is_err(), "another sender");
+        // Bravo wraps the header key again for Charlie: the signed header
+        // doesn't name Charlie.
+        let charlie = SecretKey::generate();
+        assert!(open(&charlie, &pass_on(&phone, &sealed, charlie.public())).is_err());
+        assert!(open(&phone, &pass_on(&phone, &sealed, phone.public())).is_ok());
+        // Sealed before headers named their recipients: refused, and said so.
+        let mut old = serde_json::to_value(Body {
+            sender: sender.public(),
+            root: Hash::new(b"x"),
+            key: new_key(),
+            files: files(),
+            recipients: vec![phone.public()],
+            plain: None,
+        })
+        .unwrap();
+        old.as_object_mut().unwrap().remove("recipients");
+        let old = seal_body(&sender, &[phone.public()], old.to_string().as_bytes()).unwrap();
+        let err = open(&phone, &old).unwrap_err().to_string();
+        assert!(err.contains("older version"), "{err}");
         // A low-order ephemeral key gives no shared secret.
         let mut zero = sealed;
         zero.eph = [0; 32];
