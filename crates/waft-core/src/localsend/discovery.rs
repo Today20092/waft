@@ -61,7 +61,7 @@ impl Inner {
             return;
         };
         if !super::is_local(from)
-            || info.fingerprint.is_empty()
+            || !info.has_fingerprint()
             || info
                 .fingerprint
                 .eq_ignore_ascii_case(&self.localsend.identity.fingerprint)

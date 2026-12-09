@@ -41,7 +41,15 @@ async fn raw_post(
     path: &str,
     body: &[u8],
 ) -> (u16, Vec<u8>) {
-    let config = client.client_config(server).unwrap();
+    raw_post_with(client.client_config(server).unwrap(), port, path, body).await
+}
+
+async fn raw_post_with(
+    config: std::sync::Arc<rustls::ClientConfig>,
+    port: u16,
+    path: &str,
+    body: &[u8],
+) -> (u16, Vec<u8>) {
     let tcp = TcpStream::connect((LOCALHOST, port)).await.unwrap();
     let name = rustls::pki_types::ServerName::IpAddress(LOCALHOST.into());
     let mut tls = tokio_rustls::TlsConnector::from(config)
@@ -554,4 +562,64 @@ async fn an_upload_the_receiver_stops_reading_fails_and_closes() {
     })
     .await
     .expect("the connection closes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_fingerprints_and_names_are_refused() {
+    let (c, port) = visible("Charlie").await;
+    let anonymous = Identity::anonymous_client_config(&fingerprint(&c));
+    let post = |path: &'static str, body: Value| {
+        let config = anonymous.clone();
+        async move {
+            raw_post_with(config, port, path, body.to_string().as_bytes())
+                .await
+                .0
+        }
+    };
+    let register = "/api/localsend/v2/register";
+    let prepare = "/api/localsend/v2/prepare-upload";
+    let with_fingerprint = |fingerprint: String| {
+        let mut info = sender_info();
+        info["fingerprint"] = fingerprint.into();
+        info
+    };
+    let file = |name: String| json!({ "f": { "id": "f", "fileName": name, "size": 1, "fileType": "text/plain" } });
+
+    // A body's fingerprint must be a SHA-256 in hex, not megabytes of anything.
+    for bad in ["x".repeat(64), "A".repeat(4096), String::new()] {
+        assert_eq!(post(register, with_fingerprint(bad.clone())).await, 400);
+        let offer = json!({ "info": with_fingerprint(bad), "files": file("a.txt".into()) });
+        assert_eq!(post(prepare, offer).await, 400);
+    }
+    let good = "AB".repeat(32);
+    assert_eq!(post(register, with_fingerprint(good.clone())).await, 200);
+    assert!(
+        c.core
+            .nearby()
+            .iter()
+            .any(|d| d.id == format!("localsend:{good}"))
+    );
+    // Announcements too.
+    let mut heard = with_fingerprint("C".repeat(65));
+    heard["announce"] = false.into();
+    c.core
+        .inner
+        .localsend_heard(heard.to_string().as_bytes(), LOCALHOST);
+    assert!(c.core.nearby().iter().all(|d| !d.id.contains("CCCC")));
+
+    // A name part over 255 bytes, or a whole name over 4 KiB.
+    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let part = "x".repeat(255);
+    for name in [format!("{part}x"), vec![part.as_str(); 17].join("/")] {
+        let offer = json!({ "info": sender_info(), "files": file(name) });
+        let (status, _) = raw_post(
+            &phone,
+            &fingerprint(&c),
+            port,
+            prepare,
+            offer.to_string().as_bytes(),
+        )
+        .await;
+        assert_eq!(status, 400);
+    }
 }

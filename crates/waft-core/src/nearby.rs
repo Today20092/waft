@@ -74,9 +74,14 @@ pub(crate) struct Nearby {
     asked: Mutex<HashMap<String, Option<String>>>,
     /// Lookups running now, so a burst of announcements dials once.
     asking: Mutex<HashSet<String>>,
-    /// How to reach each listed LocalSend device, and when it was last heard.
+    /// How to reach each listed LocalSend device, and when it was last heard;
+    /// `true` once the device proved its fingerprint.
     #[cfg(not(target_family = "wasm"))]
-    localsend: Mutex<HashMap<String, (crate::localsend::Peer, std::time::Instant)>>,
+    localsend: Mutex<HashMap<String, (crate::localsend::Peer, std::time::Instant, bool)>>,
+    /// Proven LocalSend devices forgotten for being quiet: only a proven
+    /// message lists them again, so a claim can't take over their entry.
+    #[cfg(not(target_family = "wasm"))]
+    proven_gone: Mutex<HashSet<String>>,
 }
 
 impl Nearby {
@@ -89,6 +94,8 @@ impl Nearby {
             asking: Mutex::new(HashSet::new()),
             #[cfg(not(target_family = "wasm"))]
             localsend: Mutex::new(HashMap::new()),
+            #[cfg(not(target_family = "wasm"))]
+            proven_gone: Mutex::new(HashSet::new()),
         }
     }
 
@@ -195,6 +202,7 @@ impl Inner {
             self.nearby.edit(Vec::clear);
             lock(&self.nearby.asked).clear();
             lock(&self.nearby.localsend).clear();
+            lock(&self.nearby.proven_gone).clear();
             // LocalSend opens a LAN port and accepts strangers' offers: only for everyone.
             self.localsend
                 .set_enabled(value == Discoverability::Everyone);
@@ -378,7 +386,10 @@ impl Nearby {
             info.fingerprint.to_ascii_uppercase()
         );
         let peer = crate::localsend::Peer::of(info, ip);
-        if !proven && let Some((known, seen)) = lock(&self.localsend).get_mut(&id) {
+        if !proven && lock(&self.proven_gone).contains(&id) {
+            return format!("{LOCALSEND_PREFIX}unverified@{ip}");
+        }
+        if !proven && let Some((known, seen, _)) = lock(&self.localsend).get_mut(&id) {
             if *known == peer {
                 *seen = std::time::Instant::now();
                 return id;
@@ -422,14 +433,20 @@ impl Nearby {
             }
         });
         if listed {
-            lock(&self.localsend).insert(id.clone(), (peer, std::time::Instant::now()));
+            lock(&self.proven_gone).remove(&id);
+            let mut peers = lock(&self.localsend);
+            let was_proven = peers.get(&id).is_some_and(|(_, _, p)| *p);
+            peers.insert(
+                id.clone(),
+                (peer, std::time::Instant::now(), proven || was_proven),
+            );
         }
         id
     }
 
     /// How to reach a listed LocalSend device.
     pub(crate) fn localsend_peer(&self, id: &str) -> Option<crate::localsend::Peer> {
-        lock(&self.localsend).get(id).map(|(peer, _)| peer.clone())
+        lock(&self.localsend).get(id).map(|(peer, ..)| peer.clone())
     }
 
     /// Drops LocalSend devices not heard from for `after`.
@@ -438,11 +455,19 @@ impl Nearby {
             let mut peers = lock(&self.localsend);
             let gone: Vec<_> = peers
                 .iter()
-                .filter(|(_, (_, seen))| seen.elapsed() > after)
+                .filter(|(_, (_, seen, _))| seen.elapsed() > after)
                 .map(|(id, _)| id.clone())
                 .collect();
+            let mut proven_gone = lock(&self.proven_gone);
             for id in &gone {
-                peers.remove(id);
+                if let Some((_, _, true)) = peers.remove(id) {
+                    if proven_gone.len() >= MAX_ASKED {
+                        // shortcut: forget them all rather than track age;
+                        // only after 256 proven devices have gone quiet.
+                        proven_gone.clear();
+                    }
+                    proven_gone.insert(id.clone());
+                }
             }
             gone
         };
@@ -564,5 +589,40 @@ mod tests {
         nearby.saw_localsend(&info("Alice's phone", 3, "https"), mallory, true);
         assert_eq!(addr(&nearby), Some("192.168.1.66:3".parse().unwrap()));
         assert_eq!(nearby.list()[0].name, "Alice's phone");
+
+        // Once forgotten for being quiet, a claim still can't take its entry.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        nearby.forget_quiet_localsend(std::time::Duration::ZERO);
+        assert!(nearby.list().is_empty());
+        let id = nearby.saw_localsend(&info("Mallory", 2, "https"), mallory, false);
+        assert_eq!(id, "localsend:unverified@192.168.1.66");
+        assert!(nearby.list().is_empty() && addr(&nearby).is_none());
+        // Proving it again lists it.
+        nearby.saw_localsend(&info("Alice", 1, "https"), alice, true);
+        assert_eq!(addr(&nearby), Some("192.168.1.5:1".parse().unwrap()));
+        assert_eq!(nearby.list()[0].name, "Alice");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_forgotten_unproven_device_can_be_claimed_again() {
+        let nearby = Nearby::new(EventBus::new());
+        let info = crate::localsend::Info {
+            alias: "Bob".into(),
+            version: "2.1".into(),
+            device_model: None,
+            device_type: None,
+            fingerprint: "cd".into(),
+            port: Some(1),
+            protocol: Some("https".into()),
+            download: false,
+            announce: None,
+        };
+        let ip = "192.168.1.7".parse().unwrap();
+        nearby.saw_localsend(&info, ip, false);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        nearby.forget_quiet_localsend(std::time::Duration::ZERO);
+        assert_eq!(nearby.saw_localsend(&info, ip, false), "localsend:CD");
+        assert_eq!(nearby.list().len(), 1);
     }
 }

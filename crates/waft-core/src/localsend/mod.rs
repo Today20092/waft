@@ -67,6 +67,14 @@ pub(crate) struct Peer {
     pub fingerprint: String,
 }
 
+impl Info {
+    /// Whether the fingerprint is a SHA-256 in hex. Anything else (empty, or
+    /// megabytes long) is refused: it becomes a Nearby id.
+    pub(crate) fn has_fingerprint(&self) -> bool {
+        self.fingerprint.len() == 64 && self.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
 impl Peer {
     pub(crate) fn of(info: &Info, ip: IpAddr) -> Self {
         Self {
