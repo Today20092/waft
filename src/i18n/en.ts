@@ -695,6 +695,7 @@ export const en = {
 		'What changed in this version and the ones before',
 	'whatsNew.youHaveThis': 'You have this',
 	'whatsNew.preview': 'Preview',
+	'whatsNew.fixes': 'Fixes',
 	'whatsNew.allReleases': 'All releases on usewaft.app',
 	'whatsNew.couldNotLoad':
 		"Couldn't load what's new. Check your connection and try again.",

@@ -1,5 +1,5 @@
-// Release notes for people: the "- " bullets under a "## What's new" heading in a
-// GitHub release body; the rest is for developers. The app's What's new sheet and
+// Release notes for people: the "- " bullets under the "## What's new" and "## Fixes"
+// headings in a GitHub release body; the rest is for developers. The app's What's new sheet and
 // usewaft.app/whats-new both read them through here. No app imports, so the site's
 // `node --test` can load this file too.
 
@@ -16,22 +16,25 @@ export interface ReleaseNotes {
 	date: Date
 	prerelease: boolean
 	notes: string[]
+	fixes: string[]
 }
 
 const RELEASES_API = 'https://api.github.com/repos/Today20092/waft/releases'
 
-export function parseNotes(body: string): string[] {
-	const section =
-		body.split(/^## /m).find((part) => /^What.s new\b/i.test(part)) ?? ''
+function bullets(body: string, heading: RegExp): string[] {
+	const section = body.split(/^## /m).find((part) => heading.test(part)) ?? ''
 	return section
 		.split(/\r?\n/)
 		.filter((line) => line.startsWith('- '))
 		.map((line) => line.slice(2).trim())
 }
 
+export const parseNotes = (body: string) => bullets(body, /^What.s new\b/i)
+export const parseFixes = (body: string) => bullets(body, /^Fixes\b/i)
+
 /**
  * The releases worth showing someone on `current`, newest first: previews only
- * to someone already on one, and only releases that say what's new.
+ * to someone already on one, and only releases that say what changed.
  */
 export function pickReleases(
 	releases: GitHubReleaseNotes[],
@@ -46,8 +49,9 @@ export function pickReleases(
 			date: new Date(r.published_at as string),
 			prerelease: r.prerelease,
 			notes: parseNotes(r.body ?? ''),
+			fixes: parseFixes(r.body ?? ''),
 		}))
-		.filter((r) => r.notes.length > 0)
+		.filter((r) => r.notes.length > 0 || r.fixes.length > 0)
 		.slice(0, limit)
 }
 

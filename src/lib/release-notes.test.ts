@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseNotes, pickReleases } from './release-notes'
+import { parseFixes, parseNotes, pickReleases } from './release-notes'
 
 const release = (tag: string, prerelease: boolean, notes = ['A thing.']) => ({
 	tag_name: tag,
@@ -20,6 +20,13 @@ describe('parseNotes', () => {
 
 	it('a release without the heading has no notes', () => {
 		expect(parseNotes("## What's Changed\n* fix: a thing")).toEqual([])
+	})
+
+	it('reads fixes from their own section', () => {
+		const body =
+			"## What's new\n\n- Faces.\n\n## Fixes\n\n- Saves stay safe.\n\n## Signing\n- Unsigned."
+		expect(parseNotes(body)).toEqual(['Faces.'])
+		expect(parseFixes(body)).toEqual(['Saves stay safe.'])
 	})
 })
 
@@ -57,6 +64,19 @@ describe('pickReleases', () => {
 			'0.9.0'
 		)
 		expect(picked.map((r) => r.version)).toEqual(['0.9.0'])
+	})
+
+	it('keeps a release that has only fixes', () => {
+		const picked = pickReleases(
+			[
+				{
+					...release('v0.9.1', false, []),
+					body: '## Fixes\n- Saves stay safe.',
+				},
+			],
+			'0.9.1'
+		)
+		expect(picked[0].fixes).toEqual(['Saves stay safe.'])
 	})
 
 	it('keeps at most five', () => {

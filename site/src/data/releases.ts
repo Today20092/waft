@@ -1,13 +1,13 @@
 // Releases come from GitHub: once when the site builds (the `releases` content collection in
 // src/content.config.ts) and again in the browser, so download links follow a new release
-// before the next deploy. A release's user-facing notes are the "- " bullets under a
-// "## What's new" heading in its body; the rest is for developers. No astro: imports here,
+// before the next deploy. A release's user-facing notes are the "- " bullets under its
+// "## What's new" and "## Fixes" headings; the rest is for developers. No astro: imports here,
 // so `node --test` and client scripts can use this file too.
-import { parseNotes } from '../../../src/lib/release-notes.ts'
+import { parseFixes, parseNotes } from '../../../src/lib/release-notes.ts'
 import { site } from './site.ts'
 
 // The app's What's new sheet reads release notes with the same parser.
-export { parseNotes }
+export { parseFixes, parseNotes }
 
 export type Platform = 'windows' | 'macos' | 'linux' | 'android'
 
@@ -25,6 +25,7 @@ export interface Release {
 	date: Date
 	prerelease: boolean
 	notes: string[]
+	fixes: string[]
 	/** Direct file URL per platform; missing when the release has no such file. */
 	downloads: Partial<Record<Platform, string>>
 }
@@ -76,6 +77,7 @@ export async function fetchReleases(token?: string): Promise<Release[]> {
 			date: new Date(r.published_at as string),
 			prerelease: r.prerelease,
 			notes: parseNotes(r.body ?? ''),
+			fixes: parseFixes(r.body ?? ''),
 			downloads: downloadsOf(r.assets),
 		}))
 }

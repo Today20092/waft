@@ -15,7 +15,7 @@ Another thread may be releasing already. First run `gh release list --limit 5` a
    - builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions), the Android APK and AAB, and the macOS and Linux packages (`package.yml`, which CI runs too: a universal .dmg, an AppImage and a .deb, each launched by `scripts/smoke-*.sh`);
    - tags the commit it built as `v<version>` and pushes the tag;
    - opens a draft release with the files and generated notes.
-3. Check the draft. Add a `## What's new` section at the top with 2–4 `- ` bullets written for users (usewaft.app/whats-new shows only those).
+3. Check the draft. Add a `## What's new` section at the top with 2–4 `- ` bullets written for users (usewaft.app/whats-new shows only those). Below it, add `## Fixes` with 3–5 bullets for fixes a user would notice; leave refactors, tests and CI to the generated notes. The site and the app's What's new sheet show both sections.
 4. Publish it, then deploy the site so the page picks it up: from a worktree at an up-to-date `origin/main`, with `WASM_BINDGEN` set (AGENTS.md, Build and test) and Wrangler logged in (`pnpm -C site exec wrangler whoami`), run `pnpm -C site deploy`. It builds the web app for `/receive` first, then the site, then uploads both.
 
 If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v<version>`) and run it again.
