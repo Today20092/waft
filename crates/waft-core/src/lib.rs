@@ -227,9 +227,27 @@ impl Core {
         std::marker::PhantomData
     }
 
-    /// Every [`CoreEvent`] from now on. A subscriber that falls behind skips ahead.
+    /// Every [`CoreEvent`] from now on. A subscriber that falls behind skips ahead,
+    /// and catches up by passing on [`Core::snapshot`].
     pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
         self.inner.events.subscribe()
+    }
+
+    /// The current state as the events that carry it whole, for a subscriber
+    /// that lagged and missed some.
+    pub fn snapshot(&self) -> Vec<CoreEvent> {
+        vec![
+            CoreEvent::Settings(self.settings()),
+            CoreEvent::Contacts(self.contacts()),
+            CoreEvent::Transfers(self.transfers()),
+            CoreEvent::Questions(self.questions()),
+            CoreEvent::Outbox(self.outbox()),
+            CoreEvent::Nearby(self.nearby()),
+            CoreEvent::NearbyUnavailable(self.nearby_unavailable()),
+            CoreEvent::DropFolders(self.drop_folders()),
+            CoreEvent::DropFolderPending(self.drop_folder_pending()),
+            CoreEvent::History(self.history()),
+        ]
     }
 
     pub fn my_device(&self) -> MyDevice {

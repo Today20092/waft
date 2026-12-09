@@ -8507,3 +8507,28 @@ mod memory_transport {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lagged_subscriber_catches_up_from_the_snapshot() {
+    let a = Device::start("A").await;
+    let mut events = a.core.subscribe();
+    // More changes than the channel holds, so the subscriber misses the early ones.
+    for n in 0..300 {
+        a.core
+            .patch_settings(SettingsPatch {
+                device_name: Some(format!("Name {n}")),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    assert!(matches!(
+        events.recv().await,
+        Err(broadcast::error::RecvError::Lagged(_))
+    ));
+    let snapshot = a.core.snapshot();
+    assert!(snapshot.contains(&CoreEvent::Settings(a.core.settings())));
+    assert!(snapshot.contains(&CoreEvent::Contacts(a.core.contacts())));
+    assert!(snapshot.contains(&CoreEvent::Transfers(a.core.transfers())));
+    assert!(snapshot.contains(&CoreEvent::Questions(a.core.questions())));
+    assert_eq!(a.core.settings().device_name, "Name 299");
+}

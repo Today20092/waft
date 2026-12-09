@@ -1,6 +1,6 @@
 import { LinkIcon, QrCodeIcon, WifiHighIcon } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
 	Drawer,
@@ -55,8 +55,18 @@ export function AddContactSheet({
 	const contacts = useContacts().data
 	const devices = contacts ?? []
 	const [invite, setInvite] = useState<InviteLink | null>(null)
+	// Why the last invite failed (a browser waits for its relay and can time out); null while one is on its way.
+	const [inviteError, setInviteError] = useState<string | null>(null)
 	// Set when a fallback button opened a tab, so its focus doesn't vanish.
 	const [focusTab, setFocusTab] = useState(false)
+
+	const makeInvite = useCallback(() => {
+		setInviteError(null)
+		client.createInviteLink().then(setInvite, (e) => {
+			setInvite(null)
+			setInviteError(errorMessage(e))
+		})
+	}, [client])
 
 	// Joining needs the host window open; open it while the sheet is up.
 	useEffect(() => {
@@ -66,18 +76,18 @@ export function AddContactSheet({
 			return
 		}
 		// The invite link is the QR code; its short code is for typing in person.
-		client.createInviteLink().then(setInvite, () => setInvite(null))
-	}, [open, client])
+		makeInvite()
+	}, [open, makeInvite])
 
 	// A code works for 10 minutes; swap in a fresh one before the shown one stops working.
 	useEffect(() => {
 		if (!open || !invite?.expiresAtMs) return
 		const timer = setTimeout(
-			() => client.createInviteLink().then(setInvite, () => setInvite(null)),
+			makeInvite,
 			Math.max(invite.expiresAtMs - Date.now() - 5_000, 0)
 		)
 		return () => clearTimeout(timer)
-	}, [open, invite, client])
+	}, [open, invite, makeInvite])
 
 	// A device that appears while the sheet is open is the one just added. The
 	// snapshot waits for the list to load, or every loaded contact would look new
@@ -135,8 +145,20 @@ export function AddContactSheet({
 						</p>
 					</section>
 				</>
+			) : inviteError ? (
+				<StatusNotice
+					tone="warning"
+					title={t('contacts.add.noCode')}
+					action={
+						<Button size="sm" variant="outline" onClick={makeInvite}>
+							{t('contacts.add.retryCode')}
+						</Button>
+					}
+				>
+					{inviteError}
+				</StatusNotice>
 			) : (
-				<StatusNotice tone="warning" title={t('contacts.add.noCode')} />
+				<Waiting title={t('contacts.add.makingCode')} />
 			)}
 			<InviteField
 				onPair={pairWith}
