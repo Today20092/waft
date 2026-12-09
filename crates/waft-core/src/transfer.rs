@@ -100,6 +100,8 @@ const PUSH_IDLE: Duration = Duration::from_secs(60);
 /// Caps on a share's metadata: 32 768 files, 4 MiB of names.
 const MAX_LISTING: u64 = 32 * 32 * 1024;
 const MAX_META: u64 = 4 << 20;
+/// A receive this big is tagged to resume after a cut or a restart.
+const RESUME_FROM: u64 = 1 << 20;
 
 /// Identifies one transfer for its whole life, in events and in History.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -2089,7 +2091,11 @@ impl Inner {
             .transfers
             .run_leg(id, &from, |report| async move {
                 let work = async {
-                    partial.keep(store).await?;
+                    // A small receive isn't worth resuming: the listing's temp
+                    // tag keeps it, and no tag write commits the store.
+                    if fetch.total >= RESUME_FROM {
+                        partial.keep(store).await?;
+                    }
                     let mut files = self.collection_files(root).await?;
                     let key = fetch.opened.as_ref().map(|o| o.key);
                     if let Some(opened) = &fetch.opened {
@@ -2676,7 +2682,7 @@ fn not_a_link() -> CoreError {
 }
 
 /// Accepts `waft://receive#<ticket>`, any URL ending in `/receive#<ticket>`, or a bare ticket.
-fn parse_link(link: &str) -> Result<BlobTicket> {
+pub(crate) fn parse_link(link: &str) -> Result<BlobTicket> {
     let raw = link
         .rsplit_once("receive#")
         .map_or(link, |(_, ticket)| ticket);

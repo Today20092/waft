@@ -43,6 +43,12 @@ use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
 /// How long a send to a person waits for its other offers to be withdrawn.
 const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
 
+/// A file this small arrives whole as its last chunk, which a listing reads.
+const SMALL_FILE: u64 = 1024;
+/// How much of an offer's small files its listing keeps before anyone said
+/// yes (64 KiB in tests, so a test needn't send 16,384 files).
+const KEEP_BEFORE_CONSENT: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
+
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
 /// A holder tells a recipient downloading a held send that its sender
@@ -396,16 +402,15 @@ impl Inner {
                             msg.tx.send(Err(AbortReason::Permission)).await.ok();
                             continue;
                         }
+                        let download = is_download(&msg.request);
                         msg.tx.send(Ok(())).await.ok();
                         in_flight += 1;
                         report.report(Step::Transferring);
-                        // shortcut: any completed request counts as a download, including a
-                        // receiver's metadata request; count bytes if this misleads.
                         let mut updates = msg.rx;
                         let done = done_tx.clone();
                         n0_future::task::spawn(async move {
                             while let Ok(Some(update)) = updates.recv().await {
-                                if matches!(update, iroh_blobs::provider::events::RequestUpdate::Completed(_)) {
+                                if download && matches!(update, iroh_blobs::provider::events::RequestUpdate::Completed(_)) {
                                     let _ = done.send(true).await;
                                 }
                             }
@@ -453,42 +458,115 @@ impl Inner {
         conn: &Connection,
         root: Hash,
     ) -> Result<(Vec<(String, u64)>, TempTag)> {
-        let (seq, sizes) =
-            iroh_blobs::get::request::get_hash_seq_and_sizes(conn, &root, MAX_LISTING, None)
-                .await
-                .map_err(CoreError::network)?;
-        if seq.get(0).is_none() || sizes[0] > MAX_META {
-            return Err(CoreError::invalid("this share's list of files is unusable"));
-        }
+        let unusable = || CoreError::invalid("this share's list of files is unusable");
         // Tagged before it arrives, so no GC falls between fetching and using it.
         let listing = store
             .tags()
             .temp_tag(HashAndFormat::hash_seq(root))
             .await
             .map_err(CoreError::storage)?;
-        // The hash sequence and its first child, the names, in one request on the
-        // root: a link only opens requests for its root.
-        let request = iroh_blobs::protocol::GetRequest::builder()
-            .root(iroh_blobs::protocol::ChunkRanges::all())
-            .next(iroh_blobs::protocol::ChunkRanges::all())
-            .build(root);
-        store
-            .remote()
-            .execute_get(conn.clone(), request)
-            .complete()
+        // One request on the root (a link only opens requests for its root):
+        // the hash sequence and the names whole, then each file's last chunk,
+        // which proves its size and, for a small file, is the whole file.
+        let request = iroh_blobs::protocol::GetRequest::new(
+            root,
+            iroh_blobs::protocol::ChunkRangesSeq::from_ranges_infinite([
+                ChunkRanges::all(),
+                ChunkRanges::all(),
+                ChunkRanges::last_chunk(),
+            ]),
+        );
+        let connected = iroh_blobs::get::fsm::start(conn.clone(), request, Default::default())
+            .next()
             .await
             .map_err(CoreError::network)?;
+        let ConnectedNext::StartRoot(start) = connected.next().await.map_err(CoreError::network)?
+        else {
+            return Err(unusable());
+        };
+        let (content, size) = start.next().next().await.map_err(CoreError::network)?;
+        if size > MAX_LISTING {
+            return Err(unusable());
+        }
+        let (end, seq) = content
+            .concatenate_into_vec()
+            .await
+            .map_err(CoreError::network)?;
+        let seq_bytes = bytes::Bytes::from(seq);
+        let seq =
+            iroh_blobs::hashseq::HashSeq::try_from(seq_bytes.clone()).map_err(|_| unusable())?;
+        let meta = seq.get(0).ok_or_else(unusable)?;
+        let EndBlobNext::MoreChildren(child) = end.next() else {
+            return Err(unusable());
+        };
+        let (content, size) = child.next(meta).next().await.map_err(CoreError::network)?;
+        if size > MAX_META {
+            return Err(unusable());
+        }
+        let (mut end, names) = content
+            .concatenate_into_vec()
+            .await
+            .map_err(CoreError::network)?;
+        let mut sizes = Vec::with_capacity(seq.len().saturating_sub(1));
+        // Whole small files, kept up to a cap so an offer nobody accepted yet
+        // can't fill the disk; the download then skips them.
+        let mut small: Vec<Vec<u8>> = Vec::new();
+        let mut kept = 0u64;
+        let closing = loop {
+            let child = match end.next() {
+                EndBlobNext::MoreChildren(child) => child,
+                EndBlobNext::Closing(closing) => break closing,
+            };
+            let Some(hash) = seq.get(sizes.len() + 1) else {
+                break child.finish();
+            };
+            let (mut content, size) = child.next(hash).next().await.map_err(CoreError::network)?;
+            let mut whole = (size <= SMALL_FILE && kept + size <= KEEP_BEFORE_CONSENT)
+                .then(|| Vec::with_capacity(size as usize));
+            end = loop {
+                match content.next().await {
+                    BlobContentNext::More((more, item)) => {
+                        content = more;
+                        if let BaoContentItem::Leaf(leaf) = item.map_err(CoreError::network)?
+                            && let Some(data) = whole.as_mut()
+                        {
+                            if leaf.offset == data.len() as u64 {
+                                data.extend_from_slice(&leaf.data);
+                            } else {
+                                whole = None;
+                            }
+                        }
+                    }
+                    BlobContentNext::Done(end) => break end,
+                }
+            };
+            if let Some(data) = whole.filter(|d| d.len() as u64 == size) {
+                kept += size;
+                small.push(data);
+            }
+            sizes.push(size);
+        };
+        closing.next().await.map_err(CoreError::network)?;
+        // Verified as they streamed; the listing's tag keeps them all.
+        let small = small.into_iter().map(bytes::Bytes::from);
+        for data in [seq_bytes, names.into()].into_iter().chain(small) {
+            let _ = store
+                .add_bytes(data)
+                .temp_tag()
+                .await
+                .map_err(CoreError::storage)?;
+        }
         let collection = Collection::load(root, store)
             .await
             .map_err(CoreError::network)?;
         // No files, or names and sizes that don't pair up, is a crafted share.
-        if collection.is_empty() || collection.len() + 1 != sizes.len() {
-            return Err(CoreError::invalid("this share's list of files is unusable"));
+        if collection.is_empty() || collection.len() != sizes.len() {
+            return Err(unusable());
         }
         let mut files = Vec::new();
-        for ((name, _), size) in collection.iter().zip(sizes.iter().skip(1)) {
+        for ((name, _), size) in collection.iter().zip(sizes) {
             safe_relative_path(name)?;
-            files.push((name.clone(), *size));
+            files.push((name.clone(), size));
         }
         Ok((files, listing))
     }
@@ -536,14 +614,27 @@ impl Inner {
         let conn = self.fetch_conn(fetch).await?;
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.clone(), report.clone());
-        let local = store
+        // Scanned once: `fetch` would scan it again.
+        let here = store
             .remote()
             .local(content)
             .await
-            .map_err(CoreError::storage)?
-            .local_bytes();
+            .map_err(CoreError::storage)?;
+        let local = here.local_bytes();
         self.check_room(sink, fetch.total.saturating_sub(local))?;
-        let mut progress = store.remote().fetch(conn, content).stream();
+        // Everything is here (small files come with the listing): a link still
+        // asks for one chunk of names, so its sender hears it was downloaded.
+        let request = match here.is_complete() {
+            true if !matches!(fetch.from, Recipient::Link) => {
+                return tell(report, sender, fetch.total, fetch.total).await;
+            }
+            true => iroh_blobs::protocol::GetRequest::builder()
+                .root(ChunkRanges::empty())
+                .next(ChunkRanges::last_chunk())
+                .build(fetch.root),
+            false => here.missing(),
+        };
+        let mut progress = store.remote().execute_get(conn, request).stream();
         let mut last = Instant::now();
         while let Some(item) = progress.next().await {
             match item {
@@ -789,6 +880,17 @@ async fn tell(
 
 /// Any failure while streaming a download. The error can quote the sender's
 /// reason for closing, so none of it is passed on.
+/// Whether a request on a link is a receiver's download, not its listing:
+/// every Waft version reads the hash sequence (the root) first and asks for
+/// none of it again when it downloads.
+fn is_download(request: &iroh_blobs::protocol::GetRequest) -> bool {
+    request
+        .ranges
+        .iter()
+        .next()
+        .is_some_and(|root| root.is_empty())
+}
+
 fn stopped<E>(_: E) -> CoreError {
     CoreError::network("the download stopped")
 }
