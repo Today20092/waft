@@ -2,10 +2,10 @@
 //   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>]
 //   pnpm bench --raised <git ref>   exits 1 when a budget went up since <ref> (CI: it waits for a person)
 // Groups: web, wasm, desktop, android, counts are held to bench/budgets.json (over budget
-// exits 1); net and start are timings, shown as a trend and never failing. With no group it
-// runs every group whose build output exists, except the slow net and start; a named group
-// must have its output. --compare measures web, counts and net at <ref> too, in a temporary
-// worktree, and shows each change. Writes bench/results.json.
+// exits 1); net, wan and start are timings, shown as a trend and never failing. With no group
+// it runs every group whose build output exists, except the slow net, wan and start; a named
+// group must have its output. --compare measures web, counts, net and wan at <ref> too, in a
+// temporary worktree, and shows each change. Writes bench/results.json.
 import { execFileSync, execSync, spawn } from 'node:child_process'
 import {
 	existsSync,
@@ -25,8 +25,8 @@ const BUDGETS = 'bench/budgets.json'
 // A budget sits this far above its baseline, so growth since the last --accept stays small.
 const HEADROOM = 0.05
 // The groups that build what they measure, so --compare can run them at another commit.
-const SELF_BUILDING = ['web', 'counts', 'net']
-const SLOW = ['net', 'start']
+const SELF_BUILDING = ['web', 'counts', 'net', 'wan']
+const SLOW = ['net', 'wan', 'start']
 
 /** Compares measured values with their budgets; pure, so bench.test.mjs can check it. */
 export function compare(budgets, measured) {
@@ -120,6 +120,14 @@ function benchTest(name, profile = []) {
 	return JSON.parse(line.slice(6))
 }
 
+/** Runs a timing bench test in the perf profile: each metric's samples become a timing. */
+const timings = (name) =>
+	Object.fromEntries(
+		Object.entries(benchTest(name, ['--profile', 'perf'])).map(
+			([m, samples]) => [m, timing(m, samples)]
+		)
+	)
+
 /** A timing from its samples: the median, so one slow run doesn't move it. */
 const timing = (metric, samples) => ({
 	value: median(samples),
@@ -210,13 +218,13 @@ const groups = {
 		build:
 			'cargo (it runs the bench_timings test in crates/waft-core with the perf profile)',
 		ready: () => true,
-		measure() {
-			return Object.fromEntries(
-				Object.entries(benchTest('bench_timings', ['--profile', 'perf'])).map(
-					([m, samples]) => [m, timing(m, samples)]
-				)
-			)
-		},
+		measure: () => timings('bench_timings'),
+	},
+	wan: {
+		build:
+			'cargo (it runs the bench_wan test in crates/waft-core with the perf profile)',
+		ready: () => true,
+		measure: () => timings('bench_wan'),
 	},
 	start: {
 		build:
@@ -565,7 +573,7 @@ async function main(argv) {
 			? `, ${ref}: ${show(r.base, r.unit)}${r.vs_base_pct === null ? '' : ` (${r.vs_base_pct >= 0 ? '+' : ''}${r.vs_base_pct}%)`}`
 			: ''
 		console.log(
-			`${r.status.padEnd(8)} ${r.metric.padEnd(24)} ${show(r.value, r.unit).padStart(12)}${delta}${budget}${vs}`
+			`${r.status.padEnd(8)} ${r.metric.padEnd(36)} ${show(r.value, r.unit).padStart(12)}${delta}${budget}${vs}`
 		)
 		// A shared CARGO_TARGET_DIR can hold another branch's old build: show which file was measured.
 		const file = measured[r.metric].file

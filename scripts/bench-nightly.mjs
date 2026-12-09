@@ -98,7 +98,7 @@ function main(argv) {
 		sh('pnpm build:web')
 		// Over budget exits 1 but still writes the results: main's CI already reports that.
 		try {
-			sh('node scripts/bench.mjs web wasm counts net start')
+			sh('node scripts/bench.mjs web wasm counts net wan start')
 		} catch {}
 		const results = JSON.parse(
 			readFileSync(join(dir, 'bench/results.json'), 'utf8')
