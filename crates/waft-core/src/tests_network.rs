@@ -6843,6 +6843,32 @@ async fn phone_laptop_and_holder() -> (Device, Device, Device, Device) {
     (a, phone, h, laptop)
 }
 
+/// A holder that is one of the recipient's own devices can't sign the
+/// receipt itself: only the device that got the send can (#321).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recipients_own_holder_cannot_sign_its_receipt() {
+    let (mut a, phone, h, laptop) = phone_laptop_and_holder().await;
+    let (a_id, phone_id) = (a.id(), phone.id());
+    let entry = send_held(&mut a, &phone_id, "own.txt", b"not by the desk").await;
+    let OutboxState::Held { root, .. } = entry.state.clone() else {
+        unreachable!()
+    };
+    let me = h.core.inner.node.endpoint.secret_key();
+    let said = wire::Request::HeldEnded {
+        root: root.clone(),
+        for_device: phone_id.0.clone(),
+        outcome: wire::HeldOutcome::Delivered,
+        receipt: Some(wire::Receipt::sign(me, &root, &phone_id.0)),
+    };
+    let alpha = crate::net::parse_id(&a_id.0).unwrap();
+    let reply = h.core.inner.ask(alpha, &said).await.unwrap();
+    assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
+    back_in_queue(&a, &entry).await;
+    for d in [a, phone, h, laptop] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A send held for my phone is offered to my laptop when the laptop comes on
 /// first; taken there, the phone doesn't get it again.
 #[tokio::test(flavor = "multi_thread")]

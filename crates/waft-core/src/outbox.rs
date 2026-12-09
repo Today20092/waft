@@ -898,12 +898,17 @@ impl Inner {
     }
 
     /// Whether `receipt` for `root` is signed by the device it was for, or by
-    /// another of the recipient's that may collect it (decision 8).
+    /// another of the recipient's that may collect it (decision 8), but never
+    /// by a device holding a copy: a holder only passes a receipt on.
     fn signed_by_recipient(&self, receipt: &Receipt, root: &str, to: Option<&Contact>) -> bool {
         let Some(to) = to else { return false };
-        let theirs =
-            receipt.by.to_string() == to.id.0 || self.other_devices(to).contains(&receipt.by);
-        theirs && receipt.checks_out(root, &to.id.0)
+        let by = receipt.by.to_string();
+        let holds_it = self.outbox.list().iter().any(|e| {
+            matches!(&e.state, OutboxState::Held { holder, root: r, copies, .. }
+                if r == root && (holder.0 == by || copies.iter().any(|c| c.holder.0 == by)))
+        });
+        let theirs = by == to.id.0 || self.other_devices(to).contains(&receipt.by);
+        theirs && !holds_it && receipt.checks_out(root, &to.id.0)
     }
 
     /// Cancels an entry in any state: stops its running delivery, or asks
