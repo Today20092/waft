@@ -1600,9 +1600,11 @@ impl Inner {
         // Sealed before headers named their recipients (#352, #377): still
         // refused, but as a version mismatch, so the sender isn't told "declined".
         let me = self.node.endpoint.secret_key();
-        let outdated = (offer.sealed.as_deref())
-            .is_some_and(|s| crate::seal::open(me, s).is_err_and(|e| crate::seal::outdated(&e)));
-        if held_root.is_some() && outdated {
+        let outdated = || {
+            (offer.sealed.as_deref())
+                .is_some_and(|s| crate::seal::open(me, s).is_err_and(|e| crate::seal::outdated(&e)))
+        };
+        if held_root.is_some() && outdated() {
             self.end_held_receive(held_root.as_deref(), false);
             let reason = SEALED_OUTDATED.into();
             let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
