@@ -217,6 +217,15 @@ fn header_key(me: &SecretKey, sealed: &Sealed) -> Result<[u8; 32]> {
         .map_err(|_| sealed_wrong())
 }
 
+const OUTDATED: &str =
+    "this send was sealed by an older version of Waft: ask the sender to send it again";
+
+/// Whether [`open`] refused a header sealed before headers named their
+/// recipients (#377), rather than one that is wrong.
+pub(crate) fn outdated(error: &CoreError) -> bool {
+    matches!(error, CoreError::InvalidInput { reason } if reason == OUTDATED)
+}
+
 /// Opens a header sealed to `me`, checking the sender's signature.
 pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
     let header_key = header_key(me, sealed)?;
@@ -245,9 +254,7 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
     }
     // A recipient could wrap the header key again for someone else.
     if body.recipients.is_empty() {
-        return Err(CoreError::invalid(
-            "this send was sealed by an older version of Waft: ask the sender to send it again",
-        ));
+        return Err(CoreError::invalid(OUTDATED));
     }
     if !body.recipients.contains(&me.public()) {
         return Err(sealed_wrong());
@@ -259,6 +266,26 @@ pub(crate) fn open(me: &SecretKey, sealed: &Sealed) -> Result<Opened> {
         files: body.files,
         plain: body.plain,
     })
+}
+
+/// `sealed`, sealed again for `to` as a Waft from before #377 did: its
+/// signed header names no recipients.
+#[cfg(test)]
+pub(crate) fn as_before_377(sender: &SecretKey, to: &SecretKey, sealed: &Sealed) -> Sealed {
+    let header_key = header_key(to, sealed).unwrap();
+    let signed = ChaCha20Poly1305::new(&header_key.into())
+        .decrypt(
+            &chunk_nonce(0, true),
+            Payload {
+                msg: &sealed.body,
+                aad: &[sealed.sender.as_bytes().as_slice(), &sealed.eph].concat(),
+            },
+        )
+        .unwrap();
+    let body = &signed[..signed.len() - Signature::LENGTH];
+    let mut old: serde_json::Value = serde_json::from_slice(body).unwrap();
+    old.as_object_mut().unwrap().remove("recipients");
+    seal_body(sender, &[to.public()], old.to_string().as_bytes()).unwrap()
 }
 
 /// What a dishonest recipient could do: wrap the header key it opened again
@@ -608,8 +635,9 @@ mod tests {
         .unwrap();
         old.as_object_mut().unwrap().remove("recipients");
         let old = seal_body(&sender, &[phone.public()], old.to_string().as_bytes()).unwrap();
-        let err = open(&phone, &old).unwrap_err().to_string();
-        assert!(err.contains("older version"), "{err}");
+        let err = open(&phone, &old).unwrap_err();
+        assert!(outdated(&err), "{err}");
+        assert!(!outdated(&open(&charlie, &sealed).unwrap_err()));
         // A low-order ephemeral key gives no shared secret.
         let mut zero = sealed;
         zero.eph = [0; 32];

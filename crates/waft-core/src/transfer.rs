@@ -47,7 +47,7 @@ mod status;
 pub(crate) mod store;
 mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
-use carrier::iroh::{RECEIVER_CANCELLED, SENDER_CANCELLED};
+use carrier::iroh::{RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED};
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
@@ -1596,6 +1596,17 @@ impl Inner {
                 let _ = wire::write(&mut send, &reply).await;
                 return;
             }
+        }
+        // Sealed before headers named their recipients (#352, #377): still
+        // refused, but as a version mismatch, so the sender isn't told "declined".
+        let me = self.node.endpoint.secret_key();
+        let outdated = (offer.sealed.as_deref())
+            .is_some_and(|s| crate::seal::open(me, s).is_err_and(|e| crate::seal::outdated(&e)));
+        if held_root.is_some() && outdated {
+            self.end_held_receive(held_root.as_deref(), false);
+            let reason = SEALED_OUTDATED.into();
+            let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
+            return;
         }
         let person = offer.person && !offer.held;
         let Some(CheckedOffer {

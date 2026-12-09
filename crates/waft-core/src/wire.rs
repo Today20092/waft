@@ -212,6 +212,11 @@ pub(crate) enum Request {
         /// Older holders and recipients send none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         receipt: Option<Receipt>,
+        /// With `Declined`: the recipient refused a header sealed before
+        /// headers named their recipients (#377), not the person. Older
+        /// senders read only `Declined`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outdated: bool,
     },
 }
 
@@ -290,6 +295,16 @@ pub(crate) enum HeldOutcome {
     Expired,
     /// The holder dropped it, or removed the sender or recipient.
     Removed,
+    /// The recipient can't open its header: sealed by a Waft from before
+    /// #377. Never on the wire: `HeldEnded` says `Declined` and `outdated`.
+    Outdated,
+}
+
+impl HeldOutcome {
+    /// It ended for every holder of the send, not only this one (decision 9).
+    pub(crate) fn is_last(self) -> bool {
+        matches!(self, Self::Delivered | Self::Declined | Self::Outdated)
+    }
 }
 
 /// The public first characters of an invite's short code or link token: enough
@@ -713,6 +728,7 @@ mod tests {
             for_device: "d".into(),
             outcome: HeldOutcome::Delivered,
             receipt: None,
+            outdated: false,
         };
         assert_eq!(serde_json::to_string(&none).unwrap(), older);
         let signed = Request::HeldEnded {
@@ -720,6 +736,7 @@ mod tests {
             for_device: "d".into(),
             outcome: HeldOutcome::Delivered,
             receipt: Some(receipt.clone()),
+            outdated: false,
         };
         let sent = serde_json::to_string(&signed).unwrap();
         let Request::HeldEnded { receipt: back, .. } = serde_json::from_str(&sent).unwrap() else {

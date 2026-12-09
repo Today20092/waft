@@ -283,7 +283,7 @@ impl Inner {
             // A copy this holder made that its sender hasn't heard of yet:
             // the sender can't close the send on the other holder's word, so
             // this holder tells it the end.
-            let last = matches!(outcome, HeldOutcome::Delivered | HeldOutcome::Declined);
+            let last = outcome.is_last();
             let tell = last && self.held.take_copy_notice(&root, &for_device); // The sender settles "delivered" only on the recipient's receipt (#321).
             let _ = if tell && outcome == HeldOutcome::Delivered {
                 self.held.end_delivered(which, receipt.clone()).await
@@ -498,8 +498,12 @@ impl Inner {
         let request = Request::HeldEnded {
             root: notice.root.clone(),
             for_device: notice.for_device.clone(),
-            outcome: notice.outcome,
+            outcome: match notice.outcome {
+                HeldOutcome::Outdated => HeldOutcome::Declined,
+                other => other,
+            },
             receipt: notice.receipt.clone(),
+            outdated: notice.outcome == HeldOutcome::Outdated,
         };
         // A peer that can't read it never will: told, as far as it can be.
         let heard = matches!(

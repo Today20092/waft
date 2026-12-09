@@ -5382,6 +5382,87 @@ async fn a_sealed_send_passed_on_by_its_recipient_is_refused() {
     }
 }
 
+/// A held send whose header was sealed before headers named their
+/// recipients (#377) is still refused, but as a version mismatch: the holder
+/// hears "outdated", not "declined".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_send_sealed_by_an_older_waft_is_refused_as_outdated() {
+    let (mut a, b) = paired().await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    c.accept_from(&a.id());
+    let c_key = net::parse_id(&c.id().0).unwrap();
+
+    let ai = &a.core.inner;
+    let content = ai.import(&[a.file("old.txt", b"pre-377")]).await.unwrap();
+    let content = ai.seal_content(&content, &[c_key]).await.unwrap();
+    let (root, size, sealed) = (content.root, content.total, content.sealed.clone().unwrap());
+    let c_secret = c.core.inner.node.endpoint.secret_key();
+    let old = crate::seal::as_before_377(ai.node.endpoint.secret_key(), c_secret, &sealed);
+    let refused = crate::seal::open(c_secret, &old).unwrap_err();
+    assert!(crate::seal::outdated(&refused), "{refused}");
+
+    // Bravo holds it, with the ciphertext, and offers it to Charlie.
+    let b_key = net::parse_id(&b.id().0).unwrap();
+    ai.node.guests.invite(root, b_key);
+    let bi = &b.core.inner;
+    let conn = bi
+        .blob_conn(Some((ai.node.endpoint.id(), ai.node.endpoint.addr())))
+        .await
+        .unwrap();
+    bi.node
+        .store
+        .remote()
+        .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
+        .complete()
+        .await
+        .unwrap();
+    let outcome = bi
+        .offer_held(
+            c_key,
+            root,
+            size,
+            old,
+            &c.id().0,
+            None,
+            std::future::pending(),
+        )
+        .await;
+    assert!(
+        matches!(outcome, Ok((crate::wire::HeldOutcome::Outdated, None))),
+        "{outcome:?}"
+    );
+    assert!(!c.downloads_dir().join("old.txt").exists());
+    for d in [a, b, c] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The sender hears an outdated header's refusal as a failure saying to
+/// update and send again, never as the recipient's "no" (#443).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outdated_held_send_fails_on_the_sender_not_declined() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let entry = send_held(&mut a, &r_id, "old.txt", b"pre-377").await;
+    let OutboxState::Held { root, .. } = entry.state.clone() else {
+        unreachable!()
+    };
+    let which = crate::held::Which::For(&root, &r_id.0);
+    (h.core.inner.held)
+        .end(which, Some(wire::HeldOutcome::Outdated))
+        .await
+        .unwrap();
+    h.core.inner.held.wake.notify_one();
+    let TransferOutcome::Failed { error } = held_ended(&a, &r_id).await else {
+        panic!("not a failure: {:?}", a.core.history());
+    };
+    assert!(error.to_string().contains("older version"), "{error}");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 // Holding (ADR 0013)
 
 fn holds(d: &Device, mine: bool, contacts: bool) {
@@ -6643,6 +6724,14 @@ async fn a_held_send_whose_file_is_gone_says_so_and_stops_trying() {
 async fn a_holders_word_without_the_recipients_receipt_leaves_the_send_open() {
     let (mut a, h, r) = holder_and_offline_contact().await;
     let (a_id, r_id) = (a.id(), r.id());
+    // Holder and recipient both sign receipts: an older holder's word would stand (#443).
+    let h_id = h.id();
+    a.until(|core| {
+        [&h_id, &r_id]
+            .iter()
+            .all(|id| contact_of(core, id).is_some_and(|c| c.receipts))
+    })
+    .await;
     let alpha = crate::net::parse_id(&a_id.0).unwrap();
     let mut entry = send_held(&mut a, &r_id, "open.txt", b"not yet").await;
     let forged =
@@ -6656,6 +6745,7 @@ async fn a_holders_word_without_the_recipients_receipt_leaves_the_send_open() {
             for_device: r_id.0.clone(),
             outcome: wire::HeldOutcome::Delivered,
             receipt: forge.then(|| forged(&root)),
+            outdated: false,
         };
         let reply = h.core.inner.ask(alpha, &said).await.unwrap();
         assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
@@ -6747,6 +6837,56 @@ async fn an_older_recipients_held_send_closes_on_the_holders_word_marked_unverif
         r.core.inner.held.notices().is_empty(),
         "it sends no receipt"
     );
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A holder from v0.10.0 asks the recipient for no receipt, so its word
+/// closes the send even to a recipient that signs one, marked as the
+/// holder's word, not held again or sent twice. The recipient's own receipt,
+/// arriving later, makes the row say delivered (#443).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_holders_word_closes_a_held_send_until_the_recipients_receipt_verifies_it() {
+    let (mut a, h) = paired().await;
+    (h.core.inner.older).store(true, std::sync::atomic::Ordering::SeqCst);
+    holds(&h, true, false);
+    make_mine(&a, &h).await;
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds && !c.receipts))
+        .await;
+    let mut r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, r_id) = (a.id(), r.id());
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && c.receipts))
+        .await;
+    r.accept_from(&a_id);
+    // Out of Alpha's reach, so Bravo delivers it; Romeo's own word waits.
+    let peer = crate::net::parse_id(&r_id.0).unwrap();
+    crate::platform::lock(&a.core.inner.cut_off).insert(peer);
+    let mute = r.core.inner.clone();
+    let mute = &mute.mute_notices;
+    mute.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    send_unreachable(&mut a, &r_id, "old-holder.txt", b"no receipt asked").await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
+    assert!(a.core.history()[0].unverified);
+    assert_eq!(r.core.inner.held.notices().len(), 1, "its receipt waits");
+
+    mute.store(false, std::sync::atomic::Ordering::SeqCst);
+    r.core.inner.held.wake.notify_one();
+    a.until(|core| !core.history()[0].unverified).await;
+    // Beside the direct try that couldn't connect, one row: the held send's.
+    let rows = a.core.history();
+    let held: Vec<_> = (rows.iter())
+        .filter(|row| row.route == Some(Route::Held))
+        .collect();
+    assert_eq!(held.len(), 1, "{rows:?}");
+    assert_eq!(held[0].outcome, TransferOutcome::Completed);
+    assert!(a.core.outbox().is_empty());
+    assert_eq!(received(&r), 1);
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
@@ -7702,6 +7842,7 @@ async fn a_recipients_own_holder_cannot_sign_its_receipt() {
         for_device: phone_id.0.clone(),
         outcome: wire::HeldOutcome::Delivered,
         receipt: Some(wire::Receipt::sign(me, &root, &phone_id.0)),
+        outdated: false,
     };
     let alpha = crate::net::parse_id(&a_id.0).unwrap();
     let reply = h.core.inner.ask(alpha, &said).await.unwrap();
