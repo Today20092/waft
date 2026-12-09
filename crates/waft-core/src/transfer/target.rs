@@ -266,6 +266,9 @@ async fn save_in_folder(
 ) -> Result<Option<String>> {
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
     let mut saved: Vec<PathBuf> = Vec::new();
+    // Names this receive writes, which a renamed fallback must not take.
+    let names: HashSet<String> = files.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let mut kept_aside = Vec::new();
     // Files with the same content share one blob, which the first save moves
     // out of the store: later ones copy that saved file.
     let mut first: std::collections::HashMap<Hash, usize> = std::collections::HashMap::new();
@@ -276,26 +279,63 @@ async fn save_in_folder(
         }
         // Written beside the target, then renamed over it: a replaced file stays
         // until its new content is whole.
-        let part = target.with_file_name(format!(
-            ".{}.waft-part",
-            target.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        let written = match (key, first.get(hash)) {
+        let part = Part::beside(&target);
+        let part = match (key, first.get(hash)) {
             // Sealed: decrypted on the way out; the ciphertext waits for GC.
-            (Some(_), _) => decrypt_to(Pieces::new(store, *hash, key, index), &part).await,
-            (None, Some(&i)) => std::fs::copy(&saved[i], &part)
-                .map(drop)
-                .map_err(CoreError::storage),
-            (None, None) => leases.move_out(store, *hash, &part).await,
+            (Some(_), _) => decrypt_to(Pieces::new(store, *hash, key, index), part).await?,
+            (None, Some(&i)) => {
+                let from = saved[i].clone();
+                blocking(part, move |to| {
+                    std::fs::copy(&from, to)
+                        .map(drop)
+                        .map_err(CoreError::storage)
+                })
+                .await?
+            }
+            (None, None) => {
+                leases.move_out(store, *hash, part.path()).await?;
+                part
+            }
         };
-        if let Err(error) =
-            written.and_then(|()| std::fs::rename(&part, &target).map_err(CoreError::storage))
-        {
-            let _ = std::fs::remove_file(&part);
-            return Err(error);
-        }
+        let landed = match std::fs::rename(part.path(), &target) {
+            Ok(()) => target,
+            // The store's copy is gone, so the download is kept under another
+            // name rather than deleted (Windows: the old file is open elsewhere).
+            Err(error) => {
+                let aside = (1..)
+                    .map(|n| numbered(name, n))
+                    .find(|c| {
+                        !names.contains(&c.to_lowercase())
+                            && in_folder(&dir, c).is_ok_and(|p| !p.exists())
+                    })
+                    .expect("some numbered name is free");
+                let at = in_folder(&dir, &aside)?;
+                if std::fs::rename(part.path(), &at).is_err() {
+                    // Nowhere to put it: keep the part file rather than lose the data.
+                    let left = part.keep();
+                    return Err(CoreError::storage(format!(
+                        "couldn't save {} ({error}); the download is at {}",
+                        crate::text::quoted(name),
+                        left.display()
+                    )));
+                }
+                kept_aside.push(format!(
+                    "{} as {} ({error})",
+                    crate::text::quoted(name),
+                    crate::text::quoted(&aside)
+                ));
+                at
+            }
+        };
+        part.keep();
         first.entry(*hash).or_insert(saved.len());
-        saved.push(target);
+        saved.push(landed);
+    }
+    if !kept_aside.is_empty() {
+        return Err(CoreError::storage(format!(
+            "couldn't replace the old file, so saved {}",
+            kept_aside.join(", ")
+        )));
     }
     // One file: reveal the file itself; several: the folder they went to.
     let shown = match saved.as_slice() {
@@ -303,6 +343,66 @@ async fn save_in_folder(
         _ => dir,
     };
     Ok(Some(shown.to_string_lossy().into_owned()))
+}
+
+/// A part file being written, deleted when dropped (a failed write, a
+/// cancelled receive) unless [`Part::keep`] says it was renamed into place.
+#[cfg(not(target_family = "wasm"))]
+struct Part(Option<PathBuf>);
+
+#[cfg(not(target_family = "wasm"))]
+impl Part {
+    /// A fresh hidden name beside `target`. Its random tag means no name a
+    /// peer sends, in this receive or another, and no file already there is it.
+    fn beside(target: &Path) -> Self {
+        let file = target.file_name().unwrap_or_default().to_string_lossy();
+        // Nothing reads the name back, so shorten it: with the tag and suffix
+        // a full 255-byte name would pass the file system's limit.
+        let mut end = file.len().min(200);
+        while !file.is_char_boundary(end) {
+            end -= 1;
+        }
+        let file = &file[..end];
+        loop {
+            let mut tag = [0u8; 8];
+            getrandom::fill(&mut tag).expect("the OS random source is available");
+            let tag: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+            let path = target.with_file_name(format!(".{file}.{tag}.waft-part"));
+            if !path.exists() {
+                return Self(Some(path));
+            }
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("a part is kept only once")
+    }
+
+    /// Stops the drop from deleting it; returns where it was.
+    fn keep(mut self) -> PathBuf {
+        self.0.take().expect("a part is kept only once")
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for Part {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Runs a blocking write into `part` off the async threads. The part travels
+/// with the work, so a receive cancelled meanwhile deletes it once that ends.
+#[cfg(not(target_family = "wasm"))]
+async fn blocking(
+    part: Part,
+    write: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+) -> Result<Part> {
+    tokio::task::spawn_blocking(move || write(part.path()).map(|()| part))
+        .await
+        .map_err(CoreError::storage)?
 }
 
 /// Copies a stored blob into the open file of `sink`, a piece at a time.
@@ -314,15 +414,27 @@ async fn copy(pieces: &mut Pieces, sink: &dyn FileSink) -> Result<()> {
     Ok(())
 }
 
-/// Writes a sealed blob's plaintext to `path`.
+/// Writes a sealed blob's plaintext into `part`, decrypting and writing on a
+/// blocking thread; stops early once the receive is cancelled.
 #[cfg(not(target_family = "wasm"))]
-async fn decrypt_to(mut pieces: Pieces, path: &Path) -> Result<()> {
+async fn decrypt_to(mut pieces: Pieces, part: Part) -> Result<Part> {
     use std::io::Write;
-    let mut file = std::fs::File::create(path).map_err(CoreError::storage)?;
-    while let Some(piece) = pieces.next().await? {
-        file.write_all(&piece).map_err(CoreError::storage)?;
-    }
-    file.sync_all().map_err(CoreError::storage)
+    let runtime = tokio::runtime::Handle::current();
+    let waiting = Arc::new(());
+    let cancelled = Arc::downgrade(&waiting);
+    let written = blocking(part, move |path| {
+        let mut file = std::fs::File::create(path).map_err(CoreError::storage)?;
+        while let Some(piece) = runtime.block_on(pieces.next())? {
+            if cancelled.strong_count() == 0 {
+                return Err(CoreError::storage("the receive stopped"));
+            }
+            file.write_all(&piece).map_err(CoreError::storage)?;
+        }
+        file.sync_all().map_err(CoreError::storage)
+    })
+    .await;
+    drop(waiting);
+    written
 }
 
 /// A stored blob read a piece at a time, decrypted when the send is sealed.
@@ -380,6 +492,16 @@ mod tests {
 
     use super::*;
     use crate::platform::BoxFuture;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_part_for_the_longest_name_fits_the_file_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = Part::beside(&dir.path().join("é".repeat(127) + "x"));
+        let name = part.path().file_name().unwrap().len();
+        assert!(name <= 255, "part name is {name} bytes");
+        std::fs::write(part.path(), b"x").unwrap();
+    }
 
     /// A host target in memory: the files already there, and what was asked.
     #[derive(Default)]
