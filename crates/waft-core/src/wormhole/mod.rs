@@ -829,4 +829,35 @@ mod tests {
         };
         assert_eq!(Hints::from_json(&hints.to_json()), hints);
     }
+
+    /// A malformed offer is an error, never a panic or a file with no name.
+    #[test]
+    fn a_malformed_offer_is_refused() {
+        assert!(matches!(
+            Offered::parse(&json!({ "file": { "filename": "a.txt", "filesize": 5 } })),
+            Ok(Offered::File { size: 5, .. })
+        ));
+        let folder = |zip: Value| json!({ "directory": { "mode": "zipfile/deflated", "dirname": "d", "zipsize": zip, "numbytes": 1, "numfiles": 1 } });
+        assert!(Offered::parse(&folder(json!(10))).is_ok());
+        for bad in [
+            json!(null),
+            json!("file"),
+            json!([]),
+            json!({}),
+            json!({ "file": null }),
+            json!({ "file": { "filename": "a.txt" } }),
+            json!({ "file": { "filename": "a.txt", "filesize": -1 } }),
+            json!({ "file": { "filename": "a.txt", "filesize": "5" } }),
+            json!({ "file": { "filename": 7, "filesize": 5 } }),
+            json!({ "file": { "filename": "../a.txt", "filesize": 5 } }),
+            json!({ "file": { "filename": "", "filesize": 5 } }),
+            json!({ "file": { "filename": "..", "filesize": 5 } }),
+            json!({ "directory": { "mode": "tarball", "dirname": "d" } }),
+            folder(json!(null)),
+            folder(json!(1.5)),
+            json!({ "message": "hi" }),
+        ] {
+            assert!(Offered::parse(&bad).is_err(), "{bad}");
+        }
+    }
 }
