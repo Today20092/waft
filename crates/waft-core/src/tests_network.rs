@@ -6883,12 +6883,14 @@ async fn a_drop_folder_sends_each_settled_file_once_and_survives_a_restart() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("scan.txt"), b"saved into the folder");
 
-    // A slow, chunked write: nothing goes until it stops growing.
+    // A slow, chunked write: nothing goes until it stops growing, even after
+    // a stall long enough to settle (a busy disk), while it waits to go (#392).
     let mut slow = std::fs::File::create(dir.join("slow.bin")).unwrap();
-    for _ in 0..6 {
+    for chunk in 0..6 {
         std::io::Write::write_all(&mut slow, &[7u8; 1000]).unwrap();
         slow.sync_all().unwrap();
-        pause(Duration::from_millis(300)).await;
+        let stall = if chunk == 0 { 1200 } else { 300 };
+        pause(Duration::from_millis(stall)).await;
     }
     drop(slow);
     let got = a.incoming().await;
