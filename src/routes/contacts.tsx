@@ -25,7 +25,7 @@ import {
 } from '@/core'
 import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
-import { folderLabel, timeAgo, toFace } from '@/lib/format'
+import { folderLabel, olderVersion, timeAgo, toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
 import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
@@ -251,6 +251,7 @@ export function ContactDetailPage({
 	const client = useClient()
 	const isMine = device.kind === 'myDevice'
 	const name_ = device.name
+	const older = olderVersion(device)
 	const fail = (error: unknown) =>
 		toastManager.add({
 			title: t('contacts.failed'),
@@ -336,6 +337,11 @@ export function ContactDetailPage({
 						: presenceLabel(device, t)}
 				</div>
 			</div>
+			{older && (
+				<StatusNotice tone="info" title={older}>
+					{t('contacts.olderUpdate')}
+				</StatusNotice>
+			)}
 			{device.myDeviceRequest === 'received' && !device.blocked && (
 				<StatusNotice
 					tone="info"

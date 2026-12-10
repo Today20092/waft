@@ -55,6 +55,30 @@ export function deviceLabel(kind: string | undefined) {
 	return t(`device.kind.${deviceKind(kind)}`)
 }
 
+/** This build's `waft/control/1` level: `PROTOCOL_VERSION` in crates/waft-core/src/wire.rs (format.test.ts keeps them equal). */
+export const PROTOCOL_VERSION = 1
+
+/**
+ * "Running an older version of Waft (0.10.0)." for one of my devices that has
+ * connected and speaks an older protocol than this build; undefined otherwise.
+ * Someone else's device is theirs to update.
+ */
+export function olderVersion(contact: Contact): string | undefined {
+	// shortcut: a contact stored before #461 reads protocol 0 until it reconnects,
+	// so an updated device may show the hint once; upgrade if the core marks unknown levels.
+	if (
+		contact.kind !== 'myDevice' ||
+		// Never met, its protocol is a default 0. The core sets `lastSeenMs`
+		// only on disconnect, so a device online now has met us too.
+		(contact.lastSeenMs == null && !contact.online) ||
+		contact.protocol >= PROTOCOL_VERSION
+	)
+		return undefined
+	return contact.appVersion
+		? t('contacts.olderVersion', { version: contact.appVersion })
+		: t('contacts.older')
+}
+
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
 	return {

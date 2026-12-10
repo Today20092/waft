@@ -1,4 +1,9 @@
-import { CaretRightIcon, PackageIcon, XIcon } from '@phosphor-icons/react'
+import {
+	CaretRightIcon,
+	InfoIcon,
+	PackageIcon,
+	XIcon,
+} from '@phosphor-icons/react'
 import { useReducedMotion } from 'motion/react'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ContactFace } from '@/components/sections/ContactFace'
@@ -6,7 +11,7 @@ import { ContactList } from '@/components/sections/ContactList'
 import { Button } from '@/components/ui/button'
 import type { Contact, DeviceKind, OutboxEntry } from '@/core'
 import { useTranslation } from '@/i18n'
-import { formatFileSize, timeAgo, toFace } from '@/lib/format'
+import { formatFileSize, olderVersion, timeAgo, toFace } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import {
 	ARC,
@@ -99,6 +104,7 @@ export function DevicesMap({
 	const route = held.find((s) => s.id === routeId)
 	const all = [...layout.nodes, ...layout.hidden]
 	const node = all.find((n) => n.key === selected)
+	const older = node && olderVersion(node.contact)
 	const keyOf = (id: string) => layout.nodeOf.get(id)
 	const nameOf = (id: string) =>
 		contacts.find((c) => c.id === id)?.name ?? t('sender.unfinished.noDevice')
@@ -362,6 +368,14 @@ export function DevicesMap({
 								className="size-2.5 shrink-0 rounded-full bg-primary"
 							/>
 							{t('devices.waitingHere')}
+						</p>
+					)}
+					{older && (
+						<p className="flex items-start gap-2 text-muted-foreground text-sm">
+							<InfoIcon aria-hidden className="mt-0.5 shrink-0" />
+							<span>
+								{older} {t('contacts.olderUpdate')}
+							</span>
 						</p>
 					)}
 					{keptBy(node).map((s) => (

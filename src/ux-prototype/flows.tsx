@@ -48,6 +48,7 @@ import {
 	type WaftlingHandle,
 } from '@/components/waftling/Waftling'
 import type { Contact as CoreContact, OutboxEntry } from '@/core'
+import { olderVersion, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
 
@@ -119,6 +120,16 @@ const sampleDevices: CoreContact[] = [
 	device('Omar', { route: 'relay' }),
 	device('Mum', { online: false, route: null, deviceKind: 'tablet' }),
 ]
+/** My iPad, seen two days ago, still on an older Waft (#446). */
+const olderIpad = device('iPad', {
+	kind: 'myDevice',
+	deviceKind: 'tablet',
+	online: false,
+	route: null,
+	protocol: 0,
+	appVersion: '0.10.0',
+	lastSeenMs: Date.now() - 2 * 86_400_000,
+})
 /** Office PC keeps a send for Mum's offline tablet. */
 const heldDevices = sampleDevices.map((c) =>
 	c.id === 'Office PC'
@@ -1705,6 +1716,40 @@ export const flows: Flow[] = [
 				),
 			},
 			{
+				id: 'detail-older',
+				label: 'My device: older version',
+				screen: (
+					<ScreenShell
+						title="iPad"
+						back
+						nav="contacts"
+						action={P('Send to iPad')}
+					>
+						<div className="flex flex-col items-center gap-1 py-2">
+							<ContactFace
+								contact={toFace(olderIpad)}
+								size={88}
+								showLabel={false}
+							/>
+							<div className="font-semibold text-lg">iPad</div>
+							<div className="text-muted-foreground text-xs">
+								Seen 2 days ago
+							</div>
+						</div>
+						<StatusNotice tone="info" title={olderVersion(olderIpad) ?? ''}>
+							Update it for full holding and delivery receipts.
+						</StatusNotice>
+						<SettingsList
+							rows={[
+								{ kind: 'value', label: 'Name on this device', value: 'iPad' },
+								{ kind: 'toggle', label: 'Favourite', on: false },
+								{ kind: 'toggle', label: 'This is my device', on: true },
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
 				id: 'empty',
 				label: 'Empty',
 				screen: (
@@ -2372,6 +2417,23 @@ export const flows: Flow[] = [
 							onOpen={() => {}}
 							onSend={() => {}}
 							initialSelected="Office PC"
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'older',
+				label: 'An older device tapped',
+				screen: (
+					<ScreenShell title="Devices" nav="contacts">
+						<DevicesMap
+							me={{ id: 'me', name: 'MacBook', kind: 'computer' }}
+							contacts={sampleDevices.map((c) =>
+								c.id === 'iPad' ? { ...olderIpad, appVersion: null } : c
+							)}
+							onOpen={() => {}}
+							onSend={() => {}}
+							initialSelected="iPad"
 						/>
 					</ScreenShell>
 				),
