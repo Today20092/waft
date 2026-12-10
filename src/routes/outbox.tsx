@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
-import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
+import { reachOf } from '@/components/sections/devicesMap.logic'
 import {
 	FILES_GONE,
 	HandButton,
@@ -115,15 +115,11 @@ export function OutboxPage() {
 			send.wake === 'noAnswer' && count <= 1 ? 'warning' : 'muted',
 		]
 	}
-	/**
-	 * How many of the person's devices may take it (#129): not the ones that
-	 * only hold for them, as the core counts (`person_reach`).
-	 */
 	const deviceCount = (send: OutboxEntry) =>
-		devicesOfPerson(
+		reachOf(
 			devices.filter((d) => !d.blocked),
 			send.contact
-		).filter((d) => d.id === send.contact || !d.holds).length
+		)
 	/** A person's row names how many devices it may go to, not the one picked. */
 	const faceOf = (d: Contact, send: OutboxEntry) => {
 		const count = deviceCount(send)

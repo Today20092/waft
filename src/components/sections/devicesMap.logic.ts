@@ -78,6 +78,13 @@ export function devicesOfPerson(contacts: Contact[], id: string): Contact[] {
 	return person?.contacts ?? contacts.filter((c) => c.id === id)
 }
 
+/**
+ * How many of the person's devices a send to `id` may reach (#129): not the
+ * ones that only hold for them, as the core counts (`person_reach`).
+ */
+export const reachOf = (contacts: Contact[], id: string): number =>
+	devicesOfPerson(contacts, id).filter((d) => d.id === id || !d.holds).length
+
 export interface OrbitNode {
 	/** A contact id, or `person:<key>` for a person. */
 	key: string
@@ -163,7 +170,13 @@ export function layoutOrbit({
 			}
 		}
 	)
-	const routed = people.filter((p) => p.route)
+	// Routes fill the room my devices leave, so a desktop holding for many
+	// people doesn't crowd the map; a full map still has room for one route.
+	// shortcut: the first routed people in list order win, so with more than
+	// that a route's ends may land in "more"; rank by route if that shows up.
+	const routed = people
+		.filter((p) => p.route)
+		.slice(0, Math.max(2, MAX_NODES - mine.length))
 	const room = Math.max(0, MAX_NODES - mine.length - routed.length)
 	const kept = new Set(
 		[

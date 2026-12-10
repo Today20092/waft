@@ -17,16 +17,8 @@ const NEXT_KEY = 'waft.nextFileHandle'
 // start just keeps handles apart from any earlier page.
 let next = 1 + Math.floor(Math.random() * 2 ** 30)
 
-function nextHandle() {
-	try {
-		next = Math.max(next, Number(localStorage.getItem(NEXT_KEY)) || 0)
-		localStorage.setItem(NEXT_KEY, String(next + 1))
-	} catch {}
-	return next++
-}
-
 function register(entry: File | BrowserFolder, item: Omit<SendItem, 'source'>) {
-	const handle = nextHandle()
+	const handle = next++
 	files.set(handle, entry)
 	return { ...item, source: { kind: 'browser', handle } } satisfies SendItem
 }
@@ -40,6 +32,10 @@ function registerBrowserFiles(
 	picked: Iterable<File>,
 	paths?: string[]
 ): SendItem[] {
+	// One storage read and write per pick, not per file.
+	try {
+		next = Math.max(next, Number(localStorage.getItem(NEXT_KEY)) || 0)
+	} catch {}
 	const items: SendItem[] = []
 	const folders = new Map<string, BrowserFolder>()
 	for (const [i, file] of [...picked].entries()) {
@@ -59,6 +55,9 @@ function registerBrowserFiles(
 		}
 		folder.files.push(register(file, item))
 	}
+	try {
+		localStorage.setItem(NEXT_KEY, String(next))
+	} catch {}
 	return items.map((item) => {
 		const folder = item.files == null ? undefined : folders.get(item.name)
 		if (!folder) return item

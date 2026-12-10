@@ -1,7 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { Contact } from '@/core'
 import { t } from '@/i18n'
-import { handHint, handOverStatus, heldStatus, namesOf } from './HandToHolder'
+import {
+	FILES_GONE,
+	handHint,
+	handOverStatus,
+	heldStatus,
+	namesOf,
+} from './HandToHolder'
 
 const desk = { id: 'desk', kind: 'myDevice' } as Contact
 const held = (copies: { holder: string; holderName: string }[] = []) =>
@@ -70,4 +77,9 @@ describe('hand-over hint', () => {
 			'You can close Waft. Office PC delivers to Omar and Sara when they’re online.'
 		)
 	})
+})
+
+it('matches the core’s files-gone note word for word', () => {
+	const core = readFileSync('crates/waft-core/src/outbox.rs', 'utf8')
+	expect(core).toContain(`FILES_GONE: &str = "${FILES_GONE}"`)
 })

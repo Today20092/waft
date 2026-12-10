@@ -174,4 +174,45 @@ describe('History rows', () => {
 		emit([])
 		expect(status('two.txt')).not.toMatch(/Waiting for them to come online/)
 	})
+
+	it('keeps following a live send again after its queued part leaves the Outbox', async () => {
+		const listeners = new Set<(e: CoreEvent) => void>()
+		const emit = (data: object[]) =>
+			act(() => {
+				for (const l of listeners) l({ kind: 'outbox', data } as CoreEvent)
+			})
+		const resend = vi.fn(async () => ({
+			transfer: 't2',
+			queued: [{ id: 'o1' }],
+			missing: [],
+		}))
+		const missed = row(
+			'two',
+			{ kind: 'failed', error: { kind: 'network', reason: 'gone' } },
+			null,
+			{
+				sendAgainTo: [sam, ana],
+				sources: [
+					{
+						name: 'two.txt',
+						size: 1,
+						source: { kind: 'path', path: 'two.txt' },
+					},
+				] as HistoryEntry['sources'],
+			} as Partial<HistoryEntry>
+		)
+		await showing([missed], {
+			resend,
+			onEvent: (l: (e: CoreEvent) => void) => {
+				listeners.add(l)
+				return () => listeners.delete(l)
+			},
+		} as unknown as Partial<WaftClient>)
+		const again = () => screen.queryByRole('button', { name: /^Send again to/ })
+		await act(async () => fireEvent.click(again()!))
+		emit([{ id: 'o1', contact: 'ana', items: [], state: { kind: 'queued' } }])
+		emit([])
+		// The live transfer to Sam hasn't ended: no second Send again yet.
+		expect(again()).toBeNull()
+	})
 })

@@ -7,6 +7,7 @@ import {
 	layoutOrbit,
 	MAX_NODES,
 	NODE,
+	reachOf,
 } from './devicesMap.logic'
 
 const contact = (id: string, extra: Partial<Contact> = {}): Contact => ({
@@ -121,6 +122,17 @@ describe('devices orbit layout', () => {
 		expect(layout.hidden.map((n) => n.key)).toEqual(['person:x'])
 	})
 
+	it('keeps a desktop holding for many people to the node limit', () => {
+		const people = Array.from({ length: 15 }, (_, i) => contact(`p${i}`))
+		const layout = layoutOrbit({
+			contacts: [contact('desk', { kind: 'myDevice' }), ...people],
+			width: 360,
+			waiting: new Set(people.map((p) => p.id)),
+		})
+		expect(layout.nodes).toHaveLength(MAX_NODES)
+		expect(layout.hidden).toHaveLength(16 - MAX_NODES)
+	})
+
 	it.each([300, 360, 800])('keeps nodes and labels inside %ipx', (width) => {
 		const layout = layoutOrbit({
 			contacts: Array.from({ length: 8 }, (_, i) =>
@@ -215,6 +227,16 @@ describe('devices orbit layout', () => {
 				.sort()
 		).toEqual(['laptop', 'phone'])
 		expect(devicesOfPerson(contacts, 'mine').map((c) => c.id)).toEqual(['mine'])
+	})
+
+	it('counts the devices a send may reach, not the ones only holding for them', () => {
+		const contacts = [
+			contact('phone', { devices: [shared('desk', true)] }),
+			contact('desk', { holds: true, devices: [shared('phone')] }),
+		]
+		expect(reachOf(contacts, 'phone')).toBe(1)
+		// Sent to the holding desk itself: it counts.
+		expect(reachOf(contacts, 'desk')).toBe(2)
 	})
 })
 
