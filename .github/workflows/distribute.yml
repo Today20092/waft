@@ -29,7 +29,7 @@ jobs:
         if: ${{ env.WINGET_TOKEN == '' }}
         run: echo "::warning::WINGET_TOKEN is not set, so winget was not updated (docs/releasing.md)."
       # winget-releaser v2, pinned by commit. Opens a PR on microsoft/winget-pkgs.
-      - uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
+      - uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         if: ${{ env.WINGET_TOKEN != '' }}
         with:
           identifier: Waft.Waft
@@ -47,7 +47,7 @@ jobs:
       CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Pack
         run: |
           version="${TAG#v}"

@@ -38,7 +38,7 @@ step cargo test -p waft
 step pnpm bindings
 step git diff --exit-code src/core/bindings.ts
 # licences.yml.
-step cargo deny check licenses
+step cargo deny check advisories licenses
 for pkg in site services/api; do
 	step pnpm -C "$pkg" check
 	step pnpm -C "$pkg" test

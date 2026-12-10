@@ -1,4 +1,4 @@
-# Licence check for Rust dependencies (cargo-deny). Waft is MIT OR Apache-2.0,
+# Licence and advisory checks for Rust dependencies (cargo-deny). Waft is MIT OR Apache-2.0,
 # so allow permissive licences plus MPL-2.0 (file-level copyleft, safe to link).
 # GPL/AGPL/LGPL stay off the list; a dual-licensed crate passes on its permissive side.
 [graph]
@@ -24,3 +24,13 @@ allow = [
   "Zlib",
 ]
 confidence-threshold = 0.9
+
+# RustSec advisories: a vulnerable crate fails CI, and so does an unmaintained
+# one that Waft itself depends on. Ignore one only with a reason (its ID and why).
+[advisories]
+unmaintained = "workspace"
+ignore = [
+  # curve25519-dalek 4.1.3 (through spake2, for Wormhole) picks AVX-512 only on
+  # nightly; rust-toolchain.toml builds on stable, which uses the safe backends.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is nightly-only in 4.x; Waft builds on stable" },
+]

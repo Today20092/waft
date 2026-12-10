@@ -45,6 +45,6 @@ Both forks are wired in by `[patch.crates-io]` in the root `Cargo.toml`.
 5. Run the checks:
    - `cargo test -p waft-core`, `cargo test -p waft-holder`, `cargo test -p waft`
    - `cargo clippy --workspace --all-targets -- -D warnings`, and the wasm clippy from `AGENTS.md`
-   - `cargo deny check licenses`, `cargo fmt --all --check`, `pnpm check:changed`
+   - `cargo deny check advisories licenses`, `cargo fmt --all --check`, `pnpm check:changed`
    - `pnpm bench counts` (connections and messages must not grow), and `pnpm bench net` to compare
      speed. Accept size growth with `--accept "<reason>"` only when it is the upgrade's cost.

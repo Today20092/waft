@@ -1,11 +1,10 @@
 name: Licences
 
 # Waft is MIT OR Apache-2.0. These checks flag dependencies under licences
-# outside the allowed list (GPL, AGPL, LGPL and similar copyleft ones).
+# outside the allowed list (GPL, AGPL, LGPL and similar copyleft ones), and Rust
+# crates with a RustSec advisory. ci.yml calls this, so `ci-ok` waits for it.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -14,19 +13,19 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # Allowed licences live in deny.toml.
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Allowed licences and ignored advisories live in deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          command: check licenses
+          command: check advisories licenses
 
   npm:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Checks only dependencies the PR adds or changes, in every lockfile.
-      - uses: actions/dependency-review-action@v5
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           allow-licenses: >-
             0BSD, Apache-2.0, Apache-2.0 WITH LLVM-exception, BlueOak-1.0.0,
