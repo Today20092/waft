@@ -305,6 +305,7 @@ impl Outbox {
     pub(crate) fn change_cancels(&self, f: impl FnOnce(&mut Vec<PendingCancel>)) {
         let mut cancels = lock(&self.cancels);
         f(&mut cancels);
+        cancels.retain(|c| now_ms().saturating_sub(c.at_ms) < CANCEL_KEEP_MS);
         // shortcut: a failed write keeps the cancel in memory only, told until
         // a restart; the copy then waits for its holder's expiry.
         let _ = save_json(self.storage.as_ref(), CANCELS_KEY, &*cancels);

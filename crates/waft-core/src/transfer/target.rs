@@ -524,15 +524,23 @@ impl Save<'_> {
         // The store's copy is gone, so the download is kept under another
         // name rather than deleted (Windows: the old file is open elsewhere).
         let mut aside = lock(&self.aside);
-        let free = (1..)
-            .map(|n| numbered(name, n))
-            .find(|c| {
-                !self.names.contains(&c.to_lowercase())
-                    && in_folder(self.dir, c, &self.folders)
-                        .is_ok_and(|(_, there)| there == There::Nothing)
-            })
-            .expect("some numbered name is free");
-        let (at, _) = in_folder(self.dir, &free, &self.folders)?;
+        // Bounded: if this many names are all taken, something else is wrong.
+        let free = (1..10_000).map(|n| numbered(name, n)).find(|c| {
+            !self.names.contains(&c.to_lowercase())
+                && in_folder(self.dir, c, &self.folders)
+                    .is_ok_and(|(_, there)| there == There::Nothing)
+        });
+        let at = free
+            .as_deref()
+            .and_then(|free| in_folder(self.dir, free, &self.folders).ok());
+        let (Some(free), Some((at, _))) = (free, at) else {
+            let left = part.keep();
+            return Err(CoreError::storage(format!(
+                "couldn't save {} ({error}); the download is at {}",
+                crate::text::quoted(name),
+                left.display()
+            )));
+        };
         if std::fs::rename(part.path(), &at).is_err() {
             // Nowhere to put it: keep the part file rather than lose the data.
             let left = part.keep();
@@ -588,6 +596,42 @@ impl Part {
     /// Stops the drop from deleting it; returns where it was.
     fn keep(mut self) -> PathBuf {
         self.0.take().expect("a part is kept only once")
+    }
+}
+
+/// Deletes part files a crash left in `dir` and its folders one level down,
+/// where receives put them, once untouched for `age`: no receive still
+/// writing one goes that long without a write.
+// shortcut: deeper folders aren't walked, to keep the start cheap in a big
+// Downloads; walk them if leftovers there are reported.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn sweep_parts(dir: &Path, age: std::time::Duration) {
+    let stale = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with('.')
+            && name.ends_with(".waft-part")
+            && std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|e| e >= age))
+    };
+    let entries = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .collect::<Vec<_>>()
+    };
+    for entry in entries(dir) {
+        let path = entry.path();
+        let inner = match entry.file_type() {
+            Ok(t) if t.is_dir() => entries(&path),
+            _ => Vec::new(),
+        };
+        for path in inner.iter().map(|e| e.path()).chain([path]) {
+            if stale(&path) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -727,6 +771,28 @@ mod tests {
         let name = part.path().file_name().unwrap().len();
         assert!(name <= 255, "part name is {name} bytes");
         std::fs::write(part.path(), b"x").unwrap();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn old_part_files_are_swept_and_others_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("Trip");
+        std::fs::create_dir(&sub).unwrap();
+        let left = [
+            dir.path().join(".a.jpg.0011223344556677.waft-part"),
+            sub.join(".b.jpg.8899aabbccddeeff.waft-part"),
+        ];
+        let kept = [dir.path().join("a.jpg"), dir.path().join("x.waft-part")];
+        for path in left.iter().chain(&kept) {
+            std::fs::write(path, b"x").unwrap();
+        }
+        // Young parts may belong to a receive still writing them.
+        sweep_parts(dir.path(), std::time::Duration::from_secs(3600));
+        assert!(left.iter().all(|p| p.exists()));
+        sweep_parts(dir.path(), std::time::Duration::ZERO);
+        assert!(left.iter().all(|p| !p.exists()));
+        assert!(kept.iter().all(|p| p.exists()));
     }
 
     #[cfg(unix)]

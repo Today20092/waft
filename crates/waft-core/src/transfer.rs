@@ -17,7 +17,7 @@ use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::ticket::BlobTicket;
-use iroh_blobs::{BlobFormat, Hash};
+use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
 #[cfg(not(target_family = "wasm"))]
 use n0_future::time::Instant;
 use n0_future::time::{sleep, timeout};
@@ -58,6 +58,8 @@ pub use status::{Bytes, TransferStatus};
 use store::{Leases, Partial};
 pub(crate) use target::Reservations;
 pub(crate) use target::Target;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use target::sweep_parts;
 
 /// Link and QR shares. The site serves the web app at this path, so a browser
 /// without Waft can open it; the fragment never reaches the server. Android
@@ -72,6 +74,9 @@ pub(crate) const LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a decline can be undone before the sender is told.
 #[cfg_attr(test, allow(dead_code))]
 const UNDO_WINDOW: Duration = Duration::from_secs(5);
+
+/// How long an accept of a withdrawn held offer still says why it can't.
+const WITHDRAWN_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 /// The most a browser sends at once: about 1.5 GB.
 const BROWSER_SEND_MAX: u64 = 1_500_000_000;
 /// The longest text a send also carries in its offer, ready to copy (#142).
@@ -381,9 +386,9 @@ pub(crate) struct Transfers {
     /// The Outbox also wants the app kept running (ADR 0013, "wake first, then
     /// hold"); read and changed under `running`'s lock.
     outbox_awake: AtomicBool,
-    /// Held offers their holder withdrew, and whether another delivered the send.
-    // shortcut: never trimmed; one id per withdrawn offer, cap it if that grows.
-    withdrawn: Mutex<HashMap<TransferId, bool>>,
+    /// Held offers their holder withdrew, whether another delivered the send,
+    /// and when; kept for [`WITHDRAWN_KEEP`].
+    withdrawn: Mutex<HashMap<TransferId, (bool, n0_future::time::Instant)>>,
     /// What the UI shows of running and recently finished transfers.
     statuses: Mutex<Vec<TransferStatus>>,
     /// Offers being checked (fetching their listing) before they can wait for
@@ -633,7 +638,7 @@ impl Transfers {
         {
             return Ok(answer);
         }
-        Err(match lock(&self.withdrawn).get(id) {
+        Err(match lock(&self.withdrawn).get(id).map(|(d, _)| *d) {
             Some(true) => CoreError::invalid("Already delivered"),
             Some(false) => CoreError::invalid("This send was already taken or withdrawn"),
             None => CoreError::not_found("offer"),
@@ -1788,7 +1793,9 @@ impl Inner {
             let done = matches!(read, Ok(Reply::Done));
             if held_root.is_some() || done {
                 let delivered = done && held_root.is_some();
-                lock(&self.transfers.withdrawn).insert(id.clone(), delivered);
+                let mut withdrawn = lock(&self.transfers.withdrawn);
+                withdrawn.retain(|_, (_, at)| at.elapsed() < WITHDRAWN_KEEP);
+                withdrawn.insert(id.clone(), (delivered, n0_future::time::Instant::now()));
             }
             elsewhere.store(
                 done && held_root.is_none(),
@@ -2213,6 +2220,15 @@ impl Inner {
                         partial.keep(store).await?;
                     }
                     let mut files = self.collection_files(root).await?;
+                    // Held to the end, so another receive of the same files
+                    // that saves first can't delete them from under this one.
+                    let mut lease = self.transfers.inbox_leases.lease(store);
+                    let tag = store
+                        .tags()
+                        .temp_tag(HashAndFormat::hash_seq(root))
+                        .await
+                        .map_err(CoreError::storage)?;
+                    lease.add_seq(tag, files.iter().map(|(_, hash)| *hash));
                     let key = fetch.opened.as_ref().map(|o| o.key);
                     if let Some(opened) = &fetch.opened {
                         // Opaque names give way to the real ones the header carries.
@@ -2311,6 +2327,7 @@ impl Inner {
                         }
                     };
                     partial.release(store).await;
+                    drop(lease);
                     report.report(Step::Saved(saved));
                     Ok(End::Done)
                 };
@@ -2454,7 +2471,7 @@ impl Inner {
     }
 
     /// Where `ReceiveSink::DownloadDir` points.
-    fn download_folder(&self) -> Option<std::path::PathBuf> {
+    pub(crate) fn download_folder(&self) -> Option<std::path::PathBuf> {
         match self.settings.get().download_dir {
             DownloadDir::Path { path } => Some(path.into()),
             DownloadDir::Default => self.platform.download_dir(),
@@ -2648,14 +2665,24 @@ pub(crate) fn free_space(_: &std::path::Path) -> Option<u64> {
     None
 }
 
-/// `"dir/a.txt", 2` gives `"dir/a (2).txt"`.
+/// `"dir/a.txt", 2` gives `"dir/a (2).txt"`. The stem is shortened when the
+/// number would push the file name past the 255-byte limit.
 fn numbered(name: &str, n: u32) -> String {
     let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
-    let (stem, ext) = match file.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
-        _ => (file, String::new()),
+    let max = crate::text::MAX_PART_BYTES;
+    let (mut stem, mut suffix) = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(" ({n}).{ext}")),
+        _ => (file, format!(" ({n})")),
     };
-    let file = format!("{stem} ({n}){ext}");
+    if suffix.len() >= max {
+        // An extension too long to keep: number the whole name instead.
+        (stem, suffix) = (file, format!(" ({n})"));
+    }
+    let mut end = stem.len().min(max - suffix.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let file = format!("{}{suffix}", &stem[..end]);
     if dir.is_empty() {
         file
     } else {
@@ -3394,5 +3421,21 @@ mod tests {
         assert_eq!(numbered("dir/a.tar.gz", 2), "dir/a.tar (2).gz");
         assert_eq!(numbered(".env", 1), ".env (1)");
         assert_eq!(numbered("dir.d/README", 3), "dir.d/README (3)");
+    }
+
+    #[test]
+    fn keep_both_shortens_a_long_name_to_fit() {
+        let max = crate::text::MAX_PART_BYTES;
+        let long = format!("{}.txt", "é".repeat(125)); // 254 bytes
+        let got = numbered(&format!("dir/{long}"), 12);
+        let file = got.strip_prefix("dir/").unwrap();
+        assert!(file.len() <= max && file.ends_with(" (12).txt"), "{file}");
+        assert!(crate::text::safe_relative_path(&got).is_ok());
+        // An extension too long to keep is numbered as part of the name.
+        let ext = format!("a.{}", "x".repeat(max - 2));
+        let got = numbered(&ext, 1);
+        assert!(got.len() <= max && got.ends_with(" (1)"), "{got}");
+        // Every number still fits, so a search for a free one ends.
+        assert!(numbered(&"y".repeat(max), u32::MAX).len() <= max);
     }
 }

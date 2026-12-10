@@ -358,7 +358,9 @@ impl HeldStore {
     pub(crate) fn end_direct(&self, key: &str, had: bool) {
         lock(&self.receiving).remove(key);
         if had {
-            lock(&self.just_got).push((key.to_owned(), n0_future::time::Instant::now()));
+            let mut got = lock(&self.just_got);
+            got.retain(|(_, at)| at.elapsed() < JUST_GOT);
+            got.push((key.to_owned(), n0_future::time::Instant::now()));
         }
     }
 
@@ -416,6 +418,7 @@ impl HeldStore {
                 }
             }
         }
+        keep_last(&mut next, NOTICES_KEEP);
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -443,6 +446,7 @@ impl HeldStore {
         }
         let mut next = notices.clone();
         next.push(notice);
+        keep_last(&mut next, NOTICES_KEEP);
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -462,6 +466,7 @@ impl HeldStore {
             outcome: HeldOutcome::Removed,
             receipt: None,
         }));
+        keep_last(&mut next, NOTICES_KEEP);
         if save_json(self.storage.as_ref(), NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -511,6 +516,7 @@ impl HeldStore {
         let mut notices = lock(&self.copy_notices);
         let mut next = notices.clone();
         change(&mut next);
+        keep_last(&mut next, NOTICES_KEEP);
         if save_json(self.storage.as_ref(), COPY_NOTICES, &next).is_ok() {
             *notices = next;
         }
@@ -707,8 +713,30 @@ impl HeldStore {
 impl HeldStore {
     /// Deletes held-send data whose record is gone: a tag delete that failed
     /// or was cut off at shutdown, or a send that ended during a move.
+    /// Run at start, before any pull: a record whose pull was cut off (a
+    /// crash, a quit) points at incomplete data and goes too, so its sender
+    /// holds it again instead of it failing deliveries until it expires.
     pub(crate) async fn sweep_orphans(&self) {
         use n0_future::StreamExt;
+        // A missing folder's sends are all incomplete; they are dropped by a move.
+        if !self.missing {
+            let mut broken = std::collections::HashSet::new();
+            for held in self.list() {
+                let whole = match held.id.parse() {
+                    Ok(root) => is_whole(&self.blobs, root).await,
+                    Err(_) => false,
+                };
+                if !whole {
+                    broken.insert((held.id, held.for_device));
+                }
+            }
+            if !broken.is_empty() {
+                let gone = |h: &HeldSend| broken.contains(&(h.id.clone(), h.for_device.clone()));
+                if let Err(e) = self.remove(gone) {
+                    tracing::warn!("cut-off held sends weren't dropped: {e}");
+                }
+            }
+        }
         let Ok(tags) = self.blobs.tags().list_prefix(HELD_TAG).await else {
             return;
         };
@@ -724,6 +752,16 @@ impl HeldStore {
             }
         }
     }
+}
+
+/// The most notices of each kind kept for senders not heard from: one gone
+/// for good would otherwise keep its notices forever.
+const NOTICES_KEEP: usize = 500;
+
+/// Drops the oldest of `list` past `max`.
+fn keep_last<T>(list: &mut Vec<T>, max: usize) {
+    let extra = list.len().saturating_sub(max);
+    list.drain(..extra);
 }
 
 /// Lets the blob store collect what the removed entries kept.
@@ -868,8 +906,13 @@ impl HeldStore {
                 return Err(CoreError::invalid("held sends are moving already"));
             }
         }
-        let moved = self.copy_to(target).await;
+        let fresh = !target.exists();
+        let moved = self.copy_to(target.clone()).await;
         if moved.is_err() {
+            // A half-made copy would only take up room; one that was there stays.
+            if fresh {
+                let _ = std::fs::remove_dir_all(&target);
+            }
             self.moving.store(false, Ordering::SeqCst);
         }
         moved
@@ -1255,21 +1298,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn notices_for_senders_never_heard_from_are_capped() {
+        let (s, storage) = store();
+        for i in 0..NOTICES_KEEP + 20 {
+            let notice = CopyNotice {
+                to: "gone".into(),
+                root: i.to_string(),
+                for_device: "laptop".into(),
+                copy: "other".into(),
+            };
+            s.change_copy_notices(|n| n.push(notice));
+        }
+        let kept = s.copy_notices();
+        assert_eq!(kept.len(), NOTICES_KEEP);
+        assert_eq!(kept[0].root, "20", "the oldest go first");
+        let saved: Vec<CopyNotice> = load_json(storage.as_ref(), COPY_NOTICES);
+        assert_eq!(saved.len(), NOTICES_KEEP);
+    }
+
+    #[tokio::test]
     async fn data_with_no_record_is_swept() {
-        let (s, blobs) = holding_data().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id) = holding_whole(dir.path()).await;
+        let blobs = s.blobs.clone();
         let data = blobs.add_bytes(b"x".to_vec()).temp_tag().await.unwrap();
         let raw = iroh_blobs::HashAndFormat::raw(data.hash());
         blobs.tags().set(tag("gone", "laptop"), raw).await.unwrap();
         blobs.tags().set("not-held", raw).await.unwrap();
-        assert_eq!(tags(&blobs).await, 3);
+        // A pull cut off by a crash: its record and tag stayed, a blob didn't arrive.
+        let seq: iroh_blobs::hashseq::HashSeq =
+            std::iter::once(iroh_blobs::Hash::new(b"never pulled")).collect();
+        let cut = blobs.add_bytes(seq.into_inner()).temp_tag().await.unwrap();
+        let cut_id = cut.hash().to_string();
+        admit(&s, &cut_id, "laptop", 1).unwrap();
+        let cut_seq = iroh_blobs::HashAndFormat::hash_seq(cut.hash());
+        blobs
+            .tags()
+            .set(tag(&cut_id, "laptop"), cut_seq)
+            .await
+            .unwrap();
+        let count = {
+            use n0_future::StreamExt;
+            blobs.tags().list().await.unwrap().count().await
+        };
+        assert_eq!(count, 4);
         s.sweep_orphans().await;
         let left: Vec<_> = {
             use n0_future::StreamExt;
             let list = blobs.tags().list().await.unwrap();
             list.map(|t| t.unwrap().name.to_string()).collect().await
         };
-        assert_eq!(left.len(), 2);
-        assert!(!left.iter().any(|t| t.contains("gone")));
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.iter().any(|t| t.contains(&tag(&id, "laptop"))));
+        assert!(left.iter().any(|t| t.contains("not-held")));
+        let ids: Vec<_> = s.list().into_iter().map(|h| h.id).collect();
+        assert_eq!(ids, [id], "the cut-off record stayed");
     }
 
     #[tokio::test]

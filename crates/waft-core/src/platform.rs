@@ -302,6 +302,9 @@ impl Storage for MemoryStorage {
 #[derive(Debug)]
 pub struct FileStorage {
     dir: std::path::PathBuf,
+    /// Keys whose file exists but couldn't be read this session. The caller
+    /// fell back to a default, so saving it would wipe the real file.
+    unreadable: Mutex<std::collections::HashSet<String>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -309,7 +312,10 @@ impl FileStorage {
     pub fn new(dir: impl Into<std::path::PathBuf>) -> Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir).map_err(CoreError::storage)?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            unreadable: Mutex::default(),
+        })
     }
 
     fn path(&self, key: &str) -> Result<std::path::PathBuf> {
@@ -327,19 +333,36 @@ impl FileStorage {
 #[cfg(not(target_family = "wasm"))]
 impl Storage for FileStorage {
     fn load(&self, key: &str) -> Result<Option<String>> {
-        match std::fs::read_to_string(self.path(key)?) {
-            Ok(value) => Ok(Some(value)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => {
-                // Moved aside so the default the caller falls back to can't overwrite it.
-                let _ = std::fs::rename(self.path(key)?, self.path(&bad_key(key))?);
-                Err(CoreError::storage(err))
+        let path = self.path(key)?;
+        // A virus scanner or another process can hold the file for a moment.
+        let mut tries = 0;
+        loop {
+            match std::fs::read_to_string(&path) {
+                Ok(value) => {
+                    lock(&self.unreadable).remove(key);
+                    return Ok(Some(value));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) if tries < 4 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25 << tries));
+                }
+                Err(err) => {
+                    // Left where it is: a default saved over it would lose it.
+                    lock(&self.unreadable).insert(key.to_owned());
+                    return Err(CoreError::storage(err));
+                }
             }
         }
     }
 
     fn save(&self, key: &str, value: &str) -> Result<()> {
         let path = self.path(key)?;
+        if lock(&self.unreadable).contains(key) {
+            return Err(CoreError::storage(format!(
+                "{key} couldn't be read at start, so it is not overwritten"
+            )));
+        }
         // Write then rename so a crash never leaves a half-written file.
         let tmp = path.with_extension("json.tmp");
         let write = || {
@@ -350,17 +373,25 @@ impl Storage for FileStorage {
             file.sync_all()
         };
         write().map_err(CoreError::storage)?;
-        std::fs::rename(&tmp, &path).map_err(CoreError::storage)
+        std::fs::rename(&tmp, &path).map_err(CoreError::storage)?;
+        // The rename itself is durable only once the directory entry is.
+        #[cfg(unix)]
+        std::fs::File::open(&self.dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(CoreError::storage)?;
+        Ok(())
     }
 }
 
-/// Where a document that couldn't be read or parsed is kept for recovery.
+/// Where a document that couldn't be parsed is kept for recovery; the time in
+/// the name keeps an earlier bad copy from being overwritten.
 fn bad_key(key: &str) -> String {
-    format!("{key}-bad")
+    format!("{key}-bad-{}", crate::history::now_ms())
 }
 
 /// Loads a JSON document, falling back to `T::default()` when it is missing or
-/// unreadable. An unparsable one is kept under [`bad_key`] first.
+/// unreadable. An unparsable one is kept under [`bad_key`] first; an
+/// unreadable one stays put, and [`FileStorage`] won't save over it.
 pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(
     storage: &dyn Storage,
     key: &str,
@@ -420,9 +451,31 @@ mod tests {
         let loaded: HashMap<String, String> = load_json(&storage, "contacts");
         assert!(loaded.is_empty());
         save_json(&storage, "contacts", &loaded).unwrap();
-        assert_eq!(
-            storage.load("contacts-bad").unwrap().as_deref(),
-            Some("{not json")
-        );
+        // A second bad copy doesn't overwrite the first.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        storage.save("contacts", "{also not json").unwrap();
+        let _: HashMap<String, String> = load_json(&storage, "contacts");
+        let mut kept: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("contacts-bad-"))
+            .map(|name| std::fs::read_to_string(dir.path().join(name)).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["{also not json", "{not json"]);
+    }
+
+    #[test]
+    fn an_unreadable_document_is_left_alone_and_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FileStorage::new(dir.path()).unwrap();
+        // A directory where the file should be: reading fails, but not with NotFound.
+        std::fs::create_dir(dir.path().join("contacts.json")).unwrap();
+        let loaded: HashMap<String, String> = load_json(&storage, "contacts");
+        assert!(loaded.is_empty());
+        assert!(save_json(&storage, "contacts", &loaded).is_err());
+        assert!(dir.path().join("contacts.json").is_dir());
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(names.len(), 1, "nothing was moved aside or written");
     }
 }

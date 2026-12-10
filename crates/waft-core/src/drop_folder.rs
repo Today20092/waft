@@ -485,7 +485,9 @@ mod watch {
                     continue;
                 }
                 // An unreadable folder (a drive unplugged) waits until it is back.
-                let Some(files) = scan(Path::new(&folder.path)) else {
+                let path = PathBuf::from(&folder.path);
+                let scanned = tokio::task::spawn_blocking(move || scan(&path)).await;
+                let Some(files) = scanned.ok().flatten() else {
                     continue;
                 };
                 // From the kept record, so files saved while Waft was closed go now.
