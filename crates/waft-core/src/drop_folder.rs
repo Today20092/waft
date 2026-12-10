@@ -722,6 +722,11 @@ mod watch {
             if name.starts_with('.') || name.starts_with("~$") || partial {
                 continue;
             }
+            // A link (or junction) could point anywhere: skipped, as a send's
+            // own folders skip them (#483).
+            if std::fs::symlink_metadata(entry.path()).is_ok_and(|m| m.file_type().is_symlink()) {
+                continue;
+            }
             // Not entry.metadata(): on Windows the directory entry's size and
             // time lag behind a file still open for writing.
             let Ok(meta) = std::fs::metadata(entry.path()) else {
@@ -738,6 +743,24 @@ mod watch {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A link in a Drop folder isn't sent: it could point anywhere (#483).
+        #[cfg(unix)]
+        #[test]
+        fn a_scan_skips_links() {
+            let outside = tempfile::tempdir().unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("secret.txt"), b"x").unwrap();
+            std::fs::write(folder.path().join("mine.txt"), b"y").unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("secret.txt"),
+                folder.path().join("link.txt"),
+            )
+            .unwrap();
+            let files = scan(folder.path()).unwrap();
+            assert_eq!(files.len(), 1);
+            assert!(files.contains_key(&folder.path().join("mine.txt")));
+        }
 
         #[test]
         fn a_file_goes_once_its_stamp_holds() {

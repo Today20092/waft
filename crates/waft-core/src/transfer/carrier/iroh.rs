@@ -49,6 +49,21 @@ const SMALL_FILE: u64 = 1024;
 /// yes (64 KiB in tests, so a test needn't send 16,384 files).
 const KEEP_BEFORE_CONSENT: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
 
+/// How long a fetch waits for the peer's next bytes (#483): QUIC keep-alives
+/// hold a connection open while a peer sends nothing.
+pub(crate) const STALL: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(60)
+};
+
+/// Waits for `next` from the peer, failing once [`STALL`] passes without it.
+async fn within<T>(next: impl Future<Output = T>) -> Result<T> {
+    timeout(STALL, next)
+        .await
+        .map_err(|_| CoreError::network("the sender stopped sending"))
+}
+
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
 /// A holder tells a recipient downloading a held send that its sender
@@ -482,21 +497,24 @@ impl Inner {
                 ChunkRanges::last_chunk(),
             ]),
         );
-        let connected = iroh_blobs::get::fsm::start(conn.clone(), request, Default::default())
-            .next()
-            .await
-            .map_err(CoreError::network)?;
-        let ConnectedNext::StartRoot(start) = connected.next().await.map_err(CoreError::network)?
+        let connected =
+            within(iroh_blobs::get::fsm::start(conn.clone(), request, Default::default()).next())
+                .await?
+                .map_err(CoreError::network)?;
+        let ConnectedNext::StartRoot(start) = within(connected.next())
+            .await?
+            .map_err(CoreError::network)?
         else {
             return Err(unusable());
         };
-        let (content, size) = start.next().next().await.map_err(CoreError::network)?;
+        let (content, size) = within(start.next().next())
+            .await?
+            .map_err(CoreError::network)?;
         if size > MAX_LISTING {
             return Err(unusable());
         }
-        let (end, seq) = content
-            .concatenate_into_vec()
-            .await
+        let (end, seq) = within(content.concatenate_into_vec())
+            .await?
             .map_err(CoreError::network)?;
         let seq_bytes = bytes::Bytes::from(seq);
         let seq =
@@ -505,13 +523,14 @@ impl Inner {
         let EndBlobNext::MoreChildren(child) = end.next() else {
             return Err(unusable());
         };
-        let (content, size) = child.next(meta).next().await.map_err(CoreError::network)?;
+        let (content, size) = within(child.next(meta).next())
+            .await?
+            .map_err(CoreError::network)?;
         if size > MAX_META {
             return Err(unusable());
         }
-        let (mut end, names) = content
-            .concatenate_into_vec()
-            .await
+        let (mut end, names) = within(content.concatenate_into_vec())
+            .await?
             .map_err(CoreError::network)?;
         let mut sizes = Vec::with_capacity(seq.len().saturating_sub(1));
         // Whole small files, kept up to a cap so an offer nobody accepted yet
@@ -526,11 +545,13 @@ impl Inner {
             let Some(hash) = seq.get(sizes.len() + 1) else {
                 break child.finish();
             };
-            let (mut content, size) = child.next(hash).next().await.map_err(CoreError::network)?;
+            let (mut content, size) = within(child.next(hash).next())
+                .await?
+                .map_err(CoreError::network)?;
             let mut whole = (size <= SMALL_FILE && kept + size <= KEEP_BEFORE_CONSENT)
                 .then(|| Vec::with_capacity(size as usize));
             end = loop {
-                match content.next().await {
+                match within(content.next()).await? {
                     BlobContentNext::More((more, item)) => {
                         content = more;
                         if let BaoContentItem::Leaf(leaf) = item.map_err(CoreError::network)?
@@ -552,7 +573,7 @@ impl Inner {
             }
             sizes.push(size);
         };
-        closing.next().await.map_err(CoreError::network)?;
+        within(closing.next()).await?.map_err(CoreError::network)?;
         // Verified as they streamed; the listing's tag keeps them all.
         let small = small.into_iter().map(bytes::Bytes::from);
         for data in [seq_bytes, names.into()].into_iter().chain(small) {
@@ -652,7 +673,7 @@ impl Inner {
             .await
             .map_err(CoreError::storage)?;
         let local = here.local_bytes();
-        self.check_room(sink, fetch.total.saturating_sub(local))?;
+        let _room = self.check_room(sink, fetch.total.saturating_sub(local))?;
         // Everything is here (small files come with the listing): a link still
         // asks for one chunk of names, so its sender hears it was downloaded.
         let request = match here.is_complete() {
@@ -668,11 +689,11 @@ impl Inner {
         loop {
             let mut progress = store
                 .remote()
-                .execute_get(dial.stream().await?, request.clone())
+                .execute_get(within(dial.stream()).await??, request.clone())
                 .stream();
             let mut last = Instant::now();
             let mut stopped = false;
-            while let Some(item) = progress.next().await {
+            while let Some(item) = within(progress.next()).await? {
                 match item {
                     iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
                         if last.elapsed() < PROGRESS_EVERY {
@@ -752,12 +773,12 @@ impl Inner {
             done += from.blob_from;
             tell(report, sender.as_deref_mut(), done, fetch.total).await?;
         }
-        let connected =
-            iroh_blobs::get::fsm::start(conn, request.build(fetch.root), Default::default())
-                .next()
-                .await
-                .map_err(stopped)?;
-        let mut next = connected.next().await.map_err(stopped)?;
+        let connected = within(
+            iroh_blobs::get::fsm::start(conn, request.build(fetch.root), Default::default()).next(),
+        )
+        .await?
+        .map_err(stopped)?;
+        let mut next = within(connected.next()).await?.map_err(stopped)?;
         let mut last = Instant::now();
         let mut saved = Vec::new();
         // The hashes already pin each size; this stops a lie about the offer too.
@@ -783,7 +804,7 @@ impl Inner {
             } = resumed.unwrap_or_default();
             // A sealed send decrypts as it streams (ADR 0012).
             let mut dec = key.map(|k| crate::seal::Decryptor::at(&k, index as u32, at));
-            let (mut content, size) = child.next(*hash).next().await.map_err(stopped)?;
+            let (mut content, size) = within(child.next(*hash).next()).await?.map_err(stopped)?;
             match (resumed, keeping.as_deref_mut()) {
                 (Some(_), _) => {}
                 (None, Some(k)) => {
@@ -797,7 +818,7 @@ impl Inner {
             }
             let mut chunk = Vec::new();
             let end = loop {
-                match content.next().await {
+                match within(content.next()).await? {
                     BlobContentNext::More((more, item)) => {
                         content = more;
                         if let BaoContentItem::Leaf(leaf) = item.map_err(stopped)? {
@@ -852,7 +873,7 @@ impl Inner {
                 EndBlobNext::Closing(closing) => break closing,
             };
         };
-        closing.next().await.map_err(stopped)?;
+        within(closing.next()).await?.map_err(stopped)?;
         tell(report, sender, fetch.total, fetch.total).await?;
         out.finish().await?;
         Ok(saved)
@@ -1111,7 +1132,7 @@ impl Inner {
             .map_err(CoreError::storage)?;
         let mut progress = store.remote().fetch(conn, content).stream();
         let mut last = Instant::now();
-        while let Some(item) = progress.next().await {
+        while let Some(item) = within(progress.next()).await? {
             match item {
                 iroh_blobs::api::remote::GetProgressItem::Progress(done) => {
                     if let Some(send) = send.as_deref_mut()

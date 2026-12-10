@@ -5,7 +5,7 @@
 //! Contact and its live link.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,8 +39,9 @@ const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_LEN: usize = 8;
 /// Pair requests waiting for this device's user at once.
 const MAX_PAIR_REQUESTS: usize = 4;
-/// Wrong invite tokens tolerated before every open invite is withdrawn.
-const MAX_WRONG_TOKENS: u32 = 20;
+/// Pairings that may try one invite before it is withdrawn, so its secret
+/// can't be guessed (#483). Only that invite goes.
+const MAX_INVITE_TRIES: u32 = 5;
 /// An https link, so a phone camera can open it: Android hands it to Waft
 /// (App Links), and without Waft it opens the web app. `pair_by_link` still
 /// takes the older `waft://pair#` links.
@@ -110,6 +111,8 @@ struct Invite {
     expires_at_ms: u64,
     /// Answers `Locate` for the short code until the invite is used or expires.
     rendezvous: Option<Router>,
+    /// Pairings that named it so far.
+    tries: u32,
 }
 
 /// A pair request waiting for the user: who asked (`None` for a pairing this
@@ -123,13 +126,11 @@ struct LinkPayload {
     token: String,
 }
 
-/// Pairing's state: open invites, pair requests waiting for the user, and the
-/// count of wrong invite tokens.
+/// Pairing's state: open invites and pair requests waiting for the user.
 pub(crate) struct Pairing {
     events: EventBus,
     invites: Mutex<Vec<Invite>>,
     requests: Mutex<HashMap<PairRequestId, Unanswered>>,
-    wrong_tokens: AtomicU32,
 }
 
 impl Pairing {
@@ -138,7 +139,6 @@ impl Pairing {
             events,
             invites: Mutex::new(Vec::new()),
             requests: Mutex::new(HashMap::new()),
-            wrong_tokens: AtomicU32::new(0),
         }
     }
 
@@ -183,40 +183,44 @@ impl Pairing {
             .questions_change(|q| q.pair_requests.retain(|r| r.id != *id));
     }
 
-    /// Uses up the invite `hint` names: one try per invite, whether or not the
-    /// pairing then proves it knows the rest. Returns how it was redeemed and
-    /// the invite's whole secret.
-    fn take_invite(&self, hint: &InviteHint) -> Option<(Flow, String)> {
+    /// The open invite `hint` names: how it is redeemed and its whole secret.
+    /// It stays open until [`Self::use_invite`], so a pairing that can't prove
+    /// the secret doesn't burn it (#483); each try counts, and past
+    /// [`MAX_INVITE_TRIES`] that invite alone is withdrawn.
+    fn try_invite(&self, hint: &InviteHint) -> Option<(Flow, String)> {
         let mut invites = lock(&self.invites);
         let now = now_ms();
         invites.retain(|i| i.expires_at_ms > now);
-        let found = invites.iter().position(|i| match hint {
-            InviteHint::Code(name) => invite_name(&i.code) == name,
-            InviteHint::Link(name) => invite_name(&i.token) == name,
-        });
-        let Some(index) = found else {
-            drop(invites);
-            self.count_miss();
+        let index = invites.iter().position(|i| names(i, hint))?;
+        invites[index].tries += 1;
+        if invites[index].tries > MAX_INVITE_TRIES {
+            shut_down(invites.remove(index).rendezvous);
             return None;
-        };
-        let invite = invites.remove(index);
-        shut_down(invite.rendezvous);
+        }
+        let invite = &invites[index];
         Some(match hint {
-            InviteHint::Code(_) => (Flow::Code, invite.code),
-            InviteHint::Link(_) => (Flow::Link, invite.token),
+            InviteHint::Code(_) => (Flow::Code, invite.code.clone()),
+            InviteHint::Link(_) => (Flow::Link, invite.token.clone()),
         })
     }
 
-    /// A pairing named no open invite or didn't prove its secret. After too many
-    /// every open invite is withdrawn, so codes can't be guessed.
-    fn count_miss(&self) {
-        let misses = self.wrong_tokens.fetch_add(1, Ordering::Relaxed) + 1;
-        if misses >= MAX_WRONG_TOKENS {
-            for invite in lock(&self.invites).drain(..) {
-                shut_down(invite.rendezvous);
-            }
-            self.wrong_tokens.store(0, Ordering::Relaxed);
-        }
+    /// Uses up the invite `hint` names once a pairing proved its secret; `false`
+    /// if another pairing used it first.
+    fn use_invite(&self, hint: &InviteHint) -> bool {
+        let mut invites = lock(&self.invites);
+        let Some(index) = invites.iter().position(|i| names(i, hint)) else {
+            return false;
+        };
+        shut_down(invites.remove(index).rendezvous);
+        true
+    }
+}
+
+/// Whether `hint` names `invite`.
+fn names(invite: &Invite, hint: &InviteHint) -> bool {
+    match hint {
+        InviteHint::Code(name) => invite_name(&invite.code) == name,
+        InviteHint::Link(name) => invite_name(&invite.token) == name,
     }
 }
 
@@ -370,6 +374,7 @@ impl Inner {
                 code: code.clone(),
                 expires_at_ms,
                 rendezvous: None,
+                tries: 0,
             });
         }
         // The link and QR don't need the rendezvous: show them while it binds.
@@ -561,7 +566,7 @@ impl Inner {
         // A request without an invite comes only from a device this one lists
         // in Nearby, and only while this device is visible to everyone.
         let found = match &invite {
-            Some(hint) => self.pairing.take_invite(hint),
+            Some(hint) => self.pairing.try_invite(hint),
             None => (self.settings.get().discoverability == Discoverability::Everyone
                 && self.nearby.lists(peer))
             .then(|| (Flow::Nearby, NEARBY_PASSWORD.to_owned())),
@@ -588,10 +593,10 @@ impl Inner {
             .then(|| finish_pake(pake, &theirs).ok())
             .flatten()
             .filter(|key| proof(key, JOINER_PROOF) == claimed);
-        let Some(key) = key else {
-            if invite.is_some() {
-                self.pairing.count_miss();
-            }
+        // Used up only now: a wrong guess leaves the invite for its owner (#483).
+        let used =
+            (invite.as_ref()).is_none_or(|hint| key.is_some() && self.pairing.use_invite(hint));
+        let Some(key) = key.filter(|_| used) else {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -723,6 +728,7 @@ mod tests {
             code: "ABCDEFGH".into(),
             expires_at_ms: now_ms() + 60_000,
             rendezvous: None,
+            tries: 0,
         });
     }
 
@@ -731,17 +737,21 @@ mod tests {
         let c = pairing();
         let by_link = InviteHint::Link("toke".into());
         invite(&c);
-        assert_eq!(
-            c.take_invite(&by_link),
-            Some((Flow::Link, "token-secret".into()))
-        );
-        assert_eq!(c.take_invite(&by_link), None);
+        let found = Some((Flow::Link, "token-secret".into()));
+        assert_eq!(c.try_invite(&by_link), found);
+        // Not proven yet: still open (#483).
+        assert_eq!(c.try_invite(&by_link), found);
+        assert!(c.use_invite(&by_link));
+        assert_eq!(c.try_invite(&by_link), None);
+        assert!(!c.use_invite(&by_link), "used once");
         invite(&c);
+        let by_code = InviteHint::Code("ABCD".into());
         assert_eq!(
-            c.take_invite(&InviteHint::Code("ABCD".into())),
+            c.try_invite(&by_code),
             Some((Flow::Code, "ABCDEFGH".into()))
         );
-        assert_eq!(c.take_invite(&by_link), None, "one invite, one try");
+        assert!(c.use_invite(&by_code));
+        assert_eq!(c.try_invite(&by_link), None, "one invite, both halves");
     }
 
     #[test]
@@ -807,18 +817,28 @@ mod tests {
         assert!(!again, "one request per device");
     }
 
+    /// Probes naming no invite withdraw nothing; too many tries of one invite
+    /// withdraw only that one (#483).
     #[test]
-    fn wrong_tokens_withdraw_open_invites() {
+    fn tries_withdraw_only_the_invite_tried() {
         let c = pairing();
         invite(&c);
-        for _ in 0..MAX_WRONG_TOKENS {
-            assert_eq!(c.take_invite(&InviteHint::Link("nope".into())), None);
+        lock(&c.invites).push(Invite {
+            token: "otherlink".into(),
+            code: "WXYZWXYZ".into(),
+            expires_at_ms: now_ms() + 60_000,
+            rendezvous: None,
+            tries: 0,
+        });
+        for _ in 0..100 {
+            assert_eq!(c.try_invite(&InviteHint::Link("nope".into())), None);
         }
-        assert_eq!(
-            c.take_invite(&InviteHint::Link("toke".into())),
-            None,
-            "the invite was withdrawn"
-        );
+        let tried = InviteHint::Link("toke".into());
+        for _ in 0..MAX_INVITE_TRIES {
+            assert!(c.try_invite(&tried).is_some());
+        }
+        assert_eq!(c.try_invite(&tried), None, "the invite was withdrawn");
+        assert!(c.try_invite(&InviteHint::Link("othe".into())).is_some());
     }
 
     #[test]

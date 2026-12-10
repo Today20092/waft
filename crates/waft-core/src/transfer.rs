@@ -94,6 +94,11 @@ const ANSWER_WAIT: Duration = if cfg!(test) {
 /// and answer any question about a file already there.
 const SAVE_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_OFFERS_PER_DEVICE: usize = 2;
+/// The most request links open at once (#483).
+const MAX_REQUEST_LINKS: usize = 16;
+/// The most receives from request links that run without asking at once;
+/// more are asked about (#483).
+const MAX_AUTO_RECEIVES: usize = 4;
 /// A LocalSend sender that stops sending this long fails the receive.
 #[cfg(not(target_family = "wasm"))]
 const PUSH_IDLE: Duration = Duration::from_secs(60);
@@ -392,6 +397,11 @@ pub(crate) struct Transfers {
     /// shortcut: a restart closes them all, like link shares; persist them if
     /// people want links that outlive the app.
     requests: Mutex<Vec<(String, RequestLink)>>,
+    /// Bytes receives under way still need, so receives together can't each
+    /// pass [`Inner::check_room`] for the same free space (#483).
+    reserved: Mutex<u64>,
+    /// Receives running without asking, from request links (#483).
+    auto_receives: Mutex<usize>,
     /// Tests shorten a link's lifetime here instead of waiting a day.
     #[cfg(test)]
     pub(crate) link_lifetime: Mutex<Duration>,
@@ -404,6 +414,28 @@ pub(crate) struct Transfers {
 pub(crate) struct OfferSlot<'a> {
     transfers: &'a Transfers,
     peer: String,
+}
+
+/// Free space a receive holds until it ends; see [`Inner::check_room`].
+pub(crate) struct Room<'a> {
+    transfers: &'a Transfers,
+    bytes: u64,
+}
+
+impl Drop for Room<'_> {
+    fn drop(&mut self) {
+        let mut reserved = lock(&self.transfers.reserved);
+        *reserved = reserved.saturating_sub(self.bytes);
+    }
+}
+
+/// A place among the receives taken without asking; freed when dropped.
+struct AutoSlot<'a>(&'a Transfers);
+
+impl Drop for AutoSlot<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.auto_receives) -= 1;
+    }
 }
 
 impl Drop for OfferSlot<'_> {
@@ -436,6 +468,8 @@ impl Transfers {
             leases: Leases::default(),
             inbox_leases: Leases::default(),
             requests: Mutex::default(),
+            reserved: Mutex::default(),
+            auto_receives: Mutex::default(),
             #[cfg(test)]
             link_lifetime: Mutex::new(LINK_LIFETIME),
             #[cfg(test)]
@@ -456,8 +490,21 @@ impl Transfers {
             .encode(&random_bytes::<16>())
             .to_lowercase();
         let link = link(&token, now_ms() + self.link_lifetime().as_millis() as u64);
-        lock(&self.requests).push((token, link.clone()));
+        let mut requests = self.open_requests();
+        // The oldest closes past the cap, so links can't pile up (#483).
+        let extra = (requests.len() + 1).saturating_sub(MAX_REQUEST_LINKS);
+        requests.drain(..extra);
+        requests.push((token, link.clone()));
         link
+    }
+
+    /// A place among the receives taken without asking, if one is free.
+    fn auto_slot(&self) -> Option<AutoSlot<'_>> {
+        let mut running = lock(&self.auto_receives);
+        (*running < MAX_AUTO_RECEIVES).then(|| {
+            *running += 1;
+            AutoSlot(self)
+        })
     }
 
     /// The open request links, oldest first; expired ones are dropped.
@@ -1590,8 +1637,28 @@ impl Inner {
         // A held send kept twice (ADR 0013, decision 7) is taken once: a
         // repeat offer hears it is here, one during the receive "not now".
         let held_root = offer.held.then(|| offer.root.clone());
+        // Sealed before headers named their recipients (#352, #377): still
+        // refused, but as a version mismatch, so the sender isn't told "declined".
+        let me = self.node.endpoint.secret_key();
+        let outdated = || {
+            (offer.sealed.as_deref())
+                .is_some_and(|s| crate::seal::open(me, s).is_err_and(|e| crate::seal::outdated(&e)))
+        };
+        if held_root.is_some() && outdated() {
+            let reason = SEALED_OUTDATED.into();
+            let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
+            return;
+        }
+        // Nothing answers from or marks what this device received before the
+        // offer checks out: no receipt or lock for anyone else (#483).
+        if held_root.is_some() && !self.held_offer_allowed(peer, &offer) {
+            log::warn!("offer refused: a held send from no contact of mine");
+            let _ = wire::write(&mut send, &Reply::Refused).await;
+            return;
+        }
         // A held send's receipt (#321), for a holder that reads one, signed
         // for the device it was for.
+        let mine = offer.for_device.is_none();
         let for_device = (offer.for_device.clone()).unwrap_or_else(|| self.node.device_id());
         let receipt = (held_root.as_deref())
             .and_then(|root| self.held_receipt(root, &for_device))
@@ -1599,7 +1666,7 @@ impl Inner {
         // Only the sender itself names its Drop folder, never a holder.
         let tag = offer.drop_folder.take().filter(|_| !offer.held);
         if let Some(root) = &held_root {
-            let reply = match self.held.begin_receiving(root) {
+            let reply = match self.held.begin_receiving(root, &for_device, mine) {
                 Some(true) => {
                     write_receipt(&mut send, receipt.as_ref()).await;
                     Some(Reply::Done)
@@ -1613,19 +1680,6 @@ impl Inner {
                 let _ = wire::write(&mut send, &reply).await;
                 return;
             }
-        }
-        // Sealed before headers named their recipients (#352, #377): still
-        // refused, but as a version mismatch, so the sender isn't told "declined".
-        let me = self.node.endpoint.secret_key();
-        let outdated = || {
-            (offer.sealed.as_deref())
-                .is_some_and(|s| crate::seal::open(me, s).is_err_and(|e| crate::seal::outdated(&e)))
-        };
-        if held_root.is_some() && outdated() {
-            self.end_held_receive(held_root.as_deref(), false);
-            let reason = SEALED_OUTDATED.into();
-            let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
-            return;
         }
         let person = offer.person && !offer.held;
         let Some(CheckedOffer {
@@ -1643,7 +1697,7 @@ impl Inner {
             conn,
         }) = self.check_offer(peer, offer).await
         else {
-            self.end_held_receive(held_root.as_deref(), false);
+            self.end_held_receive(held_root.as_deref(), None);
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1660,7 +1714,7 @@ impl Inner {
         if let (Some(_), Some(key)) = (&held_root, &same_key)
             && let Some(got) = self.held.receiving_state(key)
         {
-            self.end_held_receive(held_root.as_deref(), got);
+            self.end_held_receive(held_root.as_deref(), got.then_some(for_device.as_str()));
             let reply = if got {
                 write_receipt(&mut send, receipt.as_ref()).await;
                 Reply::Done
@@ -1679,8 +1733,8 @@ impl Inner {
         }
         let Ok(receive) = self.begin_receive(from.clone(), items) else {
             log::warn!("offer refused: couldn't start the receive");
-            self.end_held_receive(same_key.as_deref(), false);
-            self.end_held_receive(held_root.as_deref(), false);
+            self.end_held_receive(same_key.as_deref(), None);
+            self.end_held_receive(held_root.as_deref(), None);
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1703,6 +1757,11 @@ impl Inner {
         // Asked about a Drop folder: a yes approves its later sends.
         let mut approving = None;
         // Taking another device's send is always asked.
+        // Few at once from request links: more are asked about (#483).
+        let auto_slot = (requested && auto)
+            .then(|| self.transfers.auto_slot())
+            .flatten();
+        let auto = auto && (!requested || auto_slot.is_some());
         let consent = if let Some(sink) = approved {
             drop(slot);
             Consent::Given(sink)
@@ -1807,7 +1866,7 @@ impl Inner {
                 }
                 Err(error) => End::Failed(error),
             };
-            self.end_held_receive(held_at, end == End::Done);
+            self.end_held_receive(held_at, (end == End::Done).then_some(for_device.as_str()));
             if let Some(key) = same_at {
                 self.held.end_direct(key, end == End::Done);
             }
@@ -1836,8 +1895,8 @@ impl Inner {
         self.transfers
             .run_receive(receive, consent, gone, carry)
             .await;
-        self.end_held_receive(held_root.as_deref(), false);
-        self.end_held_receive(same_key.as_deref(), false);
+        self.end_held_receive(held_root.as_deref(), None);
+        self.end_held_receive(same_key.as_deref(), None);
     }
 
     /// This device's receipt for the held send at `root` (#321).
@@ -1858,10 +1917,33 @@ impl Inner {
         }
     }
 
-    fn end_held_receive(&self, root: Option<&str>, had: bool) {
+    fn end_held_receive(&self, root: Option<&str>, had_for: Option<&str>) {
         if let Some(root) = root {
-            self.held.end_receiving(root, had);
+            self.held.end_receiving(root, had_for);
         }
+    }
+
+    /// Whether a held offer may be answered from what this device received
+    /// (#483): the peer isn't blocked, the device it names instead of this one
+    /// is one of mine, and its sealed header opens, describes `root` and was
+    /// signed by a contact. [`Self::check_offer`] checks the rest.
+    fn held_offer_allowed(&self, peer: EndpointId, offer: &OfferMsg) -> bool {
+        let contact = |id: &EndpointId| self.contacts.get(&ContactId(id.to_string()));
+        if contact(&peer).is_some_and(|c| c.blocked) {
+            return false;
+        }
+        let me = self.node.device_id();
+        if (offer.for_device.as_ref()).is_some_and(|t| *t == me || !self.group.is_member(t)) {
+            return false;
+        }
+        let Some(sealed) = offer.sealed.as_deref() else {
+            return false;
+        };
+        let Ok(opened) = crate::seal::open(self.node.endpoint.secret_key(), sealed) else {
+            return false;
+        };
+        offer.root.parse::<Hash>().ok() == Some(opened.root)
+            && contact(&opened.sender).is_some_and(|c| !c.blocked)
     }
 
     /// Starts a receive from `from`: registers it, names the sender for History
@@ -2016,10 +2098,13 @@ impl Inner {
                 let _ = answer.try_send(false);
                 return End::Cancelled;
             };
-            if let Err(e) = inner.check_room(&sink, total) {
-                let _ = answer.try_send(false);
-                return End::Failed(e);
-            }
+            let _room = match inner.check_room(&sink, total) {
+                Ok(room) => room,
+                Err(e) => {
+                    let _ = answer.try_send(false);
+                    return End::Failed(e);
+                }
+            };
             if answer.try_send(true).is_err() {
                 return End::Cancelled;
             }
@@ -2188,10 +2273,12 @@ impl Inner {
                                 kept.names = files.iter().map(|(n, _)| n.clone()).collect();
                                 Keeping::new(&self.kept, kept)
                             });
-                            if !matches!(sink, ReceiveSink::Browser) {
+                            let _room = if !matches!(sink, ReceiveSink::Browser) {
                                 let have = keeping.as_ref().map_or(0, |k| k.now.saved_bytes);
-                                self.check_room(&sink, fetch.total.saturating_sub(have))?;
-                            }
+                                Some(self.check_room(&sink, fetch.total.saturating_sub(have))?)
+                            } else {
+                                None
+                            };
                             let closed = self
                                 .stream_blobs(
                                     &fetch,
@@ -2403,10 +2490,11 @@ impl Inner {
             .await?)
     }
 
-    /// Fails early when the store's disk, or the folder's, can't hold the rest.
-    /// A folder that isn't a path (an Android content URI) has no free space
-    /// to read, which counts as enough.
-    fn check_room(&self, sink: &ReceiveSink, needed: u64) -> Result<()> {
+    /// Fails early when the store's disk, or the folder's, can't hold the rest
+    /// beside what other receives under way still need; the room is held for
+    /// this one until the result is dropped. A folder that isn't a path (an
+    /// Android content URI) has no free space to read, which counts as enough.
+    pub(crate) fn check_room(&self, sink: &ReceiveSink, needed: u64) -> Result<Room<'_>> {
         let folder = match sink {
             ReceiveSink::Directory { path } => Some(std::path::PathBuf::from(path)),
             ReceiveSink::DownloadDir => self.download_folder(),
@@ -2417,7 +2505,13 @@ impl Inner {
             .flatten()
             .map(|p| free_space(p))
             .collect();
-        check_room(needed, &free)
+        let mut reserved = lock(&self.transfers.reserved);
+        check_room(needed.saturating_add(*reserved), &free)?;
+        *reserved = reserved.saturating_add(needed);
+        Ok(Room {
+            transfers: &self.transfers,
+            bytes: needed,
+        })
     }
 
     /// Asks keep-both-or-replace about `taken`; `true` means replace.
@@ -2871,6 +2965,33 @@ mod tests {
         assert!(transfers.reserve_offer(&peer()).is_none(), "in all");
         drop(others);
         assert!(transfers.reserve_offer(&peer()).is_some());
+    }
+
+    /// Request links and the receives they start without asking are capped
+    /// (#483): the oldest link closes, and past the cap a receive is asked about.
+    #[test]
+    fn request_links_and_their_receives_are_capped() {
+        let (transfers, _, _) = offline();
+        let open = |n: usize| {
+            transfers.open_request(|token, expires_at_ms| RequestLink {
+                url: format!("{n} {token}"),
+                expires_at_ms,
+            })
+        };
+        let first = open(0);
+        let token = first.url.split(' ').nth(1).unwrap().to_owned();
+        assert!(transfers.request_open(&token));
+        for n in 1..=MAX_REQUEST_LINKS {
+            open(n);
+        }
+        assert!(!transfers.request_open(&token), "the oldest closed");
+        assert_eq!(transfers.open_requests().len(), MAX_REQUEST_LINKS);
+        let slots: Vec<_> = (0..MAX_AUTO_RECEIVES)
+            .map(|_| transfers.auto_slot().unwrap())
+            .collect();
+        assert!(transfers.auto_slot().is_none());
+        drop(slots);
+        assert!(transfers.auto_slot().is_some());
     }
 
     /// Transfers with no network, and every transfer change it emits.

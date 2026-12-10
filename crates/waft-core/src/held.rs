@@ -25,6 +25,11 @@ const RECEIVED: &str = "held_received";
 const RECEIVED_KEEP: usize = 500;
 const HELD_TAG: &str = "waft-held-";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// The most sends a holder keeps at once, however small (#483).
+const MAX_HELD: usize = 500;
+/// What each held send costs beside its files, against the storage limit: its
+/// record and listing, so empty sends can't pile up for free (#483).
+pub(crate) const OVERHEAD: u64 = 64 << 10;
 /// The most other holders a sender may name for one send.
 const MAX_COPIES: usize = 8;
 
@@ -124,6 +129,12 @@ pub(crate) enum Which<'a> {
     ExpiredBy(u64),
 }
 
+/// How `received` keeps a held send: by root and the device it was for, so
+/// its receipt is never signed for another (#483).
+fn received_key(root: &str, for_device: &str) -> String {
+    format!("{root} {for_device}")
+}
+
 /// The blob store tag that keeps a held send's data.
 pub(crate) fn tag(id: &str, for_device: &str) -> String {
     format!("{HELD_TAG}{id}-{for_device}")
@@ -144,7 +155,8 @@ pub(crate) struct HeldStore {
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
     copy_notices: Mutex<Vec<CopyNotice>>,
-    /// Recipient side: held sends this device already has, by root.
+    /// Recipient side: held sends this device already has, by root and the
+    /// device they were for (a bare root, from before #483: this one).
     received: Mutex<Vec<String>>,
     /// Recipient side: held sends being received now, by root.
     receiving: Mutex<std::collections::HashSet<String>>,
@@ -311,9 +323,16 @@ impl HeldStore {
     }
 
     /// Recipient side: whether this device already has the held send at
-    /// `root`, or is receiving it now. Otherwise marks it as being received.
-    pub(crate) fn begin_receiving(&self, root: &str) -> Option<bool> {
-        if lock(&self.received).iter().any(|r| r == root) {
+    /// `root` for `for_device` (`mine`: this device), or is receiving `root`
+    /// now. Otherwise marks it as being received. Asked only once the offer's
+    /// sender and signer check out (#483).
+    pub(crate) fn begin_receiving(&self, root: &str, for_device: &str, mine: bool) -> Option<bool> {
+        let key = received_key(root, for_device);
+        // Before #483 a root alone was kept: it stands for this device only.
+        let had = lock(&self.received)
+            .iter()
+            .any(|r| *r == key || (mine && r == root));
+        if had {
             return Some(true);
         }
         if !lock(&self.receiving).insert(root.to_owned()) {
@@ -348,15 +367,16 @@ impl HeldStore {
         lock(&self.receiving).insert(key.to_owned());
     }
 
-    /// Recipient side: the receive at `root` ended; `had` when it arrived whole.
-    pub(crate) fn end_receiving(&self, root: &str, had: bool) {
+    /// Recipient side: the receive at `root` ended; `had_for` names the device
+    /// it was for when it arrived whole.
+    pub(crate) fn end_receiving(&self, root: &str, had_for: Option<&str>) {
         lock(&self.receiving).remove(root);
-        if !had {
+        let Some(for_device) = had_for else {
             return;
-        }
+        };
         let mut received = lock(&self.received);
         let mut next = received.clone();
-        next.push(root.to_owned());
+        next.push(received_key(root, for_device));
         let extra = next.len().saturating_sub(RECEIVED_KEEP);
         next.drain(..extra);
         if save_json(self.storage.as_ref(), RECEIVED, &next).is_ok() {
@@ -530,8 +550,13 @@ impl HeldStore {
         {
             return Err(CoreError::invalid("this send is already held"));
         }
-        let used: u64 = items.iter().map(|r| r.send.size).sum();
-        if used.saturating_add(size) > limit {
+        let cost = |size: u64, header: Option<&crate::seal::Sealed>| {
+            size.saturating_add(OVERHEAD + header.map_or(0, crate::seal::Sealed::len))
+        };
+        let used: u64 = (items.iter())
+            .map(|r| cost(r.send.size, r.header.as_ref()))
+            .sum();
+        if items.len() >= MAX_HELD || used.saturating_add(cost(size, header.as_ref())) > limit {
             return Err(CoreError::invalid("Desktop is full"));
         }
         // Untrusted: few, so a delivery dials no crowd.
@@ -1005,8 +1030,37 @@ mod tests {
         admit(&s, "a", "laptop", 6 * GB).unwrap();
         assert!(admit(&s, "b", "laptop", 5 * GB).is_err());
         assert_eq!(s.list().len(), 1);
-        admit(&s, "c", "laptop", 4 * GB).unwrap();
-        assert_eq!(s.used(), 10 * GB);
+        // Each send costs a little beside its files (#483).
+        assert!(admit(&s, "c", "laptop", 4 * GB).is_err());
+        admit(&s, "c", "laptop", 4 * GB - 2 * OVERHEAD).unwrap();
+        assert_eq!(s.used(), 10 * GB - 2 * OVERHEAD);
+    }
+
+    /// Empty sends still count against the limit, and against a cap on how
+    /// many it keeps (#483).
+    #[tokio::test]
+    async fn empty_sends_cant_pile_up() {
+        let (s, _) = store();
+        for i in 0..MAX_HELD {
+            admit(&s, &i.to_string(), "laptop", 0).unwrap();
+        }
+        assert!(admit(&s, "one more", "laptop", 0).is_err());
+        let (small, _) = store();
+        let fits = |i: u64| {
+            small.admit(
+                i.to_string(),
+                "phone".into(),
+                "laptop".into(),
+                0,
+                HeldFor::MyDevices,
+                7,
+                3 * OVERHEAD,
+                None,
+                Vec::new(),
+            )
+        };
+        assert!((0..3).all(|i| fits(i).is_ok()));
+        assert!(fits(3).is_err());
     }
 
     #[tokio::test]

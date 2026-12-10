@@ -188,7 +188,7 @@ impl Core {
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
             #[cfg(not(target_family = "wasm"))]
-            localsend: localsend::LocalSend::load(storage.as_ref())?,
+            localsend: localsend::LocalSend::load(storage.as_ref(), platform.as_ref())?,
             #[cfg(not(target_family = "wasm"))]
             wormhole: wormhole::Wormhole::new(),
             usage: usage::Usage::load(storage.clone()),
@@ -219,7 +219,9 @@ impl Core {
             platform,
         });
         inner.held.sweep_orphans().await;
-        inner.node.serve(control::Control(Arc::downgrade(&inner)));
+        inner
+            .node
+            .serve(control::Control::new(Arc::downgrade(&inner)));
         // A headless holder has nobody to answer strangers (LocalSend, Nearby)
         // and no download folder for direct sends (issue #487).
         let settings = inner.settings.get();
