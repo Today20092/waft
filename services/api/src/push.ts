@@ -107,6 +107,12 @@ export async function wake(
 			.bind(id, row.token)
 			.first()
 		if (dropped) return bad('unknown', 404)
+		// The phone registered a new token mid-wake: wake that one instead, once.
+		const fresh = await env.DB.prepare('SELECT token FROM push WHERE id = ?1')
+			.bind(id)
+			.first<{ token: string | null }>()
+		if (fresh?.token && (await sendWake(env, fresh.token, fetcher)) === 'sent')
+			return ok
 	}
 	// No wake went out, so give the minute back (the earlier stamp was over a minute old anyway).
 	await env.DB.prepare('UPDATE push SET woken = 0 WHERE id = ?1 AND woken = ?2')
@@ -115,16 +121,28 @@ export async function wake(
 	return bad('unavailable', 502)
 }
 
-/** FCM's answers that mean the token will never work again. */
-const GONE = new Set(['UNREGISTERED', 'INVALID_ARGUMENT', 'SENDER_ID_MISMATCH'])
-
-/** The FcmError code in an FCM v1 error body, if any. */
-async function fcmErrorCode(res: Response): Promise<string | undefined> {
+/** An FCM v1 error's FcmError code, and whether a BadRequest detail names the token. */
+async function fcmError(
+	res: Response
+): Promise<{ code?: string; badToken: boolean }> {
 	const body = (await res.json().catch(() => undefined)) as
-		| { error?: { details?: { errorCode?: unknown }[] } }
+		| {
+				error?: {
+					details?: {
+						errorCode?: unknown
+						fieldViolations?: { field?: unknown }[]
+					}[]
+				}
+		  }
 		| undefined
-	const code = body?.error?.details?.find((d) => d?.errorCode)?.errorCode
-	return typeof code === 'string' ? code : undefined
+	const details = body?.error?.details ?? []
+	const code = details.find((d) => d?.errorCode)?.errorCode
+	return {
+		code: typeof code === 'string' ? code : undefined,
+		badToken: details.some((d) =>
+			d?.fieldViolations?.some((v) => v?.field === 'message.token')
+		),
+	}
 }
 
 async function sendWake(
@@ -164,10 +182,12 @@ async function sendWake(
 			forgetAccessToken()
 			return await sendWake(env, token, fetcher, false)
 		}
-		// UNREGISTERED (404) for an uninstalled app or dropped token, INVALID_ARGUMENT (400)
-		// or SENDER_ID_MISMATCH (403) for a token that was never ours. Any other 404 isn't proof.
-		const code = await fcmErrorCode(res)
-		if (code && GONE.has(code)) return 'gone'
+		// Only these prove the token dead: UNREGISTERED (404) for an uninstalled app or dropped
+		// token, or INVALID_ARGUMENT (400) naming `message.token`. A wrong project
+		// (SENDER_ID_MISMATCH) or a bad message body is ours to fix and must keep every token.
+		const { code, badToken } = await fcmError(res)
+		if (code === 'UNREGISTERED' || (code === 'INVALID_ARGUMENT' && badToken))
+			return 'gone'
 		console.error('fcm send failed', res.status, code)
 		return 'failed'
 	} catch (e) {

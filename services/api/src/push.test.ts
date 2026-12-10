@@ -39,20 +39,31 @@ let calls: { url: string; init?: RequestInit }[]
 let fcm: () => Response | Promise<Response>
 let oauthMinted: number
 
-/** An FCM v1 error, with its FcmError code when given. */
-const fcmError = (status: number, errorCode?: string) => () =>
+/** An FCM v1 error, with its FcmError code and BadRequest field when given. */
+const fcmError = (status: number, errorCode?: string, field?: string) => () =>
 	Response.json(
 		{
 			error: {
 				code: status,
-				details: errorCode
-					? [
-							{
-								'@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError',
-								errorCode,
-							},
-						]
-					: [],
+				details: [
+					...(errorCode
+						? [
+								{
+									'@type':
+										'type.googleapis.com/google.firebase.fcm.v1.FcmError',
+									errorCode,
+								},
+							]
+						: []),
+					...(field
+						? [
+								{
+									'@type': 'type.googleapis.com/google.rpc.BadRequest',
+									fieldViolations: [{ field, description: 'Invalid' }],
+								},
+							]
+						: []),
+				],
 			},
 		},
 		{ status }
@@ -210,43 +221,41 @@ test('wake: unknown IDs and dropped tokens are 404, and a dropped token is forgo
 	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
 })
 
-test('wake: tokens FCM calls invalid are dropped; other errors keep the token', async () => {
-	for (const [status, code] of [
-		[400, 'INVALID_ARGUMENT'],
-		[403, 'SENDER_ID_MISMATCH'],
-	] as const) {
-		await register({ id: ID, key: KEY, token: 'bad' }, env)
-		fcm = fcmError(status, code)
-		assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404, code)
-		assert.equal(tokenOf(), null, code)
-	}
+test('wake: a token FCM calls invalid is dropped; other errors keep the token', async () => {
+	await register({ id: ID, key: KEY, token: 'bad' }, env)
+	fcm = fcmError(400, 'INVALID_ARGUMENT', 'message.token')
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404)
+	assert.equal(tokenOf(), null)
 	await register({ id: ID, key: KEY, token: 'good' }, env)
-	for (const reply of [fcmError(404), fcmError(403, 'PERMISSION_DENIED')]) {
+	for (const reply of [
+		fcmError(404),
+		fcmError(403, 'PERMISSION_DENIED'),
+		// Our project or our message body is wrong, not the phone's token.
+		fcmError(403, 'SENDER_ID_MISMATCH'),
+		fcmError(400, 'INVALID_ARGUMENT'),
+		fcmError(400, 'INVALID_ARGUMENT', 'message.android.ttl'),
+	]) {
 		fcm = reply
 		assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
-		assert.equal(tokenOf(), 'good', 'a 404 without UNREGISTERED is not proof')
+		assert.equal(tokenOf(), 'good', 'only proof of a dead token drops it')
 	}
 })
 
-test('wake: a token registered while FCM drops the old one survives', async () => {
+test('wake: a token registered while FCM drops the old one survives and is woken', async () => {
 	await register({ id: ID, key: KEY, token: 'old' }, env)
 	fcm = async () => {
 		// The phone refreshes its token while the wake for the old one is in flight.
 		await register({ id: ID, key: KEY, token: 'fresh' }, env)
+		fcm = () => new Response('{}')
 		return fcmError(404, 'UNREGISTERED')()
 	}
-	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 502)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 200)
 	assert.equal(tokenOf(), 'fresh')
-	fcm = () => new Response('{}')
-	assert.equal(
-		(await wake({ id: ID }, env, fakeGoogle)).status,
-		200,
-		'the retry may wake at once'
+	assert.deepEqual(
+		fcmCalls().map((c) => JSON.parse(String(c.init?.body)).message.token),
+		['old', 'fresh']
 	)
-	assert.equal(
-		JSON.parse(String(fcmCalls().at(-1)?.init?.body)).message.token,
-		'fresh'
-	)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 429)
 })
 
 test('wake: a failed send gives the minute back', async () => {
