@@ -12,6 +12,10 @@ The brand thread owns `docs/brand/` and `src-tauri/icons/`: read them, leave the
 
 Other threads share this checkout: leave `main` to them (no stash, pull, reset or checkout there) and work in your own worktree.
 
+## Before you start
+
+Before you start, check open pull requests and claim the issue. Look for open PRs and remote branches in the same area and build on them (`docs/branch-workflow.md`), then assign the issue to yourself as your first write (`docs/agents/issue-tracker.md`).
+
 ## Module map
 
 - `crates/waft-core`: the core. `Core` (in `lib.rs`) is the facade and the only public entry. No Tauri.

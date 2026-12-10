@@ -61,6 +61,7 @@ Set with `wrangler secret put` in `services/api`:
 | `WEBHOOK_SECRET`     | Shared with the `issues` webhooks on `waft` and `waft-feedback`                                                               |
 | `TURNSTILE_SECRET`   | Turnstile widget "usewaft feedback"                                                                                           |
 | `CF_ANALYTICS_TOKEN` | Cloudflare account token, Account Analytics Read only                                                                         |
+| `FCM_SERVICE_ACCOUNT` | Firebase service account JSON for FCM, to wake phones with a push (ADR 0016)                                                 |
 
 ## Deploying
 

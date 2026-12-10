@@ -8,22 +8,34 @@
 # (sh .githooks/post-checkout) in a checkout made before it existed.
 root=$(git rev-parse --show-toplevel) || exit 0
 file="$root/.cargo/worktree.toml"
-[ -f "$file" ] && exit 0
+crates="waft-core waft-web waft waft-holder iroh-blobs swarm-discovery"
 
-# Values other live checkouts already use, so no two share one.
-used=$(git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r tree; do
-	sed -n 's/^codegen-units = \([0-9]*\)$/\1/p' "$tree/.cargo/worktree.toml" 2>/dev/null | head -n 1
-done)
-# 300..999: above the default 256, so no checkout matches one without this file.
-n=$(($(printf %s "$root" | cksum | cut -d ' ' -f 1) % 700 + 300))
-while printf '%s\n' "$used" | grep -qx "$n"; do
-	n=$(((n - 300 + 1) % 700 + 300))
-done
+if [ -f "$file" ]; then
+	# Up to date when it names every crate; an older file is rewritten with its own value.
+	missing=
+	for crate in $crates; do
+		grep -q "^\[profile\.dev\.package\.$crate\]$" "$file" || missing=1
+	done
+	[ -z "$missing" ] && exit 0
+	n=$(sed -n 's/^codegen-units = \([0-9]*\)$/\1/p' "$file" | head -n 1)
+fi
+
+if [ -z "$n" ]; then
+	# Values other live checkouts already use, so no two share one.
+	used=$(git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r tree; do
+		sed -n 's/^codegen-units = \([0-9]*\)$/\1/p' "$tree/.cargo/worktree.toml" 2>/dev/null | head -n 1
+	done)
+	# 300..999: above the default 256, so no checkout matches one without this file.
+	n=$(($(printf %s "$root" | cksum | cut -d ' ' -f 1) % 700 + 300))
+	while printf '%s\n' "$used" | grep -qx "$n"; do
+		n=$(((n - 300 + 1) % 700 + 300))
+	done
+fi
 
 {
 	echo "# Written by .githooks/post-checkout for $root; not tracked."
 	for profile in dev release; do
-		for crate in waft-core waft-web waft iroh-blobs swarm-discovery; do
+		for crate in $crates; do
 			printf '[profile.%s.package.%s]\ncodegen-units = %s\n' "$profile" "$crate" "$n"
 		done
 	done

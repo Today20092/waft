@@ -1,4 +1,4 @@
-# How to cut a release, and the signing secrets: AGENTS.md, "Releases".
+# How to cut a release, and the signing secrets: docs/releasing.md.
 name: Cut release
 
 on:
@@ -38,7 +38,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && grep -q '"pubkey": "REPLACE' src-tauri/tauri.conf.json; then
-            echo "::error::The signing key is set but tauri.conf.json still has the placeholder public key (AGENTS.md, Releases)."
+            echo "::error::The signing key is set but tauri.conf.json still has the placeholder public key (docs/releasing.md)."
             exit 1
           fi
       - name: Check the branch, version and tag
@@ -51,7 +51,7 @@ jobs:
           node scripts/release.mjs set "$VERSION"
           # main requires CI, so Actions can't push a bump commit: it lands in a PR first.
           if ! git diff --quiet; then
-            echo "::error::main is not at $VERSION. Merge a PR with 'node scripts/release.mjs set $VERSION' first (AGENTS.md, Releases)."
+            echo "::error::main is not at $VERSION. Merge a PR with 'node scripts/release.mjs set $VERSION' first (docs/releasing.md)."
             exit 1
           fi
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"; then

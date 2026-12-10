@@ -1,12 +1,22 @@
 import { spawnSync } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 // Runs the real hook the way Claude Code does: tool input as JSON on stdin, exit 2 blocks.
-function guard(command) {
+function guard(command, cwd) {
 	return spawnSync('node', ['.claude/hooks/git-guard.mjs'], {
-		input: JSON.stringify({ tool_input: { command } }),
+		input: JSON.stringify({ tool_input: { command }, ...(cwd && { cwd }) }),
 		encoding: 'utf8',
 	}).status
+}
+
+function git(...args) {
+	const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+		encoding: 'utf8',
+	})
+	if (result.status !== 0) throw new Error(result.stderr)
 }
 
 describe('git guard hook', () => {
@@ -50,5 +60,56 @@ describe('git guard hook', () => {
 		]) {
 			expect(guard(command), command).toBe(0)
 		}
+	})
+
+	it('blocks merges that delete the branch and so switch the checkout', () => {
+		for (const command of [
+			'gh pr merge 12 --squash --delete-branch',
+			'gh pr merge 12 -d --squash',
+			'gh pr merge 12 -sd',
+			'gh pr merge --auto --delete-branch',
+		]) {
+			expect(guard(command), command).toBe(2)
+		}
+		for (const command of ['gh pr merge 12 --squash --auto', 'gh pr merge 12 -s']) {
+			expect(guard(command), command).toBe(0)
+		}
+	})
+
+	describe('in the shared main checkout', () => {
+		let root, main, linked
+		beforeAll(() => {
+			root = mkdtempSync(join(tmpdir(), 'git-guard-'))
+			main = join(root, 'main')
+			linked = join(root, 'linked')
+			git('init', '-q', main)
+			git('-C', main, 'commit', '-q', '--allow-empty', '-m', 'x')
+			git('-C', main, 'worktree', 'add', '-q', '-b', 'side', linked)
+		})
+		afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+		it('blocks commands that move its files', () => {
+			for (const command of [
+				'git checkout main',
+				'git switch -c x',
+				'git reset --hard origin/main',
+				'git stash',
+				'git stash push -m "wip"',
+				'git pull',
+				'git status && git checkout -- src/a.ts',
+			]) {
+				expect(guard(command, main), command).toBe(2)
+			}
+			expect(guard(`git -C ${main} reset --hard`, linked)).toBe(2)
+		})
+
+		it('allows them in a linked worktree, and reads in the main one', () => {
+			for (const command of ['git checkout main', 'git reset --hard', 'git stash list', 'git pull']) {
+				expect(guard(command, linked), command).toBe(0)
+			}
+			for (const command of ['git status', 'git log --oneline', 'git fetch', 'git checkout-index -a', 'git stash list']) {
+				expect(guard(command, main), command).toBe(0)
+			}
+		})
 	})
 })
