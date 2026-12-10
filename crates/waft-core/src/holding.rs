@@ -57,6 +57,10 @@ const WAKE_FOLLOW_UPS: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(30),
 ];
+/// How long a held offer whose link closed under it is tried again, and how
+/// often.
+const RELINK_WAIT: Duration = Duration::from_secs(2);
+const RELINK_PAUSE: Duration = Duration::from_millis(100);
 /// How long a phone stays awake after a push wake (ADR 0016).
 const WAKE_AWAKE: Duration = Duration::from_secs(120);
 /// The holder's first wake of a held send's device, a minute after it took
@@ -350,23 +354,46 @@ impl Inner {
                 }
                 let instead = (device != held.for_device).then(|| held.for_device.clone());
                 let other = instead.is_some();
-                let withdraw = self.withdraw_when(&held, other && !back);
                 let mut why = None;
-                ended = self
-                    .offer_held(
-                        peer,
-                        root,
-                        held.size,
-                        header.clone(),
-                        &held.for_device,
-                        instead,
-                        async {
-                            let w = withdraw.await;
-                            why = Some(w);
-                            w
-                        },
-                    )
-                    .await;
+                let link = || self.contacts.link(peer).map(|c| c.stable_id());
+                // Set when the link an offer rode closed under it: two devices
+                // that dial each other as one comes back keep one link and
+                // close the other (#465). The offer then goes again for a
+                // moment, on the link kept, until the device has let go of the
+                // first ("busy"), rather than after the holding backoff.
+                let mut relink_until = None;
+                loop {
+                    let (before, withdraw) = (link(), self.withdraw_when(&held, other && !back));
+                    ended = self
+                        .offer_held(
+                            peer,
+                            root,
+                            held.size,
+                            header.clone(),
+                            &held.for_device,
+                            instead.clone(),
+                            async {
+                                let w = withdraw.await;
+                                why = Some(w);
+                                w
+                            },
+                        )
+                        .await;
+                    if ended.is_ok() || why.is_some() {
+                        break;
+                    }
+                    if relink_until.is_none() && before.is_some() && link() != before {
+                        relink_until = Some(Instant::now() + RELINK_WAIT);
+                    }
+                    if relink_until.is_none_or(|until| Instant::now() >= until) {
+                        break;
+                    }
+                    n0_future::time::sleep(RELINK_PAUSE).await;
+                    // Gone, not relinked: no dial to a device that left.
+                    if link().is_none() {
+                        break;
+                    }
+                }
                 match why {
                     Some(Withdrawn::Delivered | Withdrawn::Cancelled) => return false,
                     // Once only: a target online that can't take it doesn't loop.

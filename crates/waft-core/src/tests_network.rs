@@ -5281,7 +5281,7 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
                 Arc::new(content),
                 items,
                 vec![Recipient::Contact { id: a.id() }],
-                false,
+                crate::transfer::IfUnreachable::Fail,
             )
             .unwrap();
         let offer = a.offered().await;
@@ -5312,7 +5312,12 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
     let content = inner.seal_content(&content, &[c_key]).await.unwrap();
     let to = vec![Recipient::Contact { id: a.id() }];
     let sent = inner
-        .send_imported(Arc::new(content), vec![], to, false)
+        .send_imported(
+            Arc::new(content),
+            vec![],
+            to,
+            crate::transfer::IfUnreachable::Fail,
+        )
         .unwrap();
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
 
@@ -6067,6 +6072,8 @@ async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
         note.contains("Couldn't reach Romeo") && note.contains("Bravo"),
         "{note}"
     );
+    // The tries that missed left no "Failed" row: the Outbox row says it (#466).
+    assert!(a.core.history().is_empty(), "{:?}", a.core.history());
 
     let got = r.incoming().await;
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
