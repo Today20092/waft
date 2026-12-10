@@ -12,7 +12,7 @@ Another thread may be releasing already. First run `gh release list --limit 5` a
 
 1. Merge a PR that runs `node scripts/release.mjs set <version>`. `main` requires CI and the workflow can't push a bump commit, so it stops early if `main` isn't at the version.
 2. Run Actions → **Cut release** on `main` with the version, without `v`: `gh workflow run release.yml -f version=0.8.0-rc.1`. Add `-f dry_run=true` to build without pushing or releasing. The workflow:
-   - builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions), the Android APK and AAB, and the macOS and Linux packages (`package.yml`, which CI runs too: a universal .dmg, an AppImage and a .deb, each launched by `scripts/smoke-*.sh`);
+   - builds the Windows installers (NSIS and MSI; NSIS only for a pre-release, because MSI takes numeric versions), and the Android APK and AAB, with the Windows, macOS and Linux packages in `package.yml`, which CI runs too (the NSIS installer, a universal .dmg, an AppImage and a .deb, each launched by `scripts/smoke-*.sh`);
    - tags the commit it built as `v<version>` and pushes the tag;
    - opens a draft release with the files and generated notes.
 3. Check the draft. Add a `## What's new` section at the top with 2–4 `- ` bullets written for users (usewaft.app/whats-new shows only those). Below it, add `## Fixes` with 3–5 bullets for fixes a user would notice; leave refactors, tests and CI to the generated notes. The site and the app's What's new sheet show both sections.
@@ -22,7 +22,7 @@ If it fails after pushing the tag, delete the tag (`git push origin :refs/tags/v
 
 ## Signing
 
-Repo secrets only: `WAFT_KEYSTORE_BASE64` (`base64 -w0 <keystore>`), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. If any is missing, the Android files are built unsigned and the release notes say so. Windows installers and Linux packages are always unsigned; the macOS app is ad-hoc signed and not notarized.
+Repo secrets only: `WAFT_KEYSTORE_BASE64` (`base64 -w0 <keystore>`), `WAFT_KEYSTORE_PASSWORD`, `WAFT_KEY_ALIAS`, `WAFT_KEY_PASSWORD`. If any of them or `TAURI_SIGNING_PRIVATE_KEY` is missing, the workflow stops before building; only a dry run goes on, unsigned. Windows installers and Linux packages are always unsigned; the macOS app is ad-hoc signed and not notarized.
 
 ## Updates
 
@@ -47,7 +47,7 @@ The feed and desktop bundles are signed with Waft's own minisign key, separate f
 
 The updater also requires each signature to name the version it was signed for (`plugins.updater.requireSignedVersion`). The Tauri CLI writes `version:<x>` into the signature's trusted comment, and the app refuses a bundle whose signed version is missing or differs from the feed's `version`, so a tampered `latest.json` can't offer an older signed release under a newer number. Every published release's signatures carry it. Re-sign a bundle only through `tauri build`, which writes it; a signature without it is refused by every app. A cached download that fails this check is deleted and downloaded again.
 
-With the secret set, the release builds updater bundles (`bundle.createUpdaterArtifacts`, switched on with `tauri build --config` only then, so CI and local builds need no key) and the draft job writes `latest.json` from the `.sig` files (`node scripts/release.mjs feed`). The updater looks up `{os}-{arch}-{bundle}` before `{os}-{arch}`, so the feed lists `windows-x86_64-msi` (stable releases only; pre-releases ship NSIS alone), `linux-x86_64-deb` and `linux-x86_64-appimage` as well as `linux-x86_64`; without the `-deb` entry a `.deb` install would download the AppImage and fail to install it. Without the secret, no `latest.json` is published and a warning says so.
+With the secret set, the release builds updater bundles (`bundle.createUpdaterArtifacts`, switched on with `tauri build --config` only then, so CI and local builds need no key) and the draft job writes `latest.json` from the `.sig` files (`node scripts/release.mjs feed`). The updater looks up `{os}-{arch}-{bundle}` before `{os}-{arch}`, so the feed lists `windows-x86_64-msi` (stable releases only; pre-releases ship NSIS alone), `linux-x86_64-deb` and `linux-x86_64-appimage` as well as `linux-x86_64`; without the `-deb` entry a `.deb` install would download the AppImage and fail to install it. Without the secret, only a dry run builds, and it publishes no `latest.json`.
 
 ## Package managers
 

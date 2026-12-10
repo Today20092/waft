@@ -31,12 +31,31 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Check the updater key
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check the signing secrets
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.WAFT_KEYSTORE_BASE64 }}
+          WAFT_KEYSTORE_PASSWORD: ${{ secrets.WAFT_KEYSTORE_PASSWORD }}
+          WAFT_KEY_ALIAS: ${{ secrets.WAFT_KEY_ALIAS }}
+          WAFT_KEY_PASSWORD: ${{ secrets.WAFT_KEY_PASSWORD }}
         run: |
+          # A real release is never unsigned: without the keys, installed apps get no
+          # update and the APK can't replace the store one. A dry run may skip them.
+          missing=()
+          for name in TAURI_SIGNING_PRIVATE_KEY KEYSTORE_BASE64 WAFT_KEYSTORE_PASSWORD WAFT_KEY_ALIAS WAFT_KEY_PASSWORD; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::Dry run without ${missing[*]}: the builds are unsigned."
+            else
+              echo "::error::Missing secrets: ${missing[*]} (KEYSTORE_BASE64 is WAFT_KEYSTORE_BASE64). A release must be signed (docs/releasing.md)."
+              exit 1
+            fi
+          fi
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && grep -q '"pubkey": "REPLACE' src-tauri/tauri.conf.json; then
             echo "::error::The signing key is set but tauri.conf.json still has the placeholder public key (docs/releasing.md)."
             exit 1
@@ -59,63 +78,19 @@ jobs:
             exit 1
           fi
 
-  windows:
-    needs: prepare
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: node scripts/release.mjs set "$VERSION"
-      - run: pnpm install --frozen-lockfile
-      - name: Build installers
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          # Update bundles are signed only when the owner has set the key.
-          # The CLI takes config overrides only as --config (no env variable).
-          updater=()
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
-          fi
-          # MSI only takes numeric versions, so a pre-release ships NSIS alone.
-          case "$VERSION" in
-            *-*) bundles=nsis ;;
-            *) bundles=nsis,msi ;;
-          esac
-          pnpm tauri build --bundles "$bundles" "${updater[@]}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/nsis/*.exe.sig
-            target/release/bundle/msi/*.msi
-            target/release/bundle/msi/*.msi.sig
-          if-no-files-found: error
-
   android:
     needs: prepare
     runs-on: ubuntu-latest
     outputs:
       signed: ${{ steps.collect.outputs.signed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: pnpm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: 21
@@ -141,6 +116,7 @@ jobs:
             export WAFT_KEYSTORE_PATH="$RUNNER_TEMP/waft.keystore"
             base64 --decode <<< "$KEYSTORE_BASE64" > "$WAFT_KEYSTORE_PATH"
           else
+            # Only a dry run gets here: `prepare` stops a real release without the secrets.
             echo "::warning::Android signing secrets are missing, so this build is unsigned."
           fi
           # The AAB keeps every ABI (stores serve each phone its own); the APK is arm64 only,
@@ -167,13 +143,14 @@ jobs:
           cp "$apk" "dist-android/Waft_${VERSION}_android$suffix.apk"
           cp "$aab" "dist-android/Waft_${VERSION}_android$suffix.aab"
           echo "signed=$signed" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android
           path: dist-android/
           if-no-files-found: error
 
-  unix:
+  # Windows, macOS and Linux, built and launched the same way CI does.
+  desktop:
     needs: prepare
     uses: ./.github/workflows/package.yml
     with:
@@ -183,13 +160,13 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   draft:
-    needs: [windows, android, unix]
+    needs: [android, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: ${{ runner.temp }}/artifacts
           merge-multiple: true
@@ -202,10 +179,16 @@ jobs:
           find "$RUNNER_TEMP/artifacts" -type f -printf '%f %s bytes\n' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Updater feed
         # Signed bundles mean the key was set. Without them there is no feed, so
-        # installed apps simply never see an update.
+        # installed apps would never see an update: only a dry run may go on.
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           dir="$RUNNER_TEMP/artifacts"
           if [ -z "$(find "$dir" -name '*.sig' -print -quit)" ]; then
+            if [ "$DRY_RUN" != true ]; then
+              echo "::error::The bundles are unsigned, so there is no latest.json and installed apps would not update."
+              exit 1
+            fi
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: the bundles are unsigned and latest.json is not published, so installed apps will not update."
           else
             node scripts/release.mjs feed "$dir" "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" > "$dir/latest.json"
@@ -242,13 +225,13 @@ jobs:
             echo "::warning::PLAY_SERVICE_ACCOUNT_JSON is not set, so nothing was sent to Google Play."
           fi
       - if: steps.key.outputs.set == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: android
           path: ${{ runner.temp }}/android
       - if: steps.key.outputs.set == 'true'
         # r0adkll/upload-google-play v1.1.5, pinned by commit.
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: app.usewaft.android

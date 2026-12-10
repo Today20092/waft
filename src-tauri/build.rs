@@ -31,7 +31,9 @@ fn link_ios_plugin() {
         }
     }
 
-    let ios = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("ios");
+    let ios =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+            .join("ios");
     let api = std::env::var("DEP_TAURI_IOS_LIBRARY_PATH")
         .expect("DEP_TAURI_IOS_LIBRARY_PATH: tauri must be a direct dependency");
     let copy = ios.join(".tauri").join("tauri-api");

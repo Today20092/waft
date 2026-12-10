@@ -1,9 +1,9 @@
 {
 	"android.apk": {
 		"unit": "bytes",
-		"baseline": 56168904,
-		"budget": 58977350,
-		"note": "first baseline: the v0.10.0-rc.2 release asset"
+		"baseline": 61583668,
+		"budget": 64662852,
+		"note": "0.11 feature work since the v0.10.0-rc.2 baseline; first checked on PRs by #492 (CI android job, 60140.3 KB)"
 	},
 	"android.debug.apk": {
 		"unit": "bytes",
