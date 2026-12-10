@@ -1,6 +1,8 @@
 //! Desktop tray icon. Closing the window hides it to the tray, so the device
 //! stays reachable for Contacts until the user picks Quit. While this desktop
 //! holds sends for others (ADR 0013), the tray says so, and that line opens History.
+//! Without a tray to come back from (a GNOME desktop with no tray extension, or
+//! a tray that failed to build), closing the window quits instead.
 
 use std::sync::Arc;
 
@@ -11,9 +13,82 @@ use tauri_specta::Event;
 use waft_core::{Core, CoreEvent};
 
 use crate::external::ExternalLink;
-use crate::notification_text::{tray_actions, tray_status};
+use crate::notification_text::{quit_busy_text, tray_actions, tray_status};
 
-pub fn init(app: &App, core: Arc<Core>) -> tauri::Result<()> {
+/// Builds the tray and decides what closing the window does. A tray that
+/// fails to build is logged, not fatal: the window then quits on close.
+pub fn init(app: &App, core: Arc<Core>) {
+    let tray = match build(app, core.clone()) {
+        Ok(()) => host_available(),
+        Err(err) => {
+            log::warn!("no tray icon: {err}");
+            false
+        }
+    };
+    if !tray {
+        log::info!("no tray to hide to: closing the window quits Waft");
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let hide = window.clone();
+        let quitting = core.clone();
+        window.on_window_event(move |event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                if tray {
+                    let _ = hide.hide();
+                } else {
+                    quit(hide.app_handle(), &quitting);
+                }
+            }
+        });
+    }
+    if tray {
+        follow_holding(app.handle().clone(), core);
+    }
+}
+
+/// Whether something shows tray icons. Linux shows them only through a
+/// StatusNotifier host, which stock GNOME lacks; elsewhere there always is one.
+fn host_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let watcher = || -> zbus::Result<bool> {
+            let bus = zbus::blocking::Connection::session()?;
+            let dbus = zbus::blocking::fdo::DBusProxy::new(&bus)?;
+            Ok(dbus.name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)?)
+        };
+        watcher().unwrap_or_else(|err| {
+            log::warn!("couldn't look for a tray: {err}");
+            false
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// Quits, first asking when a transfer or question would be cut off. The
+/// core shuts down in `RunEvent::Exit`.
+fn quit(app: &AppHandle, core: &Core) {
+    if !core.busy() {
+        app.exit(0);
+        return;
+    }
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let text = quit_busy_text();
+    let handle = app.clone();
+    app.dialog()
+        .message(text.body)
+        .title(text.title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(text.quit, text.cancel))
+        .show(move |confirmed| {
+            if confirmed {
+                handle.exit(0);
+            }
+        });
+}
+
+fn build(app: &App, core: Arc<Core>) -> tauri::Result<()> {
     // macOS recolours a black template icon for the menu bar; Windows and Linux
     // get the white seed (docs/brand/assets/tray-*.svg, rendered to PNG by build.py).
     #[cfg(target_os = "macos")]
@@ -27,14 +102,14 @@ pub fn init(app: &App, core: Arc<Core>) -> tauri::Result<()> {
         .tooltip(tooltip(None))
         .menu(&menu(app, None)?)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
+        .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => show_window(app),
             "held" => {
                 show_window(app);
                 // The UI routes this like any waft:// link (ExternalLinks).
                 let _ = ExternalLink("waft://history".into()).emit(app);
             }
-            "quit" => app.exit(0),
+            "quit" => quit(app, &core),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -48,18 +123,6 @@ pub fn init(app: &App, core: Arc<Core>) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-
-    if let Some(window) = app.get_webview_window("main") {
-        let hide = window.clone();
-        window.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = hide.hide();
-            }
-        });
-    }
-
-    follow_holding(app.handle().clone(), core);
     Ok(())
 }
 

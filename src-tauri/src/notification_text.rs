@@ -78,6 +78,25 @@ pub fn tray_actions() -> (String, String) {
     (t("tray.open"), t("tray.quit"))
 }
 
+/// What Quit asks while something is running.
+#[cfg_attr(mobile, allow(dead_code))]
+pub struct QuitBusy {
+    pub title: String,
+    pub body: String,
+    pub quit: String,
+    pub cancel: String,
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
+pub fn quit_busy_text() -> QuitBusy {
+    QuitBusy {
+        title: t("tray.quitBusy.title"),
+        body: t("tray.quitBusy.body"),
+        quit: t("tray.quitBusy.quit"),
+        cancel: t("tray.quitBusy.cancel"),
+    }
+}
+
 /// The tray's status line: what this desktop holds for others (ADR 0013), or
 /// that its folder is gone while holding is on. `None` when there's nothing to say.
 #[cfg_attr(mobile, allow(dead_code))]
@@ -221,7 +240,17 @@ mod tests {
         CoreError, HeldFor, HeldSend, Holding, Notification, PairRequestId, TransferId,
     };
 
-    use super::{conflict_actions, offer_actions, text, tray_actions, tray_status};
+    use super::{conflict_actions, offer_actions, quit_busy_text, text, tray_actions, tray_status};
+
+    #[test]
+    fn quit_asks_in_words() {
+        let text = quit_busy_text();
+        assert_eq!(text.title, "Quit Waft?");
+        assert_eq!(
+            (text.quit.as_str(), text.cancel.as_str()),
+            ("Quit", "Keep open")
+        );
+    }
 
     #[test]
     fn tray_says_what_is_held() {
