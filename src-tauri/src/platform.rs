@@ -613,7 +613,7 @@ impl Platform for AppPlatform {
                 // Usually Deny on the one-time prompt. The key stays in the
                 // keychain, so the next launch asks again and keeps this identity.
                 Err(err) => Err(platform_error(format!(
-                    "macOS didn't let Waft read its device key ({err}).                      Open Waft again and choose Allow when macOS asks for your password."
+                    "macOS didn't let Waft read its device key ({err}). Open Waft again and choose Allow when macOS asks for your password."
                 ))),
             };
         }

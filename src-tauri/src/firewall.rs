@@ -120,6 +120,66 @@ mod defender {
     struct Rule {
         block: bool,
         profiles: i32,
+        /// It covers all of Waft's traffic: no port, remote address (beyond
+        /// the local subnet) or interface limit. Only such an allow rule opens
+        /// Waft; a block rule blocks whatever its limits.
+        broad: bool,
+    }
+
+    /// Whether a rule's limits leave all of Waft's traffic in: any local port
+    /// (iroh's UDP port isn't fixed), peers on the local subnet, and wired or
+    /// Wi-Fi networks.
+    fn covers_waft(local_ports: &str, remote_addresses: &str, interface_types: &str) -> bool {
+        let any = |list: &str| matches!(list.trim(), "" | "*");
+        let entries = |list: &str| {
+            list.split(',')
+                .map(|e| e.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        };
+        let remote =
+            any(remote_addresses) || entries(remote_addresses).iter().any(|e| e == "localsubnet");
+        let interfaces = matches!(interface_types.trim(), "" | "All" | "all")
+            || entries(interface_types)
+                .iter()
+                .any(|e| e == "all" || e == "lan" || e == "wireless");
+        any(local_ports) && remote && interfaces
+    }
+
+    /// `%Name%` replaced by `lookup(Name)`; unknown names stay as written.
+    fn expand_env(path: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+        let mut out = String::with_capacity(path.len());
+        let mut rest = path;
+        while let Some(start) = rest.find('%') {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 1..];
+            match after
+                .find('%')
+                .and_then(|end| Some((end, lookup(&after[..end])?)))
+            {
+                Some((end, value)) => {
+                    out.push_str(&value);
+                    rest = &after[end + 1..];
+                }
+                None => {
+                    out.push('%');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Whether a rule's program path names `program`, as Windows compares
+    /// them: variables expanded, any case, either slash.
+    fn names_program(
+        rule_path: &str,
+        program: &str,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> bool {
+        let normal = |p: &str| p.replace('/', "\\").to_lowercase();
+        let rule = expand_env(rule_path, lookup);
+        !rule.is_empty() && normal(&rule) == normal(program)
     }
 
     /// An inbound rule's protocol and what it does.
@@ -143,7 +203,7 @@ mod defender {
         let has = |block| {
             rules
                 .iter()
-                .any(|r| r.block == block && r.profiles & profile.bit != 0)
+                .any(|r| r.block == block && (block || r.broad) && r.profiles & profile.bit != 0)
         };
         profile.block_all || has(true) || (profile.default_block && !has(false))
     }
@@ -172,21 +232,28 @@ mod defender {
         PROTOCOLS.iter().all(|&p| {
             let open = for_protocol(rules, p)
                 .iter()
-                .filter(|r| !r.block)
+                .filter(|r| !r.block && r.broad)
                 .fold(0, |bits, r| bits | r.profiles);
             open & profiles == profiles
         })
     }
 
-    /// Reads a rule's protocol, action and networks.
+    /// Reads a rule's protocol, action, networks and limits.
     fn read(rule: &INetFwRule) -> Result<(i32, Rule)> {
         // SAFETY: plain COM getters on a live interface.
         unsafe {
+            // An any-protocol rule has no ports, and its getter may fail.
+            let text = |value: Result<BSTR>| value.map(|v| v.to_string()).unwrap_or_default();
             Ok((
                 rule.Protocol()?,
                 Rule {
                     block: rule.Action()? == NET_FW_ACTION_BLOCK,
                     profiles: rule.Profiles()?,
+                    broad: covers_waft(
+                        &text(rule.LocalPorts()),
+                        &text(rule.RemoteAddresses()),
+                        &text(rule.InterfaceTypes()),
+                    ),
                 },
             ))
         }
@@ -204,10 +271,11 @@ mod defender {
         }
     }
 
-    // shortcut: only rules that name this program's path count, not port-wide
-    // rules or paths written with %variables%; widen if reports show those.
+    // shortcut: only rules that name this program count, not port-wide rules
+    // for every program; widen if reports show those.
     fn rules_for(policy: &INetFwPolicy2, program: &Path) -> Result<Vec<INetFwRule>> {
-        let program = program.to_string_lossy().to_lowercase();
+        let program = program.to_string_lossy();
+        let lookup = |name: &str| std::env::var(name).ok();
         let mut found = Vec::new();
         // SAFETY: plain COM getters on live interfaces.
         unsafe {
@@ -220,7 +288,7 @@ mod defender {
                     return Ok(found);
                 }
                 let rule: INetFwRule = IDispatch::try_from(&item[0])?.cast()?;
-                if rule.ApplicationName()?.to_string().to_lowercase() == program
+                if names_program(&rule.ApplicationName()?.to_string(), &program, lookup)
                     && rule.Direction()? == NET_FW_RULE_DIR_IN
                     && rule.Enabled()?.as_bool()
                     && [
@@ -395,6 +463,7 @@ mod defender {
             Rule {
                 block: false,
                 profiles,
+                broad: true,
             }
         }
 
@@ -402,6 +471,7 @@ mod defender {
             Rule {
                 block: true,
                 profiles,
+                broad: true,
             }
         }
 
@@ -488,6 +558,57 @@ mod defender {
             assert_eq!(keep_blocking(PUBLIC), PUBLIC);
             // "All networks" is a bit mask too.
             assert_eq!(keep_blocking(i32::MAX), PUBLIC);
+        }
+
+        #[test]
+        fn rule_paths_with_variables_name_waft() {
+            let lookup = |name: &str| {
+                (name.eq_ignore_ascii_case("LocalAppData"))
+                    .then(|| "C:\\Users\\sam\\AppData\\Local".to_owned())
+            };
+            let waft = "C:\\Users\\sam\\AppData\\Local\\Waft\\waft.exe";
+            assert!(names_program(
+                "%LOCALAPPDATA%\\Waft\\waft.exe",
+                waft,
+                lookup
+            ));
+            assert!(names_program("%LocalAppData%/waft/WAFT.EXE", waft, lookup));
+            assert!(names_program(waft, waft, lookup));
+            assert!(!names_program(
+                "%LocalAppData%\\Other\\waft.exe",
+                waft,
+                lookup
+            ));
+            // An unknown variable stays as written, so it names nothing.
+            assert!(!names_program("%Nope%\\waft.exe", waft, lookup));
+            assert!(!names_program("", waft, lookup));
+            assert_eq!(expand_env("100%", lookup), "100%");
+        }
+
+        #[test]
+        fn a_limited_allow_rule_does_not_open_waft() {
+            assert!(covers_waft("*", "*", "All"));
+            assert!(covers_waft("", "", ""));
+            // The Fix's own rule: the local subnet only.
+            assert!(covers_waft("*", "LocalSubnet", "All"));
+            assert!(covers_waft("*", "LocalSubnet,10.0.0.0/8", "Lan,Wireless"));
+            assert!(!covers_waft("53317", "*", "All"));
+            assert!(!covers_waft("*", "192.168.1.20", "All"));
+            assert!(!covers_waft("*", "*", "RemoteAccess"));
+
+            let narrow = Rule {
+                broad: false,
+                ..allow_on(PRIVATE)
+            };
+            let rules = [(UDP, narrow), (TCP, narrow)];
+            assert_eq!(verdict(&[on(PRIVATE)], &rules), FirewallBlock::Fixable);
+            assert!(!allowed_on(&rules, PRIVATE));
+            // A limited block rule still blocks.
+            let block = Rule {
+                broad: false,
+                ..block_on(PRIVATE)
+            };
+            assert!(is_blocked(&[on(PRIVATE)], &[allow_on(PRIVATE), block]));
         }
 
         #[test]

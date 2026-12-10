@@ -149,11 +149,12 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
 }
 
 #[cfg(desktop)]
-pub use desktop::{Updates, install_on_quit, spawn};
+pub use desktop::{Updates, install_on_quit, spawn, stop_core};
 
 #[cfg(desktop)]
 mod desktop {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant, SystemTime};
 
@@ -177,8 +178,6 @@ mod desktop {
     const OVERDUE_AFTER: Duration = Duration::from_secs(48 * 60 * 60);
     /// The longest quitting waits for the core to close its endpoint.
     const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
-    #[cfg(windows)]
-    const QUIT_CHECK_WAIT: Duration = Duration::from_secs(10);
     /// Failed installs of one version before it waits for "Try again".
     const MAX_TRIES: u32 = 2;
     /// Written before each install, so a relaunch knows what happened.
@@ -215,6 +214,8 @@ mod desktop {
         retry: Notify,
         /// One check at a time, so "Check now" and the timer don't download twice.
         checking: tokio::sync::Mutex<()>,
+        /// An installer is starting: a second one must not.
+        installing: AtomicBool,
     }
 
     impl Updates {
@@ -269,6 +270,7 @@ mod desktop {
                 ready_since: Mutex::new(None),
                 retry: Notify::new(),
                 checking: tokio::sync::Mutex::new(()),
+                installing: AtomicBool::new(false),
             }
         }
 
@@ -454,6 +456,11 @@ mod desktop {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        write_atomic(path, bytes)
+    }
+
+    /// Replaces `path` whole: a crash mid-write leaves the old file, never half a new one.
+    fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let part = path.with_extension("part");
         std::fs::write(&part, bytes)?;
         std::fs::rename(part, path)
@@ -487,9 +494,11 @@ mod desktop {
             .build()
     }
 
-    /// The installer exits the process (`process::exit`), which skips
-    /// `RunEvent::Exit`, so close the endpoint here and peers see a clean disconnect.
-    fn stop_core(app: &AppHandle) {
+    /// Closes the core's endpoint so peers see a clean disconnect, waiting at
+    /// most [`SHUTDOWN_WAIT`]. Quitting and restarting call it from
+    /// `RunEvent::Exit`; the Windows installer exits the process
+    /// (`process::exit`), which skips that event, so it calls it too.
+    pub fn stop_core(app: &AppHandle) {
         let Some(core) = app.try_state::<Arc<Core>>() else {
             return;
         };
@@ -578,10 +587,39 @@ mod desktop {
         Ok(())
     }
 
+    /// Clears [`Updates::installing`] when an install gives up.
+    struct Installing<'a>(&'a AtomicBool);
+
+    impl Drop for Installing<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Takes the one install slot, or `None` while another install holds it.
+    fn start_installing(flag: &AtomicBool) -> Option<Installing<'_>> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            .then_some(Installing(flag))
+    }
+
+    /// [`install`] on a blocking thread: it reads the installer and starts it,
+    /// which must not hold up the async runtime.
+    async fn install_blocking(app: &AppHandle, hidden: bool, relaunch: bool) -> Result<()> {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || install(&app, hidden, relaunch))
+            .await
+            .map_err(install_failed)?
+    }
+
     /// Installs the downloaded update, and restarts if `relaunch`. On Windows
-    /// the installer takes over and this process exits inside `install`.
+    /// the installer takes over and this process exits inside `install`. It
+    /// blocks: async callers go through [`install_blocking`].
     fn install(app: &AppHandle, hidden: bool, relaunch: bool) -> Result<()> {
         let updates = app.state::<Updates>();
+        let Some(_installing) = start_installing(&updates.installing) else {
+            return Err(install_failed("an update is already installing"));
+        };
         let Some((update, path)) = lock(&updates.ready).clone() else {
             return Err(install_failed("no update is downloaded"));
         };
@@ -594,18 +632,9 @@ mod desktop {
                 return Err(install_failed(e));
             }
         };
-        // The downloaded copy relaunches Waft on Windows; fetch the same
-        // release as one that doesn't.
-        #[cfg(windows)]
-        let update = if relaunch {
-            update
-        } else {
-            without_relaunch(app, &update)?
-        };
-        // Something may have started while the feed was asked again (quit on Windows).
-        if !relaunch && app.state::<Arc<Core>>().busy() {
-            return Err(install_failed("something started while quitting"));
-        }
+        // Whether the Windows installer reopens Waft; the downloaded, verified
+        // file serves either way, so quitting offline still installs it.
+        let update = update.restart_after_install(relaunch);
         {
             let mut attempt = lock(&updates.attempt);
             if attempt.version != update.version {
@@ -620,7 +649,7 @@ mod desktop {
             if let Err(e) = serde_json::to_vec(&*attempt)
                 .map_err(|e| e.to_string())
                 .and_then(|json| {
-                    std::fs::write(&updates.attempt_path, json).map_err(|e| e.to_string())
+                    write_atomic(&updates.attempt_path, &json).map_err(|e| e.to_string())
                 })
             {
                 log::warn!("couldn't record the update attempt: {e}");
@@ -657,18 +686,6 @@ mod desktop {
         )
     }
 
-    #[cfg(windows)]
-    fn without_relaunch(app: &AppHandle, update: &Update) -> Result<Update> {
-        let updater = updater(app, false).map_err(update_failed)?;
-        // Quit waits for this, so don't let a stalled network hang it.
-        let found = wait_on_thread(QUIT_CHECK_WAIT, async move { updater.check().await })
-            .map_err(|e| update_failed(format!("the update check: {e}")))?
-            .map_err(update_failed)?;
-        found
-            .filter(|found| found.version == update.version)
-            .ok_or_else(|| update_failed("the update changed"))
-    }
-
     /// Quitting installs a ready update, without reopening Waft: the app is
     /// closing anyway, so it costs nothing. Skipped while something is
     /// running, when updates are manual, and in debug builds.
@@ -691,6 +708,8 @@ mod desktop {
 
     pub(super) async fn install_now(app: &AppHandle) -> Result<()> {
         let updates = app.state::<Updates>();
+        // After a check or download in flight, never beside one.
+        let _one = updates.checking.lock().await;
         let ready = lock(&updates.ready)
             .as_ref()
             .map(|(u, _)| u.version.clone());
@@ -707,7 +726,7 @@ mod desktop {
                 }
                 Ok(())
             }
-            (_, Some(_)) => install(app, false, true),
+            (_, Some(_)) => install_blocking(app, false, true).await,
             // Still downloading: fetch it now rather than wait.
             _ => {
                 let Some(update) = updater(app, true)
@@ -727,7 +746,7 @@ mod desktop {
                         e => install_failed(e),
                     })?;
                 *lock(&updates.ready) = Some((update, path));
-                install(app, false, true)
+                install_blocking(app, false, true).await
             }
         }
     }
@@ -772,7 +791,7 @@ mod desktop {
                     let hidden = app
                         .get_webview_window("main")
                         .is_none_or(|w| !w.is_visible().unwrap_or(true));
-                    let _ = install(&app, hidden, true);
+                    let _ = install_blocking(&app, hidden, true).await;
                     idle_since = None;
                 }
                 tokio::select! {
@@ -888,6 +907,28 @@ mod desktop {
             let later = Updates::load("0.9.1".into(), &dir, dir.join("cache"));
             assert!(later.start_hidden(true));
             assert_eq!(later.own_args(first.clone().into_iter()), first);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn only_one_install_runs_at_a_time() {
+            let flag = AtomicBool::new(false);
+            let first = start_installing(&flag).expect("the slot is free");
+            // "Restart now" during an idle or quit-time install.
+            assert!(start_installing(&flag).is_none());
+            // A failed install gives the slot back.
+            drop(first);
+            assert!(start_installing(&flag).is_some());
+        }
+
+        #[test]
+        fn the_attempt_file_is_replaced_whole() {
+            let dir = scratch("attempt");
+            let path = dir.join(ATTEMPT);
+            write_atomic(&path, b"{\"tries\":1}").unwrap();
+            write_atomic(&path, b"{\"tries\":2}").unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"{\"tries\":2}");
+            assert!(!path.with_extension("part").exists());
             let _ = std::fs::remove_dir_all(dir);
         }
     }

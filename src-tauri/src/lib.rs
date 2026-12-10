@@ -172,12 +172,13 @@ async fn drop_held(core: CoreState<'_>, id: String, for_device: String) -> Resul
 }
 
 /// Moves held sends to `dir` (`None`: the app's folder), then restarts to use
-/// it; picking the folder already in use changes nothing.
+/// it; picking the folder already in use changes nothing. The restart passes
+/// through `RunEvent::Exit`, which shuts the core down first.
 #[tauri::command]
 #[specta::specta]
 async fn move_held_dir(app: AppHandle, core: CoreState<'_>, dir: Option<String>) -> Result<()> {
     if core.move_held_dir(dir).await? {
-        app.restart()
+        app.request_restart();
     }
     Ok(())
 }
@@ -702,7 +703,10 @@ pub fn run() {
         // A second launch focuses the running window instead, and hands over
         // what it was opened with ("Send with Waft" in Explorer).
         None => app.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            tray::show_window(app);
+            // A login launch while Waft already runs stays in the tray.
+            if !autostart::started_hidden(&args) {
+                tray::show_window(app);
+            }
             external::open_paths(
                 app,
                 external::paths_from_args(args, std::path::Path::new(&cwd)),
@@ -735,6 +739,12 @@ pub fn run() {
         })
         .setup(move |app| {
             builder.mount_events(app);
+            // The window starts hidden (tauri.conf.json) and is shown only once
+            // the core is managed, so the page never calls a command without it.
+            // A login launch, or a relaunch after an update installed from the
+            // tray, stays hidden.
+            #[cfg(desktop)]
+            let show_window;
             let separate = separate_dir.is_some();
             let data_dir = match separate_dir {
                 Some(dir) => dir,
@@ -752,13 +762,7 @@ pub fn run() {
                     cache_dir,
                 );
                 let args = updates.launch_args();
-                // The window starts hidden (tauri.conf.json) so a login launch,
-                // or a relaunch after an update installed from the tray, stays there.
-                if let Some(window) = app.get_webview_window("main")
-                    && !updates.start_hidden(autostart::started_hidden(&args))
-                {
-                    let _ = window.show();
-                }
+                show_window = !updates.start_hidden(autostart::started_hidden(&args));
                 if let Ok(cwd) = std::env::current_dir() {
                     external::open_paths(app.handle(), external::paths_from_args(args, &cwd));
                 }
@@ -778,8 +782,11 @@ pub fn run() {
                 Err(err) => {
                     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                     log::error!("could not start: {err}");
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.hide();
+                    // Never shown; a blank page stops it calling commands too.
+                    if let Some(window) = app.get_webview_window("main")
+                        && let Ok(blank) = "about:blank".parse()
+                    {
+                        let _ = window.navigate(blank);
                     }
                     let handle = app.handle().clone();
                     app.dialog()
@@ -898,7 +905,7 @@ pub fn run() {
             });
             #[cfg(desktop)]
             {
-                tray::init(app, core.clone())?;
+                tray::init(app, core.clone());
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
                     let core = core.clone();
@@ -935,7 +942,12 @@ pub fn run() {
             let started = core.clone();
             app.manage(core);
             #[cfg(desktop)]
-            external::core_started(app.handle(), started);
+            {
+                external::core_started(app.handle(), started);
+                if show_window && let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                }
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -950,6 +962,10 @@ pub fn run() {
                 updater::install_on_quit(_app);
             }
             if let tauri::RunEvent::Exit = event {
+                // Quit, a restart (moving held sends, an update) or the last
+                // window closing: peers see a clean disconnect, not a drop.
+                #[cfg(desktop)]
+                updater::stop_core(_app);
                 crash::clean_exit();
             }
             // macOS: the Dock icon opens the window after a login launch or a close to the tray.

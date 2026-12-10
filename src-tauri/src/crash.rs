@@ -52,8 +52,9 @@ fn note(message: &str, at: &str) -> String {
     redact(&text, home)
 }
 
-/// Replaces the home folder with `~`, the user's name with `<user>`, and
-/// addresses or long keys (node ids, device keys) with placeholders.
+/// Replaces the home folder with `~` and the path under it with `<path>`, the
+/// user's name with `<user>`, and addresses or long keys (node ids, device
+/// keys, UUIDs) with placeholders.
 fn redact(text: &str, home: Option<&str>) -> String {
     let mut text = text.to_owned();
     let home = home
@@ -63,6 +64,7 @@ fn redact(text: &str, home: Option<&str>) -> String {
         for form in [home.to_owned(), home.replace('\\', "/")] {
             text = text.replace(&form, "~");
         }
+        text = strip_home_paths(&text);
     }
     let user = home
         .and_then(|h| h.rsplit(['/', '\\']).next())
@@ -70,7 +72,7 @@ fn redact(text: &str, home: Option<&str>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut token = String::new();
     for c in text.chars().chain(std::iter::once('\n')) {
-        if c.is_ascii_alphanumeric() || c == '.' || c == ':' {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_') {
             token.push(c);
             continue;
         }
@@ -79,6 +81,42 @@ fn redact(text: &str, home: Option<&str>) -> String {
         out.push(c);
     }
     out.pop();
+    out
+}
+
+/// `~/Documents/tax.pdf` becomes `~/<path>`: file names under home are the
+/// user's own. Rust's own folders stay, so a panic in a dependency still says where.
+fn strip_home_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('~') {
+        // A quoted path runs to its closing quote, spaces and all.
+        let quote = rest[..at]
+            .chars()
+            .last()
+            .or_else(|| out.chars().last())
+            .filter(|c| matches!(c, '"' | '\''));
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let Some(sep) = rest.chars().next().filter(|c| matches!(c, '/' | '\\')) else {
+            continue;
+        };
+        let path = &rest[1..];
+        let end = match quote {
+            Some(quote) => path.find(quote),
+            None => path.find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '>')
+            }),
+        }
+        .unwrap_or(path.len());
+        if end == 0 || path.starts_with(".cargo") || path.starts_with(".rustup") {
+            continue;
+        }
+        out.push(sep);
+        out.push_str("<path>");
+        rest = &path[end..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -93,9 +131,12 @@ fn redact_token(token: &str, user: Option<&str>) -> String {
     let ipv6 = token.matches(':').count() >= 2
         && token.bytes().any(|b| b.is_ascii_hexdigit())
         && token.bytes().all(|b| b.is_ascii_hexdigit() || b == b':');
-    let long_key = token
-        .split(['.', ':'])
-        .any(|part| part.len() >= 32 && part.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let long_key = token.split(['.', ':']).any(|part| {
+        part.len() >= 32
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
     if user.is_some_and(|u| token.eq_ignore_ascii_case(u)) {
         "<user>".into()
     } else if token.split(':').any(ipv4) || ipv6 {
@@ -145,7 +186,7 @@ mod tests {
         let out = redact(text, Some("C:\\Users\\sam"));
         assert_eq!(
             out,
-            "Panic: can't open ~\\Downloads\\x.txt or ~/a, same user <user>, peer <address> \
+            "Panic: can't open ~\\<path> or ~/<path>, same user <user>, peer <address> \
              [<address>] [<address>]:80 node <key>\nAt: crates/waft-core/src/transfer.rs:120\n"
         );
     }
@@ -153,7 +194,21 @@ mod tests {
     #[test]
     fn a_home_with_a_trailing_slash_still_names_the_user() {
         let out = redact("Panic: /home/sam/x for sam\n", Some("/home/sam/"));
-        assert_eq!(out, "Panic: ~/x for <user>\n");
+        assert_eq!(out, "Panic: ~/<path> for <user>\n");
+    }
+
+    #[test]
+    fn redacts_file_names_under_home_and_dashed_keys() {
+        let text = "Panic: open \"/home/sam/Tax Return.pdf\" (~/notes.md), \
+                    token dGhpc19pc19hX3NlY3JldF9rZXlfdmFsdWVfMTIz-_x9 \
+                    id 123e4567-e89b-12d3-a456-426614174000 in waft-core\n\
+                    At: /home/sam/.cargo/registry/src/x/lib.rs:7\n";
+        let out = redact(text, Some("/home/sam"));
+        assert_eq!(
+            out,
+            "Panic: open \"~/<path>\" (~/<path>), token <key> id <key> in waft-core\n\
+             At: ~/.cargo/registry/src/x/lib.rs:7\n"
+        );
     }
 
     #[test]

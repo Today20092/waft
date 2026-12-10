@@ -103,11 +103,46 @@ pub fn paths_from_args(
 #[cfg(desktop)]
 static EARLY_PATHS: Mutex<Option<Vec<PathBuf>>> = Mutex::new(Some(Vec::new()));
 
+/// How long a second launch's paths wait for more. Explorer runs one
+/// `waft.exe "<path>"` per selected item, so a multi-select arrives as a burst
+/// of launches that should reach the UI as one selection.
+#[cfg(desktop)]
+const BURST_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Paths from second launches, gathered until none has arrived for [`BURST_WAIT`].
+#[cfg(desktop)]
+#[derive(Default)]
+struct Burst {
+    paths: Vec<PathBuf>,
+    /// Counts arrivals; a wait offers the burst only if none came after it.
+    last: u64,
+}
+
+#[cfg(desktop)]
+impl Burst {
+    /// Adds an arrival's paths and returns its mark.
+    fn add(&mut self, paths: Vec<PathBuf>) -> u64 {
+        self.paths.extend(paths);
+        self.last += 1;
+        self.last
+    }
+
+    /// The whole burst, if the arrival marked `mark` was the last one.
+    fn take_if_last(&mut self, mark: u64) -> Option<Vec<PathBuf>> {
+        (self.last == mark && !self.paths.is_empty()).then(|| std::mem::take(&mut self.paths))
+    }
+}
+
+#[cfg(desktop)]
+static BURST: Mutex<Burst> = Mutex::new(Burst {
+    paths: Vec::new(),
+    last: 0,
+});
+
 /// Offers files and folders opened from outside: the launch's arguments, or a
 /// second launch's that the single-instance guard passed on.
 #[cfg(desktop)]
 pub fn open_paths(app: &AppHandle, paths: Vec<PathBuf>) {
-    use tauri::Manager;
     if paths.is_empty() {
         return;
     }
@@ -117,9 +152,20 @@ pub fn open_paths(app: &AppHandle, paths: Vec<PathBuf>) {
         return;
     }
     drop(early);
-    if let Some(core) = app.try_state::<Arc<Core>>() {
-        tauri::async_runtime::spawn(offer_paths(app.clone(), core.inner().clone(), paths));
-    }
+    let mark = BURST.lock().unwrap_or_else(|e| e.into_inner()).add(paths);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        use tauri::Manager;
+        tokio::time::sleep(BURST_WAIT).await;
+        let burst = BURST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if_last(mark);
+        if let (Some(paths), Some(core)) = (burst, app.try_state::<Arc<Core>>()) {
+            let core = core.inner().clone();
+            offer_paths(app, core, paths).await;
+        }
+    });
 }
 
 /// Call once the core is managed: offers the paths opened before it started.
@@ -163,6 +209,21 @@ mod tests {
         let absolute = cwd.join("build.rs").display().to_string();
         let paths = paths_from_args(["waft".into(), absolute.clone()], cwd);
         assert_eq!(paths, [PathBuf::from(absolute)]);
+    }
+
+    #[test]
+    fn a_burst_of_launches_is_offered_once() {
+        let mut burst = Burst::default();
+        let first = burst.add(vec!["a".into()]);
+        let second = burst.add(vec!["b".into()]);
+        // The first wait ends while the second launch's is still running.
+        assert_eq!(burst.take_if_last(first), None);
+        let paths = burst.take_if_last(second).expect("the last wait offers");
+        assert_eq!(paths, [PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(burst.take_if_last(second), None);
+        // A later launch starts a new burst.
+        let third = burst.add(vec!["c".into()]);
+        assert_eq!(burst.take_if_last(third), Some(vec![PathBuf::from("c")]));
     }
 
     #[test]

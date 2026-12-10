@@ -17,6 +17,10 @@
 		"other": "Holding {count} sends ({size})"
 	},
 	"tray.folderMissing": "Held folder unavailable",
+	"tray.quitBusy.title": "Quit Waft?",
+	"tray.quitBusy.body": "Something is still sending, or waiting for your answer. Quitting stops it.",
+	"tray.quitBusy.quit": "Quit",
+	"tray.quitBusy.cancel": "Keep open",
 	"notify.offerDeclined.title": "Declined",
 	"notify.offerDeclined.body": "The sender is told in a few seconds.",
 	"notify.items": { "one": "{count} item", "other": "{count} items" },

@@ -7727,6 +7727,7 @@ dependencies = [
  "webpki-roots",
  "windows",
  "windows-native-keyring-store",
+ "zbus 5.19.0",
  "zbus-secret-service-keyring-store",
 ]
 
