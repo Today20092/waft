@@ -220,6 +220,20 @@ impl Core {
         });
         inner.held.sweep_orphans().await;
         inner.node.serve(control::Control(Arc::downgrade(&inner)));
+        // A headless holder has nobody to answer strangers (LocalSend, Nearby)
+        // and no download folder for direct sends (issue #487).
+        let settings = inner.settings.get();
+        if inner.platform.headless()
+            && (settings.discoverability == Discoverability::Everyone
+                || settings.auto_accept_from_my_devices)
+        {
+            let patch = SettingsPatch {
+                discoverability: Some(Discoverability::ContactsOnly),
+                auto_accept_from_my_devices: Some(false),
+                ..SettingsPatch::default()
+            };
+            inner.settings.patch(patch, None)?;
+        }
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));

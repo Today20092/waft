@@ -74,6 +74,7 @@ async fn cli() -> Result<(), String> {
     let config = Config::load(&text, |key| std::env::var(key).ok(), &default_data)?;
     Logger::install(config.log_level);
 
+    let _lock = lock_data_dir(&config.data_dir)?;
     let core = start(&config).await?;
     let result = if init {
         pair(&core).await
@@ -103,9 +104,6 @@ async fn start(config: &Config) -> Result<Core, String> {
     let data_dir = absolute(&config.data_dir)?;
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     let held_dir = config.held_dir.as_deref().map(absolute).transpose()?;
-    if let Some(dir) = &held_dir {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
     let platform = Arc::new(HolderPlatform {
         name: config.device_name.clone(),
         held_dir: held_dir.clone().unwrap_or_else(|| data_dir.clone()),
@@ -115,14 +113,26 @@ async fn start(config: &Config) -> Result<Core, String> {
     let mut core = Core::start(platform.clone(), storage.clone())
         .await
         .map_err(err)?;
+    let held_path = held_dir.clone();
     let held_dir = held_dir.map(|d| d.to_string_lossy().into_owned());
     if core.settings().held_dir != held_dir {
+        // Only a newly chosen folder is made: a known one that is missing is
+        // an unplugged drive, and the core waits for it to come back.
+        if let Some(dir) = &held_path {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         log::info!("moving held sends to {held_dir:?}");
         core.move_held_dir(held_dir).await.map_err(err)?;
         // The store opens in its folder at start, as the desktop app restarts.
         core.shutdown().await;
         drop(core);
         core = Core::start(platform, storage).await.map_err(err)?;
+    } else if let Some(dir) = held_path.filter(|d| !d.is_dir()) {
+        log::warn!(
+            "the held sends folder {} is missing (an unplugged drive?): \
+             holding pauses until it is back",
+            dir.display()
+        );
     }
     core.patch_settings(SettingsPatch {
         device_name: Some(config.device_name.clone()),
@@ -134,6 +144,27 @@ async fn start(config: &Config) -> Result<Core, String> {
     })
     .map_err(err)?;
     Ok(core)
+}
+
+/// Keeps a second holder off the same data folder while the returned file is
+/// open: both would write the same settings and store.
+fn lock_data_dir(data_dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+    let path = data_dir.join("waft-holder.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "another waft-holder is running with {}: stop it first",
+            data_dir.display()
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, String> {
@@ -227,4 +258,55 @@ impl log::Log for Logger {
     }
 
     fn flush(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_holder_on_the_same_data_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = lock_data_dir(dir.path()).unwrap();
+        let err = lock_data_dir(dir.path()).unwrap_err();
+        assert!(err.contains("another waft-holder is running"), "{err}");
+        drop(first);
+        lock_data_dir(dir.path()).unwrap();
+    }
+
+    /// A chosen held folder is made once; gone later (an unplugged drive), it
+    /// stays gone rather than filling the system disk. Strangers never see it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_missing_held_folder_is_not_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = dir.path().join("drive").join("held");
+        let config = Config {
+            data_dir: dir.path().join("data"),
+            held_dir: Some(held.clone()),
+            hold_limit_gb: None,
+            hold_keep_days: None,
+            device_name: "Holder".into(),
+            log_level: log::LevelFilter::Off,
+            hold_right_away: false,
+        };
+        let core = start(&config).await.unwrap();
+        assert!(held.is_dir());
+        let settings = core.settings();
+        assert_eq!(
+            settings.discoverability,
+            waft_core::Discoverability::ContactsOnly
+        );
+        assert!(!settings.auto_accept_from_my_devices);
+        core.shutdown().await;
+        drop(core);
+
+        std::fs::remove_dir_all(dir.path().join("drive")).unwrap();
+        let core = start(&config).await.unwrap();
+        assert!(!held.exists());
+        assert_eq!(
+            core.settings().held_dir,
+            Some(absolute(&held).unwrap().to_string_lossy().into_owned())
+        );
+        core.shutdown().await;
+    }
 }
