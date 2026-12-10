@@ -43,9 +43,9 @@
 	},
 	"desktop.deb": {
 		"unit": "bytes",
-		"baseline": 13451536,
-		"budget": 14124113,
-		"note": "first baseline: the v0.10.0-rc.2 release asset"
+		"baseline": 14445875,
+		"budget": 15168169,
+		"note": "steady growth from 0.11 feature work (#435-#464, BBR in #459), no single cause; measured in main CI at 66bdd8c"
 	},
 	"desktop.dmg": {
 		"unit": "bytes",
