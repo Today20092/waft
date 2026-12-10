@@ -258,6 +258,36 @@ test('wake: a token registered while FCM drops the old one survives and is woken
 	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 429)
 })
 
+test('wake: when the token registered mid-wake is dead too, it is forgotten', async () => {
+	await register({ id: ID, key: KEY, token: 'old' }, env)
+	fcm = async () => {
+		await register({ id: ID, key: KEY, token: 'fresh' }, env)
+		fcm = fcmError(404, 'UNREGISTERED')
+		return fcmError(404, 'UNREGISTERED')()
+	}
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404)
+	assert.equal(tokenOf(), null)
+	assert.equal(fcmCalls().length, 2)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 404)
+})
+
+test('accessToken: wakes that arrive together share one OAuth request', async () => {
+	const tokens = await Promise.all([
+		accessToken(env, fakeGoogle),
+		accessToken(env, fakeGoogle),
+		accessToken(env, fakeGoogle),
+	])
+	assert.deepEqual(tokens, ['oauth-1', 'oauth-1', 'oauth-1'])
+	assert.equal(oauthMinted, 1)
+})
+
+test('every call to Google gives up after a timeout', async () => {
+	await register({ id: ID, key: KEY, token: 'fcm-token' }, env)
+	assert.equal((await wake({ id: ID }, env, fakeGoogle)).status, 200)
+	assert.equal(calls.length, 2)
+	for (const c of calls) assert.ok(c.init?.signal instanceof AbortSignal, c.url)
+})
+
 test('wake: a failed send gives the minute back', async () => {
 	await register({ id: ID, key: KEY, token: 'fcm-token' }, env)
 	fcm = fcmError(502)

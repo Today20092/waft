@@ -1,6 +1,7 @@
 // Push wake-up (ADR 0016): a phone registers its push ID with its FCM token, and a
 // Contact's Outbox asks to wake that push ID. The wake is an empty high-priority FCM
 // data message. No IP addresses are stored and tokens are never logged.
+import { FETCH_TIMEOUT_MS } from './logic.ts'
 
 export interface PushEnv {
 	DB: D1Database
@@ -111,8 +112,19 @@ export async function wake(
 		const fresh = await env.DB.prepare('SELECT token FROM push WHERE id = ?1')
 			.bind(id)
 			.first<{ token: string | null }>()
-		if (fresh?.token && (await sendWake(env, fresh.token, fetcher)) === 'sent')
-			return ok
+		if (fresh?.token) {
+			const again = await sendWake(env, fresh.token, fetcher)
+			if (again === 'sent') return ok
+			if (again === 'gone') {
+				// That one is dead too: forget it, unless yet another arrived meanwhile.
+				await env.DB.prepare(
+					'UPDATE push SET token = NULL, woken = 0 WHERE id = ?1 AND token = ?2'
+				)
+					.bind(id, fresh.token)
+					.run()
+				return bad('unknown', 404)
+			}
+		}
 	}
 	// No wake went out, so give the minute back (the earlier stamp was over a minute old anyway).
 	await env.DB.prepare('UPDATE push SET woken = 0 WHERE id = ?1 AND woken = ?2')
@@ -155,7 +167,7 @@ async function sendWake(
 		const account = serviceAccount(env)
 		const res = await fetcher(
 			`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`,
-			{
+			timed({
 				method: 'POST',
 				headers: {
 					Authorization: `Bearer ${await accessToken(env, fetcher)}`,
@@ -174,7 +186,7 @@ async function sendWake(
 						},
 					},
 				}),
-			}
+			})
 		)
 		if (res.ok) return 'sent'
 		// A cached OAuth token Google no longer takes: mint a new one, once.
@@ -202,16 +214,33 @@ interface ServiceAccount {
 	project_id: string
 }
 
+/** The parsed key, kept for the isolate's life; keyed by the secret's text so a new secret is reparsed. */
+let account: { raw: string; value: ServiceAccount } | undefined
+
 function serviceAccount(env: PushEnv): ServiceAccount {
-	return JSON.parse(env.FCM_SERVICE_ACCOUNT) as ServiceAccount
+	if (account?.raw !== env.FCM_SERVICE_ACCOUNT)
+		account = {
+			raw: env.FCM_SERVICE_ACCOUNT,
+			value: JSON.parse(env.FCM_SERVICE_ACCOUNT) as ServiceAccount,
+		}
+	return account.value
 }
 
 let cached: { token: string; until: number } | undefined
+/** The OAuth token being minted, so wakes that arrive together share one request to Google. */
+let minting: Promise<string> | undefined
 
 /** Forgets the cached OAuth token (tests). */
 export function forgetAccessToken() {
 	cached = undefined
+	minting = undefined
 }
+
+/** Fetch options that give up after FETCH_TIMEOUT_MS. */
+const timed = (init: RequestInit): RequestInit => ({
+	...init,
+	signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+})
 
 const base64url = (bytes: Uint8Array) =>
 	btoa(String.fromCharCode(...bytes))
@@ -224,8 +253,18 @@ export async function accessToken(
 	env: PushEnv,
 	fetcher: Fetcher = fetch
 ): Promise<string> {
+	if (cached && cached.until > Date.now() + 60_000) return cached.token
+	if (!minting) {
+		const p = mintAccessToken(env, fetcher).finally(() => {
+			if (minting === p) minting = undefined
+		})
+		minting = p
+	}
+	return minting
+}
+
+async function mintAccessToken(env: PushEnv, fetcher: Fetcher) {
 	const now = Date.now()
-	if (cached && cached.until > now + 60_000) return cached.token
 	const account = serviceAccount(env)
 	const iat = Math.floor(now / 1000)
 	const text = (value: unknown) =>
@@ -251,14 +290,17 @@ export async function accessToken(
 		key,
 		new TextEncoder().encode(unsigned)
 	)
-	const res = await fetcher(TOKEN_URL, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-		body: new URLSearchParams({
-			grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-			assertion: `${unsigned}.${base64url(new Uint8Array(signature))}`,
-		}),
-	})
+	const res = await fetcher(
+		TOKEN_URL,
+		timed({
+			method: 'POST',
+			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+				assertion: `${unsigned}.${base64url(new Uint8Array(signature))}`,
+			}),
+		})
+	)
 	if (!res.ok) throw new Error(`oauth token: ${res.status}`)
 	const { access_token, expires_in } = (await res.json()) as {
 		access_token: string

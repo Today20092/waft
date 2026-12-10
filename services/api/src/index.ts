@@ -7,14 +7,19 @@ import {
 	countDownloads,
 	dayOf,
 	downloadsByRelease,
+	FEEDBACK_PER_DAY,
+	FETCH_TIMEOUT_MS,
 	fillDays,
 	findReplyToken,
 	type GitHubIssue,
 	issueFor,
 	lastFullWeek,
+	MAX_PENDING,
 	parseFeedback,
 	parsePing,
 	readJson,
+	readText,
+	VERSIONS_PER_DAY,
 	verifySignature,
 } from './logic.ts'
 import { register, STALE_MS, unregister, wake } from './push.ts'
@@ -61,9 +66,13 @@ const json = (
 		headers: { 'Content-Type': 'application/json', ...CORS, ...extra },
 	})
 
+/** GitHub's issue webhook payloads are well under this; anything bigger isn't one. */
+export const MAX_WEBHOOK_BYTES = 1_000_000
+
 const github = (env: Env, path: string, init: RequestInit = {}) =>
 	fetch(`https://api.github.com${path}`, {
 		...init,
+		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		headers: {
 			Accept: 'application/vnd.github+json',
 			'User-Agent': 'waft-api',
@@ -86,9 +95,22 @@ async function turnstileOk(env: Env, token: string | undefined, ip: string) {
 		{
 			method: 'POST',
 			body: form,
+			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		}
 	)
 	return ((await res.json()) as { success?: boolean }).success === true
+}
+
+/** Takes one of today's FEEDBACK_PER_DAY slots; false once they're gone. */
+async function claimFeedbackSlot(env: Env) {
+	const row = await env.DB.prepare(
+		`INSERT INTO feedback_daily (day, n) VALUES (?1, 1)
+		 ON CONFLICT (day) DO UPDATE SET n = n + 1 WHERE n < ?2
+		 RETURNING n`
+	)
+		.bind(dayOf(new Date()), FEEDBACK_PER_DAY)
+		.first()
+	return row !== null
 }
 
 async function feedback(request: Request, env: Env) {
@@ -98,28 +120,48 @@ async function feedback(request: Request, env: Env) {
 	const parsed = parseFeedback(await readJson(request, 64_000))
 	if (!parsed.ok) return json({ error: parsed.error }, 400)
 	const f = parsed.value
-	// The website and the web app prove they're a person; the app is covered by the rate limit.
-	// shortcut: anyone can claim source 'app' and skip Turnstile, so the only cap is
-	// FEEDBACK_LIMIT per IP; add a global daily cap if the inbox ever floods.
-	if (f.source !== 'app' && !(await turnstileOk(env, f.turnstile, ip)))
-		return json({ error: 'turnstile' }, 403)
-
-	// The address is saved before the issue promises a reply, and removed if the issue fails.
-	const token = f.email ? crypto.randomUUID() : undefined
-	if (token)
-		await env.DB.prepare(
-			'INSERT INTO replies (token, email, created) VALUES (?, ?, ?)'
-		)
-			.bind(token, f.email, Date.now())
-			.run()
-	const issue = issueFor(f, token)
-	// Without a token of its own, the Worker queues the issue for the inbox repo's workflow.
+	// The website and the web app prove they're a person; the app is covered by the rate limit
+	// per network and, since anyone can claim source 'app', by the global daily cap below.
+	if (f.source !== 'app') {
+		const human = await turnstileOk(env, f.turnstile, ip).catch((e) => {
+			console.error('turnstile failed', e instanceof Error ? e.message : e)
+			return null
+		})
+		if (human === null) return json({ error: 'unavailable' }, 502)
+		if (!human) return json({ error: 'turnstile' }, 403)
+	}
+	// Without a token of its own, the Worker queues the issue for the inbox repo's workflow;
+	// a queue the workflow isn't draining takes no more.
 	if (!env.GITHUB_TOKEN) {
-		await env.DB.prepare('INSERT INTO pending (issue, created) VALUES (?, ?)')
-			.bind(JSON.stringify(issue), Date.now())
-			.run()
+		const queued = await env.DB.prepare(
+			'SELECT COUNT(*) AS n FROM pending'
+		).first<{ n: number }>()
+		if ((queued?.n ?? 0) >= MAX_PENDING)
+			return json({ error: 'slow_down' }, 429)
+	}
+	if (!(await claimFeedbackSlot(env))) return json({ error: 'slow_down' }, 429)
+
+	const token = f.email ? crypto.randomUUID() : undefined
+	const issue = issueFor(f, token)
+	const saveReply = token
+		? env.DB.prepare(
+				'INSERT INTO replies (token, email, created) VALUES (?, ?, ?)'
+			).bind(token, f.email, Date.now())
+		: undefined
+	if (!env.GITHUB_TOKEN) {
+		// One transaction: a queued issue never promises a reply whose address wasn't saved,
+		// and an address is never kept for an issue that wasn't queued.
+		await env.DB.batch([
+			...(saveReply ? [saveReply] : []),
+			env.DB.prepare('INSERT INTO pending (issue, created) VALUES (?, ?)').bind(
+				JSON.stringify(issue),
+				Date.now()
+			),
+		])
 		return json({ ok: true })
 	}
+	// The address is saved before the issue promises a reply, and removed if the issue fails.
+	if (saveReply) await saveReply.run()
 	const res = await github(env, `/repos/${env.INBOX_REPO}/issues`, {
 		method: 'POST',
 		body: JSON.stringify(issue),
@@ -138,8 +180,9 @@ async function feedback(request: Request, env: Env) {
 	return json({ ok: true })
 }
 
-// shortcut: counts carry no ID, so a script on many networks can inflate /stats past the
-// per-network limit; add a signed app token if the numbers ever look off.
+// shortcut: counts carry no ID, so a script on many networks can still inflate /stats past the
+// per-network limit, within parsePing's per-report ceilings; add a signed app token if the
+// numbers ever look off.
 async function ping(request: Request, env: Env) {
 	const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
 	if (!(await env.PING_LIMIT.limit({ key: ip })).success)
@@ -148,6 +191,18 @@ async function ping(request: Request, env: Env) {
 	if (!parsed.ok) return json({ error: parsed.error }, 400)
 	const p = parsed.value
 	const d = p.delivery
+	const day = dayOf(new Date())
+	// Any well-formed version is taken, but only VERSIONS_PER_DAY of them a day, so made-up
+	// versions can't grow `daily` without end; past that, a version not yet seen today counts
+	// as `other`. Two pings racing past the cap can add a row or two; the bound still holds.
+	const seen = await env.DB.prepare(
+		`SELECT EXISTS (SELECT 1 FROM daily WHERE day = ?1 AND platform = ?2 AND version = ?3) AS known,
+		        (SELECT COUNT(*) FROM daily WHERE day = ?1) AS n`
+	)
+		.bind(day, p.platform, p.version)
+		.first<{ known: number; n: number }>()
+	const version =
+		seen?.known || (seen?.n ?? 0) < VERSIONS_PER_DAY ? p.version : 'other'
 	await env.DB.prepare(
 		`INSERT INTO daily (day, platform, version, devices, new_week, ok, failed, direct, relay, localsend, wormhole, bytes_direct, bytes_relay,
 		                    declined, failed_network, held, held_unreachable, stale)
@@ -160,9 +215,9 @@ async function ping(request: Request, env: Env) {
 		   held_unreachable = held_unreachable + ?16, stale = stale + ?17`
 	)
 		.bind(
-			dayOf(new Date()),
+			day,
 			p.platform,
-			p.version,
+			version,
 			p.newWeek ? 1 : 0,
 			p.ok,
 			p.failed,
@@ -190,6 +245,7 @@ async function websiteVisitors(env: Env, from: string, to: string) {
 		} } }`
 	const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
 		method: 'POST',
+		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		headers: {
 			Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`,
 			'Content-Type': 'application/json',
@@ -345,7 +401,9 @@ async function stats(request: Request, env: Env, ctx: ExecutionContext) {
 
 /** The inbox repo's workflow takes queued issues (GET) and confirms the ones it filed (POST). */
 async function inbox(request: Request, env: Env) {
-	if (!authorized(request.headers.get('authorization'), env.INBOX_SECRET))
+	if (
+		!(await authorized(request.headers.get('authorization'), env.INBOX_SECRET))
+	)
 		return json({ error: 'unauthorized' }, 401)
 	if (request.method === 'GET') {
 		const { results } = await env.DB.prepare(
@@ -393,7 +451,9 @@ async function githubSnapshot(env: Env) {
 }
 
 async function saveSnapshot(request: Request, env: Env) {
-	if (!authorized(request.headers.get('authorization'), env.SYNC_SECRET))
+	if (
+		!(await authorized(request.headers.get('authorization'), env.SYNC_SECRET))
+	)
 		return json({ error: 'unauthorized' }, 401)
 	const body = (await readJson(request, 2_000_000)) as
 		| Partial<GitHubSnapshot>
@@ -434,7 +494,8 @@ async function ideas(request: Request, env: Env, ctx: ExecutionContext) {
 }
 
 async function webhook(request: Request, env: Env) {
-	const payload = await request.text()
+	const payload = await readText(request, MAX_WEBHOOK_BYTES)
+	if (payload === null) return new Response('too big', { status: 413 })
 	if (
 		!(await verifySignature(
 			env.WEBHOOK_SECRET,
@@ -445,35 +506,72 @@ async function webhook(request: Request, env: Env) {
 		return new Response('bad signature', { status: 401 })
 	if (request.headers.get('x-github-event') !== 'issues')
 		return new Response('ignored')
-	const event = JSON.parse(payload) as {
-		action: string
-		issue: {
-			title: string
-			body: string | null
-			state_reason?: string | null
-			user: { login: string }
+	let event: {
+		action?: unknown
+		issue?: {
+			title?: unknown
+			body?: unknown
+			state_reason?: unknown
+			user?: { login?: unknown }
 		}
 	}
-	if (event.action !== 'closed' || event.issue.state_reason !== 'completed')
+	try {
+		event = JSON.parse(payload)
+	} catch {
+		return new Response('bad json', { status: 400 })
+	}
+	const issue = event?.issue
+	if (typeof issue?.title !== 'string')
+		return new Response('bad json', { status: 400 })
+	if (event.action !== 'closed' || issue.state_reason !== 'completed')
 		return new Response('ignored')
 	// Only issues the Worker filed carry a real marker; anyone can open a public issue with a copied one.
-	if (!env.INBOX_AUTHOR.split(',').includes(event.issue.user.login))
+	const login = issue.user?.login
+	if (typeof login !== 'string' || !env.INBOX_AUTHOR.split(',').includes(login))
 		return new Response('not ours')
-	const token = findReplyToken(event.issue.body)
+	const token = findReplyToken(
+		typeof issue.body === 'string' ? issue.body : null
+	)
 	if (!token) return new Response('no reply wanted')
-	const row = await env.DB.prepare('SELECT email FROM replies WHERE token = ?')
+	// Taking the address and deleting it is one statement, so a retried or duplicate delivery
+	// finds nothing and never emails twice.
+	const row = await env.DB.prepare(
+		'DELETE FROM replies WHERE token = ? RETURNING email, created'
+	)
 		.bind(token)
-		.first<{ email: string }>()
+		.first<{ email: string; created: number }>()
 	if (!row) return new Response('already sent')
-	const what = event.issue.title.replace(/^\[\w+\]\s*/, '')
-	await env.EMAIL.send({
-		from: { email: 'feedback@usewaft.app', name: 'Waft' },
-		to: row.email,
-		subject: 'Done: what you sent us is in Waft',
-		text: `Hi,\n\nYou wrote to us about: "${what}"\n\nThat's now done, and it's in the latest version of Waft (or the next one, coming soon). See what's changed: https://usewaft.app/whats-new\n\nThanks for taking the time to tell us. We've now deleted your email address.\n\nWaft`,
-	})
-	await env.DB.prepare('DELETE FROM replies WHERE token = ?').bind(token).run()
+	const what = issue.title.replace(/^\[\w+\]\s*/, '')
+	try {
+		await env.EMAIL.send({
+			from: { email: 'feedback@usewaft.app', name: 'Waft' },
+			to: row.email,
+			subject: 'Done: what you sent us is in Waft',
+			text: `Hi,\n\nYou wrote to us about: "${what}"\n\nThat's now done, and it's in the latest version of Waft (or the next one, coming soon). See what's changed: https://usewaft.app/whats-new\n\nThanks for taking the time to tell us. We've now deleted your email address.\n\nWaft`,
+		})
+	} catch (e) {
+		// Nothing went out: put the address back so GitHub's redelivery can try again.
+		console.error('reply email failed', e instanceof Error ? e.message : e)
+		await env.DB.prepare(
+			'INSERT OR IGNORE INTO replies (token, email, created) VALUES (?, ?, ?)'
+		)
+			.bind(token, row.email, row.created)
+			.run()
+		return new Response('email failed', { status: 502 })
+	}
 	return new Response('sent')
+}
+
+/** Uptime check: the Worker answers and D1 takes a query. Says nothing else. */
+async function health(env: Env) {
+	const headers = { 'Cache-Control': 'no-store' }
+	try {
+		await env.DB.prepare('SELECT 1').first()
+		return json({ ok: true }, 200, headers)
+	} catch (e) {
+		console.error('health: d1 failed', e instanceof Error ? e.message : e)
+		return json({ ok: false }, 503, headers)
+	}
 }
 
 const PUSH: Record<
@@ -516,6 +614,7 @@ export default {
 			return stats(request, env, ctx)
 		if (request.method === 'POST' && pathname === '/github')
 			return webhook(request, env)
+		if (request.method === 'GET' && pathname === '/health') return health(env)
 		return json({ error: 'not_found' }, 404)
 	},
 	// Reply addresses nobody closed an issue for are deleted after a year (privacy policy).
@@ -526,6 +625,10 @@ export default {
 		// Push IDs no phone refreshed for 270 days (ADR 0016).
 		await env.DB.prepare('DELETE FROM push WHERE updated < ?')
 			.bind(Date.now() - STALE_MS)
+			.run()
+		// The daily feedback cap reads only today's count; keep a week for a look back.
+		await env.DB.prepare('DELETE FROM feedback_daily WHERE day < ?')
+			.bind(dayOf(new Date(Date.now() - 7 * 86_400_000)))
 			.run()
 	},
 } satisfies ExportedHandler<Env>
