@@ -157,7 +157,7 @@ const RESERVED: &[&str] = &[
 ];
 
 /// The longest name part and whole received name, in bytes.
-const MAX_PART_BYTES: usize = 255;
+pub(crate) const MAX_PART_BYTES: usize = 255;
 const MAX_PATH_BYTES: usize = 4096;
 
 fn safe_component(part: &str) -> bool {

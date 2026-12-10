@@ -2375,6 +2375,40 @@ async fn nothing_is_saved_through_a_link_in_the_download_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn folder_files_whose_names_clean_alike_both_arrive() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let folder = b.platform.data.path().join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    // A zero-width space is cleaned to "_", so both are "a_.txt" when sent.
+    std::fs::write(folder.join("a\u{200B}.txt"), b"hidden").unwrap();
+    std::fs::write(folder.join("a_.txt"), b"plain").unwrap();
+    let item = SendItem {
+        name: "docs".into(),
+        size: 11,
+        files: None,
+        source: ItemSource::Path {
+            path: folder.to_string_lossy().into_owned(),
+        },
+    };
+    let (sent, url) = b.share(item).await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    let mut both = [a.downloaded("docs/a_.txt"), a.downloaded("docs/a_ (2).txt")];
+    both.sort();
+    assert_eq!(both, [b"hidden".to_vec(), b"plain".to_vec()]);
+
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn described_paths_carry_the_sizes_a_send_would() {
     let device = Device::start("Alpha").await;
     let root = device.platform.data.path();

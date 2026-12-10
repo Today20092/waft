@@ -219,6 +219,12 @@ impl Core {
             platform,
         });
         inner.held.sweep_orphans().await;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(dir) = inner.download_folder() {
+            // A crash leaves the part files it was writing; a day is past any live receive.
+            let day = std::time::Duration::from_secs(24 * 60 * 60);
+            tokio::task::spawn_blocking(move || transfer::sweep_parts(&dir, day));
+        }
         inner
             .node
             .serve(control::Control::new(Arc::downgrade(&inner)));

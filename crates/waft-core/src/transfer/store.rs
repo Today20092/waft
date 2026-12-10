@@ -38,6 +38,8 @@ pub(crate) struct Lease {
     leases: Leases,
     blobs: Blobs,
     tags: Vec<TempTag>,
+    /// Hashes held under a collection's tag in `tags` ([`Lease::add_seq`]).
+    children: Vec<Hash>,
 }
 
 impl Leases {
@@ -47,6 +49,7 @@ impl Leases {
             leases: self.clone(),
             blobs: blobs.clone(),
             tags: Vec::new(),
+            children: Vec::new(),
         }
     }
 
@@ -173,6 +176,18 @@ impl Lease {
         })
     }
 
+    /// Adds a collection `tag` protects with its `children`, each leased so
+    /// another receive's save can't delete one while this one still needs it.
+    pub(crate) fn add_seq(&mut self, tag: TempTag, children: impl IntoIterator<Item = Hash>) {
+        let mut map = lock(&self.leases.0);
+        for hash in children {
+            map.entry(hash).or_default().leases += 1;
+            self.children.push(hash);
+        }
+        drop(map);
+        self.join(tag, |_| ());
+    }
+
     fn join(&mut self, tag: TempTag, f: impl FnOnce(&mut Held)) -> Hash {
         let hash = tag.hash();
         let mut map = lock(&self.leases.0);
@@ -189,8 +204,8 @@ impl Drop for Lease {
         let mut gone = Vec::new();
         {
             let mut map = lock(&self.leases.0);
-            for tag in &self.tags {
-                let hash = tag.hash();
+            let hashes = self.tags.iter().map(TempTag::hash);
+            for hash in hashes.chain(self.children.iter().copied()) {
                 let Some(held) = map.get_mut(&hash) else {
                     continue;
                 };
@@ -438,6 +453,45 @@ mod tests {
         retiring.finish().await;
         assert!(!store.blobs().has(hash).await.unwrap());
         assert_eq!(std::fs::read(&again).unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn a_receive_still_fetching_keeps_files_another_receive_saved() {
+        use iroh_blobs::format::collection::Collection;
+        let store = iroh_blobs::store::mem::MemStore::new();
+        let leases = Leases::default();
+        let body = vec![5u8; 100_000];
+        let file = store.add_bytes(body.clone()).temp_tag().await.unwrap();
+        let hash = file.hash();
+        let root = std::iter::once(("a.bin".to_owned(), hash))
+            .collect::<Collection>()
+            .store(&store)
+            .await
+            .unwrap();
+        // The second receive leases the collection as it starts fetching.
+        let mut second = leases.lease(&store);
+        let seq = store
+            .tags()
+            .temp_tag(HashAndFormat::hash_seq(root.hash()))
+            .await
+            .unwrap();
+        second.add_seq(seq, [hash]);
+        // The first finishes and retires its copy.
+        let out = tempfile::tempdir().unwrap();
+        let retiring = leases.retiring(&store);
+        leases
+            .move_out(&store, hash, &out.path().join("first.bin"), &retiring)
+            .await
+            .unwrap();
+        drop(file);
+        retiring.finish().await;
+        assert!(
+            store.blobs().has(hash).await.unwrap(),
+            "deleted mid-receive"
+        );
+        drop(second);
+        assert!(gone(&store, hash).await, "the saved entry stayed");
+        assert!(lock(&leases.0).is_empty());
     }
 
     #[test]

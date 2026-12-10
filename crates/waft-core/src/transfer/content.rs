@@ -88,10 +88,8 @@ impl Inner {
                 ItemData::Chunks { size, .. } => (size, None),
                 #[cfg(not(target_family = "wasm"))]
                 ItemData::File(file) => (file.metadata().map_err(CoreError::platform)?.len(), None),
-                // shortcut: walks on the async thread, as `import` does; use
-                // spawn_blocking if describing a huge folder stalls transfers.
                 ItemData::Path(path) => {
-                    let found = files_in(&name, &path)?;
+                    let found = files_in(&name, &path).await?;
                     let size = found.iter().map(|(_, _, meta)| meta.len()).sum();
                     (size, path.is_dir().then_some(found.len() as u32))
                 }
@@ -410,7 +408,7 @@ impl Import<'_> {
             ItemData::Path(path) => {
                 use n0_future::{BufferedStreamExt, StreamExt};
                 // In order, so the collection lists them as the walk found them.
-                let mut added = n0_future::stream::iter(files_in(name, &path)?)
+                let mut added = n0_future::stream::iter(files_in(name, &path).await?)
                     .map(|(rel, file, meta)| async move {
                         let file = std::path::absolute(file).map_err(CoreError::platform)?;
                         let tag = add_file(store, file.clone()).await?;
@@ -419,6 +417,9 @@ impl Import<'_> {
                     .buffered_ordered(IMPORTS);
                 while let Some(added) = added.next().await {
                     let (rel, file, meta, tag) = added?;
+                    // Siblings can clean to one name ("a?.txt" and "a_.txt"). A
+                    // single file is named `name`, which `unique` has already seen.
+                    let rel = if rel == name { rel } else { self.unique(rel) };
                     // The walk's look at the file, taken before it was read.
                     self.referenced.push(Referenced {
                         name: rel.clone(),
@@ -434,10 +435,19 @@ impl Import<'_> {
     }
 }
 
-/// Every file under `path` as (collection name, path, metadata). A file gives
-/// one entry named `name`; a folder gives `name/sub/file` entries.
+/// Every file under `path` as (collection name, path, metadata), walked off
+/// the async threads. A file gives one entry named `name`; a folder gives
+/// `name/sub/file` entries.
 #[cfg(not(target_family = "wasm"))]
-fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<Found>> {
+async fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<Found>> {
+    let (name, path) = (name.to_owned(), path.to_owned());
+    tokio::task::spawn_blocking(move || walk(&name, &path))
+        .await
+        .map_err(CoreError::platform)?
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn walk(name: &str, path: &std::path::Path) -> Result<Vec<Found>> {
     let meta = std::fs::metadata(path).map_err(CoreError::platform)?;
     if meta.is_file() {
         return Ok(vec![(name.to_owned(), path.to_owned(), meta)]);
@@ -459,7 +469,7 @@ fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<Found>> {
             "{name}/{}",
             crate::text::safe_name(&entry.file_name().to_string_lossy())
         );
-        out.extend(files_in(&child, &entry.path())?);
+        out.extend(walk(&child, &entry.path())?);
     }
     Ok(out)
 }
@@ -468,7 +478,7 @@ fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<Found>> {
 type Found = (String, std::path::PathBuf, std::fs::Metadata);
 
 #[cfg(target_family = "wasm")]
-fn files_in(_: &str, _: &std::path::Path) -> Result<Vec<Found>> {
+async fn files_in(_: &str, _: &std::path::Path) -> Result<Vec<Found>> {
     Err(CoreError::unimplemented("files by path in the browser"))
 }
 
@@ -562,7 +572,7 @@ mod tests {
         std::fs::write(folder.join("a.jpg"), b"a").unwrap();
         std::os::unix::fs::symlink(&folder, folder.join("loop")).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", folder.join("elsewhere")).unwrap();
-        let files = files_in("pics", &folder).unwrap();
+        let files = walk("pics", &folder).unwrap();
         let names: Vec<_> = files.iter().map(|(n, _, _)| n.as_str()).collect();
         assert_eq!(names, ["pics/a.jpg"]);
     }
