@@ -33,7 +33,8 @@ export const commands = {
 	dropHeld: (id: string, forDevice: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("drop_held", { id, forDevice }, options)),
 	/**
 	 *  Moves held sends to `dir` (`None`: the app's folder), then restarts to use
-	 *  it; picking the folder already in use changes nothing.
+	 *  it; picking the folder already in use changes nothing. The restart passes
+	 *  through `RunEvent::Exit`, which shuts the core down first.
 	 */
 	moveHeldDir: (dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("move_held_dir", { dir }, options)),
 	send: (items: SendItem_Deserialize[], to: Recipient[], options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("send", { items, to }, options)),
