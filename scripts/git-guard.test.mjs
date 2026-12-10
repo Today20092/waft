@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,27 +6,39 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 // Runs the real hook the way Claude Code does: tool input as JSON on stdin, exit 2 blocks.
 function guard(command, cwd) {
-	return spawnSync('node', ['.claude/hooks/git-guard.mjs'], {
-		input: JSON.stringify({ tool_input: { command }, ...(cwd && { cwd }) }),
-		encoding: 'utf8',
-	}).status
+	return new Promise((done, fail) => {
+		const child = spawn('node', ['.claude/hooks/git-guard.mjs'], {
+			stdio: ['pipe', 'ignore', 'ignore'],
+		})
+		child.on('error', fail)
+		child.on('close', done)
+		child.stdin.end(
+			JSON.stringify({ tool_input: { command }, ...(cwd && { cwd }) })
+		)
+	})
+}
+
+// Starts every case at once, so a test takes as long as its slowest case, not their sum.
+async function expectStatus(status, commands, cwd) {
+	const results = await Promise.all(commands.map((c) => guard(c, cwd)))
+	commands.forEach((command, i) => {
+		expect(results[i], command).toBe(status)
+	})
 }
 
 function git(...args) {
 	const result = spawnSync(
 		'git',
 		['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
-		{
-			encoding: 'utf8',
-		}
+		{ encoding: 'utf8' }
 	)
 	if (result.status !== 0) throw new Error(result.stderr)
 }
 
 // Each case starts node (and git), so a loaded machine needs more than the default 5 s per test.
 describe('git guard hook', { timeout: 60_000 }, () => {
-	it('blocks broad adds and pushes that skip the pre-push hook', () => {
-		for (const command of [
+	it('blocks broad adds and pushes that skip the pre-push hook', () =>
+		expectStatus(2, [
 			'git add -A',
 			'git add .',
 			'git -C ../waft add --all',
@@ -43,13 +55,10 @@ describe('git guard hook', { timeout: 60_000 }, () => {
 			'git commit -am "x"',
 			'git commit --all -m x',
 			'git status && git commit -am x',
-		]) {
-			expect(guard(command), command).toBe(2)
-		}
-	})
+		]))
 
-	it('lets explicit adds and normal pushes through', () => {
-		for (const command of [
+	it('lets explicit adds and normal pushes through', () =>
+		expectStatus(0, [
 			'git add src/app.tsx .cargo/config.toml',
 			'git push -u origin feat/x',
 			'git commit -m "skip --no-verify talk"',
@@ -62,26 +71,19 @@ describe('git guard hook', { timeout: 60_000 }, () => {
 			"git commit -m 'use -am'",
 			'git commit --message="fix -a parsing"',
 			'git commit -m "say \\"-a\\" here; and -am"',
-		]) {
-			expect(guard(command), command).toBe(0)
-		}
-	})
+		]))
 
-	it('blocks merges that delete the branch and so switch the checkout', () => {
-		for (const command of [
+	it('blocks merges that delete the branch and so switch the checkout', async () => {
+		await expectStatus(2, [
 			'gh pr merge 12 --squash --delete-branch',
 			'gh pr merge 12 -d --squash',
 			'gh pr merge 12 -sd',
 			'gh pr merge --auto --delete-branch',
-		]) {
-			expect(guard(command), command).toBe(2)
-		}
-		for (const command of [
+		])
+		await expectStatus(0, [
 			'gh pr merge 12 --squash --auto',
 			'gh pr merge 12 -s',
-		]) {
-			expect(guard(command), command).toBe(0)
-		}
+		])
 	})
 
 	describe('in the shared main checkout', () => {
@@ -96,39 +98,40 @@ describe('git guard hook', { timeout: 60_000 }, () => {
 		})
 		afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-		it('blocks commands that move its files', () => {
-			for (const command of [
-				'git checkout main',
-				'git switch -c x',
-				'git reset --hard origin/main',
-				'git stash',
-				'git stash push -m "wip"',
-				'git pull',
-				'git status && git checkout -- src/a.ts',
-			]) {
-				expect(guard(command, main), command).toBe(2)
-			}
-			expect(guard(`git -C ${main} reset --hard`, linked)).toBe(2)
+		it('blocks commands that move its files', async () => {
+			await expectStatus(
+				2,
+				[
+					'git checkout main',
+					'git switch -c x',
+					'git reset --hard origin/main',
+					'git stash',
+					'git stash push -m "wip"',
+					'git pull',
+					'git status && git checkout -- src/a.ts',
+				],
+				main
+			)
+			await expectStatus(2, [`git -C ${main} reset --hard`], linked)
 		})
 
-		it('allows them in a linked worktree, and reads in the main one', () => {
-			for (const command of [
-				'git checkout main',
-				'git reset --hard',
-				'git stash list',
-				'git pull',
-			]) {
-				expect(guard(command, linked), command).toBe(0)
-			}
-			for (const command of [
-				'git status',
-				'git log --oneline',
-				'git fetch',
-				'git checkout-index -a',
-				'git stash list',
-			]) {
-				expect(guard(command, main), command).toBe(0)
-			}
+		it('allows them in a linked worktree, and reads in the main one', async () => {
+			await expectStatus(
+				0,
+				['git checkout main', 'git reset --hard', 'git stash list', 'git pull'],
+				linked
+			)
+			await expectStatus(
+				0,
+				[
+					'git status',
+					'git log --oneline',
+					'git fetch',
+					'git checkout-index -a',
+					'git stash list',
+				],
+				main
+			)
 		})
 	})
 })
