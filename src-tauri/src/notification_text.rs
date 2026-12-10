@@ -33,9 +33,14 @@ fn capitalize(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The labels of an offer notification's buttons: accept, decline.
-pub fn offer_actions() -> (String, String) {
-    (t("notify.accept"), t("notify.decline"))
+/// The labels of an offer notification's buttons: accept, decline. A held
+/// send for another of my devices says take it here, leave it.
+pub fn offer_actions(instead_of: bool) -> (String, String) {
+    if instead_of {
+        (t("incomingRequest.takeHere"), t("incomingRequest.leaveIt"))
+    } else {
+        (t("notify.accept"), t("notify.decline"))
+    }
 }
 
 /// The labels of a conflict notification's buttons, safe one first: keep both, replace.
@@ -116,17 +121,38 @@ fn file_size(bytes: u64) -> String {
 pub fn text(note: &Notification) -> (String, String) {
     let items = |count: u32| plural("notify.items", count as usize);
     match note {
-        Notification::IncomingOffer { name, count, .. } => {
+        Notification::IncomingOffer {
+            name,
+            count,
+            instead_of,
+            drop_folder,
+            ..
+        } => {
             let name = name.clone().unwrap_or_else(|| t("notify.nearbyDevice"));
-            let title = t("notify.incomingOffer.title").replace("{name}", &name);
-            (title, items(*count))
+            match (instead_of, drop_folder) {
+                (Some(device), _) => (
+                    t("incomingRequest.insteadOf").replace("{device}", device),
+                    items(*count),
+                ),
+                // Accepting lets the folder's later sends in unasked, so it says so.
+                (None, Some(folder)) => (
+                    t("notify.dropFolder.title").replace("{name}", &name),
+                    t("notify.dropFolder.body").replace("{folder}", folder),
+                ),
+                (None, None) => (
+                    t("notify.incomingOffer.title").replace("{name}", &name),
+                    items(*count),
+                ),
+            }
         }
         Notification::OfferDeclined { .. } => (
             t("notify.offerDeclined.title"),
             t("notify.offerDeclined.body"),
         ),
-        // Never shown: it takes the offer's notification away.
-        Notification::OfferClosed { .. } => (String::new(), String::new()),
+        // Never shown: they take a notification away.
+        Notification::OfferClosed { .. } | Notification::PairClosed { .. } => {
+            (String::new(), String::new())
+        }
         Notification::ReceiveConflict { name, names, .. } => {
             let title = match name {
                 Some(name) => t("notify.conflict.title").replace("{name}", name),
@@ -142,7 +168,7 @@ pub fn text(note: &Notification) -> (String, String) {
             }
             (title, t("notify.conflict.body").replace("{names}", &listed))
         }
-        Notification::PairRequest { name } => (
+        Notification::PairRequest { name, .. } => (
             t("notify.pairRequest.title"),
             t("notify.pairRequest.body").replace("{name}", name),
         ),
@@ -191,7 +217,9 @@ pub fn text(note: &Notification) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use waft_core::{CoreError, HeldFor, HeldSend, Holding, Notification, TransferId};
+    use waft_core::{
+        CoreError, HeldFor, HeldSend, Holding, Notification, PairRequestId, TransferId,
+    };
 
     use super::{conflict_actions, offer_actions, text, tray_actions, tray_status};
 
@@ -233,7 +261,11 @@ mod tests {
 
     #[test]
     fn every_key_is_worded_from_the_ui_strings() {
-        assert_eq!(offer_actions(), ("Accept".into(), "Decline".into()));
+        assert_eq!(offer_actions(false), ("Accept".into(), "Decline".into()));
+        assert_eq!(
+            offer_actions(true),
+            ("Take it here".into(), "Leave it".into())
+        );
         assert_eq!(conflict_actions(), ("Keep both".into(), "Replace".into()));
         assert_eq!(super::undo(), "Undo");
         assert_eq!(
@@ -259,24 +291,35 @@ mod tests {
             resend: None,
         };
         let reason = || "why".to_owned();
+        let offer = |name: Option<&str>, instead_of: Option<&str>, folder: Option<&str>| {
+            Notification::IncomingOffer {
+                id: TransferId("t".into()),
+                name: name.map(Into::into),
+                count: 1,
+                instead_of: instead_of.map(Into::into),
+                drop_folder: folder.map(Into::into),
+            }
+        };
         for (note, title, body) in [
             (
-                Notification::IncomingOffer {
-                    id: TransferId("t".into()),
-                    name: Some("Sam".into()),
-                    count: 1,
-                },
+                offer(Some("Sam"), None, None),
                 "Sam wants to send you files",
                 "1 item",
             ),
             (
-                Notification::IncomingOffer {
-                    id: TransferId("t".into()),
-                    name: None,
-                    count: 3,
-                },
+                offer(None, None, None),
                 "A nearby device wants to send you files",
-                "3 items",
+                "1 item",
+            ),
+            (
+                offer(Some("Sam"), Some("{name}'s phone"), None),
+                "A send for {name}'s phone is waiting. Take it here instead?",
+                "1 item",
+            ),
+            (
+                offer(None, None, Some("{name}")),
+                "A nearby device wants to keep sending you files",
+                "From {name}. Open Waft to choose: accepting lets its later files arrive without asking.",
             ),
             (
                 Notification::OfferDeclined {
@@ -288,6 +331,7 @@ mod tests {
             (
                 // A peer's name is text, never a template.
                 Notification::PairRequest {
+                    id: PairRequestId("p".into()),
                     name: "{name} {count}".into(),
                 },
                 "Pair request",

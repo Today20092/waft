@@ -916,7 +916,14 @@ export type Notification_Deserialize =
  *  `name` is `None` when the sender isn't a contact. `id` lets the
  *  notification answer the offer (`Core::respond_to_offer`).
  */
-{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number } | 
+{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number; 
+/**  A held send for another of my devices, by name: "Take it here instead?". */
+insteadOf?: string | null; 
+/**
+ *  The sender's Drop folder it comes from: accepting lets its later
+ *  sends arrive unasked, so the notification sends the user to the app.
+ */
+dropFolder?: string | null } | 
 /**
  *  `id`'s offer was declined; its notification offers Undo
  *  (`Core::undo_decline`) until the sender is told.
@@ -926,10 +933,14 @@ export type Notification_Deserialize =
 { key: "offerClosed"; id: TransferId } | 
 /**
  *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
- *  for `names`. `name` is the sender's, `None` when it isn't a contact.
- *  `OfferClosed` takes it away once answered.
+ *  for `names`. `name` is the sender's as its offer named it, `None`
+ *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; name?: string | null; names: string[] } | { key: "pairRequest"; name: string } | { key: "received"; count: number; 
+{ key: "receiveConflict"; id: TransferId; name?: string | null; names: string[] } | 
+/**  `PairClosed` takes it away. */
+{ key: "pairRequest"; id: PairRequestId; name: string } | 
+/**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
+{ key: "pairClosed"; id: PairRequestId } | { key: "received"; count: number; 
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
 /**
@@ -947,7 +958,14 @@ export type Notification_Serialize =
  *  `name` is `None` when the sender isn't a contact. `id` lets the
  *  notification answer the offer (`Core::respond_to_offer`).
  */
-{ key: "incomingOffer"; id: TransferId; name: string | null; count: number } | 
+{ key: "incomingOffer"; id: TransferId; name: string | null; count: number; 
+/**  A held send for another of my devices, by name: "Take it here instead?". */
+insteadOf: string | null; 
+/**
+ *  The sender's Drop folder it comes from: accepting lets its later
+ *  sends arrive unasked, so the notification sends the user to the app.
+ */
+dropFolder: string | null } | 
 /**
  *  `id`'s offer was declined; its notification offers Undo
  *  (`Core::undo_decline`) until the sender is told.
@@ -957,10 +975,14 @@ export type Notification_Serialize =
 { key: "offerClosed"; id: TransferId } | 
 /**
  *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
- *  for `names`. `name` is the sender's, `None` when it isn't a contact.
- *  `OfferClosed` takes it away once answered.
+ *  for `names`. `name` is the sender's as its offer named it, `None`
+ *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; name: string | null; names: string[] } | { key: "pairRequest"; name: string } | { key: "received"; count: number; 
+{ key: "receiveConflict"; id: TransferId; name: string | null; names: string[] } | 
+/**  `PairClosed` takes it away. */
+{ key: "pairRequest"; id: PairRequestId; name: string } | 
+/**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
+{ key: "pairClosed"; id: PairRequestId } | { key: "received"; count: number; 
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
 /**

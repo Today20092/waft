@@ -117,9 +117,26 @@ function createWakeLock() {
 	}
 }
 
+/** Which open notice `note` shows or closes: one per offer (and its receive) and per pair request. */
+function noticeTag(note: CoreNotification): string | null {
+	switch (note.key) {
+		case 'incomingOffer':
+		case 'offerDeclined':
+		case 'offerClosed':
+		case 'receiveConflict':
+			return `offer:${note.id}`
+		case 'pairRequest':
+		case 'pairClosed':
+			return `pair:${note.id}`
+		default:
+			return null
+	}
+}
+
 /** The host for the running page. */
 export async function createBrowserHost(): Promise<BrowserHost> {
 	const secrets = await openSecretStore()
+	const shown = new Map<string, Notification>()
 	return {
 		secrets: await secrets.load(),
 		storeSecret(name, secret) {
@@ -128,15 +145,27 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 			})
 		},
 		notify(note) {
+			// An offer, conflict or pair request that ended takes its notice away.
+			const tag = noticeTag(note)
+			if (note.key === 'offerClosed' || note.key === 'pairClosed') {
+				if (tag) shown.get(tag)?.close()
+				return
+			}
 			// The page on screen already shows it; a system notice would repeat it.
 			if (document.visibilityState === 'visible' && document.hasFocus()) return
 			if ('Notification' in window && Notification.permission === 'granted') {
 				const text = notificationText(note)
 				if (!text) return
 				const { title, body } = text
+				const notice = new Notification(title, { body, icon: '/icon-192.png' })
 				// A click brings the tab forward, where the offer's sheet waits.
-				new Notification(title, { body, icon: '/icon-192.png' }).onclick = () =>
-					window.focus()
+				notice.onclick = () => window.focus()
+				if (tag) {
+					shown.set(tag, notice)
+					notice.onclose = () => {
+						if (shown.get(tag) === notice) shown.delete(tag)
+					}
+				}
 			}
 		},
 		keepAlive: 'wakeLock' in navigator ? createWakeLock() : () => {},

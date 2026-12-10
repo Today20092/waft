@@ -8,6 +8,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::Inner;
 use crate::event::CoreEvent;
+use crate::pairing::PairRequestId;
 use crate::platform::Notification;
 use crate::transfer::{
     Direction, Recipient, TransferChange, TransferEvent, TransferId, TransferOutcome,
@@ -19,58 +20,97 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
     };
     // Direction, item count and first recipient of each running transfer.
     let mut running: HashMap<TransferId, (Direction, u32, Option<Recipient>)> = HashMap::new();
-    // Offers that showed a notification, to take it away when they end.
+    // The sender each offer named, for its receive's conflict question.
+    let mut senders: HashMap<TransferId, String> = HashMap::new();
+    // Offers, conflict questions and pair requests that showed a notification,
+    // to take it away once they leave the open questions.
     let mut offered: HashSet<TransferId> = HashSet::new();
-    // Receives asking keep both or replace, to take the question away once answered.
     let mut asking: HashSet<TransferId> = HashSet::new();
+    let mut pairing: HashSet<PairRequestId> = HashSet::new();
     loop {
         let event = match rx.recv().await {
-            Ok(event) => event,
-            Err(RecvError::Lagged(_)) => continue,
+            Ok(event) => Some(event),
+            // Some were missed: check against the open questions whole.
+            Err(RecvError::Lagged(_)) => None,
             Err(RecvError::Closed) => return,
         };
         let Some(this) = inner.upgrade() else { return };
+        let event = event.unwrap_or_else(|| CoreEvent::Questions(this.events.questions()));
+        let close = |id: &TransferId| {
+            this.platform
+                .notify(Notification::OfferClosed { id: id.clone() })
+        };
         let note = match event {
-            CoreEvent::IncomingOffer(offer) if offer.declined => {
-                Some(Notification::OfferDeclined { id: offer.id })
-            }
-            CoreEvent::IncomingOffer(offer) => Some(Notification::IncomingOffer {
-                id: offer.id,
+            CoreEvent::IncomingOffer(offer) => {
                 // A stranger is named as the offer sheet names it, not "a nearby device".
-                name: (this.contacts.get(&offer.from).map(|c| c.name))
-                    .or_else(|| offer.sender.map(|s| s.name)),
-                count: offer.items.len() as u32,
-            }),
+                let name = (this.contacts.get(&offer.from).map(|c| c.name))
+                    .or_else(|| offer.sender.map(|s| s.name));
+                if let Some(name) = &name {
+                    senders.insert(offer.id.clone(), name.clone());
+                }
+                if offer.declined && offer.instead_of.is_some() {
+                    // Left for the device it was for: nothing to undo, nobody told.
+                    close(&offer.id);
+                    None
+                } else if offer.declined {
+                    Some(Notification::OfferDeclined { id: offer.id })
+                } else {
+                    Some(Notification::IncomingOffer {
+                        id: offer.id,
+                        name,
+                        count: offer.items.len() as u32,
+                        instead_of: offer.instead_of,
+                        drop_folder: offer.drop_folder,
+                    })
+                }
+            }
             // Not for a pairing this device started: its user is looking at it.
             CoreEvent::PairRequest(request) if request.incoming => {
-                Some(Notification::PairRequest { name: request.name })
+                Some(Notification::PairRequest {
+                    id: request.id,
+                    name: request.name,
+                })
             }
             CoreEvent::Questions(questions) => {
-                let now: HashSet<_> = questions.conflicts.iter().map(|c| &c.transfer).collect();
-                for id in asking.iter().filter(|id| !now.contains(id)) {
-                    this.platform
-                        .notify(Notification::OfferClosed { id: id.clone() });
-                }
-                asking.retain(|id| now.contains(id));
-                let new = questions
-                    .conflicts
-                    .into_iter()
-                    .filter(|c| !asking.contains(&c.transfer));
-                for conflict in new.collect::<Vec<_>>() {
+                // An accepted offer goes now, not when its receive ends.
+                let open: HashSet<_> = questions.offers.iter().map(|o| &o.id).collect();
+                offered.retain(|id| {
+                    open.contains(id) || {
+                        close(id);
+                        false
+                    }
+                });
+                let open: HashSet<_> = questions.conflicts.iter().map(|c| &c.transfer).collect();
+                asking.retain(|id| {
+                    open.contains(id) || {
+                        close(id);
+                        false
+                    }
+                });
+                let open: HashSet<_> = questions.pair_requests.iter().map(|r| &r.id).collect();
+                pairing.retain(|id| {
+                    open.contains(id) || {
+                        this.platform
+                            .notify(Notification::PairClosed { id: id.clone() });
+                        false
+                    }
+                });
+                for conflict in questions.conflicts {
+                    if asking.contains(&conflict.transfer) || !this.settings.get().notifications {
+                        continue;
+                    }
                     let name = match running.get(&conflict.transfer) {
                         Some((_, _, Some(Recipient::Contact { id }))) => {
                             this.contacts.get(id).map(|c| c.name)
                         }
                         _ => None,
                     };
-                    if this.settings.get().notifications {
-                        asking.insert(conflict.transfer.clone());
-                        this.platform.notify(Notification::ReceiveConflict {
-                            id: conflict.transfer,
-                            name,
-                            names: conflict.names,
-                        });
-                    }
+                    asking.insert(conflict.transfer.clone());
+                    this.platform.notify(Notification::ReceiveConflict {
+                        name: name.or_else(|| senders.get(&conflict.transfer).cloned()),
+                        id: conflict.transfer,
+                        names: conflict.names,
+                    });
                 }
                 None
             }
@@ -85,10 +125,7 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                     None
                 }
                 TransferChange::Finished { outcome } => {
-                    if offered.remove(&id) {
-                        this.platform
-                            .notify(Notification::OfferClosed { id: id.clone() });
-                    }
+                    senders.remove(&id);
                     running.remove(&id).and_then(|(direction, count, _)| {
                         match (direction, outcome) {
                             (Direction::Receive, TransferOutcome::Completed) => {
@@ -145,8 +182,14 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         if let Some(note) = note
             && this.settings.get().notifications
         {
-            if let Notification::IncomingOffer { id, .. } = &note {
-                offered.insert(id.clone());
+            match &note {
+                Notification::IncomingOffer { id, .. } | Notification::OfferDeclined { id } => {
+                    offered.insert(id.clone());
+                }
+                Notification::PairRequest { id, .. } => {
+                    pairing.insert(id.clone());
+                }
+                _ => {}
             }
             this.platform.notify(note);
         }
@@ -159,7 +202,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::transfer::{IncomingOffer, ItemSummary};
+    use crate::event::Questions;
+    use crate::transfer::{IncomingOffer, ItemSummary, OfferSender, ReceiveConflict};
     use crate::{ContactId, Core, CoreError, MemoryStorage, PairRequest, Platform};
 
     #[derive(Default)]
@@ -179,6 +223,28 @@ mod tests {
             self.0.lock().unwrap().push(note);
         }
         fn keep_alive(&self, _: bool) {}
+    }
+
+    async fn start() -> (Arc<Recorder>, Core) {
+        let platform = Arc::new(Recorder::default());
+        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
+            .await
+            .unwrap();
+        // Let the notification task subscribe.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        (platform, core)
+    }
+
+    /// Waits for `expected`, then a little longer for anything extra.
+    async fn assert_shown(platform: &Recorder, expected: &[Notification]) {
+        for _ in 0..200 {
+            if platform.0.lock().unwrap().len() >= expected.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(*platform.0.lock().unwrap(), expected);
     }
 
     fn started(id: &str, direction: Direction) -> CoreEvent {
@@ -204,14 +270,52 @@ mod tests {
         })
     }
 
+    fn offer(id: &str) -> IncomingOffer {
+        IncomingOffer {
+            id: TransferId(id.into()),
+            from: ContactId("stranger".into()),
+            items: vec![],
+            sender: None,
+            instead_of: None,
+            drop_folder: None,
+            declined: false,
+        }
+    }
+
+    fn incoming(id: &str) -> Notification {
+        Notification::IncomingOffer {
+            id: TransferId(id.into()),
+            name: None,
+            count: 0,
+            instead_of: None,
+            drop_folder: None,
+        }
+    }
+
+    fn closed(id: &str) -> Notification {
+        Notification::OfferClosed {
+            id: TransferId(id.into()),
+        }
+    }
+
+    fn conflict(id: &str) -> ReceiveConflict {
+        ReceiveConflict {
+            transfer: TransferId(id.into()),
+            names: vec!["a.txt".into()],
+        }
+    }
+
+    fn asked(id: &str, name: Option<&str>) -> Notification {
+        Notification::ReceiveConflict {
+            id: TransferId(id.into()),
+            name: name.map(Into::into),
+            names: vec!["a.txt".into()],
+        }
+    }
+
     #[tokio::test]
     async fn each_event_becomes_a_message_key_with_parameters() {
-        let platform = Arc::new(Recorder::default());
-        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
-            .await
-            .unwrap();
-        // Let the notification task subscribe.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (platform, core) = start().await;
         let error = CoreError::Network {
             reason: "timed out".into(),
         };
@@ -226,24 +330,16 @@ mod tests {
                 incoming,
             })
         };
-        let offer = IncomingOffer {
-            id: TransferId("offer".into()),
-            from: ContactId("stranger".into()),
-            items: vec![],
-            sender: None,
-            instead_of: None,
-            drop_folder: None,
-            declined: false,
-        };
         for event in [
-            CoreEvent::IncomingOffer(offer.clone()),
+            CoreEvent::IncomingOffer(offer("offer")),
             CoreEvent::IncomingOffer(IncomingOffer {
                 declined: true,
-                ..offer
+                ..offer("offer")
             }),
-            finished("offer", TransferOutcome::Declined),
             pair_request("Bravo", true),
             pair_request("Mine", false),
+            // The offer and the pair request were answered.
+            CoreEvent::Questions(Questions::default()),
             started("in", Direction::Receive),
             finished("in", TransferOutcome::Completed),
             started("out", Direction::Send),
@@ -260,53 +356,139 @@ mod tests {
         ] {
             core.inner.events.emit(event);
         }
-        let expected = [
-            Notification::IncomingOffer {
-                id: TransferId("offer".into()),
-                name: None,
-                count: 0,
-            },
-            Notification::OfferDeclined {
-                id: TransferId("offer".into()),
-            },
-            Notification::OfferClosed {
-                id: TransferId("offer".into()),
-            },
-            Notification::PairRequest {
-                name: "Bravo".into(),
-            },
-            Notification::Received {
-                count: 2,
-                already_here: false,
-            },
-            Notification::Sent { count: 2 },
-            Notification::TransferFailed {
-                error,
-                resend: Some(TransferId("bad".into())),
-            },
-        ];
-        for _ in 0..200 {
-            if platform.0.lock().unwrap().len() >= expected.len() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        let bravo = crate::PairRequestId("Bravo".into());
+        assert_shown(
+            &platform,
+            &[
+                incoming("offer"),
+                Notification::OfferDeclined {
+                    id: TransferId("offer".into()),
+                },
+                Notification::PairRequest {
+                    id: bravo.clone(),
+                    name: "Bravo".into(),
+                },
+                closed("offer"),
+                Notification::PairClosed { id: bravo },
+                Notification::Received {
+                    count: 2,
+                    already_here: false,
+                },
+                Notification::Sent { count: 2 },
+                Notification::TransferFailed {
+                    error,
+                    resend: Some(TransferId("bad".into())),
+                },
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_accepted_offer_goes_before_its_receive_ends() {
+        let (platform, core) = start().await;
+        let events = &core.inner.events;
+        events.questions_change(|q| q.offers.push(offer("in")));
+        events.emit(CoreEvent::IncomingOffer(offer("in")));
+        events.emit(started("in", Direction::Receive));
+        // Accepted: the offer leaves the questions while the receive runs.
+        events.questions_change(|q| q.offers.clear());
+        assert_shown(&platform, &[incoming("in"), closed("in")]).await;
+    }
+
+    #[tokio::test]
+    async fn offers_name_who_they_are_for_and_their_drop_folder() {
+        let (platform, core) = start().await;
+        let events = &core.inner.events;
+        let held = IncomingOffer {
+            instead_of: Some("Phone".into()),
+            ..offer("held")
+        };
+        let folder = IncomingOffer {
+            drop_folder: Some("Scans".into()),
+            sender: Some(OfferSender {
+                name: "Pixel".into(),
+                photo: None,
+                known: false,
+            }),
+            ..offer("folder")
+        };
+        events.emit(CoreEvent::IncomingOffer(held.clone()));
+        // Left for the phone: not "Declined", nothing to undo.
+        events.emit(CoreEvent::IncomingOffer(IncomingOffer {
+            declined: true,
+            ..held
+        }));
+        events.emit(CoreEvent::Questions(Questions {
+            offers: vec![folder.clone()],
+            ..Default::default()
+        }));
+        events.emit(CoreEvent::IncomingOffer(folder));
+        // Accepted, and a Nearby sender keeps its name in the conflict question.
+        events.emit(CoreEvent::Questions(Questions {
+            conflicts: vec![conflict("folder")],
+            ..Default::default()
+        }));
+        assert_shown(
+            &platform,
+            &[
+                Notification::IncomingOffer {
+                    id: TransferId("held".into()),
+                    name: None,
+                    count: 0,
+                    instead_of: Some("Phone".into()),
+                    drop_folder: None,
+                },
+                closed("held"),
+                // Gone from the questions too: a second close is harmless.
+                closed("held"),
+                Notification::IncomingOffer {
+                    id: TransferId("folder".into()),
+                    name: Some("Pixel".into()),
+                    count: 0,
+                    instead_of: None,
+                    drop_folder: Some("Scans".into()),
+                },
+                closed("folder"),
+                asked("folder", Some("Pixel")),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn missed_events_still_close_what_was_answered() {
+        let (platform, core) = start().await;
+        let events = &core.inner.events;
+        events.questions_change(|q| {
+            q.offers.push(offer("offer"));
+            q.conflicts.push(conflict("in"));
+        });
+        events.emit(CoreEvent::IncomingOffer(offer("offer")));
+        assert_shown(&platform, &[asked("in", None), incoming("offer")]).await;
+        // Answered, then more events than the channel holds, so the task
+        // misses the change itself.
+        events.questions_change(|q| *q = Questions::default());
+        for _ in 0..300 {
+            events.emit(started("busy", Direction::Send));
         }
-        assert_eq!(*platform.0.lock().unwrap(), expected);
+        assert_shown(
+            &platform,
+            &[
+                asked("in", None),
+                incoming("offer"),
+                closed("offer"),
+                closed("in"),
+            ],
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn a_conflict_question_shows_until_it_goes() {
-        let platform = Arc::new(Recorder::default());
-        let core = Core::start(platform.clone(), Arc::new(MemoryStorage::default()))
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let id = TransferId("in".into());
-        let asking = crate::event::Questions {
-            conflicts: vec![crate::transfer::ReceiveConflict {
-                transfer: id.clone(),
-                names: vec!["a.txt".into()],
-            }],
+        let (platform, core) = start().await;
+        let asking = Questions {
+            conflicts: vec![conflict("in")],
             ..Default::default()
         };
         core.inner.events.emit(started("in", Direction::Receive));
@@ -315,22 +497,7 @@ mod tests {
         core.inner.events.emit(CoreEvent::Questions(asking));
         core.inner
             .events
-            .emit(CoreEvent::Questions(crate::event::Questions::default()));
-        let expected = [
-            Notification::ReceiveConflict {
-                id: id.clone(),
-                name: None,
-                names: vec!["a.txt".into()],
-            },
-            Notification::OfferClosed { id },
-        ];
-        for _ in 0..200 {
-            if platform.0.lock().unwrap().len() >= expected.len() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(*platform.0.lock().unwrap(), expected);
+            .emit(CoreEvent::Questions(Questions::default()));
+        assert_shown(&platform, &[asked("in", None), closed("in")]).await;
     }
 }

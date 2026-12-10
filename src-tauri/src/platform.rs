@@ -1,39 +1,34 @@
 //! Desktop, Android and iOS adapters for the core's [`Platform`] seam.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 
 use keyring_core::{Entry, Error as KeyringError};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::{Action, ActionType, NotificationExt};
-use waft_core::{Core, CoreError, DeviceKind, Notification, Platform, TransferId};
+use waft_core::{Core, CoreError, DeviceKind, Notification, PairRequestId, Platform, TransferId};
 
 use crate::notification_text;
 
 /// The keychain service every Waft secret is filed under.
 const KEYCHAIN_SERVICE: &str = "app.usewaft";
-/// The action type of an offer's notification: Accept and Decline buttons.
-const OFFER_ACTIONS: &str = "offer";
-/// The action type of a failed send's notification: a Send again button.
-const RESEND_ACTIONS: &str = "resend";
-/// The action type of a declined offer's notification: one Undo button.
-const DECLINED_ACTIONS: &str = "declined";
-/// The action type of a receive's keep-both-or-replace question.
-const CONFLICT_ACTIONS: &str = "conflict";
 
 /// Lets an offer's notification answer it: its buttons accept or decline (and
 /// then undo), and a tap opens the window, where the offer's sheet waits. A
 /// receive's name question is answered the same way. A failed send's button
-/// sends it again to whoever missed it.
-pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
+/// sends it again to whoever missed it. Set up before the core starts, which
+/// fills `core`: desktop shows buttons only once something listens for them.
+pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>) {
     let handle = app.clone();
     let result = app.notification().on_action(move |done| {
         if done.action_id() == "tap" {
             return crate::show_main(&handle);
         }
+        // A button from before the core started: the window has the answer.
+        let Some(core) = core.get() else {
+            return crate::show_main(&handle);
+        };
         if let Some(id) = done.action_id().strip_prefix("resend:") {
             let (core, handle, id) = (core.clone(), handle.clone(), TransferId(id.to_owned()));
             tauri::async_runtime::spawn(async move {
@@ -55,9 +50,10 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
             Button::KeepBoth => core.resolve_conflict(&id, false),
             Button::Replace => core.resolve_conflict(&id, true),
         };
-        // Not found: answered in the app first, or the sender gave up.
+        // Answered in the app first, or the sender gave up: the window says what is left.
         if let Err(err) = result {
             log::info!("offer from a notification: {err}");
+            crate::show_main(&handle);
         }
     });
     if let Err(err) = result {
@@ -65,60 +61,134 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<Core>) {
     }
 }
 
-/// The buttons of `id`'s notification. Each names the offer in its own action
-/// id: Android's plugin reports a tapped button without its notification.
-fn offer_actions(id: &TransferId) -> ActionType {
-    let (accept, decline) = notification_text::offer_actions();
-    ActionType::builder(OFFER_ACTIONS)
-        .actions(vec![
-            Action::builder(format!("accept:{}", id.0), accept).build(),
-            Action::builder(format!("decline:{}", id.0), decline)
-                .destructive(true)
-                .build(),
-        ])
-        .build()
-}
-
-/// The button of failed send `id`'s notification, naming the send as
-/// [`offer_actions`] does.
-fn resend_actions(id: &TransferId) -> ActionType {
-    ActionType::builder(RESEND_ACTIONS)
-        .actions(vec![
-            Action::builder(format!("resend:{}", id.0), notification_text::send_again()).build(),
-        ])
-        .build()
-}
-
-/// The Undo button of `id`'s notification once declined.
-fn declined_actions(id: &TransferId) -> ActionType {
-    ActionType::builder(DECLINED_ACTIONS)
-        .actions(vec![
-            Action::builder(format!("undo:{}", id.0), notification_text::undo()).build(),
-        ])
-        .build()
-}
-
-/// Keep both, then Replace, for `id`'s receive, named as [`offer_actions`] does.
-fn conflict_actions(id: &TransferId) -> ActionType {
-    let (keep_both, replace) = notification_text::conflict_actions();
-    ActionType::builder(CONFLICT_ACTIONS)
-        .actions(vec![
-            Action::builder(format!("keepBoth:{}", id.0), keep_both).build(),
+/// The buttons of `note`'s notification and the transfer they answer. Each
+/// names it in its own action id: Android's plugin reports a tapped button
+/// without its notification.
+fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
+    let button =
+        |action: &str, id: &TransferId, title| Action::builder(format!("{action}:{}", id.0), title);
+    Some(match note {
+        // A tap opens the app instead: accepting lets the folder's later sends
+        // in unasked, which the offer's sheet explains.
+        Notification::IncomingOffer {
+            drop_folder: Some(_),
+            ..
+        } => return None,
+        Notification::IncomingOffer { id, instead_of, .. } => {
+            let (accept, decline) = notification_text::offer_actions(instead_of.is_some());
+            let decline = button("decline", id, decline).destructive(true);
+            (
+                id,
+                vec![button("accept", id, accept).build(), decline.build()],
+            )
+        }
+        Notification::OfferDeclined { id } => (
+            id,
+            vec![button("undo", id, notification_text::undo()).build()],
+        ),
+        Notification::ReceiveConflict { id, .. } => {
+            let (keep_both, replace) = notification_text::conflict_actions();
             // Writes over files, so not from a locked screen (iOS; on Android
-            // every button opens the app, which asks to unlock first).
-            Action::builder(format!("replace:{}", id.0), replace)
-                .destructive(true)
-                .requires_authentication(true)
-                .build(),
-        ])
-        .build()
+            // every button opens the app, which asks to unlock first). Not
+            // also destructive: the plugin's iOS options would drop the unlock.
+            let replace = button("replace", id, replace).requires_authentication(true);
+            (
+                id,
+                vec![button("keepBoth", id, keep_both).build(), replace.build()],
+            )
+        }
+        Notification::TransferFailed {
+            resend: Some(id), ..
+        } => (
+            id,
+            vec![button("resend", id, notification_text::send_again()).build()],
+        ),
+        _ => return None,
+    })
+}
+
+/// Action types registered at once, one per slot.
+const ACTION_SLOTS: usize = 16;
+
+/// The action types of the notifications shown, one slot each. iOS keeps
+/// only the set registered last, so every slot is registered each time; and a
+/// slot's id is reused only once its notification went, so a button always
+/// answers the transfer its own notification showed.
+#[derive(Default)]
+struct ActionSlots {
+    types: Vec<Option<(TransferId, ActionType)>>,
+    next: usize,
+}
+
+impl ActionSlots {
+    /// Registers `id`'s `actions` and returns their action type's id.
+    fn register(
+        &mut self,
+        app: &AppHandle,
+        id: &TransferId,
+        actions: Vec<Action>,
+    ) -> tauri_plugin_notification::Result<String> {
+        let slot = self.slot(id);
+        let kind = format!("waft{slot}");
+        let actions = ActionType::builder(&kind).actions(actions).build();
+        self.types[slot] = Some((id.clone(), actions));
+        let all = self.types.iter().flatten().map(|(_, t)| t.clone());
+        app.notification().register_action_types(all.collect())?;
+        Ok(kind)
+    }
+
+    /// `id`'s own slot, else a free one.
+    fn slot(&mut self, id: &TransferId) -> usize {
+        let mine =
+            |t: &Option<(TransferId, ActionType)>| t.as_ref().is_some_and(|(of, _)| of == id);
+        if let Some(slot) = (self.types.iter().position(mine))
+            .or_else(|| self.types.iter().position(Option::is_none))
+        {
+            return slot;
+        }
+        if self.types.len() < ACTION_SLOTS {
+            self.types.push(None);
+            return self.types.len() - 1;
+        }
+        // A failed send's slot first: nothing closes those, so they pile up.
+        let resend = |t: &Option<(TransferId, ActionType)>| {
+            t.as_ref().is_some_and(|(_, t)| {
+                (t.actions().first()).is_some_and(|a| a.id().starts_with("resend:"))
+            })
+        };
+        if let Some(slot) = self.types.iter().position(resend) {
+            return slot;
+        }
+        // shortcut: past 16 offers shown at once, the slot taken loses its
+        // buttons on iOS; a bigger count or an age order if anyone gets there.
+        self.next = (self.next + 1) % ACTION_SLOTS;
+        self.next
+    }
+
+    fn free(&mut self, id: &TransferId) {
+        for t in &mut self.types {
+            if t.as_ref().is_some_and(|(of, _)| of == id) {
+                *t = None;
+            }
+        }
+    }
 }
 
 /// One notification per offer, and so per receive: declining or undoing, or
-/// its name question, replaces it in place.
-fn offer_notification_id(id: &TransferId) -> i32 {
-    id.0.bytes()
+/// its name question, replaces it in place. Never 1 to 3, the ids of Waft's
+/// own Android notifications, nor `i32::MIN`, which has no positive twin.
+fn notification_id(key: &str) -> i32 {
+    match key
+        .bytes()
         .fold(17i32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()))
+    {
+        id @ (1..=3 | i32::MIN) => id.wrapping_add(4),
+        id => id,
+    }
+}
+
+fn pair_notification_id(id: &PairRequestId) -> i32 {
+    notification_id(&format!("pair:{}", id.0))
 }
 
 #[derive(Debug, PartialEq)]
@@ -144,6 +214,92 @@ fn offer_answer(action_id: &str) -> Option<(TransferId, Button)> {
     Some((TransferId(id.to_owned()), button))
 }
 
+/// Shows notifications in order on their own thread: Kotlin and Swift calls
+/// can be slow, and the core notifies from its async tasks.
+fn run_jobs(app: AppHandle, jobs: mpsc::Receiver<Notification>) {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_notification::{Channel, Importance};
+        // The plugin's default channel rings as an alarm; this one as a notification.
+        let channel = Channel::builder(ANDROID_CHANNEL, "Transfers and requests")
+            .importance(Importance::High)
+            .vibration(true)
+            .build();
+        if let Err(err) = app.notification().create_channel(channel) {
+            log::warn!("notification channel: {err}");
+        }
+    }
+    let mut slots = ActionSlots::default();
+    for note in jobs {
+        show(&app, &mut slots, note);
+    }
+}
+
+/// The channel core notifications use on Android.
+#[cfg(target_os = "android")]
+const ANDROID_CHANNEL: &str = "waft";
+
+fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
+    let notifications = app.notification();
+    match &note {
+        Notification::OfferClosed { id } => {
+            slots.free(id);
+            let _ = notifications.remove_active(vec![notification_id(&id.0)]);
+            return;
+        }
+        // Every Android button opens the app, whose sheet offers Undo; shown
+        // here too, it would race the app coming up and stay behind.
+        #[cfg(target_os = "android")]
+        Notification::OfferDeclined { id } => {
+            slots.free(id);
+            let _ = notifications.remove_active(vec![notification_id(&id.0)]);
+            return;
+        }
+        Notification::PairClosed { id } => {
+            let _ = notifications.remove_active(vec![pair_notification_id(id)]);
+            return;
+        }
+        _ => {}
+    }
+    // The user is looking at the app; the UI already shows it.
+    #[cfg(mobile)]
+    let focused = mobile::is_foreground();
+    #[cfg(desktop)]
+    let focused = app
+        .get_webview_window("main")
+        .and_then(|w| Some(w.is_visible().ok()? && w.is_focused().ok()?))
+        .unwrap_or(false);
+    if focused {
+        return;
+    }
+    let (title, body) = notification_text::text(&note);
+    let mut builder = notifications.builder().title(title).body(body);
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.icon("ic_stat_waft").channel_id(ANDROID_CHANNEL);
+    }
+    match &note {
+        Notification::IncomingOffer { id, .. } | Notification::OfferDeclined { id } => {
+            builder = builder.id(notification_id(&id.0));
+        }
+        // A swipe can't lose it: the receive waits on it.
+        Notification::ReceiveConflict { id, .. } => {
+            builder = builder.id(notification_id(&id.0)).ongoing();
+        }
+        Notification::PairRequest { id, .. } => builder = builder.id(pair_notification_id(id)),
+        _ => {}
+    }
+    if let Some((id, actions)) = buttons(&note) {
+        match slots.register(app, id, actions) {
+            Ok(kind) => builder = builder.action_type_id(kind),
+            Err(err) => log::warn!("notification actions unavailable: {err}"),
+        }
+    }
+    if let Err(err) = builder.show() {
+        eprintln!("waft: notification failed: {err}");
+    }
+}
+
 pub struct AppPlatform {
     app: AppHandle,
     data_dir: PathBuf,
@@ -159,6 +315,10 @@ pub struct AppPlatform {
     /// What the Android service was last told: (presence, transfer, steady
     /// presence without a push wake's window).
     service_running: Mutex<(bool, bool, bool)>,
+    /// Notifications, shown on their own thread (see [`run_jobs`]).
+    jobs: mpsc::Sender<Notification>,
+    /// This platform, for `keep_alive` to hand its work to another thread.
+    me: Weak<AppPlatform>,
     /// Counts push wakes; the newest one's window keeps the service up.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     woken: AtomicU64,
@@ -175,8 +335,11 @@ const WAKE_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
 impl AppPlatform {
     /// `separate_secrets` keeps secrets in `data_dir` instead of the keychain,
     /// so a second dev instance (`WAFT_DATA_DIR`) gets its own device key.
-    pub fn new(app: AppHandle, data_dir: PathBuf, separate_secrets: bool) -> Self {
-        Self {
+    pub fn new(app: AppHandle, data_dir: PathBuf, separate_secrets: bool) -> Arc<Self> {
+        let (jobs, queue) = mpsc::channel();
+        let worker = app.clone();
+        std::thread::spawn(move || run_jobs(worker, queue));
+        Arc::new_cyclic(|me| Self {
             app,
             legacy_dir: data_dir.join("secrets"),
             keychain: !separate_secrets && init_keychain(),
@@ -184,9 +347,11 @@ impl AppPlatform {
             transfer_active: AtomicBool::new(false),
             presence: AtomicBool::new(false),
             service_running: Mutex::new((false, false, false)),
+            jobs,
+            me: me.clone(),
             woken: AtomicU64::new(0),
             woken_now: AtomicBool::new(false),
-        }
+        })
     }
 
     /// A push wake arrived: stay reachable for [`WAKE_WINDOW`]. False when
@@ -474,63 +639,19 @@ impl Platform for AppPlatform {
     }
 
     fn notify(&self, notification: Notification) {
-        let notifications = self.app.notification();
-        if let Notification::OfferClosed { id } = &notification {
-            let _ = notifications.remove_active(vec![offer_notification_id(id)]);
-            return;
-        }
-        // The user is looking at the app; the UI already shows it.
-        #[cfg(mobile)]
-        let focused = mobile::is_foreground();
-        #[cfg(desktop)]
-        let focused = self
-            .app
-            .get_webview_window("main")
-            .and_then(|w| Some(w.is_visible().ok()? && w.is_focused().ok()?))
-            .unwrap_or(false);
-        if focused {
-            return;
-        }
-        let (title, body) = notification_text::text(&notification);
-        let mut builder = notifications.builder().title(title).body(body);
-        // Registered again for each offer: a notification takes its buttons, and
-        // so the offer's id, when it is shown.
-        let actions = match &notification {
-            Notification::IncomingOffer { id, .. } => {
-                Some((Some(id), offer_actions(id), OFFER_ACTIONS))
-            }
-            Notification::OfferDeclined { id } => {
-                Some((Some(id), declined_actions(id), DECLINED_ACTIONS))
-            }
-            Notification::ReceiveConflict { id, .. } => {
-                // A swipe can't lose it: the receive waits on it.
-                builder = builder.ongoing();
-                Some((Some(id), conflict_actions(id), CONFLICT_ACTIONS))
-            }
-            Notification::TransferFailed {
-                resend: Some(id), ..
-            } => Some((None, resend_actions(id), RESEND_ACTIONS)),
-            _ => None,
-        };
-        if let Some((offer, actions, kind)) = actions {
-            // An offer keeps one notification, which declining or undoing replaces.
-            if let Some(id) = offer {
-                builder = builder.id(offer_notification_id(id));
-            }
-            match notifications.register_action_types(vec![actions]) {
-                Ok(()) => builder = builder.action_type_id(kind),
-                Err(err) => log::warn!("notification actions unavailable: {err}"),
-            }
-        }
-        let result = builder.show();
-        if let Err(err) = result {
-            eprintln!("waft: notification failed: {err}");
-        }
+        let _ = self.jobs.send(notification);
     }
 
     fn keep_alive(&self, active: bool) {
         self.transfer_active.store(active, Ordering::SeqCst);
-        self.update_background();
+        // Not on the core's task, which holds its transfers' lock: the plugin
+        // call can be slow. Each run reads the newest want, so order doesn't matter.
+        let me = self.me.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(platform) = me.upgrade() {
+                platform.update_background();
+            }
+        });
     }
 
     #[cfg(target_os = "android")]
@@ -658,5 +779,36 @@ mod tests {
         assert_eq!(offer_answer("replace:t1"), Some((t1, Button::Replace)));
         assert_eq!(offer_answer("tap"), None);
         assert_eq!(offer_answer("dismiss:t1"), None);
+    }
+
+    #[test]
+    fn each_shown_notification_keeps_its_own_action_type() {
+        let mut slots = ActionSlots::default();
+        let take = |slots: &mut ActionSlots, id: &str| {
+            let id = TransferId(id.into());
+            let slot = slots.slot(&id);
+            slots.types[slot] = Some((id, ActionType::builder("t").build()));
+            slot
+        };
+        let (a, b) = (take(&mut slots, "a"), take(&mut slots, "b"));
+        assert_ne!(a, b);
+        // Declining replaces "a"'s buttons in its own slot.
+        assert_eq!(take(&mut slots, "a"), a);
+        // A slot is reused only once its notification went.
+        slots.free(&TransferId("a".into()));
+        assert_eq!(take(&mut slots, "c"), a);
+        assert_eq!(take(&mut slots, "b"), b);
+        // Full: a failed send's slot goes before any offer's.
+        for n in 2..ACTION_SLOTS {
+            take(&mut slots, &n.to_string());
+        }
+        let failed = TransferId("failed".into());
+        let resend = Action::builder("resend:failed", "Send again").build();
+        let r = slots.slot(&failed);
+        slots.types[r] = Some((
+            failed,
+            ActionType::builder("t").actions(vec![resend]).build(),
+        ));
+        assert_eq!(take(&mut slots, "new"), r);
     }
 }

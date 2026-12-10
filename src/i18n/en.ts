@@ -191,12 +191,8 @@ export const en = {
 	'incomingRequest.declinedNote':
 		'You declined {title}. {name} is told in a few seconds.',
 	'incomingRequest.undo': 'Undo',
-	'incomingRequest.insteadOf':
-		'A send for {device} is waiting. Take it here instead?',
-	'incomingRequest.leaveIt': 'Leave it',
 	'incomingRequest.left': 'Left for {device}',
 	'incomingRequest.leftNote': 'It keeps waiting for {device}.',
-	'incomingRequest.takeHere': 'Take it here',
 	'incomingRequest.dropFolderTitle':
 		'{name} wants to keep sending you files from {folder}',
 	'incomingRequest.dropFolderNote':

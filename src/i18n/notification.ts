@@ -8,16 +8,25 @@ import { t } from '.'
  */
 export function notificationText(note: Notification) {
 	switch (note.key) {
-		case 'incomingOffer':
-			return {
-				title: t('notify.incomingOffer.title', {
-					name: note.name ?? t('notify.nearbyDevice'),
-				}),
-				body: t('notify.items', { count: note.count }),
-			}
-		// The browser shows no buttons, so no Undo, and can't take one back.
+		case 'incomingOffer': {
+			const name = note.name ?? t('notify.nearbyDevice')
+			const items = t('notify.items', { count: note.count })
+			if (note.insteadOf)
+				return {
+					title: t('incomingRequest.insteadOf', { device: note.insteadOf }),
+					body: items,
+				}
+			if (note.dropFolder)
+				return {
+					title: t('notify.dropFolder.title', { name }),
+					body: t('notify.dropFolder.body', { folder: note.dropFolder }),
+				}
+			return { title: t('notify.incomingOffer.title', { name }), body: items }
+		}
+		// The browser shows no buttons, so no Undo; the closes take one away.
 		case 'offerDeclined':
 		case 'offerClosed':
+		case 'pairClosed':
 			return null
 		case 'receiveConflict': {
 			// The first two; the receive screen shows the rest.

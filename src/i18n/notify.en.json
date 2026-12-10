@@ -1,6 +1,11 @@
 {
 	"notify.incomingOffer.title": "{name} wants to send you files",
 	"notify.nearbyDevice": "A nearby device",
+	"incomingRequest.insteadOf": "A send for {device} is waiting. Take it here instead?",
+	"incomingRequest.takeHere": "Take it here",
+	"incomingRequest.leaveIt": "Leave it",
+	"notify.dropFolder.title": "{name} wants to keep sending you files",
+	"notify.dropFolder.body": "From {folder}. Open Waft to choose: accepting lets its later files arrive without asking.",
 	"notify.accept": "Accept",
 	"notify.decline": "Decline",
 	"notify.sendAgain": "Send again",
