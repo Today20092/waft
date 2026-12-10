@@ -51,7 +51,8 @@ jobs:
             updater=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           # MSI only takes numeric versions, so a pre-release ships NSIS alone.
-          case "$VERSION" in
+          # CI passes no version, so read the one main is at (an rc between releases).
+          case "${VERSION:-$(node -p "require('./package.json').version")}" in
             *-*) bundles=nsis ;;
             *) bundles=nsis,msi ;;
           esac
