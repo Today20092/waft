@@ -61,15 +61,15 @@
 	},
 	"wasm.br": {
 		"unit": "bytes",
-		"baseline": 1585033,
-		"budget": 1664285,
-		"note": "Reliable cancel of held sends (#340): saved cancels, a quiet withdrawal, and stopping a held download: +46 KB raw, +5 KB br"
+		"baseline": 1659085,
+		"budget": 1742040,
+		"note": "1.0 core hardening (#483-#486): DoS caps, durable saves, receive leases, retried My devices messages (CI transfer job, 1620.2 KB)"
 	},
 	"wasm.raw": {
 		"unit": "bytes",
-		"baseline": 9365482,
-		"budget": 9833757,
-		"note": "Reliable cancel of held sends (#340): saved cancels, a quiet withdrawal, and stopping a held download: +46 KB raw, +5 KB br"
+		"baseline": 9846272,
+		"budget": 10338586,
+		"note": "1.0 core hardening (#483-#486): DoS caps, durable saves, receive leases, retried My devices messages (CI transfer job, 9615.5 KB)"
 	},
 	"web.css": {
 		"unit": "bytes",
