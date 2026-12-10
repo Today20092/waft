@@ -53,15 +53,15 @@ Sent by the app at most once a day, only after the person taps Share on "Share w
 
 Set with `wrangler secret put` in `services/api`:
 
-| Secret               | What it is                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `GITHUB_TOKEN`       | Optional. Fine-grained token: Issues read and write on `waft-feedback` only. Without it, reports queue for the inbox workflow |
-| `INBOX_SECRET`       | Shared with the `waft-feedback` repo secret of the same name, for `/inbox`                                                    |
-| `SYNC_SECRET`        | Shared with the `waft` repo secret of the same name, for `POST /github-data`                                                  |
-| `WEBHOOK_SECRET`     | Shared with the `issues` webhooks on `waft` and `waft-feedback`                                                               |
-| `TURNSTILE_SECRET`   | Turnstile widget "usewaft feedback"                                                                                           |
-| `CF_ANALYTICS_TOKEN` | Cloudflare account token, Account Analytics Read only                                                                         |
-| `FCM_SERVICE_ACCOUNT` | Firebase service account JSON for FCM, to wake phones with a push (ADR 0016)                                                 |
+| Secret                | What it is                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `GITHUB_TOKEN`        | Optional. Fine-grained token: Issues read and write on `waft-feedback` only. Without it, reports queue for the inbox workflow |
+| `INBOX_SECRET`        | Shared with the `waft-feedback` repo secret of the same name, for `/inbox`                                                    |
+| `SYNC_SECRET`         | Shared with the `waft` repo secret of the same name, for `POST /github-data`                                                  |
+| `WEBHOOK_SECRET`      | Shared with the `issues` webhooks on `waft` and `waft-feedback`                                                               |
+| `TURNSTILE_SECRET`    | Turnstile widget "usewaft feedback"                                                                                           |
+| `CF_ANALYTICS_TOKEN`  | Cloudflare account token, Account Analytics Read only                                                                         |
+| `FCM_SERVICE_ACCOUNT` | Firebase service account JSON for FCM, to wake phones with a push (ADR 0016)                                                  |
 
 ## Deploying
 

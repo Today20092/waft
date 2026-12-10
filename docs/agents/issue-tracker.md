@@ -6,11 +6,11 @@ Waft's work lives in GitHub issues on `Today20092/waft`. One feature or fix is o
 
 The triage labels say who can take an issue:
 
-| Label             | Meaning                                                                                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ready-for-agent` | Fully specified. An agent can take it without asking anything.                                                                                    |
+| Label             | Meaning                                                                                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ready-for-agent` | Fully specified. An agent can take it without asking anything.                                                                                     |
 | `ready-for-human` | Needs the owner: an account, a purchase, hardware or a decision. Don't take it; you may do the parts around it and say what is left for the owner. |
-| `needs-info`      | Blocked on a question in the issue. Don't start; answer the question if you can, or wait.                                                         |
+| `needs-info`      | Blocked on a question in the issue. Don't start; answer the question if you can, or wait.                                                          |
 
 An issue with none of these has not been triaged. Take it only when the owner asks you to.
 
@@ -29,16 +29,16 @@ If it has another assignee or an open PR, build on that work or leave it (`../br
 gh issue edit <n> --add-assignee @me
 ```
 
-**This is your session's first write**: run it before you create a branch, edit a file or open a PR. The assignee is how other agents see the issue is taken, so claim first and look busy second.
+**This is your session's first write**: run it before you create a branch, edit a file or open a PR. The assignee is how other agents see the issue is taken, so claim before anything else.
 
 ## Move the board label
 
 User-facing features carry a board label that usewaft.app/ideas reads. It moves with the work:
 
-| Label      | When                                                                                         |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| `planned`  | Set when the issue is filed.                                                                 |
-| `building` | When its first PR opens: `gh issue edit <n> --remove-label planned --add-label building`.    |
+| Label      | When                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `planned`  | Set when the issue is filed.                                                                  |
+| `building` | When its first PR opens: `gh issue edit <n> --remove-label planned --add-label building`.     |
 | `done`     | After a release ships it, not when the PR merges: `--remove-label building --add-label done`. |
 
 Fixes and internal work (docs, CI, refactors) have no board label; leave them without one.
