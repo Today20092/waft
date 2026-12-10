@@ -40,7 +40,7 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 
 ## Background service
 
-`PresenceService` is one foreground service with two types. `connectedDevice` keeps the endpoint reachable while the device has Contacts or is discoverable, unless push can wake it (below). `dataSync` is added only while a Transfer runs (core `Platform::keep_alive`), with a partial wake lock (6 h timeout as a safety net) and a high-perf Wi-Fi lock so transfers continue with the screen off. Android 15+ allows `dataSync` 6 h a day; `onTimeout` drops the type and the locks.
+`PresenceService` is one foreground service with two types. `connectedDevice` keeps the endpoint reachable while the device has Contacts or is discoverable, unless push can wake it (below). `dataSync` is added only while a Transfer runs (core `Platform::keep_alive`), with a partial wake lock (6 h timeout as a safety net) and a high-perf Wi-Fi lock so transfers continue with the screen off. Android 15+ allows `dataSync` 6 h a day, and resets that when Waft comes on screen; `onTimeout`, or a start Android refuses with `ForegroundServiceStartNotAllowedException`, drops the type and the locks until Waft is next on screen.
 
 While a Transfer runs, the service's notification moves from the hidden "Ready to receive" channel to "Transfers in progress" (low importance: a status bar icon, no sound) and shows the title and a progress bar. The shell sends it from each `CoreEvent::Transfer`, at most once a second (`android::show_progress`). On Android 16 it asks to be a Live Update (`EXTRA_REQUEST_PROMOTED_ONGOING`, `POST_PROMOTED_NOTIFICATIONS`). The "Sent"/"Received" notification still reports the end.
 
