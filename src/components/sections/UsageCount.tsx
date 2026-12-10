@@ -24,19 +24,21 @@ import { formatFileSize } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WINDOWS } from '@/lib/platform'
 import { version } from '../../../package.json'
 
+// Typed by key, so a platform without a name fails to compile (#490).
+const PLATFORM_NAMES = {
+	android: 'Android',
+	windows: 'Windows',
+	macos: 'macOS',
+	ios: 'iOS',
+	linux: 'Linux',
+} as const
+
 /** What the shell sends as `platform` (Rust's `std::env::consts::OS`). */
-function platform(): string {
+function platform(): keyof typeof PLATFORM_NAMES {
 	if (IS_ANDROID) return 'android'
 	if (IS_WINDOWS) return 'windows'
 	if (IS_IOS) return 'ios'
 	return /Macintosh/.test(navigator.userAgent) ? 'macos' : 'linux'
-}
-
-const PLATFORM_NAMES: Record<string, string> = {
-	android: 'Android',
-	windows: 'Windows',
-	macos: 'macOS',
-	linux: 'Linux',
 }
 
 /** The next daily report, fetched while `active`: the ask and the sheet both read it. */

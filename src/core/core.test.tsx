@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
 import { usePrompts } from './prompts'
 import { CoreProvider, useSettings } from './react'
-import { applyProgress, applySnapshot } from './transfers'
+import { applyProgress, applySnapshot, clearStalled } from './transfers'
 import type { CoreEvent, Questions, Settings, TransferStatus } from './types'
 
 const settings: Settings = {
@@ -90,6 +90,30 @@ describe('transfers', () => {
 			startedAtMs: 0,
 			bytesPerSecond: 4,
 		})
+	})
+
+	it('stops showing a speed once bytes stop for over 3 s', () => {
+		let state = applySnapshot({}, [status('t1')], 0)
+		state = applyProgress(
+			state,
+			{
+				id: 't1',
+				change: {
+					kind: 'progress',
+					recipient: { kind: 'link' },
+					done: 4,
+					total: 10,
+				},
+			},
+			1000
+		)
+		// Still fresh: nothing changes, so nothing re-renders.
+		expect(clearStalled(state, 3999)).toBe(state)
+		const stalled = clearStalled(state, 4000)
+		expect(stalled.t1).toMatchObject({ bytesPerSecond: 0, done: 4 })
+		// A finished transfer keeps its last speed.
+		const done = { t1: { ...state.t1!, outcome: { kind: 'completed' } } }
+		expect(clearStalled(done as typeof state, 9000)).toBe(done)
 	})
 
 	it('ignores progress for transfers it has no snapshot of', () => {

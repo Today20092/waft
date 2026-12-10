@@ -46,6 +46,7 @@ import { UndoSend } from '@/components/sections/UndoSend'
 import { Waiting } from '@/components/sections/Waiting'
 import { WaitingToSend } from '@/components/sections/WaitingToSend'
 import { WhatsNewList } from '@/components/sections/WhatsNewList'
+import { SenderProvider } from '@/components/sender/SenderProvider'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -58,13 +59,17 @@ import {
 	CoreProvider,
 	type Holding,
 	type OutboxEntry,
+	type TransferStatus,
+	TransfersProvider,
 	type WaftClient,
 } from '@/core'
 import { olderVersion, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
 import { DevicesPage } from '@/routes/devices'
+import { HistoryPage } from '@/routes/history'
 import { HoldingPage } from '@/routes/holding'
+import { ReceivePage } from '@/routes/receive'
 
 export interface State {
 	id: string
@@ -230,6 +235,47 @@ const waitingClient = {
 	handToHolder: async () => {},
 } as unknown as WaftClient
 const GB = 2 ** 30
+const MB = 2 ** 20
+/** A link receive the core is running, for the real Receive and History screens (#490). */
+const linkReceive = (more: Partial<TransferStatus> = {}): TransferStatus => ({
+	id: 'r1',
+	direction: 'receive',
+	items: [{ name: 'Holiday 2026.mov', size: 200 * MB }],
+	recipients: [{ kind: 'link' }],
+	done: 60 * MB,
+	total: 200 * MB,
+	states: {},
+	progress: {},
+	routes: {},
+	route: null,
+	link: null,
+	linkExpiresAtMs: null,
+	wormholeCode: null,
+	outcome: null,
+	...more,
+})
+const receivingClient = (transfer: TransferStatus) =>
+	({
+		onEvent: () => () => {},
+		onExternalItems: () => () => {},
+		takeExternalItems: async () => [],
+		listTransfers: async () => [transfer],
+		listHistory: async () => [],
+		listContacts: async () => [],
+		listNearby: async () => [],
+		listOutbox: async () => [],
+		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+		requestLink: async () => null,
+		holding: async () => ({ available: false, items: [] }),
+	}) as unknown as WaftClient
+/** The real screen over a sample core running `transfer`. */
+const runningScreen = (transfer: TransferStatus, screen: ReactNode) => (
+	<CoreProvider client={receivingClient(transfer)}>
+		<TransfersProvider>
+			<SenderProvider>{screen}</SenderProvider>
+		</TransfersProvider>
+	</CoreProvider>
+)
 const heldFor = (
 	id: string,
 	fromDevice: string,
@@ -1479,6 +1525,19 @@ export const flows: Flow[] = [
 		],
 		states: [
 			{
+				id: 'receiving',
+				label: 'Receiving a link',
+				screen: runningScreen(linkReceive(), <ReceivePage />),
+			},
+			{
+				id: 'connecting',
+				label: 'Connecting to a link',
+				screen: runningScreen(
+					linkReceive({ items: [], done: 0, total: 0 }),
+					<ReceivePage />
+				),
+			},
+			{
 				id: 'request',
 				label: 'Incoming request',
 				screen: (
@@ -2187,6 +2246,14 @@ export const flows: Flow[] = [
 		counts: { today: 'Rows led by tickets/IDs.', proposed: '1 tap to open.' },
 		gaps: ['Search by person or file name?'],
 		states: [
+			{
+				id: 'in-progress',
+				label: 'In progress',
+				screen: runningScreen(
+					linkReceive({ route: 'direct' }),
+					<HistoryPage />
+				),
+			},
 			{
 				id: 'list',
 				label: 'List',

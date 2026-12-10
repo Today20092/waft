@@ -6,7 +6,7 @@ import type { WaftClient } from '@/core/client'
 import { WaftError } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
-import type { CoreEvent } from '@/core/types'
+import type { CoreEvent, TransferStatus } from '@/core/types'
 import { ReceivePage } from './receive'
 
 // The installed app: desktop unless a test says Android.
@@ -173,5 +173,80 @@ describe('Receive idle', () => {
 		)
 		await settle()
 		expect(screen.getByText(/arrive on their own/)).not.toBeNull()
+	})
+})
+
+describe('while receiving', () => {
+	afterEach(cleanup)
+
+	const running = (more: Partial<TransferStatus> = {}): TransferStatus => ({
+		id: 't1',
+		direction: 'receive',
+		items: [{ name: 'a.mov', size: 200 * 1024 * 1024 }],
+		recipients: [{ kind: 'link' }],
+		done: 60 * 1024 * 1024,
+		total: 200 * 1024 * 1024,
+		states: {},
+		progress: {},
+		routes: {},
+		route: null,
+		link: null,
+		linkExpiresAtMs: null,
+		wormholeCode: null,
+		outcome: null,
+		...more,
+	})
+
+	/** Opens Receive while the core already runs `transfer`, as after a tab switch. */
+	async function opened(transfer: TransferStatus) {
+		const cancelTransfer = vi.fn(async () => null)
+		const client = {
+			onEvent: () => () => {},
+			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+			listHistory: async () => [],
+			listTransfers: async () => [transfer],
+			requestLink: async () => null,
+			cancelTransfer,
+		} as unknown as WaftClient
+		render(
+			<CoreProvider client={client}>
+				<TransfersProvider>
+					<ToastProvider>
+						<MemoryRouter>
+							<ReceivePage />
+						</MemoryRouter>
+					</ToastProvider>
+				</TransfersProvider>
+			</CoreProvider>
+		)
+		await settle()
+		return { cancelTransfer }
+	}
+
+	it('shows a link receive still running after coming back to the tab', async () => {
+		await opened(running())
+		expect(screen.getByText('Receiving')).not.toBeNull()
+		expect(screen.getByText(/a\.mov/)).not.toBeNull()
+	})
+
+	it('says connecting until the sender says what is coming', async () => {
+		await opened(running({ items: [], done: 0, total: 0 }))
+		expect(screen.getByText('Connecting…')).not.toBeNull()
+		expect(screen.queryByText(/Untitled|0 B/)).toBeNull()
+	})
+
+	it('asks before stopping a large receive', async () => {
+		const { cancelTransfer } = await opened(running())
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await settle()
+		expect(cancelTransfer).not.toHaveBeenCalled()
+		fireEvent.click(screen.getByRole('button', { name: 'Stop receiving' }))
+		await settle()
+		expect(cancelTransfer).toHaveBeenCalledWith('t1')
+	})
+
+	it('leaves a receive from a contact to its own sheet', async () => {
+		await opened(running({ recipients: [{ kind: 'contact', id: 'sam' }] }))
+		expect(screen.queryByText('Receiving')).toBeNull()
 	})
 })

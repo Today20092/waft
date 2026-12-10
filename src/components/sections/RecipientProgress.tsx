@@ -25,6 +25,8 @@ export type Stage =
 	| 'held'
 
 export interface Recipient {
+	/** A stable key for the row; without one, its place in the list. */
+	id?: string
 	contact: Contact
 	/** 0–100 */
 	value: number
@@ -86,7 +88,8 @@ export function RecipientProgress({
 			<ul className={cn('flex flex-col', source ? 'gap-4' : 'gap-3')}>
 				{recipients.map((r, i) => (
 					<motion.li
-						key={r.contact.name + r.contact.device}
+						// Two rows can share a name and device (a contact and a link), so a fallback adds the place.
+						key={r.id ?? `${i}:${r.contact.name}:${r.contact.device ?? ''}`}
 						// Rows arrive one after another, so the eye can follow them down.
 						initial={{ opacity: 0, y: 12 }}
 						animate={{ opacity: 1, y: 0 }}
@@ -154,12 +157,11 @@ export function RecipientProgress({
 							{r.hint && (
 								<p className="text-muted-foreground text-xs">{r.hint}</p>
 							)}
-							{source && (
-								<Announce
-									stage={r.stage}
-									text={`${r.contact.name}: ${r.status}`}
-								/>
-							)}
+							<Announce
+								// Without a stage (Receive, History), each quarter of the way is news.
+								beat={r.stage ?? Math.floor(r.value / 25)}
+								text={`${r.contact.name}: ${r.stage ? r.status : `${r.value}%`}`}
+							/>
 						</div>
 						{r.action ? (
 							<span className="shrink-0">{r.action}</span>
@@ -186,15 +188,15 @@ export function RecipientProgress({
 }
 
 /**
- * Tells a screen reader each new stage once ("Sam: Delivered"), not every
- * file or speed change in between.
+ * Tells a screen reader each new stage once ("Sam: Delivered"), or each
+ * quarter of the way ("Sender: 50%"), not every file or speed change between.
  */
-function Announce({ stage, text }: { stage?: Stage; text: string }) {
+function Announce({ beat, text }: { beat: Stage | number; text: string }) {
 	const [said, say] = useState(text)
 	const latest = useRef(text)
 	latest.current = text
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new stage is news
-	useEffect(() => say(latest.current), [stage])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new beat is news
+	useEffect(() => say(latest.current), [beat])
 	return (
 		<span aria-live="polite" className="sr-only">
 			{said}
