@@ -9,6 +9,8 @@ How reports reach us and how the public numbers are made. The decisions are in [
 | App: Settings → Help & feedback, "Report this" on a failed transfer, crash prompt | `POST api.usewaft.app/feedback` | 5 per minute per network       |
 | Website and web app (/receive)                                                    | same                            | Turnstile, plus the rate limit |
 
+Anyone can claim to be the app, so all sources share a cap of 300 reports a day (`FEEDBACK_PER_DAY`), and a queue of 500 unfiled reports (`MAX_PENDING`) takes no more until the inbox workflow drains it. Both answer `429 slow_down`, like the rate limit.
+
 Each report becomes an issue in the private repo [Today20092/waft-feedback](https://github.com/Today20092/waft-feedback). Labels: `bug`, `idea`, `other` or `crash`, plus `from-app`, `from-web` or `from-site`.
 
 How it gets there depends on which secret the Worker has:
@@ -29,7 +31,9 @@ When the inbox gets busy, the same flow scales: transfer more, or point `INBOX_R
 
 ## The anonymous daily count
 
-Sent by the app at most once a day, only after the person taps Share on "Share whether your sends work?", to `POST /ping`. The Worker adds it to that day's totals in D1 (`daily` table) and keeps nothing else.
+Sent by the app at most once a day, only after the person taps Share on "Share whether your sends work?", to `POST /ping`. The Worker adds it to that day's totals in D1 (`daily` table) and keeps nothing else. A report over 10,000 sends or 1 TB is refused, and `daily` takes at most 100 versions a day (`VERSIONS_PER_DAY`); after that, a version not yet seen that day counts as `other`.
+
+`GET /health` answers `{"ok":true}` while the Worker and D1 work, and `503` when D1 fails, for uptime checks.
 
 ## Public numbers
 

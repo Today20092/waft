@@ -14,6 +14,7 @@ import {
 	plainTitle,
 	readJson,
 	roundBytes,
+	sameText,
 	TEN_MB,
 	verifySignature,
 } from './logic.ts'
@@ -245,13 +246,17 @@ test('board: plain titles, furthest column wins, closed and pull requests skippe
 	)
 })
 
-test('bearer secrets: none set, wrong or missing header never pass', () => {
-	assert.equal(authorized('Bearer s3cret', 's3cret'), true)
-	assert.equal(authorized('Bearer s3cret', undefined), false)
-	assert.equal(authorized('Bearer undefined', undefined), false)
-	assert.equal(authorized('Bearer ', ''), false)
-	assert.equal(authorized('Bearer nope!!', 's3cret'), false)
-	assert.equal(authorized(null, 's3cret'), false)
+test('bearer secrets: none set, wrong or missing header never pass', async () => {
+	// Equal-length and different-length mismatches both fail, with no length shortcut.
+	assert.equal(await sameText('abc', 'abc'), true)
+	assert.equal(await sameText('abc', 'abd'), false)
+	assert.equal(await sameText('abc', 'abcd'), false)
+	assert.equal(await authorized('Bearer s3cret', 's3cret'), true)
+	assert.equal(await authorized('Bearer s3cret', undefined), false)
+	assert.equal(await authorized('Bearer undefined', undefined), false)
+	assert.equal(await authorized('Bearer ', ''), false)
+	assert.equal(await authorized('Bearer nope!!', 's3cret'), false)
+	assert.equal(await authorized(null, 's3cret'), false)
 })
 
 test('fillDays keeps every day and zero-fills the gaps', () => {

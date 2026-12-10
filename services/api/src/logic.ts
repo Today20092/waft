@@ -97,10 +97,21 @@ export function parseFeedback(body: unknown): Result<Feedback> {
 	}
 }
 
+/** How long the Worker waits for GitHub, Turnstile, Cloudflare's API and Google before giving up. */
+export const FETCH_TIMEOUT_MS = 10_000
+/** Feedback reports accepted per UTC day across everyone, so a flood from many networks claiming
+ * `source: 'app'` (which skips Turnstile) can't bury the inbox. */
+export const FEEDBACK_PER_DAY = 300
+/** Queued reports waiting for the inbox workflow; past this, new ones are refused until it catches up. */
+export const MAX_PENDING = 500
+/** Distinct (platform, version) rows `daily` takes per day; past this, unseen versions count as `other`. */
+export const VERSIONS_PER_DAY = 100
+
+// Per device per day. Higher than any real day, low enough that one forged report moves /stats little.
 const count = (v: unknown) =>
-	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100_000
+	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 10_000
 const bytes = (v: unknown) =>
-	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 2 ** 42 // 4 TB per device per day
+	Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 2 ** 40 // 1 TB
 
 /** Rounds to the nearest 10 MB; the app already does, but the server doesn't trust it. */
 export const roundBytes = (n: number) => Math.round(n / TEN_MB) * TEN_MB
@@ -281,17 +292,24 @@ export function countDownloads(
 		.reduce((sum, a) => sum + a.download_count, 0)
 }
 
-/** Compares two strings in time that doesn't depend on where they differ. */
-export function sameText(a: string, b: string) {
-	if (a.length !== b.length) return false
+/** Compares two strings in time that depends on neither where they differ nor their lengths:
+ * it compares their SHA-256 digests, which are always 32 bytes. */
+export async function sameText(a: string, b: string) {
+	const digest = async (text: string) =>
+		new Uint8Array(
+			await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+		)
+	const [x, y] = await Promise.all([digest(a), digest(b)])
 	let diff = 0
-	for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+	for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i]
 	return diff === 0
 }
 
 /** A `Bearer <secret>` header; never true when the secret isn't set. */
-export const authorized = (header: string | null, secret: string | undefined) =>
-	!!secret && !!header && sameText(header, `Bearer ${secret}`)
+export const authorized = async (
+	header: string | null,
+	secret: string | undefined
+) => !!secret && !!header && (await sameText(header, `Bearer ${secret}`))
 
 export async function verifySignature(
 	secret: string,
@@ -310,7 +328,7 @@ export async function verifySignature(
 		await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))
 	)
 	const expected = `sha256=${[...mac].map((b) => b.toString(16).padStart(2, '0')).join('')}`
-	return sameText(expected, header)
+	return await sameText(expected, header)
 }
 
 /** Every day from `from` to `to`, with zeros where nothing was counted, so charts don't skip days. */
@@ -349,14 +367,15 @@ export function downloadsByRelease(
 		.sort((a, b) => a.published.localeCompare(b.published))
 }
 
-/** Parses a JSON body of at most `limit` bytes, reading no further than that: a chunked body has no Content-Length. */
-export async function readJson(
+/** Reads a body of at most `limit` bytes as text, reading no further than that: a chunked body
+ * has no Content-Length. `null` when it's too big; `''` when there is none. */
+export async function readText(
 	request: Request,
 	limit: number
-): Promise<unknown> {
-	if (Number(request.headers.get('content-length')) > limit) return undefined
+): Promise<string | null> {
+	if (Number(request.headers.get('content-length')) > limit) return null
 	const reader = request.body?.getReader()
-	if (!reader) return undefined
+	if (!reader) return ''
 	const chunks: Uint8Array[] = []
 	let size = 0
 	for (;;) {
@@ -365,12 +384,22 @@ export async function readJson(
 		size += value.byteLength
 		if (size > limit) {
 			await reader.cancel()
-			return undefined
+			return null
 		}
 		chunks.push(value)
 	}
+	return new Blob(chunks).text()
+}
+
+/** Parses a JSON body of at most `limit` bytes; `undefined` when it's too big or not JSON. */
+export async function readJson(
+	request: Request,
+	limit: number
+): Promise<unknown> {
+	const text = await readText(request, limit)
+	if (!text) return undefined
 	try {
-		return JSON.parse(await new Blob(chunks).text())
+		return JSON.parse(text)
 	} catch {
 		return undefined
 	}
