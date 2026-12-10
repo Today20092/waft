@@ -21,7 +21,7 @@ Messages: `Pair` (invite name, BLAKE3 hash of the joiner's SPAKE2 message), `Pai
 A profile (name and photo) goes only to a side that has proven the key, so knowing an invite's public half learns nothing. It can't wait for the users' accept, because both prompts show the other side's name and photo. In the Nearby flow the password is public; there only a device visible to everyone asks or answers.
 
 - **Invite name.** `Pair` names the invite by the first 4 characters of its code or token, and the code's rendezvous key derives from those 4 only. That key is published (mDNS, DNS), so anyone can search for what went into it; deriving it from the whole code would let them recover the PAKE password offline.
-- **One try per invite.** The invite is used up as soon as a `Pair` names it. A wrong proof or an unknown name counts as a miss; 20 misses withdraw every open invite.
+- **Few tries per invite.** An invite is used up once a `Pair` proves its secret, not when one only names it, so a stranger who sees the public half can't burn it (#483). Each `Pair` that names an invite counts as a try; past five tries that invite alone is withdrawn. A name that matches no invite is refused and withdraws nothing.
 - **Confirmation digits** come from the session key. The joiner commits to its message before it sees the host's, so a device in the middle running two exchanges gets one blind try at making the digits match (1 in 1,000,000).
 
 ## What each flow guarantees

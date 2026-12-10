@@ -742,6 +742,28 @@ mod tests {
         assert_eq!(there, There::Nothing);
     }
 
+    /// An NTFS junction, which needs no admin rights to make, is a link too:
+    /// `is_symlink` counts every name-surrogate reparse point (#483).
+    #[cfg(windows)]
+    #[test]
+    fn saves_do_not_follow_junctions() {
+        let outside = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let link = downloads.path().join("docs");
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(outside.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let folders = Folders::default();
+        assert!(in_folder(downloads.path(), "docs/a.txt", &folders).is_err());
+        assert!(in_folder(downloads.path(), "docs", &folders).is_err());
+    }
+
     #[test]
     fn a_look_sees_files_and_folders_and_checks_each_folder_once() {
         let downloads = tempfile::tempdir().unwrap();

@@ -96,7 +96,7 @@ async fn next_offer(device: &mut Device) -> IncomingOffer {
 async fn an_announcement_is_listed_and_answered() {
     let (a, _) = visible("Alpha").await;
     // A LocalSend device, played by hand.
-    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let phone = Identity::generate();
     let peer = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
     let port = peer.local_addr().unwrap().port();
     let announcement = |port: u16, protocol: &str| {
@@ -217,7 +217,7 @@ async fn an_announcement_is_listed_and_answered() {
 async fn a_hand_written_client_follows_the_upload_api() {
     let (mut b, port) = visible("Bravo").await;
     let server = fingerprint(&b);
-    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let phone = Identity::generate();
     let prepare = "/api/localsend/v2/prepare-upload";
 
     // A name that climbs out of the download folder is refused outright.
@@ -233,11 +233,7 @@ async fn a_hand_written_client_follows_the_upload_api() {
                 "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
     }});
     let asked = {
-        let (phone, server, body) = (
-            Identity::load(&MemoryStorage::default()).unwrap(),
-            server.clone(),
-            one.to_string(),
-        );
+        let (phone, server, body) = (Identity::generate(), server.clone(), one.to_string());
         tokio::spawn(async move { raw_post(&phone, &server, port, prepare, body.as_bytes()).await })
     };
     let offer = next_offer(&mut b).await;
@@ -263,7 +259,7 @@ async fn a_hand_written_client_follows_the_upload_api() {
     // Accepted, but the bytes don't match the checksum: 422, and the receive fails.
     let asked = {
         let (server, body) = (server.clone(), one.to_string());
-        let phone = Identity::load(&MemoryStorage::default()).unwrap();
+        let phone = Identity::generate();
         tokio::spawn(async move {
             let (status, body) = raw_post(&phone, &server, port, prepare, body.as_bytes()).await;
             (phone, status, body)
@@ -495,7 +491,7 @@ async fn read_request(conn: &mut (impl AsyncReadExt + Unpin), with_body: bool) -
 async fn an_upload_the_receiver_stops_reading_fails_and_closes() {
     let a = Device::start("Alpha").await;
     // A LocalSend device, played by hand: it accepts, then stops reading.
-    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let phone = Identity::generate();
     let listener = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
     let peer = super::Peer {
         addr: listener.local_addr().unwrap(),
@@ -578,7 +574,7 @@ async fn uploads_reuse_connections_four_at_once() {
     use hyper_util::rt::TokioIo;
 
     let a = Device::start("Alpha").await;
-    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let phone = Identity::generate();
     let listener = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
     let peer = super::Peer {
         addr: listener.local_addr().unwrap(),
@@ -733,7 +729,7 @@ async fn oversized_fingerprints_and_names_are_refused() {
     assert!(c.core.nearby().iter().all(|d| !d.id.contains("CCCC")));
 
     // A name part over 255 bytes, or a whole name over 4 KiB.
-    let phone = Identity::load(&MemoryStorage::default()).unwrap();
+    let phone = Identity::generate();
     let part = "x".repeat(255);
     for name in [format!("{part}x"), vec![part.as_str(); 17].join("/")] {
         let offer = json!({ "info": sender_info(), "files": file(name) });

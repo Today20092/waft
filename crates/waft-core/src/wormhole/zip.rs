@@ -17,6 +17,11 @@ const DATE: u16 = (1 << 5) | 1;
 /// The most central directory a received zip may have, like a share's listing.
 const MAX_DIRECTORY: u64 = 4 << 20;
 const CHUNK: usize = 64 * 1024;
+/// The most bytes one [`Unpack::feed`] or [`Unpack::more`] hands on, so a
+/// small deflated record can't fill memory (#483).
+const FEED_MAX: usize = 4 << 20;
+/// The most entries a zip without zip64 records can list.
+const MAX_ENTRIES: usize = u16::MAX as usize;
 
 /// A stored zip of known files, written in order: for each entry its
 /// [`Self::local_header`], its bytes, its [`Self::descriptor`]; then
@@ -175,6 +180,10 @@ pub(super) struct Unpack {
     /// Where the central directory starts.
     directory: u64,
     inflated: Vec<u8>,
+    /// File bytes it may still unpack; `None`: any number.
+    room: Option<u64>,
+    /// Bytes handed on in this call.
+    emitted: usize,
 }
 
 #[derive(Default)]
@@ -214,17 +223,34 @@ fn too_big() -> CoreError {
 }
 
 impl Unpack {
-    /// Takes the zip's next bytes, adding what they complete to `out`.
-    pub(super) fn feed(&mut self, data: &[u8], out: &mut Vec<Piece>) -> Result<()> {
+    /// Unpacks no more than `room` bytes of files: past that it is an error,
+    /// found before the bytes are kept (#483).
+    pub(super) fn with_room(room: u64) -> Self {
+        Self {
+            room: Some(room),
+            ..Self::default()
+        }
+    }
+
+    /// Takes the zip's next bytes, adding what they complete to `out`, up to
+    /// about [`FEED_MAX`] bytes. `true`: more is ready, so call [`Self::more`]
+    /// before feeding again.
+    pub(super) fn feed(&mut self, data: &[u8], out: &mut Vec<Piece>) -> Result<bool> {
         self.buf.extend_from_slice(data);
-        while self.step(out)? {}
+        self.more(out)
+    }
+
+    /// Unpacks more of what was fed, as [`Self::feed`] does.
+    pub(super) fn more(&mut self, out: &mut Vec<Piece>) -> Result<bool> {
+        self.emitted = 0;
+        while self.emitted < FEED_MAX && self.step(out)? {}
         if !matches!(self.state, State::Directory) {
             self.buf.drain(..self.at);
             self.at = 0;
         } else if self.buf.len() - self.at > (MAX_DIRECTORY + 22 + 0xFFFF) as usize {
             return Err(damaged());
         }
-        Ok(())
+        Ok(self.emitted >= FEED_MAX)
     }
 
     /// Checks the zip ended where it should: after a central directory that
@@ -398,12 +424,14 @@ impl Unpack {
                 let took = (deflate.total_in() - before.0) as usize;
                 let made = (deflate.total_out() - before.1) as usize;
                 used += took;
-                emit(e, &self.inflated[..made], out)?;
+                emit(e, &self.inflated[..made], out, &mut self.room)?;
+                self.emitted += made;
                 if status == flate2::Status::StreamEnd {
                     ended = true;
                     break;
                 }
-                if took == 0 && made == 0 {
+                // Paused at FEED_MAX: the rest stays fed for the next call.
+                if (took == 0 && made == 0) || self.emitted >= FEED_MAX {
                     break;
                 }
             }
@@ -420,7 +448,7 @@ impl Unpack {
         }
         if let Some(left) = e.left {
             let n = avail.min(left as usize);
-            emit(e, &self.buf[self.at..self.at + n], out)?;
+            emit(e, &self.buf[self.at..self.at + n], out, &mut self.room)?;
             self.advance(n);
             e.left = Some(left - n as u64);
             e.compressed += n as u64;
@@ -433,12 +461,12 @@ impl Unpack {
             let Some(k) = b.windows(4).position(|w| w == DESCRIPTOR.to_le_bytes()) else {
                 // A signature may straddle the next bytes.
                 let n = b.len().saturating_sub(3);
-                emit(e, &b[..n], out)?;
+                emit(e, &b[..n], out, &mut self.room)?;
                 e.compressed += n as u64;
                 self.advance(n);
                 return Ok(false);
             };
-            emit(e, &b[..k], out)?;
+            emit(e, &b[..k], out, &mut self.room)?;
             e.compressed += k as u64;
             self.advance(k);
             let b = &self.buf[self.at..];
@@ -453,7 +481,7 @@ impl Unpack {
                 return Ok(true);
             }
             // Not the end: the signature's first byte is data.
-            emit(e, &b[..1], out)?;
+            emit(e, &b[..1], out, &mut self.room)?;
             e.compressed += 1;
             self.advance(1);
         }
@@ -476,15 +504,29 @@ impl Unpack {
         if !e.seen.name.ends_with('/') {
             out.push(Piece::End);
         }
+        if self.seen.len() >= MAX_ENTRIES {
+            return Err(too_big());
+        }
         self.seen.push(e.seen);
         Ok(State::Header)
     }
 }
 
-/// Hands on an entry's unpacked bytes. A folder holds none.
-fn emit(e: &mut Unpacking, data: &[u8], out: &mut Vec<Piece>) -> Result<()> {
+/// Hands on an entry's unpacked bytes, if they fit in `room`. A folder
+/// holds none.
+fn emit(
+    e: &mut Unpacking,
+    data: &[u8],
+    out: &mut Vec<Piece>,
+    room: &mut Option<u64>,
+) -> Result<()> {
     if data.is_empty() {
         return Ok(());
+    }
+    if let Some(room) = room {
+        *room = room.checked_sub(data.len() as u64).ok_or_else(|| {
+            CoreError::invalid("the folder holds something other than the sender offered")
+        })?;
     }
     e.size += data.len() as u64;
     if e.size > u64::from(u32::MAX) {
@@ -507,7 +549,10 @@ mod tests {
         let mut unpack = Unpack::default();
         let mut pieces = Vec::new();
         for part in zip.chunks(record) {
-            unpack.feed(part, &mut pieces)?;
+            let mut more = unpack.feed(part, &mut pieces)?;
+            while more {
+                more = unpack.more(&mut pieces)?;
+            }
         }
         unpack.finish()?;
         let (mut files, mut open) = (Vec::<(String, Vec<u8>)>::new(), false);
@@ -689,5 +734,41 @@ mod tests {
                 assert!(unpack(&zip, record).is_err(), "{case}, records of {record}");
             }
         }
+    }
+
+    fn bytes_in(pieces: &mut Vec<Piece>) -> usize {
+        (pieces.drain(..))
+            .map(|p| match p {
+                Piece::Bytes(b) => b.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// A zip bomb (a small deflated record of zeros) claiming few bytes fails
+    /// as soon as it inflates past them, and no call hands on much more than
+    /// [`FEED_MAX`] even when the claim is large (#483).
+    #[test]
+    fn a_zip_bomb_stops_at_its_budget() -> Result<()> {
+        let data = vec![0; 64 << 20];
+        let zip = deflated_zip(&data, data.len() as u32, 1, 0, false);
+        assert!(zip.len() < 1 << 20, "{}", zip.len());
+        let mut pieces = Vec::new();
+        let mut small = Unpack::with_room(100);
+        assert!(small.feed(&zip, &mut pieces).is_err());
+        assert!(bytes_in(&mut pieces) <= 100);
+        let mut big = Unpack::with_room(data.len() as u64);
+        let (mut calls, mut more) = (1, big.feed(&zip, &mut pieces)?);
+        loop {
+            let held = bytes_in(&mut pieces);
+            assert!(held <= FEED_MAX + CHUNK, "{held}");
+            if !more {
+                break;
+            }
+            more = big.more(&mut pieces)?;
+            calls += 1;
+        }
+        assert!(calls >= 16, "{calls}");
+        big.finish()
     }
 }

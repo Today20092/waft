@@ -98,9 +98,12 @@ pub(crate) struct LocalSend {
 
 impl LocalSend {
     /// Loads this device's LocalSend certificate, creating it the first time.
-    pub(crate) fn load(storage: &dyn Storage) -> Result<Self> {
+    pub(crate) fn load(
+        storage: &dyn Storage,
+        secrets: &dyn crate::platform::Platform,
+    ) -> Result<Self> {
         Ok(Self {
-            identity: tls::Identity::load(storage)?,
+            identity: tls::Identity::load(storage, secrets)?,
             enabled: watch::Sender::new(false),
             port: AtomicU16::new(0),
             session: Mutex::new(None),

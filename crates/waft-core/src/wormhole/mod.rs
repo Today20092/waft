@@ -48,6 +48,13 @@ const RELAY: &str = "transit.magic-wormhole.io:4001";
 /// How long a receive waits for the sender's side of the key exchange and its
 /// offer: a mistyped nameplate would otherwise wait for nobody.
 const OFFER_WAIT: Duration = Duration::from_secs(60);
+/// How long a send waits for the receiver to take or turn down its offer
+/// (#483): a receiver that says nothing would otherwise hold it for good.
+const ANSWER_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(10 * 60)
+};
 /// How often a receive tells Transfer it is still working while nothing
 /// arrives (connecting transit, unpacking a folder).
 const ALIVE_EVERY: Duration = Duration::from_secs(15);
@@ -110,7 +117,14 @@ pub(crate) fn parse_code(text: &str) -> Option<Result<Code>> {
     for (name, value) in crate::localsend::query(Some(query)) {
         match (name.as_str(), value.as_str()) {
             ("version", "0") | ("role", "follower") => {}
-            ("rendezvous", url) => mailbox = Some(format!("{}/v1", url.trim_end_matches('/'))),
+            ("rendezvous", url) if public_wss(url) => {
+                mailbox = Some(format!("{}/v1", url.trim_end_matches('/')));
+            }
+            ("rendezvous", _) => {
+                return Some(Err(CoreError::invalid(
+                    "this Wormhole link names a mailbox server Waft won't use",
+                )));
+            }
             ("role", "leader") => {
                 return Some(Err(CoreError::unimplemented(
                     "receiving a Wormhole code by sending",
@@ -120,6 +134,35 @@ pub(crate) fn parse_code(text: &str) -> Option<Result<Code>> {
         }
     }
     Some(Ok(Code { code, mailbox }))
+}
+
+/// Whether a link's mailbox server is reached over TLS and isn't this device
+/// or its LAN (#483): a link could otherwise point Waft at local services.
+fn public_wss(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("wss://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
+    };
+    let local = match host.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V4(ip)) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            let host = host.to_ascii_lowercase();
+            host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local")
+        }
+    };
+    !host.is_empty() && !local && !authority.contains('@')
 }
 
 /// `<number>-<word>[-<word>…]`.
@@ -313,8 +356,11 @@ async fn send_on(
         .await?;
     mailbox.send(&json!({ "offer": outgoing.offer() })).await?;
     let mut theirs = Hints::default();
+    let answered = tokio::time::Instant::now() + ANSWER_WAIT;
     loop {
-        let message = mailbox.read().await?;
+        let message = tokio::time::timeout_at(answered, mailbox.read())
+            .await
+            .map_err(|_| CoreError::network("the receiver didn't answer"))??;
         if message.get("error").is_some() {
             tracing::debug!(?message, "wormhole: the receiver turned it down");
             return Ok(false);
@@ -688,7 +734,7 @@ async fn unzip_from(
             Ok(())
         };
     let reading = async move {
-        let mut unpack = zip::Unpack::default();
+        let mut unpack = zip::Unpack::with_room(bytes);
         let (mut hash, mut got, mut pieces) = (Sha256::new(), 0u64, Vec::new());
         let (mut count, mut unpacked) = (0u64, 0u64);
         let mut current = None;
@@ -702,43 +748,50 @@ async fn unzip_from(
             let scaled =
                 (record.len() as u128 * u128::from(bytes) / u128::from(size.max(1))) as u64;
             push(to, Pushed::Bytes(scaled)).await?;
-            unpack.feed(&record, &mut pieces)?;
-            for piece in pieces.drain(..) {
-                match piece {
-                    zip::Piece::File(name) => {
-                        count += 1;
-                        if count > files {
-                            return Err(other());
+            // A record may unpack in several goes: no go holds much (#483).
+            let mut more = unpack.feed(&record, &mut pieces)?;
+            loop {
+                for piece in pieces.drain(..) {
+                    match piece {
+                        zip::Piece::File(name) => {
+                            count += 1;
+                            if count > files {
+                                return Err(other());
+                            }
+                            let name = format!("{folder}/{name}");
+                            if let Err(error) = safe_relative_path(&name) {
+                                tracing::warn!(%name, "wormhole: refused a path leaving the folder");
+                                return Err(error);
+                            }
+                            let (chunks, rx) = mpsc::channel(8);
+                            let (checked, go) = oneshot::channel();
+                            unpacked_tx
+                                .send((name, rx, go))
+                                .await
+                                .map_err(|_| stopped())?;
+                            current = Some((chunks, checked));
                         }
-                        let name = format!("{folder}/{name}");
-                        if let Err(error) = safe_relative_path(&name) {
-                            tracing::warn!(%name, "wormhole: refused a path leaving the folder");
-                            return Err(error);
+                        zip::Piece::Bytes(data) => {
+                            unpacked += data.len() as u64;
+                            if unpacked > bytes {
+                                return Err(other());
+                            }
+                            if let Some((chunks, _)) = &current {
+                                chunks.send(Ok(data)).await.map_err(|_| stopped())?;
+                            }
                         }
-                        let (chunks, rx) = mpsc::channel(8);
-                        let (checked, go) = oneshot::channel();
-                        unpacked_tx
-                            .send((name, rx, go))
-                            .await
-                            .map_err(|_| stopped())?;
-                        current = Some((chunks, checked));
-                    }
-                    zip::Piece::Bytes(data) => {
-                        unpacked += data.len() as u64;
-                        if unpacked > bytes {
-                            return Err(other());
-                        }
-                        if let Some((chunks, _)) = &current {
-                            chunks.send(Ok(data)).await.map_err(|_| stopped())?;
-                        }
-                    }
-                    zip::Piece::End => {
-                        if let Some((chunks, checked)) = current.take() {
-                            drop(chunks);
-                            let _ = checked.send(());
+                        zip::Piece::End => {
+                            if let Some((chunks, checked)) = current.take() {
+                                drop(chunks);
+                                let _ = checked.send(());
+                            }
                         }
                     }
                 }
+                if !more {
+                    break;
+                }
+                more = unpack.more(&mut pieces)?;
             }
         }
         unpack.finish()?;
@@ -858,9 +911,23 @@ mod tests {
             Some("4-hurricane-equipment")
         );
         let uri = "wormhole-transfer:4-hurricane-equipment?version=0\
-                   &rendezvous=ws%3A%2F%2Fexample.org%3A4000&role=follower";
+                   &rendezvous=wss%3A%2F%2Fexample.org%3A4000&role=follower";
         let parsed = parse_code(uri).unwrap().unwrap();
-        assert_eq!(parsed.mailbox.as_deref(), Some("ws://example.org:4000/v1"));
+        assert_eq!(parsed.mailbox.as_deref(), Some("wss://example.org:4000/v1"));
+        // Only a public server over TLS (#483).
+        for server in [
+            "ws://example.org:4000",
+            "wss://localhost:4000",
+            "wss://127.0.0.1",
+            "wss://192.168.1.2:4000",
+            "wss://[::1]:4000",
+            "wss://router.local",
+            "wss://user@example.org",
+            "http://example.org",
+        ] {
+            let uri = format!("wormhole-transfer:4-a?rendezvous={server}");
+            assert!(parse_code(&uri).unwrap().is_err(), "{server}");
+        }
         for not_a_code in [
             "",
             "7",

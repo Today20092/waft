@@ -102,17 +102,28 @@ impl Hints {
 }
 
 /// Whether a peer's hint names this device (loopback) or no address at all:
-/// dialing it would only reach local services, never the peer.
-// shortcut: a host name is checked only as `localhost`, not resolved; resolve
-// it first if a peer abuses names that point at loopback.
+/// dialing it would only reach local services, never the peer. A host name
+/// is checked again once resolved, by [`dial_direct`].
 fn is_self(host: &str) -> bool {
     match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        Ok(ip) => {
-            let ip = ip.to_canonical();
-            ip.is_loopback() || ip.is_unspecified()
-        }
+        Ok(ip) => is_self_ip(ip),
         Err(_) => host.eq_ignore_ascii_case("localhost"),
     }
+}
+
+fn is_self_ip(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+/// Dials a peer's direct hint at the addresses its name resolves to, never
+/// one of this device's own (#483): a name can point at loopback.
+async fn dial_direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
+        .await?
+        .filter(|a| !is_self_ip(a.ip()))
+        .collect();
+    TcpStream::connect(&addrs[..]).await
 }
 
 /// This side's listener, opened before its hints are sent.
@@ -238,7 +249,7 @@ pub(super) async fn connect(
     for (host, port) in theirs.direct.clone() {
         let (keys, tx) = (keys.clone(), tx.clone());
         tries.spawn(async move {
-            let Ok(stream) = TcpStream::connect((host.as_str(), port)).await else {
+            let Ok(stream) = dial_direct(&host, port).await else {
                 return;
             };
             let _ = stream.set_nodelay(true);

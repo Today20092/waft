@@ -1,5 +1,6 @@
 //! Accepts `waft/control/1` connections and hands each request to its module.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -8,8 +9,35 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use crate::Inner;
 use crate::wire::{self, HeldOutcome, Reply, Request};
 
+/// The most connections open at once from devices that aren't contacts
+/// (#483); contacts and my devices are never turned away.
+const MAX_STRANGERS: usize = 32;
+
 #[derive(Clone)]
-pub(crate) struct Control(pub(crate) Weak<Inner>);
+pub(crate) struct Control(Weak<Inner>, Arc<AtomicUsize>);
+
+impl Control {
+    pub(crate) fn new(inner: Weak<Inner>) -> Self {
+        Self(inner, Arc::default())
+    }
+}
+
+/// A place among the connections from strangers; freed when dropped.
+struct Stranger(Arc<AtomicUsize>);
+
+impl Stranger {
+    fn take(open: &Arc<AtomicUsize>) -> Option<Self> {
+        let slot = Self(open.clone());
+        // Dropping it gives the place back when there was none.
+        (open.fetch_add(1, Ordering::SeqCst) < MAX_STRANGERS).then_some(slot)
+    }
+}
+
+impl Drop for Stranger {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 impl std::fmt::Debug for Control {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -19,6 +47,18 @@ impl std::fmt::Debug for Control {
 
 impl ProtocolHandler for Control {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        let id = crate::ContactId(conn.remote_id().to_string());
+        let known = (self.0.upgrade()).is_some_and(|inner| inner.contacts.get(&id).is_some());
+        let _stranger = match known {
+            true => None,
+            false => match Stranger::take(&self.1) {
+                Some(slot) => Some(slot),
+                None => {
+                    conn.close(0u32.into(), b"busy");
+                    return Ok(());
+                }
+            },
+        };
         serve(self.0.clone(), conn).await;
         Ok(())
     }
@@ -102,5 +142,22 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
         Request::Locate => {
             let _ = wire::write(&mut send, &Reply::Refused).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Strangers' connections are capped, and a closed one frees its place.
+    #[test]
+    fn strangers_connections_are_capped() {
+        let open = Arc::default();
+        let slots: Vec<_> = (0..MAX_STRANGERS)
+            .map(|_| Stranger::take(&open).unwrap())
+            .collect();
+        assert!(Stranger::take(&open).is_none());
+        drop(slots);
+        assert!(Stranger::take(&open).is_some());
     }
 }

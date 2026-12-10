@@ -3523,7 +3523,7 @@ async fn a_device_in_the_middle_of_a_nearby_pairing_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_wrong_code_fails_and_uses_up_the_invite() {
+async fn a_wrong_code_fails_and_leaves_the_invite_open() {
     let mut a = Device::start("Alpha").await;
     let b = Device::start("Bravo").await;
     let invite = a.core.create_invite_link().await.unwrap();
@@ -3537,14 +3537,14 @@ async fn a_wrong_code_fails_and_uses_up_the_invite() {
     assert!(error.contains("verify"), "{error}");
     assert!(asked.is_empty(), "{asked:?}");
 
-    // One try per invite: the right code and the link are dead too.
-    let code = invite.code.replace('-', "");
-    let addr = a.core.inner.node.endpoint.addr();
-    let right = b.core.inner.pair_with(addr, Some(code), Flow::Code);
-    let (joined, asked) = with_a_willing_host(&mut a, right).await;
-    assert!(joined.is_err() && asked.is_empty(), "{joined:?}");
-    assert!(b.core.pair_by_link(&invite.url).await.is_err());
-    assert!(a.core.contacts().is_empty() && b.core.contacts().is_empty());
+    // A guess that can't prove the secret doesn't burn the invite (#483):
+    // its link still pairs, once.
+    let (joined, _) = with_a_willing_host(&mut a, b.core.pair_by_link(&invite.url)).await;
+    joined.unwrap();
+    assert_eq!(a.core.contacts().len(), 1);
+    let c = Device::start("Charlie").await;
+    assert!(c.core.pair_by_link(&invite.url).await.is_err(), "used once");
+    c.core.shutdown().await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -7131,7 +7131,7 @@ async fn a_holder_refuses_strangers_switched_off_groups_and_sends_that_dont_fit(
             "old".into(),
             "x".into(),
             "y".into(),
-            limit,
+            limit - crate::held::OVERHEAD,
             HeldFor::Contacts,
             7,
             limit,
@@ -7427,7 +7427,7 @@ async fn a_holder_copies_once_and_skips_a_full_holder() {
             "filler".into(),
             "x".into(),
             "y".into(),
-            limit,
+            limit - crate::held::OVERHEAD,
             HeldFor::Contacts,
             7,
             limit,
@@ -7680,14 +7680,126 @@ async fn a_lost_done_reply_still_holds_and_delivers_once() {
 async fn a_recipient_takes_a_held_send_once() {
     let a = Device::start("Alpha").await;
     let held = &a.core.inner.held;
-    assert_eq!(held.begin_receiving("root"), None);
-    assert_eq!(held.begin_receiving("root"), Some(false));
-    held.end_receiving("root", true);
-    assert_eq!(held.begin_receiving("root"), Some(true));
-    assert_eq!(held.begin_receiving("other"), None);
-    held.end_receiving("other", false);
-    assert_eq!(held.begin_receiving("other"), None);
+    assert_eq!(held.begin_receiving("root", "me", true), None);
+    assert_eq!(held.begin_receiving("root", "me", true), Some(false));
+    held.end_receiving("root", Some("me"));
+    assert_eq!(held.begin_receiving("root", "me", true), Some(true));
+    // Kept by root and device: never "done" (and a receipt) for another (#483).
+    assert_eq!(held.begin_receiving("root", "other-device", false), None);
+    held.end_receiving("root", None);
+    assert_eq!(held.begin_receiving("other", "me", true), None);
+    held.end_receiving("other", None);
+    assert_eq!(held.begin_receiving("other", "me", true), None);
     a.core.shutdown().await;
+}
+
+/// A peer that takes a fetch's request and then sends nothing, while QUIC
+/// keeps the connection open, fails the fetch once it stalls (#483).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_from_a_silent_peer_times_out() {
+    let a = Device::start("Alpha").await;
+    let fake = raw_endpoint(vec![iroh_blobs::ALPN.to_vec()]).await;
+    let listener = fake.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            tokio::spawn(async move {
+                let conn = incoming.await.unwrap();
+                while let Ok(_streams) = conn.accept_bi().await {
+                    std::future::pending::<()>().await;
+                }
+            });
+        }
+    });
+    let inner = &a.core.inner;
+    let conn = inner
+        .blob_conn(Some((fake.id(), fake.addr())))
+        .await
+        .unwrap();
+    let root = iroh_blobs::Hash::new(b"never sent");
+    let fetch = inner.fetch_files(&inner.node.inbox, &conn, root);
+    // Tests stall after 5 s.
+    let ended = tokio::time::timeout(Duration::from_secs(20), fetch).await;
+    let error = ended.expect("it hung on").unwrap_err();
+    assert!(error.to_string().contains("stopped sending"), "{error}");
+    a.core.shutdown().await;
+}
+
+/// Receives under way hold their room: two can't each count the same free
+/// space, and it is free again once one ends (#483).
+#[tokio::test(flavor = "multi_thread")]
+async fn receives_together_hold_their_room() {
+    let a = Device::start("Alpha").await;
+    let inner = &a.core.inner;
+    let sink = ReceiveSink::Directory {
+        path: a.data_dir().to_string_lossy().into_owned(),
+    };
+    let free = transfer::free_space(a.data_dir()).expect("a disk with free space");
+    let most = free / 10 * 6;
+    let first = inner.check_room(&sink, most).unwrap();
+    assert!(inner.check_room(&sink, most).is_err());
+    drop(first);
+    drop(inner.check_room(&sink, most).unwrap());
+    a.core.shutdown().await;
+}
+
+/// A held offer from anyone but a contact's sealed send, for a root this
+/// device received or not, hears "refused": no signed receipt, and nothing
+/// marked as being received (#483).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_held_offer_gets_no_receipt_and_locks_nothing() {
+    let (a, b) = paired().await;
+    let stranger = Device::start("Mallory").await;
+    let (a_id, a_peer) = (a.id(), net::parse_id(&a.id().0).unwrap());
+    let got = b
+        .core
+        .inner
+        .import(&[b.file("got.txt", b"got")])
+        .await
+        .unwrap();
+    let not_yet = b
+        .core
+        .inner
+        .import(&[b.file("new.txt", b"new")])
+        .await
+        .unwrap();
+    let got_root = got.root.to_string();
+    a.core.inner.held.end_receiving(&got_root, Some(&a_id.0));
+    for (from, root, for_device) in [
+        (&stranger, &got_root, None),
+        (&stranger, &got_root, Some(stranger.id().0)),
+        (&b, &got_root, None),
+        (&b, &got_root, Some(b.id().0)),
+        (&stranger, &not_yet.root.to_string(), None),
+        (&b, &not_yet.root.to_string(), None),
+    ] {
+        let conn = from.core.inner.control_conn(a_peer).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let offer = wire::Request::Offer(wire::OfferMsg {
+            transfer: TransferId::random(),
+            items: Vec::new(),
+            root: root.clone(),
+            addr: from.core.inner.node.endpoint.addr(),
+            profile: None,
+            sealed: None,
+            held: true,
+            for_device,
+            drop_folder: None,
+            request: None,
+            person: false,
+            receipt: true,
+        });
+        wire::write(&mut send, &offer).await.unwrap();
+        let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();
+        assert!(matches!(reply, wire::Reply::Refused), "{reply:?}");
+    }
+    let held = &a.core.inner.held;
+    assert_eq!(
+        held.begin_receiving(&not_yet.root.to_string(), &a_id.0, true),
+        None
+    );
+    for d in [a, b, stranger] {
+        d.core.shutdown().await;
+    }
 }
 
 /// A contact's desktop keeps the only copy, even when another would take one.
@@ -7805,7 +7917,7 @@ async fn a_full_second_holder_just_skips() {
                     "filler".into(),
                     "x".into(),
                     "y".into(),
-                    limit,
+                    limit - crate::held::OVERHEAD,
                     HeldFor::MyDevices,
                     7,
                     limit,
@@ -8010,7 +8122,14 @@ async fn a_busy_target_is_waited_for_not_routed_around() {
     let (mut laptop, offer) = take_it_here_waiting(laptop).await;
     let mut phone = phone.restart().await;
     // As if another holder's offer of the same send were under way there.
-    assert_eq!(phone.core.inner.held.begin_receiving(&root), None);
+    assert_eq!(
+        phone
+            .core
+            .inner
+            .held
+            .begin_receiving(&root, &phone_id.0, true),
+        None
+    );
     laptop
         .until(|core| core.questions().offers.iter().all(|o| o.id != offer.id))
         .await;
@@ -8018,7 +8137,7 @@ async fn a_busy_target_is_waited_for_not_routed_around() {
     assert!(late.to_string().contains("taken or withdrawn"), "{late}");
     let again = tokio::time::timeout(Duration::from_secs(4), laptop.offered()).await;
     assert!(again.is_err(), "the laptop was asked again: {again:?}");
-    phone.core.inner.held.end_receiving(&root, false);
+    phone.core.inner.held.end_receiving(&root, None);
     let to_phone = phone.offered().await;
     phone.core.respond_to_offer(&to_phone.id, true).unwrap();
     assert_eq!(
@@ -9723,7 +9842,7 @@ async fn a_desktop_turning_holding_on_takes_a_waiting_send_at_once() {
             "filler".into(),
             "x".into(),
             "y".into(),
-            limit,
+            limit - crate::held::OVERHEAD,
             HeldFor::Contacts,
             7,
             limit,

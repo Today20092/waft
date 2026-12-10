@@ -306,6 +306,27 @@ async fn a_dropped_offer_is_turned_down() {
     .await;
 }
 
+/// A receiver that takes the code but never answers the offer doesn't hold
+/// the send for good: it fails once the answer wait passes (#483).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_receiver_times_out() {
+    let servers = servers().await;
+    let mut a = device("A", &servers).await;
+    let item = a.file("waiting.txt", b"anyone?");
+    let (sent, code) = send_by_code(&mut a, vec![item]).await;
+    let receiver = super::Wormhole::new();
+    receiver.use_servers(servers);
+    let code = super::Code {
+        code,
+        mailbox: None,
+    };
+    let _silent = receiver.receive(code).await.unwrap();
+    assert!(matches!(
+        a.finished(&sent).await,
+        TransferOutcome::Failed { .. }
+    ));
+}
+
 /// A send cancelled while it waits for someone to type the code frees its
 /// nameplate and closes its mailbox.
 #[tokio::test(flavor = "multi_thread")]
