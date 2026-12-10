@@ -1,0 +1,228 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FILES_GONE } from '@/components/sections/HandToHolder'
+import type { WaftClient } from '@/core/client'
+import { CoreProvider } from '@/core/react'
+import { waitingSends } from '@/hooks/useActivity'
+import { WaitingToSend } from './WaitingToSend'
+
+const contact = (id: string, more: object = {}) => ({
+	id,
+	name: id,
+	kind: 'person',
+	blocked: false,
+	pairedAtMs: 0,
+	online: false,
+	devices: [],
+	...more,
+})
+const entry = (id: string, state: object, more: object = {}) => ({
+	id,
+	contact: 'Sara',
+	items: [{ name: `${id}.txt`, size: 1 }],
+	createdAtMs: 0,
+	state,
+	note: null,
+	wake: 'none',
+	...more,
+})
+
+async function waiting(
+	entries: object[],
+	contacts: object[] = [],
+	at = '/history'
+) {
+	const client = {
+		onEvent: () => () => {},
+		listOutbox: async () => entries,
+		listContacts: async () =>
+			contacts.some((c) => (c as { id: string }).id === 'Sara')
+				? contacts
+				: [contact('Sara'), ...contacts],
+		getSettings: async () => ({}),
+		cancelOutbox: vi.fn(async () => {}),
+		keepOutbox: vi.fn(async () => {}),
+		handToHolder: vi.fn(async () => {}),
+	}
+	render(
+		<MemoryRouter initialEntries={[at]}>
+			<CoreProvider client={client as unknown as WaftClient}>
+				<WaitingToSend />
+			</CoreProvider>
+		</MemoryRouter>
+	)
+	await act(async () => {})
+	return client
+}
+
+describe("History's Waiting to send", () => {
+	afterEach(cleanup)
+	const desk = contact('Desktop', { kind: 'myDevice', holds: true })
+	const held = (copies: object[] = []) => ({
+		kind: 'held',
+		holder: 'Desktop',
+		holderName: 'Desktop',
+		root: 'r',
+		copies,
+	})
+
+	it('shows nothing while nothing waits', async () => {
+		await waiting([])
+		expect(
+			screen.queryByRole('heading', { name: 'Waiting to send' })
+		).toBeNull()
+	})
+
+	it('comes into view when opened from an old /outbox link', async () => {
+		const scroll = vi.fn()
+		Element.prototype.scrollIntoView = scroll
+		await waiting([entry('a', { kind: 'queued' })], [], '/history#waiting')
+		expect(scroll).toHaveBeenCalledTimes(1)
+	})
+
+	it('shows a waking send with its title and who it is for', async () => {
+		await waiting([entry('a', { kind: 'queued' }, { wake: 'waking' })])
+		expect(
+			screen.getByRole('heading', { name: 'Waiting to send' })
+		).toBeTruthy()
+		expect(screen.getByText('a.txt')).toBeTruthy()
+		expect(screen.getByText('Waking Sara’s phone…')).toBeTruthy()
+	})
+
+	it('shows how far a copy to my desktop has got', async () => {
+		await waiting(
+			[
+				entry('a', {
+					kind: 'copying',
+					holder: 'Desktop',
+					holderName: 'Desktop',
+					done: 42,
+					total: 100,
+				}),
+			],
+			[desk]
+		)
+		expect(screen.getByText('Copying to Desktop… 42%')).toBeTruthy()
+		expect(screen.getByLabelText('Sara: 42%')).toBeTruthy()
+	})
+
+	it('names the holder of a held send', async () => {
+		await waiting([entry('a', held())], [desk])
+		expect(
+			screen.getByText('Held on Desktop · you can close Waft')
+		).toBeTruthy()
+	})
+
+	it('names both of my holders when a second keeps a copy', async () => {
+		await waiting(
+			[entry('a', held([{ holder: 'Laptop', holderName: 'Laptop' }]))],
+			[desk]
+		)
+		expect(
+			screen.getByText('Held on Desktop and Laptop · you can close Waft')
+		).toBeTruthy()
+		fireEvent.click(screen.getByText('a.txt'))
+		expect(
+			screen.getByText(
+				"Sara hasn't got it yet. Discard and Desktop and Laptop delete their copies, also if they're offline now."
+			)
+		).toBeTruthy()
+	})
+
+	it('says what the core noted about a send my desktop holds', async () => {
+		const note = 'Held on Desktop · Desktop keeps waking Sara'
+		await waiting([entry('a', held(), { note })], [desk])
+		expect(screen.getByText(note)).toBeTruthy()
+	})
+
+	it('offers Keep trying on a send that waited a week', async () => {
+		const client = await waiting([entry('a', { kind: 'stale' })])
+		expect(screen.getByText('Waited a week. Still send?')).toBeTruthy()
+		fireEvent.click(screen.getByRole('button', { name: 'Keep trying' }))
+		expect(client.keepOutbox).toHaveBeenCalledWith('a')
+	})
+
+	it('says the files are gone, and offers no try that cannot work', async () => {
+		await waiting([entry('a', { kind: 'stale' }, { note: FILES_GONE })])
+		expect(screen.queryByRole('button', { name: 'Keep trying' })).toBeNull()
+		fireEvent.click(screen.getByText(FILES_GONE))
+		expect(screen.queryByRole('button', { name: 'Keep trying' })).toBeNull()
+		expect(
+			screen.getByText(/send the files again from where they are now/)
+		).toBeTruthy()
+	})
+
+	it('discards a send from its sheet, saying what that does first', async () => {
+		const client = await waiting([entry('a', { kind: 'queued' })])
+		fireEvent.click(screen.getByText('a.txt'))
+		expect(
+			screen.getByText("Sara hasn't got it yet. Discard and it won't be sent.")
+		).toBeTruthy()
+		fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+		expect(client.cancelOutbox).toHaveBeenCalledWith('a')
+	})
+
+	it('hands a queued send to my desktop from its card', async () => {
+		const online = { ...desk, online: true }
+		const client = await waiting([entry('a', { kind: 'queued' })], [online])
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Hand the send for Sara to Desktop' })
+		)
+		expect(client.handToHolder).toHaveBeenCalledWith({
+			kind: 'queued',
+			id: 'a',
+		})
+	})
+
+	it('leaves out a copy kept beside a direct offer', async () => {
+		await waiting([
+			entry('beside', held(), { alongside: 't1' }),
+			entry('queued', { kind: 'queued' }),
+		])
+		expect(screen.queryByText('beside.txt')).toBeNull()
+		expect(screen.getByText('queued.txt')).toBeTruthy()
+	})
+
+	it('shows no section when only a copy beside a direct offer waits', async () => {
+		await waiting([entry('beside', held(), { alongside: 't1' })])
+		expect(
+			screen.queryByRole('heading', { name: 'Waiting to send' })
+		).toBeNull()
+	})
+
+	it('counts no copy kept beside a direct offer', () => {
+		const sends = [
+			entry('beside', held(), { alongside: 't1' }),
+			entry('queued', { kind: 'queued' }),
+		] as unknown as Parameters<typeof waitingSends>[0]
+		expect(waitingSends(sends).map((s) => s.id)).toEqual(['queued'])
+	})
+
+	// Sara's phone and her other device, each listing the other.
+	const pair = (holds: boolean) => [
+		contact('Sara', {
+			deviceKind: 'phone',
+			devices: [{ id: 'PC', name: 'PC', deviceKind: 'computer', holds }],
+		}),
+		contact('PC', {
+			holds,
+			devices: [
+				{ id: 'Sara', name: 'Sara', deviceKind: 'phone', holds: false },
+			],
+		}),
+	]
+	const unanswered = [entry('a', { kind: 'queued' }, { wake: 'noAnswer' })]
+
+	it('with another device to go to, says so instead of warning', async () => {
+		await waiting(unanswered, pair(false))
+		expect(
+			screen.getByText(/Sends to the first of Sara’s devices that comes online/)
+		).toBeTruthy()
+	})
+
+	it('does not count a device that only holds for her as one to go to', async () => {
+		await waiting(unanswered, pair(true))
+		expect(screen.getByText(/Sara’s phone didn’t answer/)).toBeTruthy()
+	})
+})

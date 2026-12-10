@@ -1,4 +1,3 @@
-import { CaretRightIcon } from '@phosphor-icons/react'
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
@@ -9,6 +8,7 @@ import {
 } from '@/components/sections/HistoryList'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { StatusNotice } from '@/components/sections/StatusNotice'
+import { WaitingToSend } from '@/components/sections/WaitingToSend'
 import { useSenderContext } from '@/components/sender/SenderProvider'
 import { Button } from '@/components/ui/button'
 import {
@@ -33,6 +33,7 @@ import {
 	useOutbox,
 	useTransfers,
 } from '@/core'
+import { waitingSends } from '@/hooks/useActivity'
 import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import { itemsTitle, percent, pickId, routeLabel, toFace } from '@/lib/format'
@@ -133,8 +134,7 @@ export function HistoryPage() {
 	const client = useClient()
 	const navigate = useNavigate()
 	const outbox = useOutbox().data
-	// A standby copy beside a direct offer isn't waiting to send (ADR 0013).
-	const waiting = outbox?.filter((e) => !e.alongside).length ?? 0
+	const waiting = waitingSends(outbox).length
 	// Outbox entries a Send again queued that the list has shown: once one
 	// leaves, its own History row takes over. Seen first, as the list can lag.
 	const seenQueued = useRef(new Set<string>())
@@ -264,17 +264,6 @@ export function HistoryPage() {
 
 	return (
 		<ScreenShell title={t('history.title')} nav="history">
-			{/* The Outbox ("Held on…") has no tab; it opens from here while it has sends. */}
-			{waiting > 0 && (
-				<Button
-					variant="outline"
-					className="justify-between"
-					onClick={() => navigate('/outbox')}
-				>
-					{t('history.waiting', { count: waiting })}
-					<CaretRightIcon aria-hidden />
-				</Button>
-			)}
 			{error && (
 				<StatusNotice tone="error" title={t('history.loadFailed')}>
 					{error}
@@ -312,7 +301,10 @@ export function HistoryPage() {
 					))}
 				</section>
 			)}
-			{records && groups.length === 0 && running.length === 0 ? (
+			{/* The Outbox has no tab (ADR 0014): its sends wait here, below what's
+			    running. "Holding for others" (issue 448) goes right after it, on desktops. */}
+			<WaitingToSend />
+			{records && groups.length === 0 && running.length === 0 && !waiting ? (
 				<StatusNotice tone="info" title={t('history.empty.title')}>
 					{t('history.empty.description')}
 				</StatusNotice>

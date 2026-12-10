@@ -61,6 +61,7 @@ async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
 		listNearby: async () => [],
 		listOutbox: async () => [],
 		listTransfers: async () => [],
+		getSettings: async () => ({}),
 		...shell,
 	} as unknown as WaftClient
 	render(
@@ -109,6 +110,30 @@ describe('History rows', () => {
 		expect(status('same.txt')).toMatch(/Already on this device/)
 		// Each status is its own row's.
 		expect(status('held-yes.txt')).not.toMatch(/Failed|Declined|Expired/)
+	})
+
+	it('shows sends waiting to go above past days, without leaving History', async () => {
+		await showing([row('old', { kind: 'completed' })], {
+			listOutbox: async () => [
+				{
+					id: 'o1',
+					contact: 'ana',
+					items: [{ name: 'later.txt', size: 1 }],
+					createdAtMs: 0,
+					state: { kind: 'queued' },
+					note: null,
+					wake: 'none',
+				},
+			],
+		} as Partial<WaftClient>)
+		const waiting = screen.getByRole('region', { name: 'Waiting to send' })
+		expect(waiting.textContent).toMatch(
+			/later\.txt.*Sends when Ana is back online/
+		)
+		expect(
+			waiting.compareDocumentPosition(screen.getByText('old.txt')) &
+				Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy()
 	})
 
 	it("sends again to the core's default, named on the row", async () => {

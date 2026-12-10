@@ -218,17 +218,14 @@ export const en = {
 	'history.status.expired': 'Link expired',
 	'history.status.delivered': 'Delivered',
 	'history.status.deliveredUnverified': 'Delivered, the holder says',
-	'history.waiting': 'Waiting to send · {count}',
+	'history.waiting': 'Waiting to send',
+	'nav.count': '{label}, {count} waiting',
 	'history.status.heldExpired': 'Expired: not delivered',
 	'history.sendAgain': 'Send again',
 	'history.copyText': 'Copy text',
 	'history.showInFolder': 'Show in folder',
 
 	// Outbox
-	'outboxScreen.title': 'Outbox',
-	'outboxScreen.emptyTitle': 'Nothing waiting',
-	'outboxScreen.emptyBody':
-		'Sends to contacts who are offline wait here and go out when they come online.',
 	'outboxScreen.waitingOnline': 'Waiting for them to come online',
 	'outboxScreen.waking': 'Waking {name}’s {device}…',
 	'outboxScreen.wakingAny': 'Waking {name}’s devices…',
@@ -256,6 +253,8 @@ export const en = {
 		"{name} hasn't got it yet. Discard and it won't be sent.",
 	'outboxScreen.discardHeld':
 		"{name} hasn't got it yet. Discard and {holder} deletes its copy, also if it's offline now.",
+	'outboxScreen.discardHeldTwice':
+		"{name} hasn't got it yet. Discard and {holder} and {other} delete their copies, also if they're offline now.",
 	'outboxScreen.discardSending': 'It is sending now. Discard stops it.',
 	'outboxScreen.discardCopying':
 		"{name} hasn't got it yet. Discard stops copying it to {holder}.",

@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { ScreenShell } from '@/components/layouts/ScreenShell'
-import { ContactList, type ContactRow } from '@/components/sections/ContactList'
+import { useCallback, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { TextShimmer } from '@/components/motion/text-shimmer'
+import { ContactFace } from '@/components/sections/ContactFace'
 import { reachOf } from '@/components/sections/devicesMap.logic'
 import {
 	FILES_GONE,
@@ -31,9 +31,11 @@ import {
 	useOutbox,
 	useSettings,
 } from '@/core'
+import { waitingSends } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
-import { toFace } from '@/lib/format'
+import { percent, toFace } from '@/lib/format'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
+import { cn } from '@/lib/utils'
 
 const SUGGESTED = 'waft.holdingSuggested'
 const suggested = () => {
@@ -44,20 +46,37 @@ const suggested = () => {
 	}
 }
 
+type Tone = 'muted' | 'warning'
+const toneText = {
+	muted: 'text-muted-foreground',
+	warning: 'text-warning-foreground',
+} satisfies Record<Tone, string>
+
+/** `/outbox` lands here: History scrolled to this section. */
+export const WAITING_ID = 'waiting'
+
 /**
- * Sends waiting for a contact to come online. The core delivers them by itself
- * once the contact is reachable; here they can only be watched or discarded.
+ * History's "Waiting to send": sends waiting for a contact to come online.
+ * The core delivers them by itself once the contact is reachable; here they
+ * can be watched, handed to my desktop, tried again or discarded.
  */
-export function OutboxPage() {
+export function WaitingToSend() {
 	const { t } = useTranslation()
 	const client = useClient()
-	// A standby copy beside a direct offer belongs to the Sending screen (ADR 0013).
-	const sends = (useOutbox().data ?? []).filter((s) => !s.alongside)
+	const sends = waitingSends(useOutbox().data)
 	const devices = useContacts().data ?? []
 	const [openId, setOpenId] = useState<string | null>(null)
 	const settings = useSettings().data
 	const navigate = useNavigate()
+	const { hash } = useLocation()
 	const [dismissed, setDismissed] = useState(suggested)
+	// Opened from /outbox: bring the section into view once it first appears.
+	const scrollHere = useCallback(
+		(el: HTMLElement | null) => {
+			if (el && hash === `#${WAITING_ID}`) el.scrollIntoView({ block: 'start' })
+		},
+		[hash]
+	)
 	// Once: a send waits undelivered, no desktop of mine holds yet, and this
 	// desktop can (decision 2). Phones and the browser have no holding settings.
 	const thisDesktopIdle =
@@ -91,7 +110,7 @@ export function OutboxPage() {
 		holder && send.state.kind === 'queued' && holder.id !== send.contact
 			? holder
 			: undefined
-	const statusOf = (send: OutboxEntry): [string, ContactRow['tone']] => {
+	const statusOf = (send: OutboxEntry): [string, Tone] => {
 		const device = deviceOf(send)
 		const handing =
 			handOverStatus(send, devices, t) ??
@@ -120,7 +139,7 @@ export function OutboxPage() {
 			devices.filter((d) => !d.blocked),
 			send.contact
 		)
-	/** A person's row names how many devices it may go to, not the one picked. */
+	/** A person's card names how many devices it may go to, not the one picked. */
 	const faceOf = (d: Contact, send: OutboxEntry) => {
 		const count = deviceCount(send)
 		return count > 1
@@ -155,10 +174,11 @@ export function OutboxPage() {
 			})
 		if (filesGone(send)) return t('outboxScreen.discardGone')
 		if (send.state.kind === 'held') {
-			const holder = send.state.copies[0]
-				? `${send.state.holderName}, ${send.state.copies[0].holderName}`
-				: send.state.holderName
-			return t('outboxScreen.discardHeld', { name, holder })
+			const holder = send.state.holderName
+			const other = send.state.copies?.[0]?.holderName
+			return other
+				? t('outboxScreen.discardHeldTwice', { name, holder, other })
+				: t('outboxScreen.discardHeld', { name, holder })
 		}
 		return t('outboxScreen.discardWaiting', { name })
 	}
@@ -166,9 +186,47 @@ export function OutboxPage() {
 		close()
 		client.keepOutbox(send.id).catch(fail)
 	}
+	const canKeep = (send: OutboxEntry) =>
+		send.state.kind === 'stale' && !filesGone(send)
+	/** The card's one action, beside it: hand it over, or try again. */
+	const actionOf = (send: OutboxEntry) => {
+		const to = handable(send)
+		if (to)
+			return (
+				<HandButton
+					holder={to}
+					sends={[{ kind: 'queued', id: send.id }]}
+					names={[deviceOf(send)?.name ?? '']}
+				/>
+			)
+		if (canKeep(send))
+			return (
+				<Button
+					size="sm"
+					variant="outline"
+					className="rounded-full"
+					onClick={() => keep(send)}
+				>
+					{t('outboxScreen.keepTrying')}
+				</Button>
+			)
+		return undefined
+	}
 
+	if (sends.length === 0) return null
 	return (
-		<ScreenShell title={t('outboxScreen.title')} back>
+		<section
+			id={WAITING_ID}
+			ref={scrollHere}
+			aria-labelledby="waiting-title"
+			className="flex scroll-mt-4 flex-col gap-3"
+		>
+			<h2
+				id="waiting-title"
+				className="px-1 font-medium text-muted-foreground text-xs"
+			>
+				{t('history.waiting')}
+			</h2>
 			{suggest && (
 				<StatusNotice tone="info" title={t('outboxScreen.suggestTitle')}>
 					<div className="flex flex-col gap-2">
@@ -190,35 +248,58 @@ export function OutboxPage() {
 					</div>
 				</StatusNotice>
 			)}
-			{sends.length === 0 ? (
-				<StatusNotice tone="info" title={t('outboxScreen.emptyTitle')}>
-					{t('outboxScreen.emptyBody')}
-				</StatusNotice>
-			) : (
-				<ContactList
-					rows={sends.map((send) => {
-						const [status, tone] = statusOf(send)
-						const d = deviceOf(send)
-						const to = handable(send)
-						return {
-							trailing: to && (
-								<HandButton
-									holder={to}
-									sends={[{ kind: 'queued', id: send.id }]}
-									names={[d?.name ?? '']}
+			<ul className="flex flex-col gap-3">
+				{sends.map((send) => {
+					const [status, tone] = statusOf(send)
+					const d = deviceOf(send)
+					const contact = d
+						? faceOf(d, send)
+						: { name: t('sender.unfinished.noDevice') }
+					const state = send.state
+					const action = actionOf(send)
+					return (
+						<li
+							key={send.id}
+							className="flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-2"
+						>
+							{/* The card opens its sheet; its action sits beside it, never inside. */}
+							<button
+								type="button"
+								onClick={() => setOpenId(send.id)}
+								className="flex min-w-0 grow basis-56 items-center gap-3 rounded-2xl p-1 text-left transition-colors hover:bg-muted active:bg-muted"
+							>
+								<ContactFace
+									contact={contact}
+									size={44}
+									showLabel={false}
+									progress={
+										state.kind === 'copying'
+											? percent(state.done, state.total)
+											: undefined
+									}
 								/>
-							),
-							id: send.id,
-							contact: d
-								? faceOf(d, send)
-								: { name: t('sender.unfinished.noDevice') },
-							status: `${what(send)} · ${status}`,
-							tone,
-							onClick: () => setOpenId(send.id),
-						}
-					})}
-				/>
-			)}
+								<span className="min-w-0 flex-1">
+									<span className="block truncate font-medium text-sm">
+										{what(send)}
+									</span>
+									<span className="block truncate text-muted-foreground text-xs">
+										{contact.name}
+										{contact.device && ` · ${contact.device}`}
+									</span>
+									<span className={cn('mt-0.5 block text-xs', toneText[tone])}>
+										{send.wake === 'waking' && state.kind === 'queued' ? (
+											<TextShimmer as="span">{status}</TextShimmer>
+										) : (
+											status
+										)}
+									</span>
+								</span>
+							</button>
+							{action && <div className="ms-auto shrink-0 pe-1">{action}</div>}
+						</li>
+					)
+				})}
+			</ul>
 
 			<Drawer open={!!open} onOpenChange={(o) => !o && close()}>
 				<DrawerPopup showBar>
@@ -234,14 +315,17 @@ export function OutboxPage() {
 									})}
 								</DrawerDescription>
 							</DrawerHeader>
-							<p className="m-0 px-6 text-muted-foreground text-sm">
-								{handable(open)
-									? t('handOver.hint', {
+							<div className="flex flex-col gap-2 px-6 pb-4 text-muted-foreground text-sm *:m-0">
+								{handable(open) && (
+									<p>
+										{t('handOver.hint', {
 											holder: holder?.name ?? '',
 											name: deviceOf(open)?.name ?? '',
-										})
-									: discardHint(open)}
-							</p>
+										})}
+									</p>
+								)}
+								<p>{discardHint(open)}</p>
+							</div>
 							<DrawerFooter className="*:rounded-full">
 								{holder && handable(open) && (
 									<HandButton
@@ -251,7 +335,7 @@ export function OutboxPage() {
 										size="lg"
 									/>
 								)}
-								{open.state.kind === 'stale' && !filesGone(open) && (
+								{canKeep(open) && (
 									<Button size="lg" onClick={() => keep(open)}>
 										{t('outboxScreen.keepTrying')}
 									</Button>
@@ -268,6 +352,6 @@ export function OutboxPage() {
 					)}
 				</DrawerPopup>
 			</Drawer>
-		</ScreenShell>
+		</section>
 	)
 }
