@@ -131,7 +131,14 @@ impl ActionSlots {
         let slot = self.slot(id);
         let kind = format!("waft{slot}");
         let actions = ActionType::builder(&kind).actions(actions).build();
-        self.types[slot] = Some((id.clone(), actions));
+        // The slot's notification may still show: gone first, or its buttons would answer `id`.
+        if let Some((old, _)) =
+            (self.types[slot].replace((id.clone(), actions))).filter(|(old, _)| old != id)
+        {
+            let _ = app
+                .notification()
+                .remove_active(vec![notification_id(&old.0)]);
+        }
         let all = self.types.iter().flatten().map(|(_, t)| t.clone());
         app.notification().register_action_types(all.collect())?;
         Ok(kind)
@@ -160,7 +167,8 @@ impl ActionSlots {
             return slot;
         }
         // shortcut: past 16 offers shown at once, the slot taken loses its
-        // buttons on iOS; a bigger count or an age order if anyone gets there.
+        // notification (removed in `register`); a bigger count or an age
+        // order if anyone gets there.
         self.next = (self.next + 1) % ACTION_SLOTS;
         self.next
     }
@@ -279,7 +287,11 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         builder = builder.icon("ic_stat_waft").channel_id(ANDROID_CHANNEL);
     }
     match &note {
-        Notification::IncomingOffer { id, .. } | Notification::OfferDeclined { id } => {
+        Notification::IncomingOffer { id, .. }
+        | Notification::OfferDeclined { id }
+        | Notification::TransferFailed {
+            resend: Some(id), ..
+        } => {
             builder = builder.id(notification_id(&id.0));
         }
         // A swipe can't lose it: the receive waits on it.
@@ -382,16 +394,17 @@ impl AppPlatform {
 
     /// Tells the service what is wanted now; false when Android refused it.
     pub(crate) fn update_background(&self) -> bool {
+        // Locked before reading, so a run that read an older want can't apply it last.
+        let mut running = self
+            .service_running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let steady = self.presence.load(Ordering::SeqCst);
         let want = (
             steady || self.woken_now.load(Ordering::SeqCst),
             self.transfer_active.load(Ordering::SeqCst),
             steady,
         );
-        let mut running = self
-            .service_running
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         if *running == want {
             return true;
         }
@@ -645,7 +658,7 @@ impl Platform for AppPlatform {
     fn keep_alive(&self, active: bool) {
         self.transfer_active.store(active, Ordering::SeqCst);
         // Not on the core's task, which holds its transfers' lock: the plugin
-        // call can be slow. Each run reads the newest want, so order doesn't matter.
+        // call can be slow. Each run reads the want under the lock, so the last run applies the newest.
         let me = self.me.clone();
         tauri::async_runtime::spawn_blocking(move || {
             if let Some(platform) = me.upgrade() {
