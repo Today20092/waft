@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { applyProgress, applySnapshot, type Contact, type Route } from '@/core'
 import {
 	fileAt,
 	folderLabel,
+	PROTOCOL_VERSION,
 	percent,
 	requestLinkName,
 	routeStatus,
@@ -184,4 +186,10 @@ describe('requestLinkName', () => {
 			requestLinkName('https://usewaft.app/request#abc.token.%%%')
 		).toBeNull()
 	})
+})
+
+// The older-version hint (#446) compares peers with this build's level.
+it('PROTOCOL_VERSION matches the core', () => {
+	const wire = readFileSync('crates/waft-core/src/wire.rs', 'utf8')
+	expect(wire).toContain(`const PROTOCOL_VERSION: u16 = ${PROTOCOL_VERSION};`)
 })

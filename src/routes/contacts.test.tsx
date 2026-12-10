@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import { ContactsPage } from './contacts'
+import type { Contact } from '@/core/types'
+import { ContactDetailPage, ContactsPage } from './contacts'
 
 const contact = (id: string, name: string, kind: 'myDevice' | 'person') => ({
 	id,
@@ -36,7 +37,70 @@ async function openPeople(contacts: ReturnType<typeof contact>[]) {
 	return { onOpenMap }
 }
 
+async function openDetail(device: Partial<Contact>) {
+	const client = {
+		onEvent: () => () => {},
+		listDropFolders: async () => [],
+	} as unknown as WaftClient
+	render(
+		<CoreProvider client={client}>
+			<ToastProvider>
+				<MemoryRouter>
+					<ContactDetailPage
+						device={
+							{
+								...contact('a', 'Old phone', 'myDevice'),
+								acceptedDropFolders: [],
+								online: false,
+								lastSeenMs: 1,
+								protocol: 0,
+								appVersion: null,
+								...device,
+							} as Contact
+						}
+						onBack={() => {}}
+					/>
+				</MemoryRouter>
+			</ToastProvider>
+		</CoreProvider>
+	)
+	await act(async () => {})
+}
+
 afterEach(cleanup)
+
+// #446: an own device on an older Waft gets a calm hint to update it.
+describe('Older version hint', () => {
+	const update = 'Update it for full holding and delivery receipts.'
+
+	it('names the version of an older device of mine', async () => {
+		await openDetail({ appVersion: '0.10.0' })
+		expect(
+			screen.getByText('Running an older version of Waft (0.10.0).')
+		).not.toBeNull()
+		expect(screen.getByText(update)).not.toBeNull()
+	})
+
+	it('drops the version when the device gave none', async () => {
+		await openDetail({})
+		expect(screen.getByText('Running an older version of Waft.')).not.toBeNull()
+	})
+
+	// The core sets lastSeenMs only on disconnect.
+	it('counts a device online now as seen', async () => {
+		await openDetail({ online: true, lastSeenMs: null })
+		expect(screen.getByText(update)).not.toBeNull()
+	})
+
+	it.each<[string, Partial<Contact>]>([
+		['an up-to-date device', { protocol: 1 }],
+		['a device never seen', { lastSeenMs: null }],
+		['a person', { kind: 'person' }],
+	])('says nothing for %s', async (_, device) => {
+		await openDetail(device)
+		expect(screen.queryByText(update)).toBeNull()
+	})
+})
 
 // ADR 0014: People lists My devices first, then contacts, and opens the map.
 describe('People', () => {
