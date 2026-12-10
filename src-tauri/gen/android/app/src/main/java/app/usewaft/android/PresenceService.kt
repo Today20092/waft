@@ -1,5 +1,6 @@
 package app.usewaft.android
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -48,8 +49,7 @@ class PresenceService : Service() {
     }
     presence = intent?.getBooleanExtra(EXTRA_PRESENCE, false) ?: false
     val asked = intent?.getBooleanExtra(EXTRA_TRANSFER, false) ?: false
-    if (!asked) dataSyncSpent = false
-    // Android 15+ ended today's dataSync budget ([onTimeout]): asking again would crash.
+    // Android 15+ ended the dataSync budget ([onTimeout]): asking again would crash.
     val transfer = asked && !dataSyncSpent
     transferring = transfer
     if (!transfer) progress = null
@@ -62,7 +62,8 @@ class PresenceService : Service() {
     }
     if (starting.decrementAndGet() < 0) starting.set(0)
     if (!startAs(presence, transfer)) return START_NOT_STICKY
-    if (transfer) holdTransferLocks() else releaseTransferLocks()
+    // startAs may have dropped dataSync, so read what it left.
+    if (transferring) holdTransferLocks() else releaseTransferLocks()
 
     // Android drops multicast packets without this lock, which silences mDNS
     // and LocalSend discovery in the background (`WaftPlugin` holds its own on screen).
@@ -80,13 +81,16 @@ class PresenceService : Service() {
 
   /** Android 15+: the daily `dataSync` budget ran out. Drop it within seconds or the app crashes. */
   override fun onTimeout(startId: Int, fgsType: Int) {
-    // Set until the core's transfers end (a start without `transfer`): the shell's record
-    // still says transfer, and a later start that repeats it must not ask for dataSync again.
+    dropDataSync()
+    startAs(presence, false)
+  }
+
+  /** Runs on without `dataSync` until Waft is next on screen, when Android resets the budget. */
+  private fun dropDataSync() {
     dataSyncSpent = true
     releaseTransferLocks()
     transferring = false
     notification = readyNotification()
-    startAs(presence, false)
   }
 
   private fun readyNotification() = NotificationCompat.Builder(this, CHANNEL)
@@ -109,7 +113,20 @@ class PresenceService : Service() {
       if (presence) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
       if (transfer) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
     }
-    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    try {
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    } catch (e: IllegalStateException) {
+      // Android 15+ refuses dataSync once its budget is spent (also from a past process
+      // run, which dataSyncSpent can't know): drop it rather than crash.
+      if (!transfer || Build.VERSION.SDK_INT < 31 || e !is ForegroundServiceStartNotAllowedException) throw e
+      dropDataSync()
+      if (!presence) {
+        // About to stop, but Android still expects startForeground from this start (see onStartCommand).
+        val connected = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, connected)
+      }
+      return startAs(presence, false)
+    }
     return true
   }
 
@@ -160,8 +177,13 @@ class PresenceService : Service() {
     /** `startForegroundService` calls whose `onStartCommand` hasn't run yet. */
     private val starting = AtomicInteger()
 
-    /** Android 15+ timed out today's `dataSync` budget during this run of transfers. */
+    /** Android 15+ spent the `dataSync` budget; cleared when Waft comes on screen ([foregrounded]). */
     @Volatile private var dataSyncSpent = false
+
+    /** Waft is on screen: Android resets the `dataSync` budget, so transfers may ask for it again. */
+    fun foregrounded() {
+      dataSyncSpent = false
+    }
 
     /**
      * The only way to start or stop this service (`scripts/check-android-services.mjs`).

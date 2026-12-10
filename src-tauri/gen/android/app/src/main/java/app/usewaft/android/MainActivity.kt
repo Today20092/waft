@@ -29,5 +29,6 @@ class MainActivity : TauriActivity() {
     // The plain "Something is waiting for you" goes, also when the send
     // behind it was cancelled meanwhile.
     NotificationManagerCompat.from(this).cancel(WakeService.NOTIFICATION_ID)
+    PresenceService.foregrounded()
   }
 }

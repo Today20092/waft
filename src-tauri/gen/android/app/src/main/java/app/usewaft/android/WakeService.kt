@@ -208,7 +208,11 @@ class WakeService : FirebaseMessagingService() {
     const val CHANNEL = "wake"
     const val NOTIFICATION_ID = 2
 
-    /** Whether Waft's plugin, and so the Rust library, is loaded with an Activity in this process. */
+    /**
+     * Set once the plugin loads, so the Rust library is in this process and [nativeWake] links.
+     * Never cleared: the core outlives the Activity (swiped from Recents), and nativeWake says
+     * false itself when it can't take the wake.
+     */
     @Volatile
     var coreRunning = false
   }

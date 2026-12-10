@@ -207,8 +207,6 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
-    // Wakes show the plain notification until an Activity loads the plugin again.
-    WakeService.coreRunning = false
     holdMulticast(false)
     handler.removeCallbacks(notifyNetwork)
     hotspot?.close()
