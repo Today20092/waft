@@ -639,6 +639,32 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
     }
 }
 
+/// Called by `PresenceService` when Android dropped its `dataSync` type while
+/// the core asked for a transfer (Android 15's daily budget). Off the calling
+/// (main) thread: an `update_background` holding the lock may be waiting on a
+/// plugin call that needs that thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_PresenceService_nativeTransferDropped(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    if let Some(platform) = PLATFORM.get() {
+        tauri::async_runtime::spawn_blocking(|| platform.transfer_dropped());
+    }
+}
+
+/// Called by `WaftPlugin` when Android or the user stopped the offline network.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeHotspotStopped(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    use tauri_specta::Event;
+    if let Some(app) = APP.get() {
+        let _ = crate::hotspot::HotspotStopped.emit(app);
+    }
+}
+
 /// Whether a VPN routes the Wi-Fi's subnet (or everything) through itself,
 /// from `WaftPlugin` on each network change.
 static VPN_TAKES_LAN: AtomicBool = AtomicBool::new(false);

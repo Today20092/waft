@@ -37,6 +37,17 @@ class PresenceService : Service() {
 
   override fun onBind(intent: Intent?): IBinder? = null
 
+  /**
+   * Implemented in Rust: the service runs without `dataSync` though the core
+   * asked for it, so the shell asks again once Waft is back on screen.
+   */
+  private external fun nativeTransferDropped()
+
+  /** Tells the shell, when its library is loaded in this process (it always is once the core runs). */
+  private fun transferDropped() {
+    if (WakeService.coreRunning) nativeTransferDropped()
+  }
+
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (Build.VERSION.SDK_INT >= 26) {
       getSystemService(NotificationManager::class.java).createNotificationChannels(
@@ -51,6 +62,7 @@ class PresenceService : Service() {
     val asked = intent?.getBooleanExtra(EXTRA_TRANSFER, false) ?: false
     // Android 15+ ended the dataSync budget ([onTimeout]): asking again would crash.
     val transfer = asked && !dataSyncSpent
+    if (asked && !transfer) transferDropped()
     transferring = transfer
     if (!transfer) progress = null
     notification = if (transfer) progressNotification(this) else readyNotification()
@@ -58,7 +70,11 @@ class PresenceService : Service() {
       // A stop sent while a start was pending (a send that fails at once): Android still
       // expects startForeground from that start, so make the call, then stop.
       val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+      try {
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+      } catch (refused: IllegalStateException) {
+        // Past the background exemption: it stops just below either way.
+      }
     }
     if (starting.decrementAndGet() < 0) starting.set(0)
     if (!startAs(presence, transfer)) return START_NOT_STICKY
@@ -91,6 +107,7 @@ class PresenceService : Service() {
     releaseTransferLocks()
     transferring = false
     notification = readyNotification()
+    transferDropped()
   }
 
   private fun readyNotification() = NotificationCompat.Builder(this, CHANNEL)
@@ -123,7 +140,13 @@ class PresenceService : Service() {
       if (!presence) {
         // About to stop, but Android still expects startForeground from this start (see onStartCommand).
         val connected = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, connected)
+        try {
+          ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, connected)
+        } catch (refused: IllegalStateException) {
+          // The background exemption ran out too: nothing can run, so stop instead of crashing.
+          stopSelf()
+          return false
+        }
       }
       return startAs(presence, false)
     }
@@ -190,7 +213,9 @@ class PresenceService : Service() {
      * Stopping it while a start is pending makes Android kill the app
      * (ForegroundServiceDidNotStartInTimeException), so that stop goes to the service as
      * an intent and it stops itself. Throws when Android refuses a start from the background.
+     * Synchronized, so a stop can't read [starting] between another call's check and its start.
      */
+    @Synchronized
     fun set(context: Context, presence: Boolean, transfer: Boolean) {
       val intent = Intent(context, PresenceService::class.java)
         .putExtra(EXTRA_PRESENCE, presence)

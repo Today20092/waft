@@ -160,7 +160,11 @@ async function startWasmClient(): Promise<WaftClient> {
 	return {
 		...(methods as Omit<
 			WaftClient,
-			'onEvent' | 'onExternalItems' | 'onExternalLink' | 'onUpdate'
+			| 'onEvent'
+			| 'onExternalItems'
+			| 'onExternalLink'
+			| 'onUpdate'
+			| 'onHotspotStopped'
 		>),
 		...browserShell,
 		onEvent(listener) {
@@ -171,5 +175,7 @@ async function startWasmClient(): Promise<WaftClient> {
 		onExternalItems: () => () => {},
 		onExternalLink: () => () => {},
 		onUpdate: () => () => {},
+		// A browser can't host an offline network.
+		onHotspotStopped: () => () => {},
 	}
 }

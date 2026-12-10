@@ -16,12 +16,18 @@ export function createTauriClient(): WaftClient {
 	return {
 		...(methods as Omit<
 			WaftClient,
-			'onEvent' | 'onExternalItems' | 'onExternalLink' | 'onUpdate'
+			| 'onEvent'
+			| 'onExternalItems'
+			| 'onExternalLink'
+			| 'onUpdate'
+			| 'onHotspotStopped'
 		>),
 		onEvent: onCoreUpdate,
 		onExternalItems: (listener) => follow(events.externalItems, listener),
 		onExternalLink: (listener) => follow(events.externalLink, listener),
 		onUpdate: (listener) => follow(events.updateChanged, listener),
+		onHotspotStopped: (listener) =>
+			follow(events.hotspotStopped, () => listener()),
 	}
 }
 

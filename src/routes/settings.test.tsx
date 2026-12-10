@@ -80,6 +80,7 @@ async function openSettings(
 	const client = {
 		onEvent: () => () => {},
 		onUpdate: () => () => {},
+		onHotspotStopped: () => () => {},
 		patchSettings,
 		getSettings: async () => ({
 			discoverability: 'everyone',

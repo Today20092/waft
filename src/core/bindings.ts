@@ -141,6 +141,7 @@ export const events = {
 	coreUpdate: makeEvent<CoreUpdate_Serialize, CoreUpdate_Deserialize>("core-update"),
 	externalItems: makeEvent<ExternalItems_Serialize, ExternalItems_Deserialize>("external-items"),
 	externalLink: makeEvent<ExternalLink, ExternalLink>("external-link"),
+	hotspotStopped: makeEvent<HotspotStopped, HotspotStopped>("hotspot-stopped"),
 	updateChanged: makeEvent<UpdateChanged_Serialize, UpdateChanged_Deserialize>("update-changed"),
 };
 
@@ -717,6 +718,13 @@ export type Holding_Serialize = {
 };
 
 export type Hotspot = Hotspot_Serialize | Hotspot_Deserialize;
+
+/**
+ *  Android or the user stopped the offline network outside the app (Wi-Fi
+ *  settings, another app's hotspot, Waft's window closed), so the UI stops
+ *  showing its QR code.
+ */
+export type HotspotStopped = null;
 
 export type Hotspot_Deserialize = {
 	ssid: string,

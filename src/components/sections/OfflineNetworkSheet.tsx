@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import QRCode from 'react-qr-code'
 import { Button } from '@/components/ui/button'
 import {
@@ -48,6 +48,8 @@ export function OfflineNetworkSheet({
 		setHotspot(null)
 		void client.stopHotspot().catch(() => {})
 	}
+	// Stopped outside the app (Wi-Fi settings, another hotspot): the QR code would lie.
+	useEffect(() => client.onHotspotStopped(() => setHotspot(null)), [client])
 
 	return (
 		<Drawer

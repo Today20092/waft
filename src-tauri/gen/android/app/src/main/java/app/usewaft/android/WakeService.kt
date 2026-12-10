@@ -142,6 +142,14 @@ object WakeWindow {
   private val handler = Handler(Looper.getMainLooper())
   private val release = Runnable { synchronized(this) { wifiLock?.takeIf { it.isHeld }?.release() } }
 
+  /** Ends the window at once: the core couldn't take the wake, so nothing will arrive. */
+  @Synchronized
+  fun end() {
+    handler.removeCallbacks(release)
+    wakeLock?.takeIf { it.isHeld }?.release()
+    wifiLock?.takeIf { it.isHeld }?.release()
+  }
+
   @Synchronized
   fun hold(context: Context) {
     val app = context.applicationContext
@@ -180,8 +188,12 @@ class WakeService : FirebaseMessagingService() {
     if (message.data["wake"] == null) return
     if (!coreRunning) return showWaiting()
     WakeWindow.hold(this)
-    // False also before the core has started, or when Android refused the background service.
-    if (!nativeWake()) showWaiting()
+    // False also before the core has started, or when Android refused the background service:
+    // then nothing will arrive in the window, so the locks go at once.
+    if (!nativeWake()) {
+      WakeWindow.end()
+      showWaiting()
+    }
   }
 
   private fun showWaiting() {
