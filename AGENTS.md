@@ -12,6 +12,18 @@ The brand thread owns `docs/brand/` and `src-tauri/icons/`: read them, leave the
 
 Other threads share this checkout: leave `main` to them (no stash, pull, reset or checkout there) and work in your own worktree.
 
+## Agent threads
+
+Before you start an issue, check open pull requests and claim it, so two threads never work on the same one:
+
+- `pnpm ticket next [--map <n>]`: `ready-for-agent` issues nobody has claimed (the sub-issues of map `<n>` in order), active claims and open PRs.
+- `pnpm ticket claim <n> --scope <paths...>`: claims the issue for 4 hours and warns when the paths overlap another claim or an open PR. Exit 0 claimed, 2 already claimed or an open PR closes it, 3 lost the race to another thread: pick another issue.
+- `pnpm ticket heartbeat <n>` renews the claim on long work; `pnpm ticket pr <n> <url>` records the PR, and a claim with an open PR does not expire; `pnpm ticket release <n> --reason <text>` gives it up. `pnpm ticket status` and `pnpm ticket reap` show and clear expired claims. Every command takes `--json`.
+
+A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `agent:claimed` label and you as assignee. Every reader folds the comments in order, so all threads agree on one winner.
+
+`pnpm worktrees` lists each worktree with its branch, PR state, uncommitted files and `node_modules`. `pnpm worktrees prune` previews removing clean worktrees whose PR merged at the commit they have checked out, and gone branches whose PR merged at their tip; `--apply` does it. Run it when you finish a task.
+
 ## Before you start
 
 Before you start, check open pull requests and claim the issue. Look for open PRs and remote branches in the same area and build on them (`docs/branch-workflow.md`), then assign the issue to yourself as your first write (`docs/agents/issue-tracker.md`).
