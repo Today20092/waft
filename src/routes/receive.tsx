@@ -6,7 +6,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
-import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
+import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
@@ -26,6 +26,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
 import {
+	describeError,
 	errorMessage,
 	type TransferId,
 	useClient,
@@ -60,12 +61,17 @@ export function ReceivePage() {
 	const navigate = useNavigate()
 	const link = (location.state as { link?: string } | null)?.link
 	const [ticket, setTicket] = useState(link ?? '')
+	// The link this screen opened with: shown as a welcome, not a raw ticket
+	// in a text box, until the person chooses to type a different one.
+	const [opened, setOpened] = useState(link)
 	// Used once: going back or reloading must not fill it in again.
 	useEffect(() => {
 		if (!link) return
 		setTicket(link)
+		setOpened(link)
 		navigate(location.pathname, { replace: true, state: null })
 	}, [link, navigate, location.pathname])
+	const welcome = !!opened && ticket === opened
 	const [id, setId] = useState<TransferId>()
 	const [error, setError] = useState<string | null>(null)
 	const [webFolder, setWebFolder] = useState<string>()
@@ -136,6 +142,12 @@ export function ReceivePage() {
 	const reset = () => {
 		setId(undefined)
 		setTicket('')
+		setOpened(undefined)
+	}
+	// Same link again: nobody has to find and open it a second time.
+	const retry = () => {
+		setId(undefined)
+		void receive()
 	}
 	const cancel = () => {
 		if (id) void client.cancelTransfer(id).catch(() => {})
@@ -220,8 +232,18 @@ export function ReceivePage() {
 					)
 				}
 			>
-				<BrowserRelayNote />
-				{!IS_WEB && (
+				{welcome && (
+					<section className="flex flex-col items-center gap-3 py-4 text-center">
+						<ContactFace contact={sender} size={80} showLabel={false} />
+						<h2 className="font-semibold text-lg">
+							{t('receiveScreen.linkTitle')}
+						</h2>
+						<p className="max-w-sm text-muted-foreground text-sm">
+							{t('receiveScreen.linkBody')}
+						</p>
+					</section>
+				)}
+				{!IS_WEB && !welcome && (
 					<p className="text-muted-foreground text-sm">
 						{t('receiveScreen.arrive')}
 					</p>
@@ -261,43 +283,58 @@ export function ReceivePage() {
 						)}
 					</div>
 				)}
-				<section className="mt-2 flex flex-col gap-3">
-					<h2 className="font-semibold">{t('receiveScreen.pasteTitle')}</h2>
-					<div className="flex gap-2">
-						<Input
-							className="rounded-full"
-							value={ticket}
-							onValueChange={(value) => setTicket(value)}
-							placeholder={t('receiveScreen.placeholder')}
-							aria-label={t('receiveScreen.linkLabel')}
-							enterKeyHint="go"
-							autoCapitalize="off"
-							autoCorrect="off"
-							spellCheck={false}
-							onKeyDown={(e) => {
-								if (e.key === 'Enter' && ticket.trim()) void receive()
-							}}
-						/>
-						{!ticket && (
-							<Button
-								variant="outline"
-								className="shrink-0 rounded-full"
-								onClick={async () => {
-									const text = await readClipboard()
-									if (text) setTicket(text.trim())
-									else
-										toastManager.add({
-											title: t('receiveScreen.clipboardEmpty'),
-											type: 'info',
-										})
+				{welcome ? (
+					<Button
+						variant="ghost"
+						size="sm"
+						className="self-center rounded-full text-muted-foreground"
+						onClick={() => setTicket('')}
+					>
+						{t('receiveScreen.otherLink')}
+					</Button>
+				) : (
+					<section className="mt-2 flex flex-col gap-3">
+						<h2 className="font-semibold">{t('receiveScreen.pasteTitle')}</h2>
+						<div className="flex gap-2">
+							<Input
+								className="rounded-full"
+								value={ticket}
+								onValueChange={(value) => setTicket(value)}
+								placeholder={t('receiveScreen.placeholder')}
+								aria-label={t('receiveScreen.linkLabel')}
+								enterKeyHint="go"
+								autoCapitalize="off"
+								autoCorrect="off"
+								spellCheck={false}
+								onKeyDown={(e) => {
+									if (e.key === 'Enter' && ticket.trim()) void receive()
 								}}
-							>
-								<ClipboardTextIcon />
-								{t('contacts.add.paste')}
-							</Button>
-						)}
-					</div>
-				</section>
+							/>
+							{!ticket && (
+								<Button
+									variant="outline"
+									className="shrink-0 rounded-full"
+									onClick={async () => {
+										const text = await readClipboard()
+										if (text) setTicket(text.trim())
+										else
+											toastManager.add({
+												title: t('receiveScreen.clipboardEmpty'),
+												type: 'info',
+											})
+									}}
+								>
+									<ClipboardTextIcon />
+									{t('contacts.add.paste')}
+								</Button>
+							)}
+						</div>
+					</section>
+				)}
+				<BrowserLinkNotes
+					direction="download"
+					link={welcome ? opened : undefined}
+				/>
 				{/* A browser can't take sends once its tab closes: the apps make these. */}
 				{!IS_WEB && (
 					// A rule and extra space: asking someone for files is a separate job from receiving.
@@ -347,16 +384,29 @@ export function ReceivePage() {
 	}
 
 	if (transfer?.outcome) {
-		const stopped = transfer.outcome.kind !== 'completed'
+		const outcome = transfer.outcome
+		const stopped = outcome.kind !== 'completed'
+		const failed = outcome.kind === 'failed' ? outcome.error : undefined
 		return (
 			<ScreenShell
-				title={t(stopped ? 'receiveScreen.stopped' : 'receiveScreen.received')}
+				title={t(
+					failed
+						? 'receiveScreen.failed'
+						: stopped
+							? 'receiveScreen.stopped'
+							: 'receiveScreen.received'
+				)}
 				nav="receive"
 				action={
 					<>
 						<Button size="lg" variant="secondary" onClick={reset}>
 							{t('receiveScreen.done')}
 						</Button>
+						{failed && ticket.trim() && (
+							<Button size="lg" disabled={starting} onClick={retry}>
+								{t('receiveScreen.tryAgain')}
+							</Button>
+						)}
 						{!IS_WEB && savedTo && (
 							<Button size="lg" onClick={() => void open(savedTo)}>
 								{/* Android has no "reveal": it opens the file or its folder. */}
@@ -373,22 +423,30 @@ export function ReceivePage() {
 				}
 			>
 				<div className="flex justify-center py-4">
+					{/* A full ring says it all arrived: only a finished receive gets one. */}
 					<ContactFace
 						contact={sender}
 						size={80}
-						progress={100}
-						tone={stopped ? 'warning' : 'success'}
+						progress={stopped ? undefined : 100}
+						tone={failed ? 'error' : stopped ? 'warning' : 'success'}
 						showLabel={false}
 					/>
 				</div>
 				<p className="text-center text-sm">
 					{itemsTitle(transfer.items)} · {formatFileSize(transfer.total)}
 				</p>
-				{transfer.outcome.kind === 'failed' && (
-					<div className="flex justify-center">
-						<ReportThis what="receive" error={transfer.outcome.error} />
-					</div>
+				{failed && (
+					<>
+						<StatusNotice tone="error" title={describeError(failed)} />
+						<div className="flex justify-center">
+							<ReportThis what="receive" error={failed} />
+						</div>
+					</>
 				)}
+				<BrowserLinkNotes
+					direction="download"
+					link={welcome ? opened : undefined}
+				/>
 				{notice}
 			</ScreenShell>
 		)
@@ -417,6 +475,7 @@ export function ReceivePage() {
 					},
 				]}
 			/>
+			<BrowserLinkNotes direction="download" active />
 			{notice}
 		</ScreenShell>
 	)

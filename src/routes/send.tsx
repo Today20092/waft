@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
+import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { BrowserRelayNote } from '@/components/sections/BrowserRelayNote'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import {
@@ -79,7 +80,7 @@ import {
 	toFace,
 } from '@/lib/format'
 import { spring } from '@/lib/motion'
-import { IS_TAURI } from '@/lib/platform'
+import { IS_TAURI, IS_WEB } from '@/lib/platform'
 
 const UNDO_SECONDS = 5
 
@@ -799,10 +800,19 @@ export function SendPage() {
 					</div>
 				)}
 				{relayed && <RelayHint />}
-				{(!done || waiting) && (
-					<p className="text-center text-muted-foreground text-xs">
-						{t('sendScreen.keepsGoing')}
-					</p>
+				{/* A browser tab's send ends when the tab closes; the app's goes on. */}
+				{IS_WEB && request ? (
+					<BrowserLinkNotes
+						direction="upload"
+						link={request}
+						active={!done || waiting}
+					/>
+				) : (
+					(!done || waiting) && (
+						<p className="text-center text-muted-foreground text-xs">
+							{t(IS_WEB ? 'browserLink.keepOpen' : 'sendScreen.keepsGoing')}
+						</p>
+					)
 				)}
 			</ScreenShell>
 		)
@@ -899,7 +909,11 @@ export function SendPage() {
 					) : undefined
 				}
 			>
-				<BrowserRelayNote />
+				{request ? (
+					<BrowserLinkNotes direction="upload" link={request} />
+				) : (
+					<BrowserRelayNote />
+				)}
 				{request && (
 					<p className="text-muted-foreground text-sm">
 						{t('sendScreen.requestIntro', { name: targets[0]?.name ?? '' })}

@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { toastManager } from '@/components/ui/toast'
 import { errorMessage, useClient } from '@/core'
 import { useTranslation } from '@/i18n'
+import { appLink } from '@/lib/get-app'
 import { IS_WEB } from '@/lib/platform'
 import { StatusNotice } from './StatusNotice'
 
@@ -117,14 +118,7 @@ export function ExternalLinks() {
 							size="lg"
 							variant="outline"
 							disabled={busy}
-							render={
-								<a
-									href={invite.replace(
-										/^https:\/\/usewaft\.app\/pair#/,
-										'waft://pair#'
-									)}
-								/>
-							}
+							render={<a href={appLink(invite) ?? invite} />}
 						>
 							{t('externalLink.openInApp')}
 						</Button>

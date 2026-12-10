@@ -73,6 +73,28 @@ export const en = {
 	'browserRelay.body':
 		'In a browser, transfers always go through a relay, which only sees encrypted data. They may be slower than in the Waft app.',
 	'browserRelay.dismiss': 'Got it',
+	// A share or request link opened in a browser (#481)
+	'browserLink.downloadTitle': 'Browser downloads are slower',
+	'browserLink.uploadTitle': 'Browser uploads are slower',
+	'browserLink.body':
+		"A browser can't connect straight to the other device, so the files pass through an encrypted relay server. It can't read them, but it limits the speed.",
+	'browserLink.keepOpen': 'Keep this tab open until the transfer finishes.',
+	'browserLink.appTitle': 'Get the Waft app',
+	'browserLink.appBody':
+		'The app connects straight to the other device, with no server in the middle, so files move much faster.',
+	'browserLink.downloadFor': 'Download for {os}',
+	'browserLink.seeApps': 'See the apps',
+	'browserLink.openInApp': 'Open in the Waft app',
+	'os.windows': 'Windows',
+	'os.macos': 'Mac',
+	'os.linux': 'Linux',
+	'os.android': 'Android',
+	// The browser core loading, or failing to (#481)
+	'boot.loading': 'Starting Waft…',
+	'boot.failedTitle': "Waft couldn't start",
+	'boot.failedBody':
+		'Check your internet connection, then try again. If it keeps happening, try another browser.',
+	'boot.retry': 'Try again',
 	'sendScreen.linkNote':
 		'Anyone with this link can download the files while this screen is open.',
 	'sendScreen.linkTitle': 'Sending by link',
@@ -165,6 +187,12 @@ export const en = {
 	'receiveScreen.receiving': 'Receiving',
 	'receiveScreen.received': 'Received',
 	'receiveScreen.stopped': 'Stopped',
+	'receiveScreen.failed': "Couldn't receive",
+	'receiveScreen.tryAgain': 'Try again',
+	'receiveScreen.linkTitle': 'Someone sent you files',
+	'receiveScreen.linkBody':
+		'Receive them while the sender keeps Waft open. The link stops working once they close it.',
+	'receiveScreen.otherLink': 'Use a different link',
 	'receiveScreen.done': 'Done',
 	'receiveScreen.showInFolder': 'Show in folder',
 	'receiveScreen.open': 'Open',
