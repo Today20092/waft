@@ -16,10 +16,13 @@ vi.mock('@/lib/platform', async (original) => ({
 	IS_ANDROID: false,
 	IS_IOS: false,
 }))
+const download = vi.hoisted(() => ({ kept: false, saveAgain: vi.fn() }))
 vi.mock('@/lib/browser-save', async (original) => ({
 	...(await original<typeof import('@/lib/browser-save')>()),
 	CAN_PICK_FOLDER: false,
 	saveFolderName: async () => undefined,
+	canSaveAgain: () => download.kept,
+	saveAgain: download.saveAgain,
 }))
 
 const LINK = 'https://usewaft.app/receive#abc'
@@ -139,6 +142,21 @@ describe('Receive in a browser', () => {
 		expect(screen.getByLabelText('Sender: 100%')).toBeTruthy()
 		expect(screen.getByText('Get the Waft app')).toBeTruthy()
 		expect(screen.queryByText(/Keep this tab open/)).toBeNull()
+	})
+
+	it('offers to save a finished download again, for a browser that blocked it', async () => {
+		download.kept = true
+		try {
+			const { emit } = open(LINK)
+			await settle()
+			fireEvent.click(screen.getByRole('button', { name: 'Receive' }))
+			await settle()
+			emit(10, { kind: 'completed' })
+			fireEvent.click(screen.getByRole('button', { name: 'Save again' }))
+			expect(download.saveAgain).toHaveBeenCalledOnce()
+		} finally {
+			download.kept = false
+		}
 	})
 
 	it('says why a download failed, without a full ring, and tries the same link again', async () => {

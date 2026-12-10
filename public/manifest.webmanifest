@@ -3,7 +3,7 @@
 	"short_name": "Waft",
 	"description": "Send files to your devices and the people near you. Directly, privately, no account.",
 	"id": "/",
-	"start_url": "/",
+	"start_url": "/receive",
 	"scope": "/",
 	"display": "standalone",
 	"background_color": "#f7f8ff",

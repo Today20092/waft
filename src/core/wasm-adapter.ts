@@ -1,4 +1,5 @@
 import { pickBrowserFiles } from '@/lib/browser-files'
+import { takeCapturedLink } from '@/lib/link-capture'
 import { commands } from './bindings'
 import { type BrowserHost, createBrowserHost } from './browser-host'
 import { asWaftError, unwrap, type WaftClient, WaftError } from './client'
@@ -51,19 +52,9 @@ export const browserShell = {
 	shareText: () => unavailable('sharing from here'),
 	takeExternalItems: async () => [],
 	// A share, pairing or request link opens the page itself (usewaft.app/receive#<ticket>,
-	// usewaft.app/pair#<invite>, usewaft.app/request#<device>.<token>). Taken once: the fragment is cleared so a
-	// reload doesn't open it again.
-	takeExternalLink: async () => {
-		const path = location.pathname
-		if (
-			!['/receive', '/pair', '/request'].includes(path) ||
-			location.hash.length < 2
-		)
-			return null
-		const link = location.href
-		history.replaceState(history.state, '', location.pathname)
-		return link
-	},
+	// usewaft.app/pair#<invite>, usewaft.app/request#<device>.<token>). `link-capture`
+	// took it out of the address bar at startup; taken once, so a reload doesn't open it again.
+	takeExternalLink: async () => takeCapturedLink(),
 	// A browser has no firewall rules of its own.
 	firewallBlocksWaft: async () => 'no' as const,
 	allowThroughFirewall: () => unavailable('changing the firewall'),

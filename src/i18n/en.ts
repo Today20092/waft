@@ -189,6 +189,7 @@ export const en = {
 	'receiveScreen.stopped': 'Stopped',
 	'receiveScreen.failed': "Couldn't receive",
 	'receiveScreen.tryAgain': 'Try again',
+	'receiveScreen.saveAgain': 'Save again',
 	'receiveScreen.linkTitle': 'Someone sent you files',
 	'receiveScreen.linkBody':
 		'Receive them while the sender keeps Waft open. The link stops working once they close it.',

@@ -38,8 +38,11 @@ import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import {
 	CAN_PICK_FOLDER,
+	canSaveAgain,
 	chooseSaveFolder,
+	forgetDownload,
 	forgetSaveFolder,
+	saveAgain,
 	saveFolderName,
 } from '@/lib/browser-save'
 import {
@@ -143,6 +146,8 @@ export function ReceivePage() {
 		setId(undefined)
 		setTicket('')
 		setOpened(undefined)
+		// Done with it: the download's copy in the browser can go.
+		if (IS_WEB) forgetDownload()
 	}
 	// Same link again: nobody has to find and open it a second time.
 	const retry = () => {
@@ -405,6 +410,12 @@ export function ReceivePage() {
 						{failed && ticket.trim() && (
 							<Button size="lg" disabled={starting} onClick={retry}>
 								{t('receiveScreen.tryAgain')}
+							</Button>
+						)}
+						{/* A browser may block a download that starts long after the tap (#482). */}
+						{IS_WEB && !stopped && canSaveAgain() && (
+							<Button size="lg" onClick={saveAgain}>
+								{t('receiveScreen.saveAgain')}
 							</Button>
 						)}
 						{!IS_WEB && savedTo && (
