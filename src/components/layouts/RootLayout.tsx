@@ -2,6 +2,7 @@ import { MotionConfig } from 'motion/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { NavCounts } from '@/components/layouts/AppNav'
+import { CoreFailed, CoreLoading } from '@/components/sections/CoreBoot'
 import { CorePrompts } from '@/components/sections/CorePrompts'
 import { CrashPrompt } from '@/components/sections/CrashPrompt'
 import { DropFolderNotices } from '@/components/sections/DropFolderNotices'
@@ -64,7 +65,10 @@ export function RootLayout() {
 	// First-launch sheets come one after another: setup, then a crash report, then usage consent.
 	const [setupShowing, setSetupShowing] = useState(false)
 	return (
-		<CoreProvider>
+		<CoreProvider
+			loading={<CoreLoading />}
+			failed={(error) => <CoreFailed error={error} />}
+		>
 			<TransfersProvider>
 				<SenderProvider>
 					{/* Top, not bottom: the bottom holds each screen's main buttons and the tab bar, and a toast there covered them. */}

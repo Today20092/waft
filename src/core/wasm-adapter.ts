@@ -106,9 +106,9 @@ async function startWasmClient(): Promise<WaftClient> {
 	const [wasm, host] = await Promise.all([
 		(async () => {
 			const module = (await import(/* @vite-ignore */ MODULE_URL).catch(() => {
-				throw new Error(
-					'the browser core is missing. Run `pnpm build:wasm`, then reload.'
-				)
+				// Seen by people opening a link: no build commands here. A dev
+				// checkout without `pnpm build:wasm` lands here too.
+				throw new Error("Waft couldn't download its browser engine.")
 			})) as WasmModule
 			await module.default()
 			return module

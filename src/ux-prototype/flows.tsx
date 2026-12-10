@@ -15,9 +15,11 @@ import { type ReactNode, useRef, useState } from 'react'
 import { NavCounts } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
+import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { CodeCompare } from '@/components/sections/CodeCompare'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
+import { CoreFailed, CoreLoading } from '@/components/sections/CoreBoot'
 import { DevicesMap } from '@/components/sections/DevicesMap'
 import {
 	AcceptedDropFolders,
@@ -1678,6 +1680,148 @@ export const flows: Flow[] = [
 							aria-label="Waft link"
 						/>
 					</ScreenShell>
+				),
+			},
+		],
+	},
+	{
+		id: 'browser-link',
+		title: 'Open a link in a browser (#481)',
+		quote: 'Someone sent me a link and I don’t have Waft',
+		decisions: [
+			[
+				'Someone sent files; the browser is slower than the app.',
+				'Receive',
+				'Open in the Waft app, or get it.',
+			],
+			['How far along it is, and to keep this tab open.', 'Wait', 'Cancel.'],
+			[
+				'Why it failed, in plain words.',
+				'Try again (same link)',
+				'Done, or report it.',
+			],
+		],
+		counts: {
+			today: 'Raw link in a text box; a relay note hidden after one tap.',
+			proposed: 'Receive = 1 tap; the app offer stays on every state.',
+		},
+		gaps: ['Do people install the app from here, or finish in the browser?'],
+		states: [
+			{
+				id: 'landing',
+				label: 'Share link opened',
+				screen: (
+					<ScreenShell title="Receive" nav="receive" action={P('Receive')}>
+						<section className="flex flex-col items-center gap-3 py-4 text-center">
+							<ContactFace
+								contact={{ name: 'Sender' }}
+								size={80}
+								showLabel={false}
+							/>
+							<h2 className="font-semibold text-lg">Someone sent you files</h2>
+							<p className="max-w-sm text-muted-foreground text-sm">
+								Receive them while the sender keeps Waft open. The link stops
+								working once they close it.
+							</p>
+						</section>
+						<Button
+							variant="ghost"
+							size="sm"
+							className="self-center rounded-full text-muted-foreground"
+						>
+							Use a different link
+						</Button>
+						<BrowserLinkNotes
+							direction="download"
+							link="https://usewaft.app/receive#k7f2"
+							os="android"
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'receiving',
+				label: 'Downloading',
+				screen: (
+					<ScreenShell
+						title="Receiving"
+						nav="receive"
+						action={S('Cancel', 'ghost')}
+					>
+						<RecipientProgress
+							recipients={[
+								{
+									contact: { name: 'Sender' },
+									value: 42,
+									status: 'kids-beach.mov · Via relay · 3 MB/s',
+								},
+							]}
+						/>
+						<BrowserLinkNotes direction="download" active os="android" />
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'failed',
+				label: 'Failed → Try again',
+				screen: (
+					<ScreenShell
+						title="Couldn't receive"
+						nav="receive"
+						action={
+							<>
+								{S('Done')}
+								{P('Try again')}
+							</>
+						}
+					>
+						<div className="flex justify-center py-4">
+							<ContactFace
+								contact={{ name: 'Sender' }}
+								size={80}
+								tone="error"
+								showLabel={false}
+							/>
+						</div>
+						<p className="text-center text-sm">kids-beach.mov · 48 MB</p>
+						<StatusNotice
+							tone="error"
+							title="The sender stopped sharing before it finished."
+						/>
+						<BrowserLinkNotes direction="download" os="windows" />
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'request',
+				label: 'Request link opened',
+				screen: (
+					<ScreenShell title="Send" action={P('Send to Sara')}>
+						<BrowserLinkNotes
+							direction="upload"
+							link="https://usewaft.app/request#x"
+							os="macos"
+						/>
+						<p className="text-muted-foreground text-sm">
+							Sara asked you for files. Pick what to send and it goes straight
+							to them. No account needed.
+						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'boot-loading',
+				label: 'Starting',
+				screen: <CoreLoading delayMs={0} />,
+			},
+			{
+				id: 'boot-failed',
+				label: "Couldn't start",
+				screen: (
+					<CoreFailed
+						error="Waft couldn't download its browser engine."
+						reload={() => {}}
+					/>
 				),
 			},
 		],

@@ -25,13 +25,28 @@ async function createClient(): Promise<WaftClient> {
 	return isTauri() ? createTauriClient() : createWasmClient()
 }
 
-/** Starts the core client and provides it to the app. Tests pass `client` directly. */
+/**
+ * Starts the core client and provides it to the app. Tests pass `client`
+ * directly. `loading` shows while the core starts (the browser downloads and
+ * compiles it), and `failed` replaces the app if it can't start.
+ */
 export function CoreProvider({
 	client,
 	children,
+	loading = null,
+	failed = (error) => (
+		<main
+			role="alert"
+			className="grid min-h-dvh place-items-center p-6 text-center"
+		>
+			<p>Waft couldn't start: {error}</p>
+		</main>
+	),
 }: {
 	client?: WaftClient
 	children: ReactNode
+	loading?: ReactNode
+	failed?: (error: string) => ReactNode
 }) {
 	const [state, setState] = useState<
 		{ client: WaftClient } | { error: string } | null
@@ -49,17 +64,8 @@ export function CoreProvider({
 		)
 	}, [client])
 
-	if (!state) return null
-	if ('error' in state) {
-		return (
-			<main
-				role="alert"
-				className="grid min-h-dvh place-items-center p-6 text-center"
-			>
-				<p>Waft couldn't start: {state.error}</p>
-			</main>
-		)
-	}
+	if (!state) return loading
+	if ('error' in state) return failed(state.error)
 	return (
 		<ClientContext.Provider value={state.client}>
 			{children}
