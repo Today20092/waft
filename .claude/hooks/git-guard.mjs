@@ -27,7 +27,8 @@ const RULES = [
 
 // Commands that move or rewrite the working tree: harmless in your own worktree, but in the shared
 // main checkout they change files under every other thread working there.
-const SHARED_CHECKOUT = /\bgit\s+(?:-C\s+(\S+)\s+)?(?:checkout|switch|reset|stash(?!\s+(?:list|show)\b)|pull)(?=\s|$|[;&|])/
+const SHARED_CHECKOUT =
+	/\bgit\s+(?:-C\s+(\S+)\s+)?(?:checkout|switch|reset|stash(?!\s+(?:list|show)\b)|pull)(?=\s|$|[;&|])/
 const SHARED_MESSAGE =
 	'This is the shared main checkout: leave it to other threads (no checkout, switch, reset, stash or pull there). Work in your own worktree off origin/main (docs/branch-workflow.md).'
 
@@ -35,7 +36,14 @@ const SHARED_MESSAGE =
 function isMainWorktree(dir) {
 	const result = spawnSync(
 		'git',
-		['-C', dir, 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'],
+		[
+			'-C',
+			dir,
+			'rev-parse',
+			'--path-format=absolute',
+			'--git-dir',
+			'--git-common-dir',
+		],
 		{ encoding: 'utf8' }
 	)
 	if (result.status !== 0) return false
@@ -62,7 +70,9 @@ if (broken) {
 const shared = unquoted.match(SHARED_CHECKOUT)
 if (shared) {
 	const cwd = event.cwd ?? process.cwd()
-	const dir = shared[1] ? resolve(cwd, shared[1].replace(/^["']|["']$/g, '')) : cwd
+	const dir = shared[1]
+		? resolve(cwd, shared[1].replace(/^["']|["']$/g, ''))
+		: cwd
 	if (isMainWorktree(dir)) {
 		console.error(SHARED_MESSAGE)
 		process.exit(2)

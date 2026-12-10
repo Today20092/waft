@@ -13,9 +13,13 @@ function guard(command, cwd) {
 }
 
 function git(...args) {
-	const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
-		encoding: 'utf8',
-	})
+	const result = spawnSync(
+		'git',
+		['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
+		{
+			encoding: 'utf8',
+		}
+	)
 	if (result.status !== 0) throw new Error(result.stderr)
 }
 
@@ -72,7 +76,10 @@ describe('git guard hook', { timeout: 60_000 }, () => {
 		]) {
 			expect(guard(command), command).toBe(2)
 		}
-		for (const command of ['gh pr merge 12 --squash --auto', 'gh pr merge 12 -s']) {
+		for (const command of [
+			'gh pr merge 12 --squash --auto',
+			'gh pr merge 12 -s',
+		]) {
 			expect(guard(command), command).toBe(0)
 		}
 	})
@@ -105,10 +112,21 @@ describe('git guard hook', { timeout: 60_000 }, () => {
 		})
 
 		it('allows them in a linked worktree, and reads in the main one', () => {
-			for (const command of ['git checkout main', 'git reset --hard', 'git stash list', 'git pull']) {
+			for (const command of [
+				'git checkout main',
+				'git reset --hard',
+				'git stash list',
+				'git pull',
+			]) {
 				expect(guard(command, linked), command).toBe(0)
 			}
-			for (const command of ['git status', 'git log --oneline', 'git fetch', 'git checkout-index -a', 'git stash list']) {
+			for (const command of [
+				'git status',
+				'git log --oneline',
+				'git fetch',
+				'git checkout-index -a',
+				'git stash list',
+			]) {
 				expect(guard(command, main), command).toBe(0)
 			}
 		})
