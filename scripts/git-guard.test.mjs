@@ -4,10 +4,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+// Under a git hook (pre-push), GIT_DIR and friends point at this repo; without this,
+// git in the temp repos below would read and commit to it instead.
+const env = Object.fromEntries(
+	Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
+)
+
 // Runs the real hook the way Claude Code does: tool input as JSON on stdin, exit 2 blocks.
 function guard(command, cwd) {
 	return new Promise((done, fail) => {
 		const child = spawn('node', ['.claude/hooks/git-guard.mjs'], {
+			env,
 			stdio: ['pipe', 'ignore', 'ignore'],
 		})
 		child.on('error', fail)
@@ -30,7 +37,7 @@ function git(...args) {
 	const result = spawnSync(
 		'git',
 		['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
-		{ encoding: 'utf8' }
+		{ encoding: 'utf8', env }
 	)
 	if (result.status !== 0) throw new Error(result.stderr)
 }
