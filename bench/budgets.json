@@ -79,9 +79,9 @@
 	},
 	"web.entry.js": {
 		"unit": "bytes",
-		"baseline": 247817,
-		"budget": 260208,
-		"note": "first baseline, measured on main at aa5bb94"
+		"baseline": 260301,
+		"budget": 273317,
+		"note": "1.0 hardening: the browser-link Receive page (#481), browser safety (#482) and History/Receive safeguards (#490) (CI ui job, 254.2 KB)"
 	},
 	"web.js": {
 		"unit": "bytes",
