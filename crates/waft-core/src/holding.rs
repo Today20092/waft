@@ -206,8 +206,9 @@ impl Inner {
             }
             Err(e) => {
                 log::warn!("a held send didn't arrive: {e}");
-                // A retry's copy arrived whole the first time: it stays.
-                if !again {
+                // A retry's copy that arrived whole the first time stays; one
+                // cut off then (the holder quit mid-pull) goes.
+                if !again || !held::is_whole(&self.node.store, root).await {
                     let which = Which::For(&msg.root, &msg.for_device);
                     let _ = self.held.end(which, None).await;
                 }
@@ -323,6 +324,14 @@ impl Inner {
                 let Ok(peer) = net::parse_id(&device) else {
                     continue;
                 };
+                // Blocked here: never offered, also while it is awake (#435).
+                if self
+                    .contacts
+                    .get(&ContactId(device.clone()))
+                    .is_some_and(|c| c.blocked)
+                {
+                    continue;
+                }
                 // Cancelled or delivered meanwhile: no other device is offered it.
                 if self.held.header(&held.id, &held.for_device).is_none() {
                     return false;
@@ -762,6 +771,10 @@ fn wake_held(
     let Some(push) = this.held.push(&held.id, &held.for_device) else {
         return false;
     };
+    let id = ContactId(held.for_device.clone());
+    if this.contacts.get(&id).is_some_and(|c| c.blocked) {
+        return false;
+    }
     let mut wakes = lock(wakes);
     let key = key.to_string();
     if !wakes.contains(&key) {

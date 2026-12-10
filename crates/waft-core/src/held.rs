@@ -731,6 +731,31 @@ pub(crate) async fn copy_held(
         .map_err(CoreError::storage)
 }
 
+/// Whether the held send at `root` (its hash sequence and every blob in it)
+/// is all in `store`.
+pub(crate) async fn is_whole(store: &iroh_blobs::api::Store, root: iroh_blobs::Hash) -> bool {
+    async fn complete(store: &iroh_blobs::api::Store, hash: iroh_blobs::Hash) -> bool {
+        use iroh_blobs::api::proto::BlobStatus;
+        let status = store.blobs().status(hash).await;
+        matches!(status, Ok(BlobStatus::Complete { .. }))
+    }
+    if !complete(store, root).await {
+        return false;
+    }
+    let Ok(seq) = store.get_bytes(root).await else {
+        return false;
+    };
+    let Ok(seq) = iroh_blobs::hashseq::HashSeq::try_from(seq) else {
+        return false;
+    };
+    for hash in seq.iter() {
+        if !complete(store, hash).await {
+            return false;
+        }
+    }
+    true
+}
+
 /// Streams one complete blob, verified data and tree, from `from` into `to`.
 async fn copy_blob(
     from: &iroh_blobs::api::Store,
@@ -952,6 +977,26 @@ mod tests {
             None,
             Vec::new(),
         )
+    }
+
+    #[tokio::test]
+    async fn a_held_send_is_whole_only_with_every_blob() {
+        let blobs = iroh_blobs::store::mem::MemStore::new();
+        let file = blobs
+            .add_bytes(b"sealed".to_vec())
+            .temp_tag()
+            .await
+            .unwrap();
+        let missing = iroh_blobs::Hash::new(b"never pulled");
+        let seq = |hashes: [iroh_blobs::Hash; 1]| {
+            let seq: iroh_blobs::hashseq::HashSeq = hashes.into_iter().collect();
+            blobs.add_bytes(seq.into_inner()).temp_tag()
+        };
+        let whole = seq([file.hash()]).await.unwrap();
+        let cut = seq([missing]).await.unwrap();
+        assert!(is_whole(&blobs, whole.hash()).await);
+        assert!(!is_whole(&blobs, cut.hash()).await);
+        assert!(!is_whole(&blobs, missing).await);
     }
 
     #[tokio::test]
