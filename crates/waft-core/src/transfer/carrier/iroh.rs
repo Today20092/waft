@@ -696,6 +696,12 @@ impl Inner {
             while let Some(item) = within(progress.next()).await? {
                 match item {
                     iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
+                        #[cfg(test)]
+                        if n > 0
+                            && (self.cut_download).swap(false, std::sync::atomic::Ordering::SeqCst)
+                        {
+                            return Err(CoreError::network("cut off"));
+                        }
                         if last.elapsed() < PROGRESS_EVERY {
                             continue;
                         }

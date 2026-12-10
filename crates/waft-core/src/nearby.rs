@@ -62,7 +62,11 @@ pub struct NearbyUnavailable {
     expect(dead_code, reason = "no mDNS in browsers")
 )]
 const MAX_DEVICES: usize = 64;
+/// Lookups at once, per carrier: Waft's mDNS probes and LocalSend's
+/// `/register` answers each have their own, so one can't starve the other (#462).
 const MAX_LOOKUPS: usize = 8;
+/// How a LocalSend lookup's key starts.
+pub(crate) const LOCALSEND_LOOKUP: &str = "register:";
 const MAX_ASKED: usize = 256;
 
 pub(crate) struct Nearby {
@@ -121,15 +125,18 @@ impl Nearby {
         !unchanged && self.start_lookup(id)
     }
 
-    /// Takes one of the lookup slots for `key`; false when they're all taken
-    /// or `key` is already being looked up. [`Nearby::end_lookup`] frees it.
+    /// Takes one of the lookup slots for `key`'s carrier; false when they're
+    /// all taken or `key` is already being looked up. [`Nearby::end_lookup`]
+    /// frees it.
     #[cfg_attr(
         target_family = "wasm",
         expect(dead_code, reason = "no discovery in browsers")
     )]
     pub(crate) fn start_lookup(&self, key: &str) -> bool {
         let mut asking = lock(&self.asking);
-        asking.len() < MAX_LOOKUPS && asking.insert(key.to_owned())
+        let localsend = |k: &str| k.starts_with(LOCALSEND_LOOKUP);
+        let same = asking.iter().filter(|k| localsend(k) == localsend(key));
+        same.count() < MAX_LOOKUPS && asking.insert(key.to_owned())
     }
 
     #[cfg_attr(
@@ -574,6 +581,12 @@ mod tests {
             assert!(nearby.should_ask(&format!("d{i}"), &None));
         }
         assert!(!nearby.should_ask("one-more", &None), "at most 8 at once");
+        let localsend = format!("{LOCALSEND_LOOKUP}fp@1.2.3.4:53317");
+        assert!(
+            nearby.start_lookup(&localsend),
+            "LocalSend has its own slots"
+        );
+        nearby.end_lookup(&localsend);
         for i in 0..MAX_LOOKUPS {
             nearby.asked(&format!("d{i}"), None, true);
         }

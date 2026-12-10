@@ -7,7 +7,9 @@
 //! Contacts follow the list: a member is a `MyDevice` contact, a removed one a
 //! `Person`. Nothing else may make a contact `MyDevice`.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
@@ -92,6 +94,9 @@ pub(crate) struct Group {
     storage: Arc<dyn Storage>,
     entries: Mutex<Vec<Entry>>,
     left: std::sync::atomic::AtomicBool,
+    /// The latest `SharedDevices` [`Inner::send_to`] sent each device: a
+    /// retry of an older list stops, so it can't replace a newer one.
+    shared_sends: Mutex<HashMap<String, u64>>,
 }
 
 impl Group {
@@ -118,6 +123,7 @@ impl Group {
             storage,
             entries: Mutex::new(entries),
             left,
+            shared_sends: Mutex::default(),
         }
     }
 
@@ -217,6 +223,14 @@ fn clean_or_device(name: &str) -> String {
         name
     }
 }
+
+/// The waits between tries of a My devices request that missed.
+const RETRY_WAITS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::ZERO,
+];
 
 impl Inner {
     /// "This is my device", or confirming the other device's ask. Confirmed at
@@ -449,13 +463,32 @@ impl Inner {
         }
     }
 
-    /// Sends the ask; a confirmed answer joins the group here.
+    /// Sends the ask; a confirmed answer joins the group here. Tried again
+    /// a few times while unanswered: the link can close as a crossed dial, or
+    /// reach the device before it has saved the pairing (#427).
     async fn send_ask(self: &Arc<Self>, id: &ContactId) {
-        let Ok(Reply::MyDeviceAnswer { confirmed: true }) =
-            self.request(id, &Request::MyDeviceAsk).await
-        else {
+        let mut confirmed = false;
+        for wait in RETRY_WAITS {
+            // Still asking, or joined here (a confirm) and the device must hear.
+            let asking = |c: &Contact| {
+                !c.blocked
+                    && (c.kind == ContactKind::MyDevice
+                        || c.my_device_request == Some(MyDeviceRequest::Sent))
+            };
+            if !self.contacts.get(id).is_some_and(|c| asking(&c)) {
+                return;
+            }
+            if let Ok(Reply::MyDeviceAnswer { confirmed: answer }) =
+                self.request(id, &Request::MyDeviceAsk).await
+            {
+                confirmed = answer;
+                break;
+            }
+            n0_future::time::sleep(wait).await;
+        }
+        if !confirmed {
             return;
-        };
+        }
         if let Some(contact) = self.contacts.get(id)
             && !self.group.is_member(&id.0)
         {
@@ -478,12 +511,31 @@ impl Inner {
     }
 
     /// Sends in the background; an offline device hears on its next connect.
+    /// A miss (a link closing as a crossed dial, or a device that hasn't saved
+    /// the pairing yet) is sent again a few times (#395, #403). The others
+    /// merge, but a shared list replaces the last: a newer one ends its retries.
     pub(crate) fn send_to(self: &Arc<Self>, id: &ContactId, request: Request) {
+        let shared = matches!(request, Request::SharedDevices(_));
+        let generation = {
+            let mut sends = lock(&self.group.shared_sends);
+            let generation = sends.entry(id.0.clone()).or_default();
+            *generation += u64::from(shared);
+            *generation
+        };
         let inner = self.clone();
         let id = id.clone();
         n0_future::task::spawn(async move {
-            if let Err(e) = inner.request(&id, &request).await {
-                log::debug!("a device missed a My devices update: {e}");
+            for (tries, wait) in RETRY_WAITS.into_iter().enumerate() {
+                let newer = || lock(&inner.group.shared_sends).get(&id.0) != Some(&generation);
+                if tries > 0 && shared && newer() {
+                    return;
+                }
+                match inner.request(&id, &request).await {
+                    Ok(Reply::Refused) => log::debug!("a device refused a My devices update"),
+                    Ok(_) => return,
+                    Err(e) => log::debug!("a device missed a My devices update: {e}"),
+                }
+                n0_future::time::sleep(wait).await;
             }
         });
     }

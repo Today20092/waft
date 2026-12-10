@@ -4297,14 +4297,15 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     let (mut a, mut b) = paired().await;
     a.accept_from(&b.id());
     let item = b.big_file("resume.bin", 128);
+    // Cut once the first bytes arrive: on a fast loopback the whole file
+    // could arrive before a block from b lands (#476).
+    (a.core.inner.cut_download).store(true, std::sync::atomic::Ordering::SeqCst);
     let sent = b
         .core
         .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
         .await
         .unwrap();
     let got = a.incoming().await;
-    a.progress(&got).await;
-    b.core.set_contact_blocked(&a.id(), true).unwrap();
     assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
 
@@ -4322,15 +4323,6 @@ async fn a_cut_off_download_resumes_when_sent_again() {
         .local_bytes();
     assert!(have > 0, "some bytes arrived before the cut");
 
-    b.core.set_contact_blocked(&a.id(), false).unwrap();
-    let (a_id, b_id) = (a.id(), b.id());
-    a.until(|core| core.contacts().iter().any(|c| c.id == b_id && c.online))
-        .await;
-    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
-        .await;
-    let a_id = a.id();
-    b.until(|core| core.contacts().iter().any(|c| c.id == a_id && c.online))
-        .await;
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     let got = a.incoming().await;
     let first = a.progress(&got).await;

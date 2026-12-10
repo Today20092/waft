@@ -41,6 +41,18 @@ fn redial_after(fails: u32) -> Duration {
         .min(MAX_REDIAL)
 }
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+/// The wait before redialling a contact that closed this device's new link as
+/// a duplicate: it hadn't yet seen the old link close (#423).
+const CROSSED_REDIAL: Duration = Duration::from_secs(1);
+
+/// Whether the peer closed `conn` as the losing one of two links.
+fn closed_as_duplicate(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+            if close.reason.as_ref() == b"duplicate"
+    )
+}
 /// mDNS hearing a contact cuts its redial wait short at most this often, so a
 /// contact that keeps refusing can't set off a dial storm.
 const HEARD_EVERY: Duration = Duration::from_secs(10);
@@ -531,6 +543,16 @@ impl Contacts {
         self.redial.notify_one();
     }
 
+    /// Wakes presence after [`CROSSED_REDIAL`], once the dial that met a
+    /// duplicate close has ended.
+    fn redial_soon(&self) {
+        let redial = self.redial.clone();
+        n0_future::task::spawn(async move {
+            sleep(CROSSED_REDIAL).await;
+            redial.notify_one();
+        });
+    }
+
     /// Every live control connection, one per online contact.
     pub(crate) fn live_links(&self) -> Vec<Connection> {
         lock(&self.links)
@@ -633,6 +655,14 @@ impl Inner {
         if !contact.renamed {
             contact.name = valid_name(&profile.name).unwrap_or_else(|_| "Device".into());
         }
+        // A headless holder asks to join My devices before the link is kept,
+        // so the greeting on whichever link wins carries the ask (#427).
+        if self.platform.headless()
+            && contact.kind == ContactKind::Person
+            && contact.my_device_request.is_none()
+        {
+            contact.my_device_request = Some(MyDeviceRequest::Sent);
+        }
         self.contacts.upsert(contact)?;
         // On both sides of the pairing: a Contact is no longer a stranger in Nearby.
         self.nearby.forget(&id.0);
@@ -707,6 +737,10 @@ impl Inner {
             conn.closed().await;
             if let Some(inner) = inner.upgrade() {
                 inner.contacts.disconnected(peer, &conn);
+                // Its redial may still count as out right now: once more soon.
+                if closed_as_duplicate(&conn) {
+                    inner.contacts.redial_soon();
+                }
             }
         });
     }
@@ -830,7 +864,14 @@ impl Inner {
             .map_err(CoreError::network)?;
         let sent = self.contact_profile();
         let hello = Request::Hello(sent.clone());
-        match self.ask_profile(&conn, &hello).await? {
+        let reply = self.ask_profile(&conn, &hello).await;
+        // Still holding the old link, the peer closed this one: not a failed
+        // dial, so no backoff; presence dials again in a moment (#423).
+        if closed_as_duplicate(&conn) {
+            self.contacts.redial_soon();
+            return Ok(());
+        }
+        match reply? {
             Some(profile) => {
                 self.keep_link(peer, conn, profile, true, Some(sent));
                 Ok(())
