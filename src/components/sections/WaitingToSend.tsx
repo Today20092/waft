@@ -236,7 +236,7 @@ export function WaitingToSend() {
 								size="sm"
 								onClick={() => {
 									hideSuggestion()
-									navigate('/devices#holding')
+									navigate('/settings/holding')
 								}}
 							>
 								{t('outboxScreen.suggestOpen')}

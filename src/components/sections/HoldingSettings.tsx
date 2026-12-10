@@ -1,5 +1,5 @@
 import { ArrowRightIcon } from '@phosphor-icons/react'
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -11,7 +11,7 @@ import {
 	type SettingsPatch,
 	useClient,
 	useContacts,
-	useCoreEvents,
+	useHolding,
 } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
 import { formatFileSize } from '@/lib/format'
@@ -53,26 +53,8 @@ export const toGb = (bytes: number) => {
 export function HoldingSettings({ settings }: { settings: Settings }) {
 	const { t } = useTranslation()
 	const client = useClient()
-	const [holding, setHolding] = useState<Holding>()
-
-	const reload = useCallback(
-		() => client.holding().then(setHolding, () => {}),
-		[client]
-	)
-	useEffect(() => {
-		reload()
-	}, [reload])
-	// Admitted, delivered, dropped or expired: the list and usage follow.
-	useCoreEvents((event) => {
-		if (event.kind === 'held') reload()
-	})
-
-	const fail = (e: unknown) =>
-		toastManager.add({
-			title: t('contacts.failed'),
-			description: errorMessage(e),
-			type: 'error',
-		})
+	const holding = useHolding()
+	const fail = useFail()
 	const patch = (value: SettingsPatch) =>
 		void client.patchSettings(value).catch(fail)
 
@@ -236,12 +218,16 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 				</div>
 			</div>
 
-			<HeldList
-				holding={holding}
-				onDrop={(id, forDevice) =>
-					client.dropHeld(id, forDevice).then(reload, fail)
-				}
-			/>
+			<section className="flex flex-col gap-2">
+				<h3 className="m-0 px-1 font-medium text-sm">{t('holding.held')}</h3>
+				{holding.items.length === 0 ? (
+					<p className="m-0 px-1 text-muted-foreground text-sm">
+						{t('holding.empty')}
+					</p>
+				) : (
+					<HeldList items={holding.items} />
+				)}
+			</section>
 			<ConfirmSheet
 				open={moveTo !== undefined}
 				onOpenChange={(open) => !open && setMoveTo(undefined)}
@@ -256,15 +242,41 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 	)
 }
 
-/** What this desktop holds: who, size and expiry, each droppable. */
-function HeldList({
-	holding,
-	onDrop,
-}: {
-	holding: Holding
-	onDrop: (id: string, forDevice: string) => void
-}) {
+function useFail() {
 	const { t } = useTranslation()
+	return (e: unknown) =>
+		toastManager.add({
+			title: t('contacts.failed'),
+			description: errorMessage(e),
+			type: 'error',
+		})
+}
+
+/**
+ * One line for Settings and the Devices map: off, the folder missing, or
+ * how much is held. `undefined` until both load.
+ */
+export function holdingSummary(
+	holding: Holding | undefined,
+	settings: Settings | undefined,
+	t: ReturnType<typeof useTranslation>['t']
+) {
+	if (!holding || !settings) return undefined
+	if (!settings.holdForMyDevices && !settings.holdForContacts)
+		return t('holding.summaryOff')
+	if (holding.folderMissing) return t('holding.summaryMissing')
+	return t('holding.summary', {
+		used: formatFileSize(holding.usedBytes),
+		limit: toGb(settings.holdLimitBytes),
+		count: holding.items.length,
+	})
+}
+
+/** What this desktop holds: who, size and expiry, each droppable. */
+export function HeldList({ items }: { items: Holding['items'] }) {
+	const { t } = useTranslation()
+	const client = useClient()
+	const fail = useFail()
 	const { data: contacts } = useContacts()
 	// A contact's device I'm not paired with is named in the devices they shared.
 	const name = (id: string) =>
@@ -272,53 +284,47 @@ function HeldList({
 			contacts?.find((c) => c.id === id) ??
 			contacts?.flatMap((c) => c.devices ?? []).find((d) => d.id === id)
 		)?.name ?? t('holding.unknownDevice')
+	// The core announces the drop as a held change, so the list follows by itself.
+	const drop = (id: string, forDevice: string) =>
+		void client.dropHeld(id, forDevice).catch(fail)
 	return (
-		<section className="flex flex-col gap-2">
-			<h3 className="m-0 px-1 font-medium text-sm">{t('holding.held')}</h3>
-			{holding.items.length === 0 ? (
-				<p className="m-0 px-1 text-muted-foreground text-sm">
-					{t('holding.empty')}
-				</p>
-			) : (
-				<ul className="m-0 flex list-none flex-col divide-y divide-border/60 rounded-3xl bg-muted/60 p-0">
-					{holding.items.map((h) => {
-						const who = { from: name(h.fromDevice), to: name(h.forDevice) }
-						return (
-							<li
-								key={`${h.id}-${h.forDevice}`}
-								className="flex items-center justify-between gap-3 px-4 py-3"
-							>
-								<span className="min-w-0">
-									<span className="block truncate text-sm">
-										{t('holding.entry', who)}
-									</span>
-									<span className="block text-muted-foreground text-xs">
-										{t('holding.expires', {
-											size: formatFileSize(h.size),
-											date: new Date(h.expiresAtMs).toLocaleDateString(),
-										})}
-									</span>
-									{h.copies[0] && (
-										<span className="block text-muted-foreground text-xs">
-											{t('holding.copy', { holder: name(h.copies[0]) })}
-										</span>
-									)}
+		<ul className="m-0 flex list-none flex-col divide-y divide-border/60 rounded-3xl bg-muted/60 p-0">
+			{items.map((h) => {
+				const who = { from: name(h.fromDevice), to: name(h.forDevice) }
+				return (
+					<li
+						key={`${h.id}-${h.forDevice}`}
+						className="flex items-center justify-between gap-3 px-4 py-3"
+					>
+						<span className="min-w-0">
+							<span className="block truncate text-sm">
+								{t('holding.entry', who)}
+							</span>
+							<span className="block text-muted-foreground text-xs">
+								{t('holding.expires', {
+									size: formatFileSize(h.size),
+									date: new Date(h.expiresAtMs).toLocaleDateString(),
+								})}
+							</span>
+							{h.copies[0] && (
+								<span className="block text-muted-foreground text-xs">
+									{t('holding.copy', { holder: name(h.copies[0]) })}
 								</span>
-								<Button
-									size="sm"
-									variant="outline"
-									className="rounded-full"
-									aria-label={t('holding.dropLabel', who)}
-									onClick={() => onDrop(h.id, h.forDevice)}
-								>
-									{t('holding.drop')}
-								</Button>
-							</li>
-						)
-					})}
-				</ul>
-			)}
-		</section>
+							)}
+						</span>
+						<Button
+							size="sm"
+							variant="outline"
+							className="rounded-full"
+							aria-label={t('holding.dropLabel', who)}
+							onClick={() => drop(h.id, h.forDevice)}
+						>
+							{t('holding.drop')}
+						</Button>
+					</li>
+				)
+			})}
+		</ul>
 	)
 }
 

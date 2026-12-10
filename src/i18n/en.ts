@@ -219,6 +219,11 @@ export const en = {
 	'history.status.delivered': 'Delivered',
 	'history.status.deliveredUnverified': 'Delivered, the holder says',
 	'history.waiting': 'Waiting to send',
+	'history.holding': 'Holding for others',
+	'history.holdingSummary': {
+		one: '{count} send · {size}',
+		other: '{count} sends · {size}',
+	},
 	'nav.count': '{label}, {count} waiting',
 	'history.status.heldExpired': 'Expired: not delivered',
 	'history.sendAgain': 'Send again',
@@ -683,6 +688,14 @@ export const en = {
 	'holding.copy': 'A copy is also on {holder}',
 	'holding.drop': 'Drop',
 	'holding.dropLabel': 'Drop the send from {from} for {to}',
+	'holding.summaryOff': 'Off',
+	'holding.summaryMissing': 'Held folder unavailable',
+	'holding.summary': {
+		one: 'On · {used} / {limit} GB · {count} send',
+		other: 'On · {used} / {limit} GB · {count} sends',
+	},
+	'holding.manage': 'Manage',
+	'holding.manageLabel': 'Manage holding settings',
 	'settingsScreen.openAtLogin': 'Open at login',
 	'settingsScreen.openAtLoginHint':
 		'Starts in the background when you sign in, ready to receive.',
