@@ -6468,6 +6468,11 @@ async fn a_headless_holder_pairs_only_by_its_link_and_holds_for_my_devices() {
         .headless
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let h = Device::open(platform, Arc::default()).await;
+    // Hidden from strangers, LocalSend closed, no direct sends auto-accepted (#487).
+    let settings = h.core.settings();
+    assert_eq!(settings.discoverability, Discoverability::ContactsOnly);
+    assert!(!settings.auto_accept_from_my_devices);
+    assert_eq!(h.core.inner.localsend.port(), None);
     holds(&h, true, false);
     let h_id = h.id();
 

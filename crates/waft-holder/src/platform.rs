@@ -83,17 +83,26 @@ impl Platform for HolderPlatform {
 
     fn store_secret(&self, name: &str, secret: &[u8]) -> Result<()> {
         let path = self.secret_path(name)?;
+        // Written beside it and renamed over it, so a crash never leaves a
+        // cut-off key that stops every later start.
+        let tmp = path.with_extension("secret.tmp");
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let write = || -> std::io::Result<()> {
-            let mut file = options.open(&path)?;
+            let mut file = options.open(&tmp)?;
             // `mode` applies only to a new file.
             #[cfg(unix)]
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+            std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
             file.write_all(secret)?;
-            file.sync_all()
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)?;
+            // The rename itself survives power loss once the folder is synced.
+            #[cfg(unix)]
+            std::fs::File::open(&self.data_dir)?.sync_all()?;
+            Ok(())
         };
         write().map_err(|e| failed(format!("{}: {e}", path.display())))
     }
@@ -139,10 +148,18 @@ mod tests {
             held_dir: dir.path().into(),
         };
         assert_eq!(platform.load_secret("device-key").unwrap(), None);
+        // A crash mid-write left a cut-off temporary file behind.
+        std::fs::write(dir.path().join("device-key.secret.tmp"), b"").unwrap();
         platform.store_secret("device-key", b"key").unwrap();
         assert_eq!(
             platform.load_secret("device-key").unwrap(),
             Some(b"key".to_vec())
+        );
+        assert!(!dir.path().join("device-key.secret.tmp").exists());
+        platform.store_secret("device-key", b"new key").unwrap();
+        assert_eq!(
+            platform.load_secret("device-key").unwrap(),
+            Some(b"new key".to_vec())
         );
         assert!(platform.store_secret("../escape", b"x").is_err());
         #[cfg(unix)]
