@@ -7,10 +7,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { prepareSaveFolder } from '@/components/sections/prepareSaveFolder'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
+import { RelayHint } from '@/components/sections/RelayHint'
 import { SettingsList } from '@/components/sections/SettingsList'
 import { ShareLink } from '@/components/sections/ShareLink'
 import { StatusNotice } from '@/components/sections/StatusNotice'
@@ -32,7 +34,7 @@ import {
 	useClient,
 	useHistory,
 	useSettings,
-	useTransfer,
+	useTransfers,
 } from '@/core'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
@@ -46,6 +48,7 @@ import {
 	saveFolderName,
 } from '@/lib/browser-save'
 import {
+	asksBeforeStop,
 	folderLabel,
 	formatFileSize,
 	itemsTitle,
@@ -53,7 +56,7 @@ import {
 	routeStatus,
 } from '@/lib/format'
 import { readClipboard } from '@/lib/invite'
-import { IS_ANDROID, IS_IOS, IS_TAURI, IS_WEB } from '@/lib/platform'
+import { IS_ANDROID, IS_IOS, IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 
 export function ReceivePage() {
 	const { t } = useTranslation()
@@ -75,14 +78,36 @@ export function ReceivePage() {
 		navigate(location.pathname, { replace: true, state: null })
 	}, [link, navigate, location.pathname])
 	const welcome = !!opened && ticket === opened
-	const [id, setId] = useState<TransferId>()
+	const [ownId, setId] = useState<TransferId>()
+	const transfers = useTransfers()
+	// Receives this screen let go of (Done, Cancel), so they don't come back.
+	const dismissed = useRef(new Set<TransferId>())
+	// Another tab unmounts this screen; a link or code receive still running
+	// (or one through a request link) shows again when it comes back.
+	const running = ownId
+		? undefined
+		: Object.values(transfers)
+				.filter(
+					(v) =>
+						v.direction === 'receive' &&
+						!v.outcome &&
+						!dismissed.current.has(v.id) &&
+						v.recipients.some((r) => r.kind === 'link' || r.kind === 'wormhole')
+				)
+				.sort((a, b) => b.startedAtMs - a.startedAtMs)[0]?.id
+	// Kept once found, so its outcome shows here too.
+	useEffect(() => {
+		if (running) setId(running)
+	}, [running])
+	const id = ownId ?? running
+	const [stopOpen, setStopOpen] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 	const [webFolder, setWebFolder] = useState<string>()
 	const saveTo = useRef<HTMLDivElement>(null)
 	useEffect(() => {
 		if (IS_WEB) void saveFolderName().then(setWebFolder)
 	}, [])
-	const transfer = useTransfer(id)
+	const transfer = id ? transfers[id] : undefined
 	const { data: history } = useHistory()
 	const savedTo = history?.find((record) => record.id === id)?.savedTo
 	// A link names no device, so there is no sender to show here; offers from a
@@ -143,6 +168,7 @@ export function ReceivePage() {
 		}
 	}
 	const reset = () => {
+		if (id) dismissed.current.add(id)
 		setId(undefined)
 		setTicket('')
 		setOpened(undefined)
@@ -465,28 +491,53 @@ export function ReceivePage() {
 
 	const p = transfer
 	const value = p ? percent(p.done, p.total) : 0
+	// Until the sender says what's coming, there is nothing to name or count.
+	const known = !!p?.items.length && p.total > 0
 	return (
 		<ScreenShell
 			title={t('receiveScreen.receiving')}
 			nav="receive"
 			action={
-				<Button size="lg" variant="ghost" onClick={cancel}>
+				<Button
+					size="lg"
+					variant="ghost"
+					onClick={() =>
+						p && asksBeforeStop(p) ? setStopOpen(true) : cancel()
+					}
+				>
 					{t('cancel')}
 				</Button>
 			}
 		>
+			{IS_IOS && (
+				<StatusNotice tone="info" title={t('receiveScreen.iosTitle')}>
+					{t('receiveScreen.iosBody')}
+				</StatusNotice>
+			)}
+			<ConfirmSheet
+				open={stopOpen}
+				onOpenChange={setStopOpen}
+				title={t('receiveScreen.stopTitle')}
+				body={t('receiveScreen.stopBody')}
+				action={t('receiveScreen.stopReceive')}
+				dismiss={t('receiveScreen.keepReceiving')}
+				onConfirm={cancel}
+			/>
 			<RecipientProgress
 				recipients={[
 					{
 						contact: sender,
 						value,
-						status: p
-							? `${itemsTitle(p.items)} · ${routeStatus(p) ?? `${formatFileSize(p.done)} / ${formatFileSize(p.total)}`}`
-							: t('receiver.connectingToSender'),
+						status:
+							p && known
+								? `${itemsTitle(p.items)} · ${routeStatus(p) ?? `${formatFileSize(p.done)} / ${formatFileSize(p.total)}`}`
+								: t('receiver.connectingToSender'),
 					},
 				]}
 			/>
 			<BrowserLinkNotes direction="download" active />
+			{/* A browser always uses the relay; on a desktop a firewall can force it, and Fix helps. */}
+			{IS_TAURI && !IS_MOBILE && p?.route === 'relay' && <RelayHint />}
 			{notice}
 		</ScreenShell>
 	)

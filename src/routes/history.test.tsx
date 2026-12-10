@@ -1,8 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import {
+	MemoryRouter,
+	Route as Path,
+	Routes,
+	useLocation,
+} from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SenderProvider } from '@/components/sender/SenderProvider'
-import type { WaftClient } from '@/core/client'
+import { type WaftClient, WaftError } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
 import type {
@@ -51,6 +56,11 @@ const contact = (id: string, name: string) => ({
 	online: true,
 })
 
+/** The Send screen's place: shows what History handed it. */
+function SendProbe() {
+	return <output>{JSON.stringify(useLocation().state)}</output>
+}
+
 async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
 	const client = {
 		onEvent: () => () => {},
@@ -66,11 +76,14 @@ async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
 		...shell,
 	} as unknown as WaftClient
 	render(
-		<MemoryRouter>
+		<MemoryRouter initialEntries={['/history']}>
 			<CoreProvider client={client}>
 				<TransfersProvider>
 					<SenderProvider>
-						<HistoryPage />
+						<Routes>
+							<Path path="/history" element={<HistoryPage />} />
+							<Path path="/" element={<SendProbe />} />
+						</Routes>
 					</SenderProvider>
 				</TransfersProvider>
 			</CoreProvider>
@@ -154,6 +167,45 @@ describe('History rows', () => {
 		await showing([missedByAna], { resend } as Partial<WaftClient>)
 		fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
 		expect(resend).toHaveBeenCalledWith('two', null)
+	})
+
+	it('picks the files again and opens Send with the same people chosen', async () => {
+		const resend = vi.fn(async () => {
+			throw new WaftError({ kind: 'filesGone' } as never)
+		})
+		const pickFiles = vi.fn(async () => [
+			{
+				name: 'new.txt',
+				size: 1,
+				files: null,
+				source: { kind: 'path', path: 'new.txt' },
+			},
+		])
+		const gone = row(
+			'two',
+			{ kind: 'failed', error: { kind: 'filesGone' } },
+			null,
+			{
+				sendAgainTo: [ana],
+				sources: [
+					{
+						name: 'two.txt',
+						size: 1,
+						source: { kind: 'path', path: 'two.txt' },
+					},
+				] as HistoryEntry['sources'],
+			}
+		)
+		await showing([gone], { resend, pickFiles } as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
+		await act(async () => {})
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Pick the files again for Ana' })
+		)
+		await act(async () => {})
+		expect(pickFiles).toHaveBeenCalled()
+		// "/" is the Send screen; there is no "/send" (#490).
+		expect(screen.getByRole('status').textContent).toBe('{"sendTo":["ana"]}')
 	})
 
 	it('stops saying it waits once a send again leaves the Outbox', async () => {

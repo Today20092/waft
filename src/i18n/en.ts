@@ -208,6 +208,11 @@ export const en = {
 	'receiveScreen.iosTitle': 'Keep Waft open',
 	'receiveScreen.iosBody':
 		'iPhone pauses apps in the background, so stay on this screen until it finishes.',
+	'receiveScreen.stopTitle': 'Stop receiving?',
+	'receiveScreen.stopBody':
+		'It stops now. To get these files, the sender has to send them again.',
+	'receiveScreen.stopReceive': 'Stop receiving',
+	'receiveScreen.keepReceiving': 'Keep receiving',
 	'receiver.connectingToSender': 'Connecting…',
 	'receiver.acceptInvite': 'Accept',
 	'receiver.declineInvite': 'Decline',
@@ -234,6 +239,11 @@ export const en = {
 	// History
 	'history.title': 'History',
 	'history.inProgress': 'In progress',
+	'history.stopTitle': 'Stop this transfer?',
+	'history.stopBody':
+		'It stops now. To finish it, the files have to be sent again.',
+	'history.stop': 'Stop',
+	'history.keepGoing': 'Keep going',
 	'history.loadFailed': "Couldn't load history",
 	'history.empty.title': 'Nothing sent or received yet',
 	'history.empty.description': 'Files you send and receive show up here.',

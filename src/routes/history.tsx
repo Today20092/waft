@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { CopyButton } from '@/components/sections/CopyButton'
 import {
 	type HistoryEntry,
@@ -37,7 +38,15 @@ import {
 import { waitingSends } from '@/hooks/useActivity'
 import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
-import { itemsTitle, percent, pickId, routeLabel, toFace } from '@/lib/format'
+import {
+	asksBeforeStop,
+	itemsTitle,
+	percent,
+	pickId,
+	routeLabel,
+	routeStatus,
+	toFace,
+} from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal");
@@ -148,6 +157,9 @@ export function HistoryPage() {
 		.filter((v) => !v.outcome)
 		.sort((a, b) => b.startedAtMs - a.startedAtMs)
 	const [openId, setOpenId] = useState<string | null>(null)
+	const [stopId, setStopId] = useState<string | null>(null)
+	const stopping = running.find((v) => v.id === stopId)
+	const cancel = (id: string) => act(() => client.cancelTransfer(id))
 	const [resent, setResent] = useState<Record<string, Resent>>({})
 	const sender = useSenderContext()
 	const open = records?.find((r) => r.id === openId)
@@ -196,7 +208,7 @@ export function HistoryPage() {
 	const pickAgain = async (rec: HistoryRecord) => {
 		sender.reset()
 		if (!(await sender.pickFiles()).length) return
-		navigate('/send', { state: { sendTo: rec.sendAgainTo.map(pickId) } })
+		navigate('/', { state: { sendTo: rec.sendAgainTo.map(pickId) } })
 	}
 
 	// Not memoised: each row's Send again reads the latest state.
@@ -284,9 +296,14 @@ export function HistoryPage() {
 								<RecipientProgress
 									recipients={[
 										{
+											id: v.id,
 											contact: peerOf(v, devices, t),
 											value: percent(v.done, v.total),
-											status: itemsTitle(v.items),
+											status: v.items.length
+												? itemsTitle(v.items)
+												: t('receiver.connectingToSender'),
+											// Its own line: the row is narrow, and the name would cut it off.
+											hint: routeStatus(v),
 										},
 									]}
 								/>
@@ -294,7 +311,9 @@ export function HistoryPage() {
 							<Button
 								size="sm"
 								variant="ghost"
-								onClick={() => act(() => client.cancelTransfer(v.id))}
+								onClick={() =>
+									asksBeforeStop(v) ? setStopId(v.id) : cancel(v.id)
+								}
 							>
 								{t('sendScreen.cancel')}
 							</Button>
@@ -314,6 +333,15 @@ export function HistoryPage() {
 				<HistoryList groups={groups} />
 			)}
 
+			<ConfirmSheet
+				open={!!stopping}
+				onOpenChange={(o) => !o && setStopId(null)}
+				title={t('history.stopTitle')}
+				body={t('history.stopBody')}
+				action={t('history.stop')}
+				dismiss={t('history.keepGoing')}
+				onConfirm={() => stopping && cancel(stopping.id)}
+			/>
 			<Drawer open={!!open} onOpenChange={(o) => !o && setOpenId(null)}>
 				<DrawerPopup showBar>
 					{open && (

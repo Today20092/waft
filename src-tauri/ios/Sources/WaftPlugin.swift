@@ -19,6 +19,10 @@ class ThemeArgs: Decodable {
   let theme: String
 }
 
+class KeepArgs: Decodable {
+  let keep: [String]
+}
+
 class ActiveArgs: Decodable {
   let active: Bool
   let transfer: Bool
@@ -154,7 +158,10 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
     guard transferRunning, backgroundTask == .invalid else { return }
     backgroundTask = UIApplication.shared.beginBackgroundTask(
       withName: "Waft transfer"
-    ) { self.endBackgroundTask() }
+    ) { [weak self] in
+      // backgroundTask is only touched on the main queue.
+      DispatchQueue.main.async { self?.endBackgroundTask() }
+    }
   }
 
   private func endBackgroundTask() {
@@ -168,10 +175,49 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
   /// Outbox retry can read it. The path is nil when the person cancels.
   @objc public func pickFolder(_ invoke: Invoke) {
     DispatchQueue.main.async {
+      guard let screen = self.manager.viewController else {
+        invoke.reject("No screen to show the folder picker on")
+        return
+      }
+      // One picker at a time: an earlier ask still waiting is answered, not left hanging.
+      self.pendingFolder?.reject("Another folder picker opened")
       self.pendingFolder = invoke
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
       picker.delegate = self
-      self.manager.viewController?.present(picker, animated: true)
+      // A screen shows one picker: the earlier one goes first.
+      if let open = screen.presentedViewController as? UIDocumentPickerViewController {
+        open.dismiss(animated: false) { screen.present(picker, animated: true) }
+      } else {
+        screen.present(picker, animated: true)
+      }
+    }
+  }
+
+  private static var pickedRoot: URL {
+    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("picked", isDirectory: true)
+  }
+
+  /// Deletes the folder copies under Caches/picked that no path in `keep`
+  /// (the Outbox's items) lies inside. Called once the core starts, before
+  /// anything new is picked; runs off the main queue, which setup holds.
+  @objc public func clearPicked(_ invoke: Invoke) throws {
+    let keep = try invoke.parseArgs(KeepArgs.self).keep
+    DispatchQueue.global(qos: .utility).async {
+      // By the copy's <UUID> folder, so /var and /private/var spellings agree.
+      let kept = Set(keep.compactMap { path -> String? in
+        let parts = path.split(separator: "/")
+        guard let at = parts.lastIndex(of: "picked"), at + 1 < parts.count else { return nil }
+        return String(parts[at + 1])
+      })
+      let files = FileManager.default
+      let copies = (try? files.contentsOfDirectory(
+        at: WaftPlugin.pickedRoot, includingPropertiesForKeys: nil)) ?? []
+      var cleared = 0
+      for copy in copies where !kept.contains(copy.lastPathComponent) {
+        if (try? files.removeItem(at: copy)) != nil { cleared += 1 }
+      }
+      invoke.resolve(["cleared": cleared])
     }
   }
 
@@ -189,8 +235,7 @@ class WaftPlugin: Plugin, UIDocumentPickerDelegate {
       defer { if scoped { url.stopAccessingSecurityScopedResource() } }
       do {
         let files = FileManager.default
-        let folder = files.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-          .appendingPathComponent("picked", isDirectory: true)
+        let folder = WaftPlugin.pickedRoot
           .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         let copy = folder.appendingPathComponent(url.lastPathComponent, isDirectory: true)

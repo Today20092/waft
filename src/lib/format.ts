@@ -169,6 +169,19 @@ export function routeStatus(
 	return parts.join(' · ')
 }
 
+// Cancel asks first once a transfer has moved this much or run this long.
+const STOP_ASKS_AFTER_BYTES = 50 * 1024 * 1024
+const STOP_ASKS_AFTER_MS = 10_000
+
+/** A slip on Cancel would throw away a long transfer, so past a little work it asks first. */
+export function asksBeforeStop(transfer: TransferView, now = Date.now()) {
+	if (!transfer.done || transfer.outcome) return false
+	return (
+		transfer.done >= STOP_ASKS_AFTER_BYTES ||
+		now - transfer.startedAtMs >= STOP_ASKS_AFTER_MS
+	)
+}
+
 /**
  * A save folder as people know it. Android hands out SAF tree URIs
  * (`content://…/tree/primary%3ADownload%2FWaft`); show the path after the

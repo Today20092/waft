@@ -24,9 +24,34 @@ pub fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
-/// Hands the started core to the callbacks below.
+/// Hands the started core to the callbacks below, and clears the folder copies
+/// (`pick_folder`) the Outbox no longer needs.
 pub fn attach(core: Arc<Core>) {
+    let keep = waiting_paths(&core.outbox());
     let _ = CORE.set(core);
+    // Off the setup thread: the plugin's commands wait while setup runs.
+    std::thread::spawn(move || {
+        if let Err(err) = call::<serde_json::Value>("clearPicked", Keep { keep }) {
+            eprintln!("waft: clearing picked folders: {err}");
+        }
+    });
+}
+
+#[derive(Serialize)]
+struct Keep {
+    keep: Vec<String>,
+}
+
+/// The paths Outbox entries still read from; a picked folder they lie in stays.
+fn waiting_paths(outbox: &[waft_core::OutboxEntry]) -> Vec<String> {
+    outbox
+        .iter()
+        .flat_map(|entry| &entry.items)
+        .filter_map(|item| match &item.source {
+            waft_core::ItemSource::Path { path } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn call<T: serde::de::DeserializeOwned>(

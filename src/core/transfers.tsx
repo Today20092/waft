@@ -94,9 +94,30 @@ export function applyProgress(
 	}
 }
 
+/** No new bytes for this long and a running transfer's speed is stale. */
+export const STALL_MS = 3000
+
+/** Clears the speed of running transfers that have had no progress for
+ * `STALL_MS`, so a stall shows waiting, not its last speed and ETA. Returns
+ * `transfers` itself when nothing changed, so nothing re-renders. */
+export function clearStalled(
+	transfers: Transfers,
+	now = Date.now()
+): Transfers {
+	let next = transfers
+	for (const view of Object.values(transfers)) {
+		const last = view.progressAtMs ?? view.startedAtMs
+		if (view.outcome || !view.bytesPerSecond || now - last < STALL_MS) continue
+		if (next === transfers) next = { ...transfers }
+		next[view.id] = { ...view, bytesPerSecond: 0 }
+	}
+	return next
+}
+
 type Action =
 	| { snapshot: TransferStatus[]; at: number }
 	| { progress: TransferEvent; at: number }
+	| { tick: true; at: number }
 
 const TransfersContext = createContext<Transfers>({})
 
@@ -108,9 +129,23 @@ export function TransfersProvider({ children }: { children: ReactNode }) {
 		(state: Transfers, action: Action) =>
 			'snapshot' in action
 				? applySnapshot(state, action.snapshot, action.at)
-				: applyProgress(state, action.progress, action.at),
+				: 'progress' in action
+					? applyProgress(state, action.progress, action.at)
+					: clearStalled(state, action.at),
 		{}
 	)
+	// Progress events stop when bytes do, so a clock notices the stall.
+	const moving = Object.values(transfers).some(
+		(v) => !v.outcome && v.bytesPerSecond > 0
+	)
+	useEffect(() => {
+		if (!moving) return
+		const timer = setInterval(
+			() => dispatch({ tick: true, at: Date.now() }),
+			1000
+		)
+		return () => clearInterval(timer)
+	}, [moving])
 	useEffect(() => {
 		// The getter's answer counts only until the first snapshot event, which is newer.
 		let fresh = true

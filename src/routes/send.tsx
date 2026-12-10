@@ -71,6 +71,7 @@ import type { SendAttempt } from '@/hooks/useSender'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import {
+	asksBeforeStop,
 	fileAt,
 	formatFileSize,
 	percent,
@@ -86,9 +87,6 @@ const UNDO_SECONDS = 5
 
 const isLinkExpired = (error: CoreError | string | undefined) =>
 	typeof error === 'object' && error.kind === 'linkExpired'
-// Cancel asks first once a send has moved this much or run this long.
-const STOP_ASKS_AFTER_BYTES = 50 * 1024 * 1024
-const STOP_ASKS_AFTER_MS = 10_000
 
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i
 const VIDEO = /\.(mp4|mov|mkv|avi|webm|m4v)$/i
@@ -637,9 +635,10 @@ export function SendPage() {
 			}
 		})
 		// A row that ended declined or failed can be sent again, to that person only.
-		const shown = rows.map((row, i): ProgressRow => {
+		const shown = rows.map((keyless, i): ProgressRow => {
 			const attempt = attempts[i]
-			if (!attempt) return row
+			if (!attempt) return keyless
+			const row = { ...keyless, id: sender.keyOf(attempt.recipient) }
 			const hint = attempt.missing
 				? t('sendScreen.someFilesGone', { count: attempt.missing })
 				: row.hint
@@ -722,15 +721,10 @@ export function SendPage() {
 						names: handable.map((h) => h.name),
 					}
 				: undefined
-		// A slip on Cancel would throw away a long send, so past a little work it asks first.
 		const invested = () =>
 			attempts.some((a) => {
 				const transfer = a.transfer ? transfers[a.transfer] : undefined
-				if (!transfer?.done || transfer.outcome) return false
-				return (
-					transfer.done >= STOP_ASKS_AFTER_BYTES ||
-					Date.now() - transfer.startedAtMs >= STOP_ASKS_AFTER_MS
-				)
+				return !!transfer && asksBeforeStop(transfer)
 			})
 		return (
 			<ScreenShell
