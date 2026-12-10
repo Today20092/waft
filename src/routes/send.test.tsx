@@ -677,6 +677,49 @@ describe('the Sending screen', () => {
 		expect(cancelOutbox).toHaveBeenCalledWith('o1')
 	})
 
+	it('cancels the sends under way but keeps one a holder already holds', async () => {
+		const cancelTransfer = vi.fn(async () => null)
+		const cancelOutbox = vi.fn(async () => null)
+		const send = await sending({
+			listContacts: async () =>
+				['Sam', 'Ana'].map((name) => ({
+					id: name.toLowerCase(),
+					name,
+					kind: 'person',
+					blocked: false,
+					pairedAtMs: 0,
+					online: name === 'Sam',
+				})),
+			send: async () => ({
+				transfer: 't1',
+				queued: [{ ...entry, contact: 'ana', state: { kind: 'queued' } }],
+			}),
+			cancelTransfer,
+			cancelOutbox,
+			onPick: () =>
+				fireEvent.click(screen.getByRole('button', { name: /Ana/ })),
+		} as unknown as Partial<WaftClient>)
+		send.emit({
+			kind: 'outbox',
+			data: [
+				{
+					...entry,
+					contact: 'ana',
+					state: {
+						kind: 'held',
+						holder: 'pc',
+						holderName: 'Office PC',
+						root: 'r',
+					},
+				},
+			],
+		} as unknown as CoreEvent)
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		expect(cancelTransfer).toHaveBeenCalledWith('t1')
+		expect(cancelOutbox).not.toHaveBeenCalled()
+	})
+
 	it('asks before stopping a send that has run a while', async () => {
 		const cancelTransfer = vi.fn(async () => null)
 		const send = await sending({ cancelTransfer } as Partial<WaftClient>)

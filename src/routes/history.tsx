@@ -235,8 +235,12 @@ export function HistoryPage() {
 				entry.status = again.error
 				entry.tone = 'error'
 				entry.action = sendAgainAction
-			} else if (again && !next?.outcome && !leftOutbox(again.queued)) {
+			} else if (
+				again &&
+				(again.transfer ? !next?.outcome : !leftOutbox(again.queued))
+			) {
 				// Sent again: the row follows it until it ends, then the new row takes over.
+				// A live transfer decides that; a queued-only send ends when it leaves the Outbox.
 				entry.tone = 'muted'
 				entry.status = again.missing
 					? t('sendScreen.someFilesGone', { count: again.missing })

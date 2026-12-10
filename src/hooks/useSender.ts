@@ -293,19 +293,25 @@ export function useSender(onExternal?: () => void) {
 
 	const cancel = useCallback(
 		async (which: SendAttempt[]) => {
+			// An entry a holder already holds is settled: Cancel stops the other
+			// recipients, not that copy.
+			const held = (id: OutboxId) =>
+				outbox?.find((e) => e.id === id)?.state.kind === 'held'
 			await Promise.allSettled(
 				// An offline contact's send is its Outbox entry: cancelling that also
 				// stops its copy to a holder, or its delivery running now.
 				which.flatMap((a) =>
 					a.outbox
-						? [client.cancelOutbox(a.outbox)]
+						? held(a.outbox)
+							? []
+							: [client.cancelOutbox(a.outbox)]
 						: a.transfer
 							? [client.cancelTransfer(a.transfer)]
 							: []
 				)
 			)
 		},
-		[client]
+		[client, outbox]
 	)
 
 	/** Back to an empty Send screen. */

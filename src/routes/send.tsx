@@ -18,7 +18,10 @@ import {
 	type Contact as Face,
 } from '@/components/sections/ContactFace'
 import { DropTarget } from '@/components/sections/DropTarget'
-import { devicesOfPerson } from '@/components/sections/devicesMap.logic'
+import {
+	devicesOfPerson,
+	reachOf,
+} from '@/components/sections/devicesMap.logic'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import {
@@ -501,7 +504,9 @@ export function SendPage() {
 							: waitingStatus(
 									entry?.wake ?? 'none',
 									contact.name,
-									d?.ids.length ?? 0,
+									recipient.kind === 'contact'
+										? reachOf(devices, recipient.id)
+										: 0,
 									d?.contact?.deviceKind,
 									t
 								),
