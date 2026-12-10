@@ -7693,7 +7693,7 @@ dependencies = [
 
 [[package]]
 name = "waft"
-version = "0.11.0-rc.1"
+version = "0.11.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -7732,7 +7732,7 @@ dependencies = [
 
 [[package]]
 name = "waft-core"
-version = "0.11.0-rc.1"
+version = "0.11.0"
 dependencies = [
  "bao-tree",
  "blake3",
@@ -7782,7 +7782,7 @@ dependencies = [
 
 [[package]]
 name = "waft-holder"
-version = "0.11.0-rc.1"
+version = "0.11.0"
 dependencies = [
  "fs4",
  "log",
@@ -7800,7 +7800,7 @@ dependencies = [
 
 [[package]]
 name = "waft-web"
-version = "0.11.0-rc.1"
+version = "0.11.0"
 dependencies = [
  "js-sys",
  "serde",
