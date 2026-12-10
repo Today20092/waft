@@ -25,7 +25,7 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 | `pull`    | the app's own log, crash dumps and a screenshot                             |
 
 - All four ABIs: `pnpm tauri android build --debug --apk`; `--target x86_64` for the emulator. The APK lands in `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` whichever targets you pick.
-- Version name and code come from `version` in `src-tauri/tauri.conf.json` (code = major × 1000000 + minor × 1000 + patch).
+- The version name comes from `version` in `src-tauri/tauri.conf.json`, and the code from its `bundle.android.versionCode`, which `node scripts/release.mjs set` writes: major × 10^7 + minor × 10^4 + patch × 100 + rc, with 99 for a final release so it sorts after its release candidates (`docs/releasing.md`).
 - Afterwards delete the Gradle output under `src-tauri/gen/android`: `app/build`, `app/src/main/jniLibs`, `build`, `buildSrc/build`, `buildSrc/.gradle` and `.gradle`. Leave the shared `CARGO_TARGET_DIR`. `git clean -X` there also deletes `keystore.properties`, so delete those folders by name.
 
 ## Device gotchas
