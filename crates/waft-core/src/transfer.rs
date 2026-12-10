@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use tokio::sync::{oneshot, watch};
 
 use crate::Inner;
-use crate::contacts::{Contact, ContactId, ContactKind};
+use crate::contacts::{Contact, ContactId};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::{History, now_ms};
@@ -36,13 +36,14 @@ use crate::nearby::is_localsend;
 use crate::net;
 use crate::outbox::OutboxId;
 use crate::platform::{FileSink, Platform, lock, random_bytes};
-use crate::settings::{Discoverability, DownloadDir};
+use crate::settings::DownloadDir;
 use crate::text::safe_relative_path;
 use crate::wire::{self, OfferMsg, Reply};
 
 mod carrier;
 mod content;
 pub(crate) mod kept;
+mod offer_policy;
 mod status;
 pub(crate) mod store;
 mod target;
@@ -53,6 +54,7 @@ pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use content::blob_bytes;
 use kept::{Keeping, Kept};
+use offer_policy::{From, Gate, HeldAnswer};
 pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};
 use store::{Leases, Partial};
@@ -1423,56 +1425,20 @@ impl Inner {
         Ok(id)
     }
 
-    /// Decides whether to consider an offer at all, and what it really holds.
-    /// Contacts may offer; a stranger only while this device is visible to
-    /// everyone and lists it in Nearby. Pending offers are capped. The items
+    /// What an offer that passed [`Inner::gate_offer`] really holds. The items
     /// shown are read from the sender's collection (sizes verified), and an
     /// offer whose own list disagrees is refused.
     async fn check_offer(
         self: &Arc<Self>,
         peer: EndpointId,
         offer: OfferMsg,
+        from: From,
     ) -> Option<CheckedOffer> {
-        let contact = self.contacts.get(&ContactId(peer.to_string()));
-        let visible = self.settings.get().discoverability == Discoverability::Everyone;
-        // Sent with one of this device's request links (#140): asked for.
-        let requested = !offer.held
-            && offer
-                .request
-                .as_deref()
-                .is_some_and(|t| self.transfers.request_open(t));
-        // A held send (ADR 0013) is the signer's: who that is comes from its header.
+        // Whoever it is from, by `gate`; a held send's signer is checked below.
         let held = offer.held;
-        let from = match &contact {
-            Some(c) if c.blocked => None,
-            _ if held => None,
-            Some(c) => Some(Recipient::Contact { id: c.id.clone() }),
-            None if visible && self.nearby.lists(peer) => Some(Recipient::Nearby {
-                device_id: peer.to_string(),
-            }),
-            None if requested => Some(Recipient::Nearby {
-                device_id: peer.to_string(),
-            }),
-            None => None,
-        };
-        if from.is_none() && (!held || contact.as_ref().is_some_and(|c| c.blocked)) {
-            log::warn!("offer refused: not from a contact or a listed Nearby device");
-            return None;
-        }
-        if held && offer.sealed.is_none() {
-            return None;
-        }
-        // Offered here instead of another device: only one of mine (decision 8).
-        let instead_of = match &offer.for_device {
-            None => None,
-            Some(t) if held && *t != self.node.device_id() && self.group.is_member(t) => {
-                // Its name now; the group keeps the one it joined with.
-                match self.contacts.get(&ContactId(t.clone())) {
-                    Some(c) => Some(c.name),
-                    None => Some(self.group.entries().into_iter().find(|e| e.id == *t)?.name),
-                }
-            }
-            Some(_) => return None,
+        let contact = match from {
+            From::Contact => Some(self.contacts.get(&ContactId(peer.to_string()))?),
+            From::Nearby | From::Signer => None,
         };
         // The fallback address must be the device we're talking to.
         if offer.addr.id != peer {
@@ -1504,25 +1470,26 @@ impl Inner {
             .inspect_err(|e| log::warn!("offer refused: couldn't read its list of files: {e}"))
             .ok()?;
         // Sent directly, a sealed send must be the sender's own; held, its
-        // signer must be a contact, whose rules then apply.
-        let (from, contact) = match (from, &opened) {
-            (Some(_), Some(o)) if o.sender != peer => {
-                log::warn!("offer refused: sealed by another device");
-                return None;
-            }
-            (Some(from), _) => (from, contact),
-            (None, Some(o)) => {
-                let Some(c) = self
-                    .contacts
-                    .get(&ContactId(o.sender.to_string()))
-                    .filter(|c| !c.blocked)
-                else {
-                    log::warn!("offer refused: held for someone who isn't a contact");
-                    return None;
-                };
+        // signer is the contact whose rules then apply.
+        let sealed_by_peer = opened.as_ref().map(|o| o.sender == peer);
+        if !offer_policy::sealed_by_sender(from, sealed_by_peer) {
+            log::warn!("offer refused: sealed by another device");
+            return None;
+        }
+        let (from, contact) = match (from, &opened, contact) {
+            (From::Signer, Some(o), _) => {
+                let c =
+                    (self.contacts.get(&ContactId(o.sender.to_string()))).filter(|c| !c.blocked)?;
                 (Recipient::Contact { id: c.id.clone() }, Some(c))
             }
-            (None, None) => return None,
+            (From::Signer, None, _) => return None,
+            (_, _, Some(c)) => (Recipient::Contact { id: c.id.clone() }, Some(c)),
+            (_, _, None) => (
+                Recipient::Nearby {
+                    device_id: peer.to_string(),
+                },
+                None,
+            ),
         };
         // What arrives (ciphertext, when sealed) and what the person sees.
         let (_, total) = top_level(files.iter().map(|(n, s)| (n.as_str(), *s)))?;
@@ -1562,8 +1529,6 @@ impl Inner {
                 known: false,
             }),
         };
-        // A contact's own rules win over the link's.
-        let requested = requested && contact.is_none();
         Some(CheckedOffer {
             from,
             contact,
@@ -1573,9 +1538,7 @@ impl Inner {
             total,
             addr: offer.addr,
             opened,
-            instead_of,
             listing,
-            requested,
             conn,
         })
     }
@@ -1624,38 +1587,34 @@ impl Inner {
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
-        // A request link that stopped working: say so, not a bare refusal.
-        let stale_request = !offer.held
-            && offer
-                .request
-                .as_deref()
-                .is_some_and(|t| !self.transfers.request_open(t));
-        if stale_request && self.contacts.get(&ContactId(peer.to_string())).is_none() {
-            let _ = wire::write(&mut send, &Reply::LinkExpired).await;
-            return;
-        }
+        // Who it is from and whether it is considered, before anything answers
+        // from or marks what this device received (#483).
+        let (from, requested, instead_of) = match self.gate_offer(peer, &offer) {
+            Gate::Open {
+                from,
+                requested,
+                instead_of,
+            } => (from, requested, instead_of),
+            Gate::LinkExpired => {
+                let _ = wire::write(&mut send, &Reply::LinkExpired).await;
+                return;
+            }
+            Gate::Outdated => {
+                let reason = SEALED_OUTDATED.into();
+                let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
+                return;
+            }
+            Gate::Refused => {
+                log::warn!(
+                    "offer refused: not from a contact, a listed Nearby device or a contact's held send"
+                );
+                let _ = wire::write(&mut send, &Reply::Refused).await;
+                return;
+            }
+        };
         // A held send kept twice (ADR 0013, decision 7) is taken once: a
         // repeat offer hears it is here, one during the receive "not now".
         let held_root = offer.held.then(|| offer.root.clone());
-        // Sealed before headers named their recipients (#352, #377): still
-        // refused, but as a version mismatch, so the sender isn't told "declined".
-        let me = self.node.endpoint.secret_key();
-        let outdated = || {
-            (offer.sealed.as_deref())
-                .is_some_and(|s| crate::seal::open(me, s).is_err_and(|e| crate::seal::outdated(&e)))
-        };
-        if held_root.is_some() && outdated() {
-            let reason = SEALED_OUTDATED.into();
-            let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
-            return;
-        }
-        // Nothing answers from or marks what this device received before the
-        // offer checks out: no receipt or lock for anyone else (#483).
-        if held_root.is_some() && !self.held_offer_allowed(peer, &offer) {
-            log::warn!("offer refused: a held send from no contact of mine");
-            let _ = wire::write(&mut send, &Reply::Refused).await;
-            return;
-        }
         // A held send's receipt (#321), for a holder that reads one, signed
         // for the device it was for.
         let mine = offer.for_device.is_none();
@@ -1666,12 +1625,13 @@ impl Inner {
         // Only the sender itself names its Drop folder, never a holder.
         let tag = offer.drop_folder.take().filter(|_| !offer.held);
         if let Some(root) = &held_root {
-            let reply = match self.held.begin_receiving(root, &for_device, mine) {
-                Some(true) => {
+            let state = self.held.begin_receiving(root, &for_device, mine);
+            let reply = match offer_policy::held_answer(state) {
+                Some(HeldAnswer::AlreadyHere) => {
                     write_receipt(&mut send, receipt.as_ref()).await;
                     Some(Reply::Done)
                 }
-                Some(false) => Some(Reply::Failed {
+                Some(HeldAnswer::Busy) => Some(Reply::Failed {
                     reason: "busy".into(),
                 }),
                 None => None,
@@ -1691,11 +1651,9 @@ impl Inner {
             total,
             addr,
             opened,
-            instead_of,
             listing: _listing,
-            requested,
             conn,
-        }) = self.check_offer(peer, offer).await
+        }) = self.check_offer(peer, offer, from).await
         else {
             self.end_held_receive(held_root.as_deref(), None);
             let _ = wire::write(&mut send, &Reply::Refused).await;
@@ -1742,40 +1700,10 @@ impl Inner {
         if let (true, Some(s)) = (requested, &sender) {
             self.history.remember_peer_name(&receive.id, s.name.clone());
         }
-        let settings = self.settings.get();
-        // Only my own devices skip the question (#308), as on AirDrop and Quick Share.
-        let auto = requested
-            || contact.as_ref().is_some_and(|c| {
-                c.kind == ContactKind::MyDevice && settings.auto_accept_from_my_devices
-            });
-        let tag = tag.filter(|_| contact.is_some());
-        let approved = tag
-            .as_ref()
-            .and_then(|t| self.accepted_drop_folder(contact.as_ref()?, t));
+        let (consent, approving, _auto_slot) =
+            self.consent(slot, contact.as_ref(), requested, tag, sender, instead_of);
         // A Drop folder's chosen place wins over the sender's own folder.
-        let drop_folder_place = approved.is_some();
-        // Asked about a Drop folder: a yes approves its later sends.
-        let mut approving = None;
-        // Taking another device's send is always asked.
-        // Few at once from request links: more are asked about (#483).
-        let auto_slot = (requested && auto)
-            .then(|| self.transfers.auto_slot())
-            .flatten();
-        let auto = auto && (!requested || auto_slot.is_some());
-        let consent = if let Some(sink) = approved {
-            drop(slot);
-            Consent::Given(sink)
-        } else if auto && instead_of.is_none() {
-            Consent::Auto(slot)
-        } else {
-            approving = tag.clone();
-            Consent::Ask {
-                slot,
-                sender,
-                instead_of,
-                drop_folder: tag.map(|t| t.name),
-            }
-        };
+        let drop_folder_place = matches!(consent, Consent::Given(_));
         // The sender gives up by cancelling or going away.
         let left = std::sync::atomic::AtomicBool::new(false);
         // Another of my person's devices answered this send first (#309).
@@ -1921,29 +1849,6 @@ impl Inner {
         if let Some(root) = root {
             self.held.end_receiving(root, had_for);
         }
-    }
-
-    /// Whether a held offer may be answered from what this device received
-    /// (#483): the peer isn't blocked, the device it names instead of this one
-    /// is one of mine, and its sealed header opens, describes `root` and was
-    /// signed by a contact. [`Self::check_offer`] checks the rest.
-    fn held_offer_allowed(&self, peer: EndpointId, offer: &OfferMsg) -> bool {
-        let contact = |id: &EndpointId| self.contacts.get(&ContactId(id.to_string()));
-        if contact(&peer).is_some_and(|c| c.blocked) {
-            return false;
-        }
-        let me = self.node.device_id();
-        if (offer.for_device.as_ref()).is_some_and(|t| *t == me || !self.group.is_member(t)) {
-            return false;
-        }
-        let Some(sealed) = offer.sealed.as_deref() else {
-            return false;
-        };
-        let Ok(opened) = crate::seal::open(self.node.endpoint.secret_key(), sealed) else {
-            return false;
-        };
-        offer.root.parse::<Hash>().ok() == Some(opened.root)
-            && contact(&opened.sender).is_some_and(|c| !c.blocked)
     }
 
     /// Starts a receive from `from`: registers it, names the sender for History
@@ -2769,9 +2674,6 @@ struct CheckedOffer {
     total: u64,
     addr: EndpointAddr,
     opened: Option<crate::seal::Opened>,
-    instead_of: Option<String>,
-    /// A stranger sent it with this device's request link: taken without asking.
-    requested: bool,
     /// Keeps the listing from the inbox's GC while the offer waits for its
     /// answer; dropped with the offer, whichever way it ends.
     listing: TempTag,
