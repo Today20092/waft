@@ -19,7 +19,8 @@ function git(...args) {
 	if (result.status !== 0) throw new Error(result.stderr)
 }
 
-describe('git guard hook', () => {
+// Each case starts node (and git), so a loaded machine needs more than the default 5 s per test.
+describe('git guard hook', { timeout: 60_000 }, () => {
 	it('blocks broad adds and pushes that skip the pre-push hook', () => {
 		for (const command of [
 			'git add -A',
