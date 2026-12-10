@@ -1,0 +1,213 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import {
+	attachPr,
+	board,
+	claim,
+	heartbeat,
+	reap,
+	release,
+	sharedPaths,
+} from './ticket.mjs'
+
+const HOUR = 60 * 60 * 1000
+
+/** An in-memory GitHub. `beforePost` runs just before a comment lands, to slip in another thread's claim. */
+function fakeGitHub(start) {
+	let clock = start.getTime()
+	let nextId = 1
+	const comments = new Map()
+	const claimed = new Set()
+	const ready = []
+	const prs = []
+	const hooks = {}
+	const post = (issue, body) => {
+		const comment = {
+			id: nextId++,
+			body,
+			createdAt: new Date(clock).toISOString(),
+		}
+		comments.set(issue, [...(comments.get(issue) ?? []), comment])
+		return comment
+	}
+	const github = {
+		comments: (issue) => comments.get(issue) ?? [],
+		addComment: (issue, body) => {
+			const hook = hooks.beforePost
+			delete hooks.beforePost
+			hook?.(issue)
+			return post(issue, body)
+		},
+		deleteComment: (id) => {
+			for (const [issue, list] of comments)
+				comments.set(
+					issue,
+					list.filter((c) => c.id !== id)
+				)
+		},
+		setClaimed: (issue, on) => {
+			if (on) claimed.add(issue)
+			else claimed.delete(issue)
+		},
+		issues: (label) =>
+			label === 'agent:claimed'
+				? [...claimed].map((number) => ({
+						number,
+						title: '',
+						assignees: 1,
+						openBlockers: 0,
+					}))
+				: ready.map((i) => ({
+						...i,
+						assignees: claimed.has(i.number) ? 1 : i.assignees,
+					})),
+		openPullRequests: () => prs,
+	}
+	return {
+		github,
+		comments,
+		claimed,
+		ready,
+		prs,
+		hooks,
+		advance: (ms) => {
+			clock += ms
+		},
+		now: () => new Date(clock),
+		deps: (agent) => ({
+			github,
+			agent,
+			branch: `feat/${agent}`,
+			now: () => new Date(clock),
+		}),
+	}
+}
+
+describe('pnpm ticket', () => {
+	it('lets exactly one of two racing claims win, and the loser leaves no comment', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		// Thread B read the issue as free too, but its claim lands just before A's.
+		gh.hooks.beforePost = () => {
+			expect(claim(gh.deps('b'), 7, ['modules/grades']).kind).toBe('claimed')
+		}
+		const a = claim(gh.deps('a'), 7, ['modules/grades'])
+		expect(a).toMatchObject({ kind: 'race_lost', winner: { agent: 'b' } })
+		expect(gh.comments.get(7)).toHaveLength(1)
+		expect(board(gh.deps('a')).live.map((l) => l.agent)).toEqual(['b'])
+	})
+
+	it('refuses a live claim and a ticket with an open PR', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		claim(gh.deps('a'), 7, ['docs'])
+		expect(claim(gh.deps('b'), 7, ['docs'])).toMatchObject({
+			kind: 'refused',
+			reason: 'already_claimed',
+		})
+		gh.prs.push({
+			number: 50,
+			url: 'u50',
+			title: '',
+			body: 'Closes #8',
+			files: [],
+		})
+		expect(claim(gh.deps('b'), 8, ['docs'])).toMatchObject({
+			kind: 'refused',
+			reason: 'open_pr',
+		})
+	})
+
+	it('expires a lease after four hours unless renewed, and reaps it', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		claim(gh.deps('a'), 7, ['docs'])
+		gh.advance(3 * HOUR)
+		heartbeat(gh.deps('a'), 7)
+		gh.advance(3 * HOUR)
+		expect(reap(gh.deps('z'))).toEqual([])
+		gh.advance(2 * HOUR)
+		expect(board(gh.deps('z')).expired.map((l) => l.issue)).toEqual([7])
+		expect(reap(gh.deps('z'))).toEqual([7])
+		expect(gh.claimed.has(7)).toBe(false)
+		expect(board(gh.deps('z')).expired).toEqual([])
+		expect(claim(gh.deps('b'), 7, ['docs']).kind).toBe('claimed')
+	})
+
+	it('keeps a lease with an open PR alive past its expiry', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		claim(gh.deps('a'), 7, ['docs'])
+		attachPr(gh.deps('a'), 7, 'u51')
+		gh.prs.push({
+			number: 51,
+			url: 'u51',
+			title: '',
+			body: 'Closes #7',
+			files: [],
+		})
+		gh.advance(10 * HOUR)
+		expect(reap(gh.deps('z'))).toEqual([])
+		expect(board(gh.deps('z')).live[0]?.pr).toBe('u51')
+		gh.prs.length = 0 // the PR closed without merging
+		expect(reap(gh.deps('z'))).toEqual([7])
+	})
+
+	it('only lets the owner release, and frees the ticket', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		gh.ready.push({ number: 7, title: 'Seven', assignees: 0, openBlockers: 0 })
+		claim(gh.deps('a'), 7, ['docs'])
+		expect(board(gh.deps('a')).frontier).toEqual([])
+		expect(() => release(gh.deps('b'), 7, 'mine now')).toThrow(/claimed by a/)
+		release(gh.deps('a'), 7, 'done')
+		expect(board(gh.deps('a')).frontier.map((i) => i.number)).toEqual([7])
+	})
+
+	it('selects the frontier: unassigned, unblocked, unclaimed, no open PR', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		gh.ready.push(
+			{ number: 1, title: 'free', assignees: 0, openBlockers: 0 },
+			{ number: 2, title: 'blocked', assignees: 0, openBlockers: 1 },
+			{ number: 3, title: 'assigned', assignees: 1, openBlockers: 0 },
+			{ number: 4, title: 'has PR', assignees: 0, openBlockers: 0 },
+			{ number: 5, title: 'claimed', assignees: 0, openBlockers: 0 }
+		)
+		gh.prs.push({
+			number: 50,
+			url: 'u50',
+			title: '',
+			body: 'fixes #4',
+			files: [],
+		})
+		claim(gh.deps('a'), 5, ['docs'])
+		expect(board(gh.deps('a')).frontier.map((i) => i.number)).toEqual([1])
+	})
+
+	it("warns when a claim's scope overlaps another claim or an open PR", () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		gh.prs.push({
+			number: 50,
+			url: 'u50',
+			title: '',
+			body: 'Closes #9',
+			files: ['apps/server/drizzle/0012_x.sql', 'README.md'],
+		})
+		claim(gh.deps('a'), 7, ['modules/grades/'])
+		const result = claim(gh.deps('b'), 8, [
+			'modules\\grades\\src\\a.ts',
+			'apps/server/drizzle',
+		])
+		expect(result).toMatchObject({
+			kind: 'claimed',
+			warnings: [
+				{ b: 'claim #7', paths: ['modules/grades/src/a.ts'] },
+				{ b: 'PR #50', paths: ['apps/server/drizzle/0012_x.sql'] },
+			],
+		})
+		expect(board(gh.deps('a')).overlaps).toHaveLength(2)
+	})
+
+	it('matches paths by folder, not by prefix text', () => {
+		expect(sharedPaths(['modules/grade'], ['modules/grades/a.ts'])).toEqual([])
+		expect(sharedPaths(['.'], ['docs/a.md'])).toEqual(['docs/a.md'])
+		expect(sharedPaths(['./.github/'], ['.github/workflows/ci.yml'])).toEqual([
+			'.github/workflows/ci.yml',
+		])
+	})
+})
