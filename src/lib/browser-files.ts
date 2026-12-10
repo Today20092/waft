@@ -77,18 +77,51 @@ export function pickBrowserFiles(
 		input.multiple = true
 		input.webkitdirectory = directory
 		if (media) input.accept = 'image/*,video/*'
+		let settled = false
+		const settle = (items: SendItem[]) => {
+			if (settled) return
+			settled = true
+			window.removeEventListener('focus', onFocus)
+			resolve(items)
+		}
+		// Browsers without the input's `cancel` event: the page gets focus back
+		// when the dialog closes, and `change` follows soon after a pick.
+		const onFocus = () =>
+			setTimeout(() => {
+				if (!input.files?.length) settle([])
+			}, PICK_SETTLE_MS)
 		input.addEventListener('change', () =>
-			resolve(registerBrowserFiles(input.files ?? []))
+			settle(registerBrowserFiles(input.files ?? []))
 		)
-		input.addEventListener('cancel', () => resolve([]))
+		input.addEventListener('cancel', () => settle([]))
+		window.addEventListener('focus', onFocus)
 		input.click()
 	})
 }
 
+/** How long after the page regains focus a pick can still arrive. */
+const PICK_SETTLE_MS = 1000
+
 /** The file or folder behind a handle, for the browser core to read. */
-// TODO(waft): release handles when a send finishes.
 export function browserFile(handle: number): File | BrowserFolder | undefined {
 	return files.get(handle)
+}
+
+/**
+ * Lets go of every picked file that none of `keep` names (a folder keeps its
+ * files), once a send is done with it: the selection was cleared or sent and
+ * no Outbox entry waits to send it later.
+ */
+export function releaseBrowserFiles(keep: Iterable<SendItem>) {
+	const kept = new Set<number>()
+	const mark = (item: SendItem) => {
+		if (item.source?.kind !== 'browser') return
+		kept.add(item.source.handle)
+		const entry = files.get(item.source.handle)
+		if (entry && !(entry instanceof File)) entry.files.forEach(mark)
+	}
+	for (const item of keep) mark(item)
+	for (const handle of files.keys()) if (!kept.has(handle)) files.delete(handle)
 }
 
 function readEntries(

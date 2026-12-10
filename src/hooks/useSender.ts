@@ -15,7 +15,7 @@ import {
 	WaftError,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { pickBrowserFiles } from '@/lib/browser-files'
+import { pickBrowserFiles, releaseBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
 
 /**
@@ -60,6 +60,11 @@ export function useSender(onExternal?: () => void) {
 	// records under the entry's id) says how it ended. An entry only counts as
 	// gone once it was seen: the list can lag the send that queued it.
 	const outbox = useOutbox().data
+	// A browser holds each picked File in memory until nothing can send it any more (#482).
+	useEffect(() => {
+		if (IS_TAURI || !outbox) return
+		releaseBrowserFiles([...items, ...outbox.flatMap((e) => e.items)])
+	}, [items, outbox])
 	const seen = useRef(new Set<OutboxId>())
 	// Every list the core sends, not just the one rendered: a send delivered
 	// fast can queue, deliver and leave between two renders, and its row must

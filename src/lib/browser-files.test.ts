@@ -31,3 +31,30 @@ test('a handle saved before a reload never names a file picked after it', async 
 	// The saved handle still names nothing, so the core fails it as filesGone.
 	expect(after.browserFile(handleOf(old))).toBeUndefined()
 })
+
+test('a send done with its files lets them go, but keeps what is still selected', async () => {
+	vi.resetModules()
+	const files = await import('./browser-files')
+	const [a, b] = await files.droppedItems(drop('a.txt', 'b.txt'))
+	files.releaseBrowserFiles([b])
+	expect(files.browserFile(handleOf(a))).toBeUndefined()
+	expect(files.browserFile(handleOf(b))).toBeInstanceOf(File)
+	files.releaseBrowserFiles([])
+	expect(files.browserFile(handleOf(b))).toBeUndefined()
+})
+
+test('picking ends when the dialog closes, also without the cancel event', async () => {
+	vi.useFakeTimers()
+	try {
+		const { pickBrowserFiles } = await import('./browser-files')
+		vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
+		const picked = pickBrowserFiles(false)
+		// The dialog closed with nothing picked: the page gets focus back.
+		window.dispatchEvent(new Event('focus'))
+		await vi.advanceTimersByTimeAsync(1000)
+		await expect(picked).resolves.toEqual([])
+	} finally {
+		vi.useRealTimers()
+		vi.restoreAllMocks()
+	}
+})

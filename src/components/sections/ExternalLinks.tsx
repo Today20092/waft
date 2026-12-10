@@ -37,8 +37,9 @@ export function ExternalLinks() {
 			// The desktop tray's "Holding…" line.
 			else if (url === 'waft://history') navigate('/history')
 			// A request link: send files to whoever made it.
+			// The browser stays on /request (its own route), so a reload isn't the site's home page.
 			else if (url.includes('request#'))
-				navigate('/', { state: { request: url } })
+				navigate(IS_WEB ? '/request' : '/', { state: { request: url } })
 			else navigate('/receive', { state: { link: url } })
 		}
 		const stop = client.onExternalLink(open)

@@ -257,26 +257,145 @@ function folderSink(root: FileSystemDirectoryHandle): BrowserSink {
 	}
 }
 
-function download(blob: Blob, name: string) {
-	const url = URL.createObjectURL(blob)
+// ---------- the finished download, kept for "Save again" ----------
+
+/** The last receive's download: its URL stays valid until the next one or the page closes (#482). */
+let saved: { url: string; name: string; temp: string[] } | undefined
+
+function click(url: string, name: string) {
 	const a = document.createElement('a')
 	a.href = url
 	a.download = name
 	a.click()
-	// The download has its own reference by the next task.
-	setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-/** Chunks gathered before they are folded into the Blob (browsers keep Blobs on disk). */
+/**
+ * Hands `blob` to the browser's downloads. Revoking its URL at once can cut
+ * the download short (Safari, Firefox), and a browser may block a click that
+ * comes long after the user's tap, so it stays for {@link saveAgain}.
+ */
+function download(blob: Blob, name: string, temp: string[] = []) {
+	forgetDownload()
+	saved = { url: URL.createObjectURL(blob), name, temp }
+	click(saved.url, name)
+}
+
+/** Whether the last receive went to downloads and can be saved again. */
+export function canSaveAgain(): boolean {
+	return saved !== undefined
+}
+
+/** Downloads the last received file or zip again, without receiving it again. */
+export function saveAgain() {
+	if (saved) click(saved.url, saved.name)
+}
+
+/** Lets the last download go: its URL and any temporary file behind it. */
+export function forgetDownload() {
+	if (!saved) return
+	URL.revokeObjectURL(saved.url)
+	for (const name of saved.temp) tempInUse.delete(name)
+	saved = undefined
+	void clearStaleTempFiles()
+}
+
+if (typeof window !== 'undefined')
+	window.addEventListener('pagehide', forgetDownload)
+
+// ---------- temporary files in the origin's private storage (OPFS) ----------
+
+const TEMP_DIR = 'waft-incoming'
+/** Temporary files a receive is writing, or a download still reads. */
+const tempInUse = new Set<string>()
+let tempCount = 0
+
+type TempWritable = {
+	write(chunk: Uint8Array<ArrayBuffer>): Promise<void>
+	close(): Promise<void>
+	abort(): Promise<void>
+}
+type TempDir = FileSystemDirectoryHandle & { keys(): AsyncIterable<string> }
+
+/** The private folder for received files, where the browser can write a file in parts. */
+async function tempDir(): Promise<TempDir | undefined> {
+	const writable =
+		typeof FileSystemFileHandle !== 'undefined' &&
+		'createWritable' in FileSystemFileHandle.prototype
+	if (!writable || !navigator.storage?.getDirectory) return undefined
+	try {
+		const root = await navigator.storage.getDirectory()
+		return (await root.getDirectoryHandle(TEMP_DIR, {
+			create: true,
+		})) as TempDir
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * Deletes temporary files no receive or download uses: those a closed tab left
+ * behind, and those of a download that was let go.
+ */
+export async function clearStaleTempFiles(): Promise<void> {
+	const dir = await tempDir()
+	if (!dir) return
+	try {
+		const stale: string[] = []
+		for await (const name of dir.keys())
+			if (!tempInUse.has(name)) stale.push(name)
+		await Promise.all(
+			stale.map((name) => dir.removeEntry(name).catch(() => {}))
+		)
+	} catch {
+		// Another tab may be clearing too; the next start tries again.
+	}
+}
+
+/** A new temporary file open for writing, or undefined without OPFS. */
+async function openTempFile() {
+	const dir = await tempDir()
+	if (!dir) return undefined
+	const name = `${Date.now()}-${++tempCount}`
+	try {
+		const handle = await dir.getFileHandle(name, { create: true })
+		const writable = (await (
+			handle as FileSystemFileHandle & {
+				createWritable(): Promise<TempWritable>
+			}
+		).createWritable()) as TempWritable
+		tempInUse.add(name)
+		return {
+			name,
+			writable,
+			file: () => handle.getFile(),
+			remove: async () => {
+				tempInUse.delete(name)
+				await dir.removeEntry(name).catch(() => {})
+			},
+		}
+	} catch {
+		return undefined
+	}
+}
+
+/** Chunks gathered before they become one Blob part (browsers keep Blobs on disk). */
 const FOLD_EVERY = 16
+/** Bytes checksummed between pauses that let the page draw and respond. */
+const CRC_YIELD_BYTES = 8 * 1024 * 1024
+const yieldToPage = () => new Promise<void>((resolve) => setTimeout(resolve))
 
 /** `files`: how many the receive holds; more than one go into one zip. */
 function downloadSink(files: number): BrowserSink {
 	const done: ZipEntry[] = []
+	// Temporary files behind `done`, deleted if the receive fails.
+	const temps: NonNullable<Awaited<ReturnType<typeof openTempFile>>>[] = []
 	let open:
 		| {
 				path: string
-				data: Blob
+				/** Where the file goes as it arrives, when the browser has OPFS. */
+				temp?: (typeof temps)[number]
+				/** Otherwise: Blob parts, one per FOLD_EVERY chunks, kept flat. */
+				parts: Blob[]
 				pending: Uint8Array<ArrayBuffer>[]
 				crc: number
 				size: number
@@ -289,8 +408,9 @@ function downloadSink(files: number): BrowserSink {
 	// A lone file may stream into the save dialog's file instead.
 	let streamed: FileSystemWritableFileStream | undefined
 	let first = files === 1
+	let sinceYield = 0
 	const fold = (file: NonNullable<typeof open>) => {
-		file.data = new Blob([file.data, ...file.pending])
+		if (file.pending.length) file.parts.push(new Blob(file.pending))
 		file.pending = []
 	}
 	return {
@@ -301,15 +421,25 @@ function downloadSink(files: number): BrowserSink {
 				streamed = await pickSaveFile(path.split('/').pop() ?? path)
 				if (streamed) return
 			}
-			open = { path, data: new Blob([]), pending: [], crc: ~0, size: 0 }
+			const temp = await openTempFile()
+			if (temp) temps.push(temp)
+			open = { path, temp, parts: [], pending: [], crc: ~0, size: 0 }
 		},
 		async write(chunk) {
 			if (streamed) return streamed.write(chunk)
 			const file = current()
-			file.pending.push(chunk)
 			// Only a zip needs the CRC; a lone file downloads as it is.
-			if (files !== 1) file.crc = crc32(chunk, file.crc)
+			if (files !== 1) {
+				file.crc = crc32(chunk, file.crc)
+				sinceYield += chunk.length
+				if (sinceYield >= CRC_YIELD_BYTES) {
+					sinceYield = 0
+					await yieldToPage()
+				}
+			}
 			file.size += chunk.length
+			if (file.temp) return file.temp.writable.write(chunk)
+			file.pending.push(chunk)
 			if (file.pending.length >= FOLD_EVERY) fold(file)
 		},
 		async close() {
@@ -319,10 +449,17 @@ function downloadSink(files: number): BrowserSink {
 				return
 			}
 			const file = current()
-			fold(file)
+			let data: Blob
+			if (file.temp) {
+				await file.temp.writable.close()
+				data = await file.temp.file()
+			} else {
+				fold(file)
+				data = new Blob(file.parts)
+			}
 			done.push({
 				path: file.path,
-				data: file.data,
+				data,
 				crc: ~file.crc >>> 0,
 				size: file.size,
 			})
@@ -331,15 +468,19 @@ function downloadSink(files: number): BrowserSink {
 		async abort() {
 			// The browser drops a writable's temporary copy on abort.
 			await streamed?.abort().catch(() => {})
+			await open?.temp?.writable.abort().catch(() => {})
+			await Promise.all(temps.map((temp) => temp.remove()))
+			temps.length = 0
 			streamed = undefined
 			open = undefined
 			done.length = 0
 		},
 		async finish() {
 			const [only] = done
+			const names = temps.map((temp) => temp.name)
 			if (done.length === 1 && only)
-				download(only.data, only.path.split('/').pop() ?? only.path)
-			else if (done.length) download(zip(done), 'Waft files.zip')
+				download(only.data, only.path.split('/').pop() ?? only.path, names)
+			else if (done.length) download(zip(done), 'Waft files.zip', names)
 		},
 	}
 }

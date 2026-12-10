@@ -1,3 +1,5 @@
+// First: a link's secret leaves the address bar before anything else loads.
+import '@/lib/link-capture'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router-dom'

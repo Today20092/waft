@@ -5,7 +5,11 @@
 import { warnSavingToDownloads } from '@/components/sections/prepareSaveFolder'
 import { notificationText } from '@/i18n/notification'
 import { type BrowserFolder, browserFile } from '@/lib/browser-files'
-import { type BrowserSink, createBrowserSink } from '@/lib/browser-save'
+import {
+	type BrowserSink,
+	clearStaleTempFiles,
+	createBrowserSink,
+} from '@/lib/browser-save'
 import { request } from '@/lib/idb'
 import type { Notification as CoreNotification } from './bindings'
 
@@ -133,12 +137,64 @@ function noticeTag(note: CoreNotification): string | null {
 	}
 }
 
+/**
+ * Secrets that last only while the page is open, like `MemoryStorage` in
+ * crates/waft-web: a private window that blocks IndexedDB still receives links,
+ * as a new device each time.
+ */
+function memorySecretStore() {
+	const kept: Record<string, Uint8Array> = {}
+	return {
+		load: async () => ({ ...kept }),
+		store: async (name: string, secret: Uint8Array) => {
+			kept[name] = new Uint8Array(secret)
+		},
+	}
+}
+
+async function secretStore() {
+	try {
+		const store = await openSecretStore()
+		return { store, secrets: await store.load() }
+	} catch (error) {
+		console.warn(
+			"Couldn't open IndexedDB; keys last until the tab closes",
+			error
+		)
+		return { store: memorySecretStore(), secrets: {} }
+	}
+}
+
+/**
+ * Asks before the tab closes or reloads while `active`: that would stop every
+ * transfer and drop what was received but not yet saved.
+ */
+export function createLeaveGuard(
+	target: Pick<Window, 'addEventListener' | 'removeEventListener'> = window
+) {
+	const warn = (event: BeforeUnloadEvent) => {
+		event.preventDefault()
+		// Older Chromium and Safari still need returnValue set.
+		event.returnValue = ''
+	}
+	let on = false
+	return (active: boolean) => {
+		if (active === on) return
+		on = active
+		if (active) target.addEventListener('beforeunload', warn)
+		else target.removeEventListener('beforeunload', warn)
+	}
+}
+
 /** The host for the running page. */
 export async function createBrowserHost(): Promise<BrowserHost> {
-	const secrets = await openSecretStore()
+	const { store: secrets, secrets: loaded } = await secretStore()
 	const shown = new Map<string, Notification>()
+	const wakeLock = 'wakeLock' in navigator ? createWakeLock() : () => {}
+	const leaveGuard = createLeaveGuard()
+	void clearStaleTempFiles()
 	return {
-		secrets: await secrets.load(),
+		secrets: loaded,
 		storeSecret(name, secret) {
 			secrets.store(name, secret).catch((error) => {
 				console.error(`Couldn't save the ${name} secret`, error)
@@ -168,7 +224,11 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 				}
 			}
 		},
-		keepAlive: 'wakeLock' in navigator ? createWakeLock() : () => {},
+		// The core says when any transfer runs: the screen stays on and closing asks first.
+		keepAlive(active) {
+			wakeLock(active)
+			leaveGuard(active)
+		},
 		openFile: browserFile,
 		createSink: (files) => createBrowserSink(warnSavingToDownloads, files),
 	}
