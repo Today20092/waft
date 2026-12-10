@@ -15,6 +15,7 @@ export {
 	useDropFolderPending,
 	useDropFolders,
 	useHistory,
+	useHolding,
 	useMyDevice,
 	useNearby,
 	useNearbyUnavailable,

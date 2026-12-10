@@ -6,6 +6,7 @@ import {
 	type HistoryEntry,
 	HistoryList,
 } from '@/components/sections/HistoryList'
+import { HoldingForOthers } from '@/components/sections/HoldingForOthers'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { WaitingToSend } from '@/components/sections/WaitingToSend'
@@ -302,8 +303,9 @@ export function HistoryPage() {
 				</section>
 			)}
 			{/* The Outbox has no tab (ADR 0014): its sends wait here, below what's
-			    running. "Holding for others" (issue 448) goes right after it, on desktops. */}
+			    running; on desktops, what this one holds for others follows. */}
 			<WaitingToSend />
+			<HoldingForOthers />
 			{records && groups.length === 0 && running.length === 0 && !waiting ? (
 				<StatusNotice tone="info" title={t('history.empty.title')}>
 					{t('history.empty.description')}

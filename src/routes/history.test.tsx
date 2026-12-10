@@ -62,6 +62,7 @@ async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
 		listOutbox: async () => [],
 		listTransfers: async () => [],
 		getSettings: async () => ({}),
+		holding: async () => ({ available: false, items: [] }),
 		...shell,
 	} as unknown as WaftClient
 	render(

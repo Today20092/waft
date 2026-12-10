@@ -4,6 +4,7 @@ import { WAITING_ID } from '@/components/sections/WaitingToSend'
 import { ContactsPage } from './contacts'
 import { DevicesPage } from './devices'
 import { HistoryPage } from './history'
+import { HoldingPage } from './holding'
 import { NotFoundPage } from './notfound'
 import { ReceivePage } from './receive'
 import { SendPage } from './send'
@@ -51,6 +52,7 @@ export const router = createBrowserRouter([
 				path: 'outbox',
 				element: <Navigate to={`/history#${WAITING_ID}`} replace />,
 			},
+			{ path: 'settings/holding', Component: HoldingPage },
 			{ path: 'settings/*', Component: SettingsPage },
 		],
 	},

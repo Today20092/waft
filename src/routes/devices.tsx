@@ -1,16 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { DevicesMap } from '@/components/sections/DevicesMap'
-import { HoldingSettings, toGb } from '@/components/sections/HoldingSettings'
+import { holdingSummary, toGb } from '@/components/sections/HoldingSettings'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import {
 	errorMessage,
-	type Holding,
 	useClient,
 	useContacts,
-	useCoreEvents,
+	useHolding,
 	useMyDevice,
 	useOutbox,
 	useSettings,
@@ -21,8 +21,8 @@ import { formatFileSize } from '@/lib/format'
 import { ContactDetailPage } from './contacts'
 
 /**
- * My devices and everyone I send to, as a map; below it, on desktops, the
- * holder settings (issue 128).
+ * My devices and everyone I send to, as a map; below it, on desktops, what
+ * this one holds, linking to its settings (issue 128).
  */
 export function DevicesPage({
 	onSend,
@@ -36,20 +36,16 @@ export function DevicesPage({
 	const settings = useSettings().data
 	// A standby copy beside a direct offer is no held send on the map (ADR 0013).
 	const outbox = (useOutbox().data ?? []).filter((e) => !e.alongside)
-	const [holding, setHolding] = useState<Holding>()
-	const [heldChanged, setHeldChanged] = useState(0)
-	useCoreEvents((event) => {
-		if (event.kind === 'held') setHeldChanged((n) => n + 1)
-	})
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed setting or held store changes what is held and its badge.
-	useEffect(() => {
-		client.holding().then(setHolding, () => {})
-	}, [client, settings, heldChanged])
+	const holding = useHolding()
+	const navigate = useNavigate()
+	const { hash } = useLocation()
 	const [openId, setOpenId] = useState<string | null>(null)
 	const closeDetail = useRef({ close: () => setOpenId(null) })
 	const open = contacts.find((c) => c.id === openId)
 	useBackToClose(!!open, closeDetail)
 
+	// The holder settings moved to Settings; old links to them follow.
+	if (hash === '#holding') return <Navigate to="/settings/holding" replace />
 	if (open)
 		return (
 			<ContactDetailPage
@@ -151,11 +147,27 @@ export function DevicesPage({
 				/>
 			)}
 			{settings && holding?.available && (
-				<section id="holding" className="flex flex-col gap-2">
-					<h2 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
-						{t('holding.title')}
-					</h2>
-					<HoldingSettings settings={settings} />
+				<section
+					aria-labelledby="holding-title"
+					className="flex items-center justify-between gap-3 rounded-3xl bg-muted/60 px-4 py-3.5"
+				>
+					<div className="min-w-0">
+						<h2 id="holding-title" className="m-0 font-normal text-sm">
+							{t('holding.title')}
+						</h2>
+						<p className="m-0 text-muted-foreground text-xs">
+							{holdingSummary(holding, settings, t)}
+						</p>
+					</div>
+					<Button
+						size="sm"
+						variant="outline"
+						className="rounded-full"
+						aria-label={t('holding.manageLabel')}
+						onClick={() => navigate('/settings/holding')}
+					>
+						{t('holding.manage')}
+					</Button>
 				</section>
 			)}
 		</ScreenShell>

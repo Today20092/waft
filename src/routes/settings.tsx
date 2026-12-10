@@ -1,8 +1,10 @@
 import { CaretRightIcon, CheckIcon } from '@phosphor-icons/react'
 import { type ReactNode, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { useFeedback } from '@/components/sections/FeedbackSheet'
+import { holdingSummary } from '@/components/sections/HoldingSettings'
 import { OfflineNetworkSheet } from '@/components/sections/OfflineNetworkSheet'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import {
@@ -28,6 +30,7 @@ import {
 	type Theme,
 	type UpdateInfo,
 	useClient,
+	useHolding,
 	usePermissions,
 	useSettings,
 	useUpdate,
@@ -432,6 +435,8 @@ export function SettingsPage() {
 	const client = useClient()
 	const { data: settings, error } = useSettings()
 	const { permissions, ask: askPermission } = usePermissions()
+	const holding = useHolding()
+	const navigate = useNavigate()
 	const openAtLogin = useOpenAtLogin()
 	const openFeedback = useFeedback()
 	const [seeingUsage, setSeeingUsage] = useState(false)
@@ -511,6 +516,17 @@ export function SettingsPage() {
 			})),
 			onChange: (value) => patch({ discoverability: value as Discoverability }),
 		},
+		// Only desktops hold sends for others (ADR 0013).
+		...(holding?.available
+			? [
+					{
+						kind: 'value',
+						label: t('holding.title'),
+						value: holdingSummary(holding, settings, t) ?? '',
+						onClick: () => navigate('/settings/holding'),
+					} satisfies Setting,
+				]
+			: []),
 		...(IS_ANDROID
 			? [
 					{

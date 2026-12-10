@@ -28,6 +28,7 @@ import { FaceRow } from '@/components/sections/FaceRow'
 import { FaceStudio } from '@/components/sections/FaceStudio'
 import { FILES_GONE } from '@/components/sections/HandToHolder'
 import { HistoryList } from '@/components/sections/HistoryList'
+import { HoldingForOthers } from '@/components/sections/HoldingForOthers'
 import {
 	DeclinedOffer,
 	IncomingRequestDetails,
@@ -53,12 +54,15 @@ import {
 import {
 	type Contact as CoreContact,
 	CoreProvider,
+	type Holding,
 	type OutboxEntry,
 	type WaftClient,
 } from '@/core'
 import { olderVersion, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
+import { DevicesPage } from '@/routes/devices'
+import { HoldingPage } from '@/routes/holding'
 
 export interface State {
 	id: string
@@ -223,6 +227,59 @@ const waitingClient = {
 	keepOutbox: async () => {},
 	handToHolder: async () => {},
 } as unknown as WaftClient
+const GB = 2 ** 30
+const heldFor = (
+	id: string,
+	fromDevice: string,
+	forDevice: string,
+	size: number,
+	copies: string[] = []
+) => ({
+	id,
+	fromDevice,
+	forDevice,
+	size,
+	expiresAtMs: Date.UTC(2026, 11, 14),
+	group: 'myDevices' as const,
+	copies,
+})
+/** This desktop keeps two sends for the iPad and one for Sara's laptop. */
+const holdingSample: Holding = {
+	available: true,
+	items: [
+		heldFor('h1', 'Pixel 8', 'iPad', 1.2 * GB, ['Office PC']),
+		heldFor('h2', 'Pixel 8', 'iPad', 48 * 2 ** 20),
+		{
+			...heldFor('h3', 'Sara', 'sara-laptop', 140 * 2 ** 20),
+			group: 'contacts',
+		},
+	],
+	usedBytes: 1.4 * GB,
+	maxLimitBytes: 212 * GB,
+	folderMissing: false,
+}
+const holdingClient = {
+	...waitingClient,
+	holding: async () => holdingSample,
+	// Two waiting sends, so the held ones show without scrolling.
+	listOutbox: async () => waitingSample.slice(1, 3),
+	getSettings: async () => ({
+		holdForMyDevices: true,
+		holdForContacts: true,
+		holdRightAway: false,
+		holdLimitBytes: 10 * GB,
+		holdKeepDays: 7,
+		heldDir: null,
+	}),
+	myDevice: async () => ({
+		id: 'me',
+		name: 'Studio PC',
+		deviceKind: 'computer',
+	}),
+	patchSettings: async () => ({}),
+	dropHeld: async () => {},
+} as unknown as WaftClient
+
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
 	name: 'Ayoub',
@@ -2527,4 +2584,99 @@ export const flows: Flow[] = [
 		],
 	},
 	whatsNewFlow,
+	{
+		id: 'holding-for-others',
+		title: 'Holding for others',
+		quote: 'What is my computer keeping for other people?',
+		decisions: [
+			['What this desktop keeps, for whom, until when.', '—', 'Drop one.'],
+			['Change how much it keeps, or stop.', '—', 'Manage in Settings.'],
+		],
+		counts: {
+			today: 'People → Map → scroll to the bottom.',
+			proposed: 'In History, with a count on its tab; Settings → Hold sends.',
+		},
+		gaps: [],
+		states: [
+			{
+				// The real sections over a sample core, as a desktop shows them (#448).
+				id: 'in-history',
+				label: 'In History (desktop)',
+				screen: (
+					<CoreProvider client={holdingClient}>
+						<NavCounts.Provider value={{ history: 2 + 3 }}>
+							<ScreenShell title="History" nav="history">
+								<WaitingToSend />
+								<HoldingForOthers />
+								<HistoryList
+									groups={[
+										{
+											day: 'Today',
+											entries: [
+												{
+													direction: 'in',
+													title: '3 photos',
+													who: myPhone,
+													when: '09:12',
+													status: 'Saved',
+													tone: 'success',
+												},
+											],
+										},
+									]}
+								/>
+							</ScreenShell>
+						</NavCounts.Provider>
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'settings-row',
+				label: 'Settings row (desktop)',
+				screen: (
+					<ScreenShell title="Settings" nav="settings">
+						<section className="flex flex-col gap-2">
+							<h2 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
+								Receiving
+							</h2>
+							<SettingsList
+								rows={[
+									{ kind: 'value', label: 'Save files to', value: 'Downloads' },
+									{
+										kind: 'value',
+										label: 'Hold sends',
+										value: 'On · 1.4 GB / 10 GB · 3 sends',
+										onClick: () => {},
+									},
+									{
+										kind: 'toggle',
+										label: 'Accept from my devices without asking',
+										on: true,
+									},
+								]}
+							/>
+						</section>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'settings-screen',
+				label: 'Settings → Hold sends',
+				screen: (
+					<CoreProvider client={holdingClient}>
+						<HoldingPage />
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'devices-card',
+				label: 'Devices map card',
+				screen: (
+					<CoreProvider client={holdingClient}>
+						<DevicesPage />
+					</CoreProvider>
+				),
+			},
+		],
+	},
 ]

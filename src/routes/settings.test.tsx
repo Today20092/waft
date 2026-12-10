@@ -6,14 +6,26 @@ import {
 	screen,
 	waitFor,
 } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WhatsNewProvider } from '@/components/sections/WhatsNewSheet'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import type { UpdateInfo } from '@/core/types'
+import type { Holding, UpdateInfo } from '@/core/types'
+import { HoldingPage } from './holding'
 import { SettingsPage } from './settings'
+
+// What the core says this device holds; a test sets it before opening Settings.
+const noHolding: Holding = {
+	available: false,
+	items: [],
+	usedBytes: 0,
+	maxLimitBytes: null,
+	folderMissing: false,
+}
+let holdingNow = noHolding
+let holdOn = false
 
 // The installed app: desktop unless a test says otherwise.
 const platform = vi.hoisted(() => ({
@@ -80,6 +92,12 @@ async function openSettings(
 			accent: 'periwinkle',
 			installUpdatesAutomatically,
 			wakeByPush: true,
+			holdForMyDevices: holdOn,
+			holdForContacts: false,
+			holdRightAway: false,
+			holdLimitBytes: 10 * 2 ** 30,
+			holdKeepDays: 7,
+			heldDir: null,
 		}),
 		permissions: async () => ({
 			notifications: 'granted',
@@ -89,13 +107,7 @@ async function openSettings(
 		checkForUpdate,
 		installUpdate,
 		openAtLogin: async () => false,
-		holding: async () => ({
-			available: false,
-			items: [],
-			usedBytes: 0,
-			maxLimitBytes: null,
-			folderMissing: false,
-		}),
+		holding: async () => holdingNow,
 		setOpenAtLogin,
 	} as unknown as WaftClient
 	render(
@@ -103,7 +115,10 @@ async function openSettings(
 			<ToastProvider>
 				<WhatsNewProvider>
 					<MemoryRouter>
-						<SettingsPage />
+						<Routes>
+							<Route path="/settings/holding" element={<HoldingPage />} />
+							<Route path="*" element={<SettingsPage />} />
+						</Routes>
 					</MemoryRouter>
 				</WhatsNewProvider>
 			</ToastProvider>
@@ -424,5 +439,66 @@ describe('Haptics', () => {
 		platform.desktop = false
 		await openSettings(null)
 		expect(toggle()).toBeNull()
+	})
+})
+
+describe('Holding in Settings', () => {
+	afterEach(() => {
+		cleanup()
+		holdingNow = noHolding
+		holdOn = false
+	})
+	const held = (id: string, forDevice: string) => ({
+		id,
+		fromDevice: 'phone',
+		forDevice,
+		size: 2 ** 20,
+		expiresAtMs: 0,
+		group: 'myDevices' as const,
+		copies: [],
+	})
+
+	it('is not offered where this device never holds', async () => {
+		await openSettings(null)
+		expect(screen.queryByRole('button', { name: /Hold sends/ })).toBeNull()
+	})
+
+	it('says it is off, then opens its screen and comes back', async () => {
+		holdingNow = { ...noHolding, available: true }
+		await openSettings(null)
+		const row = screen.getByRole('button', { name: /Hold sends/ })
+		expect(row.textContent).toContain('Off')
+
+		fireEvent.click(row)
+		await settle()
+		expect(screen.getByRole('heading', { name: 'Hold sends' })).not.toBeNull()
+		expect(screen.getByText('Nothing held right now.')).not.toBeNull()
+
+		fireEvent.click(screen.getByRole('button', { name: /back/i }))
+		await settle()
+		expect(screen.getByRole('button', { name: /Hold sends/ })).not.toBeNull()
+	})
+
+	it('sums up usage and sends while on', async () => {
+		holdOn = true
+		holdingNow = {
+			...noHolding,
+			available: true,
+			usedBytes: 2 ** 21,
+			items: [held('a', 'laptop'), held('b', 'laptop')],
+		}
+		await openSettings(null)
+		expect(
+			screen.getByRole('button', { name: /Hold sends/ }).textContent
+		).toContain('On · 2.0 MB / 10 GB · 2 sends')
+	})
+
+	it('warns instead when the held folder is missing', async () => {
+		holdOn = true
+		holdingNow = { ...noHolding, available: true, folderMissing: true }
+		await openSettings(null)
+		expect(
+			screen.getByRole('button', { name: /Hold sends/ }).textContent
+		).toContain('Held folder unavailable')
 	})
 })

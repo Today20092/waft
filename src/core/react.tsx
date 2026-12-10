@@ -10,7 +10,13 @@ import {
 import { IS_ANDROID, IS_TAURI } from '@/lib/platform'
 import { errorMessage, type WaftClient } from './client'
 import { createTauriClient } from './tauri-adapter'
-import type { CoreEvent, HistoryEntry, Settings, UpdateInfo } from './types'
+import type {
+	CoreEvent,
+	HistoryEntry,
+	Holding,
+	Settings,
+	UpdateInfo,
+} from './types'
 import { createWasmClient } from './wasm-adapter'
 
 const ClientContext = createContext<WaftClient | null>(null)
@@ -149,6 +155,33 @@ export function useMyDevice() {
 		client.myDevice().then(setDevice, () => {})
 	}, [client, settings?.deviceName])
 	return device
+}
+
+/**
+ * What this device holds for others, with its usage. Reloads when a held send
+ * comes or goes and when a setting changes. `available` is false on phones,
+ * tablets and the browser: only desktops hold.
+ */
+export function useHolding() {
+	const client = useClient()
+	const { data: settings } = useSettings()
+	const [holding, setHolding] = useState<Holding>()
+	const [heldChanged, setHeldChanged] = useState(0)
+	useCoreEvents((event) => {
+		if (event.kind === 'held') setHeldChanged((n) => n + 1)
+	})
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed setting or held store changes what is held and its usage.
+	useEffect(() => {
+		let live = true
+		client.holding().then(
+			(value) => live && setHolding(value),
+			() => {}
+		)
+		return () => {
+			live = false
+		}
+	}, [client, settings, heldChanged])
+	return holding
 }
 
 const updateChecks = new WeakMap<WaftClient, Promise<UpdateInfo | null>>()
