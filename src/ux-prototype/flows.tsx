@@ -1686,7 +1686,7 @@ export const flows: Flow[] = [
 	},
 	{
 		id: 'browser-link',
-		title: 'Open a link in a browser (#481)',
+		title: 'Open a link in a browser (issue 481)',
 		quote: 'Someone sent me a link and I don’t have Waft',
 		decisions: [
 			[
