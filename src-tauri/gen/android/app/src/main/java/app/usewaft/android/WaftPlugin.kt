@@ -163,13 +163,25 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** Implemented in Rust; whether the app is on screen (it skips notifications then). */
   private external fun nativeForeground(foreground: Boolean)
 
+  /** Implemented in Rust; Android or the user stopped the offline network. */
+  private external fun nativeHotspotStopped()
+
+  /**
+   * The process, not the Activity: the core outlives the Activity once Waft is
+   * swiped from Recents, and push wakes, the background service and file work
+   * then still run (#489). Only pickers, permission dialogs and the window use
+   * [activity].
+   */
+  private val app = activity.applicationContext
+
   private val handler = Handler(Looper.getMainLooper())
-  private val notifyNetwork = Runnable {
+
+  /** Tells the core the network changed; run by the process-wide [NetworkWatch]. */
+  internal fun notifyNetworkNow() {
     nativeVpnTakesLan(vpnTakesLan())
     nativeNetworkChanged()
-    Push.sync(activity)
+    Push.sync(app)
   }
-  private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   /**
    * Android drops multicast packets without this lock, which silences Nearby
@@ -177,7 +189,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
    * not `PresenceService` runs (it holds its own in the background).
    */
   private val multicastLock by lazy {
-    activity.applicationContext.getSystemService(WifiManager::class.java)
+    app.getSystemService(WifiManager::class.java)
       ?.createMulticastLock("waft-foreground")
       ?.apply { setReferenceCounted(false) }
   }
@@ -190,15 +202,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun load(webView: WebView) {
     WakeService.coreRunning = true
-    val callback = object : ConnectivityManager.NetworkCallback() {
-      override fun onAvailable(network: Network) = networkChanged()
-      override fun onLost(network: Network) = networkChanged()
-      override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
-        networkChanged()
-    }
-    activity.getSystemService(ConnectivityManager::class.java)
-      .registerDefaultNetworkCallback(callback)
-    networkCallback = callback
+    NetworkWatch.start(this, app)
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
     holdMulticast(true)
@@ -208,13 +212,13 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun onDestroy(activity: AppCompatActivity) {
     holdMulticast(false)
-    handler.removeCallbacks(notifyNetwork)
-    hotspot?.close()
-    hotspot = null
-    networkCallback?.let {
-      activity.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
+    // The network watch stays: the core outlives the Activity (swiped from
+    // Recents) and must still hear of Wi-Fi and mobile data switches.
+    if (hotspot != null) {
+      hotspot?.close()
+      hotspot = null
+      nativeHotspotStopped()
     }
-    networkCallback = null
   }
 
   /**
@@ -223,7 +227,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
    * only when the VPN allows bypassing it.
    */
   private fun vpnTakesLan(): Boolean {
-    val cm = activity.getSystemService(ConnectivityManager::class.java)
+    val cm = app.getSystemService(ConnectivityManager::class.java)
     val networks = cm.allNetworks.mapNotNull { n -> cm.getNetworkCapabilities(n)?.let { n to it } }
     val vpn = networks.firstOrNull { it.second.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }
       ?: return false
@@ -236,11 +240,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     return routes.any { r -> r.isDefaultRoute || wifiAddrs.any { r.matches(it) } }
   }
 
-  /** A Wi-Fi hand-over fires several callbacks; report once, 500 ms after the last. */
-  private fun networkChanged() {
-    handler.removeCallbacks(notifyNetwork)
-    handler.postDelayed(notifyNetwork, 500)
-  }
+  private fun networkChanged() = NetworkWatch.changed()
 
   override fun onNewIntent(intent: Intent) = handleShare(intent)
 
@@ -253,7 +253,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       nativeLinkOpened(url)
       return
     }
-    val shared = when (intent?.action) {
+    val streams = when (intent?.action) {
       Intent.ACTION_SEND ->
         listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
       Intent.ACTION_SEND_MULTIPLE ->
@@ -261,6 +261,10 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           .orEmpty()
       else -> return
     }
+    // Some apps put what they share only in clipData (the share sheet's preview).
+    val clip = intent.clipData
+    val clipUris = clip?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }.orEmpty()
+    val shared = streams.ifEmpty { clipUris }
     // Any app can send this intent: a file:// URI would be read with Waft's own
     // permissions, its private files included. Real shares are content URIs.
     // A link to one of Waft's own providers would be read with Waft's rights too.
@@ -268,28 +272,64 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     // Picked one of my devices in the share sheet (Direct Share): send straight there.
     // Only a shortcut Waft published counts, or any app could name any contact.
     val to = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
-      ?.takeIf { id -> ShortcutManagerCompat.getDynamicShortcuts(activity).any { it.id == id } }
+      ?.takeIf { id -> ShortcutManagerCompat.getDynamicShortcuts(app).any { it.id == id } }
       ?.removePrefix(SHARE_PREFIX)
     // Handled: a configuration change must not deliver it again.
     intent.action = null
-    if (uris.isNotEmpty()) nativeItemsShared(JSONArray(uris.map(::describe)).toString(), to)
+    // A shared grant ends with the process: keep it if the sharing app allows,
+    // so a send waiting in the Outbox can still read it after a restart.
+    uris.forEach(::keepAccess)
+    val items = uris.mapNotNull(::describe).toMutableList()
+    // Text or a link (Chrome's Share): sent as a text file, as pasted text is (#142).
+    if (uris.isEmpty()) {
+      val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        ?: clip?.let { c -> (0 until c.itemCount).firstNotNullOfOrNull { c.getItemAt(it).text?.toString() } }
+      if (!text.isNullOrBlank()) items.add(textItem(text))
+    }
+    if (items.isNotEmpty()) nativeItemsShared(JSONArray(items).toString(), to)
+  }
+
+  /** Shared text as the core's SendItem JSON, named like pasted text (`useSender.addText`). */
+  private fun textItem(text: String): JSONObject {
+    val source = JSONObject().put("kind", "text").put("text", text)
+    return JSONObject()
+      .put("name", "Text.txt")
+      .put("size", text.toByteArray(Charsets.UTF_8).size.toLong())
+      .put("source", source)
+  }
+
+  /** Read access to `uri` across restarts, where its provider grants that. */
+  private fun keepAccess(uri: Uri) {
+    try {
+      app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    } catch (_: SecurityException) {
+      // Not persistable (most shares, older photo picker): readable while the app runs.
+    }
   }
 
   private fun isOwnProvider(uri: Uri): Boolean {
     val authority = uri.authority ?: return false
-    return activity.packageManager.resolveContentProvider(authority, 0)?.packageName == activity.packageName
+    return app.packageManager.resolveContentProvider(authority, 0)?.packageName == app.packageName
   }
 
-  /** A content URI as the core's SendItem JSON. */
-  private fun describe(uri: Uri): JSONObject {
+  /**
+   * A content URI as the core's SendItem JSON, or null when its provider
+   * refuses or throws: another app's broken or revoked URI must not crash Waft.
+   */
+  private fun describe(uri: Uri): JSONObject? {
     var name = uri.lastPathSegment ?: "file"
     var size = 0L
     val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-    activity.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
-      if (cursor.moveToFirst()) {
-        cursor.getString(0)?.let { name = it }
-        if (!cursor.isNull(1)) size = cursor.getLong(1)
+    try {
+      app.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          cursor.getString(0)?.let { name = it }
+          if (!cursor.isNull(1)) size = cursor.getLong(1)
+        }
       }
+    } catch (e: Exception) {
+      android.util.Log.w("waft", "cannot read a shared file: ${e.javaClass.simpleName}")
+      return null
     }
     val source = JSONObject().put("kind", "path").put("path", uri.toString())
     return JSONObject().put("name", name).put("size", size).put("source", source)
@@ -299,22 +339,22 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun setShareTargets(invoke: Invoke) {
     val targets = invoke.getArgs().getJSONArray("targets")
-    val max = ShortcutManagerCompat.getMaxShortcutCountPerActivity(activity)
+    val max = ShortcutManagerCompat.getMaxShortcutCountPerActivity(app)
     val shortcuts = (0 until minOf(targets.length(), max)).map { i ->
       val t = targets.getJSONObject(i)
       val id = t.getString("id")
       val name = t.getString("name")
-      ShortcutInfoCompat.Builder(activity, SHARE_PREFIX + id)
+      ShortcutInfoCompat.Builder(app, SHARE_PREFIX + id)
         .setShortLabel(name)
         .setLongLived(true)
         .setRank(i)
         .setIcon(IconCompat.createWithAdaptiveBitmap(shareIcon(name, t.optString("photo"))))
         .setCategories(setOf(SHARE_CATEGORY))
-        .setIntent(Intent(Intent.ACTION_DEFAULT, null, activity, MainActivity::class.java))
+        .setIntent(Intent(Intent.ACTION_DEFAULT, null, app, MainActivity::class.java))
         .build()
     }
     try {
-      ShortcutManagerCompat.setDynamicShortcuts(activity, shortcuts)
+      ShortcutManagerCompat.setDynamicShortcuts(app, shortcuts)
     } catch (e: Exception) {
       // Rate-limited or refused: the share sheet keeps the last ones.
     }
@@ -373,15 +413,11 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         ?: listOfNotNull(data.data)
     }
     // Keep read access across restarts so an Outbox send can still read them.
-    uris.forEach { uri ->
-      try {
-        activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      } catch (_: SecurityException) {
-        // Not persistable (older photo picker fallback): readable while the app runs.
-      }
-    }
+    uris.forEach(::keepAccess)
+    val items = uris.mapNotNull(::describe)
+    if (uris.isNotEmpty() && items.isEmpty()) return invoke.reject(UNREADABLE)
     val response = JSObject()
-    response.put("items", JSONArray(uris.map(::describe)))
+    response.put("items", JSONArray(items))
     invoke.resolve(response)
   }
 
@@ -393,11 +429,16 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @ActivityCallback
   fun pickedDirectory(invoke: Invoke, result: ActivityResult) {
     val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
-    uri?.let {
-      activity.contentResolver.takePersistableUriPermission(
-        it,
-        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-      )
+    try {
+      uri?.let {
+        app.contentResolver.takePersistableUriPermission(
+          it,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+      }
+    } catch (e: SecurityException) {
+      // A provider that won't grant lasting access: a later receive or send would fail.
+      return invoke.reject("Waft can't keep access to that folder. Pick another one.")
     }
     val response = JSObject()
     response.put("uri", uri?.toString())
@@ -417,7 +458,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       val rootId = DocumentsContract.getTreeDocumentId(tree)
       val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
       var top = "Folder"
-      activity.contentResolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+      app.contentResolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
         ?.use { if (it.moveToFirst()) it.getString(0)?.let { name -> top = plain(name) } }
       val columns = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -427,17 +468,22 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         DocumentsContract.Document.COLUMN_FLAGS,
       )
       val items = JSONArray()
-      val pending = ArrayDeque(listOf(rootId to top))
+      // Depth rides along: a provider that loops a folder into itself, or a
+      // huge tree, must end in an error instead of running out of memory.
+      val pending = ArrayDeque(listOf(Triple(rootId, top, 0)))
+      var seen = 0
       while (pending.isNotEmpty()) {
-        val (id, path) = pending.removeFirst()
+        val (id, path, depth) = pending.removeFirst()
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
         val files = mutableListOf<Pair<String, JSONObject>>()
-        activity.contentResolver.query(children, columns, null, null, null)?.use { c ->
+        app.contentResolver.query(children, columns, null, null, null)?.use { c ->
           while (c.moveToNext()) {
+            if (++seen > TREE_MAX_ENTRIES) error(TREE_TOO_BIG)
             val childId = c.getString(0) ?: continue
             val name = c.getString(1)?.let(::plain)?.takeIf { it != "." && it != ".." } ?: continue
             if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
-              pending.add(childId to "$path/$name")
+              if (depth + 1 > TREE_MAX_DEPTH) error(TREE_TOO_BIG)
+              pending.add(Triple(childId, "$path/$name", depth + 1))
               continue
             }
             // A Google Doc and the like has no bytes to open: sending it would fail the lot.
@@ -474,8 +520,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   fun latestVersion(invoke: Invoke) {
     val installer = try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
-        activity.packageManager.getInstallSourceInfo(activity.packageName).installingPackageName
-      else @Suppress("DEPRECATION") activity.packageManager.getInstallerPackageName(activity.packageName)
+        app.packageManager.getInstallSourceInfo(app.packageName).installingPackageName
+      else @Suppress("DEPRECATION") app.packageManager.getInstallerPackageName(app.packageName)
     } catch (e: Exception) {
       null
     }
@@ -484,7 +530,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       invoke.resolve(JSObject())
       return
     }
-    Thread {
+    io.execute {
       try {
         val connection = java.net.URL(FEED).openConnection() as java.net.HttpURLConnection
         connection.connectTimeout = 10_000
@@ -496,7 +542,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not read the release feed")
       }
-    }.start()
+    }
   }
 
   /** Hands a link to another app through Android's share sheet. */
@@ -515,7 +561,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   fun openFile(invoke: Invoke) {
     val args = invoke.parseArgs(OpenArgs::class.java)
     try {
-      val pfd = activity.contentResolver.openFileDescriptor(Uri.parse(args.uri), "r")
+      val pfd = app.contentResolver.openFileDescriptor(Uri.parse(args.uri), "r")
         ?: error("could not open ${args.uri}")
       val response = JSObject()
       response.put("fd", pfd.detachFd())
@@ -534,8 +580,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       // Before Android 10 receives are file:// and never reach here.
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
       val columns = arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
-      return activity.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
-        cursor.moveToFirst() && cursor.getString(0) == activity.packageName
+      return app.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+        cursor.moveToFirst() && cursor.getString(0) == app.packageName
       } ?: false
     }
     val tree = try {
@@ -543,7 +589,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (_: IllegalArgumentException) {
       return false // Not inside a picked folder.
     }
-    return activity.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
+    return app.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
   }
 
   /** Opens what a receive saved; Android can't "reveal" it in a file manager. */
@@ -568,7 +614,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         // The webview names the link: grant read access only to what Waft saved.
         if (!savedByWaft(target)) error("not a file Waft received: ${args.uri}")
         Intent(Intent.ACTION_VIEW)
-          .setDataAndType(target, activity.contentResolver.getType(target))
+          .setDataAndType(target, app.contentResolver.getType(target))
           .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
       try {
@@ -594,10 +640,10 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun createReceived(invoke: Invoke) {
     val args = invoke.parseArgs(CreateArgs::class.java)
-    Thread {
+    io.execute {
       try {
         val (target, pfd) = args.kept?.let { reopen(Uri.parse(it)) } ?: create(args).let { target ->
-          target to (activity.contentResolver.openFileDescriptor(target, "w")
+          target to (app.contentResolver.openFileDescriptor(target, "w")
             ?: error("could not open ${args.name}"))
         }
         val response = JSObject()
@@ -608,7 +654,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not save ${args.name}")
       }
-    }.start()
+    }
   }
 
   /**
@@ -619,7 +665,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun receivedExists(invoke: Invoke) {
     val args = invoke.parseArgs(CreateArgs::class.java)
-    Thread {
+    io.execute {
       try {
         val response = JSObject()
         response.put("exists", received(args) != null)
@@ -627,7 +673,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not look for ${args.name}")
       }
-    }.start()
+    }
   }
 
   /**
@@ -638,11 +684,11 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun readReceived(invoke: Invoke) {
     val args = invoke.parseArgs(CreateArgs::class.java)
-    Thread {
+    io.execute {
       val response = JSObject()
       try {
         val uri = received(args)
-        val pfd = uri?.let { activity.contentResolver.openFileDescriptor(it, "r") }
+        val pfd = uri?.let { app.contentResolver.openFileDescriptor(it, "r") }
         if (uri != null && pfd != null) {
           response.put("len", pfd.statSize.coerceAtLeast(0))
           response.put("fd", pfd.detachFd())
@@ -652,7 +698,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         // Unreadable reads as different: the core asks as usual.
       }
       invoke.resolve(response)
-    }.start()
+    }
   }
 
   /** Where the received file `args.name` ("Trip/a.jpg") is, in Downloads or the picked folder. */
@@ -670,7 +716,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun finishReceived(invoke: Invoke) {
     val args = invoke.parseArgs(FinishArgs::class.java)
-    Thread {
+    io.execute {
       try {
         val response = JSObject()
         response.put("uri", finish(args).toString())
@@ -678,7 +724,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not save ${args.name}")
       }
-    }.start()
+    }
   }
 
   /**
@@ -687,7 +733,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
    * starts afresh.
    */
   private fun reopen(uri: Uri): Pair<Uri, ParcelFileDescriptor>? {
-    val resolver = activity.contentResolver
+    val resolver = app.contentResolver
     try {
       val pfd = resolver.openFileDescriptor(uri, "wa")
       // A pipe or socket has no size to carry on from.
@@ -705,7 +751,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   private fun create(args: CreateArgs): Uri {
-    val resolver = activity.contentResolver
+    val resolver = app.contentResolver
     // "Trip/a.jpg": a file inside a sent folder.
     val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
     val name = args.name.substringAfterLast('/')
@@ -714,9 +760,20 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       ?: "application/octet-stream"
     return when {
       args.treeUri != null -> {
-        val dir = folderAt(Uri.parse(args.treeUri), folders, create = true)
-          ?: error("could not create ${args.name}")
-        DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
+        val tree = Uri.parse(args.treeUri)
+        val attempt = {
+          val dir = folderAt(tree, folders, create = true) ?: error("could not create ${args.name}")
+          DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
+            ?: error("could not create ${args.name}")
+        }
+        try {
+          attempt()
+        } catch (e: Exception) {
+          // A cached folder may have been deleted or moved meanwhile: forget
+          // this tree's folders and look them up afresh, once.
+          forgetFolders(tree)
+          attempt()
+        }
       }
       Build.VERSION.SDK_INT >= 29 -> {
         val values = ContentValues().apply {
@@ -739,7 +796,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   private fun finish(args: FinishArgs): Uri {
-    val resolver = activity.contentResolver
+    val resolver = app.contentResolver
     val uri = Uri.parse(args.uri)
     val folders = args.name.split('/').dropLast(1).filter { it.isNotEmpty() }
     val name = args.name.substringAfterLast('/')
@@ -752,8 +809,18 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           return uri
         }
         val done = File(part.parentFile!!, name)
-        done.delete()
-        if (!part.renameTo(done)) error("could not rename ${args.name}")
+        // The file being replaced moves aside until ours has its name, so a
+        // failed rename leaves it where it was.
+        val aside = File(part.parentFile!!, asideName(name)).takeIf { done.exists() }
+        if (aside != null) {
+          aside.delete()
+          if (!done.renameTo(aside)) error("could not replace ${args.name}")
+        }
+        if (!part.renameTo(done)) {
+          aside?.renameTo(done)
+          error("could not rename ${args.name}")
+        }
+        aside?.delete()
         return Uri.fromFile(done)
       }
       uri.authority == MediaStore.AUTHORITY -> {
@@ -761,16 +828,21 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           resolver.delete(uri, null, null)
           return uri
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-          downloadsEntry(name, folders)?.let { old ->
-            // Another app's file can't be deleted: then ours keeps the name Android gave it.
-            try { resolver.delete(old, null, null) } catch (e: SecurityException) {}
-          }
+        // The entry being replaced moves aside until ours is published, so a
+        // failed publish leaves it as it was. Another app's entry can't be
+        // renamed: then ours keeps the name Android gives it.
+        val aside = downloadsEntry(name, folders)?.takeIf { renameEntry(it, asideName(name)) }
+        try {
+          val published = resolver.update(uri, ContentValues().apply {
+            put(MediaStore.Downloads.IS_PENDING, 0)
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+          }, null, null)
+          if (published == 0) error("could not save ${args.name}")
+        } catch (e: Exception) {
+          aside?.let { renameEntry(it, name) }
+          throw e
         }
-        resolver.update(uri, ContentValues().apply {
-          put(MediaStore.Downloads.IS_PENDING, 0)
-          put(MediaStore.Downloads.DISPLAY_NAME, name)
-        }, null, null)
+        aside?.let { runCatching { resolver.delete(it, null, null) } }
         return uri
       }
       else -> {
@@ -778,10 +850,32 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           DocumentsContract.deleteDocument(resolver, uri)
           return uri
         }
-        args.treeUri?.let { tree -> find(Uri.parse(tree), args.name)?.let { DocumentsContract.deleteDocument(resolver, it) } }
-        return DocumentsContract.renameDocument(resolver, uri, name) ?: uri
+        // The document being replaced moves aside until ours has its name, so
+        // a failed rename leaves it as it was. A provider that can't rename it
+        // gets the old behaviour: it goes first.
+        val old = args.treeUri?.let { find(Uri.parse(it), args.name) }
+        val aside = old?.let { runCatching { DocumentsContract.renameDocument(resolver, it, asideName(name)) }.getOrNull() }
+        if (old != null && aside == null) DocumentsContract.deleteDocument(resolver, old)
+        val done = try {
+          DocumentsContract.renameDocument(resolver, uri, name) ?: uri
+        } catch (e: Exception) {
+          aside?.let { runCatching { DocumentsContract.renameDocument(resolver, it, name) } }
+          throw e
+        }
+        aside?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+        return done
       }
     }
+  }
+
+  /** Where a file being replaced waits until its replacement is in place. */
+  private fun asideName(name: String) = "$name.waft-replaced"
+
+  /** Renames a Downloads entry Waft owns; false when Android refuses (another app's). */
+  private fun renameEntry(uri: Uri, name: String): Boolean = try {
+    app.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, name) }, null, null) > 0
+  } catch (e: Exception) {
+    false
   }
 
   /** Downloads on Android 9 and older: the public folder, with WRITE_EXTERNAL_STORAGE. */
@@ -793,7 +887,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun downloadsEntry(name: String, folders: List<String>): Uri? {
     if (Build.VERSION.SDK_INT < 29) return null
     val relative = (listOf(Environment.DIRECTORY_DOWNLOADS) + folders).joinToString("/") + "/"
-    activity.contentResolver.query(
+    app.contentResolver.query(
       MediaStore.Downloads.EXTERNAL_CONTENT_URI,
       arrayOf(MediaStore.Downloads._ID),
       "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
@@ -819,9 +913,20 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   /**
    * Folder documents by tree and path, for a minute: each file of a big received
-   * folder would otherwise list every folder above it again, three times.
+   * folder would otherwise list every folder above it again, three times. At
+   * most [FOLDER_CACHE_MAX] entries, so a receive of many folders can't grow it.
    */
   private val folderCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Uri, Long>>()
+
+  private fun cacheFolder(key: String, folder: Uri, now: Long) {
+    if (folderCache.size >= FOLDER_CACHE_MAX) {
+      folderCache.values.removeIf { now - it.second >= FOLDER_CACHE_MS }
+      if (folderCache.size >= FOLDER_CACHE_MAX) folderCache.clear()
+    }
+    folderCache[key] = folder to now
+  }
+
+  private fun forgetFolders(tree: Uri) = folderCache.keys.removeIf { it.startsWith("$tree|") }
 
   /** The folder at `path` (["Trip", "sub"]) in `tree`, created when `create`, or null. */
   private fun folderAt(tree: Uri, path: List<String>, create: Boolean): Uri? {
@@ -829,10 +934,10 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     for (i in path.indices) {
       val key = "$tree|" + path.subList(0, i + 1).joinToString("/")
       val now = SystemClock.elapsedRealtime()
-      val cached = folderCache[key]?.takeIf { now - it.second < 60_000 }?.first
+      val cached = folderCache[key]?.takeIf { now - it.second < FOLDER_CACHE_MS }?.first
       at = cached ?: run {
         val next = if (create) childFolder(tree, at, path[i]) else child(tree, at, path[i], folder = true)
-        next?.also { folderCache[key] = it to now }
+        next?.also { cacheFolder(key, it, now) }
       } ?: return null
     }
     return at
@@ -846,7 +951,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       DocumentsContract.Document.COLUMN_DISPLAY_NAME,
       DocumentsContract.Document.COLUMN_MIME_TYPE,
     )
-    activity.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+    app.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
       while (cursor.moveToNext()) {
         val isFolder = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
         if (cursor.getString(1) == name && isFolder == folder) {
@@ -860,7 +965,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** The folder `name` inside `parent` (a document in `tree`), created if missing. */
   private fun childFolder(tree: Uri, parent: Uri, name: String): Uri =
     child(tree, parent, name, folder = true)
-      ?: DocumentsContract.createDocument(activity.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
+      ?: DocumentsContract.createDocument(app.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
       ?: error("could not create folder $name")
 
   /** `name`, or `name (2)`, `name (3)`…: a free name for an unfinished `.part` file. */
@@ -877,7 +982,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun deviceInfo(invoke: Invoke) {
     val named = try {
-      android.provider.Settings.Global.getString(activity.contentResolver, "device_name")
+      android.provider.Settings.Global.getString(app.contentResolver, "device_name")
     } catch (e: Exception) {
       null
     }
@@ -891,7 +996,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private var localNetwork = false
 
   private fun granted(permission: String) =
-    ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
+    ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
 
   /**
    * Notifications, and the local network (Android 16+), which Waft needs to
@@ -903,7 +1008,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun permissionStates() = JSObject().apply {
     put("notifications", notificationAccess())
     if (Build.VERSION.SDK_INT >= 36) put("localNetwork", access("localNetwork"))
-    put("pushWake", Push.available(activity))
+    put("pushWake", Push.available(app))
   }
 
   private fun access(alias: String) = when (getPermissionState(alias)) {
@@ -914,7 +1019,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Also "blocked" when the permission is granted but notifications are off in settings. */
   private fun notificationAccess(): String {
-    if (NotificationManagerCompat.from(activity).areNotificationsEnabled()) return "granted"
+    if (NotificationManagerCompat.from(app).areNotificationsEnabled()) return "granted"
     if (Build.VERSION.SDK_INT < 33) return "blocked"
     return access("notifications").let { if (it == "granted") "blocked" else it }
   }
@@ -943,12 +1048,12 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun openPermissionSettings(alias: String) {
     val intent = if (alias == "notifications" && Build.VERSION.SDK_INT >= 26) {
       Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, app.packageName)
     } else {
       // The local network has no page of its own: the app's page lists its permissions.
       Intent(
         android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.fromParts("package", activity.packageName, null),
+        Uri.fromParts("package", app.packageName, null),
       )
     }
     activity.startActivity(intent)
@@ -984,7 +1089,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   private fun openHotspot(invoke: Invoke) {
-    val wifi = activity.applicationContext.getSystemService(WifiManager::class.java)
+    val wifi = app.getSystemService(WifiManager::class.java)
     try {
       wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
         override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
@@ -994,10 +1099,11 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
           invoke.resolve(hotspotInfo(reservation))
         }
 
-        // shortcut: the UI isn't told when Android or the user stops it; it finds out on the next start.
+        // Android or the user stopped it: the offline network sheet stops showing its QR code.
         override fun onStopped() {
           hotspot = null
           networkChanged()
+          nativeHotspotStopped()
         }
 
         override fun onFailed(reason: Int) = invoke.reject(
@@ -1053,7 +1159,8 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
       else -> (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
     }
-    activity.runOnUiThread {
+    handler.post {
+      if (activity.isDestroyed) return@post
       WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
         isAppearanceLightStatusBars = !dark
         isAppearanceLightNavigationBars = !dark
@@ -1064,22 +1171,22 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   /** This phone's push ID (ADR 0016), or null without Google Play Services. */
   @Command
   fun pushId(invoke: Invoke) {
-    invoke.resolve(JSObject().put("id", Push.id(activity) ?: JSONObject.NULL))
+    invoke.resolve(JSObject().put("id", Push.id(app) ?: JSONObject.NULL))
   }
 
   /** Wake by push turned on or off: registers or unregisters the push ID. */
   @Command
   fun setPush(invoke: Invoke) {
-    Push.setEnabled(activity, invoke.parseArgs(PushArgs::class.java).enabled)
+    Push.setEnabled(app, invoke.parseArgs(PushArgs::class.java).enabled)
     invoke.resolve()
   }
 
   @Command
   fun setBackgroundService(invoke: Invoke) {
     val args = invoke.parseArgs(ActiveArgs::class.java)
-    PresenceService.remember(activity, args.steady)
+    PresenceService.remember(app, args.steady)
     try {
-      PresenceService.set(activity, args.active, args.transfer)
+      PresenceService.set(app, args.active, args.transfer)
       invoke.resolve()
     } catch (e: Exception) {
       // Android 12+ refuses to start one from the background: the shell asks again on resume.
@@ -1091,7 +1198,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   fun setTransferProgress(invoke: Invoke) {
     val args = invoke.parseArgs(ProgressArgs::class.java)
     // On the main thread, like the service's own start, so the two can't interleave.
-    activity.runOnUiThread { PresenceService.showProgress(activity, args.title, args.body, args.done, args.total) }
+    handler.post { PresenceService.showProgress(app, args.title, args.body, args.done, args.total) }
     invoke.resolve()
   }
 
@@ -1108,7 +1215,7 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     super.onResume(activity)
     nativeForeground(true)
     holdMulticast(true)
-    Push.sync(activity)
+    Push.sync(app)
     // Just allowed (the dialog pauses the app): reach the LAN and Nearby now.
     if (!localNetwork && granted(LOCAL_NETWORK)) {
       localNetwork = true
@@ -1123,5 +1230,55 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
     const val HOTSPOT_PERMISSION = "Allow Waft to find nearby devices, then try again."
+
+    const val UNREADABLE = "Waft can't read those files. Try sharing them again."
+
+    /** A picked folder past these is refused rather than read into memory. */
+    const val TREE_MAX_DEPTH = 64
+    const val TREE_MAX_ENTRIES = 50_000
+    const val TREE_TOO_BIG = "That folder is too big or too deep to send. Pick a smaller one."
+
+    const val FOLDER_CACHE_MAX = 512
+    const val FOLDER_CACHE_MS = 60_000L
+
+    /**
+     * File work off the main thread, a few at a time: a big folder receive
+     * asks for thousands of files, and a thread each would exhaust memory.
+     * Shared by every plugin instance; the process outlives each Activity.
+     */
+    val io: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newFixedThreadPool(4)
+  }
+}
+
+/**
+ * Network changes for the life of the process, not of the Activity: the core
+ * outlives the Activity once Waft is swiped from Recents, and still needs to
+ * hear of Wi-Fi and mobile data switches (#489). Registered once with the
+ * application context; reports through the newest plugin instance, whose
+ * native calls don't depend on its Activity.
+ */
+internal object NetworkWatch {
+  private val handler = Handler(Looper.getMainLooper())
+  @Volatile private var plugin: WaftPlugin? = null
+  private var registered = false
+  private val notify = Runnable { plugin?.notifyNetworkNow() }
+
+  @Synchronized
+  fun start(latest: WaftPlugin, context: android.content.Context) {
+    plugin = latest
+    if (registered) return
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) = changed()
+      override fun onLost(network: Network) = changed()
+      override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = changed()
+    }
+    context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)
+    registered = true
+  }
+
+  /** A Wi-Fi hand-over fires several callbacks; report once, 500 ms after the last. */
+  fun changed() {
+    handler.removeCallbacks(notify)
+    handler.postDelayed(notify, 500)
   }
 }

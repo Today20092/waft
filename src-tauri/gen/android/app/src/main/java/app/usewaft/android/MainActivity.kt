@@ -24,11 +24,13 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onResume() {
+    // Before the plugin's resume asks the service again: Android has reset the
+    // dataSync budget, so a transfer dropped by onTimeout gets it back.
+    PresenceService.foregrounded()
     super.onResume()
     // Waft is open, so a waiting send shows here with its own notification.
     // The plain "Something is waiting for you" goes, also when the send
     // behind it was cancelled meanwhile.
     NotificationManagerCompat.from(this).cancel(WakeService.NOTIFICATION_ID)
-    PresenceService.foregrounded()
   }
 }

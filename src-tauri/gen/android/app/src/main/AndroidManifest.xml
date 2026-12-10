@@ -27,7 +27,13 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- No Auto Backup or device transfer (#489): the device key lives in the
+         Keystore and never leaves the phone, so restoring state, contacts or
+         the push key onto another phone would pair them with a new identity. -->
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.waft"

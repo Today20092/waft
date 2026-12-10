@@ -18,6 +18,12 @@ pub struct Hotspot {
     pub wpa3_only: bool,
 }
 
+/// Android or the user stopped the offline network outside the app (Wi-Fi
+/// settings, another app's hotspot, Waft's window closed), so the UI stops
+/// showing its QR code.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+pub struct HotspotStopped;
+
 /// Starts this phone's offline network, or returns the one already running.
 #[tauri::command]
 #[specta::specta]

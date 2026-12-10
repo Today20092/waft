@@ -39,6 +39,11 @@ export type WaftClient = {
 	 * downloaded, failed. Returns the unsubscribe function.
 	 */
 	onUpdate(listener: (update: UpdateInfo) => void): () => void
+	/**
+	 * Calls `listener` when Android or the user stops this phone's offline
+	 * network outside the app. Returns the unsubscribe function.
+	 */
+	onHotspotStopped(listener: () => void): () => void
 }
 
 /** A failed core call. `error.kind` says what went wrong. */

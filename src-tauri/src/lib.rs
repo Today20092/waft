@@ -587,6 +587,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             CoreUpdate,
             external::ExternalItems,
             external::ExternalLink,
+            hotspot::HotspotStopped,
             updater::UpdateChanged
         ])
         // The browser build words notifications in the page.

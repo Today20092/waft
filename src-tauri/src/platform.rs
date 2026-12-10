@@ -420,6 +420,18 @@ impl AppPlatform {
         true
     }
 
+    /// Android dropped the service's `dataSync` type (its daily budget ran out,
+    /// #489): the service no longer runs a transfer though the core still asks,
+    /// so the next [`Self::update_background`] (at the latest when Waft is back
+    /// on screen, which resets the budget) asks for it again.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn transfer_dropped(&self) {
+        self.service_running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1 = false;
+    }
+
     fn legacy_path(&self, name: &str) -> PathBuf {
         self.legacy_dir.join(format!("{name}.key"))
     }
