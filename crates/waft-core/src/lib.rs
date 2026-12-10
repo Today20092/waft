@@ -136,6 +136,9 @@ pub(crate) struct Inner {
     /// Tests: this holder's notices never reach their senders.
     #[cfg(test)]
     mute_notices: std::sync::atomic::AtomicBool,
+    /// Tests: the next download into the store stops at its first progress.
+    #[cfg(test)]
+    cut_download: std::sync::atomic::AtomicBool,
     /// Tests: blob connections this device dialled.
     #[cfg(test)]
     blob_dials: std::sync::atomic::AtomicU64,
@@ -206,6 +209,8 @@ impl Core {
             older: Default::default(),
             #[cfg(test)]
             mute_notices: Default::default(),
+            #[cfg(test)]
+            cut_download: Default::default(),
             #[cfg(test)]
             blob_dials: Default::default(),
             #[cfg(test)]

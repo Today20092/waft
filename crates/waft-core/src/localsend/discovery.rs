@@ -76,7 +76,11 @@ impl Inner {
         self.nearby.saw_localsend(&info, from, false);
         // One answer per device and address at a time, a few in all; a
         // device skipped while busy is answered at its next announcement.
-        let key = format!("register:{}@{from}", info.fingerprint);
+        let key = format!(
+            "{}{}@{from}",
+            crate::nearby::LOCALSEND_LOOKUP,
+            info.fingerprint
+        );
         if info.announce != Some(true)
             || info.protocol.as_deref() == Some("http")
             || !self.nearby.start_lookup(&key)

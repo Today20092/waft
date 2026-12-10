@@ -59,8 +59,8 @@ const WAKE_FOLLOW_UPS: [Duration; 3] = [
 ];
 /// How long a held offer whose link closed under it is tried again, and how
 /// often.
-const RELINK_WAIT: Duration = Duration::from_secs(2);
-const RELINK_PAUSE: Duration = Duration::from_millis(100);
+pub(crate) const RELINK_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const RELINK_PAUSE: Duration = Duration::from_millis(100);
 /// How long a phone stays awake after a push wake (ADR 0016).
 const WAKE_AWAKE: Duration = Duration::from_secs(120);
 /// The holder's first wake of a held send's device, a minute after it took
@@ -500,8 +500,8 @@ impl Inner {
         Ok(answer)
     }
 
-    /// Tells a send's sender of the copy this holder made; any answer will
-    /// do, since an older sender can't take it.
+    /// Tells a send's sender of the copy this holder made; done once it takes
+    /// it or can't read it, as with [`Self::send_notice`] (#428).
     async fn send_copy_notice(&self, notice: held::CopyNotice) -> bool {
         let request = Request::HoldCopies {
             root: notice.root.clone(),
@@ -513,7 +513,14 @@ impl Inner {
         let heard = match net::parse_id(&notice.to) {
             // An older sender can't take it: nothing to tell.
             Ok(_) if older => true,
-            Ok(peer) => self.ask(peer, &request).await.is_ok(),
+            // A refusal while the send is still held here may be the sender
+            // not done recording its own hand-off: told again. Once it ended,
+            // a refusal is final, so its end notice can go.
+            Ok(peer) => match self.ask(peer, &request).await {
+                Ok(Reply::Done | Reply::Unsupported) => true,
+                Ok(_) => (self.held.header(&notice.root, &notice.for_device)).is_none(),
+                Err(_) => false,
+            },
             Err(_) => true,
         };
         if heard {
@@ -572,8 +579,10 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
     let wakes: Arc<Mutex<Backoff<String>>> =
         Arc::new(Mutex::new(Backoff::new(WAKE_FIRST, WAKE_MAX)));
     let mut online: Vec<String> = Vec::new();
-    // Holders that were full or refused a copy of a send, by its copy key.
-    let skipped: Arc<Mutex<HashSet<(String, String)>>> = Arc::default();
+    // Holders that were full or refused a copy of a send, by its copy key, and
+    // when: asked again a tick later or once back online, since a refusal can
+    // be a group sync or store move still under way (#428).
+    let skipped: Arc<Mutex<HashMap<(String, String), Instant>>> = Arc::default();
     // When each held send's device was last pushed awake, for the follow-ups.
     let pushed: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
     // When this loop first saw each held send: about when it arrived, or when
@@ -621,8 +630,10 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
         let now = Instant::now();
         let mut jobs: Vec<(String, String, Job)> = Vec::new();
         let list = this.held.list();
-        lock(&skipped).retain(|(key, _)| {
-            (list.iter()).any(|h| *key == format!("copy {} {}", h.id, h.for_device))
+        lock(&skipped).retain(|(key, device), at| {
+            now < *at + hold_tick
+                && !(online.contains(device) && !before.contains(device))
+                && (list.iter()).any(|h| *key == format!("copy {} {}", h.id, h.for_device))
         });
         arrived.retain(|(id, to), _| list.iter().any(|h| h.id == *id && h.for_device == *to));
         // A cancel no running offer will take back is forgotten.
@@ -667,7 +678,7 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
                     && c.supports_holder_relay()
                     && online.contains(&c.id.0)
                     && ![&held.from_device, &held.for_device].contains(&&c.id.0)
-                    && !lock(&skipped).contains(&(key.clone(), c.id.0.clone()))
+                    && !lock(&skipped).contains_key(&(key.clone(), c.id.0.clone()))
             });
             if held.group == HeldFor::MyDevices
                 && held.copies.is_empty()
@@ -752,7 +763,8 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
                             Ok(HandOff::Held) => true,
                             // Full or refusing: skipped without a note.
                             Ok(_) => {
-                                lock(&skipped).insert((key.clone(), device.clone()));
+                                let skip = (key.clone(), device.clone());
+                                lock(&skipped).insert(skip, Instant::now());
                                 true
                             }
                             Err(e) => {

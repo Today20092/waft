@@ -1697,6 +1697,8 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
     // When each entry may be offered to holders again, and the hand-offs running.
     let holds = Arc::new(Mutex::new(Backoff::new(hold_retry, hold_retry)));
     let holding: Arc<Mutex<HashSet<OutboxId>>> = Arc::default();
+    // Bumped on each new holder: a hand-off begun before it starts no wait (#463).
+    let holder_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
     // When each offline Contact with queued or held entries may be woken again.
     let mut wakes: Backoff<ContactId> = Backoff::default();
     // When each of them was first woken since it was last online.
@@ -2001,7 +2003,10 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         let holders_before = std::mem::replace(&mut holders, holders_now);
         let new_holder = holders.iter().any(|h| !holders_before.contains(h));
         if new_holder {
-            lock(&holds).retain(|id| !right_away && waited.contains(id));
+            // Under the lock, so a hand-off ending now sees one or the other.
+            let mut holds = lock(&holds);
+            holds.retain(|id| !right_away && waited.contains(id));
+            holder_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         for entry in holdable {
             if lock(&holding).contains(&entry.id) {
@@ -2038,6 +2043,8 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
                 unwoken.insert(entry.contact.clone());
             }
             lock(&holding).insert(entry.id.clone());
+            let epoch = holder_epoch.load(std::sync::atomic::Ordering::SeqCst);
+            let holder_epoch = holder_epoch.clone();
             let (this, cache, holds, holding, wake, tried) = (
                 this.clone(),
                 cache.clone(),
@@ -2053,8 +2060,13 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
                     log::debug!("a queued send wasn't held: {e}");
                 }
                 lock(&this.outbox.hand_now).remove(&id);
-                // Held or not, offering again waits a while.
-                lock(&holds).failed(&id, Instant::now());
+                // Held or not, offering again waits a while, unless a holder
+                // came online meanwhile: that one is tried at once (#463).
+                let mut holds = lock(&holds);
+                if holder_epoch.load(std::sync::atomic::Ordering::SeqCst) == epoch {
+                    holds.failed(&id, Instant::now());
+                }
+                drop(holds);
                 lock(&tried).insert(id.clone());
                 drop(work);
                 lock(&holding).remove(&id);

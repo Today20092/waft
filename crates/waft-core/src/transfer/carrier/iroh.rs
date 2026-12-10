@@ -696,6 +696,12 @@ impl Inner {
             while let Some(item) = within(progress.next()).await? {
                 match item {
                     iroh_blobs::api::remote::GetProgressItem::Progress(n) => {
+                        #[cfg(test)]
+                        if n > 0
+                            && (self.cut_download).swap(false, std::sync::atomic::Ordering::SeqCst)
+                        {
+                            return Err(CoreError::network("cut off"));
+                        }
                         if last.elapsed() < PROGRESS_EVERY {
                             continue;
                         }
@@ -1044,6 +1050,22 @@ impl Inner {
             .clone()
             .ok_or_else(|| CoreError::invalid("only a sealed send can be held"))?;
         let held = (content.root, content.total, sealed);
+        let link = || self.contacts.link(holder).map(|c| c.stable_id());
+        let before = link();
+        let first = (self.hold_at(holder, held.clone(), for_device, ask.clone(), &copied)).await;
+        // The link it rode closed under it: a holder coming back and this
+        // device dial each other and keep one link (#463). Once more on the
+        // link kept, as a holder's own offer does (#465), not after the wait.
+        if first.is_ok() || before.is_none() || link() == before {
+            return first;
+        }
+        let until = Instant::now() + crate::holding::RELINK_WAIT;
+        while link().is_none() && Instant::now() < until {
+            n0_future::time::sleep(crate::holding::RELINK_PAUSE).await;
+        }
+        if link().is_none() {
+            return first;
+        }
         self.hold_at(holder, held, for_device, ask, copied).await
     }
 
