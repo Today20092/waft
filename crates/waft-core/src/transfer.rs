@@ -940,6 +940,18 @@ fn alone_if_link_or_code(to: &[Recipient]) -> Result<()> {
     Ok(())
 }
 
+/// What a send does with a Contact that goes away before it answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IfUnreachable {
+    /// Its leg fails (tests that send whatever the presence).
+    #[cfg(test)]
+    Fail,
+    /// It gets an Outbox entry, to be held, instead of a failure (#173).
+    Queue,
+    /// A try of an Outbox entry, which stays queued: no History row.
+    Retry,
+}
+
 impl Inner {
     /// Sends to `to` whatever their presence: tests dial Contacts before
     /// presence reports them online.
@@ -954,7 +966,7 @@ impl Inner {
         }
         self.peers_of(&to)?;
         let content = Arc::new(self.import(&items).await?);
-        self.send_imported(content, items, to, false)
+        self.send_imported(content, items, to, IfUnreachable::Fail)
     }
 
     /// [`Self::send`] to the Recipients reachable now; each offline Contact
@@ -999,7 +1011,7 @@ impl Inner {
         };
         // Started first: if it can't start, nothing is queued either.
         let transfer = content
-            .map(|content| self.send_imported(content, items.clone(), now, true))
+            .map(|content| self.send_imported(content, items.clone(), now, IfUnreachable::Queue))
             .transpose()?;
         let queued = offline
             .into_iter()
@@ -1021,14 +1033,13 @@ impl Inner {
     }
 
     /// Starts sending content already imported (the Outbox keeps it between
-    /// tries). With `queue_unreachable`, a Contact that goes away before it
-    /// answers gets an Outbox entry, to be held, instead of a failure (#173).
+    /// tries). `unreachable` says what a Contact out of reach comes to.
     pub(crate) fn send_imported(
         self: &Arc<Self>,
         content: Arc<Content>,
         items: Vec<SendItem>,
         to: Vec<Recipient>,
-        queue_unreachable: bool,
+        unreachable: IfUnreachable,
     ) -> Result<TransferId> {
         let peers = self.peers_of(&to)?;
         let id = TransferId::random();
@@ -1060,7 +1071,7 @@ impl Inner {
                     match ended {
                         // A copy waits beside this offer: it delivers it instead.
                         Err(End::Unreachable(_))
-                            if queue_unreachable
+                            if unreachable == IfUnreachable::Queue
                                 && inner.outbox.alongside_of(task_id, id).is_some() =>
                         {
                             if let Some(entry) = inner.outbox.alongside_of(task_id, id) {
@@ -1071,7 +1082,13 @@ impl Inner {
                             }
                             Ok(End::Queued)
                         }
-                        Err(End::Unreachable(error)) if queue_unreachable => {
+                        // The Outbox keeps it and says so; a row saying it
+                        // failed would be wrong (#466).
+                        Err(End::Unreachable(error)) if unreachable == IfUnreachable::Retry => {
+                            inner.history.forget(task_id);
+                            Err(End::Unreachable(error))
+                        }
+                        Err(End::Unreachable(error)) if unreachable == IfUnreachable::Queue => {
                             let entry = inner
                                 .outbox
                                 .enqueue(

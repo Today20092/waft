@@ -1224,7 +1224,12 @@ impl Inner {
             return;
         }
         let to = vec![Recipient::Contact { id: target }];
-        match self.send_imported(content, entry.items.clone(), to, false) {
+        match self.send_imported(
+            content,
+            entry.items.clone(),
+            to,
+            crate::transfer::IfUnreachable::Retry,
+        ) {
             Ok(transfer) => {
                 deliveries.insert(transfer.clone(), entry.id.clone());
                 (self.outbox).set_state(&entry.id, OutboxState::Delivering { transfer });
