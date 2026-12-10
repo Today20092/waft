@@ -1,10 +1,10 @@
-import { createBrowserRouter, useNavigate } from 'react-router-dom'
+import { createBrowserRouter, Navigate, useNavigate } from 'react-router-dom'
 import { RootLayout } from '@/components/layouts/RootLayout'
+import { WAITING_ID } from '@/components/sections/WaitingToSend'
 import { ContactsPage } from './contacts'
 import { DevicesPage } from './devices'
 import { HistoryPage } from './history'
 import { NotFoundPage } from './notfound'
-import { OutboxPage } from './outbox'
 import { ReceivePage } from './receive'
 import { SendPage } from './send'
 import { SettingsPage } from './settings'
@@ -46,7 +46,11 @@ export const router = createBrowserRouter([
 				path: 'me',
 				lazy: async () => ({ Component: (await import('./me')).MePage }),
 			},
-			{ path: 'outbox', Component: OutboxPage },
+			// Old links to the Outbox: it lives in History now (#447).
+			{
+				path: 'outbox',
+				element: <Navigate to={`/history#${WAITING_ID}`} replace />,
+			},
 			{ path: 'settings/*', Component: SettingsPage },
 		],
 	},

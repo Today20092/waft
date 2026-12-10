@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AppNav } from './AppNav'
+import { AppNav, NavCounts } from './AppNav'
 
 afterEach(cleanup)
 
@@ -23,5 +23,27 @@ describe('AppNav', () => {
 			'History',
 			'Settings',
 		])
+	})
+
+	it('counts sends waiting on the History tab, in its name too', () => {
+		render(
+			<NavCounts.Provider value={{ history: 3 }}>
+				<AppNav active="send" variant="bar" />
+			</NavCounts.Provider>,
+			{ wrapper: MemoryRouter }
+		)
+		const history = screen.getByRole('link', { name: 'History, 3 waiting' })
+		expect(history.textContent).toBe('3History')
+		expect(screen.getAllByRole('link')).toHaveLength(4)
+	})
+
+	it('shows no count when nothing waits', () => {
+		render(
+			<NavCounts.Provider value={{ history: 0 }}>
+				<AppNav active="history" />
+			</NavCounts.Provider>,
+			{ wrapper: MemoryRouter }
+		)
+		expect(screen.getByRole('link', { name: 'History' })).toBeTruthy()
 	})
 })

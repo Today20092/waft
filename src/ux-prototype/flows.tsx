@@ -12,6 +12,7 @@ import {
 	WifiHighIcon,
 } from '@phosphor-icons/react'
 import { type ReactNode, useRef, useState } from 'react'
+import { NavCounts } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
 import { CodeCompare } from '@/components/sections/CodeCompare'
@@ -25,6 +26,7 @@ import {
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { FaceStudio } from '@/components/sections/FaceStudio'
+import { FILES_GONE } from '@/components/sections/HandToHolder'
 import { HistoryList } from '@/components/sections/HistoryList'
 import {
 	DeclinedOffer,
@@ -39,6 +41,7 @@ import { SheetPreview } from '@/components/sections/SheetPreview'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { UndoSend } from '@/components/sections/UndoSend'
 import { Waiting } from '@/components/sections/Waiting'
+import { WaitingToSend } from '@/components/sections/WaitingToSend'
 import { WhatsNewList } from '@/components/sections/WhatsNewList'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -47,7 +50,12 @@ import {
 	WaftlingFace,
 	type WaftlingHandle,
 } from '@/components/waftling/Waftling'
-import type { Contact as CoreContact, OutboxEntry } from '@/core'
+import {
+	type Contact as CoreContact,
+	CoreProvider,
+	type OutboxEntry,
+	type WaftClient,
+} from '@/core'
 import { olderVersion, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
@@ -161,6 +169,60 @@ const heldSend: OutboxEntry = {
 	alongside: null,
 	wake: 'none',
 }
+const sendItem = (name: string) => ({
+	name,
+	size: 2_000_000,
+	files: null,
+	source: { kind: 'path' as const, path: '' },
+})
+const waitingSend = (
+	id: string,
+	contact: string,
+	state: OutboxEntry['state'],
+	extra: Partial<OutboxEntry> = {}
+): OutboxEntry => ({
+	...heldSend,
+	id,
+	contact,
+	items: [sendItem(`${id}.pdf`)],
+	state,
+	...extra,
+})
+const officePc = { holder: 'Office PC', holderName: 'Office PC' }
+/** One of each state History's Waiting to send shows, plus a standby copy it leaves out. */
+const waitingSample: OutboxEntry[] = [
+	waitingSend('report', 'Lina', { kind: 'queued' }, { wake: 'waking' }),
+	waitingSend('slides', 'Omar', {
+		kind: 'copying',
+		...officePc,
+		done: 42,
+		total: 100,
+	}),
+	{
+		...heldSend,
+		state: {
+			kind: 'held',
+			...officePc,
+			root: '',
+			copies: [{ holder: 'Laptop', holderName: 'Laptop' }],
+		},
+	},
+	waitingSend('invoice', 'Omar', { kind: 'stale' }),
+	waitingSend('trip', 'Lina', { kind: 'stale' }, { note: FILES_GONE }),
+	waitingSend('beside', 'Omar', { kind: 'queued' }, { alongside: 't1' }),
+]
+const waitingClient = {
+	onEvent: () => () => {},
+	listOutbox: async () => waitingSample,
+	listContacts: async () => [
+		...heldDevices,
+		device('Lina', { online: false, route: null }),
+	],
+	getSettings: async () => ({}),
+	cancelOutbox: async () => {},
+	keepOutbox: async () => {},
+	handToHolder: async () => {},
+} as unknown as WaftClient
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
 	name: 'Ayoub',
@@ -214,17 +276,6 @@ const S = (
 /** A row's own next step (Send again), named for who it sends to. */
 const rowAction = (label: string, ariaLabel: string) => (
 	<Button size="sm" aria-label={ariaLabel}>
-		{label}
-	</Button>
-)
-// As HandButton draws it, without the core it needs.
-const handAction = (label: string, ariaLabel: string) => (
-	<Button
-		size="sm"
-		variant="outline"
-		className="rounded-full"
-		aria-label={ariaLabel}
-	>
 		{label}
 	</Button>
 )
@@ -1799,71 +1850,34 @@ export const flows: Flow[] = [
 		gaps: ['Persistent outbox and moved-file detection (engine).'],
 		states: [
 			{
-				id: 'list',
-				label: 'Waiting',
+				// The real section over a sample core: what History shows (#447).
+				id: 'in-history',
+				label: 'In History',
 				screen: (
-					<ScreenShell title="Outbox" back>
-						<ContactList
-							rows={[
-								{
-									contact: mum,
-									status: '1 folder, 3 files · waiting since yesterday',
-									trailing: (
-										<Button size="xs" variant="ghost">
-											Cancel
-										</Button>
-									),
-								},
-								{
-									contact: saraLaptop,
-									status: 'report.pdf · waiting 2 h',
-									trailing: (
-										<Button size="xs" variant="ghost">
-											Cancel
-										</Button>
-									),
-								},
-							]}
-						/>
-						<p className="text-center text-muted-foreground text-xs">
-							Sends automatically when you’re both online. Keep Waft running.
-						</p>
-					</ScreenShell>
-				),
-			},
-			{
-				id: 'hand',
-				label: 'Hand to my desktop',
-				screen: (
-					<ScreenShell title="Outbox" back>
-						<ContactList
-							rows={[
-								{
-									contact: { ...sara, device: 'Pixel 7', presence: 'offline' },
-									status: 'report.pdf · Waking Sara’s phone…',
-									trailing: handAction(
-										'Hand to Office PC',
-										'Hand the send for Sara to Office PC'
-									),
-								},
-								{
-									contact: mum,
-									status: '4 items · Copying to Office PC… 40%',
-								},
-								{
-									contact: saraLaptop,
-									status:
-										'notes.txt · Held on Office PC and Laptop · you can close Waft',
-								},
-								{
-									contact: omar,
-									status:
-										"trip.mov · The file was moved or deleted, so this can't be sent again",
-									tone: 'warning',
-								},
-							]}
-						/>
-					</ScreenShell>
+					<CoreProvider client={waitingClient}>
+						<NavCounts.Provider value={{ history: waitingSample.length - 1 }}>
+							<ScreenShell title="History" nav="history">
+								<WaitingToSend />
+								<HistoryList
+									groups={[
+										{
+											day: 'Today',
+											entries: [
+												{
+													direction: 'in',
+													title: '3 photos',
+													who: myPhone,
+													when: '09:12',
+													status: 'Saved',
+													tone: 'success',
+												},
+											],
+										},
+									]}
+								/>
+							</ScreenShell>
+						</NavCounts.Provider>
+					</CoreProvider>
 				),
 			},
 			{

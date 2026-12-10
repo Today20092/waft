@@ -1,6 +1,7 @@
 import { MotionConfig } from 'motion/react'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { Outlet } from 'react-router-dom'
+import { NavCounts } from '@/components/layouts/AppNav'
 import { CorePrompts } from '@/components/sections/CorePrompts'
 import { CrashPrompt } from '@/components/sections/CrashPrompt'
 import { DropFolderNotices } from '@/components/sections/DropFolderNotices'
@@ -14,6 +15,7 @@ import { WhatsNewProvider } from '@/components/sections/WhatsNewSheet'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import { ToastProvider } from '@/components/ui/toast'
 import { CoreProvider, TransfersProvider, useSettings } from '@/core'
+import { useHistoryActivity } from '@/hooks/useActivity'
 import { applyAccent } from '@/lib/accent'
 import { spring } from '@/lib/motion'
 import { IS_ANDROID } from '@/lib/platform'
@@ -52,6 +54,12 @@ function KeepFocusInView() {
 }
 
 /** Every screen: the core client, live transfers, the app-wide sender, toasts, feedback. */
+/** The tabs' counts, read once for every screen's nav. */
+function NavActivity({ children }: { children: ReactNode }) {
+	const history = useHistoryActivity()
+	return <NavCounts.Provider value={{ history }}>{children}</NavCounts.Provider>
+}
+
 export function RootLayout() {
 	// First-launch sheets come one after another: setup, then a crash report, then usage consent.
 	const [setupShowing, setSetupShowing] = useState(false)
@@ -76,7 +84,9 @@ export function RootLayout() {
 									<UpdateNotice />
 									<SetupSheet onShowingChange={setSetupShowing} />
 									<div className="h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
-										<Outlet />
+										<NavActivity>
+											<Outlet />
+										</NavActivity>
 									</div>
 								</WhatsNewProvider>
 							</FeedbackProvider>
