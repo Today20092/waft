@@ -55,9 +55,9 @@
 	},
 	"desktop.exe": {
 		"unit": "bytes",
-		"baseline": 9046064,
-		"budget": 9498368,
-		"note": "first baseline: the v0.10.0-rc.2 release asset"
+		"baseline": 9840333,
+		"budget": 10332350,
+		"note": "0.11 hardening (#497-#510): core, desktop and updater fixes, no new dependency; measured 9609.7 KB on CI"
 	},
 	"wasm.br": {
 		"unit": "bytes",
