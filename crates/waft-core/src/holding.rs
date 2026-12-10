@@ -59,8 +59,8 @@ const WAKE_FOLLOW_UPS: [Duration; 3] = [
 ];
 /// How long a held offer whose link closed under it is tried again, and how
 /// often.
-const RELINK_WAIT: Duration = Duration::from_secs(2);
-const RELINK_PAUSE: Duration = Duration::from_millis(100);
+pub(crate) const RELINK_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const RELINK_PAUSE: Duration = Duration::from_millis(100);
 /// How long a phone stays awake after a push wake (ADR 0016).
 const WAKE_AWAKE: Duration = Duration::from_secs(120);
 /// The holder's first wake of a held send's device, a minute after it took
