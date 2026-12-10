@@ -111,6 +111,16 @@ Waft is a [Tauri 2](https://tauri.app) app. A React interface sits over one Rust
   </picture>
 </p>
 
+### Architecture & feature map
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-map-dark.png">
+    <img alt="Waft architecture and feature map: Desktop & Mobile Tauri apps, Browser Web App (WASM), and waft-holder CLI connect to waft-core (transfer, seal, outbox, holding, pairing, my_devices, drop_folder) backed by FileStorage, two iroh blob stores, and OS keystores, routing over iroh QUIC, LocalSend v2, Magic Wormhole, and api.usewaft.app." src="docs/diagrams/architecture-map.png" width="800" height="421">
+  </picture>
+</p>
+
+- [Standalone HTML architecture & feature map](docs/diagrams/architecture-map.html) (light & dark, with feature cards)
 - [Build, test and run](AGENTS.md#build-and-test) (in AGENTS.md)
 - [Android builds](docs/android.md)
 - [Where each part of the code lives](AGENTS.md#module-map) and the [words used in it](GLOSSARY.md)

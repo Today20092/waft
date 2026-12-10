@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Waft — Architecture &amp; Feature Map</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #ffffff;
+    --ink: #1b1f3b;
+    --muted: #5a5f7d;
+    --soft: #6b7090;
+    --accent: #5562e8;
+    --tint: #eef0fd;
+    --link: #2e5aa8;
+    --link-tint: rgba(46, 90, 168, 0.04);
+    --rule: rgba(27, 31, 59, 0.14);
+    --zone-bg: rgba(27, 31, 59, 0.02);
+    --zone-border: rgba(27, 31, 59, 0.12);
+    --store-bg: rgba(27, 31, 59, 0.04);
+    --dashed-bg: rgba(27, 31, 59, 0.02);
+    --tag-border: rgba(27, 31, 59, 0.40);
+    --accent-border: rgba(85, 98, 232, 0.55);
+    --link-border: rgba(46, 90, 168, 0.45);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0d1117;
+      --ink: #eef0ff;
+      --muted: #a3a8cc;
+      --soft: #9499bd;
+      --accent: #8b95ff;
+      --tint: #1c2040;
+      --link: #739fdf;
+      --link-tint: rgba(115, 159, 223, 0.08);
+      --rule: rgba(238, 240, 255, 0.16);
+      --zone-bg: rgba(238, 240, 255, 0.03);
+      --zone-border: rgba(238, 240, 255, 0.14);
+      --store-bg: rgba(238, 240, 255, 0.05);
+      --dashed-bg: rgba(238, 240, 255, 0.02);
+      --tag-border: rgba(238, 240, 255, 0.35);
+      --accent-border: rgba(139, 149, 255, 0.55);
+      --link-border: rgba(115, 159, 223, 0.45);
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    padding: 2rem;
+    line-height: 1.45;
+  }
+  .page { max-width: 960px; margin: 0 auto; }
+  .eyebrow {
+    font-family: 'Geist Mono', ui-monospace, monospace;
+    font-size: 10px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--soft);
+    margin-bottom: 6px;
+  }
+  h1 {
+    font-family: 'Instrument Serif', Georgia, serif;
+    font-size: 2rem;
+    font-weight: 400;
+    color: var(--ink);
+    margin-bottom: 6px;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 0.92rem;
+    margin-bottom: 1.5rem;
+  }
+  .diagram-container {
+    width: 100%;
+    overflow-x: auto;
+  }
+  svg {
+    width: 100%;
+    min-width: 920px;
+    display: block;
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr 0.95fr;
+    gap: 16px;
+    margin-top: 24px;
+  }
+  @media (max-width: 720px) {
+    .cards { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    padding: 16px;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0 8px;
+  }
+  .card-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .card-dot.accent { background: var(--accent); }
+  .card-dot.ink { background: var(--ink); }
+  .card-dot.link { background: var(--link); }
+  .card h3 {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .card ul {
+    list-style: none;
+    font-size: 0.82rem;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .card li strong { color: var(--ink); font-weight: 600; }
+  footer {
+    margin-top: 20px;
+    padding-top: 12px;
+    border-top: 1px solid var(--rule);
+    font-family: 'Geist Mono', ui-monospace, monospace;
+    font-size: 10px;
+    color: var(--soft);
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <p class="eyebrow">WAFT · ARCHITECTURE &amp; FEATURE MAP</p>
+  <h1>One Rust core, four runtimes, three transfer carriers</h1>
+  <p class="subtitle">Every screen talks through the typed WaftClient bridge to waft-core, which owns transfers, sealing, holding, sync, and carrier routing.</p>
+
+  <div class="diagram-container">
+    <svg viewBox="0 0 920 484" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-map-title architecture-map-desc">
+      <title id="architecture-map-title">Waft Architecture and Feature Map</title>
+      <desc id="architecture-map-desc">Desktop and mobile Tauri apps, the browser WASM web app, and the headless holder all call into waft-core, which persists state to FileStorage and two iroh blob stores and routes transfers over iroh QUIC, LocalSend v2, Magic Wormhole, and api.usewaft.app.</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="var(--muted)"/>
+        </marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="var(--accent)"/>
+        </marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="var(--link)"/>
+        </marker>
+      </defs>
+
+      <!-- Paper background -->
+      <rect width="100%" height="100%" fill="var(--paper)"/>
+
+      <!-- Zones (drawn first) -->
+      <rect x="20" y="24" width="224" height="388" rx="8" fill="var(--zone-bg)" stroke="var(--zone-border)" stroke-width="0.8"/>
+      <rect x="32" y="28" width="96" height="12" rx="2" fill="var(--paper)"/>
+      <text x="80" y="37" fill="var(--soft)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">CLIENT SHELLS</text>
+
+      <rect x="308" y="24" width="264" height="388" rx="8" fill="var(--zone-bg)" stroke="var(--zone-border)" stroke-width="0.8"/>
+      <rect x="320" y="28" width="92" height="12" rx="2" fill="var(--paper)"/>
+      <text x="366" y="37" fill="var(--soft)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">CORE &amp; STATE</text>
+
+      <rect x="636" y="24" width="264" height="388" rx="8" fill="var(--zone-bg)" stroke="var(--zone-border)" stroke-width="0.8"/>
+      <rect x="648" y="28" width="136" height="12" rx="2" fill="var(--paper)"/>
+      <text x="716" y="37" fill="var(--soft)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">CARRIERS &amp; SERVICES</text>
+
+      <!-- Connectors (drawn before nodes; zero crossings, zero overlaps) -->
+      <path d="M232,116 H268 Q276,116 276,124 V136 Q276,144 284,144 H320" fill="none" stroke="var(--muted)" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="252" y="96" width="44" height="12" rx="2" fill="var(--paper)"/>
+      <text x="274" y="105" fill="var(--soft)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">IPC 71</text>
+
+      <path d="M232,224 H252 Q260,224 260,216 V180 Q260,172 268,172 H320" fill="none" stroke="var(--muted)" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="268" y="152" width="36" height="12" rx="2" fill="var(--paper)"/>
+      <text x="286" y="161" fill="var(--soft)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WASM</text>
+
+      <path d="M232,332 H272 Q280,332 280,324 V208 Q280,200 288,200 H320" fill="none" stroke="var(--muted)" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="248" y="340" width="40" height="12" rx="2" fill="var(--paper)"/>
+      <text x="268" y="349" fill="var(--soft)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RUST</text>
+
+      <line x1="440" y1="228" x2="440" y2="276" stroke="var(--muted)" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="448" y="244" width="60" height="12" rx="2" fill="var(--paper)"/>
+      <text x="478" y="253" fill="var(--soft)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PERSIST</text>
+
+      <path d="M560,132 H596 Q604,132 604,124 V104 Q604,96 612,96 H648" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+      <rect x="576" y="76" width="56" height="12" rx="2" fill="var(--paper)"/>
+      <text x="604" y="85" fill="var(--accent)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PRIMARY</text>
+
+      <path d="M560,164 H612 Q620,164 620,172 V176 Q620,184 628,184 H648" fill="none" stroke="var(--muted)" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="580" y="144" width="32" height="12" rx="2" fill="var(--paper)"/>
+      <text x="596" y="153" fill="var(--soft)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LAN</text>
+
+      <path d="M560,188 H592 Q600,188 600,196 V264 Q600,272 608,272 H648" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+      <rect x="608" y="252" width="36" height="12" rx="2" fill="var(--paper)"/>
+      <text x="626" y="261" fill="var(--soft)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CODE</text>
+
+      <path d="M560,212 H576 Q584,212 584,220 V352 Q584,360 592,360 H648" fill="none" stroke="var(--link)" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+      <rect x="592" y="340" width="44" height="12" rx="2" fill="var(--paper)"/>
+      <text x="614" y="349" fill="var(--link)" font-size="7.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">HTTPS</text>
+
+      <!-- Zone 1 Nodes -->
+      <rect x="32" y="76" width="200" height="80" rx="6" fill="var(--paper)"/>
+      <rect x="32" y="76" width="200" height="80" rx="6" fill="var(--paper)" stroke="var(--ink)" stroke-width="1"/>
+      <rect x="40" y="84" width="52" height="12" rx="2" fill="none" stroke="var(--tag-border)" stroke-width="0.8"/>
+      <text x="66" y="93" fill="var(--muted)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">TAURI 2</text>
+      <text x="132" y="118" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">Desktop &amp; Mobile</text>
+      <text x="132" y="136" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Win · Mac · Lin · Android · iOS</text>
+
+      <rect x="32" y="184" width="200" height="80" rx="6" fill="var(--paper)"/>
+      <rect x="32" y="184" width="200" height="80" rx="6" fill="var(--paper)" stroke="var(--ink)" stroke-width="1"/>
+      <rect x="40" y="192" width="52" height="12" rx="2" fill="none" stroke="var(--tag-border)" stroke-width="0.8"/>
+      <text x="66" y="201" fill="var(--muted)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">BROWSER</text>
+      <text x="132" y="226" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">Web App (WASM)</text>
+      <text x="132" y="244" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">/receive · /request · /pair</text>
+
+      <rect x="32" y="292" width="200" height="80" rx="6" fill="var(--paper)"/>
+      <rect x="32" y="292" width="200" height="80" rx="6" fill="var(--dashed-bg)" stroke="var(--tag-border)" stroke-width="1" stroke-dasharray="4,3"/>
+      <rect x="40" y="300" width="48" height="12" rx="2" fill="none" stroke="var(--tag-border)" stroke-width="0.8"/>
+      <text x="64" y="309" fill="var(--muted)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DAEMON</text>
+      <text x="132" y="334" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">waft-holder CLI</text>
+      <text x="132" y="352" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">always-on sealed custody</text>
+
+      <!-- Zone 2 Nodes -->
+      <rect x="320" y="116" width="240" height="112" rx="6" fill="var(--paper)"/>
+      <rect x="320" y="116" width="240" height="112" rx="6" fill="var(--tint)" stroke="var(--accent)" stroke-width="1.4"/>
+      <rect x="328" y="124" width="60" height="12" rx="2" fill="none" stroke="var(--accent-border)" stroke-width="0.8"/>
+      <text x="358" y="133" fill="var(--accent)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">RUST CORE</text>
+      <text x="440" y="160" fill="var(--ink)" font-size="13" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">waft-core</text>
+      <text x="440" y="180" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">transfer · seal · outbox · holding</text>
+      <text x="440" y="196" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">pairing · my_devices · drop_folder</text>
+      <text x="440" y="212" fill="var(--accent)" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">waft/control/1 · Ed25519 · SPAKE2</text>
+
+      <rect x="320" y="276" width="240" height="84" rx="6" fill="var(--paper)"/>
+      <rect x="320" y="276" width="240" height="84" rx="6" fill="var(--store-bg)" stroke="var(--muted)" stroke-width="1"/>
+      <rect x="328" y="284" width="44" height="12" rx="2" fill="none" stroke="var(--tag-border)" stroke-width="0.8"/>
+      <text x="350" y="293" fill="var(--muted)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+      <text x="440" y="318" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">State, Blobs &amp; Keys</text>
+      <text x="440" y="336" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">FileStorage · blobs + inbox FsStore</text>
+      <text x="440" y="350" fill="var(--muted)" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Keychain / Keystore / IDB CryptoKey</text>
+
+      <!-- Zone 3 Nodes -->
+      <rect x="648" y="60" width="240" height="72" rx="6" fill="var(--paper)"/>
+      <rect x="648" y="60" width="240" height="72" rx="6" fill="var(--paper)" stroke="var(--ink)" stroke-width="1"/>
+      <rect x="656" y="68" width="52" height="12" rx="2" fill="none" stroke="var(--accent-border)" stroke-width="0.8"/>
+      <text x="682" y="77" fill="var(--accent)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CARRIER</text>
+      <text x="768" y="100" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">iroh QUIC &amp; Blobs</text>
+      <text x="768" y="118" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">mDNS · direct UDP · n0 relay · 0-RTT</text>
+
+      <rect x="648" y="148" width="240" height="72" rx="6" fill="var(--paper)"/>
+      <rect x="648" y="148" width="240" height="72" rx="6" fill="var(--paper)" stroke="var(--ink)" stroke-width="1"/>
+      <rect x="656" y="156" width="52" height="12" rx="2" fill="none" stroke="var(--tag-border)" stroke-width="0.8"/>
+      <text x="682" y="165" fill="var(--muted)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">INTEROP</text>
+      <text x="768" y="188" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">LocalSend v2</text>
+      <text x="768" y="206" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">LAN mTLS HTTPS · UDP 53317</text>
+
+      <rect x="648" y="236" width="240" height="72" rx="6" fill="var(--paper)"/>
+      <rect x="648" y="236" width="240" height="72" rx="6" fill="var(--store-bg)" stroke="var(--tag-border)" stroke-width="1"/>
+      <rect x="656" y="244" width="52" height="12" rx="2" fill="none" stroke="var(--tag-border)" stroke-width="0.8"/>
+      <text x="682" y="253" fill="var(--muted)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">INTEROP</text>
+      <text x="768" y="276" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">Magic Wormhole</text>
+      <text x="768" y="294" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">PAKE mailbox · TCP transit · ZIP</text>
+
+      <rect x="648" y="324" width="240" height="72" rx="6" fill="var(--paper)"/>
+      <rect x="648" y="324" width="240" height="72" rx="6" fill="var(--link-tint)" stroke="var(--link)" stroke-width="1"/>
+      <rect x="656" y="332" width="56" height="12" rx="2" fill="none" stroke="var(--link-border)" stroke-width="0.8"/>
+      <text x="684" y="341" fill="var(--link)" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CF WORKER</text>
+      <text x="768" y="364" fill="var(--ink)" font-size="12" font-weight="600" font-family="'Plus Jakarta Sans', system-ui, sans-serif" text-anchor="middle">api.usewaft.app</text>
+      <text x="768" y="382" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">D1 · FCM push wake · stats · feedback</text>
+
+      <!-- Horizontal Legend Strip -->
+      <line x1="20" y1="436" x2="900" y2="436" stroke="var(--rule)" stroke-width="0.8"/>
+      <text x="20" y="458" fill="var(--soft)" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
+
+      <line x1="96" y1="455" x2="128" y2="455" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="136" y="458" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Primary P2P route (direct / relay)</text>
+
+      <line x1="364" y1="455" x2="396" y2="455" stroke="var(--muted)" stroke-width="1.2"/>
+      <text x="404" y="458" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Internal bridge / LAN</text>
+
+      <line x1="564" y1="455" x2="596" y2="455" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="5,4"/>
+      <text x="604" y="458" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Optional interop</text>
+
+      <line x1="728" y1="455" x2="760" y2="455" stroke="var(--link)" stroke-width="1.2" stroke-dasharray="5,4"/>
+      <text x="768" y="458" fill="var(--muted)" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">Cloudflare HTTPS</text>
+    </svg>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <p class="eyebrow">DIRECT &amp; TRUSTED</p>
+      <div class="card-header">
+        <span class="card-dot accent"></span>
+        <h3>Contacts, My Devices &amp; Holding</h3>
+      </div>
+      <ul>
+        <li><strong>Pairing:</strong> SPAKE2 + 6-digit SAS via invite link, 8-char code, or Nearby.</li>
+        <li><strong>My Devices:</strong> CRDT group sync (contacts, rules, photo) + auto-accept.</li>
+        <li><strong>Offline delivery:</strong> Outbox + FCM push wake + sealed desktop &amp; headless holders.</li>
+        <li><strong>Drop folders:</strong> Automatic desktop folder-to-contact sends.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <p class="eyebrow">ZERO-INSTALL &amp; INTEROP</p>
+      <div class="card-header">
+        <span class="card-dot ink"></span>
+        <h3>Links &amp; Interop</h3>
+      </div>
+      <ul>
+        <li><strong>Share links:</strong> Ephemeral 24h URL/QR; works in browsers over encrypted relay.</li>
+        <li><strong>Request links:</strong> 24h collect link so anyone can send files to you.</li>
+        <li><strong>Nearby + Offline:</strong> mDNS Waft, LocalSend v2 LAN, Android local hotspot QR.</li>
+        <li><strong>Wormhole:</strong> One-time code interop with Magic Wormhole apps.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <p class="eyebrow">SECURITY &amp; STORAGE</p>
+      <div class="card-header">
+        <span class="card-dot link"></span>
+        <h3>End-to-End Guarantees</h3>
+      </div>
+      <ul>
+        <li><strong>Transport:</strong> QUIC + TLS 1.3 with BLAKE3 verified streaming and resume.</li>
+        <li><strong>Sealed holds:</strong> X25519 + ChaCha20-Poly1305 ciphertext; signed delivery receipts.</li>
+        <li><strong>Two blob stores:</strong> Isolated serving store and inbox store with lease-safe GC.</li>
+        <li><strong>Keys:</strong> OS Keychain / Keystore / non-extractable WebCrypto IDB keys.</li>
+      </ul>
+    </div>
+  </div>
+
+  <footer>Waft architecture &amp; feature map · Brand tokens from src/styles/tokens.css &amp; docs/diagrams/diagrams.py</footer>
+</div>
+</body>
+</html>
