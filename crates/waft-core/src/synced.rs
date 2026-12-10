@@ -522,6 +522,11 @@ impl Inner {
             }
             return None;
         }
+        // One of my devices that left and was forgotten here: my other
+        // devices keep it as a person, but it doesn't come back here.
+        if existing.is_none() && self.group.knows(&e.id) {
+            return None;
+        }
         self.synced.set_removed(&e.id, None);
         let was_blocked = existing.as_ref().is_some_and(|c| c.blocked);
         // Paired here directly: it may introduce others, whatever was synced.
@@ -542,7 +547,9 @@ impl Inner {
         c.introduced = introduced;
         c.changed_ms = e.at_ms;
         // Not met here yet: what it told my other device stands in.
-        if !c.online && c.last_seen_ms.is_none() {
+        // `last_seen_ms` comes only from a clean disconnect; `app_version`
+        // from every hello since #461, so a link cut off still counts as met.
+        if !c.online && c.last_seen_ms.is_none() && c.app_version.is_none() {
             c.seals = e.seals;
             c.receipts = e.receipts;
             c.holds_for_contacts = e.holds_for_contacts;

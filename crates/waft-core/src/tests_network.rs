@@ -6268,6 +6268,39 @@ async fn a_holder_dials_a_woken_recipient_it_lists_as_offline() {
     }
 }
 
+/// A holder neither wakes nor offers a held send to a device it blocked,
+/// awake or not (#435, #438).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_neither_wakes_nor_dials_a_blocked_recipient() {
+    crate::holding::TEST_HOLD_TICK.set(Duration::from_secs(600));
+    let (mut a, h) = paired().await;
+    holds(&h, false, true);
+    let h_id = h.id();
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds_for_contacts))
+        .await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    let mut romeo = Contact::new(r_id.clone(), "Romeo", DeviceKind::Computer);
+    romeo.blocked = true;
+    h.core.inner.contacts.upsert(romeo).unwrap();
+
+    send_held(&mut a, &r_id, "blocked.txt", b"blocked").await;
+    let held = h.core.inner.held.list().remove(0);
+    (h.core.inner.held).set_push(&held.id, &r_id.0, ROMEO_PUSH.into());
+    h.core.inner.held.wake.notify_one();
+
+    let mut r = r.restart().await;
+    let offered = tokio::time::timeout(Duration::from_secs(4), r.offered()).await;
+    assert!(offered.is_err(), "a blocked device was offered the send");
+    assert!(h.platform.wakes.lock().unwrap().is_empty(), "woken");
+    for d in [a, h, r] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A send to a person's offline laptop, which gave no push ID, wakes their
 /// offline phone, which did (#435).
 #[tokio::test(flavor = "multi_thread")]
@@ -9520,6 +9553,93 @@ async fn forgetting_my_device_is_not_synced_as_a_forgotten_contact() {
     assert_eq!(kind_of(&a.core, &b_id), None);
     assert_eq!(a.core.inner.synced.removed_at(&b_id.0), None);
     for d in [a, b] {
+        d.core.shutdown().await;
+    }
+}
+
+/// My device forgotten here stays forgotten, though my other device keeps it
+/// as a person and syncs a change to it (#438).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forgotten_device_of_mine_does_not_come_back_as_a_contact() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    make_mine(&a, &c).await;
+    let b_id = b.id();
+    c.until(|core| kind_of(core, &b_id) == Some(ContactKind::MyDevice))
+        .await;
+
+    a.core.forget_contact(&b_id).unwrap();
+    c.until(|core| kind_of(core, &b_id) == Some(ContactKind::Person))
+        .await;
+    let before = heard(&a).1;
+    c.core.rename_contact(&b_id, "Old laptop").unwrap();
+    a.until(|_| heard(&a).1 > before).await;
+    assert_eq!(kind_of(&a.core, &b_id), None, "forgotten, then back");
+    for d in [a, b, c] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A contact met here whose link was cut off (no clean disconnect, so no
+/// last seen) keeps what it told me over what my other device syncs (#438).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_met_here_keeps_its_push_id_over_a_synced_one() {
+    let (mut a, h) = paired().await;
+    make_mine(&a, &h).await;
+    let r = Device::start("Romeo").await;
+    *r.platform.push.lock().unwrap() = Some(ROMEO_PUSH.into());
+    pair(&mut a, &r).await;
+    let r_id = r.id();
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.push_id.is_some()))
+        .await;
+    h.until(|core| contact_of(core, &r_id).is_some()).await;
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+    h.until(|core| contact_of(core, &r_id).is_some_and(|c| !c.online))
+        .await;
+    // My other device has no push ID for it; here the link was cut off.
+    (h.core.inner.contacts)
+        .update(&r_id, |c| c.push_id = None)
+        .unwrap();
+    (a.core.inner.contacts)
+        .update(&r_id, |c| c.last_seen_ms = None)
+        .unwrap();
+
+    h.core.rename_contact(&r_id, "Rome").unwrap();
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.name == "Rome"))
+        .await;
+    let push = contact_of(&a.core, &r_id).unwrap().push_id;
+    assert_eq!(push.as_deref(), Some(ROMEO_PUSH));
+    for d in [a, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// My device renamed: a contact sees the new name among my devices (#438).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_sees_my_device_renamed() {
+    let (mut a, h) = paired().await;
+    make_mine(&a, &h).await;
+    let p = Device::start("Papa").await;
+    pair(&mut a, &p).await;
+    let (a_id, h_id) = (a.id(), h.id());
+    let named = |core: &Core, name: &str| {
+        contact_of(core, &a_id)
+            .is_some_and(|c| c.devices.iter().any(|d| d.id == h_id && d.name == name))
+    };
+    p.until(|core| contact_of(core, &a_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id)))
+        .await;
+
+    h.core
+        .patch_settings(SettingsPatch {
+            device_name: Some("Hub".into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    p.until(|core| named(core, "Hub")).await;
+    for d in [a, h, p] {
         d.core.shutdown().await;
     }
 }

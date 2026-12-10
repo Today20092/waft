@@ -135,7 +135,7 @@ impl Group {
         !lock(&self.entries).is_empty() || self.left.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn knows(&self, id: &str) -> bool {
+    pub(crate) fn knows(&self, id: &str) -> bool {
         lock(&self.entries).iter().any(|e| e.id == id)
     }
 
