@@ -1404,7 +1404,12 @@ async fn raw_offer_stream(
     let peer = net::parse_id(&to.0).unwrap();
     let content = b.core.inner.import(items).await.unwrap();
     b.core.inner.node.guests.invite(content.root, peer);
-    let conn = b.core.inner.control_conn(peer).await.unwrap();
+    let conn = b
+        .core
+        .inner
+        .control_link(peer, crate::control::Dial::Standard)
+        .await
+        .unwrap();
     let (mut send, recv) = conn.open_bi().await.unwrap();
     let offer = wire::Request::Offer(wire::OfferMsg {
         transfer: TransferId::random(),
@@ -5393,7 +5398,9 @@ async fn a_sealed_send_passed_on_by_its_recipient_is_refused() {
     let passed = crate::seal::pass_on(bi.node.endpoint.secret_key(), &sealed, c_key);
     let outcome = bi
         .offer_held(
-            c_key,
+            bi.control_link(c_key, crate::control::Dial::Quick)
+                .await
+                .unwrap(),
             root,
             size,
             passed,
@@ -5450,7 +5457,9 @@ async fn a_held_send_sealed_by_an_older_waft_is_refused_as_outdated() {
         .unwrap();
     let outcome = bi
         .offer_held(
-            c_key,
+            bi.control_link(c_key, crate::control::Dial::Quick)
+                .await
+                .unwrap(),
             root,
             size,
             old,
@@ -6817,7 +6826,12 @@ async fn a_holders_word_without_the_recipients_receipt_leaves_the_send_open() {
             receipt: forge.then(|| forged(&root)),
             outdated: false,
         };
-        let reply = h.core.inner.ask(alpha, &said).await.unwrap();
+        let reply = h
+            .core
+            .inner
+            .call(alpha, crate::control::Dial::Quick, &said)
+            .await
+            .unwrap();
         assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
         back_in_queue(&a, &entry).await;
         // The lying holder keeps its copy; drop it so Romeo gets one.
@@ -7797,7 +7811,12 @@ async fn a_forged_held_offer_gets_no_receipt_and_locks_nothing() {
         (&stranger, &not_yet.root.to_string(), None),
         (&b, &not_yet.root.to_string(), None),
     ] {
-        let conn = from.core.inner.control_conn(a_peer).await.unwrap();
+        let conn = from
+            .core
+            .inner
+            .control_link(a_peer, crate::control::Dial::Standard)
+            .await
+            .unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         let offer = wire::Request::Offer(wire::OfferMsg {
             transfer: TransferId::random(),
@@ -8027,7 +8046,12 @@ async fn a_recipients_own_holder_cannot_sign_its_receipt() {
         outdated: false,
     };
     let alpha = crate::net::parse_id(&a_id.0).unwrap();
-    let reply = h.core.inner.ask(alpha, &said).await.unwrap();
+    let reply = h
+        .core
+        .inner
+        .call(alpha, crate::control::Dial::Quick, &said)
+        .await
+        .unwrap();
     assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
     back_in_queue(&a, &entry).await;
     for d in [a, phone, h, laptop] {
