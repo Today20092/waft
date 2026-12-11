@@ -4,8 +4,9 @@
 //! with "Install updates automatically" on, installs it when Waft is idle and
 //! relaunches the way it was running (issue #163). Quitting installs a ready
 //! update too, without a relaunch (issue #265). Android asks the same feed
-//! only when the app wasn't installed by Play, which updates its own installs.
-//! There it downloads the APK the feed names, checks its SHA-256 hash and hands
+//! only when the app wasn't installed by Play or Obtainium, which update their
+//! own installs, once per [`CHECK_EVERY`]: at launch, and on coming back on
+//! screen once the last answer is that old. There it downloads the APK the feed names, checks its SHA-256 hash and hands
 //! it to Android's package installer (issue #523); a feed without an APK points
 //! at the download page. iOS (the App Store) and the web are never checked.
 //!
@@ -21,6 +22,55 @@ type Result<T> = std::result::Result<T, CoreError>;
 /// Where the newest release is downloaded by hand (Android outside Play).
 #[cfg(any(target_os = "android", test))]
 const RELEASES: &str = "https://github.com/Today20092/waft/releases/latest";
+
+/// The release feed. The desktop updater reads it from `tauri.conf.json`
+/// (a test keeps the two the same); Android reads it here.
+#[cfg(any(target_os = "android", test))]
+const FEED: &str = "https://github.com/Today20092/waft/releases/latest/download/latest.json";
+
+/// How long one check's answer stands: a running desktop app checks this
+/// often, and Android checks again on coming back on screen once it is this old.
+#[cfg(any(desktop, target_os = "android", test))]
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// What Android reads from the feed: its newest version, with the APK and
+/// its SHA-256 hash when the release has one.
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Deserialize)]
+struct Feed {
+    version: String,
+    android: Option<FeedApk>,
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Deserialize)]
+struct FeedApk {
+    url: String,
+    sha256: String,
+}
+
+/// Whether Play or Obtainium installed this app, from Android's install
+/// source: they update it themselves, so a Waft notice would only nag.
+#[cfg(any(target_os = "android", test))]
+fn store_managed(installer: Option<&str>) -> bool {
+    installer.is_some_and(|i| i == "com.android.vending" || i.starts_with("dev.imranr.obtainium"))
+}
+
+/// One Android check's answer (`None`: a store updates this install) and when it came.
+#[cfg(any(target_os = "android", test))]
+struct Checked {
+    at: std::time::Instant,
+    info: Option<UpdateInfo>,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Checked {
+    /// The answer again, unless `fresh` ("Check now") asks the feed or it is
+    /// [`CHECK_EVERY`] old.
+    fn reuse(&self, fresh: bool, now: std::time::Instant) -> Option<Option<UpdateInfo>> {
+        (!fresh && now.saturating_duration_since(self.at) < CHECK_EVERY).then(|| self.info.clone())
+    }
+}
 
 /// The feed's answer: the newest version, and whether it's newer than this one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -84,8 +134,8 @@ fn install_failed(error: impl std::fmt::Display) -> CoreError {
 /// Where the update stands, or `None` where this install isn't checked (Play,
 /// the App Store) and, on desktop, until the first check answers. Failing to
 /// reach the feed is an error: offline, or before the first stable release
-/// publishes one. On desktop, `fresh` ("Check now") asks the feed now instead
-/// of reading the last check; Android always asks the feed.
+/// publishes one. `fresh` ("Check now") asks the feed now instead of reading
+/// the last check.
 #[tauri::command]
 #[specta::specta]
 pub async fn check_for_update(app: tauri::AppHandle, fresh: bool) -> Result<Option<UpdateInfo>> {
@@ -99,8 +149,7 @@ pub async fn check_for_update(app: tauri::AppHandle, fresh: bool) -> Result<Opti
     }
     #[cfg(target_os = "android")]
     {
-        let _ = fresh;
-        android::check(&app).await
+        android::check(&app, fresh).await
     }
     #[cfg(not(any(desktop, target_os = "android")))]
     {
@@ -189,15 +238,15 @@ mod android {
     use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use sha2::{Digest, Sha256};
     use tauri::{AppHandle, Manager};
     use tauri_specta::Event;
 
     use super::{
-        DOWNLOAD_STOPPED, RELEASES, Result, UpdateChanged, UpdateInfo, UpdateState, compare,
-        hash_matches, install_outcome, update_failed,
+        Checked, DOWNLOAD_STOPPED, FEED, Feed, RELEASES, Result, UpdateChanged, UpdateInfo,
+        UpdateState, compare, hash_matches, install_outcome, store_managed, update_failed,
     };
 
     /// A newer APK in the feed.
@@ -212,30 +261,66 @@ mod android {
     static FOUND: Mutex<Option<Apk>> = Mutex::new(None);
     /// Where its update stands, so a check during a download keeps showing it.
     static STATE: Mutex<Option<UpdateState>> = Mutex::new(None);
+    /// The last check's answer, reused for [`super::CHECK_EVERY`].
+    static CHECKED: Mutex<Option<Checked>> = Mutex::new(None);
+    /// One check at a time, so the launch notice and Settings share one.
+    static CHECKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     /// One download at a time.
     static INSTALLING: AtomicBool = AtomicBool::new(false);
     /// Holds the version handed to the installer, so its first launch says "Updated".
     const MARKER: &str = "android-update.txt";
     /// A slow phone connection still fetches the APK (about 25 MB) in this time.
     const DOWNLOAD_FOR: Duration = Duration::from_secs(15 * 60);
+    /// The feed is small: past this, the network is down or the server stuck.
+    const FEED_WAIT: Duration = Duration::from_secs(10);
 
     fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(super) async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>> {
-        let current = app.package_info().version.clone();
-        // Kotlin reads the feed off the main thread; it skips Play installs.
-        let feed = tauri::async_runtime::spawn_blocking(crate::android::latest_version)
+    /// The last answer while it stands, else the feed's. A failed check
+    /// isn't kept, so the next one asks again.
+    pub(super) async fn check(app: &AppHandle, fresh: bool) -> Result<Option<UpdateInfo>> {
+        let _one = CHECKING.lock().await;
+        if let Some(info) = lock(&CHECKED)
+            .as_ref()
+            .and_then(|c| c.reuse(fresh, Instant::now()))
+        {
+            return Ok(info);
+        }
+        let info = ask(app).await?;
+        *lock(&CHECKED) = Some(Checked {
+            at: Instant::now(),
+            info: info.clone(),
+        });
+        Ok(info)
+    }
+
+    /// Back on screen: a phone app stays open for days, so once the last
+    /// answer is [`super::CHECK_EVERY`] old, checks again and shows what it finds.
+    pub async fn foreground(app: AppHandle) {
+        let stale = lock(&CHECKED)
+            .as_ref()
+            .is_some_and(|c| c.reuse(false, Instant::now()).is_none());
+        if stale && let Ok(Some(info)) = check(&app, false).await {
+            let _ = UpdateChanged(info).emit(&app);
+        }
+    }
+
+    async fn ask(app: &AppHandle) -> Result<Option<UpdateInfo>> {
+        // A plugin call waits on Android: off the async threads.
+        let installer = tauri::async_runtime::spawn_blocking(crate::android::installer)
             .await
             .map_err(update_failed)??;
-        let Some(feed) = feed else {
+        if store_managed(installer.as_deref()) {
             return Ok(None);
-        };
+        }
+        let current = app.package_info().version.clone();
+        let feed = read_feed().await?;
         let latest = semver::Version::parse(&feed.version).map_err(update_failed)?;
         let mut info = compare(current.clone(), latest);
         if info.available
-            && let (Some(url), Some(sha256)) = (feed.apk_url, feed.sha256)
+            && let Some(super::FeedApk { url, sha256 }) = feed.android
         {
             let mut found = lock(&FOUND);
             if found.as_ref().is_none_or(|apk| apk.version != info.version) {
@@ -259,6 +344,21 @@ mod android {
         Ok(Some(info))
     }
 
+    async fn read_feed() -> Result<Feed> {
+        let client = crate::usage::client().map_err(update_failed)?;
+        let body = client
+            .get(FEED)
+            .timeout(FEED_WAIT)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(update_failed)?
+            .bytes()
+            .await
+            .map_err(update_failed)?;
+        serde_json::from_slice(&body).map_err(update_failed)
+    }
+
     /// The release page, offered once the in-place update has failed.
     fn fallback(state: Option<&UpdateState>) -> Option<String> {
         matches!(state, Some(UpdateState::Failed { .. })).then(|| RELEASES.to_string())
@@ -266,6 +366,15 @@ mod android {
 
     fn show(app: &AppHandle, apk: &Apk, state: UpdateState) {
         *lock(&STATE) = Some(state.clone());
+        // A reused answer shows where the update stands now.
+        if let Some(Checked {
+            info: Some(info), ..
+        }) = lock(&CHECKED).as_mut()
+            && info.version == apk.version
+        {
+            info.state = Some(state.clone());
+            info.download_url = fallback(Some(&state));
+        }
         let info = UpdateInfo {
             version: apk.version.clone(),
             available: true,
@@ -384,6 +493,9 @@ mod android {
     }
 }
 
+#[cfg(target_os = "android")]
+pub use android::foreground;
+
 #[cfg(desktop)]
 pub use desktop::{Updates, install_on_quit, spawn, stop_core};
 
@@ -401,10 +513,9 @@ mod desktop {
     use tokio::sync::Notify;
     use waft_core::Core;
 
-    use super::{Result, UpdateChanged, UpdateInfo, UpdateState, install_failed, update_failed};
-
-    /// How often a running app looks for a newer version.
-    const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+    use super::{
+        CHECK_EVERY, Result, UpdateChanged, UpdateInfo, UpdateState, install_failed, update_failed,
+    };
     /// How often idleness is looked at.
     const TICK: Duration = Duration::from_secs(30);
     /// How long Waft must be idle before an update installs by itself.
@@ -1176,8 +1287,11 @@ mod desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{compare, hash_matches, install_outcome};
+    use super::{
+        CHECK_EVERY, Checked, FEED, Feed, compare, hash_matches, install_outcome, store_managed,
+    };
     use semver::Version;
+    use std::time::{Duration, Instant};
 
     fn v(text: &str) -> Version {
         Version::parse(text).unwrap()
@@ -1221,5 +1335,52 @@ mod tests {
         assert!(denied.contains("Android settings"));
         assert!(cancelled.contains("cancelled"));
         assert!(failed.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"));
+    }
+
+    #[test]
+    fn a_check_is_reused_for_six_hours_unless_asked_fresh() {
+        let at = Instant::now();
+        let checked = Checked {
+            at,
+            info: Some(compare(v("0.8.0"), v("0.9.0"))),
+        };
+        let hit = checked.reuse(false, at + CHECK_EVERY - Duration::from_secs(1));
+        assert_eq!(hit.flatten().map(|i| i.version), Some("0.9.0".into()));
+        assert!(checked.reuse(false, at + CHECK_EVERY).is_none());
+        assert!(checked.reuse(true, at).is_none());
+        // A store-managed answer is kept too, so Android isn't asked again.
+        let managed = Checked { at, info: None };
+        assert_eq!(managed.reuse(false, at), Some(None));
+    }
+
+    #[test]
+    fn play_and_obtainium_installs_are_not_checked() {
+        assert!(store_managed(Some("com.android.vending")));
+        assert!(store_managed(Some("dev.imranr.obtainium.fdroid")));
+        assert!(!store_managed(Some("com.google.android.packageinstaller")));
+        assert!(!store_managed(Some("org.fdroid.fdroid")));
+        assert!(!store_managed(None));
+    }
+
+    #[test]
+    fn the_feed_names_its_apk_when_the_release_has_one() {
+        let with: Feed = serde_json::from_str(
+            r#"{"version":"0.9.0","platforms":{},"android":{"url":"https://x/waft.apk","sha256":"ab"}}"#,
+        )
+        .unwrap();
+        let apk = with.android.unwrap();
+        assert_eq!(
+            (with.version.as_str(), apk.url.as_str(), apk.sha256.as_str()),
+            ("0.9.0", "https://x/waft.apk", "ab")
+        );
+        let without: Feed = serde_json::from_str(r#"{"version":"0.9.0","platforms":{}}"#).unwrap();
+        assert!(without.android.is_none());
+    }
+
+    #[test]
+    fn android_reads_the_feed_the_desktop_updater_reads() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["plugins"]["updater"]["endpoints"][0], FEED);
     }
 }

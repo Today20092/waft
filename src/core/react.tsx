@@ -7,7 +7,7 @@ import {
 	useEffect,
 	useState,
 } from 'react'
-import { IS_ANDROID, IS_TAURI } from '@/lib/platform'
+import { IS_TAURI } from '@/lib/platform'
 import { errorMessage, type WaftClient } from './client'
 import { createTauriClient } from './tauri-adapter'
 import type {
@@ -190,17 +190,13 @@ export function useHolding() {
 	return holding
 }
 
-const updateChecks = new WeakMap<WaftClient, Promise<UpdateInfo | null>>()
-const checkedAt = new WeakMap<WaftClient, number>()
-const RECHECK_MS = 6 * 60 * 60 * 1000
-
 /**
- * The update, shared by the launch notice and Settings. Desktop keeps it
- * current from the shell, which checks every few hours; Android reads the
- * feed once per app run and again when the app returns to the foreground
- * after 6 hours. Null until it answers, where nothing is checked (a
- * browser tab, a Play or App Store install), or when the feed can't be reached.
- * `checkNow` asks the feed at once ("Check now") and rejects when it can't.
+ * The update, shared by the launch notice and Settings. The shell keeps it
+ * current: it checks every few hours (Android: on coming back on screen once
+ * the last check is that old) and tells of what it finds. Null until it
+ * answers, where nothing is checked (a browser tab, a Play or App Store
+ * install), or when the feed can't be reached. `checkNow` asks the feed at
+ * once ("Check now") and rejects when it can't.
  */
 export function useUpdate() {
 	const client = useClient()
@@ -209,38 +205,17 @@ export function useUpdate() {
 		if (!IS_TAURI) return
 		let current = true
 		const stop = client.onUpdate((found) => current && setUpdate(found))
-		// Android's check is a network call; desktop's only reads the shell's state.
-		const run = () => {
-			const check = client.checkForUpdate(false).catch(() => null)
-			if (IS_ANDROID) {
-				updateChecks.set(client, check)
-				checkedAt.set(client, Date.now())
-			}
-			return check
-		}
-		const show = (check: Promise<UpdateInfo | null>) =>
-			void check.then((found) => current && setUpdate((now) => now ?? found))
-		show((IS_ANDROID ? updateChecks.get(client) : undefined) ?? run())
-		// A phone app can stay open for days: check again when it comes back after a while.
-		const onVisible = () => {
-			const age = Date.now() - (checkedAt.get(client) ?? 0)
-			if (document.visibilityState === 'visible' && age > RECHECK_MS)
-				// Replace what the first check showed: it may be days old.
-				void run().then((found) => current && found && setUpdate(found))
-		}
-		if (IS_ANDROID) document.addEventListener('visibilitychange', onVisible)
+		void client
+			.checkForUpdate(false)
+			.catch(() => null)
+			.then((found) => current && setUpdate((now) => now ?? found))
 		return () => {
 			current = false
 			stop()
-			document.removeEventListener('visibilitychange', onVisible)
 		}
 	}, [client])
 	const checkNow = useCallback(async () => {
 		const found = await client.checkForUpdate(true)
-		if (IS_ANDROID) {
-			updateChecks.set(client, Promise.resolve(found))
-			checkedAt.set(client, Date.now())
-		}
 		setUpdate(found)
 		return found
 	}, [client])
