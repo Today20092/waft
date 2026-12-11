@@ -8,7 +8,13 @@ Cutting a release is the owner's call. Read this before you change the version, 
 
 ## Cut a release
 
-Another thread may be releasing already. First run `gh release list --limit 5` and `gh run list --workflow release.yml --limit 3`: a draft release or a running **Cut release** belongs to that thread, so wait for it or finish it instead of starting another.
+**One thread owns a release, from the version bump to the published page.** Claim it before anything else:
+
+1. `gh release list --limit 5`, `gh run list --workflow release.yml --limit 3` and `gh issue list --search "Release v in:title"`. A draft release, a running **Cut release** or an open `Release v…` issue belongs to another thread: leave the release to it, and don't bump, tag, publish or deploy beside it.
+2. Otherwise open the issue and claim it: `gh issue create --title "Release v<version>" --body "<what ships>"`, then `pnpm ticket claim <n> --scope package.json`. If two threads open one at the same moment, the lower issue number wins and the other closes its own.
+3. Renew the claim while CI runs (`pnpm ticket heartbeat <n>`), and close the issue when the site shows the release. To take over from a thread that stopped, wait until its claim expires or is released.
+
+Then:
 
 1. Merge a PR that runs `node scripts/release.mjs set <version>`. `main` requires CI and the workflow can't push a bump commit, so it stops early if `main` isn't at the version.
 2. Run Actions → **Cut release** on `main` with the version, without `v`: `gh workflow run release.yml -f version=0.8.0-rc.1`. Add `-f dry_run=true` to build without pushing or releasing. The workflow:

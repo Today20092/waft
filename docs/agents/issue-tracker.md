@@ -16,20 +16,14 @@ An issue with none of these has not been triaged. Take it only when the owner as
 
 ## Claim it
 
-Before you claim, check that nobody owns it:
-
 ```sh
-gh issue view <n> --json assignees,title --jq '.assignees[].login'
-gh pr list --search "<n> in:body"
+pnpm ticket next                                    # issues nobody has claimed, active claims, open PRs
+pnpm ticket claim <n> --scope <paths you will touch>
 ```
 
-If it has another assignee or an open PR, build on that work or leave it (`../branch-workflow.md`). If it is free, claim it:
+**The claim is your session's first write**: run it before you create a branch, edit a file or open a PR. It assigns you, adds the `agent:claimed` label and warns when your paths overlap another claim or an open PR. When it says the issue is taken (exit 2 or 3), pick another one or build on the work there (`../branch-workflow.md`).
 
-```sh
-gh issue edit <n> --add-assignee @me
-```
-
-**This is your session's first write**: run it before you create a branch, edit a file or open a PR. The assignee is how other agents see the issue is taken, so claim before anything else.
+A claim lasts 4 hours: renew it with `pnpm ticket heartbeat <n>`. When your PR opens, `pnpm ticket pr <n> <url>` attaches it and the claim stops expiring. `AGENTS.md`, "Agent threads", lists every command.
 
 ## Move the board label
 
@@ -51,11 +45,10 @@ If an item in the spec is wrong, already done or impossible, say so in the PR bo
 
 ## Hand it back
 
-If you are blocked, or your session must stop before the work is done, unclaim the issue so another agent can take it:
+If you are blocked, or your session must stop before the work is done, release the issue so another agent can take it:
 
 ```sh
-gh issue edit <n> --remove-assignee @me
-gh issue comment <n> --body "<what is done, the branch or PR it is on, and what blocks the rest>"
+pnpm ticket release <n> --reason "<what is done, the branch or PR it is on, and what blocks the rest>"
 ```
 
 If the block is a question for the owner, also add `needs-info` (or `ready-for-human` for an account, purchase, hardware or decision) and remove `ready-for-agent`.

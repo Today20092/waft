@@ -14,14 +14,14 @@ Prove each change by running it, then say in the PR what you ran and what you di
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | A screen, section or component                    | `pnpm e2e:gallery`                                                                           | Screenshots of every `/__ux` state, light and dark, phone and desktop, in `test-results/` |
 | A new screen state                                | Add it to `src/ux-prototype/flows.tsx`, then `pnpm e2e:gallery`                              | The test finds states from the gallery; it needs no change                                |
-| Pairing, sending or receiving through the UI      | `pnpm build:wasm` (see below), then `pnpm e2e:transfer`                                      | Two browsers pair and send a file; the received bytes match                               |
+| Pairing, sending or receiving through the UI      | `pnpm build:wasm --dev` (see below), then `pnpm e2e:transfer`                                | Two browsers pair and send a file; the received bytes match                               |
 | Core behaviour (`crates/waft-core`)               | `cargo test -p waft-core <name>`                                                             | Loopback tests in `tests_network.rs`: two or three Cores over the `Core` interface        |
 | Size, a dependency, speed, or how devices connect | `pnpm bench <groups> --compare origin/main` (`docs/performance.md`)                          | The before-and-after table in the PR; the Bench workflow also comments it                 |
-| The Tauri shell or a desktop-only path            | `pnpm tauri dev`, plus a second instance (below) for two-device behaviour                    | Your own screenshots; the transfer matrix lists rows nobody automated                     |
+| The Tauri shell or a desktop-only path            | `pnpm tauri dev`, plus a second instance (below) for two-device behaviour                    | Your own screenshots; `docs/testing/transfer-matrix.md` lists rows nobody automated       |
 | Android                                           | `scripts/android-debug.sh` (read `docs/android.md`); its `shot` step takes small screenshots | Screenshots and the saved logs                                                            |
 | iOS                                               | Push; CI's `iOS` workflow builds for the Simulator and uploads screenshots (`docs/ios.md`)   | The workflow's screenshot artifact                                                        |
 
-Before calling any change done, run `pnpm check:all`: it runs the gallery test, and the transfer test when `public/wasm` exists.
+Before calling any change done, run `pnpm check:all`: it runs the gallery test, and builds the browser core for the transfer test (then deletes it).
 
 ## Launching
 

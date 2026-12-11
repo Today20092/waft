@@ -15,7 +15,7 @@ Everything for #17 that doesn't need the Play Console account. The store text is
 
 ## Answers for the Play Console forms
 
-Checked against the code on 2026-12-02. If the app changes what it sends or to whom, update these and `site/src/pages/privacy.astro` together.
+Checked against the code on 2026-12-02. If the app changes what it sends or to whom, update these and `site/src/pages/privacy.md` together.
 
 ### App content
 
