@@ -2,24 +2,36 @@
 //! data dir; on the next launch the UI shows it and sends it only on a tap.
 //! A clean exit deletes this run's note: a panic in a background task that
 //! didn't close the app is not a crash.
+//!
+//! Beside it, `last-crash.log` keeps the same panics in full (time, thread,
+//! backtrace, nothing redacted) for whoever debugs this machine. It is never
+//! sent, and a clean exit leaves it.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILE: &str = "crash-note.txt";
+const LOG: &str = "last-crash.log";
 
-static NOTE: OnceLock<PathBuf> = OnceLock::new();
+/// Where both files go.
+static DIR: OnceLock<PathBuf> = OnceLock::new();
 static WROTE: AtomicBool = AtomicBool::new(false);
 
-/// Chains a hook that writes the first panic of this run to the note, once
-/// [`set_dir`] has said where. A panic before that leaves no note.
+/// Chains a hook that writes this run's first panic to the note and all of them
+/// to the log, once [`set_dir`] has said where. A panic before that leaves neither.
 pub fn install() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(path) = NOTE.get()
-            && !WROTE.swap(true, Ordering::SeqCst)
-        {
+        if let Some(dir) = DIR.get() {
+            let first = !WROTE.swap(true, Ordering::SeqCst);
+            // A panic while the app starts can come before anything made the folder.
+            let _ = std::fs::create_dir_all(dir);
+            let _ = log_crash(dir, first, info);
+            if !first {
+                return previous(info);
+            }
             let message = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -30,14 +42,38 @@ pub fn install() {
                 || "unknown".into(),
                 |l| format!("{}:{}", l.file(), l.line()),
             );
-            let _ = std::fs::write(path, note(&message, &at));
+            let _ = std::fs::write(dir.join(FILE), note(&message, &at));
         }
         previous(info);
     }));
 }
 
-pub fn set_dir(data_dir: &std::path::Path) {
-    let _ = NOTE.set(data_dir.join(FILE));
+/// The first call wins: on a desktop that is before the app is built, so a
+/// failure to start is logged too.
+pub fn set_dir(data_dir: &Path) {
+    let _ = DIR.set(data_dir.to_owned());
+}
+
+/// The first panic of a run replaces the last run's log; later ones follow it,
+/// since the first is often the cause.
+fn log_crash(dir: &Path, first: bool, info: &std::panic::PanicHookInfo) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(first)
+        .append(!first)
+        .open(dir.join(LOG))?;
+    let thread = std::thread::current();
+    write!(
+        file,
+        "{}\nWaft {} on {} ({}), thread {}\n{info}\n{}\n",
+        tauri_plugin_log::TimezoneStrategy::UseUtc.get_now(),
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        thread.name().unwrap_or("(unnamed)"),
+        std::backtrace::Backtrace::force_capture(),
+    )
 }
 
 fn note(message: &str, at: &str) -> String {
@@ -161,21 +197,51 @@ pub fn clean_exit() {
 #[tauri::command]
 #[specta::specta]
 pub fn pending_crash() -> Option<String> {
-    std::fs::read_to_string(NOTE.get()?).ok()
+    std::fs::read_to_string(DIR.get()?.join(FILE)).ok()
 }
 
 /// Deletes the crash note, sent or not.
 #[tauri::command]
 #[specta::specta]
 pub fn dismiss_crash() {
-    if let Some(path) = NOTE.get() {
-        let _ = std::fs::remove_file(path);
+    if let Some(dir) = DIR.get() {
+        let _ = std::fs::remove_file(dir.join(FILE));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::*;
+
+    #[test]
+    fn panics_leave_a_dated_log_that_a_clean_exit_keeps() {
+        // Not there yet, as on a first launch that fails.
+        let dir = std::env::temp_dir().join(format!("waft-crash-{}/data", std::process::id()));
+        let panic = |text: &'static str| {
+            std::thread::Builder::new()
+                .name("worker".into())
+                .spawn(move || panic!("{text}"))
+                .unwrap()
+                .join()
+                .unwrap_err();
+        };
+        set_dir(&dir);
+        install();
+        panic("the cause");
+        panic("the fallout");
+
+        assert!(pending_crash().unwrap().contains("the cause"));
+        clean_exit();
+        assert_eq!(pending_crash(), None);
+
+        let log = std::fs::read_to_string(dir.join(LOG)).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        let year = log.get(..4).and_then(|y| y.parse::<u32>().ok());
+        assert!(year.is_some_and(|y| y >= 2026), "no date first:\n{log}");
+        assert!(log.contains("thread worker"), "{log}");
+        assert!(log.contains("crash.rs:"), "no location:\n{log}");
+        assert!(log.find("the cause") < log.find("the fallout"), "{log}");
+    }
 
     #[test]
     fn redacts_home_user_addresses_and_keys() {

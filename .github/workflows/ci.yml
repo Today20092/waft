@@ -51,6 +51,7 @@ jobs:
               - '{crates,src-tauri,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - 'src/i18n/notify.en.json'
+              - 'scripts/android-debug.sh'
               - 'bench/**'
               - '.github/actions/bench/**'
               - '.github/workflows/ci.yml'
@@ -345,6 +346,54 @@ jobs:
           path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           if-no-files-found: error
 
+  # Installs the app on an emulator and checks that it starts and stays up.
+  android-smoke:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Android NDK
+        run: |
+          bash scripts/ci-retry.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target x86_64
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: scripts/android-debug.sh smoke
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: android-smoke
+          path: .waft-logs
+          include-hidden-files: true
+          retention-days: 14
+
   # A raised budget (bench/budgets.json) waits for a person, so an agent's PR can't auto-merge
   # its own growth. docs/performance.md.
   budgets:
@@ -380,6 +429,7 @@ jobs:
         licences,
         package,
         android,
+        android-smoke,
         ios,
         budgets,
       ]

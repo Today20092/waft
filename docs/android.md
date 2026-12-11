@@ -28,6 +28,16 @@ export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 - The version name comes from `version` in `src-tauri/tauri.conf.json`, and the code from its `bundle.android.versionCode`, which `node scripts/release.mjs set` writes: major × 10^7 + minor × 10^4 + patch × 100 + rc, with 99 for a final release so it sorts after its release candidates (`docs/releasing.md`).
 - Afterwards delete the Gradle output under `src-tauri/gen/android`: `app/build`, `app/src/main/jniLibs`, `build`, `buildSrc/build`, `buildSrc/.gradle` and `.gradle`. Leave the shared `CARGO_TARGET_DIR`. `git clean -X` there also deletes `keystore.properties`, so delete those folders by name.
 
+## On an emulator
+
+Check routine changes on an emulator and leave the owner's phone for what needs one: Nearby, the camera, Samsung's own behaviour, speed. CI's `android-smoke` job does the same on API 34, and uploads its log and screenshot.
+
+1. Create a device once (Android Studio's Device Manager, or `avdmanager create avd -n waft -k "system-images;android-34;google_apis;x86_64"`). `"$ANDROID_HOME/emulator/emulator" -list-avds` lists what exists.
+2. Start it in the background: `"$ANDROID_HOME/emulator/emulator" -avd <name> -no-window -no-audio -no-snapshot-save`. Drop `-no-window` to watch it. Wait until `adb -s emulator-5554 shell getprop sys.boot_completed` prints `1`.
+3. `WAFT_TARGET=x86_64 scripts/android-debug.sh build`, then `scripts/android-debug.sh smoke`: it installs and launches the app, and fails with the crash log if the app dies, restarts or panics within 30 s.
+4. Use the other steps with `WAFT_DEVICE=emulator-5554`, so a phone that is also attached is left alone. `smoke` does this by itself.
+5. Shut it down: `adb -s emulator-5554 emu kill`.
+
 ## Device gotchas
 
 - **Samsung kills Waft on install while it is in front** (#45). `install` presses Home first for this reason.
@@ -74,6 +84,10 @@ keytool -genkeypair -v -keystore <folder>/waft-upload.jks -alias waft-upload -ke
 ```
 
 `site/public/.well-known/assetlinks.json` holds the release key's fingerprint for App Links; add Play's app-signing key there if Play re-signs.
+
+### Native debug symbols
+
+The AAB carries the native libraries' function names, so Play Console shows readable crash reports and doesn't warn that symbols are missing. Three things must agree: `debugSymbolLevel` and `ndkVersion` in `app/build.gradle.kts`, the NDK the workflows install, and `CARGO_PROFILE_RELEASE_STRIP=false` in `release.yml` (Gradle strips the libraries after it has copied the names). A release fails if any ABI lacks its symbols.
 
 ### Play signing key vs the GitHub APK key (issue #265)
 

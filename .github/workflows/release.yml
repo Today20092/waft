@@ -121,6 +121,8 @@ jobs:
           fi
           # The AAB keeps every ABI (stores serve each phone its own); the APK is arm64 only,
           # ~25 MB instead of ~85 MB, which drops 32-bit and x86 phones from the APK.
+          # Unstripped: Gradle moves the function names into the AAB for Play's crash reports, then strips.
+          export CARGO_PROFILE_RELEASE_STRIP=false
           bash scripts/ci-retry.sh pnpm tauri android build --aab
           bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
       - name: Collect the files
@@ -151,6 +153,12 @@ jobs:
             echo "::error::The AAB asks for REQUEST_INSTALL_PACKAGES, which Play forbids."
             exit 1
           fi
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            if ! unzip -l "$aab" | grep -q "debugsymbols/$abi/libwaft_lib.so.sym"; then
+              echo "::error::The AAB has no native debug symbols for $abi (ndkVersion in app/build.gradle.kts must match the installed NDK)."
+              exit 1
+            fi
+          done
           mkdir dist-android
           cp "$apk" "dist-android/Waft_${VERSION}_android$suffix.apk"
           cp "$aab" "dist-android/Waft_${VERSION}_android$suffix.aab"
