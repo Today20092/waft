@@ -38,7 +38,13 @@ import {
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
 import { folderLabel } from '@/lib/format'
-import { IS_ANDROID, IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
+import {
+	IS_ANDROID,
+	IS_MOBILE,
+	IS_TAURI,
+	IS_WEB,
+	openInBrowser,
+} from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { version } from '../../package.json'
 
@@ -81,8 +87,8 @@ const THEME_LABELS = {
 
 /**
  * A newer version, once the feed has one: installed in place on desktop,
- * by itself when Waft is idle if `automatic`, downloaded on Android outside
- * Play. The check fails quietly: offline, or before the first stable release
+ * by itself when Waft is idle if `automatic`, and on Android outside Play
+ * through Android's installer, with the release page offered once that fails. The check fails quietly: offline, or before the first stable release
  * has published a feed.
  */
 function UpdateRow({
@@ -109,14 +115,26 @@ function UpdateRow({
 						{state.reason}
 					</span>
 				</span>
-				<Button
-					size="sm"
-					variant="outline"
-					className="rounded-full"
-					onClick={() => void client.installUpdate().catch(() => {})}
-				>
-					{t('settingsScreen.updateTryAgain')}
-				</Button>
+				<div className="flex flex-wrap justify-end gap-2">
+					{update.downloadUrl && (
+						<Button
+							size="sm"
+							variant="ghost"
+							className="rounded-full"
+							onClick={() => void openInBrowser(update.downloadUrl ?? '')}
+						>
+							{t('settingsScreen.updateFromGithub')}
+						</Button>
+					)}
+					<Button
+						size="sm"
+						variant="outline"
+						className="rounded-full"
+						onClick={() => void client.installUpdate().catch(() => {})}
+					>
+						{t('settingsScreen.updateTryAgain')}
+					</Button>
+				</div>
 			</div>
 		)
 	}
@@ -154,6 +172,9 @@ function UpdateRow({
 			</div>
 		)
 	}
+	// Android: busy only while downloading. Once Android's installer has the
+	// APK, a tap starts again, in case its confirm screen was left unanswered.
+	const busy = IS_ANDROID ? state?.kind === 'downloading' : installing
 	const install = () => {
 		// A download only opens the browser, so the button stays usable.
 		if (!update.downloadUrl) setInstalling(true)
@@ -174,10 +195,14 @@ function UpdateRow({
 			<Button
 				size="sm"
 				className="rounded-full"
-				disabled={installing}
+				disabled={busy}
 				onClick={install}
 			>
-				{installing ? t('settingsScreen.updating') : t(updateActionKey(update))}
+				{state?.kind === 'downloading' && typeof state.percent === 'number'
+					? t('settingsScreen.updatePercent', { percent: state.percent })
+					: busy
+						? t('settingsScreen.updating')
+						: t(updateActionKey(update))}
 			</Button>
 		</div>
 	)

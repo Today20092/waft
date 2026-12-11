@@ -146,6 +146,7 @@ describe('Settings updates', () => {
 	afterEach(() => {
 		cleanup()
 		platform.desktop = true
+		platform.android = false
 	})
 
 	it('offers a newer version and installs it on request', async () => {
@@ -242,7 +243,7 @@ describe('Settings updates', () => {
 
 	it('shows the download while it runs', async () => {
 		await openSettings(
-			newer('9.9.0', null, { state: { kind: 'downloading' } }),
+			newer('9.9.0', null, { state: { kind: 'downloading', percent: null } }),
 			undefined,
 			undefined,
 			true
@@ -315,6 +316,42 @@ describe('Settings updates', () => {
 		expect(
 			screen.getByRole('button', { name: 'Restart to update' })
 		).not.toBeNull()
+	})
+
+	it('updates an Android APK install in place', async () => {
+		platform.android = true
+		const { installUpdate } = await openSettings(newer('9.9.0'))
+
+		fireEvent.click(screen.getByRole('button', { name: 'Update' }))
+		expect(installUpdate).toHaveBeenCalledOnce()
+		expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+	})
+
+	it('shows how much of the Android update has downloaded', async () => {
+		platform.android = true
+		await openSettings(
+			newer('9.9.0', null, { state: { kind: 'downloading', percent: 42 } })
+		)
+
+		const button = screen.getByRole('button', { name: 'Downloading 42%' })
+		expect(button.hasAttribute('disabled')).toBe(true)
+	})
+
+	it('offers GitHub as well as Try again when an Android update fails', async () => {
+		platform.android = true
+		const reason = 'The download was damaged, so Waft deleted it. Try again.'
+		const { installUpdate } = await openSettings(
+			newer('9.9.0', 'https://github.com/Today20092/waft/releases/latest', {
+				state: { kind: 'failed', reason },
+			})
+		)
+
+		expect(screen.getByText(reason)).not.toBeNull()
+		expect(
+			screen.getByRole('button', { name: 'Download from GitHub' })
+		).not.toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+		expect(installUpdate).toHaveBeenCalledOnce()
 	})
 
 	it('shows no update state where nothing is checked', async () => {

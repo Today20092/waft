@@ -4,8 +4,10 @@
 //! with "Install updates automatically" on, installs it when Waft is idle and
 //! relaunches the way it was running (issue #163). Quitting installs a ready
 //! update too, without a relaunch (issue #265). Android asks the same feed
-//! only when the app wasn't installed by Play, which updates its own installs,
-//! and points at the download. iOS (the App Store) and the web are never checked.
+//! only when the app wasn't installed by Play, which updates its own installs.
+//! There it downloads the APK the feed names, checks its SHA-256 hash and hands
+//! it to Android's package installer (issue #523); a feed without an APK points
+//! at the download page. iOS (the App Store) and the web are never checked.
 //!
 //! Built on `tauri-plugin-updater` (MIT OR Apache-2.0).
 
@@ -28,9 +30,10 @@ pub struct UpdateInfo {
     pub version: String,
     /// The newest version is newer than this app.
     pub available: bool,
-    /// Set when the update is downloaded by hand rather than installed in place.
+    /// Set when the update is downloaded by hand rather than installed in place,
+    /// or (Android) once installing it in place has failed.
     pub download_url: Option<String>,
-    /// Desktop, while `available`: where the in-place update stands.
+    /// While `available`: where the in-place update stands (desktop and Android).
     pub state: Option<UpdateState>,
     /// Desktop: why updates can't install by themselves on this install (a
     /// `.deb`, an install for all users), so the setting is off and disabled.
@@ -46,14 +49,15 @@ pub struct UpdateInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UpdateState {
-    Downloading,
+    Downloading {
+        /// Android: how much of the APK has arrived, from 0 to 100.
+        percent: Option<u8>,
+    },
     /// Downloaded and its signature verified: installing only restarts.
     Ready,
     /// The download, the signature or the install failed; the current
     /// version keeps running and the next check tries again.
-    Failed {
-        reason: String,
-    },
+    Failed { reason: String },
 }
 
 /// The update changed: found, downloaded, failed or installed.
@@ -96,16 +100,7 @@ pub async fn check_for_update(app: tauri::AppHandle, fresh: bool) -> Result<Opti
     #[cfg(target_os = "android")]
     {
         let _ = fresh;
-        let current = app.package_info().version.clone();
-        // Kotlin reads the feed off the main thread; it skips Play installs.
-        let latest = tauri::async_runtime::spawn_blocking(crate::android::latest_version)
-            .await
-            .map_err(update_failed)??;
-        let Some(latest) = latest else {
-            return Ok(None);
-        };
-        let newer = semver::Version::parse(&latest).map_err(update_failed)?;
-        Ok(Some(compare(current, newer)))
+        android::check(&app).await
     }
     #[cfg(not(any(desktop, target_os = "android")))]
     {
@@ -139,12 +134,253 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
     {
         desktop::install_now(&app).await
     }
-    #[cfg(not(desktop))]
+    #[cfg(target_os = "android")]
+    {
+        android::install(&app).await
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
     {
         let _ = app;
         Err(CoreError::Unimplemented {
             feature: "updates".into(),
         })
+    }
+}
+
+/// The download broke off or the server refused it.
+#[cfg(target_os = "android")]
+const DOWNLOAD_STOPPED: &str = "The download stopped. Check your connection, then try again.";
+
+/// Whether a SHA-256 digest is the lowercase or uppercase hex the feed gives.
+#[cfg(any(target_os = "android", test))]
+fn hash_matches(digest: &[u8], expected: &str) -> bool {
+    use std::fmt::Write;
+    let hex = digest.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    hex.eq_ignore_ascii_case(expected.trim())
+}
+
+/// What Android's installer answered, as Kotlin reports it: `Ok` once it
+/// installed, else the reason shown under "Couldn't update".
+#[cfg(any(target_os = "android", test))]
+fn install_outcome(outcome: &str, message: Option<&str>) -> std::result::Result<(), String> {
+    match outcome {
+        // Installed, or a newer tap's install took over this one's wait.
+        "installed" | "superseded" => Ok(()),
+        "denied" => Err(
+            "Waft isn't allowed to install apps. Allow it in Android settings, then try again."
+                .into(),
+        ),
+        "cancelled" => Err("The update was cancelled.".into()),
+        _ => Err(match message {
+            Some(message) => format!("Android didn't install the update: {message}"),
+            None => "Android didn't install the update.".into(),
+        }),
+    }
+}
+
+/// Android outside Play: the APK the feed names, downloaded, checked against
+/// its SHA-256 hash, and handed to the package installer (issue #523).
+#[cfg(target_os = "android")]
+mod android {
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use sha2::{Digest, Sha256};
+    use tauri::{AppHandle, Manager};
+    use tauri_specta::Event;
+
+    use super::{
+        DOWNLOAD_STOPPED, RELEASES, Result, UpdateChanged, UpdateInfo, UpdateState, compare,
+        hash_matches, install_outcome, update_failed,
+    };
+
+    /// A newer APK in the feed.
+    #[derive(Clone)]
+    struct Apk {
+        version: String,
+        url: String,
+        sha256: String,
+    }
+
+    /// The APK the last check found.
+    static FOUND: Mutex<Option<Apk>> = Mutex::new(None);
+    /// Where its update stands, so a check during a download keeps showing it.
+    static STATE: Mutex<Option<UpdateState>> = Mutex::new(None);
+    /// One download at a time.
+    static INSTALLING: AtomicBool = AtomicBool::new(false);
+    /// Holds the version handed to the installer, so its first launch says "Updated".
+    const MARKER: &str = "android-update.txt";
+    /// A slow phone connection still fetches the APK (about 25 MB) in this time.
+    const DOWNLOAD_FOR: Duration = Duration::from_secs(15 * 60);
+
+    fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>> {
+        let current = app.package_info().version.clone();
+        // Kotlin reads the feed off the main thread; it skips Play installs.
+        let feed = tauri::async_runtime::spawn_blocking(crate::android::latest_version)
+            .await
+            .map_err(update_failed)??;
+        let Some(feed) = feed else {
+            return Ok(None);
+        };
+        let latest = semver::Version::parse(&feed.version).map_err(update_failed)?;
+        let mut info = compare(current.clone(), latest);
+        if info.available
+            && let (Some(url), Some(sha256)) = (feed.apk_url, feed.sha256)
+        {
+            let mut found = lock(&FOUND);
+            if found.as_ref().is_none_or(|apk| apk.version != info.version) {
+                *lock(&STATE) = None;
+            }
+            *found = Some(Apk {
+                version: info.version.clone(),
+                url,
+                sha256,
+            });
+            info.state = lock(&STATE).clone();
+            info.download_url = fallback(info.state.as_ref());
+        }
+        if let Ok(dir) = app.path().app_data_dir() {
+            let marker = dir.join(MARKER);
+            if std::fs::read_to_string(&marker).is_ok_and(|v| v.trim() == current.to_string()) {
+                info.just_updated = true;
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+        Ok(Some(info))
+    }
+
+    /// The release page, offered once the in-place update has failed.
+    fn fallback(state: Option<&UpdateState>) -> Option<String> {
+        matches!(state, Some(UpdateState::Failed { .. })).then(|| RELEASES.to_string())
+    }
+
+    fn show(app: &AppHandle, apk: &Apk, state: UpdateState) {
+        *lock(&STATE) = Some(state.clone());
+        let info = UpdateInfo {
+            version: apk.version.clone(),
+            available: true,
+            download_url: fallback(Some(&state)),
+            state: Some(state),
+            manual_only: None,
+            just_updated: false,
+            overdue: false,
+        };
+        let _ = UpdateChanged(info).emit(app);
+    }
+
+    /// "Update" and "Try again". A failure shows as [`UpdateState::Failed`]
+    /// and is returned too, so the button that started it can say why.
+    pub(super) async fn install(app: &AppHandle) -> Result<()> {
+        let Some(apk) = lock(&FOUND).clone() else {
+            return Err(update_failed(
+                "No update was found. Check for updates again.",
+            ));
+        };
+        run(app, &apk).await.map_err(|reason| {
+            log::warn!("the update to {} failed: {reason}", apk.version);
+            show(
+                app,
+                &apk,
+                UpdateState::Failed {
+                    reason: reason.clone(),
+                },
+            );
+            waft_core::CoreError::Platform { reason }
+        })
+    }
+
+    async fn run(app: &AppHandle, apk: &Apk) -> std::result::Result<(), String> {
+        let path = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| e.to_string())?
+            .join("update.apk");
+        // A second tap while the APK downloads changes nothing.
+        if INSTALLING.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        show(app, apk, UpdateState::Downloading { percent: Some(0) });
+        let downloaded = download(app, apk, &path).await;
+        // Not held while Android answers: a confirm screen left unanswered must
+        // not block "Try again", whose install supersedes the waiting one.
+        INSTALLING.store(false, Ordering::SeqCst);
+        let outcome = match downloaded {
+            Ok(()) => hand_over(app, apk, &path).await,
+            Err(e) => Err(e),
+        };
+        // Installed, refused or bad: the copy is done with either way.
+        let _ = std::fs::remove_file(&path);
+        outcome
+    }
+
+    /// Fetches the APK into `path` and checks it against the feed's hash.
+    async fn download(app: &AppHandle, apk: &Apk, path: &Path) -> std::result::Result<(), String> {
+        let stopped = |e: &dyn std::fmt::Display| {
+            log::info!("the update download stopped: {e}");
+            DOWNLOAD_STOPPED.to_string()
+        };
+        let client = crate::usage::client().map_err(|e| stopped(&e))?;
+        let mut response = client
+            .get(&apk.url)
+            .timeout(DOWNLOAD_FOR)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| stopped(&e))?;
+        let total = response.content_length().filter(|&n| n > 0);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        let mut hash = Sha256::new();
+        let (mut got, mut shown) = (0u64, 0u8);
+        while let Some(chunk) = response.chunk().await.map_err(|e| stopped(&e))? {
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            hash.update(&chunk);
+            got += chunk.len() as u64;
+            let percent = total.map_or(0, |total| (got * 100 / total).min(100) as u8);
+            if percent > shown {
+                shown = percent;
+                show(
+                    app,
+                    apk,
+                    UpdateState::Downloading {
+                        percent: Some(percent),
+                    },
+                );
+            }
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        if !hash_matches(&hash.finalize(), &apk.sha256) {
+            return Err("The download was damaged, so Waft deleted it. Try again.".into());
+        }
+        Ok(())
+    }
+
+    /// Asks Android to install the checked APK; returns once it has answered.
+    async fn hand_over(app: &AppHandle, apk: &Apk, path: &Path) -> std::result::Result<(), String> {
+        if let Ok(dir) = app.path().app_data_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(MARKER), &apk.version);
+        }
+        show(app, apk, UpdateState::Ready);
+        let path = path.to_path_buf();
+        let answer =
+            tauri::async_runtime::spawn_blocking(move || crate::android::install_apk(&path))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+        install_outcome(&answer.outcome, answer.message.as_deref())
     }
 }
 
@@ -564,7 +800,11 @@ mod desktop {
             .is_some_and(|(u, _)| u.version == version);
         if !downloaded {
             if !cache_path(&updates.cache_dir, &version, &update.download_url).is_file() {
-                updates.set(app, version.clone(), Some(UpdateState::Downloading));
+                updates.set(
+                    app,
+                    version.clone(),
+                    Some(UpdateState::Downloading { percent: None }),
+                );
             }
             match fetch(&updates.cache_dir, &update).await {
                 Ok(path) => *lock(&updates.ready) = Some((update, path)),
@@ -936,7 +1176,7 @@ mod desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::compare;
+    use super::{compare, hash_matches, install_outcome};
     use semver::Version;
 
     fn v(text: &str) -> Version {
@@ -956,5 +1196,30 @@ mod tests {
         let older = compare(v("0.9.0"), v("0.8.0"));
         assert!(!older.available);
         assert!(older.download_url.is_none());
+    }
+
+    #[test]
+    fn only_the_hash_the_feed_names_passes() {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(b"bundle");
+        let hex = "9e4f9d8ac8b1d4a8b4ac2a8f5d48fa3ba1e3a1b6b2fd1d7c7a5f8bdbd13fcb0b";
+        assert!(!hash_matches(&digest, hex));
+        let right: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(hash_matches(&digest, &right));
+        assert!(hash_matches(&digest, &right.to_uppercase()));
+        assert!(!hash_matches(&digest, ""));
+    }
+
+    #[test]
+    fn each_installer_answer_has_its_own_reason() {
+        assert_eq!(install_outcome("installed", None), Ok(()));
+        assert_eq!(install_outcome("superseded", None), Ok(()));
+        let denied = install_outcome("denied", None).unwrap_err();
+        let cancelled = install_outcome("cancelled", None).unwrap_err();
+        let failed =
+            install_outcome("failed", Some("INSTALL_FAILED_UPDATE_INCOMPATIBLE")).unwrap_err();
+        assert!(denied.contains("Android settings"));
+        assert!(cancelled.contains("cancelled"));
+        assert!(failed.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"));
     }
 }

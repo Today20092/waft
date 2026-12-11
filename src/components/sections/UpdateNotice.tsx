@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { toastManager } from '@/components/ui/toast'
 import {
+	errorMessage,
 	type UpdateInfo,
 	useClient,
 	useSettings,
@@ -8,23 +9,26 @@ import {
 	type WaftClient,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { openInBrowser } from '@/lib/platform'
+import { IS_ANDROID, openInBrowser } from '@/lib/platform'
 import { useWhatsNew } from './WhatsNewSheet'
 
 /**
- * Installs a desktop update in place and restarts, or opens the download page
- * for one installed by hand (Android outside Play).
+ * Installs an update in place (desktop restarts; Android downloads the APK and
+ * hands it to its installer), or opens the download page when the feed names
+ * no APK or the in-place update failed.
  */
 export async function applyUpdate(client: WaftClient, update: UpdateInfo) {
 	if (update.downloadUrl) return openInBrowser(update.downloadUrl)
 	return client.installUpdate()
 }
 
-/** The action that applies an update: restart in place, or download it. */
+/** The action that applies an update: restart, update in place, or download it. */
 export const updateActionKey = (update: UpdateInfo) =>
 	update.downloadUrl
 		? ('settingsScreen.updateDownload' as const)
-		: ('settingsScreen.updateRestart' as const)
+		: IS_ANDROID
+			? ('settingsScreen.updateInstall' as const)
+			: ('settingsScreen.updateRestart' as const)
 
 /**
  * Whether the update installs by itself when Waft is idle: a desktop install
@@ -32,7 +36,11 @@ export const updateActionKey = (update: UpdateInfo) =>
  * days (the window never left the screen): then someone has to act on it.
  */
 export const installsByItself = (update: UpdateInfo, automatic: boolean) =>
-	!update.downloadUrl && !update.manualOnly && automatic && !update.overdue
+	!IS_ANDROID &&
+	!update.downloadUrl &&
+	!update.manualOnly &&
+	automatic &&
+	!update.overdue
 
 /**
  * Says a newer version is ready when someone has to act on it, so nobody has
@@ -59,9 +67,10 @@ export function UpdateNotice() {
 			actionProps: {
 				children: t(updateActionKey(update)),
 				onClick: () =>
-					void applyUpdate(client, update).catch(() => {
+					void applyUpdate(client, update).catch((e) => {
 						toastManager.add({
 							title: t('settingsScreen.updateFailed'),
+							description: errorMessage(e),
 							type: 'error',
 						})
 					}),

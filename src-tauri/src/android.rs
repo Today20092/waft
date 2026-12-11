@@ -189,18 +189,54 @@ struct PickedDirectory {
     uri: Option<String>,
 }
 
-/// A SAF tree URI the app may write into, with a persisted grant.
 #[derive(Deserialize)]
-struct Latest {
+#[serde(rename_all = "camelCase")]
+struct Feed {
     version: Option<String>,
+    apk_url: Option<String>,
+    sha256: Option<String>,
 }
 
-/// The newest released version, or `None` when Play installed this app and
-/// updates it. Blocks on the network: call it off the async runtime.
-pub fn latest_version() -> waft_core::Result<Option<String>> {
-    Ok(call::<Latest>("latestVersion", ())?.version)
+/// The release feed's newest version, with its APK when the feed names one.
+pub struct Latest {
+    pub version: String,
+    pub apk_url: Option<String>,
+    pub sha256: Option<String>,
 }
 
+/// The newest release, or `None` when Play or Obtainium installed this app
+/// and updates it. Blocks on the network: call it off the async runtime.
+pub fn latest_version() -> waft_core::Result<Option<Latest>> {
+    let feed = call::<Feed>("latestVersion", ())?;
+    Ok(feed.version.map(|version| Latest {
+        version,
+        apk_url: feed.apk_url,
+        sha256: feed.sha256,
+    }))
+}
+
+#[derive(Serialize)]
+struct InstallApkArgs<'a> {
+    path: &'a str,
+}
+
+/// What Android's installer answered: `installed`, `cancelled`, `denied` (no
+/// permission to install apps) or `failed`, with Android's own message.
+#[derive(Deserialize)]
+pub struct Installed {
+    pub outcome: String,
+    pub message: Option<String>,
+}
+
+/// Hands a checked APK to Android's package installer, first asking for the
+/// permission to install apps if Waft lacks it. Blocks until Android answers,
+/// which can wait on the user: call it off the async runtime.
+pub fn install_apk(path: &std::path::Path) -> waft_core::Result<Installed> {
+    let path = path.to_string_lossy();
+    call("installApk", InstallApkArgs { path: &path })
+}
+
+/// A SAF tree URI the app may write into, with a persisted grant.
 pub fn pick_directory() -> waft_core::Result<Option<String>> {
     Ok(call::<PickedDirectory>("pickDirectory", ())?.uri)
 }
