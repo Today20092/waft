@@ -207,7 +207,7 @@ jobs:
           gh release create "v$VERSION" "${files[@]}" --verify-tag --draft "${prerelease[@]}" \
             --title "Waft $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
 
-  # Sends the signed AAB to Play's internal test track once the release is
+  # Sends the signed AAB to Play's closed test track once the release is
   # tagged. Skipped until PLAY_SERVICE_ACCOUNT_JSON is set (docs/play/README.md).
   play:
     needs: [android, draft]
@@ -237,8 +237,7 @@ jobs:
           packageName: app.usewaft.android
           releaseFiles: ${{ runner.temp }}/android/*.aab
           releaseName: ${{ inputs.version }}
-          track: internal
-          # shortcut: Play only accepts draft releases until the app's first
-          # release is reviewed; switch to completed after that so internal
-          # testers get each release without a click in Play Console.
-          status: draft
+          # "alpha" is the "Closed testing - Alpha" track the beta testers'
+          # Google Group is on. Completed sends it for review straight away.
+          track: alpha
+          status: completed
