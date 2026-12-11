@@ -7,9 +7,9 @@
 	},
 	"android.debug.apk": {
 		"unit": "bytes",
-		"baseline": 164449792,
-		"budget": 172672282,
-		"note": "iroh-blobs 0.105 (#315) and holding a copy right away (#307): CI android job, 160595.5 KB"
+		"baseline": 172841882,
+		"budget": 181483977,
+		"note": "drift since #315, mostly the in-place APK update (#524); #541 adds ~190 KB and the release APK only +0.8%: CI android job, 168790.9 KB"
 	},
 	"counts.pair.connections": {
 		"unit": "count",

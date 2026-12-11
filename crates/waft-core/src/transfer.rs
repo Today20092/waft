@@ -82,7 +82,7 @@ const BROWSER_SEND_MAX: u64 = 1_500_000_000;
 /// The longest text a send also carries in its offer, ready to copy (#142).
 /// Longer text still arrives as its file.
 pub(crate) const MAX_TEXT: usize = 32 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How much of a browser receive is handed to the page at a time.
 const SINK_CHUNK: usize = 1 << 20;

@@ -15,6 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 use iroh::EndpointId;
 
 use crate::contacts::{Contact, ContactId, ContactKind};
+use crate::control::Dial;
 use crate::drop_folder::DropFolders;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
@@ -90,9 +91,6 @@ const HOLD_RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(12 * 60)
 };
-
-/// The note on an entry whose files are gone (#321).
-pub(crate) const FILES_GONE: &str = "The file was moved or deleted, so this can't be sent again";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
@@ -191,6 +189,10 @@ pub struct OutboxEntry {
     /// Whether its Contact is being woken, while it waits for them.
     #[serde(default)]
     pub wake: WakeStage,
+    /// Its files were moved or deleted, so it can't be sent (#321): stale,
+    /// and not tried again until the user keeps it.
+    #[serde(default)]
+    pub files_gone: bool,
 }
 
 /// A cancel for a holder's copy, saved until the holder confirms it, so a
@@ -230,6 +232,7 @@ fn new_entry(
         drop_folder,
         alongside: None,
         wake: WakeStage::None,
+        files_gone: false,
     })
 }
 
@@ -282,6 +285,14 @@ impl Outbox {
             }
             if entry.waiting_since_ms == 0 {
                 entry.waiting_since_ms = entry.created_at_ms;
+            }
+            // shortcut: entries saved before 0.13 carried this note instead of
+            // the flag; drop it once no install older than 0.13 remains.
+            if entry.note.as_deref()
+                == Some("The file was moved or deleted, so this can't be sent again")
+            {
+                entry.files_gone = true;
+                entry.note = None;
             }
         }
         drop_folders.outbox_changed(&entries);
@@ -539,8 +550,7 @@ impl Outbox {
     }
 
     /// A queued entry whose files were moved or deleted can't be sent: it goes
-    /// stale with a note saying so, so it isn't tried again until the user
-    /// keeps it (#321).
+    /// stale, marked so, and isn't tried again until the user keeps it (#321).
     pub(crate) fn files_gone(&self, id: &OutboxId) {
         let _ = self.change(|entries| {
             if let Some(e) = entries
@@ -548,7 +558,8 @@ impl Outbox {
                 .find(|e| &e.id == id && e.state == OutboxState::Queued)
             {
                 e.state = OutboxState::Stale;
-                e.note = Some(FILES_GONE.into());
+                e.files_gone = true;
+                e.note = None;
             }
             Ok(())
         });
@@ -665,6 +676,7 @@ impl Outbox {
                 entry.state = OutboxState::Queued;
                 // "Files gone" or the like no longer holds once kept.
                 entry.note = None;
+                entry.files_gone = false;
             }
             Ok(())
         })
@@ -1402,7 +1414,7 @@ impl Inner {
                     for_device: to.id.0.clone(),
                     copies,
                 };
-                if let Err(e) = self.ask(*h, &request).await {
+                if let Err(e) = self.call(*h, Dial::Quick, &request).await {
                     log::debug!("a holder didn't hear of the other copy: {e}");
                 }
             }
@@ -1651,7 +1663,7 @@ impl Inner {
                     for_device: cancel.for_device.clone(),
                 };
                 for wait in [1, 2, 4, 8, 0] {
-                    if inner.ask(holder, &request).await.is_ok() {
+                    if inner.call(holder, Dial::Quick, &request).await.is_ok() {
                         inner.outbox.cancel_told(&cancel);
                         break;
                     }
@@ -1668,13 +1680,13 @@ impl Inner {
         let inner = self.clone();
         n0_future::task::spawn(async move {
             for wait in [1, 2, 4, 8] {
-                match inner.ask(holder, &request).await {
+                match inner.call(holder, Dial::Quick, &request).await {
                     Ok(_) => return,
                     Err(e) => log::debug!("a holder missed {request:?}: {e}"),
                 }
                 n0_future::time::sleep(Duration::from_secs(wait)).await;
             }
-            let _ = inner.ask(holder, &request).await;
+            let _ = inner.call(holder, Dial::Quick, &request).await;
         });
     }
 }
@@ -2542,6 +2554,20 @@ mod tests {
         assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
+    }
+
+    #[test]
+    fn an_old_files_gone_note_loads_as_the_flag() {
+        let storage = Arc::new(MemoryStorage::default());
+        let outbox = Outbox::load(storage.clone(), EventBus::new(), no_folders());
+        let mut entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
+        entry.note = Some("The file was moved or deleted, so this can't be sent again".into());
+        save_json(storage.as_ref(), KEY, &vec![entry]).unwrap();
+        let loaded = Outbox::load(storage, EventBus::new(), no_folders()).list();
+        assert!(loaded[0].files_gone);
+        assert_eq!(loaded[0].note, None);
     }
 
     /// The switch and a tap at once make one copy, never seen as queued (which

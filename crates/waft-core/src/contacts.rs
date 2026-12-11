@@ -44,6 +44,9 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 /// The wait before redialling a contact that closed this device's new link as
 /// a duplicate: it hadn't yet seen the old link close (#423).
 const CROSSED_REDIAL: Duration = Duration::from_secs(1);
+/// How long a link lost to a crossed dial waits for the one that replaces it:
+/// a call it carried goes again there, and the contact stays online meanwhile.
+const RELINK_WAIT: Duration = Duration::from_secs(2);
 
 /// Whether the peer closed `conn` as the losing one of two links.
 fn closed_as_duplicate(conn: &Connection) -> bool {
@@ -293,6 +296,8 @@ pub(crate) struct Contacts {
     /// others' backoff.
     redial: Arc<Notify>,
     redials: Mutex<Redials>,
+    /// Wakes calls waiting for a link that replaces one lost to a crossed dial.
+    linked: Notify,
 }
 
 impl Contacts {
@@ -311,6 +316,7 @@ impl Contacts {
             wake: Arc::new(Notify::new()),
             redial: Arc::new(Notify::new()),
             redials: Mutex::default(),
+            linked: Notify::new(),
         }
     }
 
@@ -458,47 +464,72 @@ impl Contacts {
             .cloned()
     }
 
+    /// Whether `conn`, a link to `peer` that closed, lost to another link to
+    /// the same peer: the peer closed it as a duplicate, or this device keeps
+    /// another now.
+    pub(crate) fn lost_link(&self, peer: EndpointId, conn: &Connection) -> bool {
+        conn.close_reason().is_some()
+            && (closed_as_duplicate(conn)
+                || self
+                    .link(peer)
+                    .is_some_and(|l| l.stable_id() != conn.stable_id()))
+    }
+
+    /// The link that replaces `lost` as `peer`'s, once presence keeps it;
+    /// `None` if none comes within [`RELINK_WAIT`].
+    pub(crate) async fn relink(&self, peer: EndpointId, lost: &Connection) -> Option<Connection> {
+        timeout(RELINK_WAIT, async {
+            loop {
+                // Made before the look, so a link kept between the two still wakes it.
+                let linked = self.linked.notified();
+                match self.link(peer) {
+                    Some(conn) if conn.stable_id() != lost.stable_id() => return conn,
+                    _ => linked.await,
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
     /// Marks a contact online on `conn` and takes in its profile. When both
     /// devices dial at once there are two links; both sides keep the one the
     /// lower device id dialed (`preferred`) and close the other.
-    /// Records `conn` as `peer`'s link and its profile; true when `conn` is a
-    /// link to watch (not the one already kept, nor a losing duplicate).
     fn connected(
         &self,
         peer: EndpointId,
         conn: Connection,
         profile: Profile,
         preferred: bool,
-    ) -> bool {
+    ) -> Linked {
         if self.by_peer(peer).is_none_or(|c| c.blocked) {
-            return false;
+            return Linked::Lost;
         }
-        let kept = {
+        let linked = {
             let mut links = lock(&self.links);
-            match links.get(&peer) {
-                // A new Hello on the live link (a changed name or photo): keep it as is.
-                Some((old, _)) if old.stable_id() == conn.stable_id() => false,
-                Some((old, old_preferred))
-                    if old.close_reason().is_none() && old.stable_id() != conn.stable_id() =>
-                {
-                    // A newer link of the same kind (a reconnect from the same
-                    // side) replaces the old one; only the other side's
-                    // simultaneous dial loses.
-                    if keep_new(preferred, *old_preferred) {
+            let old = links.get(&peer).map(|(old, old_preferred)| OldLink {
+                same: old.stable_id() == conn.stable_id(),
+                live: old.close_reason().is_none(),
+                duplicate: closed_as_duplicate(old),
+                preferred: *old_preferred,
+            });
+            let linked = link_outcome(old, preferred);
+            match linked {
+                Linked::Same => {}
+                Linked::Lost => conn.close(0u32.into(), b"duplicate"),
+                Linked::Replaced | Linked::Online => {
+                    if let Some((old, _)) = links.insert(peer, (conn, preferred))
+                        && old.close_reason().is_none()
+                    {
                         old.close(0u32.into(), b"duplicate");
-                        links.insert(peer, (conn, preferred));
-                        true
-                    } else {
-                        conn.close(0u32.into(), b"duplicate");
-                        false
                     }
                 }
-                _ => {
-                    links.insert(peer, (conn, preferred));
-                    true
-                }
             }
+            linked
         };
+        if matches!(linked, Linked::Replaced | Linked::Online) {
+            self.linked.notify_waiters();
+        }
         // No `last_seen_ms` here: it shows only while offline, and leaving it
         // spares a disk write on every connect (see `change`).
         let _ = self.update(&ContactId(peer.to_string()), |c| {
@@ -520,7 +551,7 @@ impl Contacts {
                 c.own_name = name;
             }
         });
-        kept
+        linked
     }
 
     /// Marks a contact offline when its current link closes.
@@ -612,10 +643,45 @@ fn same_on_disk(old: &[Contact], new: &mut [Contact]) -> bool {
         })
 }
 
-/// Between two live links to one contact: keep the new one unless the old one
-/// is the preferred kind and the new one isn't.
-fn keep_new(new_preferred: bool, old_preferred: bool) -> bool {
-    new_preferred >= old_preferred
+/// The link a contact had when a new one came.
+#[derive(Clone, Copy)]
+struct OldLink {
+    /// It is the new one: a new Hello on the live link.
+    same: bool,
+    live: bool,
+    /// The peer closed it as the losing one of a crossed dial.
+    duplicate: bool,
+    preferred: bool,
+}
+
+/// What a new link does to a contact's presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Linked {
+    /// A new Hello on the live link (a changed name or photo): kept as is.
+    Same,
+    /// The new link loses to the live one and closes.
+    Lost,
+    /// It replaces a link of the same online stretch (a crossed dial, a
+    /// reconnect from the same side): no greeting, the first one stands.
+    Replaced,
+    /// The contact came online: greet it.
+    Online,
+}
+
+/// What a new link (`preferred` if the lower device id dialed it) does beside
+/// `old`, the link kept so far.
+fn link_outcome(old: Option<OldLink>, preferred: bool) -> Linked {
+    match old {
+        Some(old) if old.same => Linked::Same,
+        // A newer link of the same kind (a reconnect from the same side)
+        // replaces the old one; only the other side's simultaneous dial, not
+        // preferred where the old one is, loses.
+        Some(old) if old.live && preferred >= old.preferred => Linked::Replaced,
+        Some(old) if old.live => Linked::Lost,
+        // Lost to this very link on the peer's side: still the same stretch.
+        Some(old) if old.duplicate => Linked::Replaced,
+        _ => Linked::Online,
+    }
 }
 
 /// A name with something visible in it, after [`text::clean_name`].
@@ -687,7 +753,7 @@ impl Inner {
     ) {
         let lower_dialed = dialed == (self.node.endpoint.id().as_bytes() < peer.as_bytes());
         let before = (self.contacts.by_peer(peer)).map(|c| (c.holds, c.own_name));
-        let kept = self
+        let linked = self
             .contacts
             .connected(peer, conn.clone(), profile, lower_dialed);
         // My device switched holding on or off, or was renamed: contacts
@@ -700,7 +766,7 @@ impl Inner {
         {
             self.share_with_contacts();
         }
-        if !kept {
+        if matches!(linked, Linked::Same | Linked::Lost) {
             return;
         }
         if let Some(sent) = sent {
@@ -710,7 +776,11 @@ impl Inner {
         if dialed {
             n0_future::task::spawn(crate::control::serve(inner.clone(), conn.clone()));
         }
-        if let Some(contact) = self.contacts.by_peer(peer) {
+        // Once per online stretch: a crossed dial's second link would greet
+        // twice, and a call on the first goes again on it (`Inner::on_link`).
+        if linked == Linked::Online
+            && let Some(contact) = self.contacts.by_peer(peer)
+        {
             self.greet_with_group(&contact);
         }
         let endpoint = self.node.endpoint.clone();
@@ -735,12 +805,17 @@ impl Inner {
         });
         n0_future::task::spawn(async move {
             conn.closed().await;
-            if let Some(inner) = inner.upgrade() {
-                inner.contacts.disconnected(peer, &conn);
+            // Lost to a crossed dial: the link that won is on its way, so the
+            // contact stays online until it comes or `RELINK_WAIT` ends.
+            if closed_as_duplicate(&conn) {
                 // Its redial may still count as out right now: once more soon.
-                if closed_as_duplicate(&conn) {
+                if let Some(inner) = inner.upgrade() {
                     inner.contacts.redial_soon();
                 }
+                sleep(RELINK_WAIT).await;
+            }
+            if let Some(inner) = inner.upgrade() {
+                inner.contacts.disconnected(peer, &conn);
             }
         });
     }
@@ -986,6 +1061,59 @@ mod tests {
         iroh::SecretKey::generate().public()
     }
 
+    const OLD: OldLink = OldLink {
+        same: false,
+        live: true,
+        duplicate: false,
+        preferred: true,
+    };
+
+    /// Of two live links to one contact, both sides keep the one the lower
+    /// device id dialed; a newer link of the same kind replaces the old one.
+    #[test]
+    fn a_crossed_dial_keeps_the_preferred_link() {
+        let plain = OldLink {
+            preferred: false,
+            ..OLD
+        };
+        assert_eq!(link_outcome(Some(OLD), false), Linked::Lost, "crossed dial");
+        assert_eq!(link_outcome(Some(OLD), true), Linked::Replaced, "reconnect");
+        assert_eq!(
+            link_outcome(Some(plain), true),
+            Linked::Replaced,
+            "preferred"
+        );
+        assert_eq!(
+            link_outcome(Some(plain), false),
+            Linked::Replaced,
+            "reconnect"
+        );
+        let same = OldLink { same: true, ..OLD };
+        assert_eq!(link_outcome(Some(same), true), Linked::Same);
+    }
+
+    /// Only a contact coming online is greeted: a link replacing one of the
+    /// same online stretch, even one the peer already closed as the loser of
+    /// a crossed dial, is not (#515).
+    #[test]
+    fn a_contact_is_greeted_once_per_online_stretch() {
+        let greets = |old, preferred| link_outcome(old, preferred) == Linked::Online;
+        assert!(greets(None, false));
+        let ended = OldLink { live: false, ..OLD };
+        assert!(
+            greets(Some(ended), false),
+            "a link that dropped: back online"
+        );
+        let lost = OldLink {
+            live: false,
+            duplicate: true,
+            ..OLD
+        };
+        assert!(!greets(Some(lost), false));
+        assert!(!greets(Some(OLD), true), "replaces a live link");
+        assert!(!greets(Some(OLD), false), "loses to a live link");
+    }
+
     /// A dial still out on the old network when it changes can't make the
     /// contact wait out a backoff, and doesn't hold up a fresh dial.
     #[test]
@@ -1183,16 +1311,5 @@ mod tests {
         c.forget(&id).unwrap();
         assert!(c.list().is_empty());
         assert!(c.forget(&id).is_err());
-    }
-
-    #[test]
-    fn a_reconnect_replaces_the_old_link_but_a_crossed_dial_loses() {
-        assert!(keep_new(true, true), "same side reconnected");
-        assert!(keep_new(false, false), "same side reconnected");
-        assert!(keep_new(true, false), "the preferred link wins");
-        assert!(
-            !keep_new(false, true),
-            "the other side's crossed dial loses"
-        );
     }
 }

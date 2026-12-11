@@ -28,7 +28,6 @@ import {
 import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { FaceStudio } from '@/components/sections/FaceStudio'
-import { FILES_GONE } from '@/components/sections/HandToHolder'
 import { HistoryList } from '@/components/sections/HistoryList'
 import { HoldingForOthers } from '@/components/sections/HoldingForOthers'
 import {
@@ -179,6 +178,7 @@ const heldSend: OutboxEntry = {
 	dropFolder: null,
 	alongside: null,
 	wake: 'none',
+	filesGone: false,
 }
 const sendItem = (name: string) => ({
 	name,
@@ -219,7 +219,7 @@ const waitingSample: OutboxEntry[] = [
 		},
 	},
 	waitingSend('invoice', 'Omar', { kind: 'stale' }),
-	waitingSend('trip', 'Lina', { kind: 'stale' }, { note: FILES_GONE }),
+	waitingSend('trip', 'Lina', { kind: 'stale' }, { filesGone: true }),
 	waitingSend('beside', 'Omar', { kind: 'queued' }, { alongside: 't1' }),
 ]
 const waitingClient = {

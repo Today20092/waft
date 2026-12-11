@@ -1,13 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FILES_GONE, waitingStatus } from '@/components/sections/HandToHolder'
 import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
 import type { CoreEvent, Route, TransferStatus } from '@/core/types'
 import { t } from '@/i18n'
+import { waitingStatus } from '@/lib/send-lifecycle'
 import { SendPage } from './send'
 
 // The installed app; a browser always goes through the relay.
@@ -551,9 +551,11 @@ describe('the Sending screen', () => {
 		const send = await queued()
 		send.emit({
 			kind: 'outbox',
-			data: [{ ...entry, state: { kind: 'stale' }, note: FILES_GONE }],
+			data: [{ ...entry, state: { kind: 'stale' }, filesGone: true }],
 		} as unknown as CoreEvent)
-		expect(text(new RegExp(`^${FILES_GONE}$`))).not.toBeNull()
+		expect(
+			text(/^The file was moved or deleted, so this can.t be sent again$/)
+		).not.toBeNull()
 	})
 
 	it('cancels an offline send still copying to a holder, Outbox entry and all', async () => {

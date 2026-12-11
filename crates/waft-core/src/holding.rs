@@ -21,6 +21,7 @@ use n0_future::time::Instant;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::contacts::{ContactId, ContactKind};
+use crate::control::Dial;
 use crate::error::{CoreError, Result};
 use crate::event::CoreEvent;
 use crate::held::{self, HeldFor, HeldSend, Which};
@@ -57,10 +58,10 @@ const WAKE_FOLLOW_UPS: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(30),
 ];
-/// How long a held offer whose link closed under it is tried again, and how
-/// often.
-pub(crate) const RELINK_WAIT: Duration = Duration::from_secs(2);
-pub(crate) const RELINK_PAUSE: Duration = Duration::from_millis(100);
+/// How long a held offer retried on the link kept after a crossed dial goes
+/// again while the device still answers "busy" (#465), and how often.
+const RELINK_WAIT: Duration = Duration::from_secs(2);
+const RELINK_PAUSE: Duration = Duration::from_millis(100);
 /// How long a phone stays awake after a push wake (ADR 0016).
 const WAKE_AWAKE: Duration = Duration::from_secs(120);
 /// The holder's first wake of a held send's device, a minute after it took
@@ -354,46 +355,51 @@ impl Inner {
                 }
                 let instead = (device != held.for_device).then(|| held.for_device.clone());
                 let other = instead.is_some();
-                let mut why = None;
-                let link = || self.contacts.link(peer).map(|c| c.stable_id());
-                // Set when the link an offer rode closed under it: two devices
-                // that dial each other as one comes back keep one link and
-                // close the other (#465). The offer then goes again for a
-                // moment, on the link kept, until the device has let go of the
-                // first ("busy"), rather than after the holding backoff.
-                let mut relink_until = None;
-                loop {
-                    let (before, withdraw) = (link(), self.withdraw_when(&held, other && !back));
-                    ended = self
-                        .offer_held(
-                            peer,
-                            root,
-                            held.size,
-                            header.clone(),
-                            &held.for_device,
-                            instead.clone(),
-                            async {
-                                let w = withdraw.await;
-                                why = Some(w);
-                                w
-                            },
-                        )
-                        .await;
-                    if ended.is_ok() || why.is_some() {
-                        break;
-                    }
-                    if relink_until.is_none() && before.is_some() && link() != before {
-                        relink_until = Some(Instant::now() + RELINK_WAIT);
-                    }
-                    if relink_until.is_none_or(|until| Instant::now() >= until) {
-                        break;
-                    }
-                    n0_future::time::sleep(RELINK_PAUSE).await;
-                    // Gone, not relinked: no dial to a device that left.
-                    if link().is_none() {
-                        break;
-                    }
-                }
+                let why = Mutex::new(None);
+                let (mut relinked, held, header, instead) = (false, &held, &header, &instead);
+                // Two devices that dial each other as one comes back keep one
+                // link and close the other: an offer on that one goes again on
+                // the link kept, not after the holding backoff (#465). There
+                // the device answers "busy" until it lets go of the first offer.
+                ended = self
+                    .on_link(peer, Dial::Quick, |conn| {
+                        let (why, again) = (&why, std::mem::replace(&mut relinked, true));
+                        async move {
+                            let until = Instant::now() + RELINK_WAIT;
+                            loop {
+                                // Delivered, cancelled or its target back: not offered again.
+                                if lock(why).is_some() {
+                                    return Err(CoreError::network("offer withdrawn"));
+                                }
+                                let withdraw = self.withdraw_when(held, other && !back);
+                                let offered = self
+                                    .offer_held(
+                                        conn.clone(),
+                                        root,
+                                        held.size,
+                                        header.clone(),
+                                        &held.for_device,
+                                        instead.clone(),
+                                        async move {
+                                            let w = withdraw.await;
+                                            *lock(why) = Some(w);
+                                            w
+                                        },
+                                    )
+                                    .await;
+                                if offered.is_ok()
+                                    || !again
+                                    || conn.close_reason().is_some()
+                                    || Instant::now() >= until
+                                {
+                                    return offered;
+                                }
+                                n0_future::time::sleep(RELINK_PAUSE).await;
+                            }
+                        }
+                    })
+                    .await;
+                let why = *lock(&why);
                 match why {
                     Some(Withdrawn::Delivered | Withdrawn::Cancelled) => return false,
                     // Once only: a target online that can't take it doesn't loop.
@@ -461,14 +467,6 @@ impl Inner {
         }
     }
 
-    /// Sends one request and reads its one reply.
-    pub(crate) async fn ask(&self, peer: EndpointId, request: &Request) -> Result<Reply> {
-        let conn = self.held_dial(peer).await?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
-        wire::write(&mut send, request).await?;
-        wire::read(&mut recv).await
-    }
-
     /// Hands `held`, kept only here, to `to`, another own holder, which pulls
     /// it from here (#322). The sender hears of the copy on its next contact.
     pub(crate) async fn copy_to_holder(&self, held: &HeldSend, to: EndpointId) -> Result<HandOff> {
@@ -516,7 +514,7 @@ impl Inner {
             // A refusal while the send is still held here may be the sender
             // not done recording its own hand-off: told again. Once it ended,
             // a refusal is final, so its end notice can go.
-            Ok(peer) => match self.ask(peer, &request).await {
+            Ok(peer) => match self.call(peer, Dial::Quick, &request).await {
                 Ok(Reply::Done | Reply::Unsupported) => true,
                 Ok(_) => (self.held.header(&notice.root, &notice.for_device)).is_none(),
                 Err(_) => false,
@@ -550,7 +548,7 @@ impl Inner {
         };
         // A peer that can't read it never will: told, as far as it can be.
         let heard = matches!(
-            self.ask(peer, &request).await,
+            self.call(peer, Dial::Quick, &request).await,
             Ok(Reply::Done | Reply::Unsupported)
         );
         if heard {

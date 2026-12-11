@@ -302,6 +302,8 @@ export const en = {
 	'outboxScreen.discardSending': 'It is sending now. Discard stops it.',
 	'outboxScreen.discardCopying':
 		"{name} hasn't got it yet. Discard stops copying it to {holder}.",
+	'outboxScreen.filesGone':
+		"The file was moved or deleted, so this can't be sent again",
 	'outboxScreen.discardGone':
 		'Discard it, then send the files again from where they are now.',
 	'outboxScreen.held': 'Held on {holder}: delivers when {name} is online',
