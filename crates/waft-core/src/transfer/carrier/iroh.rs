@@ -26,9 +26,10 @@ use tokio::sync::watch;
 use super::{End, Ended, Race, Reporter, Step, cancelled};
 use crate::ContactId;
 use crate::Inner;
+use crate::control::Dial;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
-use crate::net::{self, BlobDial, CONTROL_ALPN};
+use crate::net::{self, BlobDial};
 use crate::platform::FileSink;
 use crate::text::safe_relative_path;
 use crate::transfer::kept::Keeping;
@@ -99,7 +100,7 @@ impl Inner {
                 "couldn't connect to the device",
             )));
         }
-        let conn = self.control_conn(peer).await.map_err(End::Unreachable)?;
+        let conn = (self.control_link(peer, Dial::Standard).await).map_err(End::Unreachable)?;
         // Taken while this device was being reached: it is never asked.
         if decided() {
             return Err(End::Cancelled);
@@ -308,20 +309,6 @@ impl Inner {
                 }
             }
         }
-    }
-
-    /// The live presence connection to `peer`, or a new one.
-    pub(crate) async fn control_conn(&self, peer: EndpointId) -> Result<Connection> {
-        if let Some(conn) = self.contacts.link(peer) {
-            return Ok(conn);
-        }
-        timeout(
-            CONNECT_TIMEOUT,
-            self.node.endpoint.connect(peer, CONTROL_ALPN),
-        )
-        .await
-        .map_err(|_| CoreError::network("the device didn't answer"))?
-        .map_err(|_| CoreError::network("couldn't connect to the device"))
     }
 
     /// Reports each new route `dial` takes until the returned handle drops.
@@ -1014,9 +1001,6 @@ pub(crate) struct HoldAsk {
     pub(crate) standby: bool,
 }
 
-/// How long a holder tries to reach a device it isn't sure is online. Short,
-/// so a try stuck on an old address doesn't delay the next one.
-const HELD_DIAL: Duration = Duration::from_secs(10);
 /// How long a sender waits for a holder to take or refuse a hold request; it
 /// answers at once, so a longer wait is a stalled connection (#164).
 const HOLD_ANSWER: Duration = if cfg!(test) {
@@ -1027,13 +1011,6 @@ const HOLD_ANSWER: Duration = if cfg!(test) {
 
 /// Holding (ADR 0013): the three legs a held send travels.
 impl Inner {
-    /// [`Self::control_conn`] with [`HELD_DIAL`]'s limit.
-    pub(crate) async fn held_dial(&self, peer: EndpointId) -> Result<Connection> {
-        timeout(HELD_DIAL, self.control_conn(peer))
-            .await
-            .map_err(|_| CoreError::network("the device didn't answer"))?
-    }
-
     /// Asks `holder` to hold sealed `content` for `for_device`; it pulls the
     /// ciphertext from here while this waits, and `copied` hears how much it
     /// has (newer holders say).
@@ -1050,22 +1027,6 @@ impl Inner {
             .clone()
             .ok_or_else(|| CoreError::invalid("only a sealed send can be held"))?;
         let held = (content.root, content.total, sealed);
-        let link = || self.contacts.link(holder).map(|c| c.stable_id());
-        let before = link();
-        let first = (self.hold_at(holder, held.clone(), for_device, ask.clone(), &copied)).await;
-        // The link it rode closed under it: a holder coming back and this
-        // device dial each other and keep one link (#463). Once more on the
-        // link kept, as a holder's own offer does (#465), not after the wait.
-        if first.is_ok() || before.is_none() || link() == before {
-            return first;
-        }
-        let until = Instant::now() + crate::holding::RELINK_WAIT;
-        while link().is_none() && Instant::now() < until {
-            n0_future::time::sleep(crate::holding::RELINK_PAUSE).await;
-        }
-        if link().is_none() {
-            return first;
-        }
         self.hold_at(holder, held, for_device, ask, copied).await
     }
 
@@ -1085,11 +1046,33 @@ impl Inner {
         // One not known to be online (the recipient's own) gets the short dial,
         // so the next holder isn't kept waiting (#416).
         let online = (self.contacts.get(&ContactId(holder.to_string()))).is_some_and(|c| c.online);
-        let conn = if online {
-            self.control_conn(holder).await?
-        } else {
-            self.held_dial(holder).await?
-        };
+        let dial = if online { Dial::Standard } else { Dial::Quick };
+        // A holder coming back and this device dial each other and keep one
+        // link: a hold on the other goes again on the link kept (#463).
+        let (sealed, ask, copied) = (&sealed, &ask, &copied);
+        (self.on_link(holder, dial, |conn| async move {
+            self.hold_on(
+                conn,
+                (root, size, sealed.clone()),
+                for_device,
+                ask.clone(),
+                copied,
+            )
+            .await
+        }))
+        .await
+    }
+
+    /// [`Self::hold_at`] on `conn`.
+    async fn hold_on(
+        &self,
+        conn: Connection,
+        (root, size, sealed): (Hash, u64, crate::seal::Sealed),
+        for_device: EndpointId,
+        ask: HoldAsk,
+        copied: impl Fn(u64),
+    ) -> Result<HandOff> {
+        let holder = conn.remote_id();
         let (mut send, mut recv) = timeout(HOLD_ANSWER, conn.open_bi())
             .await
             .map_err(|_| CoreError::network("the holder didn't answer"))?
@@ -1179,7 +1162,7 @@ impl Inner {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn offer_held(
         &self,
-        peer: EndpointId,
+        conn: Connection,
         root: Hash,
         size: u64,
         header: crate::seal::Sealed,
@@ -1187,10 +1170,10 @@ impl Inner {
         for_device: Option<String>,
         withdraw: impl Future<Output = Withdrawn>,
     ) -> Result<(HeldOutcome, Option<wire::Receipt>)> {
+        let peer = conn.remote_id();
         let guests = self.node.guests.clone();
         guests.invite(root, peer);
         let _revoke = Defer(Some(move || guests.revoke(root, peer)));
-        let conn = self.held_dial(peer).await?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
         let offer = Request::Offer(OfferMsg {
             transfer: TransferId::random(),

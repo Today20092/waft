@@ -1,13 +1,93 @@
-//! Accepts `waft/control/1` connections and hands each request to its module.
+//! `waft/control/1`: accepts connections and hands each request to its
+//! module, and makes every outbound call ([`Inner::on_link`]).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
+use iroh::EndpointId;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler};
+use n0_future::time::timeout;
 
 use crate::Inner;
+use crate::error::{CoreError, Result};
+use crate::net::CONTROL_ALPN;
 use crate::wire::{self, HeldOutcome, Reply, Request};
+
+/// How an outbound call reaches a peer with no live presence link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dial {
+    /// Not at all: the call needs the contact online.
+    Live,
+    /// Within [`QUICK_DIAL`]: a device not known to be online, so a try stuck
+    /// on an old address doesn't hold up the next one.
+    Quick,
+    /// Within [`crate::transfer::CONNECT_TIMEOUT`].
+    Standard,
+}
+
+/// [`Dial::Quick`]'s limit.
+const QUICK_DIAL: Duration = Duration::from_secs(10);
+
+impl Inner {
+    /// The live presence link to `peer`, or a new connection as `dial` allows.
+    pub(crate) async fn control_link(&self, peer: EndpointId, dial: Dial) -> Result<Connection> {
+        if let Some(conn) = self.contacts.link(peer) {
+            return Ok(conn);
+        }
+        let wait = match dial {
+            Dial::Live => return Err(CoreError::network("offline")),
+            Dial::Quick => QUICK_DIAL,
+            Dial::Standard => crate::transfer::CONNECT_TIMEOUT,
+        };
+        timeout(wait, self.node.endpoint.connect(peer, CONTROL_ALPN))
+            .await
+            .map_err(|_| CoreError::network("the device didn't answer"))?
+            .map_err(|_| CoreError::network("couldn't connect to the device"))
+    }
+
+    /// Runs `call` on a control connection to `peer`. When the link it rode
+    /// closes under it, lost to a crossed dial (both devices dialled at once
+    /// and keep one link), `call` runs once more on the link kept, as soon as
+    /// presence has it (#463, #465).
+    pub(crate) async fn on_link<T, F>(
+        &self,
+        peer: EndpointId,
+        dial: Dial,
+        mut call: impl FnMut(Connection) -> F,
+    ) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        let conn = self.control_link(peer, dial).await?;
+        let first = call(conn.clone()).await;
+        if first.is_ok() || !self.contacts.lost_link(peer, &conn) {
+            return first;
+        }
+        match self.contacts.relink(peer, &conn).await {
+            Some(kept) => call(kept).await,
+            None => first,
+        }
+    }
+
+    /// Sends `request` to `peer` and reads its one reply. An older peer that
+    /// doesn't know the request drops the stream: an error, nothing more.
+    pub(crate) async fn call(
+        &self,
+        peer: EndpointId,
+        dial: Dial,
+        request: &Request,
+    ) -> Result<Reply> {
+        self.on_link(peer, dial, |conn| async move {
+            let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
+            wire::write(&mut send, request).await?;
+            let _ = send.finish();
+            wire::read(&mut recv).await
+        })
+        .await
+    }
+}
 
 /// The most connections open at once from devices that aren't contacts
 /// (#483); contacts and my devices are never turned away.

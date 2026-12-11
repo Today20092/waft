@@ -385,7 +385,7 @@ impl Inner {
         });
         let (inner, to) = (self.clone(), to.clone());
         n0_future::task::spawn(async move {
-            match inner.request(&to, &request).await {
+            match inner.call_contact(&to, &request).await {
                 Ok(Reply::Digested) => {}
                 Ok(Reply::Done) => inner.send_newer(&to, None),
                 Ok(_) => {}

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::contacts::{Contact, ContactId, ContactKind, Contacts};
+use crate::control::Dial;
 use crate::error::{CoreError, Result};
 use crate::history::{now_ms, peer_ms};
 use crate::platform::{Storage, load_json, lock, save_json};
@@ -479,7 +480,7 @@ impl Inner {
                 return;
             }
             if let Ok(Reply::MyDeviceAnswer { confirmed: answer }) =
-                self.request(id, &Request::MyDeviceAsk).await
+                self.call_contact(id, &Request::MyDeviceAsk).await
             {
                 confirmed = answer;
                 break;
@@ -496,18 +497,9 @@ impl Inner {
         }
     }
 
-    /// Sends `request` on the live link and waits for the reply. An older peer
-    /// that doesn't know the request drops the stream: an error, nothing more.
-    pub(crate) async fn request(&self, id: &ContactId, request: &Request) -> Result<Reply> {
-        let peer = net::parse_id(&id.0)?;
-        let conn = self
-            .contacts
-            .link(peer)
-            .ok_or_else(|| CoreError::network("offline"))?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
-        wire::write(&mut send, request).await?;
-        let _ = send.finish();
-        wire::read(&mut recv).await
+    /// [`Inner::call`] to an online contact.
+    pub(crate) async fn call_contact(&self, id: &ContactId, request: &Request) -> Result<Reply> {
+        self.call(net::parse_id(&id.0)?, Dial::Live, request).await
     }
 
     /// Sends in the background; an offline device hears on its next connect.
@@ -530,7 +522,7 @@ impl Inner {
                 if tries > 0 && shared && newer() {
                     return;
                 }
-                match inner.request(&id, &request).await {
+                match inner.call_contact(&id, &request).await {
                     Ok(Reply::Refused) => log::debug!("a device refused a My devices update"),
                     Ok(_) => return,
                     Err(e) => log::debug!("a device missed a My devices update: {e}"),
