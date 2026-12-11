@@ -54,7 +54,7 @@ pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use content::blob_bytes;
 use kept::StreamedReceive;
-use offer_policy::{From, Gate, HeldAnswer};
+use offer_policy::{From, Gate};
 pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};
 pub(crate) use target::Reservations;
@@ -1629,14 +1629,13 @@ impl Inner {
             Some(root) => match self.held_receives.begin(root, &for_device, mine) {
                 Ok(guard) => Some(guard),
                 Err(had) => {
-                    let reply = match offer_policy::held_answer(Some(had)) {
-                        Some(HeldAnswer::AlreadyHere) => {
-                            write_receipt(&mut send, receipt.as_ref()).await;
-                            Reply::Done
-                        }
-                        _ => Reply::Failed {
+                    let reply = if had {
+                        write_receipt(&mut send, receipt.as_ref()).await;
+                        Reply::Done
+                    } else {
+                        Reply::Failed {
                             reason: "busy".into(),
-                        },
+                        }
                     };
                     let _ = wire::write(&mut send, &reply).await;
                     return;

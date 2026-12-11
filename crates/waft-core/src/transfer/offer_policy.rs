@@ -196,23 +196,6 @@ pub(super) fn treat(r: &Rules) -> Treatment {
     }
 }
 
-/// What a held offer hears when this device already has it or is taking it
-/// now (ADR 0013, decision 7), from [`super::held_receive::HeldReceives::begin`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HeldAnswer {
-    /// "Done", with its receipt.
-    AlreadyHere,
-    /// "Not now".
-    Busy,
-}
-
-pub(super) fn held_answer(state: Option<bool>) -> Option<HeldAnswer> {
-    state.map(|had| match had {
-        true => HeldAnswer::AlreadyHere,
-        false => HeldAnswer::Busy,
-    })
-}
-
 /// The contact's own save folder a receive into `sink` checks for: only in
 /// place of the normal one, never over the place a Drop folder chose.
 pub(super) fn contact_folder<'a>(
@@ -593,12 +576,5 @@ mod tests {
         // My device's sends skip the question, even with an unapproved folder.
         let mine = treat(&with(Some(ContactKind::MyDevice), DropFolder::Unapproved));
         assert_eq!(mine, Treatment::Auto);
-    }
-
-    #[test]
-    fn a_held_send_already_here_or_coming() {
-        assert_eq!(held_answer(None), None);
-        assert_eq!(held_answer(Some(true)), Some(HeldAnswer::AlreadyHere));
-        assert_eq!(held_answer(Some(false)), Some(HeldAnswer::Busy));
     }
 }
