@@ -28,6 +28,9 @@ use crate::transfer::{
 use crate::wire::{HeldOutcome, Receipt, Request};
 use crate::{Inner, my_devices, net};
 
+mod plan;
+mod settle;
+
 const KEY: &str = "outbox";
 const CANCELS_KEY: &str = "outbox-cancels";
 const STALE_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -911,98 +914,53 @@ impl Inner {
         outcome: HeldOutcome,
         receipt: Option<Receipt>,
     ) -> bool {
-        // Only the recipient's signed receipt proves delivery (#321). An older
-        // recipient signs none, and an older holder (v0.10.0) asks for none,
-        // so their word stands, marked as such (#443); otherwise a holder's
-        // word alone only says its copy is gone.
         let to = self.contacts.get(&ContactId(for_device.to_owned()));
-        let proven =
-            (receipt.as_ref()).is_some_and(|r| self.signed_by_recipient(r, root, to.as_ref()));
+        let recipient: Vec<String> = (to.iter())
+            .flat_map(|to| {
+                let others = self.other_devices(to).into_iter().map(|d| d.to_string());
+                std::iter::once(to.id.0.clone()).chain(others)
+            })
+            .collect();
         let older_holder = (self.contacts.get(&ContactId(holder.to_owned())))
             .is_some_and(|c| !c.supports_receipts());
-        let mut unverified = false;
-        let outcome = match outcome {
-            HeldOutcome::Delivered if proven => {
-                // It may have closed on an older holder's word already.
-                self.history.verify(root);
-                outcome
-            }
-            HeldOutcome::Delivered
-                if !older_holder && to.as_ref().is_some_and(Contact::supports_receipts) =>
-            {
-                HeldOutcome::Removed
-            }
-            HeldOutcome::Delivered => {
-                unverified = true;
-                outcome
-            }
-            other => other,
-        };
-        // Straight from the recipient: it settles the entry whichever holder
-        // keeps it, and is never told again.
-        let direct = proven && receipt.as_ref().is_some_and(|r| r.by.to_string() == holder);
-        // Cancelled here: it ended at the holder before the cancel arrived.
-        if let Some(cancel) = self.outbox.take_cancel(holder, root, for_device) {
-            if matches!(outcome, HeldOutcome::Delivered)
-                && let Some(entry) = cancel.entry
-            {
-                self.delivered_before_cancel(&entry, unverified.then_some(root));
-            }
-            return true;
-        }
         let entries = self.outbox.list();
-        let ours = || entries.iter().filter(|e| e.contact.0 == for_device);
-        let held =
-            ours().any(|e| matches!(&e.state, OutboxState::Held { root: r, .. } if r == root));
-        let listed = ours().any(|e| {
-            matches!(&e.state, OutboxState::Held { root: r, holder: h, copies, .. }
-                if r == root && (h.0 == holder || copies.iter().any(|c| c.holder.0 == holder)))
-        });
-        // A copy another holder made that this device hasn't heard of yet
-        // (#322): told again once that holder says, so its end isn't lost.
-        // The recipient's own receipt is no holder's word: it settles now.
-        if held && !listed && !direct {
-            return false;
-        }
-        let handing_over = ours().any(|e| {
-            matches!(
-                e.state,
-                OutboxState::Queued | OutboxState::Delivering { .. }
-            )
-        });
-        // shortcut: a notice for a cancelled send is told again while another
-        // send to the same device waits; harmless, it settles nothing.
-        if !held && handing_over && !direct {
-            return false;
-        }
-        let keeper = entries.iter().find_map(|e| match &e.state {
-            OutboxState::Held {
-                holder: h, root: r, ..
-            } if r == root && e.contact.0 == for_device => Some(h.0.clone()),
-            _ => None,
-        });
-        let holder = keeper
-            .filter(|_| direct)
-            .unwrap_or_else(|| holder.to_owned());
-        let last = outcome.is_last();
-        // The last copy gone undelivered: it waits here again, to be held
-        // again or sent direct (#321).
-        let requeue = match outcome {
-            HeldOutcome::Expired => Some("The held copy expired, so it waits here again"),
-            HeldOutcome::Removed => Some("The holder no longer has it, so it waits here again"),
-            _ => None,
+        let word = settle::Word {
+            holder,
+            root,
+            for_device,
+            outcome,
+            receipt: receipt.as_ref(),
         };
-        let outcome = match outcome {
-            HeldOutcome::Delivered => TransferOutcome::Completed,
-            HeldOutcome::Declined => TransferOutcome::Declined,
-            // Not a "no": the recipient's Waft can't open what an older one sealed.
-            HeldOutcome::Outdated => TransferOutcome::Failed {
-                error: CoreError::invalid(
-                    "it was sealed by an older version of Waft: update Waft on your devices and send it again",
-                ),
-            },
-            HeldOutcome::Expired => TransferOutcome::HeldExpired,
-            HeldOutcome::Removed => TransferOutcome::HeldRemoved,
+        let known = settle::Known {
+            entries: &entries,
+            recipient: &recipient,
+            recipient_signs: to.as_ref().is_some_and(Contact::supports_receipts),
+            older_holder,
+            cancel: self.outbox.take_cancel(holder, root, for_device),
+        };
+        let (verify, settled) = settle::decide(&word, known);
+        if verify {
+            // It may have closed on an older holder's word already.
+            self.history.verify(root);
+        }
+        let (holder, last, requeue, outcome, unverified) = match settled {
+            settle::Settle::Later => return false,
+            settle::Settle::Cancelled {
+                delivered,
+                unverified,
+            } => {
+                if let Some(entry) = delivered {
+                    self.delivered_before_cancel(&entry, unverified.then_some(root));
+                }
+                return true;
+            }
+            settle::Settle::Close {
+                holder,
+                last,
+                requeue,
+                outcome,
+                unverified,
+            } => (holder, last, requeue, outcome, unverified),
         };
         let requeue = requeue.map(str::to_owned);
         self.outbox
@@ -1019,20 +977,6 @@ impl Inner {
         // An entry back in the queue is looked at now.
         self.outbox.wake.notify_one();
         true
-    }
-
-    /// Whether `receipt` for `root` is signed by the device it was for, or by
-    /// another of the recipient's that may collect it (decision 8), but never
-    /// by a device holding a copy: a holder only passes a receipt on.
-    fn signed_by_recipient(&self, receipt: &Receipt, root: &str, to: Option<&Contact>) -> bool {
-        let Some(to) = to else { return false };
-        let by = receipt.by.to_string();
-        let holds_it = self.outbox.list().iter().any(|e| {
-            matches!(&e.state, OutboxState::Held { holder, root: r, copies, .. }
-                if r == root && (holder.0 == by || copies.iter().any(|c| c.holder.0 == by)))
-        });
-        let theirs = by == to.id.0 || self.other_devices(to).contains(&receipt.by);
-        theirs && !holds_it && receipt.checks_out(root, &to.id.0)
     }
 
     /// Cancels an entry in any state: stops its running delivery, or asks
@@ -1216,15 +1160,10 @@ impl Inner {
         entry: &OutboxEntry,
         target: ContactId,
         content: Result<Arc<Content>>,
-        backoff: &mut Backoff,
-        deliveries: &mut HashMap<TransferId, OutboxId>,
-        waited: &mut HashSet<OutboxId>,
-    ) {
-        let now = Instant::now();
+    ) -> plan::Sent {
         // Gone files made it stale; any other failure backs off.
         let Ok(content) = content else {
-            backoff.failed(&entry.id, now);
-            return;
+            return plan::Sent::Failed;
         };
         // The read can take minutes: a Cancel or a Drop folder pause during
         // it wins (#353).
@@ -1232,8 +1171,7 @@ impl Inner {
             && !(entry.drop_folder.as_deref()).is_some_and(|id| self.drop_folders.is_stopped(id));
         if !still_due {
             // Not a failed try: a resumed folder sends without a wait.
-            backoff.forget(&entry.id);
-            return;
+            return plan::Sent::NotDue;
         }
         let to = vec![Recipient::Contact { id: target }];
         match self.send_imported(
@@ -1243,15 +1181,17 @@ impl Inner {
             crate::transfer::IfUnreachable::Retry,
         ) {
             Ok(transfer) => {
-                deliveries.insert(transfer.clone(), entry.id.clone());
-                (self.outbox).set_state(&entry.id, OutboxState::Delivering { transfer });
+                let delivering = OutboxState::Delivering {
+                    transfer: transfer.clone(),
+                };
+                self.outbox.set_state(&entry.id, delivering);
                 // It went direct: a note about holding is stale.
-                waited.remove(&entry.id);
                 if entry.note.is_some() {
                     self.outbox.set_note(&entry.id, None);
                 }
+                plan::Sent::Started(transfer)
             }
-            Err(_) => backoff.failed(&entry.id, now),
+            Err(_) => plan::Sent::Failed,
         }
     }
 
@@ -1701,50 +1641,15 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         return;
     };
     let mut tick = n0_future::time::interval(retry_tick);
-    // Which outbox entry each running delivery belongs to.
-    let mut deliveries: HashMap<TransferId, OutboxId> = HashMap::new();
     let cache: Arc<Cache> = Arc::default();
-    let mut backoff = Backoff::default();
-    // When each entry may be offered to holders again, and the hand-offs running.
-    let holds = Arc::new(Mutex::new(Backoff::new(hold_retry, hold_retry)));
-    let holding: Arc<Mutex<HashSet<OutboxId>>> = Arc::default();
-    // Bumped on each new holder: a hand-off begun before it starts no wait (#463).
-    let holder_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    // When each offline Contact with queued or held entries may be woken again.
-    let mut wakes: Backoff<ContactId> = Backoff::default();
-    // When each of them was first woken since it was last online.
-    let mut woken: HashMap<ContactId, Instant> = HashMap::new();
-    // Entries whose hand-off waited for a wake, and Contacts such a wait didn't
-    // bring online since they were last online: their sends skip the wait.
-    let mut waited: HashSet<OutboxId> = HashSet::new();
-    let mut unwoken: HashSet<ContactId> = HashSet::new();
-    // Entries whose first hand-off try ended: until then the app stays awake.
-    let tried: Arc<Mutex<HashSet<OutboxId>>> = Arc::default();
-    // Entries whose contact came back while a delivery was running: that
-    // delivery may fail on the old connection, and the return still counts.
-    let mut returned: HashSet<OutboxId> = HashSet::new();
-    // When queued entries were last looked at: a wait ending later needs a look.
-    let mut looked = Instant::now();
-    // Who was online then, to tell who has come back since.
-    let mut online: Vec<ContactId> = Vec::new();
-    // Who could hold a send then: whether right away, and whether online
-    // (`false`: only listed by a contact as its own holder).
-    let mut holders: Vec<(ContactId, bool, bool)> = Vec::new();
+    // Shared with the hand-offs, which report their end to it.
+    let planner = Arc::new(Mutex::new(plan::Planner::new(hold_retry, Instant::now())));
     // Imports for direct sends run beside the loop, one per entry, so reading a
     // big send never holds up the others (#416); each comes back here.
     let (imported_tx, mut imported_rx) =
         tokio::sync::mpsc::unbounded_channel::<(OutboxEntry, ContactId, Result<Arc<Content>>)>();
-    let mut importing: HashSet<OutboxId> = HashSet::new();
     loop {
-        let no_answer = (woken.values().map(|at| *at + WAKE_WAIT)).filter(|t| *t > looked);
-        let retry = [
-            backoff.next_after(looked),
-            lock(&holds).next_after(looked),
-            no_answer.min(),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
+        let retry = lock(&planner).next();
         let (event, lagged) = tokio::select! {
             event = rx.recv() => match event {
                 Ok(event) => (Some(event), false),
@@ -1753,11 +1658,11 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
             },
             _ = tick.tick() => (None, false),
             () = wake.notified() => (None, false),
-            () = sleep_until(retry.unwrap_or(looked)), if retry.is_some() => (None, false),
+            () = sleep_until(retry.unwrap_or_else(Instant::now)), if retry.is_some() => (None, false),
             Some((entry, target, content)) = imported_rx.recv() => {
                 let Some(this) = inner.upgrade() else { return };
-                importing.remove(&entry.id);
-                this.send_queued(&entry, target, content, &mut backoff, &mut deliveries, &mut waited);
+                let sent = this.send_queued(&entry, target, content);
+                lock(&planner).sent(&entry.id, sent, Instant::now());
                 continue;
             }
         };
@@ -1776,32 +1681,29 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
             }
         }
         // A failed delivery whose contact returned meanwhile is looked at now.
-        let mut early = false;
+        // Bound first: a guard in an `if let` lives through its block.
+        let ours = match &event {
+            Some(CoreEvent::Transfer(event)) => lock(&planner).delivery(&event.id),
+            _ => None,
+        };
         if let Some(CoreEvent::Transfer(event)) = &event
-            && let Some(entry) = deliveries.get(&event.id).cloned()
+            && let Some(entry) = ours
         {
+            let mut early = false;
             if let TransferChange::Finished { outcome } = &event.change {
-                deliveries.remove(&event.id);
                 this.outbox.finished(&event.id, outcome);
-                if *outcome == TransferOutcome::Completed {
-                    backoff.forget(&entry);
-                    returned.remove(&entry);
-                } else {
-                    backoff.failed(&entry, now);
-                    // Out of reach now: a holder may take it at once.
-                    early = returned.contains(&entry) || this.outbox.unreachable(&entry);
-                }
+                let completed = *outcome == TransferOutcome::Completed;
+                let unreachable = this.outbox.unreachable(&entry);
+                early = lock(&planner).finished(&event.id, completed, unreachable, now);
             }
             if !early {
                 continue;
             }
-        }
-        // A resumed Drop folder's entries go now too.
-        let look = matches!(
+        } else if !matches!(
+            // A resumed Drop folder's entries go now too.
             event,
             None | Some(CoreEvent::Contacts(_) | CoreEvent::DropFolders(_))
-        );
-        if !early && !look {
+        ) {
             continue;
         }
         this.tell_cancels();
@@ -1809,26 +1711,18 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         // lagging, or not started by it) and that no longer runs: History has
         // its outcome if it finished; otherwise it goes back to the queue.
         for entry in this.outbox.list() {
-            if let OutboxState::Delivering { transfer } = &entry.state
-                && (lagged || !deliveries.contains_key(transfer))
-                && !this.transfers.is_running(transfer)
-            {
-                deliveries.remove(transfer);
+            let OutboxState::Delivering { transfer } = &entry.state else {
+                continue;
+            };
+            let unseen = lagged || !lock(&planner).tracks(transfer);
+            if unseen && !this.transfers.is_running(transfer) {
                 let outcome = this.history.get(transfer).map(|h| h.outcome);
-                match outcome {
-                    Some(outcome) => {
-                        this.outbox.finished(transfer, &outcome);
-                        if outcome == TransferOutcome::Completed {
-                            backoff.forget(&entry.id);
-                        } else {
-                            backoff.failed(&entry.id, now);
-                        }
-                    }
-                    None => {
-                        this.outbox.set_state(&entry.id, OutboxState::Queued);
-                        backoff.failed(&entry.id, now);
-                    }
+                match &outcome {
+                    Some(outcome) => this.outbox.finished(transfer, outcome),
+                    None => this.outbox.set_state(&entry.id, OutboxState::Queued),
                 }
+                let completed = outcome == Some(TransferOutcome::Completed);
+                lock(&planner).ended_unseen(transfer, &entry.id, completed, now);
             }
         }
         // Offers waiting for their answer whose "waiting" this loop didn't
@@ -1868,141 +1762,38 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
                 this.end_alongside(entry, answered);
             }
         }
-        looked = now;
+        this.usage.count_stale(this.outbox.mark_stale());
         let entries = this.outbox.list();
         lock(&cache).retain(|id, _| {
             entries
                 .iter()
                 .any(|e| &e.id == id && !matches!(e.state, OutboxState::Held { .. }))
         });
-        backoff.retain(|id| entries.iter().any(|e| &e.id == id));
-        lock(&holds).retain(|id| entries.iter().any(|e| &e.id == id));
-        returned.retain(|id| entries.iter().any(|e| &e.id == id));
-        waited.retain(|id| entries.iter().any(|e| &e.id == id));
-        lock(&tried).retain(|id| entries.iter().any(|e| &e.id == id));
-        let contacts = this.contacts.list().into_iter();
-        let online_now = contacts.filter(|c| c.online && !c.blocked).map(|c| c.id);
-        let online_before = std::mem::replace(&mut online, online_now.collect());
-        for entry in &entries {
-            let back = online.contains(&entry.contact) && !online_before.contains(&entry.contact);
-            if back && matches!(entry.state, OutboxState::Delivering { .. }) {
-                returned.insert(entry.id.clone());
-            }
-        }
-        unwoken.retain(|c| !online.contains(c));
-        // An offline Contact that gave a push ID is woken (ADR 0016): at once,
-        // then once per Outbox backoff window; online again starts over. A
-        // held send keeps waking it too, whatever its holder does.
-        let waiting = |c: &ContactId| {
-            !online.contains(c)
-                && (entries.iter()).any(|e| {
-                    &e.contact == c
-                        && matches!(
-                            e.state,
-                            OutboxState::Queued
-                                | OutboxState::Copying { .. }
-                                | OutboxState::Held { .. }
-                        )
-                })
-        };
-        // Every offline device of the person that can be woken, not only the
-        // one the send names (#435); none where this device sends no wakes.
         let contacts = this.contacts.list();
         let can_wake = this.platform.can_wake();
-        let pushable = |id: &ContactId| {
-            (contacts.iter()).any(|c| &c.id == id && c.push_id.is_some() && !c.blocked)
-        };
-        let wake_reach: HashMap<ContactId, Vec<ContactId>> = (contacts.iter())
-            .filter(|c| can_wake && waiting(&c.id))
-            .map(|c| {
-                let reach = my_devices::person_reach(&contacts, c).into_iter();
-                let devices = reach.filter(|d| !online.contains(d) && pushable(d));
-                (c.id.clone(), devices.collect::<Vec<_>>())
-            })
-            .filter(|(_, devices)| !devices.is_empty())
-            .collect();
-        let wanted = |c: &ContactId| wake_reach.values().any(|d| d.contains(c));
-        wakes.retain(wanted);
-        woken.retain(|c, _| wanted(c));
-        for contact in &contacts {
-            let Some(push_id) = contact.push_id.clone() else {
-                continue;
-            };
-            if wanted(&contact.id) && wakes.take(&contact.id, now, false) {
-                wakes.failed(&contact.id, now);
-                this.platform.wake(push_id);
-                woken.entry(contact.id.clone()).or_insert(now);
-            }
-        }
-        // What each waiting send's row says about the wake (#399): from the
-        // first of the person's devices woken.
-        for e in &entries {
-            let first = (wake_reach.get(&e.contact))
-                .and_then(|devices| devices.iter().filter_map(|d| woken.get(d)).min());
-            let stage = match first {
-                None => WakeStage::None,
-                Some(at) if now < *at + WAKE_WAIT => WakeStage::Waking,
-                Some(_) => WakeStage::NoAnswer,
-            };
-            if e.wake != stage {
-                this.outbox.set_wake(&e.id, stage);
-            }
-        }
-        // A send to a person goes out once one of their devices is online
-        // (#129), and is asked on each of them (#309). My own devices are
-        // picked on purpose, so theirs stay as named.
-        let reach: HashMap<ContactId, ContactId> = (contacts.iter())
-            .filter_map(|c| {
-                let to = (my_devices::person_reach(&contacts, c).into_iter())
-                    .find(|id| online.contains(id))?;
-                Some((c.id.clone(), to))
+        let mine: Vec<ContactId> = this.my_holders().into_iter().map(|c| c.id).collect();
+        let holdable = (this.outbox.holdable(&contacts).into_iter())
+            .map(|e| {
+                let handed = lock(&this.outbox.hand_now).contains(&e.id);
+                let to = contacts.iter().find(|c| c.id == e.contact);
+                let any_holder = to.is_some_and(|to| {
+                    (this.holders_for(to).iter())
+                        .any(|(h, ..)| !handed || mine.contains(&ContactId(h.to_string())))
+                });
+                plan::Holdable {
+                    unreachable: this.outbox.unreachable(&e.id),
+                    id: e.id,
+                    contact: e.contact,
+                    handed,
+                    any_holder,
+                }
             })
             .collect();
-        let reachable: Vec<ContactId> = reach.keys().cloned().collect();
-        this.usage.count_stale(this.outbox.mark_stale());
-        for entry in this.outbox.due(&reachable) {
-            // A no or Pause stopped its Drop folder: kept until it resumes.
-            if importing.contains(&entry.id)
-                || (entry.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id))
-            {
-                continue;
-            }
-            let Some(target) = reach.get(&entry.contact).cloned() else {
-                continue;
-            };
-            let came_back = !online_before.contains(&target) || returned.contains(&entry.id);
-            if !backoff.take(&entry.id, now, came_back) {
-                continue;
-            }
-            returned.remove(&entry.id);
-            importing.insert(entry.id.clone());
-            let (this, cache, imported) = (this.clone(), cache.clone(), imported_tx.clone());
-            n0_future::task::spawn(async move {
-                let content = this.entry_content(&entry, &cache).await;
-                let _ = imported.send((entry, target, content));
-            });
-        }
-        let contacts = this.contacts.list();
-        // Not while another of the person's devices is online to take it direct.
-        let holdable: Vec<OutboxEntry> = (this.outbox.holdable(&contacts).into_iter())
-            .filter(|e| {
-                reach.get(&e.contact).is_none_or(|to| *to == e.contact)
-                    || this.outbox.unreachable(&e.id)
-            })
+        let online: Vec<ContactId> = (contacts.iter())
+            .filter(|c| c.online && !c.blocked)
+            .map(|c| c.id.clone())
             .collect();
-        // Kept awake until each send held, went direct or had its first try.
-        let fresh = (holdable.iter()).any(|e| !lock(&tried).contains(&e.id));
-        this.transfers.keep_awake_for_outbox(fresh);
-        // One of my desktops takes sends right away: no wait for the wake.
-        // Direct still wins if the recipient answers before the hand-off ends.
-        let right_away = contacts.iter().any(|c| {
-            c.kind == ContactKind::MyDevice && c.holds && c.holds_now && c.online && !c.blocked
-        });
-        // A new holder: the sends that waited for one go now, and a wait for
-        // a wake too once one takes sends right away (#416). Coming online,
-        // turning holding or "right away" on, or a contact sharing its own
-        // holder all count (#438).
-        let holders_now = (contacts.iter())
+        let holders = (contacts.iter())
             .filter(|c| online.contains(&c.id))
             .filter(|c| c.holds || (c.kind == ContactKind::Person && c.holds_for_contacts))
             .map(|c| (c.id.clone(), c.holds_now, true))
@@ -2012,78 +1803,68 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
                     .map(|d| (d.id.clone(), false, false)),
             )
             .collect();
-        let holders_before = std::mem::replace(&mut holders, holders_now);
-        let new_holder = holders.iter().any(|h| !holders_before.contains(h));
-        if new_holder {
-            // Under the lock, so a hand-off ending now sees one or the other.
-            let mut holds = lock(&holds);
-            holds.retain(|id| !right_away && waited.contains(id));
-            holder_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-        for entry in holdable {
-            if lock(&holding).contains(&entry.id) {
-                continue;
-            }
-            let contact = contacts.iter().find(|c| c.id == entry.contact);
-            // Handed to my own holder by the user: now, and only to my own.
-            let handed = lock(&this.outbox.hand_now).contains(&entry.id);
-            // Wake first, then hold: a Contact that can be woken gets a while
-            // to come online and take the send direct.
-            let wakeable = !right_away
-                && !handed
-                && wake_reach.contains_key(&entry.contact)
-                && !unwoken.contains(&entry.contact);
-            if wakeable && !lock(&holds).contains(&entry.id) {
-                lock(&holds).wait_until(&entry.id, now + WAKE_WAIT);
-                waited.insert(entry.id.clone());
-                continue;
-            }
-            if !handed && !lock(&holds).take(&entry.id, now, false) {
-                continue;
-            }
-            // No holder to try: no try, so no wait; a holder coming online looks again.
-            let mine: Vec<ContactId> = this.my_holders().into_iter().map(|c| c.id).collect();
-            let any_holder = contact.is_some_and(|to| {
-                (this.holders_for(to).iter())
-                    .any(|(h, ..)| !handed || mine.contains(&ContactId(h.to_string())))
-            });
-            if !any_holder {
-                lock(&tried).insert(entry.id.clone());
-                continue;
-            }
-            if waited.remove(&entry.id) && !handed {
-                unwoken.insert(entry.contact.clone());
-            }
-            lock(&holding).insert(entry.id.clone());
-            let epoch = holder_epoch.load(std::sync::atomic::Ordering::SeqCst);
-            let holder_epoch = holder_epoch.clone();
-            let (this, cache, holds, holding, wake, tried) = (
-                this.clone(),
-                cache.clone(),
-                holds.clone(),
-                holding.clone(),
-                wake.clone(),
-                tried.clone(),
-            );
-            n0_future::task::spawn(async move {
-                let work = crate::holding::HoldWork::start(&this);
-                let id = entry.id.clone();
-                if let Err(e) = this.hold_queued(entry, &cache, handed).await {
-                    log::debug!("a queued send wasn't held: {e}");
+        let look = plan::Look {
+            entries: &entries,
+            reach: (contacts.iter())
+                .map(|c| (c.id.clone(), my_devices::person_reach(&contacts, c)))
+                .collect(),
+            pushable: (contacts.iter())
+                .filter(|c| can_wake && c.push_id.is_some() && !c.blocked)
+                .map(|c| c.id.clone())
+                .collect(),
+            online,
+            holders,
+            right_away: contacts.iter().any(|c| {
+                c.kind == ContactKind::MyDevice && c.holds && c.holds_now && c.online && !c.blocked
+            }),
+            paused: (entries.iter())
+                .filter(|e| {
+                    (e.drop_folder.as_deref()).is_some_and(|id| this.drop_folders.is_stopped(id))
+                })
+                .map(|e| e.id.clone())
+                .collect(),
+            holdable,
+        };
+        let actions = lock(&planner).plan(now, look);
+        for action in actions {
+            match action {
+                plan::Action::Wake(device) => {
+                    let push = contacts.iter().find(|c| c.id == device);
+                    if let Some(push) = push.and_then(|c| c.push_id.clone()) {
+                        this.platform.wake(push);
+                    }
                 }
-                lock(&this.outbox.hand_now).remove(&id);
-                // Held or not, offering again waits a while, unless a holder
-                // came online meanwhile: that one is tried at once (#463).
-                let mut holds = lock(&holds);
-                if holder_epoch.load(std::sync::atomic::Ordering::SeqCst) == epoch {
-                    holds.failed(&id, Instant::now());
+                plan::Action::SetWake(id, stage) => this.outbox.set_wake(&id, stage),
+                plan::Action::Import { id, target } => {
+                    let Some(entry) = entries.iter().find(|e| e.id == id).cloned() else {
+                        continue;
+                    };
+                    let (this, cache, imported) =
+                        (this.clone(), cache.clone(), imported_tx.clone());
+                    n0_future::task::spawn(async move {
+                        let content = this.entry_content(&entry, &cache).await;
+                        let _ = imported.send((entry, target, content));
+                    });
                 }
-                drop(holds);
-                lock(&tried).insert(id.clone());
-                drop(work);
-                lock(&holding).remove(&id);
-                wake.notify_one();
-            });
+                plan::Action::KeepAwake(fresh) => this.transfers.keep_awake_for_outbox(fresh),
+                plan::Action::HandOff { id, handed, epoch } => {
+                    let Some(entry) = entries.iter().find(|e| e.id == id).cloned() else {
+                        continue;
+                    };
+                    let (this, cache, planner, wake) =
+                        (this.clone(), cache.clone(), planner.clone(), wake.clone());
+                    n0_future::task::spawn(async move {
+                        let work = crate::holding::HoldWork::start(&this);
+                        if let Err(e) = this.hold_queued(entry, &cache, handed).await {
+                            log::debug!("a queued send wasn't held: {e}");
+                        }
+                        lock(&this.outbox.hand_now).remove(&id);
+                        lock(&planner).handed_off(&id, epoch, Instant::now());
+                        drop(work);
+                        wake.notify_one();
+                    });
+                }
+            }
         }
     }
 }

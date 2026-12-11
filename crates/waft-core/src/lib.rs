@@ -153,6 +153,8 @@ pub(crate) struct Inner {
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
     kept: transfer::kept::KeptReceives,
+    /// Held sends this device has or is receiving now (ADR 0013, decision 7).
+    held_receives: transfer::held_receive::HeldReceives,
 }
 
 impl Core {
@@ -190,6 +192,7 @@ impl Core {
             wormhole: wormhole::Wormhole::new(),
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
+            held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
             outbox: outbox::Outbox::load(storage, events.clone(), drop_folders.clone()),
             drop_folders,
             hold_work: Arc::default(),

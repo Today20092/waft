@@ -42,6 +42,7 @@ use crate::wire::{self, OfferMsg, Reply};
 
 mod carrier;
 mod content;
+pub(crate) mod held_receive;
 pub(crate) mod kept;
 mod offer_policy;
 mod status;
@@ -1623,23 +1624,26 @@ impl Inner {
             .filter(|_| offer.receipt);
         // Only the sender itself names its Drop folder, never a holder.
         let tag = offer.drop_folder.take().filter(|_| !offer.held);
-        if let Some(root) = &held_root {
-            let state = self.held.begin_receiving(root, &for_device, mine);
-            let reply = match offer_policy::held_answer(state) {
-                Some(HeldAnswer::AlreadyHere) => {
-                    write_receipt(&mut send, receipt.as_ref()).await;
-                    Some(Reply::Done)
+        // Marked as being received until this offer ends, on every path out.
+        let held_guard = match held_root.as_deref() {
+            Some(root) => match self.held_receives.begin(root, &for_device, mine) {
+                Ok(guard) => Some(guard),
+                Err(had) => {
+                    let reply = match offer_policy::held_answer(Some(had)) {
+                        Some(HeldAnswer::AlreadyHere) => {
+                            write_receipt(&mut send, receipt.as_ref()).await;
+                            Reply::Done
+                        }
+                        _ => Reply::Failed {
+                            reason: "busy".into(),
+                        },
+                    };
+                    let _ = wire::write(&mut send, &reply).await;
+                    return;
                 }
-                Some(HeldAnswer::Busy) => Some(Reply::Failed {
-                    reason: "busy".into(),
-                }),
-                None => None,
-            };
-            if let Some(reply) = reply {
-                let _ = wire::write(&mut send, &reply).await;
-                return;
-            }
-        }
+            },
+            None => None,
+        };
         let person = offer.person && !offer.held;
         let Some(CheckedOffer {
             from,
@@ -1654,7 +1658,6 @@ impl Inner {
             conn,
         }) = self.check_offer(peer, offer, from).await
         else {
-            self.end_held_receive(held_root.as_deref(), None);
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1668,11 +1671,11 @@ impl Inner {
             (None, None) if contact.is_some() => Some(same(&peer, &root)),
             _ => None,
         };
-        if let (Some(_), Some(key)) = (&held_root, &same_key)
-            && let Some(got) = self.held.receiving_state(key)
+        if let (Some(held), Some(key)) = (&held_guard, &same_key)
+            && let Some(got) = self.held_receives.state(key)
         {
-            self.end_held_receive(held_root.as_deref(), got.then_some(for_device.as_str()));
             let reply = if got {
+                held.got_held(&for_device);
                 write_receipt(&mut send, receipt.as_ref()).await;
                 Reply::Done
             } else {
@@ -1684,14 +1687,11 @@ impl Inner {
             return;
         }
         // Only a direct offer marks it: a held one is kept by its own root.
-        let same_key = same_key.filter(|_| held_root.is_none());
-        if let Some(key) = &same_key {
-            self.held.mark_receiving(key);
-        }
+        let same_guard = (same_key.as_deref())
+            .filter(|_| held_root.is_none())
+            .map(|key| self.held_receives.mark(key));
         let Ok(receive) = self.begin_receive(from.clone(), items) else {
             log::warn!("offer refused: couldn't start the receive");
-            self.end_held_receive(same_key.as_deref(), None);
-            self.end_held_receive(held_root.as_deref(), None);
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
         };
@@ -1725,7 +1725,8 @@ impl Inner {
             );
             left.store(true, std::sync::atomic::Ordering::Relaxed);
         };
-        let (held_at, same_at) = (held_root.as_deref(), same_key.as_deref());
+        let held_at = held_root.as_deref();
+        let (held_guard, same_guard) = (&held_guard, &same_guard);
         // Who sealed a held send: they hear its receipt directly too.
         let signer = opened
             .as_ref()
@@ -1795,9 +1796,13 @@ impl Inner {
                 }
                 Err(error) => End::Failed(error),
             };
-            self.end_held_receive(held_at, (end == End::Done).then_some(for_device.as_str()));
-            if let Some(key) = same_at {
-                self.held.end_direct(key, end == End::Done);
+            if end == End::Done {
+                if let Some(held) = held_guard {
+                    held.got_held(for_device);
+                }
+                if let Some(direct) = same_guard {
+                    direct.got_direct();
+                }
             }
             if end == End::Done
                 && let (Some(signer), Some(root)) = (signer, held_at)
@@ -1824,8 +1829,6 @@ impl Inner {
         self.transfers
             .run_receive(receive, consent, gone, carry)
             .await;
-        self.end_held_receive(held_root.as_deref(), None);
-        self.end_held_receive(same_key.as_deref(), None);
     }
 
     /// This device's receipt for the held send at `root` (#321).
@@ -1843,12 +1846,6 @@ impl Inner {
             (self.contacts.get(&ContactId(to.clone()))).is_some_and(|c| c.supports_receipts());
         if let Some(receipt) = self.held_receipt(root, for_device).filter(|_| reads) {
             (self.held).queue_receipt(to, root.to_owned(), for_device.to_owned(), receipt);
-        }
-    }
-
-    fn end_held_receive(&self, root: Option<&str>, had_for: Option<&str>) {
-        if let Some(root) = root {
-            self.held.end_receiving(root, had_for);
         }
     }
 
