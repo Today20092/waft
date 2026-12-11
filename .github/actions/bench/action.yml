@@ -1,0 +1,37 @@
+name: Budgets
+description: >-
+  Measures one bench group. A PR is held to its growth since main's last measurement, which main
+  leaves in the Actions cache; main itself is held to bench/budgets.json. docs/performance.md.
+inputs:
+  group:
+    description: A group of scripts/bench.mjs, such as web
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: github.event_name == 'pull_request'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: bench/main.json
+        key: bench-${{ inputs.group }}-main
+        restore-keys: bench-${{ inputs.group }}-
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GROUP: ${{ inputs.group }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        # Read the labels now, not from the event, so re-running after adding the label passes.
+        if [[ -n $PR ]] && gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -q '.[].name' | grep -qx budget-accepted; then
+          accepted=--accepted
+        fi
+        node scripts/bench.mjs "$GROUP" --main bench/main.json ${accepted:-}
+    # Also when over budget: the next PR still needs to know where main is.
+    - if: always() && github.ref == 'refs/heads/main'
+      shell: bash
+      run: cp bench/results.json bench/main.json
+    - if: always() && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: bench/main.json
+        key: bench-${{ inputs.group }}-${{ github.sha }}-${{ github.run_attempt }}

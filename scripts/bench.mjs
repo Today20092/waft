@@ -1,11 +1,13 @@
 // Measures Waft's size, connection counts and speed (#268, #269).
-//   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>]
+//   pnpm bench [group...] [--accept "<reason>"] [--explain] [--compare <git ref>] [--markdown <file>] [--main <file>] [--accepted]
 //   pnpm bench --raised <git ref>   exits 1 when a budget went up since <ref> (CI: it waits for a person)
 // Groups: web, wasm, desktop, android, counts are held to bench/budgets.json (over budget
 // exits 1); net, wan and start are timings, shown as a trend and never failing. With no group
 // it runs every group whose build output exists, except the slow net, wan and start; a named
 // group must have its output. --compare measures web, counts, net and wan at <ref> too, in a
 // temporary worktree, and shows each change. Writes bench/results.json.
+// --main <file> (a results.json measured on main; ignored when missing) fails growth since main
+// instead of size, and --accepted lets that growth through when it fits the budget.
 import { execFileSync, execSync, spawn } from 'node:child_process'
 import {
 	existsSync,
@@ -22,8 +24,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliCompressSync, constants } from 'node:zlib'
 
 const BUDGETS = 'bench/budgets.json'
-// A budget sits this far above its baseline, so growth since the last --accept stays small.
-const HEADROOM = 0.05
+// A budget sits this far above its baseline: growth since the last --accept stays small, and a new
+// budget starts below NEAR.
+const HEADROOM = 0.1
 // The groups that build what they measure, so --compare can run them at another commit.
 const SELF_BUILDING = ['web', 'counts', 'net', 'wan']
 const SLOW = ['net', 'wan', 'start']
@@ -72,6 +75,39 @@ export function raised(before, after) {
 				after[m].baseline > before[m].baseline)
 	)
 }
+
+// What one PR may add without asking: 1% of main, or 2 KB for the small files. A count may not grow.
+const FREE_GROWTH = 0.01
+const FREE_BYTES = 2048
+// main warns from here up, while there is still room to find the cause.
+const NEAR = 0.95
+
+/**
+ * Which results fail. Without main's number, a metric fails over its budget. With it, only growth
+ * can fail: a PR pays for what it adds, not for where main already is.
+ */
+export function failures(results, main, accepted) {
+	return results.flatMap((r) => {
+		const was = main[r.metric]
+		if (r.budget === null) return []
+		const over = r.value > r.budget
+		if (was === undefined) return over ? [{ ...r, why: 'over' }] : []
+		const free =
+			r.unit === 'bytes' ? Math.max(was * FREE_GROWTH, FREE_BYTES) : 0
+		if (r.value - was <= free) return []
+		if (over) return [{ ...r, was, why: 'over' }]
+		return accepted ? [] : [{ ...r, was, why: 'grew' }]
+	})
+}
+
+/** Sizes at 95% of their budget or more. Counts sit at theirs by design. */
+export const nearBudget = (results) =>
+	results.filter(
+		(r) => r.unit === 'bytes' && r.budget !== null && r.value >= r.budget * NEAR
+	)
+
+export const LABEL_POLICY =
+	'Only the repository owner adds the budget-accepted label. An agent says in the PR what grew and why it is worth it, then waits, unless the owner told it to add the label to this PR.'
 
 export const median = (samples) => {
 	const s = [...samples].sort((a, b) => a - b)
@@ -442,12 +478,14 @@ async function main(argv) {
 	const markdown = flag(argv, '--markdown')
 	const jsonOut = flag(argv, '--json-out')
 	const raisedSince = flag(argv, '--raised')
+	const mainFile = flag(argv, '--main')
 	for (const [name, value] of [
 		['--accept', reason],
 		['--compare', ref],
 		['--markdown', markdown],
 		['--json-out', jsonOut],
 		['--raised', raisedSince],
+		['--main', mainFile],
 	])
 		if (value !== undefined && (!value || value.startsWith('--'))) {
 			console.error(
@@ -469,12 +507,11 @@ async function main(argv) {
 		if (!up.length) return 0
 		console.error(
 			`These budgets went up since ${raisedSince}: ${up.join(', ')}.
-` +
-				'A person approves a raised budget: add the budget-accepted label to the PR, then re-run this check.'
+` + `${LABEL_POLICY} Then re-run this check.`
 		)
 		return 1
 	}
-	const values = new Set([reason, ref, markdown, jsonOut])
+	const values = new Set([reason, ref, markdown, jsonOut, mainFile])
 	const named = argv.filter((a) => !a.startsWith('--') && !values.has(a))
 	const unknown = named.filter((g) => !groups[g])
 	if (unknown.length) {
@@ -583,14 +620,33 @@ async function main(argv) {
 			)
 	}
 	if (markdown) writeFileSync(markdown, table(results, ref))
-	for (const r of results.filter((r) => r.status === 'over')) {
+	const onMain =
+		mainFile && existsSync(mainFile)
+			? Object.fromEntries(
+					JSON.parse(readFileSync(mainFile, 'utf8')).map((r) => [
+						r.metric,
+						r.value,
+					])
+				)
+			: {}
+	for (const r of failures(results, onMain, argv.includes('--accepted'))) {
 		failed = true
+		const grew =
+			r.was === undefined ? '' : `, up ${show(r.value - r.was, r.unit)} on main`
 		console.error(
-			`\n${r.metric} is ${show(r.value, r.unit)}, over its budget of ${show(r.budget, r.unit)}.\n` +
+			`\n${r.metric} is ${show(r.value, r.unit)}${grew}${r.why === 'over' ? `, over its budget of ${show(r.budget, r.unit)}` : ''}.\n` +
 				`  Find the cause: ${explain[r.metric]}\n` +
-				`  If the growth is worth it, say why: pnpm bench ${r.metric.split('.')[0]} --accept "<reason>"`
+				(r.why === 'over'
+					? `  If the growth is worth it, raise the budget and say why: pnpm bench ${r.metric.split('.')[0]} --accept "<reason>"\n`
+					: '  It fits the budget, so it needs only the budget-accepted label and a re-run of this job.\n') +
+				`  ${LABEL_POLICY}`
 		)
 	}
+	if (process.env.GITHUB_REF === 'refs/heads/main')
+		for (const r of nearBudget(results))
+			console.log(
+				`::warning title=Near its size budget::${r.metric} is ${show(r.value, r.unit)}, ${Math.round((r.value / r.budget) * 100)}% of its budget of ${show(r.budget, r.unit)}. Shrink it, or have the owner accept a new baseline (docs/performance.md).`
+			)
 	const fresh = results.filter(
 		(r) => r.status === 'new' || r.status === 'improved'
 	)

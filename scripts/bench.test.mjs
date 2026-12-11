@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { accept, compare, median, raised } from './bench.mjs'
+import {
+	accept,
+	compare,
+	failures,
+	median,
+	nearBudget,
+	raised,
+} from './bench.mjs'
 import { regressions } from './bench-nightly.mjs'
 
 const budgets = {
@@ -43,10 +50,70 @@ describe('accept', () => {
 		expect(next['web.js']).toEqual({
 			unit: 'bytes',
 			baseline: 2000,
-			budget: 2100,
+			budget: 2200,
 			note: 'why',
 		})
 		expect(next['counts.send.connections'].budget).toBe(2)
+	})
+})
+
+describe('failures', () => {
+	const mb = 1024 * 1024
+	const big = { apk: { unit: 'bytes', baseline: 95 * mb, budget: 100 * mb } }
+	const why = (value, was, accepted = false) =>
+		failures(
+			compare(big, { apk: { value: value * mb, unit: 'bytes' } }),
+			was === undefined ? {} : { apk: was * mb },
+			accepted
+		).map((r) => r.why)
+
+	it('passes a PR that adds next to nothing, even with main at or over the ceiling', () => {
+		expect(why(99.9, 99.8)).toEqual([])
+		expect(why(100.5, 100.5)).toEqual([])
+		expect(why(101, 100.5)).toEqual([])
+	})
+
+	it('fails more than 1% growth, also far below the ceiling, until the label is there', () => {
+		expect(why(82, 80)).toEqual(['grew'])
+		expect(why(82, 80, true)).toEqual([])
+	})
+
+	it('fails growth past the ceiling even with the label: the budget must go up too', () => {
+		expect(why(102, 99, true)).toEqual(['over'])
+	})
+
+	it('holds a metric main has no number for to the ceiling', () => {
+		expect(why(100)).toEqual([])
+		expect(why(101)).toEqual(['over'])
+	})
+
+	it('lets small files grow 2 KB, and counts not at all', () => {
+		const small = (value, unit) =>
+			failures(
+				compare(
+					{ m: { unit, baseline: 1, budget: 99_999 } },
+					{ m: { value, unit } }
+				),
+				{ m: 17_000 },
+				false
+			).length
+		expect([small(19_000, 'bytes'), small(19_100, 'bytes')]).toEqual([0, 1])
+		expect(small(17_001, 'count')).toBe(1)
+	})
+})
+
+describe('nearBudget', () => {
+	it('names sizes from 95% of their budget, not counts and not a fresh baseline', () => {
+		const near = (value) =>
+			nearBudget(compare(budgets, { 'web.js': { value, unit: 'bytes' } }))
+				.length
+		expect([near(997), near(998), near(1100)]).toEqual([0, 1, 1])
+		const count = { value: 4, unit: 'count' }
+		expect(
+			nearBudget(compare(budgets, { 'counts.send.connections': count }))
+		).toEqual([])
+		const fresh = { 'web.js': { value: 5000, unit: 'bytes' } }
+		expect(nearBudget(compare(accept({}, fresh, 'why'), fresh))).toEqual([])
 	})
 })
 

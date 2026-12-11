@@ -7,7 +7,9 @@ import { expect, test } from 'vitest'
 
 const dir = '.github/workflows'
 const read = (name) => readFileSync(join(dir, name), 'utf8')
-const workflows = readdirSync(dir).filter((n) => n.endsWith('.yml'))
+const workflows = readdirSync(dir)
+	.filter((n) => n.endsWith('.yml'))
+	.concat('../actions/bench/action.yml')
 
 test('every action is pinned to a commit SHA with its version in a comment', () => {
 	const loose = []
