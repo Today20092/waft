@@ -91,9 +91,6 @@ const HOLD_RETRY: Duration = if cfg!(test) {
     Duration::from_secs(12 * 60)
 };
 
-/// The note on an entry whose files are gone (#321).
-pub(crate) const FILES_GONE: &str = "The file was moved or deleted, so this can't be sent again";
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct OutboxId(pub String);
@@ -191,6 +188,10 @@ pub struct OutboxEntry {
     /// Whether its Contact is being woken, while it waits for them.
     #[serde(default)]
     pub wake: WakeStage,
+    /// Its files were moved or deleted, so it can't be sent (#321): stale,
+    /// and not tried again until the user keeps it.
+    #[serde(default)]
+    pub files_gone: bool,
 }
 
 /// A cancel for a holder's copy, saved until the holder confirms it, so a
@@ -230,6 +231,7 @@ fn new_entry(
         drop_folder,
         alongside: None,
         wake: WakeStage::None,
+        files_gone: false,
     })
 }
 
@@ -539,8 +541,7 @@ impl Outbox {
     }
 
     /// A queued entry whose files were moved or deleted can't be sent: it goes
-    /// stale with a note saying so, so it isn't tried again until the user
-    /// keeps it (#321).
+    /// stale, marked so, and isn't tried again until the user keeps it (#321).
     pub(crate) fn files_gone(&self, id: &OutboxId) {
         let _ = self.change(|entries| {
             if let Some(e) = entries
@@ -548,7 +549,8 @@ impl Outbox {
                 .find(|e| &e.id == id && e.state == OutboxState::Queued)
             {
                 e.state = OutboxState::Stale;
-                e.note = Some(FILES_GONE.into());
+                e.files_gone = true;
+                e.note = None;
             }
             Ok(())
         });
@@ -665,6 +667,7 @@ impl Outbox {
                 entry.state = OutboxState::Queued;
                 // "Files gone" or the like no longer holds once kept.
                 entry.note = None;
+                entry.files_gone = false;
             }
             Ok(())
         })

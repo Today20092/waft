@@ -8,7 +8,6 @@ import {
 	type Recipient,
 	recipientKey,
 	type SendItem,
-	type TransferId,
 	useClient,
 	useCoreEvents,
 	useOutbox,
@@ -17,19 +16,16 @@ import {
 import { useTranslation } from '@/i18n'
 import { pickBrowserFiles, releaseBrowserFiles } from '@/lib/browser-files'
 import { IS_TAURI } from '@/lib/platform'
+import { type Following, OutboxTracker } from '@/lib/send-lifecycle'
 
 /**
  * One recipient of the current send: its transfer once started (shared by all
  * of them), why it didn't start, or, for an offline contact, its Outbox entry
  * (and that entry's own transfer while it delivers).
  */
-export type SendAttempt = {
+export type SendAttempt = Following & {
 	recipient: Recipient
-	transfer?: TransferId
 	error?: string
-	outbox?: OutboxId
-	/** The entry left the Outbox. */
-	gone?: boolean
 	/** Sent again: how many files were moved or deleted and left out. */
 	missing?: number
 	/** Sent again, but every file was moved or deleted: pick them again. */
@@ -56,56 +52,24 @@ export function useSender(onExternal?: () => void) {
 
 	// An offline contact's send follows its Outbox entry: a try at delivering
 	// is its own transfer, which a failure puts back in the queue. Once the
-	// entry goes, its last try (or, for a held send, the transfer the core
-	// records under the entry's id) says how it ended. An entry only counts as
-	// gone once it was seen: the list can lag the send that queued it.
+	// entry goes, its last try says how it ended.
 	const outbox = useOutbox().data
 	// A browser holds each picked File in memory until nothing can send it any more (#482).
 	useEffect(() => {
 		if (IS_TAURI || !outbox) return
 		releaseBrowserFiles([...items, ...outbox.flatMap((e) => e.items)])
 	}, [items, outbox])
-	const seen = useRef(new Set<OutboxId>())
-	// Every list the core sends, not just the one rendered: a send delivered
-	// fast can queue, deliver and leave between two renders, and its row must
-	// still see it went, and by which try.
-	const tries = useRef(new Map<OutboxId, TransferId>())
+	// Fed every list the core sends, not just the one rendered (see OutboxTracker).
+	const [tracker] = useState(() => new OutboxTracker())
 	useCoreEvents((event) => {
-		if (event.kind !== 'outbox') return
-		for (const e of event.data) {
-			seen.current.add(e.id)
-			if (e.state.kind === 'delivering')
-				tries.current.set(e.id, e.state.transfer)
-			else tries.current.delete(e.id)
-		}
+		if (event.kind === 'outbox') tracker.observe(event.data)
 	})
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the Outbox already moved on
 	useEffect(() => {
 		if (!outbox) return
-		for (const e of outbox) seen.current.add(e.id)
 		setAttempts((current) => {
-			let changed = false
-			const next = current?.map((a) => {
-				if (!a.outbox || a.gone || !seen.current.has(a.outbox)) return a
-				const state = outbox.find((e) => e.id === a.outbox)?.state
-				// Gone: its last try says how it ended, or for a held send the end
-				// the core recorded under the entry's id before it left.
-				const follow: SendAttempt = !state
-					? {
-							...a,
-							gone: true,
-							transfer: a.transfer ?? tries.current.get(a.outbox) ?? a.outbox,
-						}
-					: {
-							...a,
-							transfer:
-								state.kind === 'delivering' ? state.transfer : undefined,
-						}
-				if (follow.transfer === a.transfer && follow.gone === a.gone) return a
-				changed = true
-				return follow
-			})
-			return changed ? (next ?? null) : current
+			const next = current?.map((a) => tracker.follow(a, outbox))
+			return next?.some((a, i) => a !== current?.[i]) ? next : current
 		})
 	}, [outbox, attempts])
 

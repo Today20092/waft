@@ -19,21 +19,9 @@ import {
 	type Contact as Face,
 } from '@/components/sections/ContactFace'
 import { DropTarget } from '@/components/sections/DropTarget'
-import {
-	devicesOfPerson,
-	reachOf,
-} from '@/components/sections/devicesMap.logic'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
-import {
-	FILES_GONE,
-	HandButton,
-	handHint,
-	handOverStatus,
-	heldStatus,
-	myHolder,
-	waitingStatus,
-} from '@/components/sections/HandToHolder'
+import { HandButton, handHint } from '@/components/sections/HandToHolder'
 import {
 	type Recipient as ProgressRow,
 	RecipientProgress,
@@ -81,7 +69,14 @@ import {
 	toFace,
 } from '@/lib/format'
 import { spring } from '@/lib/motion'
+import { devicesOfPerson, reachOf } from '@/lib/people'
 import { IS_TAURI, IS_WEB } from '@/lib/platform'
+import {
+	handOverStatus,
+	myHolder,
+	outboxRow,
+	waitingStatus,
+} from '@/lib/send-lifecycle'
 
 const UNDO_SECONDS = 5
 
@@ -480,36 +475,31 @@ export function SendPage() {
 			if (attempt.outbox && !attempt.transfer) {
 				const id = attempt.outbox
 				const entry = outbox.find((e) => e.id === id)
-				const state = entry?.state
-				const handing = handOverStatus(entry, allContacts, t)
-				if (state?.kind === 'copying' && handing)
+				const row = entry && outboxRow(entry, allContacts ?? [], t)
+				if (row?.progress !== undefined)
 					return {
 						contact,
-						value: percent(state.done, state.total),
-						status: handing,
+						value: row.progress,
+						status: row.status,
 						stage: 'asking',
 					}
-				const held = handing ?? heldStatus(entry, contact.name, allContacts, t)
-				if (held) return { contact, value: 0, status: held, stage: 'held' }
-				if (state?.kind === 'queued') handTo({ kind: 'queued', id })
+				if (row?.held)
+					return { contact, value: 0, status: row.status, stage: 'held' }
+				if (row?.handTo) handTo({ kind: 'queued', id })
 				return {
 					contact,
 					value: 0,
+					// Not listed yet: the list can lag the send that queued it.
 					status:
-						state?.kind === 'stale'
-							? entry?.note === FILES_GONE
-								? FILES_GONE
-								: t('outboxScreen.stale')
-							: waitingStatus(
-									entry?.wake ?? 'none',
-									contact.name,
-									recipient.kind === 'contact'
-										? reachOf(devices, recipient.id)
-										: 0,
-									d?.contact?.deviceKind,
-									t
-								),
-					shimmer: entry?.wake === 'waking' && state?.kind !== 'stale',
+						row?.status ??
+						waitingStatus(
+							'none',
+							contact.name,
+							recipient.kind === 'contact' ? reachOf(devices, recipient.id) : 0,
+							d?.contact?.deviceKind,
+							t
+						),
+					shimmer: row?.shimmer,
 					stage: 'offline',
 				}
 			}

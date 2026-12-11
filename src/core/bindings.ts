@@ -1059,6 +1059,11 @@ export type OutboxEntry_Deserialize = {
 	alongside?: TransferId | null,
 	/**  Whether its Contact is being woken, while it waits for them. */
 	wake?: WakeStage,
+	/**
+	 *  Its files were moved or deleted, so it can't be sent (#321): stale,
+	 *  and not tried again until the user keeps it.
+	 */
+	filesGone?: boolean,
 };
 
 export type OutboxEntry_Serialize = {
@@ -1084,6 +1089,11 @@ export type OutboxEntry_Serialize = {
 	alongside: TransferId | null,
 	/**  Whether its Contact is being woken, while it waits for them. */
 	wake: WakeStage,
+	/**
+	 *  Its files were moved or deleted, so it can't be sent (#321): stale,
+	 *  and not tried again until the user keeps it.
+	 */
+	filesGone: boolean,
 };
 
 export type OutboxId = string;
