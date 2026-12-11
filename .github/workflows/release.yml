@@ -141,10 +141,12 @@ jobs:
           fi
           # Only the APK updates itself: Play rejects an AAB that may install packages (#518).
           aapt2=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)
-          if ! "$aapt2" dump permissions "$apk" | grep -q REQUEST_INSTALL_PACKAGES; then
-            echo "::error::The APK can't update itself: it lacks REQUEST_INSTALL_PACKAGES."
-            exit 1
-          fi
+          for permission in REQUEST_INSTALL_PACKAGES UPDATE_PACKAGES_WITHOUT_USER_ACTION; do
+            if ! "$aapt2" dump permissions "$apk" | grep -q "$permission"; then
+              echo "::error::The APK can't update itself without asking: it lacks $permission."
+              exit 1
+            fi
+          done
           if unzip -p "$aab" base/manifest/AndroidManifest.xml | grep -aq REQUEST_INSTALL_PACKAGES; then
             echo "::error::The AAB asks for REQUEST_INSTALL_PACKAGES, which Play forbids."
             exit 1
