@@ -84,6 +84,16 @@ android {
     }
 }
 
+// The APK updates itself in place, so it may install packages (#518). Play forbids an
+// app updating itself and restricts this permission, so a bundle (`bundle*`, the
+// AAB for Play) never asks for it; release.yml fails if one does.
+val playBundle = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
+androidComponents {
+    onVariants { variant ->
+        if (!playBundle) variant.sources.manifests.addStaticManifestFile("src/selfUpdate/AndroidManifest.xml")
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_1_8
