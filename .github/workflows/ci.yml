@@ -45,12 +45,14 @@ jobs:
               - 'src/i18n/notify.en.json'
               - 'scripts/bench.mjs'
               - 'bench/**'
+              - '.github/actions/bench/**'
               - '.github/workflows/ci.yml'
             android:
               - '{crates,src-tauri,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,package.json,pnpm-lock.yaml}'
               - 'src/i18n/notify.en.json'
               - 'bench/**'
+              - '.github/actions/bench/**'
               - '.github/workflows/ci.yml'
             # What R8 reads: a PR builds the minified release APK for these (main always does).
             android_jvm:
@@ -126,7 +128,9 @@ jobs:
       - run: pnpm test
       # Size budgets (bench/budgets.json): the app's JS and CSS.
       - run: pnpm build
-      - run: pnpm bench web
+      - uses: ./.github/actions/bench
+        with:
+          group: web
       - name: Site (usewaft.app)
         working-directory: site
         # The What's new page reads GitHub Releases at build time; the token avoids the anonymous rate limit.
@@ -204,7 +208,9 @@ jobs:
           retention-days: 14
       # Size budget for the shipped (release) browser core.
       - run: node crates/waft-web/build.mjs
-      - run: pnpm bench wasm
+      - uses: ./.github/actions/bench
+        with:
+          group: wasm
 
   rust:
     needs: changes
@@ -253,7 +259,9 @@ jobs:
         run: node scripts/flaky-issues.mjs target/nextest/ci/junit.xml
       - name: Connection counts (bench/budgets.json)
         if: runner.os == 'Linux'
-        run: node scripts/bench.mjs counts
+        uses: ./.github/actions/bench
+        with:
+          group: counts
       - name: Browser core
         if: runner.os == 'Linux'
         # clippy, not check: code behind cfg(target_family = "wasm") is linted nowhere else.
@@ -328,7 +336,9 @@ jobs:
       - name: Release build (R8)
         if: github.event_name == 'push' || needs.changes.outputs.android_jvm == 'true'
         run: bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
-      - run: pnpm bench android
+      - uses: ./.github/actions/bench
+        with:
+          group: android
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: waft-android-arm64-debug
