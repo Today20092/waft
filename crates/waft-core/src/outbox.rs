@@ -701,14 +701,6 @@ impl Outbox {
         n
     }
 
-    /// The queued entries for `online` contacts; call `mark_stale` first.
-    fn due(&self, online: &[ContactId]) -> Vec<OutboxEntry> {
-        self.list()
-            .into_iter()
-            .filter(|e| Self::sendable(e) && online.contains(&e.contact))
-            .collect()
-    }
-
     /// Queued, or a copy still going to a holder: direct wins over that copy.
     fn sendable(e: &OutboxEntry) -> bool {
         let copying = matches!(e.state, OutboxState::Copying { .. }) && e.alongside.is_none();
@@ -2572,10 +2564,10 @@ mod tests {
             .unwrap();
         assert_eq!(outbox.mark_stale(), 1);
         assert_eq!(outbox.mark_stale(), 0, "counted once");
-        assert!(outbox.due(std::slice::from_ref(&c)).is_empty());
+        assert!(!Outbox::sendable(&outbox.list()[0]));
         assert_eq!(outbox.list()[0].state, OutboxState::Stale);
         outbox.keep(&entry.id).unwrap();
-        assert_eq!(outbox.due(&[c]).len(), 1);
+        assert!(Outbox::sendable(&outbox.list()[0]));
     }
 
     #[test]
