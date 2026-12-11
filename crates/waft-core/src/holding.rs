@@ -58,6 +58,10 @@ const WAKE_FOLLOW_UPS: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(30),
 ];
+/// How long a held offer retried on the link kept after a crossed dial goes
+/// again while the device still answers "busy" (#465), and how often.
+const RELINK_WAIT: Duration = Duration::from_secs(2);
+const RELINK_PAUSE: Duration = Duration::from_millis(100);
 /// How long a phone stays awake after a push wake (ADR 0016).
 const WAKE_AWAKE: Duration = Duration::from_secs(120);
 /// The holder's first wake of a held send's device, a minute after it took
@@ -352,25 +356,47 @@ impl Inner {
                 let instead = (device != held.for_device).then(|| held.for_device.clone());
                 let other = instead.is_some();
                 let why = Mutex::new(None);
+                let (mut relinked, held, header, instead) = (false, &held, &header, &instead);
                 // Two devices that dial each other as one comes back keep one
                 // link and close the other: an offer on that one goes again on
-                // the link kept, not after the holding backoff (#465).
+                // the link kept, not after the holding backoff (#465). There
+                // the device answers "busy" until it lets go of the first offer.
                 ended = self
                     .on_link(peer, Dial::Quick, |conn| {
-                        let (withdraw, why) = (self.withdraw_when(&held, other && !back), &why);
-                        self.offer_held(
-                            conn,
-                            root,
-                            held.size,
-                            header.clone(),
-                            &held.for_device,
-                            instead.clone(),
-                            async move {
-                                let w = withdraw.await;
-                                *lock(why) = Some(w);
-                                w
-                            },
-                        )
+                        let (why, again) = (&why, std::mem::replace(&mut relinked, true));
+                        async move {
+                            let until = Instant::now() + RELINK_WAIT;
+                            loop {
+                                // Delivered, cancelled or its target back: not offered again.
+                                if lock(why).is_some() {
+                                    return Err(CoreError::network("offer withdrawn"));
+                                }
+                                let withdraw = self.withdraw_when(held, other && !back);
+                                let offered = self
+                                    .offer_held(
+                                        conn.clone(),
+                                        root,
+                                        held.size,
+                                        header.clone(),
+                                        &held.for_device,
+                                        instead.clone(),
+                                        async move {
+                                            let w = withdraw.await;
+                                            *lock(why) = Some(w);
+                                            w
+                                        },
+                                    )
+                                    .await;
+                                if offered.is_ok()
+                                    || !again
+                                    || conn.close_reason().is_some()
+                                    || Instant::now() >= until
+                                {
+                                    return offered;
+                                }
+                                n0_future::time::sleep(RELINK_PAUSE).await;
+                            }
+                        }
                     })
                     .await;
                 let why = *lock(&why);
