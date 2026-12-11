@@ -70,6 +70,11 @@ Publishing a stable release (not an rc) runs `.github/workflows/distribute.yml`,
 
 Missing secrets show as warnings on the run, not failures. The cask clears macOS's quarantine flag after install because the app isn't notarized yet; remove its `postflight_steps` once it is.
 
+A red **Distribute** run doesn't always mean a bad secret:
+
+- `choco push` answers `403 (Forbidden)` while the package's first version waits for moderation. That failed 0.9.0 to 0.12.0 with a working key: the same key pushed 0.8.0 again on 8 December 2026, and 0.8.0 was approved on 11 December. Look at [the package page](https://community.chocolatey.org/packages/waft) before you replace the key, then run the workflow again for the newest tag.
+- winget-releaser says `Waft.Waft does not exist` until the first submission is merged: [winget-pkgs#497140](https://github.com/microsoft/winget-pkgs/pull/497140), validated and waiting for a moderator since 4 December 2026.
+
 ### First winget submission
 
 Once, for the first stable release, with [Komac](https://github.com/russellbanks/Komac) (`winget install RussellBanks.Komac`) and a GitHub token in `GITHUB_TOKEN`. It asks for any field the flags leave out, then opens the PR on winget-pkgs:
