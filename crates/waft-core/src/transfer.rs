@@ -35,7 +35,7 @@ use crate::history::{History, now_ms};
 use crate::nearby::is_localsend;
 use crate::net;
 use crate::outbox::OutboxId;
-use crate::platform::{FileSink, Platform, lock, random_bytes};
+use crate::platform::{Platform, lock, random_bytes};
 use crate::settings::DownloadDir;
 use crate::text::safe_relative_path;
 use crate::wire::{self, OfferMsg, Reply};
@@ -52,7 +52,7 @@ use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use content::blob_bytes;
-use kept::{Keeping, Kept};
+use kept::StreamedReceive;
 use offer_policy::{From, Gate, HeldAnswer};
 pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};
@@ -1758,11 +1758,8 @@ impl Inner {
                 let _ = wire::write(&mut send, &reply).await;
                 return End::Cancelled;
             };
-            let sink = if drop_folder_place || asked_drop {
-                sink
-            } else {
-                self.sender_sink(contact.as_ref(), sink).await
-            };
+            let drop_folder = drop_folder_place || asked_drop;
+            let sink = self.sender_sink(contact.as_ref(), sink, drop_folder).await;
             let end = match wire::write(&mut send, &Reply::Accepted).await {
                 Ok(()) => {
                     let fetch = Fetch {
@@ -2104,20 +2101,15 @@ impl Inner {
         let store = self.node.blobs.inbox();
         let root = fetch.root;
         let partial = &self.node.blobs.partial(root);
-        // The host's sink (the page, an Android folder), kept outside the leg
-        // so a failure can abort or keep what it was writing.
-        let opened: &Mutex<Option<Opened>> = &Mutex::new(None);
         let (id, from) = (fetch.id, fetch.from.clone());
         let flag = cancel.clone();
-        let end = self
-            .transfers
+        self.transfers
             .run_leg(id, &from, |report| async move {
+                // The host's sink (the page, an Android folder), kept outside
+                // the work so a failure or a cancel can keep or abort it.
+                let mut streamed: Option<StreamedReceive> = None;
+                let slot = &mut streamed;
                 let work = async {
-                    // A small receive isn't worth resuming: the listing's temp
-                    // tag keeps it, and no tag write commits the store.
-                    if fetch.total >= RESUME_FROM {
-                        partial.keep().await?;
-                    }
                     let mut files = self.collection_files(root).await?;
                     // Held to the end, so another receive of the same files
                     // that saves first can't delete them from under this one.
@@ -2145,25 +2137,19 @@ impl Inner {
                     let folder = target.folder();
                     // A sealed send's hashes are of its ciphertext, so never match a file.
                     let same_within = key.is_none().then_some(fetch.total);
-                    // Only a sink that keeps parts, and one receive at a time, records.
-                    let claim = target
-                        .sink()
-                        .filter(|out| out.can_resume())
-                        .and_then(|_| self.kept.claim(root, folder.clone()));
-                    let ours = claim.is_some();
-                    *lock(opened) = target
-                        .sink()
-                        .cloned()
-                        .map(|out| (out, folder.clone(), claim));
                     let saved = match target.sink() {
                         // Streamed file by file: the browser's blob store is
                         // memory, and on Android a second copy would double
                         // the space a receive needs.
                         Some(out) => {
-                            let earlier = ours
-                                .then(|| self.kept.find(root, folder.as_deref()))
-                                .flatten()
-                                .filter(|k| k.names.len() == files.len());
+                            let into = slot.insert(StreamedReceive::new(
+                                &self.kept,
+                                out.clone(),
+                                root,
+                                folder.clone(),
+                                key,
+                            ));
+                            let earlier = into.earlier(files.len());
                             // Files an earlier try saved keep its names; the rest
                             // are named again, as another receive may have taken
                             // one of those names meanwhile.
@@ -2182,33 +2168,17 @@ impl Inner {
                             let mut here = vec![None; files.len()];
                             here.extend(here_rest);
                             files.extend(rest);
-                            let mut keeping = ours.then(|| {
-                                let mut kept = earlier
-                                    .unwrap_or_else(|| Kept::new(root, folder.clone(), Vec::new()));
-                                kept.names = files.iter().map(|(n, _)| n.clone()).collect();
-                                Keeping::new(&self.kept, kept)
-                            });
+                            into.record(earlier, files.iter().map(|(n, _)| n.clone()).collect());
                             let _room = if !matches!(sink, ReceiveSink::Browser) {
-                                let have = keeping.as_ref().map_or(0, |k| k.now.saved_bytes);
+                                let have = into.saved().1;
                                 Some(self.check_room(&sink, fetch.total.saturating_sub(have))?)
                             } else {
                                 None
                             };
                             let closed = self
-                                .stream_blobs(
-                                    &fetch,
-                                    &files,
-                                    &here,
-                                    key,
-                                    &**out,
-                                    keeping.as_mut(),
-                                    &report,
-                                    sender,
-                                )
+                                .stream_blobs(&fetch, &files, &here, into, &report, sender)
                                 .await?;
-                            // Its last write lands first, so the record goes for good.
-                            drop(keeping);
-                            self.kept.remove(root, folder.as_deref());
+                            into.finish().await?;
                             if here.iter().all(Option::is_some) {
                                 self.history.mark_already_here(id);
                             }
@@ -2220,66 +2190,40 @@ impl Inner {
                             }
                         }
                         None => {
+                            // A small receive isn't worth resuming: the listing's temp
+                            // tag keeps it, and no tag write commits the store.
+                            if fetch.total >= RESUME_FROM {
+                                partial.keep().await?;
+                            }
                             self.fetch_blobs(&fetch, &sink, &report, sender).await?;
-                            self.save(id, &target, files, same_within, key, flag.clone())
-                                .await?
+                            let saved = self
+                                .save(id, &target, files, same_within, key, flag.clone())
+                                .await?;
+                            partial.release().await;
+                            saved
                         }
                     };
-                    partial.release().await;
                     drop(lease);
                     report.report(Step::Saved(saved));
                     Ok(End::Done)
                 };
-                match until_cancelled(flag.clone(), work).await {
+                let end = match until_cancelled(flag.clone(), work).await {
                     // A failure can come from the same cancel first, so ask the
                     // flag, not which branch won.
                     Err(_) if *flag.borrow() => Err(End::Cancelled),
                     ended => ended,
+                };
+                let cancelled = end == Err(End::Cancelled);
+                if let (Err(_), Some(into)) = (&end, streamed) {
+                    into.stop(cancelled).await;
                 }
+                if cancelled {
+                    // Cancelled on purpose: nothing to resume, let the data go.
+                    partial.release().await;
+                }
+                end
             })
-            .await;
-        if end != End::Done {
-            let out = lock(opened).take();
-            if let Some((out, folder, claim)) = out {
-                let ours = claim.is_some();
-                self.stop_sink(&*out, root, folder.as_deref(), ours, end == End::Cancelled)
-                    .await;
-            }
-        }
-        if end == End::Cancelled {
-            // Cancelled on purpose: nothing to resume, let the data go.
-            partial.release().await;
-        }
-        end
-    }
-
-    /// A streamed receive into `out` ended early. When it recorded what it
-    /// wrote (`ours`), its part is kept for the next try, unless it was
-    /// `cancelled` on purpose; anything else unfinished is deleted.
-    async fn stop_sink(
-        &self,
-        out: &dyn FileSink,
-        root: Hash,
-        folder: Option<&str>,
-        ours: bool,
-        cancelled: bool,
-    ) {
-        let kept = ours.then(|| self.kept.find(root, folder)).flatten();
-        match kept {
-            Some(_) if !cancelled => {
-                let _ = out.keep().await;
-            }
-            Some(kept) => {
-                let _ = out.abort().await;
-                if let Some(part) = kept.part {
-                    let _ = out.discard(part).await;
-                }
-                self.kept.remove(root, folder);
-            }
-            None => {
-                let _ = out.abort().await;
-            }
-        }
+            .await
     }
 
     /// Deletes the parts of cut-off receives nobody carried on within a week.
@@ -2336,30 +2280,8 @@ impl Inner {
         )
     }
 
-    /// Where a receive from `contact` saves: its own folder in place of the
-    /// normal one. A folder that's gone (deleted, unplugged, its Android grant
-    /// revoked) falls back to the normal one and says so: never a lost receive.
-    async fn sender_sink(&self, contact: Option<&Contact>, sink: ReceiveSink) -> ReceiveSink {
-        let (ReceiveSink::DownloadDir, Some(contact)) = (&sink, contact) else {
-            return sink;
-        };
-        let Some(dir) = contact.save_dir.clone() else {
-            return sink;
-        };
-        if self.folder_available(&dir).await {
-            return ReceiveSink::Directory { path: dir };
-        }
-        log::warn!("a contact's save folder is missing; saving to the normal one");
-        self.events
-            .emit(CoreEvent::SaveFolderMissing(SaveFolderMissing {
-                contact: contact.id.clone(),
-                name: contact.name.clone(),
-            }));
-        sink
-    }
-
     /// Whether a receive could write into `folder` now.
-    async fn folder_available(&self, folder: &str) -> bool {
+    pub(super) async fn folder_available(&self, folder: &str) -> bool {
         match self.platform.receive_sink(Some(folder.to_owned()), 1).await {
             // Only the host reaches it (an Android tree): looking inside fails
             // once the folder or its grant is gone.
@@ -2694,9 +2616,6 @@ struct CheckedOffer {
     /// dropped (and so closed) with a refused or declined offer.
     conn: Connection,
 }
-
-/// A receive's open sink, its folder, and its hold on the record of what it wrote.
-type Opened<'a> = (Arc<dyn FileSink>, Option<String>, Option<kept::Claim<'a>>);
 
 /// Where a receive fetches from.
 struct Fetch<'a> {

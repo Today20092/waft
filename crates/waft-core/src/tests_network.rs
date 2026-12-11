@@ -4399,18 +4399,20 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
     let held = part_len(&a, "resume.bin").expect("the cut-off file is kept");
     assert!(held > 0, "some bytes arrived before the cut");
     assert!(!a.platform.downloads.path().join("resume.bin").exists());
-    let kept = a.core.inner.node.blobs.partials().await;
-    let stored = a
-        .core
-        .inner
-        .node
-        .blobs
-        .inbox()
-        .remote()
-        .local(kept[0])
-        .await;
     assert!(
-        stored.unwrap().local_bytes() < MIB as u64,
+        a.core.inner.node.blobs.partials().await.is_empty(),
+        "a streamed receive keeps nothing in the store"
+    );
+    let ItemSource::Path { path } = &item.source else {
+        unreachable!()
+    };
+    let hash = iroh_blobs::Hash::new(std::fs::read(path).unwrap());
+    let stored = (a.core.inner.node.blobs.inbox().remote())
+        .local(iroh_blobs::HashAndFormat::raw(hash))
+        .await;
+    assert_eq!(
+        stored.unwrap().local_bytes(),
+        0,
         "the file went through the store"
     );
 

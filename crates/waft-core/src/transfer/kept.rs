@@ -8,10 +8,14 @@
 use std::sync::{Arc, Mutex};
 
 use iroh_blobs::Hash;
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
 use serde::{Deserialize, Serialize};
 
+use super::SINK_CHUNK;
+use crate::error::{CoreError, Result};
 use crate::history::now_ms;
-use crate::platform::{Storage, load_json, lock, save_json};
+use crate::platform::{FileSink, Storage, load_json, lock, save_json};
+use crate::seal::{ContentKey, Decryptor};
 
 const KEY: &str = "kept-receives";
 const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -198,10 +202,511 @@ impl Drop for Keeping<'_> {
     }
 }
 
+/// Where a cut-off file carries on, given the `held` bytes its part has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Resumed {
+    /// The blob byte the fetch takes data from.
+    pub(crate) blob_from: u64,
+    /// File bytes from there that the part already holds.
+    skip: u64,
+    /// A sealed file's first chunk to decrypt.
+    chunk: u64,
+}
+
+impl Resumed {
+    fn new(held: u64, sealed: bool) -> Self {
+        if !sealed {
+            return Self {
+                blob_from: held,
+                ..Self::default()
+            };
+        }
+        // From the chunk holding the last byte the part has, so even a whole
+        // part decrypts its last chunk again, the one that proves the end.
+        let chunk = held.saturating_sub(1) / crate::seal::CHUNK as u64;
+        Self {
+            blob_from: chunk * crate::seal::SEALED_CHUNK as u64,
+            skip: held - chunk * crate::seal::CHUNK as u64,
+            chunk,
+        }
+    }
+
+    /// The blob's chunks from `blob_from`, never empty: a part that holds the
+    /// whole file still fetches its last chunk, which proves the size.
+    pub(crate) fn ranges(self) -> ChunkRanges {
+        ChunkRanges::chunks(self.blob_from.saturating_sub(1) / 1024..)
+    }
+}
+
+/// Appends `plain` to `chunk`, minus the first `skip` bytes, counting them off.
+fn skip_into(chunk: &mut Vec<u8>, plain: &[u8], skip: &mut u64) {
+    let cut = usize::try_from(*skip)
+        .unwrap_or(usize::MAX)
+        .min(plain.len());
+    *skip -= cut as u64;
+    chunk.extend_from_slice(&plain[cut..]);
+}
+
+/// A receive streamed into a host's sink (the page, an Android folder) file
+/// by file, never through the blob store. It opens, decrypts (ADR 0012),
+/// writes and closes each file and, when the sink keeps parts, records what
+/// landed so a later receive carries on (ADR 0007). The carrier only feeds
+/// it verified bytes; [`Self::finish`] or [`Self::stop`] leaves the sink and
+/// the record right whichever way the receive ends.
+pub(crate) struct StreamedReceive<'a> {
+    out: Arc<dyn FileSink>,
+    all: &'a KeptReceives,
+    root: Hash,
+    folder: Option<String>,
+    key: Option<ContentKey>,
+    /// Only a sink that keeps parts, and one receive at a time, records.
+    claim: Option<Claim<'a>>,
+    keeping: Option<Keeping<'a>>,
+    /// Where the cut-off file carries on, once [`Self::reopen`] opened it.
+    resumed: Option<Resumed>,
+    /// The open file's decryptor, its bytes not yet written, the plain bytes
+    /// its part already holds and the blob bytes it holds.
+    dec: Option<Decryptor>,
+    chunk: Vec<u8>,
+    skip: u64,
+    held: u64,
+}
+
+impl<'a> StreamedReceive<'a> {
+    pub(crate) fn new(
+        all: &'a KeptReceives,
+        out: Arc<dyn FileSink>,
+        root: Hash,
+        folder: Option<String>,
+        key: Option<ContentKey>,
+    ) -> Self {
+        let claim = (out.can_resume())
+            .then(|| all.claim(root, folder.clone()))
+            .flatten();
+        Self {
+            out,
+            all,
+            root,
+            folder,
+            key,
+            claim,
+            keeping: None,
+            resumed: None,
+            dec: None,
+            chunk: Vec::new(),
+            skip: 0,
+            held: 0,
+        }
+    }
+
+    /// What an earlier try of `count` files left to carry on, when this
+    /// receive records.
+    pub(crate) fn earlier(&self, count: usize) -> Option<Kept> {
+        self.claim.as_ref()?;
+        (self.all.find(self.root, self.folder.as_deref())).filter(|k| k.names.len() == count)
+    }
+
+    /// Starts recording, carrying on `earlier`, with the files landing under
+    /// `names`.
+    pub(crate) fn record(&mut self, earlier: Option<Kept>, names: Vec<String>) {
+        if self.claim.is_none() {
+            return;
+        }
+        let mut kept =
+            earlier.unwrap_or_else(|| Kept::new(self.root, self.folder.clone(), Vec::new()));
+        kept.names = names;
+        self.keeping = Some(Keeping::new(self.all, kept));
+    }
+
+    /// The files an earlier try saved, from the first, and their blob
+    /// bytes: none of them comes again.
+    pub(crate) fn saved(&self) -> (usize, u64) {
+        (self.keeping.as_ref()).map_or((0, 0), |k| (k.now.saved, k.now.saved_bytes))
+    }
+
+    /// Reopens the file an earlier try cut off, `name`: what its part holds
+    /// decides where the fetch carries on. `None` when nothing records.
+    pub(crate) async fn reopen(&mut self, name: String) -> Result<Option<Resumed>> {
+        let Some(k) = self.keeping.as_mut() else {
+            return Ok(None);
+        };
+        let (held, part) = self.out.resume(name, k.now.part.clone()).await?;
+        k.update(|now| now.part = Some(part));
+        let resumed = Resumed::new(held, self.key.is_some());
+        self.resumed = Some(resumed);
+        Ok(Some(resumed))
+    }
+
+    /// Opens file `index`, `name`, of `size` blob bytes; the one
+    /// [`Self::reopen`] opened is open already.
+    pub(crate) async fn open(&mut self, index: usize, name: String, size: u64) -> Result<()> {
+        let resumed = self.resumed.take().filter(|_| index == self.saved().0);
+        let from = resumed.unwrap_or_default();
+        match (resumed, self.keeping.as_mut()) {
+            (Some(_), _) => {}
+            (None, Some(k)) => {
+                let (_, part) = self.out.resume(name, None).await?;
+                k.update(|now| now.part = Some(part));
+            }
+            (None, None) => self.out.open(name).await?,
+        }
+        // A sealed send decrypts as it streams (ADR 0012).
+        self.dec = (self.key).map(|k| Decryptor::at(&k, index as u32, from.chunk));
+        self.chunk.clear();
+        (self.skip, self.held) = (from.skip, from.blob_from);
+        if self.key.is_none() && from.blob_from > size {
+            return Err(self.mismatch().await);
+        }
+        Ok(())
+    }
+
+    /// The bytes of a verified leaf at blob `offset` the part doesn't hold
+    /// yet: a resumed range starts at a whole block.
+    pub(crate) fn fresh<'d>(&self, offset: u64, data: &'d [u8]) -> &'d [u8] {
+        let held = self.held.saturating_sub(offset);
+        &data[usize::try_from(held).unwrap_or(usize::MAX).min(data.len())..]
+    }
+
+    /// Writes the open file's next [`fresh`](Self::fresh) blob bytes.
+    pub(crate) async fn write(&mut self, data: &[u8]) -> Result<()> {
+        let plain = match &mut self.dec {
+            Some(dec) => std::borrow::Cow::Owned(dec.update(data)?),
+            None => std::borrow::Cow::Borrowed(data),
+        };
+        skip_into(&mut self.chunk, &plain, &mut self.skip);
+        if self.chunk.len() >= SINK_CHUNK {
+            let chunk = std::mem::take(&mut self.chunk);
+            self.out.write_chunk(chunk).await?;
+        }
+        Ok(())
+    }
+
+    /// The open file, file `index`, arrived whole, ending at blob byte `done`
+    /// of the receive: publishes it. Returns what the sink's `close` gave.
+    pub(crate) async fn close(&mut self, index: usize, done: u64) -> Result<Option<String>> {
+        if let Some(dec) = self.dec.take() {
+            skip_into(&mut self.chunk, &dec.finish()?, &mut self.skip);
+        }
+        if self.skip > 0 {
+            return Err(self.mismatch().await);
+        }
+        if !self.chunk.is_empty() {
+            let chunk = std::mem::take(&mut self.chunk);
+            self.out.write_chunk(chunk).await?;
+        }
+        // Forgotten before it's published: once it is, the handle names a
+        // finished file, which a sweep or a cancel must never delete.
+        if let Some(k) = self.keeping.as_mut() {
+            k.update(|now| now.part = None);
+        }
+        let closed = self.out.close().await?;
+        if let Some(k) = self.keeping.as_mut() {
+            k.update(|now| {
+                now.saved = index + 1;
+                now.saved_bytes = done;
+            });
+        }
+        Ok(closed)
+    }
+
+    /// Every file arrived: the sink finishes and the record goes for good.
+    pub(crate) async fn finish(&mut self) -> Result<()> {
+        self.out.finish().await?;
+        // Its last write lands first, so the removal is the last word.
+        drop(self.keeping.take());
+        self.all.remove(self.root, self.folder.as_deref());
+        Ok(())
+    }
+
+    /// The receive ended early. What it recorded keeps its part for the next
+    /// try, unless it was `cancelled` on purpose; anything else unfinished is
+    /// deleted.
+    pub(crate) async fn stop(mut self, cancelled: bool) {
+        drop(self.keeping.take());
+        let kept =
+            (self.claim.as_ref()).and_then(|_| self.all.find(self.root, self.folder.as_deref()));
+        match kept {
+            Some(_) if !cancelled => {
+                let _ = self.out.keep().await;
+            }
+            Some(kept) => {
+                let _ = self.out.abort().await;
+                if let Some(part) = kept.part {
+                    let _ = self.out.discard(part).await;
+                }
+                self.all.remove(self.root, self.folder.as_deref());
+            }
+            None => {
+                let _ = self.out.abort().await;
+            }
+        }
+    }
+
+    /// A kept part longer than the file it was for: deleted, so the next try
+    /// starts the file afresh.
+    async fn mismatch(&self) -> CoreError {
+        let _ = self.out.abort().await;
+        CoreError::invalid("a part kept from an earlier receive doesn't match the file")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::MemoryStorage;
+    use crate::platform::{BoxFuture, MemoryStorage};
+
+    /// An Android-like folder in memory: parts kept unpublished by handle,
+    /// carried on only when it `appends`.
+    #[derive(Default)]
+    struct Parts {
+        appends: bool,
+        parts: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+        files: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+        open: Mutex<Option<String>>,
+    }
+
+    impl FileSink for Parts {
+        fn exists(&self, path: String) -> BoxFuture<Result<bool>> {
+            let there = lock(&self.files).contains_key(&path);
+            Box::pin(async move { Ok(there) })
+        }
+        fn open(&self, _: String) -> BoxFuture<Result<()>> {
+            unreachable!("a sink that keeps parts is opened through resume")
+        }
+        fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>> {
+            let open = lock(&self.open).clone().expect("a file is open");
+            lock(&self.parts).get_mut(&open).unwrap().extend(data);
+            Box::pin(async { Ok(()) })
+        }
+        fn close(&self) -> BoxFuture<Result<Option<String>>> {
+            let open = lock(&self.open).take().expect("a file is open");
+            let data = lock(&self.parts).remove(&open).unwrap();
+            lock(&self.files).insert(open.clone(), data);
+            Box::pin(async move { Ok(Some(open)) })
+        }
+        fn abort(&self) -> BoxFuture<Result<()>> {
+            if let Some(open) = lock(&self.open).take() {
+                lock(&self.parts).remove(&open);
+            }
+            Box::pin(async { Ok(()) })
+        }
+        fn finish(&self) -> BoxFuture<Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn can_resume(&self) -> bool {
+            true
+        }
+        fn resume(&self, path: String, kept: Option<String>) -> BoxFuture<Result<(u64, String)>> {
+            let mut parts = lock(&self.parts);
+            let carried = self.appends && kept.as_ref() == Some(&path) && parts.contains_key(&path);
+            if !carried {
+                parts.insert(path.clone(), Vec::new());
+            }
+            let held = parts[&path].len() as u64;
+            *lock(&self.open) = Some(path.clone());
+            Box::pin(async move { Ok((held, path)) })
+        }
+        fn keep(&self) -> BoxFuture<Result<()>> {
+            lock(&self.open).take();
+            Box::pin(async { Ok(()) })
+        }
+        fn discard(&self, kept: String) -> BoxFuture<Result<()>> {
+            lock(&self.parts).remove(&kept);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    const MIB: usize = 1 << 20;
+
+    /// Feeds file `index` of `blob` bytes, as verified 1 KiB leaves from
+    /// where the fetch would ask, until blob byte `upto`; closes it when whole.
+    async fn feed(
+        rx: &mut StreamedReceive<'_>,
+        index: usize,
+        blob: &[u8],
+        upto: usize,
+    ) -> Result<()> {
+        rx.open(index, "big.bin".into(), blob.len() as u64).await?;
+        let from = rx.held.saturating_sub(1) / 1024 * 1024;
+        for offset in (from as usize..upto).step_by(1024) {
+            let leaf = &blob[offset..(offset + 1024).min(upto)];
+            let data = rx.fresh(offset as u64, leaf);
+            rx.write(data).await?;
+        }
+        if upto == blob.len() {
+            rx.close(index, blob.len() as u64).await?;
+        }
+        Ok(())
+    }
+
+    /// Starts a receive of one file into `out`, carrying on any record.
+    fn receive<'a>(
+        kept: &'a KeptReceives,
+        out: &Arc<Parts>,
+        key: Option<ContentKey>,
+    ) -> StreamedReceive<'a> {
+        let root = Hash::new(b"root");
+        let mut rx = StreamedReceive::new(kept, out.clone(), root, Some("tree".into()), key);
+        let earlier = rx.earlier(1);
+        rx.record(earlier, vec!["big.bin".into()]);
+        rx
+    }
+
+    /// Cuts a receive of `blob` off after `cut` bytes, as a failed write does.
+    async fn cut_off(
+        kept: &KeptReceives,
+        out: &Arc<Parts>,
+        key: Option<ContentKey>,
+        blob: &[u8],
+        cut: usize,
+    ) {
+        let mut rx = receive(kept, out, key);
+        feed(&mut rx, 0, blob, cut).await.unwrap();
+        rx.stop(false).await;
+        assert!(!lock(&out.parts)["big.bin"].is_empty(), "the part is kept");
+    }
+
+    /// Carries on the cut-off file to the end, as the next receive does.
+    async fn carry_on(
+        kept: &KeptReceives,
+        out: &Arc<Parts>,
+        key: Option<ContentKey>,
+        blob: &[u8],
+    ) -> Vec<u8> {
+        let mut rx = receive(kept, out, key);
+        assert_eq!(rx.saved(), (0, 0));
+        rx.reopen("big.bin".into()).await.unwrap().unwrap();
+        feed(&mut rx, 0, blob, blob.len()).await.unwrap();
+        rx.finish().await.unwrap();
+        lock(&out.files)["big.bin"].clone()
+    }
+
+    fn storage() -> Arc<dyn Storage> {
+        Arc::new(MemoryStorage::default())
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_file_carries_on_or_restarts_where_its_folder_cant_append() {
+        let data: Vec<u8> = (0..2 * MIB + 77).map(|i| (i % 251) as u8).collect();
+        for appends in [true, false] {
+            let kept = KeptReceives::load(storage());
+            let out = Arc::new(Parts {
+                appends,
+                ..Parts::default()
+            });
+            cut_off(&kept, &out, None, &data, 3 * MIB / 2).await;
+            assert_eq!(
+                carry_on(&kept, &out, None, &data).await,
+                data,
+                "appends {appends}"
+            );
+            assert!(lock(&out.parts).is_empty());
+            assert!(
+                kept.find(Hash::new(b"root"), Some("tree")).is_none(),
+                "the record goes"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sealed_file_carries_on_from_its_part() {
+        let data: Vec<u8> = (0..2 * MIB + 5).map(|i| (i % 249) as u8).collect();
+        let key = crate::seal::new_key();
+        let mut enc = crate::seal::Encryptor::new(&key, 0);
+        let mut sealed = enc.update(&data);
+        sealed.extend(enc.finish());
+        let kept = KeptReceives::load(storage());
+        let out = Arc::new(Parts {
+            appends: true,
+            ..Parts::default()
+        });
+        cut_off(&kept, &out, Some(key), &sealed, 3 * MIB / 2).await;
+        assert_eq!(carry_on(&kept, &out, Some(key), &sealed).await, data);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_discards_the_kept_part_and_its_record() {
+        let data = vec![7u8; 2 * MIB];
+        let kept = KeptReceives::load(storage());
+        let out = Arc::new(Parts {
+            appends: true,
+            ..Parts::default()
+        });
+        cut_off(&kept, &out, None, &data, 3 * MIB / 2).await;
+        let mut rx = receive(&kept, &out, None);
+        rx.reopen("big.bin".into()).await.unwrap();
+        rx.stop(true).await;
+        assert!(lock(&out.parts).is_empty(), "a cancel keeps nothing");
+        assert!(kept.find(Hash::new(b"root"), Some("tree")).is_none());
+    }
+
+    #[tokio::test]
+    async fn files_already_saved_are_skipped_and_keep_their_names() {
+        let kept = KeptReceives::load(storage());
+        let out = Arc::new(Parts {
+            appends: true,
+            ..Parts::default()
+        });
+        let root = Hash::new(b"two");
+        let mut earlier = Kept::new(root, None, vec!["one (1).txt".into(), "two.txt".into()]);
+        (earlier.saved, earlier.saved_bytes) = (1, 3);
+        kept.put(&earlier);
+        let mut rx = StreamedReceive::new(&kept, out.clone(), root, None, None);
+        let found = rx.earlier(2).expect("the earlier try is carried on");
+        assert_eq!(found.names[0], "one (1).txt");
+        assert!(rx.earlier(3).is_none(), "another listing starts afresh");
+        rx.record(Some(found), vec!["one (1).txt".into(), "two.txt".into()]);
+        assert_eq!(rx.saved(), (1, 3), "the saved file doesn't come again");
+        let other = StreamedReceive::new(&kept, out.clone(), root, None, None);
+        assert!(
+            other.earlier(2).is_none(),
+            "one receive at a time carries it on"
+        );
+    }
+
+    /// A resumed file, sealed or not, ends as the sent bytes whatever the part
+    /// held: the bytes from `blob_from`, decrypted, minus `skip`, follow it.
+    #[test]
+    fn a_resume_continues_exactly_after_the_part() {
+        use crate::seal::{CHUNK, Encryptor, new_key};
+        let data: Vec<u8> = (0..3 * CHUNK + 7).map(|i| (i % 251) as u8).collect();
+        let key = new_key();
+        let mut enc = Encryptor::new(&key, 1);
+        let mut sealed = enc.update(&data);
+        sealed.extend(enc.finish());
+        let len = data.len() as u64;
+        for held in [
+            0,
+            1,
+            1023,
+            CHUNK as u64,
+            CHUNK as u64 + 5,
+            3 * CHUNK as u64,
+            len,
+        ] {
+            let from = Resumed::new(held, false);
+            assert!(
+                from.ranges()
+                    .contains(&bao_tree::ChunkNum(from.blob_from.saturating_sub(1) / 1024))
+            );
+            let mut out = data[..held as usize].to_vec();
+            out.extend_from_slice(&data[from.blob_from as usize..]);
+            assert_eq!(out, data, "plain, held {held}");
+
+            let Resumed {
+                blob_from,
+                mut skip,
+                chunk,
+            } = Resumed::new(held, true);
+            let mut dec = Decryptor::at(&key, 1, chunk);
+            let mut out = data[..held as usize].to_vec();
+            let plain = dec.update(&sealed[blob_from as usize..]).unwrap();
+            skip_into(&mut out, &plain, &mut skip);
+            skip_into(&mut out, &dec.finish().unwrap(), &mut skip);
+            assert_eq!(skip, 0);
+            assert_eq!(out, data, "sealed, held {held}");
+        }
+    }
 
     #[test]
     fn a_record_survives_a_restart_and_old_ones_are_taken_out() {
