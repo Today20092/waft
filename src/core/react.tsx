@@ -6,6 +6,7 @@ import {
 	useContext,
 	useEffect,
 	useState,
+	useSyncExternalStore,
 } from 'react'
 import { IS_TAURI } from '@/lib/platform'
 import { errorMessage, type WaftClient } from './client'
@@ -21,18 +22,23 @@ import { createWasmClient } from './wasm-adapter'
 
 const ClientContext = createContext<WaftClient | null>(null)
 
-async function createClient(): Promise<WaftClient> {
-	return isTauri() ? createTauriClient() : createWasmClient()
+async function createClient(
+	onFolderUnavailable?: (name: string) => void
+): Promise<WaftClient> {
+	return isTauri() ? createTauriClient() : createWasmClient(onFolderUnavailable)
 }
 
 /**
  * Starts the core client and provides it to the app. Tests pass `client`
  * directly. `loading` shows while the core starts (the browser downloads and
  * compiles it), and `failed` replaces the app if it can't start.
+ * `onFolderUnavailable` hears when a browser receive saves to Downloads because
+ * the remembered folder can't be used.
  */
 export function CoreProvider({
 	client,
 	children,
+	onFolderUnavailable,
 	loading = null,
 	failed = (error) => (
 		<main
@@ -45,6 +51,7 @@ export function CoreProvider({
 }: {
 	client?: WaftClient
 	children: ReactNode
+	onFolderUnavailable?: (name: string) => void
 	loading?: ReactNode
 	failed?: (error: string) => ReactNode
 }) {
@@ -54,7 +61,7 @@ export function CoreProvider({
 
 	useEffect(() => {
 		if (client) return
-		createClient().then(
+		createClient(onFolderUnavailable).then(
 			(c) => {
 				// pnpm bench start reads this: how long a cold start takes to a working core.
 				performance.mark('waft:core-ready')
@@ -62,7 +69,7 @@ export function CoreProvider({
 			},
 			(e) => setState({ error: errorMessage(e) })
 		)
-	}, [client])
+	}, [client, onFolderUnavailable])
 
 	if (!state) return loading
 	if ('error' in state) return failed(state.error)
@@ -95,35 +102,145 @@ export function useCoreEvents(listener: (event: CoreEvent) => void) {
 	)
 }
 
+type Snapshot<T> = { data?: T; error?: string }
+type Start<T> = (
+	client: WaftClient,
+	set: (next: Snapshot<T>) => void,
+	get: () => Snapshot<T>
+) => void
+type Entry = {
+	value: Snapshot<unknown>
+	listeners: Set<() => void>
+	started: boolean
+}
+
+const snapshots = new WeakMap<WaftClient, Map<string, Entry>>()
+
+function entryFor(client: WaftClient, key: string): Entry {
+	const entries = snapshots.get(client) ?? new Map<string, Entry>()
+	snapshots.set(client, entries)
+	const entry = entries.get(key) ?? {
+		value: {},
+		listeners: new Set(),
+		started: false,
+	}
+	entries.set(key, entry)
+	return entry
+}
+
+/** Starts the value `key` of `client` unless it runs already. */
+function started<T>(client: WaftClient, key: string, start: Start<T>): Entry {
+	const entry = entryFor(client, key)
+	if (!entry.started) {
+		entry.started = true
+		start(
+			client,
+			(next) => {
+				entry.value = next
+				for (const l of entry.listeners) l()
+			},
+			() => entry.value as Snapshot<T>
+		)
+	}
+	return entry
+}
+
 /**
- * Loads a value once and keeps it current from the core's `kind` events.
- * `data` is undefined until the first load.
+ * One value per client and `key`: its first reader starts it, and it stays
+ * current for the client's life, so every screen reads the same copy at once
+ * instead of asking the core again. `start` must be module-level.
+ */
+function useSnapshot<T>(key: string, start: Start<T>): Snapshot<T> {
+	const client = useClient()
+	const entry = entryFor(client, key)
+	const subscribe = useCallback(
+		(listener: () => void) => {
+			started(client, key, start).listeners.add(listener)
+			return () => {
+				entry.listeners.delete(listener)
+			}
+		},
+		[client, key, entry, start]
+	)
+	return useSyncExternalStore(subscribe, () => entry.value as Snapshot<T>)
+}
+
+const liveStarts = new Map<string, Start<unknown>>()
+
+/** Loads with `load`, then follows the core's `kind` events. One per kind. */
+function liveStart<T>(
+	kind: CoreEvent['kind'],
+	load: (client: WaftClient) => Promise<T>
+): Start<T> {
+	const known = liveStarts.get(kind)
+	if (known) return known as Start<T>
+	const start: Start<T> = (client, set, get) => {
+		client.onEvent((event) => {
+			if (event.kind === kind) set({ data: event.data as T })
+		})
+		load(client).then(
+			// An event that came first is newer than the load's answer.
+			(value) => set({ ...get(), data: get().data ?? value }),
+			(e) => set({ ...get(), error: errorMessage(e) })
+		)
+	}
+	liveStarts.set(kind, start as Start<unknown>)
+	return start
+}
+
+/**
+ * Loads a value once per client and keeps it current from the core's `kind`
+ * events. `data` is undefined until the first load.
  */
 export function useLive<K extends CoreEvent['kind'], T extends EventData<K>>(
 	kind: K,
 	load: (client: WaftClient) => Promise<T>
 ) {
-	const client = useClient()
-	const [data, setData] = useState<T>()
-	const [error, setError] = useState<string>()
+	return useSnapshot(kind, liveStart(kind, load))
+}
 
-	useEffect(() => {
-		let live = true
-		const stop = client.onEvent((event) => {
-			if (event.kind === kind) setData(event.data as T)
-		})
-		load(client).then(
-			(value) => live && setData((current) => current ?? value),
-			(e) => live && setError(errorMessage(e))
-		)
-		return () => {
-			live = false
-			stop()
+/**
+ * Loads with `load`, then again when `relevant` of the settings changes or an
+ * event `reloadOn` says so. A later load's answer wins over an earlier one.
+ */
+function reloading<T>(
+	load: (client: WaftClient) => Promise<T>,
+	relevant: (settings: Settings) => unknown[],
+	reloadOn?: CoreEvent['kind']
+): Start<T> {
+	return (client, set) => {
+		let asked = 0
+		const reload = () => {
+			const n = ++asked
+			load(client).then(
+				(data) => n === asked && set({ data }),
+				() => {}
+			)
 		}
-		// `load` is a module-level function per hook below.
-	}, [client, kind, load])
-
-	return { data, error }
+		const settings = started(
+			client,
+			'settings',
+			liveStart('settings', loadSettings)
+		)
+		const key = () => {
+			const s = settings.value.data as Settings | undefined
+			return s && JSON.stringify(relevant(s))
+		}
+		let last = key()
+		settings.listeners.add(() => {
+			const next = key()
+			if (next === last) return
+			// The first settings to arrive are what this first load already saw.
+			const first = last === undefined
+			last = next
+			if (!first) reload()
+		})
+		if (reloadOn)
+			client.onEvent((event) => {
+				if (event.kind === reloadOn) reload()
+			})
+		reload()
+	}
 }
 
 const loadSettings = (c: WaftClient) => c.getSettings()
@@ -150,45 +267,36 @@ const loadNearbyUnavailable = (c: WaftClient) => c.nearbyUnavailable()
 export const useNearbyUnavailable = () =>
 	useLive('nearbyUnavailable', loadNearbyUnavailable).data ?? null
 
+const myDeviceStart = reloading(
+	(c) => c.myDevice(),
+	(s) => [s.deviceName]
+)
+
 /** This device's id and name; the name follows Settings. */
-export function useMyDevice() {
-	const client = useClient()
-	const { data: settings } = useSettings()
-	const [device, setDevice] =
-		useState<Awaited<ReturnType<WaftClient['myDevice']>>>()
-	// biome-ignore lint/correctness/useExhaustiveDependencies: refetch when the name setting changes
-	useEffect(() => {
-		client.myDevice().then(setDevice, () => {})
-	}, [client, settings?.deviceName])
-	return device
-}
+export const useMyDevice = () =>
+	useSnapshot<Awaited<ReturnType<WaftClient['myDevice']>>>(
+		'myDevice',
+		myDeviceStart
+	).data
+
+const holdingStart = reloading<Holding>(
+	(c) => c.holding(),
+	(s) => [
+		s.holdForMyDevices,
+		s.holdForContacts,
+		s.holdLimitBytes,
+		s.holdKeepDays,
+		s.heldDir,
+	],
+	'held'
+)
 
 /**
  * What this device holds for others, with its usage. Reloads when a held send
- * comes or goes and when a setting changes. `available` is false on phones,
- * tablets and the browser: only desktops hold.
+ * comes or goes and when a holding setting changes. `available` is false on
+ * phones, tablets and the browser: only desktops hold.
  */
-export function useHolding() {
-	const client = useClient()
-	const { data: settings } = useSettings()
-	const [holding, setHolding] = useState<Holding>()
-	const [heldChanged, setHeldChanged] = useState(0)
-	useCoreEvents((event) => {
-		if (event.kind === 'held') setHeldChanged((n) => n + 1)
-	})
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a changed setting or held store changes what is held and its usage.
-	useEffect(() => {
-		let live = true
-		client.holding().then(
-			(value) => live && setHolding(value),
-			() => {}
-		)
-		return () => {
-			live = false
-		}
-	}, [client, settings, heldChanged])
-	return holding
-}
+export const useHolding = () => useSnapshot('holding', holdingStart).data
 
 /**
  * The update, shared by the launch notice and Settings. The shell keeps it

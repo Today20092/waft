@@ -9,6 +9,7 @@ import { DropFolderNotices } from '@/components/sections/DropFolderNotices'
 import { EventSounds } from '@/components/sections/EventSounds'
 import { ExternalLinks } from '@/components/sections/ExternalLinks'
 import { FeedbackProvider } from '@/components/sections/FeedbackSheet'
+import { warnSavingToDownloads } from '@/components/sections/prepareSaveFolder'
 import { SetupSheet } from '@/components/sections/SetupSheet'
 import { UpdateNotice } from '@/components/sections/UpdateNotice'
 import { UsageConsent } from '@/components/sections/UsageCount'
@@ -66,6 +67,7 @@ export function RootLayout() {
 	const [setupShowing, setSetupShowing] = useState(false)
 	return (
 		<CoreProvider
+			onFolderUnavailable={warnSavingToDownloads}
 			loading={<CoreLoading />}
 			failed={(error) => <CoreFailed error={error} />}
 		>

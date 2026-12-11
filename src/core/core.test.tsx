@@ -3,7 +3,13 @@ import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { unwrap, type WaftClient, WaftError } from './client'
 import { usePrompts } from './prompts'
-import { CoreProvider, useSettings } from './react'
+import {
+	CoreProvider,
+	useContacts,
+	useHolding,
+	useMyDevice,
+	useSettings,
+} from './react'
 import { applyProgress, applySnapshot, clearStalled } from './transfers'
 import type { CoreEvent, Questions, Settings, TransferStatus } from './types'
 
@@ -139,6 +145,9 @@ function fakeClient() {
 	const client = {
 		getSettings: vi.fn(async () => settings),
 		questions: vi.fn(async () => none),
+		listContacts: vi.fn(async () => []),
+		holding: vi.fn(async () => ({ available: true, items: [], usedBytes: 0 })),
+		myDevice: vi.fn(async () => ({ id: 'me', name: 'Desk' })),
 		onEvent: (listener: (e: CoreEvent) => void) => {
 			listeners.add(listener)
 			return () => listeners.delete(listener)
@@ -179,6 +188,79 @@ describe('useSettings', () => {
 		// The load read the old value before the change: it must not undo it.
 		await act(async () => answer(settings))
 		expect(result.current.data?.theme).toBe('dark')
+	})
+})
+
+describe('snapshots', () => {
+	const wrap =
+		(client: WaftClient) =>
+		({ children }: { children: ReactNode }) => (
+			<CoreProvider client={client}>{children}</CoreProvider>
+		)
+	const all = () => ({
+		a: useSettings(),
+		b: useSettings(),
+		contacts: useContacts(),
+		holding: useHolding(),
+		device: useMyDevice(),
+	})
+
+	it('shares one load per client among every reader, and events reach them all', async () => {
+		const { client, emit } = fakeClient()
+		const { result } = renderHook(all, { wrapper: wrap(client) })
+		await waitFor(() => expect(result.current.device?.name).toBe('Desk'))
+		await waitFor(() => expect(result.current.holding).toBeDefined())
+		act(() => emit({ kind: 'settings', data: { ...settings, theme: 'dark' } }))
+		expect(result.current.a.data?.theme).toBe('dark')
+		expect(result.current.b.data?.theme).toBe('dark')
+		expect(client.getSettings).toHaveBeenCalledTimes(1)
+		expect(client.listContacts).toHaveBeenCalledTimes(1)
+		expect(client.myDevice).toHaveBeenCalledTimes(1)
+	})
+
+	it('reads at once on a later mount, without asking the core again', async () => {
+		const { client } = fakeClient()
+		const first = renderHook(() => useSettings(), { wrapper: wrap(client) })
+		await waitFor(() => expect(first.result.current.data).toBeDefined())
+		first.unmount()
+		const later = renderHook(() => useSettings(), { wrapper: wrap(client) })
+		expect(later.result.current.data?.theme).toBe('system')
+		expect(client.getSettings).toHaveBeenCalledTimes(1)
+	})
+
+	it('keeps each client to itself', async () => {
+		const one = fakeClient()
+		const two = fakeClient()
+		vi.mocked(two.client.getSettings).mockResolvedValue({
+			...settings,
+			theme: 'dark',
+		})
+		const a = renderHook(() => useSettings(), { wrapper: wrap(one.client) })
+		const b = renderHook(() => useSettings(), { wrapper: wrap(two.client) })
+		await waitFor(() => expect(a.result.current.data?.theme).toBe('system'))
+		await waitFor(() => expect(b.result.current.data?.theme).toBe('dark'))
+	})
+
+	it('reloads what is held on a held event or a holding setting, not other settings', async () => {
+		const { client, emit } = fakeClient()
+		const { result } = renderHook(all, { wrapper: wrap(client) })
+		await waitFor(() => expect(result.current.a.data).toBeDefined())
+		await waitFor(() => expect(client.holding).toHaveBeenCalled())
+		const calls = () => vi.mocked(client.holding).mock.calls.length
+		const before = calls()
+		act(() =>
+			emit({
+				kind: 'settings',
+				data: { ...settings, theme: 'dark', sounds: false },
+			})
+		)
+		expect(calls()).toBe(before)
+		act(() =>
+			emit({ kind: 'settings', data: { ...settings, holdForContacts: true } })
+		)
+		expect(calls()).toBe(before + 1)
+		act(() => emit({ kind: 'held', data: [] }))
+		expect(calls()).toBe(before + 2)
 	})
 })
 

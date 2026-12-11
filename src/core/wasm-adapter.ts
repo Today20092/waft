@@ -87,12 +87,16 @@ let started: Promise<WaftClient> | undefined
  * Started once per page: StrictMode runs the start effect twice, and two cores
  * would share one device key while the UI listens to only one of them.
  */
-export function createWasmClient(): Promise<WaftClient> {
-	started ??= startWasmClient()
+export function createWasmClient(
+	onFolderUnavailable?: (name: string) => void
+): Promise<WaftClient> {
+	started ??= startWasmClient(onFolderUnavailable)
 	return started
 }
 
-async function startWasmClient(): Promise<WaftClient> {
+async function startWasmClient(
+	onFolderUnavailable?: (name: string) => void
+): Promise<WaftClient> {
 	// The module downloads and compiles while IndexedDB opens and the secrets decrypt.
 	const [wasm, host] = await Promise.all([
 		(async () => {
@@ -104,7 +108,7 @@ async function startWasmClient(): Promise<WaftClient> {
 			await module.default()
 			return module
 		})(),
-		createBrowserHost(),
+		createBrowserHost(onFolderUnavailable),
 	])
 	const core = await wasm.WaftCore.start(host).catch((error: unknown) => {
 		throw asWaftError(error)
