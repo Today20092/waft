@@ -2,4 +2,6 @@
 <!-- Merged into APK builds only (app/build.gradle.kts): the Play bundle must not ask for it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Without it Android 12+ shows the confirm screen on every update, even to its own installer. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 </manifest>

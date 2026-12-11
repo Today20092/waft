@@ -270,6 +270,10 @@ mod android {
     static INSTALLING: AtomicBool = AtomicBool::new(false);
     /// Holds the version handed to the installer, so its first launch says "Updated".
     const MARKER: &str = "android-update.txt";
+    /// The marker was found this run. Android reopens Waft hidden for a moment
+    /// after an update, then can build a new screen in the same process, so
+    /// every check in this process says "Updated" (the UI tells it once).
+    static UPDATED: AtomicBool = AtomicBool::new(false);
     /// A slow phone connection still fetches the APK (about 25 MB) in this time.
     const DOWNLOAD_FOR: Duration = Duration::from_secs(15 * 60);
     /// The feed is small: past this, the network is down or the server stuck.
@@ -339,10 +343,11 @@ mod android {
         if let Ok(dir) = app.path().app_data_dir() {
             let marker = dir.join(MARKER);
             if std::fs::read_to_string(&marker).is_ok_and(|v| v.trim() == current.to_string()) {
-                info.just_updated = true;
+                UPDATED.store(true, Ordering::Relaxed);
                 let _ = std::fs::remove_file(marker);
             }
         }
+        info.just_updated = UPDATED.load(Ordering::Relaxed);
         Ok(Some(info))
     }
 

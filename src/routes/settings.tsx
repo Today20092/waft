@@ -106,8 +106,9 @@ function UpdateRow({
 	const { version, state } = update
 	if (state?.kind === 'failed') {
 		return (
-			<div className={ROW}>
-				<span role="status" className="min-w-0 flex-1">
+			<div className={`${ROW} flex-wrap`}>
+				{/* basis-56: on a phone the buttons wrap below the reason instead of squeezing it. */}
+				<span role="status" className="min-w-0 grow basis-56">
 					<span className="block font-medium text-sm">
 						{t('settingsScreen.updateCouldNot', { version })}
 					</span>
@@ -115,7 +116,7 @@ function UpdateRow({
 						{state.reason}
 					</span>
 				</span>
-				<div className="flex flex-wrap justify-end gap-2">
+				<div className="ml-auto flex flex-wrap justify-end gap-2">
 					{update.downloadUrl && (
 						<Button
 							size="sm"

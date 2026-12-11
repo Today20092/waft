@@ -8,9 +8,10 @@
 
 use iroh::EndpointId;
 
-use super::{Consent, OfferSender, OfferSlot, ReceiveSink};
+use super::{Consent, OfferSender, OfferSlot, ReceiveSink, SaveFolderMissing};
 use crate::Inner;
 use crate::contacts::{Contact, ContactId, ContactKind};
+use crate::event::CoreEvent;
 use crate::settings::Discoverability;
 use crate::wire::{DropTag, OfferMsg};
 
@@ -212,6 +213,32 @@ pub(super) fn held_answer(state: Option<bool>) -> Option<HeldAnswer> {
     })
 }
 
+/// The contact's own save folder a receive into `sink` checks for: only in
+/// place of the normal one, never over the place a Drop folder chose.
+pub(super) fn contact_folder<'a>(
+    sink: &ReceiveSink,
+    drop_folder: bool,
+    save_dir: Option<&'a str>,
+) -> Option<&'a str> {
+    save_dir.filter(|_| !drop_folder && matches!(sink, ReceiveSink::DownloadDir))
+}
+
+/// Where a receive into `sink` saves, given the contact `folder` and whether
+/// it is `available`, and whether to say it is missing: a folder that's gone
+/// (deleted, unplugged, its Android grant revoked) falls back to `sink`,
+/// never a lost receive.
+pub(super) fn save_in(
+    sink: ReceiveSink,
+    folder: Option<&str>,
+    available: bool,
+) -> (ReceiveSink, bool) {
+    match folder {
+        Some(path) if available => (ReceiveSink::Directory { path: path.into() }, false),
+        Some(_) => (sink, true),
+        None => (sink, false),
+    }
+}
+
 impl Inner {
     /// Gathers the facts about `offer` from `peer` and decides with [`gate`].
     pub(super) fn gate_offer(&self, peer: EndpointId, offer: &OfferMsg) -> Gate {
@@ -266,6 +293,32 @@ impl Inner {
             for_device,
             signer,
         })
+    }
+
+    /// Where a receive from `contact` saves, by [`contact_folder`] and
+    /// [`save_in`]; a missing folder is said.
+    pub(super) async fn sender_sink(
+        &self,
+        contact: Option<&Contact>,
+        sink: ReceiveSink,
+        drop_folder: bool,
+    ) -> ReceiveSink {
+        let save_dir = contact.and_then(|c| c.save_dir.as_deref());
+        let folder = contact_folder(&sink, drop_folder, save_dir);
+        let available = match folder {
+            Some(folder) => self.folder_available(folder).await,
+            None => false,
+        };
+        let (sink, missing) = save_in(sink, folder, available);
+        if let (true, Some(contact)) = (missing, contact) {
+            log::warn!("a contact's save folder is missing; saving to the normal one");
+            self.events
+                .emit(CoreEvent::SaveFolderMissing(SaveFolderMissing {
+                    contact: contact.id.clone(),
+                    name: contact.name.clone(),
+                }));
+        }
+        sink
     }
 
     /// Decides with [`treat`] how an offer is treated, and makes its consent:
@@ -477,6 +530,44 @@ mod tests {
             ..link
         };
         assert_eq!(treat(&busy), ASK, "past the cap it asks (#483)");
+    }
+
+    #[test]
+    fn a_contacts_save_folder_replaces_only_the_normal_one() {
+        let normal = ReceiveSink::DownloadDir;
+        let picked = ReceiveSink::Directory {
+            path: "/picked".into(),
+        };
+        let dir = Some("/from-b");
+        assert_eq!(contact_folder(&normal, false, dir), dir);
+        assert_eq!(
+            contact_folder(&normal, true, dir),
+            None,
+            "a Drop folder's place wins"
+        );
+        assert_eq!(
+            contact_folder(&picked, false, dir),
+            None,
+            "a chosen place wins"
+        );
+        assert_eq!(contact_folder(&normal, false, None), None);
+    }
+
+    #[test]
+    fn a_missing_contact_folder_falls_back_and_says_so() {
+        let normal = ReceiveSink::DownloadDir;
+        let there = ReceiveSink::Directory {
+            path: "/from-b".into(),
+        };
+        assert_eq!(
+            save_in(normal.clone(), Some("/from-b"), true),
+            (there, false)
+        );
+        assert_eq!(
+            save_in(normal.clone(), Some("/from-b"), false),
+            (normal.clone(), true)
+        );
+        assert_eq!(save_in(normal.clone(), None, false), (normal, false));
     }
 
     #[test]
