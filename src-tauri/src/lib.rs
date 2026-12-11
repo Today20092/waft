@@ -4,6 +4,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod autostart;
+mod background;
 mod crash;
 mod external;
 mod firewall;
@@ -11,8 +12,11 @@ mod hotspot;
 #[cfg(target_os = "ios")]
 mod ios;
 mod notification_text;
+mod notifications;
 mod permissions;
 mod platform;
+mod secrets;
+mod shell_effects;
 #[cfg(desktop)]
 mod tray;
 mod updater;
@@ -773,7 +777,7 @@ pub fn run() {
             let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
             // Before the core starts, so its first notifications keep their buttons.
             let answers = Arc::new(std::sync::OnceLock::new());
-            platform::answer_from_notifications(app.handle(), answers.clone());
+            notifications::answer_from_notifications(app.handle(), answers.clone());
             let core = match tauri::async_runtime::block_on(Core::start(platform.clone(), storage))
             {
                 Ok(core) => Arc::new(core),
@@ -821,67 +825,7 @@ pub fn run() {
 
             #[cfg(target_os = "android")]
             android::set_share_targets(&core.contacts());
-            // Calls into Kotlin or Swift can be slow, so they run on their own
-            // thread and never hold up the events the UI is waiting for.
-            let mut effects = core.subscribe();
-            let watched = core.clone();
-            #[cfg(target_os = "android")]
-            let mut wake_by_push = core.settings().wake_by_push;
-            #[cfg(target_os = "android")]
-            let attached = platform.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                use tokio::sync::broadcast::error::RecvError;
-                loop {
-                    // None: some were missed, so apply the current state whole.
-                    let event = match effects.blocking_recv() {
-                        Ok(event) => Some(event),
-                        Err(RecvError::Lagged(_)) => None,
-                        Err(RecvError::Closed) => break,
-                    };
-                    let (mut fresh_settings, mut fresh_contacts) = (None, None);
-                    let settings = match &event {
-                        Some(CoreEvent::Settings(settings)) => Some(settings),
-                        None => Some(&*fresh_settings.insert(watched.settings())),
-                        _ => None,
-                    };
-                    let contacts = match &event {
-                        Some(CoreEvent::Contacts(contacts)) => Some(contacts),
-                        None => Some(&*fresh_contacts.insert(watched.contacts())),
-                        _ => None,
-                    };
-                    if settings.is_some() || contacts.is_some() {
-                        platform.set_presence(watched.wants_presence());
-                    }
-                    #[cfg(target_os = "android")]
-                    if let Some(settings) = settings {
-                        android::set_theme(settings.theme);
-                        if settings.wake_by_push != wake_by_push {
-                            wake_by_push = settings.wake_by_push;
-                            android::set_push(wake_by_push);
-                        }
-                    }
-                    #[cfg(target_os = "ios")]
-                    if let Some(settings) = settings {
-                        ios::set_theme(settings.theme);
-                    }
-                    #[cfg(target_os = "android")]
-                    if let Some(contacts) = contacts {
-                        android::set_share_targets(contacts);
-                    }
-                    #[cfg(target_os = "android")]
-                    if matches!(event, None | Some(CoreEvent::Transfer(_))) {
-                        use waft_core::{TransferChange, TransferEvent};
-                        let progress = matches!(
-                            event,
-                            Some(CoreEvent::Transfer(TransferEvent {
-                                change: TransferChange::Progress { .. },
-                                ..
-                            }))
-                        );
-                        android::show_progress(&watched, progress);
-                    }
-                }
-            });
+            shell_effects::spawn(core.clone(), platform.clone());
             let mut events = core.subscribe();
             let handle = app.handle().clone();
             let watched = core.clone();
@@ -928,7 +872,7 @@ pub fn run() {
             #[cfg(target_os = "android")]
             {
                 // The plugin calls `core.network_changed()`, delivers shares and push wakes.
-                android::attach(app.handle().clone(), core.clone(), attached);
+                android::attach(app.handle().clone(), core.clone(), platform);
                 android::set_theme(core.settings().theme);
                 // The setup sheet asks for notifications and the local network.
             }

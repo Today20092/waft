@@ -1,0 +1,359 @@
+//! The device's secrets: in the OS keychain where it works, else in files in
+//! the app data folder, and moved between the two once.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use keyring_core::{CredentialStore, Entry, Error as KeyringError};
+use waft_core::CoreError;
+
+/// The keychain service every Waft secret is filed under.
+const KEYCHAIN_SERVICE: &str = "app.usewaft";
+
+/// Which OS's keychain rules apply (see [`SecretStore::load`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Rules {
+    /// The keychain prompts on every update: keep keys in files.
+    MacOs,
+    /// The Secret Service may be locked or refuse writes: fall back to files.
+    Linux,
+    Other,
+}
+
+impl Rules {
+    const HOST: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(target_os = "linux") {
+        Self::Linux
+    } else {
+        Self::Other
+    };
+}
+
+pub struct SecretStore {
+    /// Where secrets lived before the keychain. Read once to migrate, the
+    /// fallback store on a Linux desktop with no Secret Service running, and
+    /// the store on macOS (see `load`).
+    legacy_dir: PathBuf,
+    keychain: Option<Arc<CredentialStore>>,
+    rules: Rules,
+}
+
+impl SecretStore {
+    /// `separate` keeps secrets in `data_dir` instead of the keychain, so a
+    /// second dev instance (`WAFT_DATA_DIR`) gets its own device key.
+    pub fn new(data_dir: &Path, separate: bool) -> Self {
+        let keychain = if separate { None } else { os_keychain() };
+        Self::with(data_dir, keychain, Rules::HOST)
+    }
+
+    fn with(data_dir: &Path, keychain: Option<Arc<CredentialStore>>, rules: Rules) -> Self {
+        Self {
+            legacy_dir: data_dir.join("secrets"),
+            keychain,
+            rules,
+        }
+    }
+
+    pub fn load(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
+        let Some(keychain) = &self.keychain else {
+            return self.read_legacy(name);
+        };
+        let entry =
+            || Entry::new_in_store(keychain, KEYCHAIN_SERVICE, name).map_err(platform_error);
+        // macOS ties keychain access to the code signature, and an ad-hoc-signed
+        // build has a new one each release, so every update asked for the login
+        // password. Keep the key in the data folder; move a keychain key there once.
+        if self.rules == Rules::MacOs {
+            if let Some(secret) = self.read_legacy(name)? {
+                return Ok(Some(secret));
+            }
+            return match entry()?.get_secret() {
+                Ok(secret) => {
+                    self.write_legacy(name, &secret)?;
+                    let _ = entry()?.delete_credential();
+                    Ok(Some(secret))
+                }
+                Err(KeyringError::NoEntry) => Ok(None),
+                // Usually Deny on the one-time prompt. The key stays in the
+                // keychain, so the next launch asks again and keeps this identity.
+                Err(err) => Err(platform_error(format!(
+                    "macOS didn't let Waft read its device key ({err}). Open Waft again and choose Allow when macOS asks for your password."
+                ))),
+            };
+        }
+        match entry()?.get_secret() {
+            Ok(secret) => Ok(Some(secret)),
+            Err(KeyringError::NoEntry) => {
+                // Migrate a key saved as a plain file by earlier builds, and delete
+                // the file only once the keychain hands the same bytes back.
+                let Some(secret) = self.read_legacy(name)? else {
+                    return Ok(None);
+                };
+                self.store(name, &secret)?;
+                if entry()?.get_secret().ok().as_deref() == Some(secret.as_slice()) {
+                    let _ = std::fs::remove_file(self.legacy_path(name));
+                }
+                Ok(Some(secret))
+            }
+            // A Secret Service that is locked: use the key the file holds, and
+            // never make a second identity when there is none.
+            Err(err) => match self.read_legacy(name)? {
+                Some(secret) if self.rules == Rules::Linux => {
+                    eprintln!(
+                        "waft: the OS keychain is unavailable ({err}); using the app data folder"
+                    );
+                    Ok(Some(secret))
+                }
+                _ => Err(platform_error(err)),
+            },
+        }
+    }
+
+    pub fn store(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
+        let Some(keychain) = self
+            .keychain
+            .as_ref()
+            .filter(|_| self.rules != Rules::MacOs)
+        else {
+            return self.write_legacy(name, secret);
+        };
+        let entry =
+            Entry::new_in_store(keychain, KEYCHAIN_SERVICE, name).map_err(platform_error)?;
+        match entry.set_secret(secret) {
+            Ok(()) => Ok(()),
+            // A Secret Service can run and still refuse writes (no default
+            // keyring). Only a key just made or migrated is stored, so the file loses nothing.
+            Err(err) if self.rules == Rules::Linux => {
+                eprintln!(
+                    "waft: the OS keychain refused the key ({err}); keeping it in the app data folder"
+                );
+                self.write_legacy(name, secret)
+            }
+            Err(err) => Err(platform_error(err)),
+        }
+    }
+
+    fn legacy_path(&self, name: &str) -> PathBuf {
+        self.legacy_dir.join(format!("{name}.key"))
+    }
+
+    fn read_legacy(&self, name: &str) -> waft_core::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.legacy_path(name)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(platform_error(err)),
+        }
+    }
+
+    fn write_legacy(&self, name: &str, secret: &[u8]) -> waft_core::Result<()> {
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(&self.legacy_dir).map_err(platform_error)?;
+            std::fs::write(self.legacy_path(name), secret).map_err(platform_error)
+        }
+        // Only this user may read the key: other accounts could impersonate the device.
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.legacy_dir)
+                .map_err(platform_error)?;
+            let path = self.legacy_path(name);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(platform_error)?;
+            // `mode` only applies to a new file; an older key may be world-readable.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(platform_error)?;
+            file.write_all(secret).map_err(platform_error)
+        }
+    }
+}
+
+/// The OS keychain, or None when the OS has none (a Linux desktop without a
+/// Secret Service).
+fn os_keychain() -> Option<Arc<CredentialStore>> {
+    #[cfg(windows)]
+    let store = windows_native_keyring_store::Store::new();
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new();
+    #[cfg(target_os = "linux")]
+    let store = zbus_secret_service_keyring_store::Store::new();
+    // Tauri initialises ndk-context, which this store needs.
+    #[cfg(target_os = "android")]
+    let store = android_native_keyring_store::Store::new();
+    // iOS has only the data protection keychain, kept per app.
+    #[cfg(target_os = "ios")]
+    let store = apple_native_keyring_store::protected::Store::new();
+
+    match store {
+        Ok(store) => {
+            log::info!("secrets are in the OS keychain");
+            Some(store)
+        }
+        Err(err) => {
+            eprintln!("waft: no OS keychain ({err}); keeping secrets in the app data folder");
+            None
+        }
+    }
+}
+
+pub(crate) fn platform_error(err: impl ToString) -> CoreError {
+    CoreError::Platform {
+        reason: err.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keyring_core::mock;
+
+    /// A folder of its own, deleted after the test.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("waft-secrets-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Fixture {
+        dir: TempDir,
+        keychain: Arc<CredentialStore>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                dir: TempDir::new(),
+                keychain: mock::Store::new().unwrap(),
+            }
+        }
+
+        fn store(&self, rules: Rules) -> SecretStore {
+            SecretStore::with(self.dir.path(), Some(self.keychain.clone()), rules)
+        }
+
+        fn entry(&self) -> Entry {
+            Entry::new_in_store(&self.keychain, KEYCHAIN_SERVICE, "device").unwrap()
+        }
+
+        /// The next keychain call on the entry fails with `err`.
+        fn fail_next(&self, err: KeyringError) {
+            let entry = self.entry();
+            entry
+                .as_any()
+                .downcast_ref::<mock::Cred>()
+                .unwrap()
+                .set_error(err);
+        }
+
+        fn file(&self) -> PathBuf {
+            self.dir.path().join("secrets").join("device.key")
+        }
+
+        fn write_file(&self, secret: &[u8]) {
+            std::fs::create_dir_all(self.dir.path().join("secrets")).unwrap();
+            std::fs::write(self.file(), secret).unwrap();
+        }
+    }
+
+    fn locked() -> KeyringError {
+        KeyringError::NoStorageAccess("locked".into())
+    }
+
+    #[test]
+    fn without_a_keychain_secrets_live_in_files() {
+        let dir = TempDir::new();
+        let store = SecretStore::with(dir.path(), None, Rules::Other);
+        assert_eq!(store.load("device").unwrap(), None);
+        store.store("device", b"key").unwrap();
+        assert_eq!(store.load("device").unwrap(), Some(b"key".to_vec()));
+        assert!(dir.path().join("secrets/device.key").exists());
+    }
+
+    #[test]
+    fn a_file_key_moves_into_the_keychain_once() {
+        let f = Fixture::new();
+        f.write_file(b"old");
+        let store = f.store(Rules::Other);
+        assert_eq!(store.load("device").unwrap(), Some(b"old".to_vec()));
+        assert_eq!(f.entry().get_secret().unwrap(), b"old");
+        assert!(!f.file().exists(), "file deleted once the keychain has it");
+        assert_eq!(store.load("device").unwrap(), Some(b"old".to_vec()));
+    }
+
+    #[test]
+    fn a_locked_keychain_on_linux_uses_the_file() {
+        let f = Fixture::new();
+        f.write_file(b"old");
+        f.fail_next(locked());
+        assert_eq!(
+            f.store(Rules::Linux).load("device").unwrap(),
+            Some(b"old".to_vec())
+        );
+        // Elsewhere, or with no file, it fails rather than make a new identity.
+        f.fail_next(locked());
+        assert!(f.store(Rules::Other).load("device").is_err());
+        std::fs::remove_file(f.file()).unwrap();
+        f.fail_next(locked());
+        assert!(f.store(Rules::Linux).load("device").is_err());
+    }
+
+    #[test]
+    fn a_refused_write_on_linux_goes_to_the_file() {
+        let f = Fixture::new();
+        f.fail_next(locked());
+        f.store(Rules::Linux).store("device", b"new").unwrap();
+        assert_eq!(std::fs::read(f.file()).unwrap(), b"new");
+        f.fail_next(locked());
+        assert!(f.store(Rules::Other).store("device", b"new").is_err());
+    }
+
+    #[test]
+    fn macos_moves_a_keychain_key_into_a_file() {
+        let f = Fixture::new();
+        f.entry().set_secret(b"kc").unwrap();
+        let store = f.store(Rules::MacOs);
+        assert_eq!(store.load("device").unwrap(), Some(b"kc".to_vec()));
+        assert_eq!(std::fs::read(f.file()).unwrap(), b"kc");
+        assert!(matches!(f.entry().get_secret(), Err(KeyringError::NoEntry)));
+        // New keys go to the file too.
+        store.store("device", b"new").unwrap();
+        assert_eq!(store.load("device").unwrap(), Some(b"new".to_vec()));
+        assert!(matches!(f.entry().get_secret(), Err(KeyringError::NoEntry)));
+    }
+
+    #[test]
+    fn a_denied_macos_keychain_read_keeps_the_key_there() {
+        let f = Fixture::new();
+        f.entry().set_secret(b"kc").unwrap();
+        f.fail_next(locked());
+        assert!(f.store(Rules::MacOs).load("device").is_err());
+        assert!(!f.file().exists());
+        assert_eq!(f.entry().get_secret().unwrap(), b"kc");
+    }
+}
