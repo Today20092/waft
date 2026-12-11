@@ -197,7 +197,7 @@ pub(super) fn treat(r: &Rules) -> Treatment {
 }
 
 /// What a held offer hears when this device already has it or is taking it
-/// now (ADR 0013, decision 7), from [`crate::held::HeldStore::begin_receiving`].
+/// now (ADR 0013, decision 7), from [`super::held_receive::HeldReceives::begin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeldAnswer {
     /// "Done", with its receipt.

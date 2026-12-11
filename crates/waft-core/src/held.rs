@@ -21,9 +21,6 @@ use crate::wire::{HeldOutcome, Receipt};
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
 const COPY_NOTICES: &str = "held_copy_notices";
-const RECEIVED: &str = "held_received";
-/// How many held sends a recipient remembers having, to answer repeat offers.
-const RECEIVED_KEEP: usize = 500;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The most sends a holder keeps at once, however small (#483).
 const MAX_HELD: usize = 500;
@@ -129,12 +126,6 @@ pub(crate) enum Which<'a> {
     ExpiredBy(u64),
 }
 
-/// How `received` keeps a held send: by root and the device it was for, so
-/// its receipt is never signed for another (#483).
-fn received_key(root: &str, for_device: &str) -> String {
-    format!("{root} {for_device}")
-}
-
 pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
     events: crate::event::EventBus,
@@ -146,15 +137,6 @@ pub(crate) struct HeldStore {
     items: Mutex<Vec<Record>>,
     notices: Mutex<Vec<Notice>>,
     copy_notices: Mutex<Vec<CopyNotice>>,
-    /// Recipient side: held sends this device already has, by root and the
-    /// device they were for (a bare root, from before #483: this one).
-    received: Mutex<Vec<String>>,
-    /// Recipient side: held sends being received now, by root.
-    receiving: Mutex<std::collections::HashSet<String>>,
-    /// Recipient side: sends received directly a short while ago, so a held
-    /// copy whose cancel is late isn't asked again. In memory and short, so a
-    /// re-send of the same files later still arrives.
-    just_got: Mutex<Vec<(String, n0_future::time::Instant)>>,
     /// Holder side: sends their sender cancelled, by root and device, so an
     /// offer still waiting for its answer is taken back without saying "done".
     /// The holding loop drops those no running offer will take.
@@ -163,9 +145,6 @@ pub(crate) struct HeldStore {
     /// the restart, since their data would land in the store being left.
     moving: std::sync::atomic::AtomicBool,
 }
-
-/// How long a direct receive answers its held copy "done".
-const JUST_GOT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 impl HeldStore {
     pub(crate) fn load(
@@ -177,7 +156,6 @@ impl HeldStore {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
         let copy_notices = load_json(storage.as_ref(), COPY_NOTICES);
-        let received = load_json(storage.as_ref(), RECEIVED);
         Self {
             storage,
             events,
@@ -187,9 +165,6 @@ impl HeldStore {
             items: Mutex::new(items),
             notices: Mutex::new(notices),
             copy_notices: Mutex::new(copy_notices),
-            received: Mutex::new(received),
-            receiving: Mutex::default(),
-            just_got: Mutex::default(),
             cancelled: Mutex::default(),
             moving: Default::default(),
         }
@@ -307,70 +282,6 @@ impl HeldStore {
         };
         change(r);
         self.commit(&mut items, next).is_ok()
-    }
-
-    /// Recipient side: whether this device already has the held send at
-    /// `root` for `for_device` (`mine`: this device), or is receiving `root`
-    /// now. Otherwise marks it as being received. Asked only once the offer's
-    /// sender and signer check out (#483).
-    pub(crate) fn begin_receiving(&self, root: &str, for_device: &str, mine: bool) -> Option<bool> {
-        let key = received_key(root, for_device);
-        // Before #483 a root alone was kept: it stands for this device only.
-        let had = lock(&self.received)
-            .iter()
-            .any(|r| *r == key || (mine && r == root));
-        if had {
-            return Some(true);
-        }
-        if !lock(&self.receiving).insert(root.to_owned()) {
-            return Some(false);
-        }
-        None
-    }
-
-    /// Recipient side: whether `key` arrived directly a short while ago
-    /// (`Some(true)`) or is being received or asked about now (`Some(false)`),
-    /// without marking it.
-    pub(crate) fn receiving_state(&self, key: &str) -> Option<bool> {
-        let mut got = lock(&self.just_got);
-        got.retain(|(_, at)| at.elapsed() < JUST_GOT);
-        if got.iter().any(|(k, _)| k == key) {
-            return Some(true);
-        }
-        lock(&self.receiving).contains(key).then_some(false)
-    }
-
-    /// Recipient side: the direct receive at `key` ended; `had` when it
-    /// arrived whole.
-    pub(crate) fn end_direct(&self, key: &str, had: bool) {
-        lock(&self.receiving).remove(key);
-        if had {
-            let mut got = lock(&self.just_got);
-            got.retain(|(_, at)| at.elapsed() < JUST_GOT);
-            got.push((key.to_owned(), n0_future::time::Instant::now()));
-        }
-    }
-
-    /// Recipient side: marks `key` as being asked about or received now.
-    pub(crate) fn mark_receiving(&self, key: &str) {
-        lock(&self.receiving).insert(key.to_owned());
-    }
-
-    /// Recipient side: the receive at `root` ended; `had_for` names the device
-    /// it was for when it arrived whole.
-    pub(crate) fn end_receiving(&self, root: &str, had_for: Option<&str>) {
-        lock(&self.receiving).remove(root);
-        let Some(for_device) = had_for else {
-            return;
-        };
-        let mut received = lock(&self.received);
-        let mut next = received.clone();
-        next.push(received_key(root, for_device));
-        let extra = next.len().saturating_sub(RECEIVED_KEEP);
-        next.drain(..extra);
-        if save_json(self.storage.as_ref(), RECEIVED, &next).is_ok() {
-            *received = next;
-        }
     }
 
     /// Endings senders haven't heard yet.

@@ -9,7 +9,6 @@
 //!
 //! [`HeldStore`]: crate::held::HeldStore
 
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -25,11 +24,14 @@ use crate::control::Dial;
 use crate::error::{CoreError, Result};
 use crate::event::CoreEvent;
 use crate::held::{self, HeldFor, HeldSend, Which};
-use crate::outbox::Backoff;
+
 use crate::platform::lock;
 use crate::transfer::{HandOff, HoldAsk, Withdrawn};
 use crate::wire::{self, HeldOutcome, HoldMsg, Receipt, Reply, Request};
 use crate::{Inner, net};
+
+mod schedule;
+use schedule::{Ended, HolderSchedule, Job};
 
 /// How often held sends are tried for recipients presence can't vouch for.
 const HOLD_TICK: Duration = if cfg!(test) {
@@ -51,27 +53,10 @@ pub(crate) fn hold_tick() -> Duration {
     #[cfg(not(test))]
     HOLD_TICK
 }
-/// After a push wake, a held send is tried again this long after it, inside
-/// the couple of minutes the phone stays awake (ADR 0016), then as usual.
-const WAKE_FOLLOW_UPS: [Duration; 3] = [
-    Duration::from_secs(5),
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-];
 /// How long a held offer retried on the link kept after a crossed dial goes
 /// again while the device still answers "busy" (#465), and how often.
 const RELINK_WAIT: Duration = Duration::from_secs(2);
 const RELINK_PAUSE: Duration = Duration::from_millis(100);
-/// How long a phone stays awake after a push wake (ADR 0016).
-const WAKE_AWAKE: Duration = Duration::from_secs(120);
-/// The holder's first wake of a held send's device, a minute after it took
-/// the send (the sender woke it just before), doubling to an hour.
-const WAKE_FIRST: Duration = if cfg!(test) {
-    Duration::from_secs(1)
-} else {
-    Duration::from_secs(60)
-};
-const WAKE_MAX: Duration = Duration::from_secs(60 * 60);
 /// Counts one piece of holding work for [`crate::Core::busy`] while it lives.
 pub(crate) struct HoldWork(Arc<AtomicUsize>);
 
@@ -568,29 +553,10 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
         return;
     };
     let mut tick = n0_future::time::interval(hold_tick);
-    let busy: Arc<Mutex<HashSet<String>>> = Arc::default();
-    // When each key may be tried again after a failed try: its device coming
-    // online skips the wait.
-    let retry = Arc::new(Mutex::new(Backoff::new(hold_tick, hold_tick)));
-    // When each held send's device may be woken again (ADR 0013, "wake first,
-    // then hold"); a failed offer wakes it once early.
-    let wakes: Arc<Mutex<Backoff<String>>> =
-        Arc::new(Mutex::new(Backoff::new(WAKE_FIRST, WAKE_MAX)));
-    let mut online: Vec<String> = Vec::new();
-    // Holders that were full or refused a copy of a send, by its copy key, and
-    // when: asked again a tick later or once back online, since a refusal can
-    // be a group sync or store move still under way (#428).
-    let skipped: Arc<Mutex<HashMap<(String, String), Instant>>> = Arc::default();
-    // When each held send's device was last pushed awake, for the follow-ups.
-    let pushed: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
-    // When this loop first saw each held send: about when it arrived, or when
-    // this holder started (#428, #404).
-    let mut arrived: HashMap<(String, String), Instant> = HashMap::new();
+    // Shared with the jobs, which report their end to it.
+    let schedule = Arc::new(Mutex::new(HolderSchedule::new(hold_tick)));
     loop {
-        // A retry that is due wakes the loop itself, not the next tick (#416).
-        let now = Instant::now();
-        let due = [lock(&retry).next_after(now), lock(&wakes).next_after(now)];
-        let due = due.into_iter().flatten().min();
+        let due = lock(&schedule).next(Instant::now());
         let swept = tokio::select! {
             event = rx.recv() => match event {
                 Ok(CoreEvent::Contacts(_)) | Err(RecvError::Lagged(_)) => false,
@@ -612,180 +578,97 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
             this.held.expire(crate::history::now_ms()).await;
         }
         let contacts = this.contacts.list();
-        let online_now: Vec<String> = contacts
-            .iter()
+        let online: Vec<String> = (contacts.iter())
             .filter(|c| c.online && !c.blocked)
             .map(|c| c.id.0.clone())
             .collect();
-        let before = std::mem::replace(&mut online, online_now);
-        // A contact known to be offline isn't dialled; anyone else is tried.
-        let offline = |id: &str| {
-            contacts
-                .iter()
-                .any(|c| c.id.0 == id && !online.contains(&c.id.0))
-        };
-        let now = Instant::now();
-        let mut jobs: Vec<(String, String, Job)> = Vec::new();
-        let list = this.held.list();
-        lock(&skipped).retain(|(key, device), at| {
-            now < *at + hold_tick
-                && !(online.contains(device) && !before.contains(device))
-                && (list.iter()).any(|h| *key == format!("copy {} {}", h.id, h.for_device))
-        });
-        arrived.retain(|(id, to), _| list.iter().any(|h| h.id == *id && h.for_device == *to));
-        // A cancel no running offer will take back is forgotten.
-        let offering = lock(&busy).clone();
-        (this.held).retain_cancelled(|id, to| offering.contains(&format!("deliver {id} {to}")));
-        for held in list {
-            let since = *(arrived.entry((held.id.clone(), held.for_device.clone()))).or_insert(now);
-            // Beside a direct offer: it waits while its sender is online, and
-            // is offered once the sender has gone (closed Waft, out of reach):
-            // seen going, or not seen for a tick, since presence may lag.
-            if this.held.standby(&held.id, &held.for_device) {
-                let gone = before.contains(&held.from_device) || now >= since + hold_tick;
-                if online.contains(&held.from_device) || !gone {
-                    continue;
-                }
-                let (id, to, from) = (&held.id, &held.for_device, &held.from_device);
-                this.held.set_standby(id, to, from, false);
-            }
-            let key = format!("deliver {} {}", held.id, held.for_device);
-            if !online.contains(&held.for_device)
-                && wake_held(&this, &wakes, &key, &held, now, false)
-            {
-                lock(&pushed).insert(key.clone(), now);
-                if !lock(&busy).contains(&key) {
-                    lock(&retry).wait_until(&key, now + WAKE_FOLLOW_UPS[0]);
-                }
-            }
-            // The device it is for, or another of the recipient's (decision 8).
-            let device = this
-                .held
-                .devices(&held.id, &held.for_device)
-                .into_iter()
-                .find(|d| !offline(d))
-                .unwrap_or_else(|| held.for_device.clone());
-            jobs.push((key, device, Job::Deliver(held.clone())));
-            // Kept only here for its own group: one more own holder gets a
-            // copy (#322). A contact's desktop never copies.
-            let key = format!("copy {} {}", held.id, held.for_device);
-            let other = contacts.iter().find(|c| {
+        let held = (this.held.list().into_iter())
+            .map(|send| schedule::Held {
+                standby: this.held.standby(&send.id, &send.for_device),
+                wakeable: this.wakeable(&send),
+                devices: this.held.devices(&send.id, &send.for_device),
+                send,
+            })
+            .collect();
+        let copy_to = (contacts.iter())
+            .filter(|c| {
                 c.kind == ContactKind::MyDevice
                     && c.holds
                     && c.supports_holder_relay()
                     && online.contains(&c.id.0)
-                    && ![&held.from_device, &held.for_device].contains(&&c.id.0)
-                    && !lock(&skipped).contains_key(&(key.clone(), c.id.0.clone()))
-            });
-            if held.group == HeldFor::MyDevices
-                && held.copies.is_empty()
-                && let Some(other) = other
-            {
-                jobs.push((key, other.id.0.clone(), Job::Copy(held, since)));
-            }
-        }
-        let copy_notices = this.held.copy_notices();
-        for notice in this.held.notices() {
-            // The sender hears of a copy before an end it would close on.
-            let same = |c: &held::CopyNotice| {
-                c.to == notice.to && c.root == notice.root && c.for_device == notice.for_device
+            })
+            .map(|c| c.id.0.clone())
+            .collect();
+        let look = schedule::Look {
+            held,
+            online,
+            contacts: contacts.iter().map(|c| c.id.0.clone()).collect(),
+            copy_to,
+            notices: this.held.notices(),
+            copy_notices: this.held.copy_notices(),
+        };
+        let actions = {
+            let mut schedule = lock(&schedule);
+            // A cancel no running offer will take back is forgotten.
+            (this.held).retain_cancelled(|id, to| schedule.delivering(id, to));
+            schedule.plan(Instant::now(), look)
+        };
+        for action in actions {
+            let (key, device, job) = match action {
+                schedule::Action::Release(send) => {
+                    let (id, to, from) = (&send.id, &send.for_device, &send.from_device);
+                    this.held.set_standby(id, to, from, false);
+                    continue;
+                }
+                schedule::Action::Wake(send) => {
+                    if let Some(push) = this.held.push(&send.id, &send.for_device) {
+                        this.platform.wake(push);
+                    }
+                    continue;
+                }
+                schedule::Action::Start { key, device, job } => (key, device, job),
             };
-            if copy_notices.iter().any(same) {
-                continue;
-            }
-            let key = format!("notice {} {} {}", notice.to, notice.root, notice.for_device);
-            jobs.push((key, notice.to.clone(), Job::Notice(notice)));
-        }
-        for notice in copy_notices {
-            let key = format!("copied {} {}", notice.root, notice.for_device);
-            jobs.push((key, notice.to.clone(), Job::CopyNotice(notice)));
-        }
-        lock(&retry).retain(|key| jobs.iter().any(|(k, ..)| k == key));
-        lock(&wakes).retain(|key| jobs.iter().any(|(k, ..)| k == key));
-        lock(&pushed).retain(|key, _| jobs.iter().any(|(k, ..)| k == key));
-        for (key, device, job) in jobs {
-            // Pushed awake a moment ago: dialled while it is awake, though
-            // presence still has it offline (#435).
-            let awake = (lock(&pushed).get(&key)).is_some_and(|at| now < *at + WAKE_AWAKE);
-            if (offline(&device) && !awake) || lock(&busy).contains(&key) {
-                continue;
-            }
-            let mut retry_at = lock(&retry);
-            // Its device coming online always skips the wait, not only once.
-            if online.contains(&device) && !before.contains(&device) {
-                retry_at.forget(&key);
-            }
-            // A copy waits one tick after the send arrived, so it doesn't
-            // race the sender's own second copy; a holder coming online later
-            // doesn't start that wait again (#428).
-            if let Job::Copy(_, since) = &job
-                && now < *since + hold_tick
-            {
-                retry_at.wait_until(&key, *since + hold_tick);
-                continue;
-            }
-            if !retry_at.take(&key, now, false) {
-                continue;
-            }
-            drop(retry_at);
-            lock(&busy).insert(key.clone());
-            let (this, busy, retry, wake, wakes, skipped, pushed) = (
-                this.clone(),
-                busy.clone(),
-                retry.clone(),
-                wake.clone(),
-                wakes.clone(),
-                skipped.clone(),
-                pushed.clone(),
-            );
+            let (this, schedule, wake) = (this.clone(), schedule.clone(), wake.clone());
             n0_future::task::spawn(async move {
                 let work = HoldWork::start(&this);
-                let done = match job {
+                let mut wakes = None;
+                let done = |done| if done { Ended::Done } else { Ended::Failed };
+                let end = match job {
                     Job::Deliver(held) => {
-                        let done = this.deliver_held(held.clone()).await;
-                        let now = Instant::now();
-                        if !done && wake_held(&this, &wakes, &key, &held, now, true) {
-                            lock(&pushed).insert(key.clone(), now);
-                        }
-                        done
+                        let end = done(this.deliver_held(held.clone()).await);
+                        wakes = Some(held).filter(|h| this.wakeable(h));
+                        end
                     }
-                    Job::Notice(notice) => this.send_notice(notice).await,
-                    Job::CopyNotice(notice) => this.send_copy_notice(notice).await,
-                    Job::Copy(held, _) => {
+                    Job::Notice(notice) => done(this.send_notice(notice).await),
+                    Job::CopyNotice(notice) => done(this.send_copy_notice(notice).await),
+                    Job::Copy(held) => {
                         let copied = match net::parse_id(&device) {
                             Ok(to) => this.copy_to_holder(&held, to).await,
                             Err(e) => Err(e),
                         };
                         match copied {
-                            Ok(HandOff::Held) => true,
+                            Ok(HandOff::Held) => Ended::Done,
                             // Full or refusing: skipped without a note.
-                            Ok(_) => {
-                                let skip = (key.clone(), device.clone());
-                                lock(&skipped).insert(skip, Instant::now());
-                                true
-                            }
+                            Ok(_) => Ended::Refused,
                             Err(e) => {
                                 log::debug!("a held send wasn't copied: {e}");
-                                false
+                                Ended::Failed
                             }
                         }
                     }
                 };
-                let now = Instant::now();
-                // Pushed awake a moment ago: tried again soon, while it is awake.
-                let follow_up = (lock(&pushed).get(&key))
-                    .and_then(|at| WAKE_FOLLOW_UPS.iter().map(|d| *at + *d).find(|t| *t > now));
-                let mut retry = lock(&retry);
-                match follow_up {
-                    _ if done => retry.forget(&key),
-                    Some(at) => retry.wait_until(&key, at),
-                    None => retry.failed(&key, now),
+                let failed = matches!(end, Ended::Failed);
+                let woke =
+                    lock(&schedule).ended(&key, &device, end, wakes.is_some(), Instant::now());
+                if let Some(push) = wakes
+                    .filter(|_| woke)
+                    .and_then(|h| this.held.push(&h.id, &h.for_device))
+                {
+                    this.platform.wake(push);
                 }
-                drop(retry);
                 drop(work);
-                lock(&busy).remove(&key);
                 // A device that came online while this ran is tried now.
-                if !done {
+                if failed {
                     wake.notify_one();
                 }
             });
@@ -793,41 +676,12 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
     }
 }
 
-/// Wakes the device `held` is for when its sender gave its push ID and the
-/// wait allows: first a minute after the send was taken, then doubling, and
-/// once early after a failed offer. Says whether it woke it.
-fn wake_held(
-    this: &Inner,
-    wakes: &Mutex<Backoff<String>>,
-    key: &str,
-    held: &HeldSend,
-    now: Instant,
-    failed_offer: bool,
-) -> bool {
-    let Some(push) = this.held.push(&held.id, &held.for_device) else {
-        return false;
-    };
-    let id = ContactId(held.for_device.clone());
-    if this.contacts.get(&id).is_some_and(|c| c.blocked) {
-        return false;
+impl Inner {
+    /// Whether the device `held` is for may be pushed awake: its sender gave
+    /// its push ID, and it isn't blocked.
+    fn wakeable(&self, held: &HeldSend) -> bool {
+        let id = ContactId(held.for_device.clone());
+        self.held.push(&held.id, &held.for_device).is_some()
+            && !self.contacts.get(&id).is_some_and(|c| c.blocked)
     }
-    let mut wakes = lock(wakes);
-    let key = key.to_string();
-    if !wakes.contains(&key) {
-        wakes.failed(&key, now);
-    } else if wakes.take(&key, now, failed_offer) {
-        wakes.failed(&key, now);
-        drop(wakes);
-        this.platform.wake(push);
-        return true;
-    }
-    false
-}
-
-enum Job {
-    Deliver(HeldSend),
-    Notice(held::Notice),
-    /// With when the send arrived.
-    Copy(HeldSend, Instant),
-    CopyNotice(held::CopyNotice),
 }

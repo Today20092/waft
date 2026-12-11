@@ -7682,25 +7682,6 @@ async fn a_lost_done_reply_still_holds_and_delivers_once() {
     }
 }
 
-/// A repeat offer of a send already received is answered without asking, and
-/// one during the receive is told "not now".
-#[tokio::test(flavor = "multi_thread")]
-async fn a_recipient_takes_a_held_send_once() {
-    let a = Device::start("Alpha").await;
-    let held = &a.core.inner.held;
-    assert_eq!(held.begin_receiving("root", "me", true), None);
-    assert_eq!(held.begin_receiving("root", "me", true), Some(false));
-    held.end_receiving("root", Some("me"));
-    assert_eq!(held.begin_receiving("root", "me", true), Some(true));
-    // Kept by root and device: never "done" (and a receipt) for another (#483).
-    assert_eq!(held.begin_receiving("root", "other-device", false), None);
-    held.end_receiving("root", None);
-    assert_eq!(held.begin_receiving("other", "me", true), None);
-    held.end_receiving("other", None);
-    assert_eq!(held.begin_receiving("other", "me", true), None);
-    a.core.shutdown().await;
-}
-
 /// A peer that takes a fetch's request and then sends nothing, while QUIC
 /// keeps the connection open, fails the fetch once it stalls (#483).
 #[tokio::test(flavor = "multi_thread")]
@@ -7771,7 +7752,8 @@ async fn a_forged_held_offer_gets_no_receipt_and_locks_nothing() {
         .await
         .unwrap();
     let got_root = got.root.to_string();
-    a.core.inner.held.end_receiving(&got_root, Some(&a_id.0));
+    let had = a.core.inner.held_receives.begin(&got_root, &a_id.0, true);
+    had.ok().unwrap().got_held(&a_id.0);
     for (from, root, for_device) in [
         (&stranger, &got_root, None),
         (&stranger, &got_root, Some(stranger.id().0)),
@@ -7805,11 +7787,8 @@ async fn a_forged_held_offer_gets_no_receipt_and_locks_nothing() {
         let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();
         assert!(matches!(reply, wire::Reply::Refused), "{reply:?}");
     }
-    let held = &a.core.inner.held;
-    assert_eq!(
-        held.begin_receiving(&not_yet.root.to_string(), &a_id.0, true),
-        None
-    );
+    let held = &a.core.inner.held_receives;
+    assert!(held.begin(&not_yet.root.to_string(), &a_id.0, true).is_ok());
     for d in [a, b, stranger] {
         d.core.shutdown().await;
     }
@@ -8142,14 +8121,8 @@ async fn a_busy_target_is_waited_for_not_routed_around() {
     let (mut laptop, offer) = take_it_here_waiting(laptop).await;
     let mut phone = phone.restart().await;
     // As if another holder's offer of the same send were under way there.
-    assert_eq!(
-        phone
-            .core
-            .inner
-            .held
-            .begin_receiving(&root, &phone_id.0, true),
-        None
-    );
+    let receives = &phone.core.inner.held_receives;
+    let busy = receives.begin(&root, &phone_id.0, true).ok().unwrap();
     laptop
         .until(|core| core.questions().offers.iter().all(|o| o.id != offer.id))
         .await;
@@ -8157,7 +8130,7 @@ async fn a_busy_target_is_waited_for_not_routed_around() {
     assert!(late.to_string().contains("taken or withdrawn"), "{late}");
     let again = tokio::time::timeout(Duration::from_secs(4), laptop.offered()).await;
     assert!(again.is_err(), "the laptop was asked again: {again:?}");
-    phone.core.inner.held.end_receiving(&root, None);
+    drop(busy);
     let to_phone = phone.offered().await;
     phone.core.respond_to_offer(&to_phone.id, true).unwrap();
     assert_eq!(
