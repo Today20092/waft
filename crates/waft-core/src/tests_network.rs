@@ -1236,10 +1236,7 @@ async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
         a.conflict().await;
         a.core.cancel_transfer(&got).unwrap();
         assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
-        assert_eq!(
-            crate::transfer::store::partials(&a.core.inner.node.inbox).await,
-            vec![]
-        );
+        assert_eq!(a.core.inner.node.blobs.partials().await, vec![]);
     }
     assert_eq!(a.downloaded("note.txt"), b"old");
 
@@ -1597,7 +1594,12 @@ async fn a_revoke_cuts_off_only_the_fetch_it_revokes() {
     let node = &b.core.inner.node;
     let mut tags = Vec::new();
     for seed in [1u8, 2] {
-        let tag = node.store.add_bytes(vec![seed; 64 << 20]).temp_tag().await;
+        let tag = node
+            .blobs
+            .serving()
+            .add_bytes(vec![seed; 64 << 20])
+            .temp_tag()
+            .await;
         tags.push(tag.unwrap());
     }
     let (one, two) = (tags[0].hash(), tags[1].hash());
@@ -1975,7 +1977,8 @@ async fn a_browser_receive_streams_each_file_into_the_sink() {
         .core
         .inner
         .node
-        .store
+        .blobs
+        .serving()
         .blobs()
         .has(iroh_blobs::Hash::new(&big))
         .await
@@ -2487,7 +2490,7 @@ async fn a_folder_the_platform_lists_is_one_item() {
     );
     let collection = iroh_blobs::format::collection::Collection::load(
         content.root,
-        &device.core.inner.node.store,
+        device.core.inner.node.blobs.serving(),
     )
     .await
     .unwrap();
@@ -3060,7 +3063,8 @@ async fn a_link_opens_its_share_and_nothing_else() {
         .core
         .inner
         .node
-        .store
+        .blobs
+        .serving()
         .add_bytes(b"another transfer".to_vec())
         .temp_tag()
         .await
@@ -3143,7 +3147,8 @@ async fn a_link_opens_its_share_and_nothing_else() {
         !b.core
             .inner
             .node
-            .store
+            .blobs
+            .serving()
             .blobs()
             .has(pushed.hash())
             .await
@@ -4218,10 +4223,7 @@ async fn either_side_can_cancel_mid_way() {
     );
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
     assert!(!a.platform.downloads.path().join("one.bin").exists());
-    assert_eq!(
-        crate::transfer::store::partials(&a.core.inner.node.inbox).await,
-        vec![]
-    );
+    assert_eq!(a.core.inner.node.blobs.partials().await, vec![]);
 
     // The sender cancels: the receiver's download ends without a file.
     let item = b.big_file("two.bin", 128);
@@ -4309,13 +4311,14 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
 
-    let kept = crate::transfer::store::partials(&a.core.inner.node.inbox).await;
+    let kept = a.core.inner.node.blobs.partials().await;
     assert_eq!(kept.len(), 1, "the partial download is kept");
     let have = a
         .core
         .inner
         .node
-        .inbox
+        .blobs
+        .inbox()
         .remote()
         .local(kept[0])
         .await
@@ -4391,8 +4394,16 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
     let held = part_len(&a, "resume.bin").expect("the cut-off file is kept");
     assert!(held > 0, "some bytes arrived before the cut");
     assert!(!a.platform.downloads.path().join("resume.bin").exists());
-    let kept = crate::transfer::store::partials(&a.core.inner.node.inbox).await;
-    let stored = a.core.inner.node.inbox.remote().local(kept[0]).await;
+    let kept = a.core.inner.node.blobs.partials().await;
+    let stored = a
+        .core
+        .inner
+        .node
+        .blobs
+        .inbox()
+        .remote()
+        .local(kept[0])
+        .await;
     assert!(
         stored.unwrap().local_bytes() < MIB as u64,
         "the file went through the store"
@@ -4545,15 +4556,7 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     };
     let target = inner.target(&sink, 1).await.unwrap();
     let files = vec![("photo.jpg".into(), missing)];
-    let saved = target
-        .save(
-            &inner.node.store,
-            &inner.transfers.leases,
-            files,
-            &[None],
-            None,
-        )
-        .await;
+    let saved = target.save(&inner.node.blobs, files, &[None], None).await;
     assert!(saved.is_err(), "a failed write reported success");
     let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
         .unwrap()
@@ -4580,7 +4583,8 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
     // Two names, one content: the second is copied from the first on a blocking thread.
     let tag = inner
         .node
-        .store
+        .blobs
+        .inbox()
         .add_bytes(vec![7u8; 64 << 20])
         .temp_tag()
         .await
@@ -4591,13 +4595,7 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
     };
     let target = inner.target(&folder, 1).await.unwrap();
     let files = vec![("a.bin".into(), hash), ("b.bin".into(), hash)];
-    let mut save = Box::pin(target.save(
-        &inner.node.store,
-        &inner.transfers.leases,
-        files,
-        &[None, None],
-        None,
-    ));
+    let mut save = Box::pin(target.save(&inner.node.blobs, files, &[None, None], None));
     // Cancelled once the first file is saved and the second's copy is under way.
     // Not as soon as a.bin lands: b's copy is then only queued, so its part file
     // would appear after the check below found none.
@@ -4640,7 +4638,8 @@ async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
     let dir = tempfile::tempdir().unwrap();
     let tag = inner
         .node
-        .store
+        .blobs
+        .inbox()
         .add_bytes(b"the only copy".to_vec())
         .temp_tag()
         .await
@@ -4653,15 +4652,7 @@ async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
     };
     let target = inner.target(&folder, 1).await.unwrap();
     let files = vec![("photo.jpg".into(), tag.hash())];
-    let saved = target
-        .save(
-            &inner.node.store,
-            &inner.transfers.leases,
-            files,
-            &[None],
-            None,
-        )
-        .await;
+    let saved = target.save(&inner.node.blobs, files, &[None], None).await;
     let error = saved
         .expect_err("a failed rename reported success")
         .to_string();
@@ -5287,18 +5278,28 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
                 .blob_conn(Some((inner.node.endpoint.id(), inner.node.endpoint.addr())))
                 .await
                 .unwrap();
-            let (files, _listing) = ci.fetch_files(&ci.node.store, &conn, root).await.unwrap();
+            let (files, _listing) = ci
+                .fetch_files(ci.node.blobs.serving(), &conn, root)
+                .await
+                .unwrap();
             let names: Vec<_> = files.iter().map(|(n, _)| n.as_str()).collect();
             assert_eq!(names, ["0", "1"], "names stay sealed");
             ci.node
-                .store
+                .blobs
+                .serving()
                 .remote()
                 .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
                 .complete()
                 .await
                 .unwrap();
             assert!(ci.open_sealed(&sealed, root, &files).is_err());
-            let plain = ci.node.store.blobs().has(iroh_blobs::Hash::new(&big)).await;
+            let plain = ci
+                .node
+                .blobs
+                .serving()
+                .blobs()
+                .has(iroh_blobs::Hash::new(&big))
+                .await;
             assert!(!plain.unwrap(), "the holder has the plaintext");
         }
 
@@ -5380,9 +5381,13 @@ async fn a_sealed_send_passed_on_by_its_recipient_is_refused() {
         .blob_conn(Some((ai.node.endpoint.id(), ai.node.endpoint.addr())))
         .await
         .unwrap();
-    let (files, _) = bi.fetch_files(&bi.node.store, &conn, root).await.unwrap();
+    let (files, _) = bi
+        .fetch_files(bi.node.blobs.serving(), &conn, root)
+        .await
+        .unwrap();
     bi.node
-        .store
+        .blobs
+        .serving()
         .remote()
         .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
         .complete()
@@ -5442,7 +5447,8 @@ async fn a_held_send_sealed_by_an_older_waft_is_refused_as_outdated() {
         .await
         .unwrap();
     bi.node
-        .store
+        .blobs
+        .serving()
         .remote()
         .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
         .complete()
@@ -5578,7 +5584,13 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
         (&a_id.0, &r_id.0)
     );
     let hi = &h.core.inner;
-    let plain = hi.node.store.blobs().has(iroh_blobs::Hash::new(body)).await;
+    let plain = hi
+        .node
+        .blobs
+        .serving()
+        .blobs()
+        .has(iroh_blobs::Hash::new(body))
+        .await;
     assert!(!plain.unwrap(), "the holder has the plaintext");
     let header = hi.held.header(&held[0].id, &r_id.0).unwrap();
     assert!(crate::seal::open(hi.node.endpoint.secret_key(), &header).is_err());
@@ -7742,7 +7754,7 @@ async fn a_fetch_from_a_silent_peer_times_out() {
         .await
         .unwrap();
     let root = iroh_blobs::Hash::new(b"never sent");
-    let fetch = inner.fetch_files(&inner.node.inbox, &conn, root);
+    let fetch = inner.fetch_files(inner.node.blobs.inbox(), &conn, root);
     // Tests stall after 5 s.
     let ended = tokio::time::timeout(Duration::from_secs(20), fetch).await;
     let error = ended.expect("it hung on").unwrap_err();
@@ -7885,11 +7897,13 @@ async fn held_sends_move_to_another_folder() {
         .move_held_dir(Some(folder.to_string_lossy().into_owned()));
     assert!(!again.await.unwrap());
     let inner = &h.core.inner;
-    assert_eq!(inner.node.store_dir, Some(folder.join(net::HELD_STORE)));
+    let dir = folder.join(crate::blobs::HELD_STORE);
+    assert_eq!(inner.node.blobs.held_dir(), Some(dir.as_path()));
     let root: iroh_blobs::Hash = before[0].id.parse().unwrap();
     let here = inner
         .node
-        .store
+        .blobs
+        .serving()
         .remote()
         .local(iroh_blobs::HashAndFormat::hash_seq(root))
         .await
@@ -8912,7 +8926,7 @@ async fn a_resumed_guest_fetches_in_0rtt_behind_the_guest_list() {
     use iroh_blobs::api::remote::GetProgressItem;
     use n0_future::StreamExt;
     async fn add(b: &Device, seed: u8) -> iroh_blobs::api::TempTag {
-        let store = &b.core.inner.node.store;
+        let store = b.core.inner.node.blobs.serving();
         store
             .add_bytes(vec![seed; 1 << 20])
             .temp_tag()
@@ -10015,7 +10029,9 @@ async fn read_listing(
         .blob_conn(Some((fi.node.endpoint.id(), fi.node.endpoint.addr())))
         .await
         .unwrap();
-    ti.fetch_files(&ti.node.inbox, &conn, root).await.unwrap()
+    ti.fetch_files(ti.node.blobs.inbox(), &conn, root)
+        .await
+        .unwrap()
 }
 
 /// An offer's listing comes in one request (#411): it proves every size and
@@ -10048,7 +10064,7 @@ async fn a_listing_keeps_small_files_and_proves_big_ones() {
             ("big.bin", 100 * 1024)
         ]
     );
-    let inbox = a.core.inner.node.inbox.blobs();
+    let inbox = a.core.inner.node.blobs.inbox().blobs();
     for kept in [&small, &block] {
         assert!(inbox.has(iroh_blobs::Hash::new(kept)).await.unwrap());
     }
@@ -10083,7 +10099,7 @@ async fn an_unanswered_offer_keeps_no_more_than_its_cap() {
     let (files, _listing) = read_listing(&a, &b, content.root).await;
     assert_eq!(files.len(), count);
     assert!(files.iter().all(|(_, s)| *s == 1024));
-    let inbox = a.core.inner.node.inbox.blobs();
+    let inbox = a.core.inner.node.blobs.inbox().blobs();
     let mut kept = 0u64;
     for body in &bodies {
         if inbox.has(iroh_blobs::Hash::new(body)).await.unwrap() {
@@ -10122,7 +10138,7 @@ async fn a_link_only_listed_still_expires() {
         .unwrap();
     let ai = &a.core.inner;
     let (files, _listing) = ai
-        .fetch_files(&ai.node.inbox, &conn, ticket.hash())
+        .fetch_files(ai.node.blobs.inbox(), &conn, ticket.hash())
         .await
         .unwrap();
     assert_eq!(files.len(), 1);

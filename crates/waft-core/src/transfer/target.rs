@@ -96,14 +96,14 @@ impl Target {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn save(
         &self,
-        store: &iroh_blobs::api::Store,
-        leases: &super::store::Leases,
+        blobs: &crate::blobs::Blobs,
         files: Vec<(String, Hash)>,
         here: &[Option<String>],
         key: Option<ContentKey>,
     ) -> Result<Option<String>> {
+        let store = blobs.inbox();
         match self {
-            Self::Folder(dir) => save_in_folder(dir, store, leases, files, here, key).await,
+            Self::Folder(dir) => save_in_folder(dir, blobs, files, here, key).await,
             Self::Host { sink, folder } => {
                 let mut saved = Vec::new();
                 for (index, (name, hash)) in files.into_iter().enumerate() {
@@ -138,8 +138,7 @@ impl Target {
     #[cfg(target_family = "wasm")]
     pub(crate) async fn save(
         &self,
-        _: &iroh_blobs::api::Store,
-        _: &super::store::Leases,
+        _: &crate::blobs::Blobs,
         _: Vec<(String, Hash)>,
         _: &[Option<String>],
         _: Option<ContentKey>,
@@ -376,8 +375,7 @@ const SAVES: usize = 8;
 #[cfg(not(target_family = "wasm"))]
 async fn save_in_folder(
     dir: &Path,
-    store: &iroh_blobs::api::Store,
-    leases: &super::store::Leases,
+    blobs: &crate::blobs::Blobs,
     files: Vec<(String, Hash)>,
     here: &[Option<String>],
     key: Option<ContentKey>,
@@ -386,11 +384,10 @@ async fn save_in_folder(
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
     let mut saved: Vec<Option<PathBuf>> = here.iter().map(|h| h.as_ref().map(Into::into)).collect();
     // Moved-out entries go in one delete once the save ends, however it ends.
-    let retiring = leases.retiring(store);
+    let retiring = blobs.retiring();
     let save = Save {
         dir: &dir,
-        store,
-        leases,
+        store: blobs.inbox(),
         key,
         retiring: &retiring,
         names: files.iter().map(|(n, _)| n.to_lowercase()).collect(),
@@ -466,9 +463,8 @@ async fn save_in_folder(
 struct Save<'a> {
     dir: &'a Path,
     store: &'a iroh_blobs::api::Store,
-    leases: &'a super::store::Leases,
     key: Option<ContentKey>,
-    retiring: &'a super::store::Retiring,
+    retiring: &'a crate::blobs::Retiring,
     /// Names this receive writes, which a renamed fallback must not take.
     names: HashSet<String>,
     folders: Folders,
@@ -508,9 +504,7 @@ impl Save<'_> {
                 .await?
             }
             (None, None) => {
-                self.leases
-                    .move_out(store, hash, part.path(), self.retiring)
-                    .await?;
+                self.retiring.move_out(hash, part.path()).await?;
                 part
             }
         };

@@ -380,7 +380,7 @@ async fn send_progress_is_throttled() {
     let a = device("A", &servers).await;
     let mut b = device("B", &servers).await;
     let size = 32u64 << 20;
-    let store = &a.core.inner.node.store;
+    let store = a.core.inner.node.blobs.serving();
     let blob = store
         .add_bytes(vec![5u8; size as usize])
         .temp_tag()

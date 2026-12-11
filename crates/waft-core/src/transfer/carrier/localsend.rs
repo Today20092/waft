@@ -25,14 +25,22 @@ impl Inner {
         let me = self.localsend_info(None);
         let delivered = self
             .localsend
-            .upload(&me, &peer, &self.node.store, files, |step| match step {
-                Upload::Waiting => report.report(Step::Waiting),
-                Upload::Sending => {
-                    report.report(Step::Transferring);
-                    report.report(Step::Route(Route::Local));
-                }
-                Upload::Progress { done, total } => report.report(Step::Progress { done, total }),
-            })
+            .upload(
+                &me,
+                &peer,
+                self.node.blobs.serving(),
+                files,
+                |step| match step {
+                    Upload::Waiting => report.report(Step::Waiting),
+                    Upload::Sending => {
+                        report.report(Step::Transferring);
+                        report.report(Step::Route(Route::Local));
+                    }
+                    Upload::Progress { done, total } => {
+                        report.report(Step::Progress { done, total })
+                    }
+                },
+            )
             .await?;
         Ok(if delivered { End::Done } else { End::Declined })
     }

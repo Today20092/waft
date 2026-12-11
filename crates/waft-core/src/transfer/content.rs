@@ -8,9 +8,9 @@ use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
 
-use super::store::Lease;
 use super::{BROWSER_SEND_MAX, ItemSource, ItemSummary, MAX_TEXT, SendItem, numbered, top_level};
 use crate::Inner;
+use crate::blobs::Lease;
 use crate::error::{CoreError, Result};
 use crate::platform::ItemData;
 use crate::text::{display_name, safe_relative_path};
@@ -126,11 +126,11 @@ impl Inner {
 
     /// Reads every item through the Platform seam into the blob store.
     pub(crate) async fn import(&self, items: &[SendItem]) -> Result<Content> {
-        let store = &self.node.store;
+        let store = self.node.blobs.serving();
         let mut add = Import {
             store,
             collection: Collection::default(),
-            lease: self.transfers.leases.lease(store),
+            lease: self.node.blobs.send_lease(),
             referenced: Vec::new(),
             chunked: 0,
             seen: std::collections::HashSet::new(),
@@ -196,12 +196,12 @@ impl Inner {
         content: &Content,
         recipients: &[iroh::EndpointId],
     ) -> Result<Content> {
-        let store = &self.node.store;
+        let store = self.node.blobs.serving();
         let plain = Collection::load(content.root, store)
             .await
             .map_err(CoreError::storage)?;
         let key = crate::seal::new_key();
-        let mut lease = self.transfers.leases.lease(store);
+        let mut lease = self.node.blobs.send_lease();
         let mut collection = Collection::default();
         let (mut files, mut total) = (Vec::new(), 0u64);
         for (index, (name, hash)) in plain.iter().enumerate() {

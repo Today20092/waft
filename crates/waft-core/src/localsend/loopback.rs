@@ -528,7 +528,8 @@ async fn an_upload_the_receiver_stops_reading_fails_and_closes() {
         .core
         .inner
         .node
-        .store
+        .blobs
+        .serving()
         .add_bytes(vec![7; size])
         .temp_tag()
         .await
@@ -539,11 +540,11 @@ async fn an_upload_the_receiver_stops_reading_fails_and_closes() {
         size: size as u64,
     }];
     let me = a.core.inner.localsend_info(None);
-    let upload = a
-        .core
-        .inner
-        .localsend
-        .upload(&me, &peer, &a.core.inner.node.store, files, |_| {});
+    let upload =
+        a.core
+            .inner
+            .localsend
+            .upload(&me, &peer, a.core.inner.node.blobs.serving(), files, |_| {});
     let failed = tokio::time::timeout(Duration::from_secs(30), upload)
         .await
         .expect("fails after the idle time, not hanging");
@@ -634,7 +635,8 @@ async fn uploads_reuse_connections_four_at_once() {
             .core
             .inner
             .node
-            .store
+            .blobs
+            .serving()
             .add_bytes(vec![i as u8; *size])
             .temp_tag()
             .await
@@ -651,15 +653,17 @@ async fn uploads_reuse_connections_four_at_once() {
     let (files, _tags): (Vec<_>, Vec<_>) = files.into_iter().unzip();
     let me = a.core.inner.localsend_info(None);
     let mut progress = Vec::new();
-    let sent = a
-        .core
-        .inner
-        .localsend
-        .upload(&me, &peer, &a.core.inner.node.store, files, |step| {
+    let sent = a.core.inner.localsend.upload(
+        &me,
+        &peer,
+        a.core.inner.node.blobs.serving(),
+        files,
+        |step| {
             if let super::client::Step::Progress { done, total } = step {
                 progress.push((done, total));
             }
-        });
+        },
+    );
     assert_eq!(tokio::time::timeout(WAIT, sent).await.unwrap(), Ok(true));
     server.abort();
     let mut got = got.lock().unwrap().clone();

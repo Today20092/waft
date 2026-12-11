@@ -164,7 +164,7 @@ impl crate::Inner {
     ) -> crate::error::Result<Vec<(String, iroh_blobs::Hash, u64)>> {
         use iroh_blobs::api::proto::BlobStatus;
         use iroh_blobs::format::collection::Collection;
-        let store = &self.node.store;
+        let store = self.node.blobs.serving();
         let collection = Collection::load(content.root, store)
             .await
             .map_err(CoreError::storage)?;

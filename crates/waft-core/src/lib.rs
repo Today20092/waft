@@ -4,6 +4,7 @@
 //! Modules: Transfer, Contacts, Nearby, Outbox, History, Settings. Seams:
 //! [`Platform`] and [`Storage`], with one adapter per platform.
 
+mod blobs;
 mod contacts;
 mod control;
 mod diagnostics;
@@ -162,13 +163,8 @@ impl Core {
         let history = Arc::new(history::History::load(storage.clone(), events.clone()));
         let settings = settings::SettingsStore::load(storage.clone(), events.clone());
         let node = net::Node::start(platform.as_ref(), settings.get().held_dir.as_deref()).await?;
-        held::forget_old_store(storage.as_ref(), node.store_dir.as_deref());
-        let mut transfers =
-            transfer::Transfers::new(events.clone(), history.clone(), platform.clone());
-        if node.one_store {
-            // One store: a send and a receive of the same file share its entry.
-            transfers.inbox_leases = transfers.leases.clone();
-        }
+        held::forget_old_store(storage.as_ref(), node.blobs.held_dir());
+        let transfers = transfer::Transfers::new(events.clone(), history.clone(), platform.clone());
         let contacts = contacts::Contacts::load(storage.clone(), events.clone());
         let drop_folders = Arc::new(drop_folder::DropFolders::load(
             storage.clone(),
@@ -183,9 +179,7 @@ impl Core {
                 storage.clone(),
                 events.clone(),
                 platform.clone(),
-                node.store.clone(),
-                node.store_dir.clone(),
-                node.held_missing,
+                node.blobs.clone(),
             ),
             transfers,
             pairing: pairing::Pairing::new(events.clone()),
@@ -873,7 +867,7 @@ impl Inner {
     /// What this device tells other devices about itself.
     fn profile(&self) -> wire::Profile {
         let settings = self.settings.get();
-        let holder = self.held.max().is_some() && !self.held.missing;
+        let holder = self.held.max().is_some() && !self.node.blobs.held_missing();
         wire::Profile {
             name: self.device_name(),
             kind: self.platform.device_kind(),

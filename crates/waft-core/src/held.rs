@@ -1,7 +1,7 @@
 //! Held sends: what this desktop keeps for a device that is off (issue #128).
 //!
-//! The records persist here; the data lives in the blob store under a
-//! `waft-held-<id>` tag, so dropping a record and its tag lets GC remove it.
+//! The records persist here; the data lives in the serving store, held there
+//! by [`Blobs::hold`], so dropping a record and its hold lets GC remove it.
 //! A full holder refuses a new send; it never evicts an older one (decision 3).
 //! However a held send ends, [`HeldStore::end`] closes it in one call.
 
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::Notify;
 
+use crate::blobs::Blobs;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::platform::{DeviceKind, Platform, Storage, load_json, lock, save_json};
@@ -23,7 +24,6 @@ const COPY_NOTICES: &str = "held_copy_notices";
 const RECEIVED: &str = "held_received";
 /// How many held sends a recipient remembers having, to answer repeat offers.
 const RECEIVED_KEEP: usize = 500;
-const HELD_TAG: &str = "waft-held-";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The most sends a holder keeps at once, however small (#483).
 const MAX_HELD: usize = 500;
@@ -135,21 +135,12 @@ fn received_key(root: &str, for_device: &str) -> String {
     format!("{root} {for_device}")
 }
 
-/// The blob store tag that keeps a held send's data.
-pub(crate) fn tag(id: &str, for_device: &str) -> String {
-    format!("{HELD_TAG}{id}-{for_device}")
-}
-
 pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
     events: crate::event::EventBus,
     platform: Arc<dyn Platform>,
-    /// The store held sends' data lives in.
-    blobs: iroh_blobs::api::Store,
-    /// Where that store is; `None`: the platform's data dir, or memory.
-    dir: Option<PathBuf>,
-    /// The chosen held-sends folder isn't there (an unplugged drive).
-    pub(crate) missing: bool,
+    /// Where held sends' data lives.
+    blobs: Blobs,
     /// Wakes the holding loop: a send arrived or ended.
     pub(crate) wake: Arc<Notify>,
     items: Mutex<Vec<Record>>,
@@ -181,9 +172,7 @@ impl HeldStore {
         storage: Arc<dyn Storage>,
         events: crate::event::EventBus,
         platform: Arc<dyn Platform>,
-        blobs: iroh_blobs::api::Store,
-        dir: Option<PathBuf>,
-        missing: bool,
+        blobs: Blobs,
     ) -> Self {
         let items = load_json(storage.as_ref(), KEY);
         let notices = load_json(storage.as_ref(), NOTICES);
@@ -194,8 +183,6 @@ impl HeldStore {
             events,
             platform,
             blobs,
-            dir,
-            missing,
             wake: Arc::default(),
             items: Mutex::new(items),
             notices: Mutex::new(notices),
@@ -670,7 +657,7 @@ impl HeldStore {
     /// free space where held sends live.
     pub(crate) fn max(&self) -> Option<u64> {
         (self.platform.device_kind() == DeviceKind::Computer).then(|| {
-            let free = match &self.dir {
+            let free = match self.blobs.held_dir() {
                 Some(dir) => crate::transfer::free_space(dir),
                 None => self.platform.free_space(),
             };
@@ -687,7 +674,7 @@ impl HeldStore {
             items: self.list(),
             used_bytes: self.used(),
             max_limit_bytes: max.filter(|m| *m != u64::MAX),
-            folder_missing: self.missing,
+            folder_missing: self.blobs.held_missing(),
         }
     }
 
@@ -717,13 +704,12 @@ impl HeldStore {
     /// crash, a quit) points at incomplete data and goes too, so its sender
     /// holds it again instead of it failing deliveries until it expires.
     pub(crate) async fn sweep_orphans(&self) {
-        use n0_future::StreamExt;
         // A missing folder's sends are all incomplete; they are dropped by a move.
-        if !self.missing {
+        if !self.blobs.held_missing() {
             let mut broken = std::collections::HashSet::new();
             for held in self.list() {
                 let whole = match held.id.parse() {
-                    Ok(root) => is_whole(&self.blobs, root).await,
+                    Ok(root) => self.blobs.is_whole(root).await,
                     Err(_) => false,
                 };
                 if !whole {
@@ -737,20 +723,14 @@ impl HeldStore {
                 }
             }
         }
-        let Ok(tags) = self.blobs.tags().list_prefix(HELD_TAG).await else {
-            return;
+        let kept = || {
+            let items = lock(&self.items);
+            let ids = items
+                .iter()
+                .map(|r| (r.send.id.clone(), r.send.for_device.clone()));
+            ids.collect()
         };
-        let tags: Vec<_> = tags.filter_map(|t| t.ok()).collect().await;
-        // Listed before the records are read: a record is saved before its tag.
-        let kept: std::collections::HashSet<_> = lock(&self.items)
-            .iter()
-            .map(|r| tag(&r.send.id, &r.send.for_device))
-            .collect();
-        for t in tags {
-            if !kept.contains(&*String::from_utf8_lossy(t.name.as_ref())) {
-                let _ = self.blobs.tags().delete(t.name).await;
-            }
-        }
+        self.blobs.sweep_held(kept).await;
     }
 }
 
@@ -765,104 +745,14 @@ fn keep_last<T>(list: &mut Vec<T>, max: usize) {
 }
 
 /// Lets the blob store collect what the removed entries kept.
-async fn free(blobs: &iroh_blobs::api::Store, removed: &[HeldSend]) {
+async fn free(blobs: &Blobs, removed: &[HeldSend]) {
     for held in removed {
-        // Best effort: [`HeldStore::sweep_orphans`] clears a tag left here.
-        let _ = blobs.tags().delete(tag(&held.id, &held.for_device)).await;
+        blobs.unhold(&held.id, &held.for_device).await;
     }
 }
 
 /// The store a move left behind, deleted once it is no longer the one in use.
 const OLD_STORE: &str = "held_old_store";
-
-/// Copies a held send (its hash sequence and every blob in it) into `to`,
-/// under `tag`, for a move to another folder.
-pub(crate) async fn copy_held(
-    from: &iroh_blobs::api::Store,
-    to: &iroh_blobs::api::Store,
-    root: iroh_blobs::Hash,
-    tag: String,
-) -> Result<()> {
-    let seq = from.get_bytes(root).await.map_err(CoreError::storage)?;
-    let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
-    for hash in std::iter::once(root).chain(seq.iter()) {
-        copy_blob(from, to, hash).await?;
-    }
-    to.tags()
-        .set(tag, iroh_blobs::HashAndFormat::hash_seq(root))
-        .await
-        .map_err(CoreError::storage)
-}
-
-/// Whether the held send at `root` (its hash sequence and every blob in it)
-/// is all in `store`.
-pub(crate) async fn is_whole(store: &iroh_blobs::api::Store, root: iroh_blobs::Hash) -> bool {
-    async fn complete(store: &iroh_blobs::api::Store, hash: iroh_blobs::Hash) -> bool {
-        use iroh_blobs::api::proto::BlobStatus;
-        let status = store.blobs().status(hash).await;
-        matches!(status, Ok(BlobStatus::Complete { .. }))
-    }
-    if !complete(store, root).await {
-        return false;
-    }
-    let Ok(seq) = store.get_bytes(root).await else {
-        return false;
-    };
-    let Ok(seq) = iroh_blobs::hashseq::HashSeq::try_from(seq) else {
-        return false;
-    };
-    for hash in seq.iter() {
-        if !complete(store, hash).await {
-            return false;
-        }
-    }
-    true
-}
-
-/// Streams one complete blob, verified data and tree, from `from` into `to`.
-async fn copy_blob(
-    from: &iroh_blobs::api::Store,
-    to: &iroh_blobs::api::Store,
-    hash: iroh_blobs::Hash,
-) -> Result<()> {
-    use iroh_blobs::api::blobs::EncodedItem;
-    use iroh_blobs::api::proto::BlobStatus;
-    use n0_future::StreamExt;
-    let size = match from
-        .blobs()
-        .status(hash)
-        .await
-        .map_err(CoreError::storage)?
-    {
-        BlobStatus::Complete { size } => size,
-        _ => return Err(CoreError::storage("a held send is incomplete")),
-    };
-    // The empty blob is always there.
-    let Some(size) = std::num::NonZeroU64::new(size) else {
-        return Ok(());
-    };
-    let handle = to
-        .import_bao(hash, size, 32)
-        .await
-        .map_err(CoreError::storage)?;
-    let mut items = from.export_bao(hash, bao_tree::ChunkRanges::all()).stream();
-    while let Some(item) = items.next().await {
-        let item = match item {
-            EncodedItem::Parent(parent) => parent.into(),
-            EncodedItem::Leaf(leaf) => leaf.into(),
-            EncodedItem::Size(_) => continue,
-            EncodedItem::Done => break,
-            EncodedItem::Error(e) => return Err(CoreError::storage(e)),
-        };
-        handle.tx.send(item).await.map_err(CoreError::storage)?;
-    }
-    drop(handle.tx);
-    handle
-        .rx
-        .await
-        .map_err(CoreError::storage)?
-        .map_err(CoreError::storage)
-}
 
 impl HeldStore {
     /// Copies held sends into a store in `dir` (`None`: the app's own folder)
@@ -884,11 +774,11 @@ impl HeldStore {
             }
             Some(d) => {
                 std::fs::create_dir_all(d).map_err(CoreError::storage)?;
-                std::path::Path::new(d).join(crate::net::HELD_STORE)
+                std::path::Path::new(d).join(crate::blobs::HELD_STORE)
             }
             None => data.join("blobs"),
         };
-        if Some(&target) == self.dir.as_ref() {
+        if Some(target.as_path()) == self.blobs.held_dir() {
             return Ok(false);
         }
         let parent = target.parent().unwrap_or(&target);
@@ -919,33 +809,14 @@ impl HeldStore {
     }
 
     async fn copy_to(&self, target: PathBuf) -> Result<bool> {
-        let (to, keep) = crate::net::open_store(Some(target), None).await?;
-        let mut lost = Vec::new();
-        for held in self.list() {
-            let tag = tag(&held.id, &held.for_device);
-            let copied = match held.id.parse() {
-                // A missing folder has nothing to copy: its sends are lost.
-                Ok(root) if !self.missing => copy_held(&self.blobs, &to, root, tag).await,
-                _ => Err(CoreError::storage("not there")),
-            };
-            if copied.is_err() {
-                lost.push(held);
-            }
-        }
-        let synced = to.sync_db().await;
-        let _ = to.shutdown().await;
-        drop(keep);
+        let held = self.list().into_iter().map(|h| (h.id, h.for_device));
         // Unsynced, the copies may not be there after the restart: stay put.
-        synced.map_err(CoreError::storage)?;
-        for held in &lost {
-            let _ = self
-                .end(
-                    Which::For(&held.id, &held.for_device),
-                    Some(HeldOutcome::Removed),
-                )
-                .await;
+        let lost = self.blobs.copy_held_to(target, held.collect()).await?;
+        for (id, for_device) in &lost {
+            let which = Which::For(id, for_device);
+            let _ = self.end(which, Some(HeldOutcome::Removed)).await;
         }
-        if let Some(old) = &self.dir {
+        if let Some(old) = self.blobs.held_dir() {
             save_json(self.storage.as_ref(), OLD_STORE, &old.to_string_lossy())?;
         }
         Ok(true)
@@ -995,42 +866,30 @@ mod tests {
         fn keep_alive(&self, _: bool) {}
     }
 
-    fn load(storage: Arc<MemoryStorage>, blobs: &iroh_blobs::store::mem::MemStore) -> HeldStore {
+    fn load(storage: Arc<MemoryStorage>, blobs: Blobs) -> HeldStore {
         let events = crate::event::EventBus::new();
-        HeldStore::load(
-            storage,
-            events,
-            Arc::new(Desktop(None)),
-            (**blobs).clone(),
-            None,
-            false,
-        )
+        HeldStore::load(storage, events, Arc::new(Desktop(None)), blobs)
     }
 
     fn store() -> (HeldStore, Arc<MemoryStorage>) {
         let storage = Arc::new(MemoryStorage::default());
-        let blobs = iroh_blobs::store::mem::MemStore::new();
-        (load(storage.clone(), &blobs), storage)
+        (load(storage.clone(), Blobs::memory()), storage)
     }
 
     /// A store holding `a` from "phone" for "laptop" and a copy of its data.
-    async fn holding_data() -> (HeldStore, iroh_blobs::store::mem::MemStore) {
-        let blobs = iroh_blobs::store::mem::MemStore::new();
-        let s = load(Arc::new(MemoryStorage::default()), &blobs);
+    async fn holding_data() -> (HeldStore, Blobs) {
+        let blobs = Blobs::memory();
+        let s = load(Arc::new(MemoryStorage::default()), blobs.clone());
         admit(&s, "a", "laptop", 1).unwrap();
-        let data = blobs
-            .add_bytes(b"sealed".to_vec())
-            .temp_tag()
-            .await
-            .unwrap();
-        let held = iroh_blobs::HashAndFormat::raw(data.hash());
-        blobs.tags().set(tag("a", "laptop"), held).await.unwrap();
+        let data = blobs.serving().add_bytes(b"sealed".to_vec());
+        let data = data.temp_tag().await.unwrap();
+        blobs.hold("a", "laptop", data.hash()).await.unwrap();
         (s, blobs)
     }
 
-    async fn tags(blobs: &iroh_blobs::store::mem::MemStore) -> usize {
+    async fn tags(blobs: &Blobs) -> usize {
         use n0_future::StreamExt;
-        blobs.tags().list().await.unwrap().count().await
+        blobs.serving().tags().list().await.unwrap().count().await
     }
 
     fn admit(s: &HeldStore, id: &str, for_device: &str, size: u64) -> Result<HeldSend> {
@@ -1045,26 +904,6 @@ mod tests {
             None,
             Vec::new(),
         )
-    }
-
-    #[tokio::test]
-    async fn a_held_send_is_whole_only_with_every_blob() {
-        let blobs = iroh_blobs::store::mem::MemStore::new();
-        let file = blobs
-            .add_bytes(b"sealed".to_vec())
-            .temp_tag()
-            .await
-            .unwrap();
-        let missing = iroh_blobs::Hash::new(b"never pulled");
-        let seq = |hashes: [iroh_blobs::Hash; 1]| {
-            let seq: iroh_blobs::hashseq::HashSeq = hashes.into_iter().collect();
-            blobs.add_bytes(seq.into_inner()).temp_tag()
-        };
-        let whole = seq([file.hash()]).await.unwrap();
-        let cut = seq([missing]).await.unwrap();
-        assert!(is_whole(&blobs, whole.hash()).await);
-        assert!(!is_whole(&blobs, cut.hash()).await);
-        assert!(!is_whole(&blobs, missing).await);
     }
 
     #[tokio::test]
@@ -1148,7 +987,7 @@ mod tests {
     async fn persists() {
         let (s, storage) = store();
         let held = admit(&s, "a", "laptop", 5).unwrap();
-        let again = load(storage, &iroh_blobs::store::mem::MemStore::new());
+        let again = load(storage, Blobs::memory());
         assert_eq!(again.list(), vec![held]);
         assert_eq!(again.used(), 5);
     }
@@ -1213,54 +1052,24 @@ mod tests {
         assert_eq!(to, ["phone".to_owned(), desk]);
     }
 
-    #[tokio::test]
-    async fn a_held_send_copies_whole_into_another_store() {
-        use iroh_blobs::format::collection::Collection;
-        use iroh_blobs::store::mem::MemStore;
-        let (from, to) = (MemStore::new(), MemStore::new());
-        let big = vec![7u8; 300_000];
-        let a = from.add_bytes(big.clone()).temp_tag().await.unwrap();
-        let b = from.add_bytes(b"small".to_vec()).temp_tag().await.unwrap();
-        let mut collection = Collection::default();
-        collection.push("0".into(), a.hash());
-        collection.push("1".into(), b.hash());
-        let root = collection.store(&from).await.unwrap().hash();
-
-        copy_held(&from, &to, root, "waft-held-x".into())
-            .await
-            .unwrap();
-
-        let tag = to.tags().get("waft-held-x").await.unwrap().unwrap();
-        assert_eq!(tag.hash, root);
-        assert_eq!(to.get_bytes(a.hash()).await.unwrap(), big);
-        let copied = Collection::load(root, &*to).await.unwrap();
-        assert_eq!(copied.len(), 2);
-    }
-
     /// A store on a desktop whose data folder is `dir`, holding one whole
     /// send from "phone" for "laptop". Returns it and the send's id.
     async fn holding_whole(dir: &std::path::Path) -> (HeldStore, String) {
-        let blobs = iroh_blobs::store::mem::MemStore::new();
+        let blobs = Blobs::memory();
         let s = HeldStore::load(
             Arc::new(MemoryStorage::default()),
             crate::event::EventBus::new(),
             Arc::new(Desktop(Some(dir.into()))),
-            (*blobs).clone(),
-            None,
-            false,
+            blobs.clone(),
         );
         let mut collection = iroh_blobs::format::collection::Collection::default();
-        let data = blobs
-            .add_bytes(b"sealed".to_vec())
-            .temp_tag()
-            .await
-            .unwrap();
+        let data = blobs.serving().add_bytes(b"sealed".to_vec());
+        let data = data.temp_tag().await.unwrap();
         collection.push("0".into(), data.hash());
-        let root = collection.store(&blobs).await.unwrap().hash();
+        let root = collection.store(blobs.serving()).await.unwrap().hash();
         let id = root.to_string();
         admit(&s, &id, "laptop", 1).unwrap();
-        let seq = iroh_blobs::HashAndFormat::hash_seq(root);
-        blobs.tags().set(tag(&id, "laptop"), seq).await.unwrap();
+        blobs.hold(&id, "laptop", root).await.unwrap();
         (s, id)
     }
 
@@ -1278,11 +1087,10 @@ mod tests {
         assert!(admit(&s, "c", "laptop", 1).is_err());
         assert_eq!(s.list().len(), 1);
 
-        let (to, _keep) = crate::net::open_store(Some(folder.join(crate::net::HELD_STORE)), None)
-            .await
-            .unwrap();
-        assert!(to.tags().get(tag(&id, "laptop")).await.unwrap().is_some());
-        to.shutdown().await.unwrap();
+        let data = Some(dir.path().join("data"));
+        let to = Blobs::open(data, folder.to_str()).await.unwrap();
+        assert!(to.is_whole(id.parse().unwrap()).await);
+        to.shutdown().await;
     }
 
     #[tokio::test]
@@ -1292,7 +1100,7 @@ mod tests {
         let folder = dir.path().join("elsewhere");
         std::fs::create_dir_all(&folder).unwrap();
         // A file where the store would go: it can't open.
-        std::fs::write(folder.join(crate::net::HELD_STORE), b"").unwrap();
+        std::fs::write(folder.join(crate::blobs::HELD_STORE), b"").unwrap();
         assert!(s.move_to(folder.to_str()).await.is_err());
         admit(&s, "b", "laptop", 1).unwrap();
     }
@@ -1321,35 +1129,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (s, id) = holding_whole(dir.path()).await;
         let blobs = s.blobs.clone();
-        let data = blobs.add_bytes(b"x".to_vec()).temp_tag().await.unwrap();
+        let store = blobs.serving();
+        let data = store.add_bytes(b"x".to_vec()).temp_tag().await.unwrap();
+        blobs.hold("gone", "laptop", data.hash()).await.unwrap();
         let raw = iroh_blobs::HashAndFormat::raw(data.hash());
-        blobs.tags().set(tag("gone", "laptop"), raw).await.unwrap();
-        blobs.tags().set("not-held", raw).await.unwrap();
+        store.tags().set("not-held", raw).await.unwrap();
         // A pull cut off by a crash: its record and tag stayed, a blob didn't arrive.
         let seq: iroh_blobs::hashseq::HashSeq =
             std::iter::once(iroh_blobs::Hash::new(b"never pulled")).collect();
-        let cut = blobs.add_bytes(seq.into_inner()).temp_tag().await.unwrap();
+        let cut = store.add_bytes(seq.into_inner()).temp_tag().await.unwrap();
         let cut_id = cut.hash().to_string();
         admit(&s, &cut_id, "laptop", 1).unwrap();
-        let cut_seq = iroh_blobs::HashAndFormat::hash_seq(cut.hash());
-        blobs
-            .tags()
-            .set(tag(&cut_id, "laptop"), cut_seq)
-            .await
-            .unwrap();
-        let count = {
-            use n0_future::StreamExt;
-            blobs.tags().list().await.unwrap().count().await
-        };
-        assert_eq!(count, 4);
+        blobs.hold(&cut_id, "laptop", cut.hash()).await.unwrap();
+        assert_eq!(tags(&blobs).await, 4);
         s.sweep_orphans().await;
         let left: Vec<_> = {
             use n0_future::StreamExt;
-            let list = blobs.tags().list().await.unwrap();
+            let list = store.tags().list().await.unwrap();
             list.map(|t| t.unwrap().name.to_string()).collect().await
         };
         assert_eq!(left.len(), 2, "{left:?}");
-        assert!(left.iter().any(|t| t.contains(&tag(&id, "laptop"))));
+        assert!(left.iter().any(|t| t.contains(&id)));
         assert!(left.iter().any(|t| t.contains("not-held")));
         let ids: Vec<_> = s.list().into_iter().map(|h| h.id).collect();
         assert_eq!(ids, [id], "the cut-off record stayed");

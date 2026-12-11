@@ -38,7 +38,7 @@ impl Inner {
         let ours = crate::net::own_ips(&self.node.endpoint);
         let delivered = self
             .wormhole
-            .send(&self.node.store, files, &ours, &mut on)
+            .send(self.node.blobs.serving(), files, &ours, &mut on)
             .await?;
         Ok(if delivered { End::Done } else { End::Declined })
     }
@@ -53,7 +53,10 @@ impl Inner {
     ) {
         let route = |route| report.report(Step::Route(route));
         let ours = crate::net::own_ips(&self.node.endpoint);
-        if let Err(error) = incoming.accept(&self.node.inbox, &to, &ours, route).await {
+        if let Err(error) = incoming
+            .accept(self.node.blobs.inbox(), &to, &ours, route)
+            .await
+        {
             let _ = to.send(Pushed::Failed(error)).await;
         }
         std::future::pending::<()>().await;

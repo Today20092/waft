@@ -1,4 +1,4 @@
-//! When an entry Transfer put in the blob store may go.
+//! When an entry in one of the stores may go.
 //!
 //! Importing or receiving yields a [`Lease`] on the entries' hashes; sends and
 //! saves hold it. Sends of one file share one entry, so an entry stays until
@@ -19,7 +19,7 @@ use crate::platform::lock;
 
 /// Every live lease, per hash.
 #[derive(Clone, Default)]
-pub(crate) struct Leases(Arc<Mutex<HashMap<Hash, Held>>>);
+pub(super) struct Leases(Arc<Mutex<HashMap<Hash, Held>>>);
 
 #[derive(Default)]
 struct Held {
@@ -44,7 +44,7 @@ pub(crate) struct Lease {
 
 impl Leases {
     /// An empty lease; entries join it as they are added.
-    pub(crate) fn lease(&self, blobs: &Blobs) -> Lease {
+    pub(super) fn lease(&self, blobs: &Blobs) -> Lease {
         Lease {
             leases: self.clone(),
             blobs: blobs.clone(),
@@ -55,26 +55,37 @@ impl Leases {
 
     /// Entries to delete together once the returned guard drops.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn retiring(&self, blobs: &Blobs) -> Retiring {
+    pub(super) fn retiring(&self, blobs: &Blobs) -> Retiring {
         Retiring {
             leases: self.clone(),
             blobs: blobs.clone(),
             hashes: Mutex::default(),
         }
     }
+}
+
+/// Entries nothing needs any more, deleted when this drops: at once, in one
+/// call (one per file made a big folder's save wait on thousands, #413), or
+/// each when its last lease drops. A save cut off still retires what it moved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct Retiring {
+    leases: Leases,
+    blobs: Blobs,
+    hashes: Mutex<Vec<Hash>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Retiring {
+    pub(crate) fn add(&self, hash: Hash) {
+        lock(&self.hashes).push(hash);
+    }
 
     /// Saves a finished blob to `target`, moving the store's data file there
     /// where it can (no second copy on disk), else copying it. Either way the
-    /// entry goes afterwards, with the rest `retiring` holds.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) async fn move_out(
-        &self,
-        blobs: &Blobs,
-        hash: Hash,
-        target: &std::path::Path,
-        retiring: &Retiring,
-    ) -> Result<()> {
+    /// entry goes afterwards, with the rest this holds.
+    pub(crate) async fn move_out(&self, hash: Hash, target: &std::path::Path) -> Result<()> {
         use iroh_blobs::api::blobs::{ExportMode, ExportOptions};
+        let blobs = &self.blobs;
         let export = |mode| {
             blobs
                 .export_with_opts(ExportOptions {
@@ -99,25 +110,8 @@ impl Leases {
         }
         // The entry would point at the user's file, which they may move or edit
         // before the same content arrives again (the store never deletes External files).
-        retiring.add(hash);
+        self.add(hash);
         Ok(())
-    }
-}
-
-/// Entries nothing needs any more, deleted when this drops: at once, in one
-/// call (one per file made a big folder's save wait on thousands, #413), or
-/// each when its last lease drops. A save cut off still retires what it moved.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) struct Retiring {
-    leases: Leases,
-    blobs: Blobs,
-    hashes: Mutex<Vec<Hash>>,
-}
-
-#[cfg(not(target_family = "wasm"))]
-impl Retiring {
-    pub(crate) fn add(&self, hash: Hash) {
-        lock(&self.hashes).push(hash);
     }
 
     /// Retires them now, waiting for the delete.
@@ -272,21 +266,23 @@ const PARTIAL_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) struct Partial {
     name: String,
     root: Hash,
+    blobs: Blobs,
 }
 
 impl Partial {
-    pub(crate) fn new(root: Hash) -> Self {
+    pub(super) fn new(blobs: &Blobs, root: Hash) -> Self {
         let started = now_ms();
         Self {
             // Padded so a root's older downloads sort before this one.
             name: format!("{PARTIAL_TAG}{root}-{started:020}"),
             root,
+            blobs: blobs.clone(),
         }
     }
 
     /// Keeps what arrives from now on, replacing older downloads of the root.
-    pub(crate) async fn keep(&self, blobs: &Blobs) -> Result<()> {
-        let root = self.root;
+    pub(crate) async fn keep(&self) -> Result<()> {
+        let (blobs, root) = (&self.blobs, self.root);
         // Tag first: dropping the older tags first would leave the root
         // unprotected for a moment, and a GC then would delete it.
         blobs
@@ -305,20 +301,21 @@ impl Partial {
     }
 
     /// Lets the data go: saved, or nothing to resume.
-    pub(crate) async fn release(&self, blobs: &Blobs) {
-        let _ = blobs.tags().delete(&self.name).await;
+    pub(crate) async fn release(&self) {
+        let _ = self.blobs.tags().delete(&self.name).await;
     }
 }
 
-/// Drops partial downloads nobody resumed within a week.
-pub(crate) async fn sweep_partials(blobs: &Blobs) {
+/// Drops partial downloads nobody resumed within a week. `false`: the store
+/// is closed.
+pub(super) async fn sweep_partials(blobs: &Blobs) -> bool {
     let cutoff = now_ms().saturating_sub(PARTIAL_KEEP_MS);
-    drop_partials(blobs, |started, _| started < cutoff).await;
+    drop_partials(blobs, |started, _| started < cutoff).await
 }
 
 /// The partial downloads kept, by content.
 #[cfg(test)]
-pub(crate) async fn partials(blobs: &Blobs) -> Vec<HashAndFormat> {
+pub(super) async fn partials(blobs: &Blobs) -> Vec<HashAndFormat> {
     let Ok(list) = blobs.tags().list_prefix(PARTIAL_TAG).await else {
         return Vec::new();
     };
@@ -329,10 +326,10 @@ pub(crate) async fn partials(blobs: &Blobs) -> Vec<HashAndFormat> {
 }
 
 /// Deletes partial-download tags for which `drop(started_ms, root)` holds.
-async fn drop_partials(blobs: &Blobs, drop: impl Fn(u64, Hash) -> bool) {
+async fn drop_partials(blobs: &Blobs, drop: impl Fn(u64, Hash) -> bool) -> bool {
     let tags = &blobs.tags();
     let Ok(list) = tags.list_prefix(PARTIAL_TAG).await else {
-        return;
+        return false;
     };
     let names: Vec<_> = list
         .filter_map(|info| info.ok())
@@ -352,6 +349,7 @@ async fn drop_partials(blobs: &Blobs, drop: impl Fn(u64, Hash) -> bool) {
             let _ = tags.delete(&name).await;
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -428,10 +426,7 @@ mod tests {
         let mut sending = leases.lease(&store);
         sending.add(store.add_bytes(body.clone()).temp_tag().await.unwrap());
         let retiring = leases.retiring(&store);
-        leases
-            .move_out(&store, hash, &target, &retiring)
-            .await
-            .unwrap();
+        retiring.move_out(hash, &target).await.unwrap();
         retiring.finish().await;
         assert_eq!(std::fs::read(&target).unwrap(), body);
         drop(received);
@@ -444,10 +439,7 @@ mod tests {
         let again = out.path().join("again.bin");
         let tag = store.add_bytes(body.clone()).temp_tag().await.unwrap();
         let retiring = leases.retiring(&store);
-        leases
-            .move_out(&store, tag.hash(), &again, &retiring)
-            .await
-            .unwrap();
+        retiring.move_out(tag.hash(), &again).await.unwrap();
         // Still there until the save ends, then all go in one delete.
         assert!(store.blobs().has(hash).await.unwrap());
         retiring.finish().await;
@@ -479,10 +471,8 @@ mod tests {
         // The first finishes and retires its copy.
         let out = tempfile::tempdir().unwrap();
         let retiring = leases.retiring(&store);
-        leases
-            .move_out(&store, hash, &out.path().join("first.bin"), &retiring)
-            .await
-            .unwrap();
+        let first = out.path().join("first.bin");
+        retiring.move_out(hash, &first).await.unwrap();
         drop(file);
         retiring.finish().await;
         assert!(
@@ -515,7 +505,7 @@ mod tests {
         let root = Hash::new(b"partial");
         let content = HashAndFormat::hash_seq(root);
         let old = format!("{PARTIAL_TAG}1-{root}");
-        let fresh = Partial::new(root);
+        let fresh = Partial::new(&store, root);
         tags.set(&old, content).await.unwrap();
         tags.set(&fresh.name, content).await.unwrap();
         tags.set("waft-recv-garbage", content).await.unwrap();
@@ -533,15 +523,18 @@ mod tests {
         let other = Hash::new(b"other");
         let earlier = format!("{PARTIAL_TAG}{root}-{:020}", 5);
         tags.set(&earlier, content).await.unwrap();
-        tags.set(&Partial::new(other).name, HashAndFormat::hash_seq(other))
-            .await
-            .unwrap();
-        fresh.keep(&store).await.unwrap();
+        tags.set(
+            &Partial::new(&store, other).name,
+            HashAndFormat::hash_seq(other),
+        )
+        .await
+        .unwrap();
+        fresh.keep().await.unwrap();
         let roots: Vec<Hash> = partials(&store).await.iter().map(|c| c.hash).collect();
         assert_eq!(roots.len(), 2);
         assert!(roots.contains(&root) && roots.contains(&other));
         drop_partials(&store, |_, r| r == other).await;
-        fresh.release(&store).await;
+        fresh.release().await;
         assert!(partials(&store).await.is_empty());
     }
 }

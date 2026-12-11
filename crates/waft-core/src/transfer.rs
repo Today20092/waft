@@ -45,7 +45,6 @@ mod content;
 pub(crate) mod kept;
 mod offer_policy;
 mod status;
-pub(crate) mod store;
 mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 use carrier::iroh::{RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED};
@@ -57,7 +56,6 @@ use kept::{Keeping, Kept};
 use offer_policy::{From, Gate, HeldAnswer};
 pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};
-use store::{Leases, Partial};
 pub(crate) use target::Reservations;
 pub(crate) use target::Target;
 #[cfg(not(target_family = "wasm"))]
@@ -396,10 +394,6 @@ pub(crate) struct Transfers {
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<String, usize>>,
-    /// Who still needs each store entry Transfer added, in the serving store.
-    pub(crate) leases: Leases,
-    /// The same for the inbox store (the very same map when it is one store).
-    pub(crate) inbox_leases: Leases,
     /// Open request links, by token. In memory:
     /// shortcut: a restart closes them all, like link shares; persist them if
     /// people want links that outlive the app.
@@ -472,8 +466,6 @@ impl Transfers {
             withdrawn: Mutex::default(),
             statuses: Mutex::new(Vec::new()),
             checking: Mutex::new(HashMap::new()),
-            leases: Leases::default(),
-            inbox_leases: Leases::default(),
             requests: Mutex::default(),
             reserved: Mutex::default(),
             auto_receives: Mutex::default(),
@@ -1459,7 +1451,9 @@ impl Inner {
         }
         let listed = async {
             let conn = self.blob_conn(Some((peer, offer.addr.clone()))).await?;
-            let (files, listing) = self.fetch_files(&self.node.inbox, &conn, root).await?;
+            let (files, listing) = self
+                .fetch_files(self.node.blobs.inbox(), &conn, root)
+                .await?;
             #[cfg(test)]
             if (self.close_offer_conn).swap(false, std::sync::atomic::Ordering::SeqCst) {
                 conn.close(0u32.into(), b"test");
@@ -2056,10 +2050,10 @@ impl Inner {
         report.report(Step::Transferring);
         let progress = |done| report.report(Step::Progress { done, total });
         let work = async {
-            let store = &self.node.inbox;
+            let store = self.node.blobs.inbox();
             let mut collection = Collection::default();
             // Held through the save, which drops each entry it moves out.
-            let mut lease = self.transfers.inbox_leases.lease(store);
+            let mut lease = self.node.blobs.receive_lease();
             let (mut done, mut last, mut files) = (0, Instant::now(), 0);
             while files < count {
                 let next = timeout(PUSH_IDLE, pushed.recv())
@@ -2107,9 +2101,9 @@ impl Inner {
         cancel: &watch::Receiver<bool>,
         sender: Option<&mut SendStream>,
     ) -> End {
-        let store = &self.node.inbox;
+        let store = self.node.blobs.inbox();
         let root = fetch.root;
-        let partial = &Partial::new(root);
+        let partial = &self.node.blobs.partial(root);
         // The host's sink (the page, an Android folder), kept outside the leg
         // so a failure can abort or keep what it was writing.
         let opened: &Mutex<Option<Opened>> = &Mutex::new(None);
@@ -2122,12 +2116,12 @@ impl Inner {
                     // A small receive isn't worth resuming: the listing's temp
                     // tag keeps it, and no tag write commits the store.
                     if fetch.total >= RESUME_FROM {
-                        partial.keep(store).await?;
+                        partial.keep().await?;
                     }
                     let mut files = self.collection_files(root).await?;
                     // Held to the end, so another receive of the same files
                     // that saves first can't delete them from under this one.
-                    let mut lease = self.transfers.inbox_leases.lease(store);
+                    let mut lease = self.node.blobs.receive_lease();
                     let tag = store
                         .tags()
                         .temp_tag(HashAndFormat::hash_seq(root))
@@ -2231,7 +2225,7 @@ impl Inner {
                                 .await?
                         }
                     };
-                    partial.release(store).await;
+                    partial.release().await;
                     drop(lease);
                     report.report(Step::Saved(saved));
                     Ok(End::Done)
@@ -2254,7 +2248,7 @@ impl Inner {
         }
         if end == End::Cancelled {
             // Cancelled on purpose: nothing to resume, let the data go.
-            partial.release(store).await;
+            partial.release().await;
         }
         end
     }
@@ -2302,7 +2296,7 @@ impl Inner {
 
     /// The names and hashes in a collection already in the store, each name checked.
     async fn collection_files(&self, root: Hash) -> Result<Vec<(String, Hash)>> {
-        let collection = Collection::load(root, &self.node.inbox)
+        let collection = Collection::load(root, self.node.blobs.inbox())
             .await
             .map_err(CoreError::storage)?;
         let mut files = Vec::new();
@@ -2401,15 +2395,7 @@ impl Inner {
         if here.iter().all(Option::is_some) {
             self.history.mark_already_here(id);
         }
-        Ok(target
-            .save(
-                &self.node.inbox,
-                &self.transfers.inbox_leases,
-                files,
-                &here,
-                key,
-            )
-            .await?)
+        Ok(target.save(&self.node.blobs, files, &here, key).await?)
     }
 
     /// Fails early when the store's disk, or the folder's, can't hold the rest
