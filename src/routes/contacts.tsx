@@ -6,6 +6,7 @@ import { AddContactSheet } from '@/components/sections/AddContactSheet'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList, type ContactRow } from '@/components/sections/ContactList'
+import { DeviceFace } from '@/components/sections/DeviceFace'
 import {
 	AcceptedDropFolders,
 	DropFolderSection,
@@ -339,6 +340,14 @@ export function ContactDetailPage({
 						? t('contacts.blockedStatus')
 						: presenceLabel(device, t)}
 				</div>
+				{isMine && !device.blocked && device.faceSynced && (
+					<DeviceFace device={device} />
+				)}
+				{isMine && !device.blocked && !device.faceSynced && !older && (
+					<p className="text-balance text-center text-muted-foreground text-xs">
+						{t('contacts.faceConnectOnce', { name: name_ })}
+					</p>
+				)}
 			</div>
 			{older && (
 				<StatusNotice tone="info" title={older}>

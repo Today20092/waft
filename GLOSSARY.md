@@ -6,6 +6,8 @@
 
 **My devices**: the group of a person's devices. It stays the same on every device in it: adding or removing a device on one changes it on all (`my_devices::Group`).
 
+**Face**: the picture a device wears: a photo, an emoji or initials, or a Waftling character (whose recipe travels with it, so it can be edited). Each of My devices has its own, and any of them can change it, or they all wear the same one (ADR 0017). In code: `faces`, `set_device_face`, `Settings.same_face`.
+
 **Shared devices**: a Person contact's My devices, as they shared them, so the Devices map can show them. Each says whether it holds sends (`holds`). In code: `SharedDevice`, `Contact.devices`.
 
 **People**: the tab that lists "Your devices" (My devices) first, then contacts; it replaces the Contacts and Devices tabs (ADR 0014).

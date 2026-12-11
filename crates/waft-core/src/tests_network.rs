@@ -5006,7 +5006,7 @@ async fn a_contact_sees_the_other_devices_in_my_group() {
     }
 }
 
-// Contacts, rules and photo (ADR 0017)
+// Contacts, rules and faces (ADR 0017)
 
 const PHOTO: &str = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -5015,7 +5015,7 @@ fn sara_on(core: &Core, id: &ContactId, check: impl Fn(&Contact) -> bool) -> boo
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn my_devices_keep_contacts_rules_and_photo_in_step() {
+async fn my_devices_keep_contacts_and_rules_in_step() {
     let (mut a, b) = paired().await;
     make_mine(&a, &b).await;
     let s = Device::start("Sara").await;
@@ -5029,15 +5029,7 @@ async fn my_devices_keep_contacts_rules_and_photo_in_step() {
         .await;
 
     a.core.rename_contact(&s_id, "Sis").unwrap();
-    a.core
-        .patch_settings(SettingsPatch {
-            photo: Some(PHOTO.into()),
-            ..SettingsPatch::default()
-        })
-        .unwrap();
     b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis" && c.renamed))
-        .await;
-    b.until(|core| core.settings().photo.as_deref() == Some(PHOTO))
         .await;
 
     // What belongs to one device stays there.
@@ -5139,19 +5131,11 @@ async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
     let (mut a, b) = paired().await;
     make_mine(&a, &b).await;
     let s = Device::start("Sara").await;
-    let photo = SettingsPatch {
-        photo: Some(PHOTO.into()),
-        ..SettingsPatch::default()
-    };
-    s.core.patch_settings(photo.clone()).unwrap();
+    wear(&s, PHOTO, "");
     pair(&mut a, &s).await;
-    a.core.patch_settings(photo).unwrap();
     let s_id = s.id();
-    b.until(|core| {
-        sara_on(core, &s_id, |c| c.photo.is_some())
-            && core.settings().photo.as_deref() == Some(PHOTO)
-    })
-    .await;
+    b.until(|core| sara_on(core, &s_id, |c| c.photo.is_some()))
+        .await;
 
     // Changed on one side while the other was off: it arrives.
     let (platform, storage) = off(b).await;
@@ -5167,10 +5151,238 @@ async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
     a.until(|core| sara_on(core, &s_id, |c| c.name == "Sister"))
         .await;
     assert!(sara_on(&b.core, &s_id, |c| c.name == "Sister"));
+    for d in [a, b, s] {
+        d.core.shutdown().await;
+    }
+}
+
+const FOX: &str = "data:image/png;base64,Zm94";
+const OWL: &str = "data:image/png;base64,b3ds";
+
+/// Picks a face for this device, on this device.
+fn wear(d: &Device, photo: &str, face: &str) {
+    d.core
+        .patch_settings(SettingsPatch {
+            photo: Some(photo.into()),
+            face: Some(face.into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+fn same_face(d: &Device, on: bool) -> Result<Settings> {
+    d.core.patch_settings(SettingsPatch {
+        same_face: Some(on),
+        ..SettingsPatch::default()
+    })
+}
+
+/// Waits until `d` wears this face and no other change waits for it on `from`.
+async fn wears(d: &Device, from: &Device, photo: &str, face: Option<&str>) {
+    d.until(|core| {
+        let s = core.settings();
+        s.photo.as_deref() == Some(photo) && s.face.as_deref() == face
+    })
+    .await;
+    shows(from, d, photo, face).await;
+}
+
+/// Waits until `on` shows `d` with this face, worn there already.
+async fn shows(on: &Device, d: &Device, photo: &str, face: Option<&str>) {
+    let id = d.id();
+    on.until(|core| {
+        sara_on(core, &id, |c| {
+            c.photo.as_deref() == Some(photo)
+                && c.face.as_deref() == face
+                && c.face_synced
+                && !c.face_waiting
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
+    let (mut a, b) = paired().await;
+    wear(&b, OWL, "");
+    make_mine(&a, &b).await;
+    let s = Device::start("Sara").await;
+    pair(&mut a, &s).await;
+    let (a_id, b_id, s_id) = (a.id(), b.id(), s.id());
+    s.until(|core| contact_of(core, &b_id).is_some_and(|c| c.online))
+        .await;
+    shows(&a, &b, OWL, None).await;
+
+    // Picked on a for a: b keeps its own.
+    wear(&a, PHOTO, "{\"v\":1}");
+    shows(&b, &a, PHOTO, Some("{\"v\":1}")).await;
+    assert_eq!(b.core.settings().photo.as_deref(), Some(OWL));
+
+    // Picked on a for b: b wears it, and so b's contacts see it.
+    a.core
+        .set_device_face(&b_id, FOX.into(), "{\"v\":2}".into())
+        .unwrap();
+    wears(&b, &a, FOX, Some("{\"v\":2}")).await;
+    s.until(|core| sara_on(core, &b_id, |c| c.photo.as_deref() == Some(FOX)))
+        .await;
+    assert_eq!(a.core.settings().photo.as_deref(), Some(PHOTO));
+
+    // Back on b, and then no picture at all.
+    wear(&b, OWL, "");
+    shows(&a, &b, OWL, None).await;
+    a.core
+        .set_device_face(&b_id, String::new(), String::new())
+        .unwrap();
+    b.until(|core| core.settings().photo.is_none()).await;
+
+    // Only my devices, and only a picture that could be sent.
+    let refused = |id, photo: &str| a.core.set_device_face(id, photo.into(), String::new());
+    assert!(refused(&s_id, FOX).is_err());
+    assert!(refused(&b_id, "https://example.com/a.png").is_err());
+
+    // A contact's word on a face is refused, whatever it says it is for.
+    let conn = (s.core.inner.contacts)
+        .link(net::parse_id(&a_id.0).unwrap())
+        .unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let look = serde_json::json!({ "at_ms": u64::MAX, "photo": FOX });
+    let said = serde_json::json!({ "Synced": { "faces": { a_id.0.clone(): look } } });
+    wire::write(&mut send, &said).await.unwrap();
+    let reply = wire::read::<wire::Reply>(&mut recv).await;
+    assert!(matches!(reply, Ok(wire::Reply::Refused)), "{reply:?}");
     assert_eq!(a.core.settings().photo.as_deref(), Some(PHOTO));
     for d in [a, b, s] {
         d.core.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_face_waits_for_a_device_that_is_off_and_reaches_it_through_another() {
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    make_mine(&a, &c).await;
+    let (a_id, b_id, c_id) = (a.id(), b.id(), c.id());
+    wear(&b, OWL, "");
+    shows(&a, &b, OWL, None).await;
+    shows(&c, &b, OWL, None).await;
+
+    let (platform, storage) = off(b).await;
+    a.until(|core| sara_on(core, &b_id, |c| !c.online)).await;
+    a.core
+        .set_device_face(&b_id, FOX.into(), "{}".into())
+        .unwrap();
+    let waiting = |c: &Contact| c.photo.as_deref() == Some(FOX) && c.face_waiting;
+    assert!(sara_on(&a.core, &b_id, waiting), "shown here at once");
+    c.until(|core| sara_on(core, &b_id, waiting)).await;
+
+    // a restarts and still says it waits, then goes off before b is back.
+    let (a_platform, a_storage) = off(a).await;
+    let a = Device::open(a_platform, a_storage).await;
+    assert!(sara_on(&a.core, &b_id, waiting));
+    let _ = off(a).await;
+    let b = Device::open(platform, storage).await;
+    wears(&b, &c, FOX, Some("{}")).await;
+
+    // Taken out of the group, b keeps its face and can't be given another.
+    c.core.set_contact_kind(&b_id, ContactKind::Person).unwrap();
+    b.until(|core| kind_of(core, &c_id) == Some(ContactKind::Person))
+        .await;
+    assert!(
+        c.core
+            .set_device_face(&b_id, OWL.into(), String::new())
+            .is_err()
+    );
+    assert_eq!(b.core.settings().photo.as_deref(), Some(FOX));
+    assert!(contact_of(&b.core, &a_id).is_some_and(|c| !c.face_synced));
+    for d in [b, c] {
+        d.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_devices_can_all_wear_the_same_face() {
+    let (mut a, b) = paired().await;
+    assert!(
+        same_face(&a, true).is_err(),
+        "no other device to share with"
+    );
+    assert!(!a.core.settings().same_face);
+    make_mine(&a, &b).await;
+    let b_id = b.id();
+    wear(&a, PHOTO, "{}");
+    wear(&b, OWL, "");
+    shows(&a, &b, OWL, None).await;
+
+    // b is off when it's turned on, and catches up.
+    let (platform, storage) = off(b).await;
+    same_face(&a, true).unwrap();
+    let b = Device::open(platform, storage).await;
+    wears(&b, &a, PHOTO, Some("{}")).await;
+    b.until(|core| core.settings().same_face).await;
+
+    // Any change is everyone's, and a device that joins takes it too.
+    wear(&b, FOX, "");
+    wears(&a, &b, FOX, None).await;
+    a.core
+        .set_device_face(&b_id, OWL.into(), String::new())
+        .unwrap();
+    wears(&a, &b, OWL, None).await;
+    wears(&b, &a, OWL, None).await;
+    let c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    make_mine(&a, &c).await;
+    wears(&c, &a, OWL, None).await;
+
+    // Off on b: nobody's face changes, and the next pick is one device's.
+    same_face(&b, false).unwrap();
+    for d in [&a, &c] {
+        d.until(|core| !core.settings().same_face).await;
+        assert_eq!(d.core.settings().photo.as_deref(), Some(OWL));
+    }
+    wear(&a, FOX, "");
+    shows(&b, &a, FOX, None).await;
+    shows(&c, &a, FOX, None).await;
+    for d in [&b, &c] {
+        assert_eq!(d.core.settings().photo.as_deref(), Some(OWL));
+    }
+    for d in [a, b, c] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A member from before faces per device can't take a face, so it isn't
+/// offered one, and its picture still comes from its own profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_member_keeps_its_own_photo() {
+    let (a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let b_id = b.id();
+    wear(&b, FOX, "{}");
+    shows(&a, &b, FOX, Some("{}")).await;
+    b.core
+        .inner
+        .older
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (platform, storage) = off(a).await;
+    let a = Device::open(platform, storage).await;
+    wear(&b, OWL, "");
+    a.until(|core| {
+        sara_on(core, &b_id, |c| {
+            c.online
+                && c.protocol == 0
+                && c.photo.as_deref() == Some(OWL)
+                && c.face.is_none()
+                && !c.face_synced
+                && !c.face_waiting
+        })
+    })
+    .await;
+    let err = a.core.set_device_face(&b_id, FOX.into(), String::new());
+    assert!(err.unwrap_err().to_string().contains("update Waft"));
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }
 
 /// A newer peer's request this version doesn't know is answered

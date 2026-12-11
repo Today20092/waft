@@ -18,6 +18,7 @@ export function ConfirmSheet({
 	action,
 	dismiss,
 	onConfirm,
+	children,
 }: {
 	open: boolean
 	onOpenChange: (open: boolean) => void
@@ -27,6 +28,8 @@ export function ConfirmSheet({
 	/** The button that backs out; "Cancel" unless that's the action being confirmed. */
 	dismiss?: string
 	onConfirm: () => void
+	/** A picture of what it does, under the text. */
+	children?: React.ReactNode
 }) {
 	const { t } = useTranslation()
 	return (
@@ -36,6 +39,7 @@ export function ConfirmSheet({
 					<DrawerTitle>{title}</DrawerTitle>
 					<DrawerDescription>{body}</DrawerDescription>
 				</DrawerHeader>
+				{children}
 				<DrawerFooter className="*:rounded-full">
 					<Button
 						size="lg"

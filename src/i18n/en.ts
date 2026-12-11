@@ -341,7 +341,8 @@ export const en = {
 	'contacts.lastSeen': 'Seen {when}',
 	'contacts.older': 'Running an older version of Waft.',
 	'contacts.olderVersion': 'Running an older version of Waft ({version}).',
-	'contacts.olderUpdate': 'Update it for full holding and delivery receipts.',
+	'contacts.olderUpdate':
+		'Update Waft on it to use every feature, such as changing its face from here.',
 	'contacts.saveTo': 'Save files from {name} to',
 	'contacts.saveToDefault': 'Your save folder',
 	'contacts.saveFolderMissing': "{name}'s folder wasn't available",
@@ -429,7 +430,9 @@ export const en = {
 	'contacts.addPhoto': 'Add photo',
 	'contacts.changePhoto': 'Change photo',
 	'contacts.pickFace': 'Pick a face',
-	'contacts.face.preview': 'Your face',
+	'contacts.pickFaceFor': 'Pick a face for {name}',
+	'contacts.allDevices': 'all your devices',
+	'contacts.face.preview': 'Face preview',
 	'contacts.crop.title': 'Move and zoom',
 	'contacts.crop.area': 'Your photo. Drag to move it, pinch or scroll to zoom.',
 	'contacts.crop.zoom': 'Zoom',
@@ -529,6 +532,21 @@ export const en = {
 	'face.react.sleepy': 'Nothing happens for a while',
 	'face.react.play': 'Play: {event}',
 	'contacts.face.use': 'Use this face',
+	'contacts.face.saveFor': 'Save for {name}',
+	'contacts.sameFace': 'Same face on all my devices',
+	'contacts.sameFaceHint':
+		'Changing the face on one device changes it on all of them.',
+	'contacts.sameFaceOn': 'All your devices share this face.',
+	'contacts.sameFaceConfirm': 'Use this face on all your devices?',
+	'contacts.sameFaceBody':
+		"It replaces the face on {names}. You can't get the old faces back.",
+	'contacts.sameFaceAction': 'Use on all devices',
+	'contacts.faceWaiting':
+		"{name} isn't connected. Its new face arrives when it next connects.",
+	'contacts.faceSending': 'Sending the new face to {name}…',
+	'contacts.faceConnectOnce':
+		'You can change its face here once {name} has connected.',
+	'contacts.faceFailed': "Couldn't change the face. Try again.",
 	'contacts.removePhoto': 'Remove photo',
 	'contacts.photoFailed': "Couldn't use that picture. Try a JPEG or PNG.",
 	'contacts.onlyContactsSee': 'Only your contacts see your name.',

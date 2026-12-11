@@ -38,10 +38,15 @@ async function openPeople(contacts: ReturnType<typeof contact>[]) {
 	return { onOpenMap }
 }
 
-async function openDetail(device: Partial<Contact>) {
+async function openDetail(
+	device: Partial<Contact>,
+	core: Partial<WaftClient> = {}
+) {
 	const client = {
+		getSettings: async () => ({ sameFace: false }),
 		onEvent: () => () => {},
 		listDropFolders: async () => [],
+		...core,
 	} as unknown as WaftClient
 	render(
 		<CoreProvider client={client}>
@@ -72,7 +77,8 @@ afterEach(cleanup)
 
 // #446: an own device on an older Waft gets a calm hint to update it.
 describe('Older version hint', () => {
-	const update = 'Update it for full holding and delivery receipts.'
+	const update =
+		'Update Waft on it to use every feature, such as changing its face from here.'
 
 	it('names the version of an older device of mine', async () => {
 		await openDetail({ appVersion: '0.10.0' })
@@ -94,12 +100,49 @@ describe('Older version hint', () => {
 	})
 
 	it.each<[string, Partial<Contact>]>([
-		['an up-to-date device', { protocol: 1 }],
+		['an up-to-date device', { protocol: 2 }],
 		['a device never seen', { lastSeenMs: null }],
 		['a person', { kind: 'person' }],
 	])('says nothing for %s', async (_, device) => {
 		await openDetail(device)
 		expect(screen.queryByText(update)).toBeNull()
+	})
+})
+
+// #567: any of my devices changes another one's face, on that device's page.
+describe('Face of another of my devices', () => {
+	const synced = {
+		name: 'Phone',
+		protocol: 2,
+		faceSynced: true,
+		photo: 'data:image/png;base64,Zm94',
+	}
+
+	it('changes that device and says so when it fails', async () => {
+		const setDeviceFace = vi
+			.fn()
+			.mockRejectedValue({ kind: 'invalid', message: 'disk full' })
+		await openDetail(synced, { setDeviceFace })
+		fireEvent.click(screen.getByRole('button', { name: 'Remove photo' }))
+		await act(async () => {})
+		expect(setDeviceFace).toHaveBeenCalledWith('a', '', '')
+		expect(screen.getAllByText(/Couldn't change the face/)).not.toHaveLength(0)
+	})
+
+	it('says a new face waits for a device that is off', async () => {
+		await openDetail({ ...synced, faceWaiting: true })
+		expect(screen.getByRole('status').textContent).toMatch(
+			/Phone isn't connected. Its new face arrives/
+		)
+	})
+
+	it.each<[string, Partial<Contact>]>([
+		['an older version', { ...synced, faceSynced: false, protocol: 1 }],
+		['a device never met', { faceSynced: false, lastSeenMs: null }],
+		['a person', { ...synced, kind: 'person' }],
+	])('offers nothing for %s', async (_, device) => {
+		await openDetail(device)
+		expect(screen.queryByRole('button', { name: 'Pick a face' })).toBeNull()
 	})
 })
 

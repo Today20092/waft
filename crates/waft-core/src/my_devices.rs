@@ -226,7 +226,7 @@ fn clean_or_device(name: &str) -> String {
 }
 
 /// The waits between tries of a My devices request that missed.
-const RETRY_WAITS: [Duration; 4] = [
+pub(crate) const RETRY_WAITS: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(4),
@@ -386,12 +386,17 @@ impl Inner {
             // A device met through the group: dial it now, not on the next tick.
             self.contacts.wake();
         }
+        self.follow_faces();
         for entry in self.group.entries() {
             if entry.id != me && (entry.member || changed.contains(&entry.id)) {
                 self.send_to(
-                    &ContactId(entry.id),
+                    &ContactId(entry.id.clone()),
                     Request::MyDevices(self.group.entries()),
                 );
+            }
+            if entry.id != me && entry.member && changed.contains(&entry.id) {
+                // New here, maybe on a live link: swap what we have now.
+                self.greet_with_synced(&ContactId(entry.id));
             }
         }
         self.share_with_contacts();
@@ -454,6 +459,8 @@ impl Inner {
             self.send_to(&contact.id, Request::MyDevices(self.group.entries()));
         }
         if self.group.is_member(&contact.id.0) {
+            // Its version may be new here.
+            self.follow_faces();
             self.greet_with_synced(&contact.id);
         }
         match (contact.kind, contact.my_device_request) {
@@ -595,7 +602,7 @@ impl Inner {
                     Err(_) => Reply::Refused,
                 }
             }
-            // Contacts, rules and photo (ADR 0017): only from a member.
+            // Contacts, rules and faces (ADR 0017): only from a member.
             Request::Synced(synced) if self.group.is_member(&id.0) => {
                 if self.on_synced(id, synced) {
                     Reply::Digested

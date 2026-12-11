@@ -1,9 +1,12 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { AddContactSheet } from '@/components/sections/AddContactSheet'
+import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { ContactFace } from '@/components/sections/ContactFace'
 import { ContactList } from '@/components/sections/ContactList'
-import { PhotoCropper } from '@/components/sections/PhotoCropper'
+import { FaceControls } from '@/components/sections/FaceControls'
+import { SettingsList } from '@/components/sections/SettingsList'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toastManager } from '@/components/ui/toast'
@@ -16,18 +19,14 @@ import {
 	useMyDevice,
 	useSettings,
 } from '@/core'
+import { useBackToClose } from '@/hooks/useBackToClose'
 import { useTranslation } from '@/i18n'
+import { recipeFor } from '@/lib/faces'
 import { toFace } from '@/lib/format'
 import { useMyPhoto } from '@/lib/photo'
-import { parseRecipe } from '@/lib/waftling/recipe'
-import { presenceLabel } from './contacts'
-
-// The face library is big; it loads the first time someone opens it.
-const FacePicker = lazy(() =>
-	import('@/components/sections/FacePicker').then((m) => ({
-		default: m.FacePicker,
-	}))
-)
+import { recipePicture } from '@/lib/waftling/picture'
+import { parseRecipe, serialize } from '@/lib/waftling/recipe'
+import { ContactDetailPage, presenceLabel } from './contacts'
 
 /** My profile: name, photo, my devices, Add device. */
 export function MePage({ onBack }: { onBack?: () => void } = {}) {
@@ -38,14 +37,18 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 	const [adding, setAdding] = useState(false)
 	const [editing, setEditing] = useState(false)
 	const [name, setName] = useState('')
-	const photoInput = useRef<HTMLInputElement>(null)
-	const [pickingFace, setPickingFace] = useState(false)
-	const [facePickerUsed, setFacePickerUsed] = useState(false)
-	const [cropping, setCropping] = useState<File>()
+	const [confirmSame, setConfirmSame] = useState(false)
+	const navigate = useNavigate()
+	const [openId, setOpenId] = useState<string | null>(null)
+	const closeDetail = useRef({ close: () => setOpenId(null) })
+	const open = contacts.find((d) => d.id === openId)
+	useBackToClose(!!open, closeDetail)
 	// The device name is what contacts and nearby devices see.
 	const myName = me?.name ?? ''
 	const myPhoto = useMyPhoto()
-	const myFace = useSettings().data?.face ?? null
+	const settings = useSettings().data
+	const myFace = settings?.face ?? null
+	const sameFace = settings?.sameFace ?? false
 	// My Waftling is shown live here; contacts see its picture.
 	const myWaftling = useMemo(
 		() => (myPhoto ? parseRecipe(myFace) : null),
@@ -72,15 +75,37 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 		await saveName(name.trim())
 	}
 
-	// A data URL from the face picker or the cropper; an empty string removes the photo.
-	// `face` is the Waftling behind the picture; any other photo clears it.
-	const savePhoto = async (photo: string, face = '') => {
+	const setSameFace = async (sameFace: boolean) => {
 		try {
-			await client.patchSettings({ photo, face })
-		} catch {
-			toastManager.add({ title: t('contacts.photoFailed'), type: 'error' })
+			// Without a picture this device shows the character its id draws. The
+			// others' ids draw another, so share a picture of this one.
+			const drawn = recipeFor(me?.id ?? '')
+			await client.patchSettings(
+				sameFace && !myPhoto
+					? {
+							sameFace,
+							photo: await recipePicture(drawn),
+							face: serialize(drawn),
+						}
+					: { sameFace }
+			)
+		} catch (error) {
+			toastManager.add({
+				title: t('contacts.failed'),
+				description: errorMessage(error),
+				type: 'error',
+			})
 		}
 	}
+
+	if (open)
+		return (
+			<ContactDetailPage
+				device={open}
+				onBack={() => setOpenId(null)}
+				onSend={(sendTo) => navigate('/', { state: { sendTo } })}
+			/>
+		)
 
 	return (
 		<ScreenShell
@@ -152,72 +177,24 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 						</Button>
 					</>
 				)}
-				<input
-					ref={photoInput}
-					type="file"
-					accept="image/*"
-					hidden
-					onChange={(e) => {
-						setCropping(e.target.files?.[0])
-						e.target.value = ''
-					}}
+				<FaceControls
+					name={myName}
+					seed={me?.id ?? myName}
+					photo={myPhoto}
+					face={myFace}
+					wearer={
+						mine.length === 0
+							? undefined
+							: sameFace
+								? t('contacts.allDevices')
+								: myName
+					}
+					disabled={!me}
+					onSave={(photo, face) => client.patchSettings({ photo, face })}
 				/>
-				<div className="flex gap-1">
-					<Button
-						size="xs"
-						variant="ghost"
-						className="rounded-full"
-						disabled={!me}
-						onClick={() => photoInput.current?.click()}
-					>
-						{t(myPhoto ? 'contacts.changePhoto' : 'contacts.addPhoto')}
-					</Button>
-					<Button
-						size="xs"
-						variant="ghost"
-						className="rounded-full"
-						disabled={!me}
-						onClick={() => {
-							setFacePickerUsed(true)
-							setPickingFace(true)
-						}}
-					>
-						{t('contacts.pickFace')}
-					</Button>
-					{myPhoto && (
-						<Button
-							size="xs"
-							variant="ghost"
-							className="rounded-full"
-							onClick={() => void savePhoto('')}
-						>
-							{t('contacts.removePhoto')}
-						</Button>
-					)}
-				</div>
 				<p className="text-center text-muted-foreground text-xs">
 					{t('contacts.onlyContactsSee')}
 				</p>
-				{facePickerUsed && (
-					<Suspense>
-						<FacePicker
-							open={pickingFace}
-							onOpenChange={setPickingFace}
-							name={myName}
-							seed={me?.id ?? myName}
-							face={myFace}
-							onPick={(photo, face) => void savePhoto(photo, face)}
-						/>
-					</Suspense>
-				)}
-				<PhotoCropper
-					file={cropping}
-					onCancel={() => setCropping(undefined)}
-					onCrop={(photo) => {
-						setCropping(undefined)
-						void savePhoto(photo)
-					}}
-				/>
 			</div>
 			<ContactList
 				label={t('contacts.myDevices')}
@@ -240,9 +217,47 @@ export function MePage({ onBack }: { onBack?: () => void } = {}) {
 					...mine.map((d) => ({
 						contact: toFace(d),
 						status: presenceLabel(d, t),
+						onClick: () => setOpenId(d.id),
 					})),
 				]}
 			/>
+			{mine.length > 0 && (
+				<SettingsList
+					rows={[
+						{
+							kind: 'toggle',
+							label: t('contacts.sameFace'),
+							description: t('contacts.sameFaceHint'),
+							on: sameFace,
+							onChange: (on) =>
+								on ? setConfirmSame(true) : void setSameFace(false),
+						},
+					]}
+				/>
+			)}
+			<ConfirmSheet
+				open={confirmSame}
+				onOpenChange={setConfirmSame}
+				title={t('contacts.sameFaceConfirm')}
+				body={t('contacts.sameFaceBody', {
+					names: new Intl.ListFormat('en').format(mine.map((d) => d.name)),
+				})}
+				action={t('contacts.sameFaceAction')}
+				onConfirm={() => void setSameFace(true)}
+			>
+				<div className="flex justify-center pb-4">
+					<ContactFace
+						contact={{
+							name: myName || '?',
+							photo: myPhoto,
+							presence: 'mine',
+							seed: me?.id,
+						}}
+						size={88}
+						showLabel={false}
+					/>
+				</div>
+			</ConfirmSheet>
 			<AddContactSheet open={adding} onOpenChange={setAdding} mine />
 		</ScreenShell>
 	)

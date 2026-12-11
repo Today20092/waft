@@ -122,16 +122,19 @@ export function FacePicker({
 	name,
 	seed,
 	face,
+	wearer,
 	onPick,
 }: {
 	open: boolean
 	onOpenChange: (open: boolean) => void
-	/** My name, for the initials option. */
+	/** The device's name, for the initials option. */
 	name: string
-	/** My device id, which picks the background it opens on. */
+	/** Its device id, which picks the background it opens on. */
 	seed: string
-	/** My saved Waftling (Settings.face), to keep editing it. */
+	/** The Waftling it wears now, to keep editing it. */
 	face?: string | null
+	/** Who gets the face, when there is a choice. */
+	wearer?: string
 	/** The picture contacts see, and the Waftling recipe behind it ('' for none). */
 	onPick: (photo: string, face: string) => void
 }) {
@@ -141,6 +144,14 @@ export function FacePicker({
 		// Opens on the character this device already wears, so a tweak starts from it.
 		() => parseRecipe(face) ?? recipeFor(seed)
 	)
+	// Changed since (on another of my devices, or a photo instead): start from
+	// that, but never under someone's hands.
+	const startedFrom = useRef(face)
+	useEffect(() => {
+		if (open || startedFrom.current === face) return
+		startedFrom.current = face
+		setRecipe(parseRecipe(face) ?? recipeFor(seed))
+	}, [open, face, seed])
 	const live = useRef<WaftlingHandle>(null)
 	const calm = useRef<ReturnType<typeof setTimeout>>()
 	// A played reaction runs for a moment, then the preview settles back to calm.
@@ -248,7 +259,11 @@ export function FacePicker({
 		<Drawer open={shown} onOpenChange={onOpenChange}>
 			<DrawerPopup showBar className="h-[88dvh]">
 				<DrawerHeader className="items-center gap-3">
-					<DrawerTitle>{t('contacts.pickFace')}</DrawerTitle>
+					<DrawerTitle>
+						{wearer
+							? t('contacts.pickFaceFor', { name: wearer })
+							: t('contacts.pickFace')}
+					</DrawerTitle>
 					{tab === 'character' ? (
 						<WaftlingFace
 							ref={live}
@@ -436,7 +451,9 @@ export function FacePicker({
 						className="w-full rounded-full"
 						onClick={() => void save()}
 					>
-						{t('contacts.face.use')}
+						{wearer
+							? t('contacts.face.saveFor', { name: wearer })
+							: t('contacts.face.use')}
 					</Button>
 				</DrawerFooter>
 			</DrawerPopup>

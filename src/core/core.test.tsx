@@ -25,6 +25,7 @@ const settings: Settings = {
 	autoAcceptFromMyDevices: true,
 	photo: null,
 	face: null,
+	sameFace: false,
 	usageCounts: null,
 	holdForMyDevices: false,
 	holdTurnedOnBy: null,

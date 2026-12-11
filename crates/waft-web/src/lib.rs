@@ -440,6 +440,11 @@ impl WaftCore {
                     &from_js::<ContactId>(arg("id"))?,
                     from_js::<ContactKind>(arg("kind"))?,
                 )),
+                "set_device_face" => settle(core.set_device_face(
+                    &from_js::<ContactId>(arg("id"))?,
+                    from_js::<String>(arg("photo"))?,
+                    from_js::<String>(arg("face"))?,
+                )),
                 "set_contact_blocked" => settle(core.set_contact_blocked(
                     &from_js::<ContactId>(arg("id"))?,
                     from_js::<bool>(arg("blocked"))?,
