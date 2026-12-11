@@ -82,9 +82,18 @@ export function UpdateNotice() {
 		if (!update?.justUpdated) return
 		const version = update.version
 		// A relaunch from the tray runs hidden: wait for the window to open.
+		// The shell says "just updated" for the whole run, and Android rebuilds
+		// this screen on each reopen: remember the toast past one mount.
+		const key = `waft.updatedToast.${version}`
 		const show = () => {
 			if (document.visibilityState !== 'visible' || told.has('updated')) return
 			told.add('updated')
+			try {
+				if (localStorage.getItem(key) === '1') return
+				localStorage.setItem(key, '1')
+			} catch {
+				// Storage refused: the toast may show again after a reopen.
+			}
 			toastManager.add({
 				title: t('settingsScreen.updated', { version }),
 				timeout: 10_000,
