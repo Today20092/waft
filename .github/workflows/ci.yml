@@ -332,11 +332,26 @@ jobs:
           bash scripts/ci-retry.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
+      # Gradle's downloads, so Maven Central isn't asked for them on every run; main saves them.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/*.properties', 'pnpm-lock.yaml', 'Cargo.lock') }}
+          restore-keys: gradle-
       - run: bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target aarch64
       # Minified (R8) and unsigned, as a release builds it, so a stripped class fails here, not on release day.
       - name: Release build (R8)
         if: github.event_name == 'push' || needs.changes.outputs.android_jvm == 'true'
         run: bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/*.properties', 'pnpm-lock.yaml', 'Cargo.lock') }}
       - uses: ./.github/actions/bench
         with:
           group: android
@@ -373,6 +388,14 @@ jobs:
           bash scripts/ci-retry.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
+      # Gradle's downloads, so Maven Central isn't asked for them on every run; main saves them.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/*.properties', 'pnpm-lock.yaml', 'Cargo.lock') }}
+          restore-keys: gradle-
       - run: bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target x86_64
       - name: Let the emulator use KVM
         run: |
