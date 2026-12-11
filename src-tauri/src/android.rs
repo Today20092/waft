@@ -10,7 +10,7 @@ use jni::objects::{JObject, JString};
 use serde::{Deserialize, Serialize};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Wry};
-use waft_core::{ContactId, Core, CoreError, SendItem};
+use waft_core::{ContactId, Core, CoreError, ItemSource, SendItem};
 
 use crate::platform::AppPlatform;
 
@@ -190,29 +190,14 @@ struct PickedDirectory {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Feed {
-    version: Option<String>,
-    apk_url: Option<String>,
-    sha256: Option<String>,
+struct Installer {
+    installer: Option<String>,
 }
 
-/// The release feed's newest version, with its APK when the feed names one.
-pub struct Latest {
-    pub version: String,
-    pub apk_url: Option<String>,
-    pub sha256: Option<String>,
-}
-
-/// The newest release, or `None` when Play or Obtainium installed this app
-/// and updates it. Blocks on the network: call it off the async runtime.
-pub fn latest_version() -> waft_core::Result<Option<Latest>> {
-    let feed = call::<Feed>("latestVersion", ())?;
-    Ok(feed.version.map(|version| Latest {
-        version,
-        apk_url: feed.apk_url,
-        sha256: feed.sha256,
-    }))
+/// The package that installed Waft (Play, Obtainium, a browser), when
+/// Android knows it. Waits on the plugin: call it off the async runtime.
+pub fn installer() -> waft_core::Result<Option<String>> {
+    Ok(call::<Installer>("installer", ())?.installer)
 }
 
 #[derive(Serialize)]
@@ -561,29 +546,48 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeNetworkChanged(
     }
 }
 
-/// Called by `WaftPlugin` with the items another app shared to Waft, as a
-/// JSON array of [`SendItem`]s, and the contact id when the share picked one
-/// of my devices in the share sheet (null otherwise).
+/// Called by `WaftPlugin` with what another app shared to Waft: the files
+/// as a JSON array of [`SendItem`]s, the text or link when it shared no
+/// files (null otherwise), and the contact id when the share picked one of
+/// my devices in the share sheet (null otherwise).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeItemsShared(
     mut env: JNIEnv,
     _this: JObject,
     json: JString,
+    text: JString,
     to: JString,
 ) {
     let Ok(json) = env.get_string(&json) else {
         return;
     };
-    let to = if to.is_null() {
-        None
-    } else {
-        env.get_string(&to)
-            .ok()
-            .map(|id| ContactId(String::from(id)))
-    };
+    let text = optional(&mut env, &text);
+    let to = optional(&mut env, &to).map(ContactId);
     match serde_json::from_str::<Vec<SendItem>>(&String::from(json)) {
-        Ok(items) => crate::external::offer(APP.get(), items, to),
+        Ok(mut items) => {
+            items.extend(text.map(text_item));
+            crate::external::offer(APP.get(), items, to);
+        }
         Err(err) => eprintln!("waft: bad shared items: {err}"),
+    }
+}
+
+/// A Java string that may be null.
+fn optional(env: &mut JNIEnv, s: &JString) -> Option<String> {
+    if s.is_null() {
+        return None;
+    }
+    env.get_string(s).ok().map(String::from)
+}
+
+/// Shared text or a link (Chrome's Share), sent as a text file named like
+/// pasted text (`useSender.addText`, #142).
+fn text_item(text: String) -> SendItem {
+    SendItem {
+        name: "Text.txt".into(),
+        size: text.len() as u64,
+        files: None,
+        source: ItemSource::Text { text },
     }
 }
 
@@ -672,6 +676,12 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
         && let Some(core) = CORE.get().cloned()
     {
         tauri::async_runtime::spawn(async move { core.network_changed().await });
+    }
+    // A phone app stays open for days: an old update check is asked again.
+    if foreground != 0
+        && let Some(app) = APP.get()
+    {
+        tauri::async_runtime::spawn(crate::updater::foreground(app.clone()));
     }
 }
 

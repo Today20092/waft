@@ -85,7 +85,7 @@ Every `target_os = "android"` path in `src-tauri` and `crates/waft-core`, checke
 - `set_share_targets` (Direct Share contacts): belongs to the share extension (next steps).
 - `network_changed` callback: iOS calls it from `NWPathMonitor`.
 - Keep-alive and the LocalSend device type: iOS shares Android's phone values.
-- `latest_version` (in-app update check): none on iOS; the App Store updates the app.
+- `installer` (whether a store updates this install, for the update check): none on iOS; the App Store updates the app.
 - `descriptor_path` (`/proc/self/fd`): Linux and Android only; iOS copies picked files instead.
 
 iOS has no `TODO(waft)` of its own. Three shell commands return `CoreError::Unimplemented` on iOS, as they do on Android, because they are desktop features: opening at login (`autostart.rs`), the firewall (`firewall.rs`) and in-app updates (`updater.rs`). The UI hides them on phones. The core's remaining `TODO(waft)`s cover the browser build and Wormhole receives, the same on every platform.
