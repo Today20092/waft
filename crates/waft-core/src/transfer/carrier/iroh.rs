@@ -350,13 +350,7 @@ impl Inner {
         };
         let (events, mut rx) = EventSender::channel(32, mask);
         let router = Router::builder(endpoint.clone())
-            .accept(
-                iroh_blobs::ALPN,
-                Lent(iroh_blobs::BlobsProtocol::new(
-                    &self.node.store,
-                    Some(events),
-                )),
-            )
+            .accept(iroh_blobs::ALPN, self.node.blobs.lend(Some(events)))
             .spawn();
         // Never fail because no relay came online: the ticket then carries direct addresses.
         net::wait_for_relay(&endpoint).await;
@@ -451,7 +445,9 @@ impl Inner {
         conn: &Connection,
         root: Hash,
     ) -> Result<(Vec<ItemSummary>, u64, TempTag)> {
-        let (files, listing) = self.fetch_files(&self.node.inbox, conn, root).await?;
+        let (files, listing) = self
+            .fetch_files(self.node.blobs.inbox(), conn, root)
+            .await?;
         let (items, total) = top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
             .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))?;
         Ok((items, total, listing))
@@ -642,7 +638,7 @@ impl Inner {
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
     ) -> Result<()> {
-        let store = &self.node.inbox;
+        let store = self.node.blobs.inbox();
         let content = HashAndFormat::hash_seq(fetch.root);
         // A fresh dial may send the request in 0-RTT (#418).
         let mut dial = match fetch.conn.clone() {
@@ -1110,32 +1106,29 @@ impl Inner {
         }
     }
 
-    /// The holder's side: pulls the ciphertext at `root` from its sender
-    /// under `tag`, after checking it is the size admitted, and tells the
-    /// sender how much it has on `send` when it reads that.
+    /// The holder's side: pulls the ciphertext at `root` from its sender,
+    /// held as the send `(id, for_device)`, after checking it is the size
+    /// admitted, and tells the sender how much it has on `send` when it
+    /// reads that.
     pub(crate) async fn pull_held(
         &self,
         from: EndpointId,
         addr: EndpointAddr,
         root: Hash,
         size: u64,
-        tag: String,
+        (id, for_device): (&str, &str),
         mut send: Option<&mut SendStream>,
     ) -> Result<()> {
         let conn = self.blob_conn(Some((from, addr))).await?;
-        // The listing's temp tag guards it until the named tag below takes over.
-        let (files, _listing) = self.fetch_files(&self.node.store, &conn, root).await?;
+        let blobs = &self.node.blobs;
+        // The listing's temp tag guards it until the held tag below takes over.
+        let (files, _listing) = self.fetch_files(blobs.serving(), &conn, root).await?;
         if files.iter().map(|(_, s)| *s).sum::<u64>() != size {
             return Err(CoreError::invalid("the send isn't the size it said"));
         }
-        let store = &self.node.store;
+        blobs.hold(id, for_device, root).await?;
         let content = HashAndFormat::hash_seq(root);
-        store
-            .tags()
-            .set(tag, content)
-            .await
-            .map_err(CoreError::storage)?;
-        let mut progress = store.remote().fetch(conn, content).stream();
+        let mut progress = blobs.serving().remote().fetch(conn, content).stream();
         let mut last = Instant::now();
         while let Some(item) = within(progress.next()).await? {
             match item {
@@ -1280,18 +1273,6 @@ impl<F: FnOnce()> Drop for Defer<F> {
         if let Some(f) = self.0.take() {
             f();
         }
-    }
-}
-
-/// Serves the node's store on another router without owning it. iroh-blobs'
-/// handler shuts its store down with the router, which stopped every later
-/// send once a link ended (#187); the node's own router still does that.
-#[derive(Debug, Clone)]
-struct Lent(iroh_blobs::BlobsProtocol);
-
-impl iroh::protocol::ProtocolHandler for Lent {
-    async fn accept(&self, conn: Connection) -> Result<(), iroh::protocol::AcceptError> {
-        self.0.accept(conn).await
     }
 }
 

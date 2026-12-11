@@ -1,5 +1,5 @@
-//! The device's one long-lived iroh endpoint, its blob store, the guest list
-//! that guards the store, and the protocol names it speaks.
+//! The device's one long-lived iroh endpoint, its blob stores, the guest list
+//! that guards the serving store, and the protocol names it speaks.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -10,13 +10,11 @@ use iroh::endpoint::{Connection, QuicTransportConfig, presets};
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use iroh_blobs::Hash;
-use iroh_blobs::api::Store;
 use iroh_blobs::protocol::ERR_PERMISSION;
 use iroh_blobs::provider::events::{
     AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
     ThrottleMode,
 };
-use iroh_blobs::store::GcConfig;
 use n0_future::StreamExt;
 use n0_future::time::Instant;
 
@@ -43,12 +41,6 @@ tokio::task_local! {
 
 /// How long an invited recipient may start fetching after being invited.
 const GUEST_TTL: Duration = Duration::from_secs(60 * 60);
-/// Tests sweep often, so an offer that waits for its answer meets a sweep.
-const GC_INTERVAL: Duration = if cfg!(test) {
-    Duration::from_millis(500)
-} else {
-    Duration::from_secs(5 * 60)
-};
 /// How long a send waits for a relay before using direct addresses only.
 /// Tests' relay never answers (see `relay_mode`), so waiting there only slows them.
 pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {
@@ -62,27 +54,12 @@ pub(crate) mod dht;
 
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
-    /// What peers fetch from: sends, held sends. Lives in the held-sends folder.
-    pub(crate) store: Store,
-    /// What this device downloads for itself, then moves out. Never served.
-    /// The same store as `store` when there is only one (memory, missing folder).
-    pub(crate) inbox: Store,
-    /// `inbox` is `store`.
-    pub(crate) one_store: bool,
-    /// The chosen held-sends folder isn't there: holding pauses (issue #178).
-    pub(crate) held_missing: bool,
-    /// Where `store` lives on disk; `None` in memory.
-    pub(crate) store_dir: Option<std::path::PathBuf>,
+    pub(crate) blobs: crate::blobs::Blobs,
     pub(crate) guests: Arc<Guests>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) mdns: Arc<mdns::Mdns>,
     router: Mutex<Option<Router>>,
-    /// Keeps the stores' actors (and their runtimes, for file stores) alive.
-    _stores: Vec<Box<dyn std::any::Any + Send + Sync>>,
 }
-
-/// The serving store's folder inside a chosen held-sends folder.
-pub(crate) const HELD_STORE: &str = "waft-blobs";
 
 impl Node {
     /// `held_dir` is the chosen held-sends folder; `None` keeps the store in
@@ -110,43 +87,14 @@ impl Node {
             Err(_) => builder,
         };
         let endpoint = builder.bind().await.map_err(CoreError::network)?;
-        let gc = Some(GcConfig {
-            interval: GC_INTERVAL,
-            add_protected: None,
-        });
-        let data = platform.data_dir();
-        let (inbox, keep_inbox) =
-            open_store(data.as_ref().map(|d| d.join("inbox")), gc.clone()).await?;
-        // A chosen folder that isn't there (an unplugged drive) is never
-        // recreated: its held sends come back with it.
-        let (store_dir, held_missing) = match (held_dir, &data) {
-            (Some(dir), Some(_)) if std::path::Path::new(dir).is_dir() => {
-                (Some(std::path::Path::new(dir).join(HELD_STORE)), false)
-            }
-            (Some(_), Some(_)) => (None, true),
-            (_, data) => (data.as_ref().map(|d| d.join("blobs")), false),
-        };
-        let mut stores = vec![keep_inbox];
-        let (store, one_store) = match &store_dir {
-            Some(dir) => {
-                let (store, keep) = open_store(Some(dir.clone()), gc).await?;
-                stores.push(keep);
-                (store, false)
-            }
-            None => (inbox.clone(), true),
-        };
+        let blobs = crate::blobs::Blobs::open(platform.data_dir(), held_dir).await?;
         Ok(Self {
             #[cfg(not(target_family = "wasm"))]
             mdns: mdns::Mdns::attach(&endpoint)?,
             endpoint,
-            store,
-            inbox,
-            one_store,
-            held_missing,
-            store_dir,
+            blobs,
             guests: Arc::new(Guests::default()),
             router: Mutex::new(None),
-            _stores: stores,
         })
     }
 
@@ -155,7 +103,7 @@ impl Node {
     pub(crate) fn serve(&self, control: impl iroh::protocol::ProtocolHandler) {
         let events = self.guests.clone().sender();
         let blobs = Guarded {
-            blobs: iroh_blobs::BlobsProtocol::new(&self.store, None),
+            blobs: iroh_blobs::BlobsProtocol::new(self.blobs.serving(), None),
             events,
             guests: self.guests.clone(),
         };
@@ -182,44 +130,8 @@ impl Node {
             }
             None => self.endpoint.close().await,
         }
-        // Close the stores now, not when the last task lets go of them: a
-        // restart opens the same databases again at once.
-        let _ = self.store.shutdown().await;
-        if !self.one_store {
-            let _ = self.inbox.shutdown().await;
-        }
+        self.blobs.shutdown().await;
     }
-}
-
-/// A file store in `dir`, or one in memory without a `dir`.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) async fn open_store(
-    dir: Option<std::path::PathBuf>,
-    gc: Option<GcConfig>,
-) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
-    use iroh_blobs::store::{fs, mem};
-    if let Some(dir) = dir {
-        let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
-        std::fs::create_dir_all(&dir).map_err(CoreError::storage)?;
-        let mut options = fs::options::Options::new(&dir);
-        options.gc = gc;
-        let store = fs::FsStore::load_with_opts(dir.join("blobs.db"), options)
-            .await
-            .map_err(CoreError::storage)?;
-        return Ok(((*store).clone(), Box::new(store)));
-    }
-    let store = mem::MemStore::new_with_opts(mem::Options { gc_config: gc });
-    Ok(((*store).clone(), Box::new(store)))
-}
-
-#[cfg(target_family = "wasm")]
-pub(crate) async fn open_store(
-    _: Option<std::path::PathBuf>,
-    gc: Option<GcConfig>,
-) -> Result<(Store, Box<dyn std::any::Any + Send + Sync>)> {
-    use iroh_blobs::store::mem;
-    let store = mem::MemStore::new_with_opts(mem::Options { gc_config: gc });
-    Ok(((*store).clone(), Box::new(store)))
 }
 
 /// The test endpoint: on the in-memory test LAN, or, inside
@@ -734,7 +646,7 @@ impl iroh::protocol::ProtocolHandler for Guarded {
 async fn serve(
     conn: &iroh::endpoint::IncomingZeroRttConnection,
     id: EndpointId,
-    store: Store,
+    store: iroh_blobs::api::Store,
     events: EventSender,
 ) {
     use iroh_blobs::provider::events::{ClientConnected, ConnectionClosed, HasErrorCode};

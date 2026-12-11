@@ -92,7 +92,7 @@ impl Inner {
     /// Whether this desktop holds a send from `from` for `for_device`, and
     /// for which group (decision 2). Strangers never get a yes.
     fn may_hold(&self, from: &str, for_device: &str) -> Option<HeldFor> {
-        if self.node.held_missing {
+        if self.node.blobs.held_missing() {
             return None;
         }
         self.held.max()?;
@@ -185,11 +185,11 @@ impl Inner {
             self.held
                 .set_standby(&msg.root, &msg.for_device, &from, true);
         }
-        let tag = held::tag(&msg.root, &msg.for_device);
         let pulled = match wire::write(&mut send, &Reply::Accepted).await {
             Ok(()) => {
                 let progress = msg.progress.then_some(&mut send);
-                (self.pull_held(peer, msg.addr, root, msg.size, tag, progress)).await
+                let held = (msg.root.as_str(), msg.for_device.as_str());
+                (self.pull_held(peer, msg.addr, root, msg.size, held, progress)).await
             }
             Err(e) => Err(e),
         };
@@ -213,7 +213,7 @@ impl Inner {
                 log::warn!("a held send didn't arrive: {e}");
                 // A retry's copy that arrived whole the first time stays; one
                 // cut off then (the holder quit mid-pull) goes.
-                if !again || !held::is_whole(&self.node.store, root).await {
+                if !again || !self.node.blobs.is_whole(root).await {
                     let which = Which::For(&msg.root, &msg.for_device);
                     let _ = self.held.end(which, None).await;
                 }
@@ -312,7 +312,7 @@ impl Inner {
     /// Tries the device it is for, then the recipient's others (decision 8).
     async fn deliver_held(&self, held: HeldSend) -> bool {
         // Its data is on a drive that isn't there: wait for it.
-        if self.node.held_missing {
+        if self.node.blobs.held_missing() {
             return false;
         }
         let (Ok(root), Some(header)) = (
@@ -608,7 +608,6 @@ pub(crate) async fn run_holding(inner: Weak<Inner>, hold_tick: Duration) {
         // Only on ticks, off the delivery path; the first fires at once, so
         // these also run at startup.
         if swept {
-            crate::transfer::store::sweep_partials(&this.node.inbox).await;
             this.sweep_kept().await;
             this.held.expire(crate::history::now_ms()).await;
         }
