@@ -100,7 +100,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Android NDK
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          bash scripts/ci-retry.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: node scripts/release.mjs set "$VERSION"
       - run: pnpm install --frozen-lockfile
@@ -121,8 +121,8 @@ jobs:
           fi
           # The AAB keeps every ABI (stores serve each phone its own); the APK is arm64 only,
           # ~25 MB instead of ~85 MB, which drops 32-bit and x86 phones from the APK.
-          pnpm tauri android build --aab
-          pnpm tauri android build --apk --target aarch64
+          bash scripts/ci-retry.sh pnpm tauri android build --aab
+          bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
       - name: Collect the files
         id: collect
         # Ask the APK itself, so the release notes can't claim a signature it lacks.

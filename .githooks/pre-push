@@ -4,11 +4,39 @@ set -e
 # Git sets GIT_DIR for hooks; a test running git in a temp repo would then write to this one.
 unset $(git rev-parse --local-env-vars)
 cd "$(git rev-parse --show-toplevel)"
-# Docs-only branches (Markdown or docs/, not docs/brand/) skip checks; AGENTS.md merges them at once.
-if ! git diff --name-only origin/main...HEAD | grep -v -E '\.md$|^docs/' | grep -q . &&
-	! git diff --name-only origin/main...HEAD | grep -q '^docs/brand/'; then
+# For check-adrs: another branch may have just merged the same number.
+git fetch -q origin main || true
+changed=$(git diff --name-only --no-renames origin/main...HEAD)
+touches() { echo "$changed" | grep -qE "$1"; }
+
+# Docs-only branches (Markdown or docs/) get only the format and docs checks; AGENTS.md merges them
+# at once. Not docs/brand/ (the brand thread's) or site/ (its Markdown pages ship).
+if ! echo "$changed" | grep -vE '\.md$|^docs/' | grep -q . && ! touches '^(docs/brand|site)/'; then
+	pnpm check:docs
 	exit 0
 fi
+
 # Only what this branch changed; CI runs the full suite.
 pnpm check:changed
 cargo fmt --all --check
+
+if touches '^site/'; then
+	pnpm -C site install --frozen-lockfile
+	pnpm -C site check
+	pnpm -C site build
+fi
+
+# Types that cross the bridge derive specta; their doc comments reach bindings.ts too.
+for file in $(echo "$changed" | grep -E '^(crates|src-tauri)/.*\.rs$'); do
+	if [ ! -f "$file" ] || grep -q specta "$file"; then
+		# The shared target dir (AGENTS.md), when the shell didn't set one.
+		shared=C:/Users/User/.cache/waft-target
+		if [ -z "$CARGO_TARGET_DIR" ] && [ -d "$shared" ]; then export CARGO_TARGET_DIR=$shared; fi
+		pnpm bindings
+		git diff --exit-code HEAD -- src/core/bindings.ts || {
+			echo "src/core/bindings.ts was out of date: commit the regenerated file." >&2
+			exit 1
+		}
+		break
+	fi
+done

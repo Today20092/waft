@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       ui: ${{ steps.ui.outputs.ui == 'true' }}
+      site: ${{ steps.filter.outputs.site == 'true' }}
       rust: ${{ steps.filter.outputs.rust == 'true' }}
       android: ${{ steps.filter.outputs.android == 'true' }}
       ios: ${{ steps.filter.outputs.ios == 'true' }}
@@ -71,6 +72,9 @@ jobs:
               - 'src-tauri/{tauri.ios.conf.json,Info.ios.plist}'
               - 'scripts/ios*'
               - '.github/workflows/ios.yml'
+            # Its Markdown pages ship, so they aren't docs.
+            site:
+              - 'site/**'
             brand:
               - 'docs/brand/**'
               - 'src-tauri/icons/**'
@@ -93,9 +97,8 @@ jobs:
               - '!Cargo.*'
               - '!services/api/**'
 
-  ui:
-    needs: changes
-    if: needs.changes.outputs.ui == 'true'
+  # On every PR, docs-only ones too: they merge on this alone.
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -106,6 +109,19 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+
+  ui:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
       # Size budgets (bench/budgets.json): the app's JS and CSS.
@@ -130,9 +146,6 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      # The root's Biome lints services/api too.
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec biome check --error-on-warnings services/api
       - working-directory: services/api
         run: pnpm install --frozen-lockfile && pnpm check && pnpm test
 
@@ -149,7 +162,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: bash scripts/ci-retry.sh pnpm exec playwright install --with-deps chromium
       - run: pnpm e2e:gallery
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -180,7 +193,7 @@ jobs:
         with:
           tool: wasm-bindgen@0.2.130
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: bash scripts/ci-retry.sh pnpm exec playwright install --with-deps chromium
       - run: node crates/waft-web/build.mjs --dev
       - run: pnpm e2e:transfer
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -224,8 +237,8 @@ jobs:
       - name: Tauri system libraries
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev clang lld
+          bash scripts/ci-retry.sh sudo apt-get update
+          bash scripts/ci-retry.sh sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev clang lld
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # .config/nextest.toml: a failing test gets two more tries and shows as FLAKY.
@@ -307,14 +320,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Android NDK
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          bash scripts/ci-retry.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri android build --debug --apk --target aarch64
+      - run: bash scripts/ci-retry.sh pnpm tauri android build --debug --apk --target aarch64
       # Minified (R8) and unsigned, as a release builds it, so a stripped class fails here, not on release day.
       - name: Release build (R8)
         if: github.event_name == 'push' || needs.changes.outputs.android_jvm == 'true'
-        run: pnpm tauri android build --apk --target aarch64
+        run: bash scripts/ci-retry.sh pnpm tauri android build --apk --target aarch64
       - run: pnpm bench android
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -347,6 +360,7 @@ jobs:
     needs:
       [
         changes,
+        lint,
         ui,
         api,
         gallery,

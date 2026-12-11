@@ -124,8 +124,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Tauri system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          bash scripts/ci-retry.sh sudo apt-get update
+          bash scripts/ci-retry.sh sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - if: inputs.version != ''
         run: node scripts/release.mjs set "$VERSION"
       - run: pnpm install --frozen-lockfile
@@ -144,7 +144,7 @@ jobs:
       - run: pnpm bench desktop
       - name: Install the .deb
         run: |
-          sudo apt-get install -y ./target/release/bundle/deb/*.deb xvfb dbus gnome-keyring libsecret-tools
+          bash scripts/ci-retry.sh sudo apt-get install -y ./target/release/bundle/deb/*.deb xvfb dbus gnome-keyring libsecret-tools
           # Only the app belongs in /usr/bin.
           test "$(dpkg-deb -c target/release/bundle/deb/*.deb | grep -o 'usr/bin/..*')" = usr/bin/waft
       - name: Keyring check, installed .deb
