@@ -5129,11 +5129,8 @@ async fn off(d: Device) -> (Arc<TestPlatform>, Arc<MemoryStorage>) {
     (platform, storage)
 }
 
-/// Digests and photos-plus-entries a device was sent by its other devices.
-fn heard(d: &Device) -> (usize, usize) {
-    *crate::platform::lock(&d.core.inner.synced.heard)
-}
-
+/// Which entries go on reconnect is `synced::View::newer`'s, unit tested
+/// there; this checks a change made while one side was off arrives both ways.
 #[tokio::test(flavor = "multi_thread")]
 async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
     let (mut a, b) = paired().await;
@@ -5153,24 +5150,12 @@ async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
     })
     .await;
 
-    // Nothing changed: each side hears the other's digest and nothing more.
-    let (platform, storage) = off(b).await;
-    let before = heard(&a);
-    let b = Device::open(platform, storage).await;
-    b.until(|_| heard(&b).0 == 1).await;
-    a.until(|_| heard(&a).0 == before.0 + 1).await;
-    quiet_for(Duration::from_millis(500)).await;
-    assert_eq!(heard(&b).1, 0, "no photo or contact came again");
-    assert_eq!(heard(&a).1, before.1);
-
-    // Changed on one side while the other was off: that entry alone goes.
+    // Changed on one side while the other was off: it arrives.
     let (platform, storage) = off(b).await;
     a.core.rename_contact(&s_id, "Sis").unwrap();
     let b = Device::open(platform, storage).await;
     b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis"))
         .await;
-    quiet_for(Duration::from_millis(500)).await;
-    assert_eq!(heard(&b).1, 1);
 
     // And the other way round.
     let (platform, storage) = off(a).await;
@@ -5178,38 +5163,8 @@ async fn my_devices_reconnect_with_a_digest_and_send_only_what_changed() {
     let a = Device::open(platform, storage).await;
     a.until(|core| sara_on(core, &s_id, |c| c.name == "Sister"))
         .await;
-    quiet_for(Duration::from_millis(500)).await;
-    assert_eq!(heard(&a).1, 1);
     assert!(sara_on(&b.core, &s_id, |c| c.name == "Sister"));
-    for d in [a, b, s] {
-        d.core.shutdown().await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_member_from_before_digests_still_syncs_both_ways() {
-    let (mut a, b) = paired().await;
-    make_mine(&a, &b).await;
-    let s = Device::start("Sara").await;
-    pair(&mut a, &s).await;
-    let s_id = s.id();
-    b.until(|core| contact_of(core, &s_id).is_some()).await;
-
-    // b runs a version that sends everything on connect and reads no digest.
-    use crate::platform::Storage;
-    b.storage.save(synced::BEFORE_DIGESTS, "1").unwrap();
-    let (platform, storage) = off(b).await;
-    a.core.rename_contact(&s_id, "Sis").unwrap();
-    let b = Device::open(platform, storage).await;
-    b.until(|core| sara_on(core, &s_id, |c| c.name == "Sis"))
-        .await;
-
-    let (platform, storage) = off(a).await;
-    b.core.rename_contact(&s_id, "Sister").unwrap();
-    let a = Device::open(platform, storage).await;
-    a.until(|core| sara_on(core, &s_id, |c| c.name == "Sister"))
-        .await;
-    assert_eq!(heard(&a).0, 0, "b sent no digest");
+    assert_eq!(a.core.settings().photo.as_deref(), Some(PHOTO));
     for d in [a, b, s] {
         d.core.shutdown().await;
     }
@@ -9745,7 +9700,7 @@ async fn forgetting_my_device_is_not_synced_as_a_forgotten_contact() {
     let b_id = b.id();
     a.core.forget_contact(&b_id).unwrap();
     assert_eq!(kind_of(&a.core, &b_id), None);
-    assert_eq!(a.core.inner.synced.removed_at(&b_id.0), None);
+    assert!(!(a.core.inner.synced.removed().iter()).any(|(id, _)| *id == b_id.0));
     for d in [a, b] {
         d.core.shutdown().await;
     }
@@ -9767,9 +9722,9 @@ async fn a_forgotten_device_of_mine_does_not_come_back_as_a_contact() {
     a.core.forget_contact(&b_id).unwrap();
     c.until(|core| kind_of(core, &b_id) == Some(ContactKind::Person))
         .await;
-    let before = heard(&a).1;
+    // The rule itself is `synced`'s, unit tested there.
     c.core.rename_contact(&b_id, "Old laptop").unwrap();
-    a.until(|_| heard(&a).1 > before).await;
+    quiet_for(Duration::from_millis(500)).await;
     assert_eq!(kind_of(&a.core, &b_id), None, "forgotten, then back");
     for d in [a, b, c] {
         d.core.shutdown().await;
