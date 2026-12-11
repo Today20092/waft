@@ -6,7 +6,8 @@
 //! update too, without a relaunch (issue #265). Android asks the same feed
 //! only when the app wasn't installed by Play or Obtainium, which update their
 //! own installs, once per [`CHECK_EVERY`]: at launch, and on coming back on
-//! screen once the last answer is that old. There it downloads the APK the feed names, checks its SHA-256 hash and hands
+//! screen once the last answer is that old or none came. There it downloads
+//! the APK the feed names, checks its SHA-256 hash and hands
 //! it to Android's package installer (issue #523); a feed without an APK points
 //! at the download page. iOS (the App Store) and the web are never checked.
 //!
@@ -297,11 +298,12 @@ mod android {
     }
 
     /// Back on screen: a phone app stays open for days, so once the last
-    /// answer is [`super::CHECK_EVERY`] old, checks again and shows what it finds.
+    /// answer is [`super::CHECK_EVERY`] old, or no check has answered yet (it
+    /// was offline), checks again and shows what it finds.
     pub async fn foreground(app: AppHandle) {
         let stale = lock(&CHECKED)
             .as_ref()
-            .is_some_and(|c| c.reuse(false, Instant::now()).is_none());
+            .is_none_or(|c| c.reuse(false, Instant::now()).is_none());
         if stale && let Ok(Some(info)) = check(&app, false).await {
             let _ = UpdateChanged(info).emit(&app);
         }
