@@ -40,12 +40,22 @@ function files(dir: string): string[] {
 }
 
 // Comments can name issues (#128), which read like hex colours; colours in comments paint nothing.
-// `//` after a colon or letter is a URL, and a `* ` line holding `{` is a CSS rule, not JSDoc.
-const COMMENT = /\/\*.*?\*\/|(?<![:\w])\/\/.*$|^\s*\*\s(?!.*\{).*$/g
+// `//` after a colon or letter is a URL, `/*` after a letter is a file type (image/*), and a `* ` line
+// holding `{` is a CSS rule, not JSDoc.
+const BLOCK_COMMENT = /(?<!\w)\/\*[\s\S]*?\*\//g
+const COMMENT = /(?<![:\w])\/\/.*$|^\s*\*\s(?!.*\{).*$/g
+
+// Issues named in prose outside comments: "(#481)", "fixes #481".
+const ISSUE =
+	/(?<=\s)\(#\d{3,4}\)|\b(?:see|fix(?:e[sd])?|close[sd]?|issue|PR)\s+#\d{3,4}\b/gi
 
 function rawColours(source: string): string[] {
-	return source.split('\n').flatMap((line, i) => {
-		const code = line.replace(COMMENT, '')
+	// Blanked, not cut, so line numbers stay right.
+	const open = source.replace(BLOCK_COMMENT, (comment) =>
+		comment.replace(/[^\n]/g, ' ')
+	)
+	return open.split('\n').flatMap((line, i) => {
+		const code = line.replace(COMMENT, '').replace(ISSUE, '')
 		const hits = [
 			...(code.match(LITERAL) ?? []),
 			...(code.match(NAMED_COLOUR) ?? []),
@@ -72,6 +82,14 @@ describe('design tokens', () => {
 		expect(
 			rawColours('// see #128\n/* #164 */ x\n * Fixes #128.\n{/* #128 */}')
 		).toEqual([])
+		expect(
+			rawColours(
+				'/* Holds a send\n   as #481 asks. */\n<p>Fixes #481 (#482)</p>'
+			)
+		).toEqual([])
+		expect(
+			rawColours('/* #481\n */ color: #481;\nlinear-gradient(#481, #fff)')
+		).toEqual(['2: #481', '3: #481, #fff'])
 		expect(
 			rawColours(
 				'color: #fff; // #128\n* { color: #000 }\nurl(https://x.dev/a); fill: #abc'

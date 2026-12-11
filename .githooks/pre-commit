@@ -1,0 +1,16 @@
+#!/bin/sh
+# Guards every agent and shell share; .claude/hooks/git-guard.mjs adds earlier ones for Claude Code.
+branch=$(git branch --show-current)
+if [ "$branch" = main ]; then
+	echo "main is the shared checkout: commit on a branch in your own worktree (docs/branch-workflow.md)." >&2
+	exit 1
+fi
+# A merge commit stages what main changed, brand files included.
+[ -f "$(git rev-parse --git-path MERGE_HEAD)" ] && exit 0
+case $branch in *brand*) exit 0 ;; esac
+brand=$(git diff --cached --name-only --no-renames -- docs/brand src-tauri/icons)
+if [ -n "$brand" ]; then
+	echo "The brand thread owns these files; unstage them, or commit on a branch with \"brand\" in its name:" >&2
+	echo "$brand" >&2
+	exit 1
+fi

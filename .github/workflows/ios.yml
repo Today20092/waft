@@ -38,7 +38,7 @@ jobs:
           scripts/ios-sim.sh boot
           # Homebrew 6 trusts a third-party formula only by its full name; it
           # installs Meta's prebuilt companion.
-          brew install facebook/fb/idb-companion >/dev/null
+          bash scripts/ci-retry.sh brew install facebook/fb/idb-companion >/dev/null
           pipx install fb-idb >/dev/null
       - name: Build for the Simulator
         run: scripts/ios-sim.sh build
