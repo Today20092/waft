@@ -6461,6 +6461,38 @@ async fn my_desktop_holds_sends_for_my_phone_while_it_is_off() {
     }
 }
 
+/// A holder paired again over a live link still asks to join My devices:
+/// the new link replaces the old one without a greeting, yet the ask (#427)
+/// must go out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_paired_again_over_a_live_link_still_asks_to_join() {
+    let platform = TestPlatform::new("Holder", DeviceKind::Computer);
+    let headless = platform.clone();
+    let mut h = Device::open(platform, Arc::default()).await;
+    let h_id = h.id();
+    let phone = Device::start_as("Phone", DeviceKind::Phone).await;
+    pair(&mut h, &phone).await;
+    phone
+        .until(|core| contact_of(core, &h_id).is_some_and(|c| c.online))
+        .await;
+    assert_eq!(
+        contact_of(&phone.core, &h_id).unwrap().my_device_request,
+        None
+    );
+
+    headless
+        .headless
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let invite = h.core.create_invite_link().await.unwrap();
+    phone.core.pair_by_link(&invite.url).await.unwrap();
+    phone
+        .until(|core| {
+            contact_of(core, &h_id).and_then(|c| c.my_device_request)
+                == Some(MyDeviceRequest::Received)
+        })
+        .await;
+}
+
 /// The headless holder (issue #295): nobody answers on it, so a pairing by
 /// its short code is refused, while one through its own invite link pairs and
 /// asks to join My devices. Confirmed on the phone, it holds the phone's send
@@ -7066,6 +7098,8 @@ async fn a_cancel_during_a_held_download_stops_it() {
     h.until(|core| core.inner.held.list().is_empty()).await;
     assert_eq!(b.finished(&got).await, TransferOutcome::Cancelled);
     assert!(!b.platform.downloads.path().join("big.bin").exists());
+    // Cancelled on purpose: the folder's part goes at once, not in a week.
+    assert!(part_len(&b, "big.bin").is_none(), "part kept");
     let row = a.core.history().into_iter().next().unwrap();
     assert_eq!(row.outcome, TransferOutcome::Cancelled);
     for d in [a, b, h] {

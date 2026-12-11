@@ -1785,9 +1785,17 @@ impl Inner {
                             }
                         }
                     };
+                    let blobs = self.receive_blobs(fetch, sink, &cancel, Some(&mut send));
+                    tokio::pin!(blobs);
                     tokio::select! {
-                        end = self.receive_blobs(fetch, sink, &cancel, Some(&mut send)) => end,
-                        () = stopped => End::Cancelled,
+                        end = &mut blobs => end,
+                        () = stopped => {
+                            // Through the receive's own cancel, so a streamed
+                            // sink is aborted and its part let go.
+                            let _ = self.transfers.cancel(id);
+                            blobs.await;
+                            End::Cancelled
+                        }
                     }
                 }
                 Err(error) => End::Failed(error),
