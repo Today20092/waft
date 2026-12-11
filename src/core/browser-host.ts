@@ -2,7 +2,6 @@
 // in crates/waft-web): decrypted secrets, a way to store them, notifications and
 // a wake lock while transfers run, and the browser's files to send and save.
 
-import { warnSavingToDownloads } from '@/components/sections/prepareSaveFolder'
 import { notificationText } from '@/i18n/notification'
 import { type BrowserFolder, browserFile } from '@/lib/browser-files'
 import {
@@ -186,8 +185,11 @@ export function createLeaveGuard(
 	}
 }
 
-/** The host for the running page. */
-export async function createBrowserHost(): Promise<BrowserHost> {
+/** The host for the running page. `onFolderUnavailable` hears when a receive
+ * saves to Downloads because the remembered folder can't be used. */
+export async function createBrowserHost(
+	onFolderUnavailable?: (name: string) => void
+): Promise<BrowserHost> {
 	const { store: secrets, secrets: loaded } = await secretStore()
 	const shown = new Map<string, Notification>()
 	const wakeLock = 'wakeLock' in navigator ? createWakeLock() : () => {}
@@ -230,6 +232,6 @@ export async function createBrowserHost(): Promise<BrowserHost> {
 			leaveGuard(active)
 		},
 		openFile: browserFile,
-		createSink: (files) => createBrowserSink(warnSavingToDownloads, files),
+		createSink: (files) => createBrowserSink(onFolderUnavailable, files),
 	}
 }
