@@ -18,6 +18,15 @@ How it gets there depends on which secret the Worker has:
 - **`GITHUB_TOKEN` set:** the Worker files the issue at once, as the token's owner.
 - **No token (today):** the Worker queues the issue in D1 (`pending`), and the inbox repo's workflow `File queued reports` (`.github/workflows/inbox.yml` there) files them hourly, or at once with `gh workflow run inbox.yml -R Today20092/waft-feedback`. It authenticates to `GET`/`POST /inbox` with `INBOX_SECRET` and uses its own repo-scoped token. To switch to instant filing, create a fine-grained token (Issues: read and write, `waft-feedback` only) and `wrangler secret put GITHUB_TOKEN`.
 
+## Crash files
+
+A panic leaves two files in the app's data folder (Windows: `%APPDATA%\app.usewaft.desktop`; macOS: `~/Library/Application Support/app.usewaft.desktop`; Linux: `~/.local/share/app.usewaft.desktop`; or `WAFT_DATA_DIR` in a debug build):
+
+- `last-crash.log`: every panic of the last run that had one, with the time, version, thread and backtrace. It stays after a clean exit and is never sent, so it can name files: ask before you share it. Read this first when the desktop app dies or won't start.
+- `crash-note.txt`: the short, redacted note behind the crash prompt. Sending, dismissing or a clean exit deletes it.
+
+A crash inside a system library (an access violation in a driver or WebView2) is not a panic: look in Windows' Event Viewer, under Application.
+
 ## Triage
 
 1. Read new issues in `waft-feedback`. Close spam and duplicates as "not planned"; no email goes out.

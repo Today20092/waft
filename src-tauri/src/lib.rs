@@ -691,6 +691,15 @@ pub fn run() {
     let separate_dir = std::env::var_os("WAFT_DATA_DIR")
         .filter(|_| cfg!(debug_assertions) || bench_start)
         .map(std::path::PathBuf::from);
+    let context = tauri::generate_context!();
+    // The folder `app_data_dir` gives below, known before the app is built.
+    #[cfg(desktop)]
+    if let Some(dir) = separate_dir
+        .clone()
+        .or_else(|| Some(dirs::data_dir()?.join(&context.config().identifier)))
+    {
+        crash::set_dir(&dir);
+    }
     // Its own WebView2 profile too: two instances can't share one folder.
     #[cfg(windows)]
     if let Some(dir) = &separate_dir
@@ -772,6 +781,7 @@ pub fn run() {
                 }
                 app.manage(updates);
             }
+            #[cfg(mobile)]
             crash::set_dir(&data_dir);
             let storage = Arc::new(FileStorage::new(data_dir.join("state"))?);
             let platform = platform::AppPlatform::new(app.handle().clone(), data_dir, separate);
@@ -894,7 +904,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Waft")
         .run(|_app, event| {
             // Quitting installs a ready update, without a relaunch (not the

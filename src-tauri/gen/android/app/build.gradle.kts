@@ -30,6 +30,9 @@ fun signingValue(name: String): String? =
 
 android {
     compileSdk = 37
+    // Strips the native libraries and collects their symbols; keep it equal to the NDK in
+    // .github/workflows. Without this exact version installed, Gradle skips both.
+    ndkVersion = "28.2.13676358"
     namespace = "app.usewaft.android"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
@@ -55,15 +58,12 @@ android {
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
-            packaging {
-                jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
-                jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86_64/*.so")
-            }
         }
         getByName("release") {
             signingConfig = signingConfigs.findByName("release")
+            // The AAB carries function names for Play's crash reports. Cargo must leave them in:
+            // release.yml builds with CARGO_PROFILE_RELEASE_STRIP=false.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
             optimization {
                enable = true
             }
@@ -89,6 +89,11 @@ android {
 // AAB for Play) never asks for it; release.yml fails if one does.
 val playBundle = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
 androidComponents {
+    // Here, not in buildTypes: `packaging` there applies to every build type, and a library that keeps
+    // its symbols is neither stripped nor given a symbol file.
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.keepDebugSymbols.add("**/*.so")
+    }
     onVariants { variant ->
         if (!playBundle) variant.sources.manifests.addStaticManifestFile("src/selfUpdate/AndroidManifest.xml")
     }

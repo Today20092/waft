@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build, install and launch a debug APK on a phone over adb (USB or wireless),
 # then save logs for debugging. Usage:
-#   scripts/android-debug.sh [build|install|run|logs|shot|pull]   (default: build+install+run)
+#   scripts/android-debug.sh [build|install|run|logs|shot|pull|smoke]   (default: build+install+run)
 # Env: WAFT_DEVICE=<adb serial or ip:port> picks the phone when several are attached.
 #      WAFT_LOGS=<folder> (default .waft-logs, git-ignored).
+#      WAFT_TARGET=x86_64 builds for an emulator (default aarch64, a phone).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -19,7 +20,7 @@ build() {
 	export ANDROID_HOME NDK_HOME
 	export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-C:/Users/User/.cache/waft-target}
 	export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
-	pnpm tauri android build --debug --apk --target aarch64
+	pnpm tauri android build --debug --apk --target "${WAFT_TARGET:-aarch64}"
 }
 
 # From the home screen: Samsung kills Waft if it is in front during install (#45).
@@ -33,6 +34,33 @@ run() {
 	adb shell am force-stop "$PKG"
 	adb shell am start -n "$PKG/.MainActivity" >/dev/null
 	echo "launched; pid $(adb shell pidof "$PKG" || echo '?')"
+}
+
+# Does the app start and stay up for 30 s? CI runs this on an emulator. It uses the emulator unless
+# WAFT_DEVICE says otherwise, so a phone that happens to be attached is left alone.
+smoke() {
+	WAFT_DEVICE=${WAFT_DEVICE:-emulator-5554}
+	local pid now out
+	out="$LOGS/smoke.txt"
+	install
+	adb logcat -b all -c || true
+	adb shell am force-stop "$PKG"
+	adb shell am start -W -n "$PKG/.MainActivity"
+	pid=$(adb shell pidof "$PKG" | tr -d '\r' || true)
+	for _ in $(seq 10); do
+		sleep 3
+		now=$(adb shell pidof "$PKG" | tr -d '\r' || true)
+		if [ -z "$now" ] || [ "$now" != "$pid" ]; then break; fi
+	done
+	adb logcat -d -b main,system,crash > "$out"
+	shot "$LOGS/smoke.png" >/dev/null
+	# A restarted or dead process crashed; a panic in a background thread leaves it running.
+	if [ -z "$now" ] || [ "$now" != "$pid" ] || grep -q 'panic: panicked at' "$out"; then
+		{ grep -E 'FATAL EXCEPTION| E AndroidRuntime|panic: |Fatal signal' "$out" || true; } | tail -40 >&2
+		echo "$PKG did not stay up (pid '$pid', then '$now'). Full log: $out" >&2
+		exit 1
+	fi
+	echo "$PKG stayed up for 30 s (pid $pid). Screenshot: $LOGS/smoke.png"
 }
 
 # Streams everything this app logs (Rust by module, webview, crashes) to the
@@ -73,6 +101,7 @@ case "${1:-all}" in
 	logs) logs ;;
 	shot) shot "${2:-}" ;;
 	pull) pull ;;
+	smoke) smoke ;;
 	# No logs: it streams until Ctrl+C, so an agent would never get control back.
 	all) build && install && run ;;
 	*) echo "unknown step: $1" >&2; exit 2 ;;
