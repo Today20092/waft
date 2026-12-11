@@ -2,7 +2,7 @@
 //! receiving now, so a send kept twice (ADR 0013, decision 7), or asked for
 //! directly and held beside it, is taken once.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,8 +28,9 @@ pub(crate) struct HeldReceives {
     /// for (a bare root, from before #483: this one).
     received: Mutex<Vec<String>>,
     /// Held sends being received now, by root, and direct sends that may be
-    /// held beside them, by their `same` key.
-    receiving: Mutex<HashSet<String>>,
+    /// held beside them, by their `same` key: how many receives hold each, so
+    /// one ending doesn't unmark another of the same send.
+    receiving: Mutex<HashMap<String, usize>>,
     /// Sends received directly a short while ago, so a held copy whose
     /// cancel is late isn't asked again. In memory and short, so a re-send
     /// of the same files later still arrives.
@@ -44,7 +45,13 @@ pub(crate) struct Receiving<'a> {
 
 impl Drop for Receiving<'_> {
     fn drop(&mut self) {
-        lock(&self.of.receiving).remove(&self.key);
+        let mut receiving = lock(&self.of.receiving);
+        if let Some(n) = receiving.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                receiving.remove(&self.key);
+            }
+        }
     }
 }
 
@@ -97,9 +104,12 @@ impl HeldReceives {
         if had {
             return Err(true);
         }
-        if !lock(&self.receiving).insert(root.to_owned()) {
+        let mut receiving = lock(&self.receiving);
+        if receiving.contains_key(root) {
             return Err(false);
         }
+        receiving.insert(root.to_owned(), 1);
+        drop(receiving);
         Ok(self.guard(root))
     }
 
@@ -111,12 +121,12 @@ impl HeldReceives {
         if got.iter().any(|(k, _)| k == key) {
             return Some(true);
         }
-        lock(&self.receiving).contains(key).then_some(false)
+        lock(&self.receiving).contains_key(key).then_some(false)
     }
 
     /// Marks the direct send at `key` as being asked about or received now.
     pub(crate) fn mark(&self, key: &str) -> Receiving<'_> {
-        lock(&self.receiving).insert(key.to_owned());
+        *lock(&self.receiving).entry(key.to_owned()).or_default() += 1;
         self.guard(key)
     }
 
@@ -162,5 +172,16 @@ mod tests {
         assert_eq!(r.state("same"), Some(true));
         drop(r.mark("other"));
         assert_eq!(r.state("other"), None);
+    }
+
+    #[test]
+    fn one_of_two_offers_of_a_send_ending_keeps_the_other_marked() {
+        let r = HeldReceives::load(Arc::new(MemoryStorage::default()));
+        let (first, second) = (r.mark("same"), r.mark("same"));
+        // The first is declined: the second is still being asked about.
+        drop(first);
+        assert_eq!(r.state("same"), Some(false));
+        drop(second);
+        assert_eq!(r.state("same"), None);
     }
 }
