@@ -6778,8 +6778,7 @@ async fn a_held_send_whose_file_is_gone_says_so_and_stops_trying() {
             .is_some_and(|e| e.state == OutboxState::Stale)
     })
     .await;
-    let note = a.core.outbox()[0].note.clone();
-    assert_eq!(note.as_deref(), Some(crate::outbox::FILES_GONE));
+    assert!(a.core.outbox()[0].files_gone);
     quiet_for(Duration::from_secs(3)).await;
     assert_eq!(a.core.outbox()[0].state, OutboxState::Stale, "tried again");
     assert_eq!(received(&r), 0);

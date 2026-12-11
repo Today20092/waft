@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
@@ -48,6 +48,7 @@ import {
 	toFace,
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
+import { OutboxTracker } from '@/lib/send-lifecycle'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal");
 // the iOS app opens the Files app at it.
@@ -145,12 +146,10 @@ export function HistoryPage() {
 	const navigate = useNavigate()
 	const outbox = useOutbox().data
 	const waiting = waitingSends(outbox).length
-	// Outbox entries a Send again queued that the list has shown: once one
-	// leaves, its own History row takes over. Seen first, as the list can lag.
-	const seenQueued = useRef(new Set<string>())
-	for (const e of outbox ?? []) seenQueued.current.add(e.id)
-	const leftOutbox = (id: string | undefined) =>
-		!!id && seenQueued.current.has(id) && !outbox?.some((e) => e.id === id)
+	// An Outbox entry a Send again queued: once it leaves, its own History row takes over.
+	const [tracker] = useState(() => new OutboxTracker())
+	tracker.observe(outbox ?? [])
+	const leftOutbox = (id: string | undefined) => tracker.left(id, outbox ?? [])
 	// Receives (and sends started elsewhere) show here until they finish.
 	const transfers = useTransfers()
 	const running = Object.values(transfers)

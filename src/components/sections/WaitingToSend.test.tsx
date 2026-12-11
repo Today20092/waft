@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FILES_GONE } from '@/components/sections/HandToHolder'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { waitingSends } from '@/hooks/useActivity'
@@ -144,9 +143,9 @@ describe("History's Waiting to send", () => {
 	})
 
 	it('says the files are gone, and offers no try that cannot work', async () => {
-		await waiting([entry('a', { kind: 'stale' }, { note: FILES_GONE })])
+		await waiting([entry('a', { kind: 'stale' }, { filesGone: true })])
 		expect(screen.queryByRole('button', { name: 'Keep trying' })).toBeNull()
-		fireEvent.click(screen.getByText(FILES_GONE))
+		fireEvent.click(screen.getByText(/^The file was moved or deleted/))
 		expect(screen.queryByRole('button', { name: 'Keep trying' })).toBeNull()
 		expect(
 			screen.getByText(/send the files again from where they are now/)
