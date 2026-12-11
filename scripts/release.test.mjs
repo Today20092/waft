@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -166,6 +167,8 @@ describe('release feed', () => {
 		'appimage/Waft_0.9.0_amd64.AppImage': 'sig-linux',
 		'deb/Waft_0.9.0_amd64.deb': 'sig-deb',
 		'macos/Waft.app.tar.gz': 'sig-macos',
+		// Android checks a hash, not an updater signature.
+		'android/Waft_0.9.0_android.apk': '',
 	}
 	let dir
 	const feed = (version = '0.9.0') => run(['feed', dir, version, BASE])
@@ -186,8 +189,13 @@ describe('release feed', () => {
 		put(FILES)
 		const result = feed()
 		expect(result.status).toBe(0)
-		const { version, platforms } = JSON.parse(result.stdout)
+		const { version, platforms, android } = JSON.parse(result.stdout)
 		expect(version).toBe('0.9.0')
+		// The SHA-256 of the APK's bytes ("bundle").
+		expect(android).toEqual({
+			url: `${BASE}/Waft_0.9.0_android.apk`,
+			sha256: createHash('sha256').update('bundle').digest('hex'),
+		})
 		expect(platforms).toEqual({
 			'windows-x86_64': {
 				signature: 'sig-windows',
@@ -239,6 +247,14 @@ describe('release feed', () => {
 		expect(
 			JSON.parse(pre.stdout).platforms['windows-x86_64-msi']
 		).toBeUndefined()
+	})
+
+	it('refuses a feed without the Android APK', () => {
+		const { 'android/Waft_0.9.0_android.apk': _, ...noApk } = FILES
+		put(noApk)
+		const result = feed()
+		expect(result.status).toBe(1)
+		expect(result.stderr).toContain('Android APK')
 	})
 
 	it('refuses a version that is not one', () => {

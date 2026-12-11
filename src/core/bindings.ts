@@ -1701,10 +1701,13 @@ export type UpdateInfo_Deserialize = {
 	version: string,
 	/**  The newest version is newer than this app. */
 	available: boolean,
-	/**  Set when the update is downloaded by hand rather than installed in place. */
+	/**
+	 *  Set when the update is downloaded by hand rather than installed in place,
+	 *  or (Android) once installing it in place has failed.
+	 */
 	downloadUrl?: string | null,
-	/**  Desktop, while `available`: where the in-place update stands. */
-	state?: UpdateState | null,
+	/**  While `available`: where the in-place update stands (desktop and Android). */
+	state?: UpdateState_Deserialize | null,
 	/**
 	 *  Desktop: why updates can't install by themselves on this install (a
 	 *  `.deb`, an install for all users), so the setting is off and disabled.
@@ -1725,10 +1728,13 @@ export type UpdateInfo_Serialize = {
 	version: string,
 	/**  The newest version is newer than this app. */
 	available: boolean,
-	/**  Set when the update is downloaded by hand rather than installed in place. */
+	/**
+	 *  Set when the update is downloaded by hand rather than installed in place,
+	 *  or (Android) once installing it in place has failed.
+	 */
 	downloadUrl: string | null,
-	/**  Desktop, while `available`: where the in-place update stands. */
-	state: UpdateState | null,
+	/**  While `available`: where the in-place update stands (desktop and Android). */
+	state: UpdateState_Serialize | null,
 	/**
 	 *  Desktop: why updates can't install by themselves on this install (a
 	 *  `.deb`, an install for all users), so the setting is off and disabled.
@@ -1744,7 +1750,24 @@ export type UpdateInfo_Serialize = {
 };
 
 /**  An in-place update, from download to install. */
-export type UpdateState = { kind: "downloading" } | 
+export type UpdateState = UpdateState_Serialize | UpdateState_Deserialize;
+
+/**  An in-place update, from download to install. */
+export type UpdateState_Deserialize = { kind: "downloading"; 
+/**  Android: how much of the APK has arrived, from 0 to 100. */
+percent?: number | null } | 
+/**  Downloaded and its signature verified: installing only restarts. */
+{ kind: "ready" } | 
+/**
+ *  The download, the signature or the install failed; the current
+ *  version keeps running and the next check tries again.
+ */
+{ kind: "failed"; reason: string };
+
+/**  An in-place update, from download to install. */
+export type UpdateState_Serialize = { kind: "downloading"; 
+/**  Android: how much of the APK has arrived, from 0 to 100. */
+percent: number | null } | 
 /**  Downloaded and its signature verified: installing only restarts. */
 { kind: "ready" } | 
 /**

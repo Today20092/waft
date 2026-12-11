@@ -85,4 +85,14 @@ Not verified by an agent (no Play Console access): compare App integrity → App
 
 `UpdatedReceiver` (`ACTION_MY_PACKAGE_REPLACED`) posts "Waft was updated, open it" when presence was on (`PresenceService.wanted`, written by `setBackgroundService`). It does not start `PresenceService`: Android 12+ allows that start from this broadcast, and Android 15 blocks only `BOOT_COMPLETED` receivers from some types, but the Rust core starts only with the Activity, so a service alone would advertise a phone nobody can reach. Fully unattended return needs the core to start without the Activity; not built.
 
-Obtainium installs (`dev.imranr.obtainium*`) skip the "Download" update toast, like Play installs.
+It also posts "Waft was updated, open it" after an update Waft installed itself (`SelfUpdate` records that it started one), because Android doesn't reopen the app it replaced.
+
+Obtainium installs (`dev.imranr.obtainium*`) skip the update check and toast, like Play installs.
+
+### In-app updates (issue #523)
+
+Only the APK may install packages. `app/build.gradle.kts` merges `src/selfUpdate/AndroidManifest.xml`, which asks for `REQUEST_INSTALL_PACKAGES`, into every build except a bundle (a Gradle task starting with `bundle`, which is how `tauri android build --aab` builds the AAB for Play). Play doesn't allow an app it distributes to update itself, and restricts that permission, so the AAB must never have it. The release workflow reads both built manifests and fails if the APK lacks the permission or the AAB has it.
+
+An update (`src-tauri/src/updater.rs`, `SelfUpdate.kt`): Rust downloads the APK the feed names into the app cache, checks its SHA-256 hash, and calls `installApk`. Without the permission, Kotlin first opens Android's "Install unknown apps" setting for Waft and goes on when the user comes back (some Android versions restart the app when the permission changes; then the user taps **Update** again). Kotlin writes the APK into a `PackageInstaller` session and commits it; `InstallResultReceiver` shows Android's confirm screen when Android asks for it, and reports how the session ended. The APK is deleted after every attempt, so a damaged or refused download is never installed later.
+
+When the confirm screen appears: Android 12 and later skip it only when the app asks to (`setRequireUserAction(USER_ACTION_NOT_REQUIRED)`, which Waft always does) and is the installer of record of the package it updates. An APK installed from a browser or file manager has that app as its installer, so Waft's first in-app update shows the confirm screen. After it, Waft is the installer of record, so later updates install without it. Android 11 and older always show it, and Android can still ask in other cases (for example when the user turned the permission off again); then the update works the same way with the confirm screen.

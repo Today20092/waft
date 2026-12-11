@@ -17,12 +17,15 @@ import androidx.core.app.NotificationManagerCompat
  * notification asks to open Waft. Android 12+ exempts this broadcast from
  * background-start limits and Android 15 restricts only BOOT_COMPLETED
  * receivers, so a connectedDevice start would be allowed; it would just have
- * nothing to serve.
+ * nothing to serve. An update Waft installed itself gets it too: Android
+ * doesn't reopen the app it replaced.
  */
 class UpdatedReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-    if (!PresenceService.wanted(context)) return
+    val selfUpdated = SelfUpdate.takeStarted(context)
+    val wanted = PresenceService.wanted(context)
+    if (!wanted && !selfUpdated) return
     if (Build.VERSION.SDK_INT >= 26) {
       val channel = NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT)
       context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -30,7 +33,10 @@ class UpdatedReceiver : BroadcastReceiver() {
     val notification = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_waft)
       .setContentTitle("Waft was updated")
-      .setContentText("Open Waft so your devices and contacts can reach this phone again.")
+      .setContentText(
+        if (wanted) "Open Waft so your devices and contacts can reach this phone again."
+        else "Open Waft to use the new version."
+      )
       .setContentIntent(PresenceService.openApp(context))
       .setAutoCancel(true)
       .build()

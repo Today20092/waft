@@ -123,6 +123,11 @@ private const val SHARE_CATEGORY = "app.usewaft.android.category.SHARE_TARGET"
 private const val FEED = "https://github.com/Today20092/waft/releases/latest/download/latest.json"
 
 @InvokeArg
+class InstallApkArgs {
+  lateinit var path: String
+}
+
+@InvokeArg
 class PermissionArgs {
   /** "notifications" or "localNetwork". */
   lateinit var permission: String
@@ -513,8 +518,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   private fun plain(name: String) = name.replace('/', '_').replace('\\', '_')
 
   /**
-   * The newest version in the release feed, for installs Play doesn't update.
-   * Resolves with no `version` for a Play install. Reads off the main thread.
+   * The newest version in the release feed, for installs Play doesn't update,
+   * with the APK and its SHA-256 hash when the feed names them. Resolves with
+   * no `version` for a Play install. Reads off the main thread.
    */
   @Command
   fun latestVersion(invoke: Invoke) {
@@ -536,13 +542,49 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
         val body = connection.inputStream.bufferedReader().use { it.readText() }
+        val feed = JSONObject(body)
         val response = JSObject()
-        response.put("version", JSONObject(body).getString("version"))
+        response.put("version", feed.getString("version"))
+        feed.optJSONObject("android")?.let { apk ->
+          response.put("apkUrl", apk.getString("url"))
+          response.put("sha256", apk.getString("sha256"))
+        }
         invoke.resolve(response)
       } catch (e: Exception) {
         invoke.reject(e.message ?: "could not read the release feed")
       }
     }
+  }
+
+  /**
+   * Installs a downloaded, checked update APK (`SelfUpdate`). Without the
+   * permission to install apps, opens its setting first and goes on when the
+   * user comes back. Resolves once Android answers, never rejects.
+   */
+  @Command
+  fun installApk(invoke: Invoke) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !app.packageManager.canRequestPackageInstalls()) {
+      val setting = Intent(
+        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+        Uri.parse("package:${app.packageName}"),
+      )
+      startActivityForResult(invoke, setting, "installPermission")
+      return
+    }
+    installChecked(invoke)
+  }
+
+  @ActivityCallback
+  fun installPermission(invoke: Invoke, result: ActivityResult) {
+    // The setting answers RESULT_CANCELED either way: ask the permission itself.
+    val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || app.packageManager.canRequestPackageInstalls()
+    if (!allowed) return invoke.resolve(SelfUpdate.answer("denied"))
+    installChecked(invoke)
+  }
+
+  private fun installChecked(invoke: Invoke) {
+    val args = invoke.parseArgs(InstallApkArgs::class.java)
+    io.execute { SelfUpdate.install(app, File(args.path), invoke) }
   }
 
   /** Hands a link to another app through Android's share sheet. */

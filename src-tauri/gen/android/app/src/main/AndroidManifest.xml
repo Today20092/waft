@@ -84,7 +84,10 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|dataSync" />
 
-        <!-- After an APK update: asks to open Waft when presence was on. -->
+        <!-- An in-app update's result from Android's package installer (SelfUpdate.kt). -->
+        <receiver android:name=".InstallResultReceiver" android:exported="false" />
+
+        <!-- After an APK update: asks to open Waft when presence was on or Waft updated itself. -->
         <receiver android:name=".UpdatedReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

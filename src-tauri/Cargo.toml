@@ -42,6 +42,8 @@ tauri-plugin-log = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 semver = "1"
+# Checks a downloaded Android update against the feed's hash; already in the tree via the core.
+sha2 = "0.10"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 log = "0.4"
