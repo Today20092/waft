@@ -48,7 +48,7 @@ Play Console: each type needs a declaration under App content → Foreground ser
 
 ## Offer notifications
 
-An offer's notification has Accept and Decline (`src-tauri/src/platform.rs`). Decline holds for 5 s in the core: the same notification (one id per offer) turns into "Declined" with an Undo button, Undo brings the offer back, and when the window ends the sender is told and the notification goes. The shell skips notifications while Waft is in front, so test with Waft in the background: send from a second device, Decline from the shade, Undo, then Accept; the transfer must complete and the sender must never show Declined. **Not yet checked on a phone** (#222), including whether Android brings Waft forward on a button tap, which would hide the "Declined" notification behind the in-app sheet.
+An offer's notification has Accept and Decline (`src-tauri/src/notifications.rs`). Decline holds for 5 s in the core: the same notification (one id per offer) turns into "Declined" with an Undo button, Undo brings the offer back, and when the window ends the sender is told and the notification goes. The shell skips notifications while Waft is in front, so test with Waft in the background: send from a second device, Decline from the shade, Undo, then Accept; the transfer must complete and the sender must never show Declined. **Not yet checked on a phone** (#222), including whether Android brings Waft forward on a button tap, which would hide the "Declined" notification behind the in-app sheet.
 
 ## Push wake-up
 
