@@ -228,6 +228,18 @@ describe('snapshots', () => {
 		expect(client.getSettings).toHaveBeenCalledTimes(1)
 	})
 
+	it('retries a failed first load when a screen mounts again', async () => {
+		const { client } = fakeClient()
+		vi.mocked(client.listContacts).mockRejectedValueOnce(new Error('busy'))
+		const first = renderHook(() => useContacts(), { wrapper: wrap(client) })
+		await waitFor(() => expect(first.result.current.error).toBeDefined())
+		first.unmount()
+		const later = renderHook(() => useContacts(), { wrapper: wrap(client) })
+		await waitFor(() => expect(later.result.current.data).toEqual([]))
+		expect(later.result.current.error).toBeUndefined()
+		expect(client.listContacts).toHaveBeenCalledTimes(2)
+	})
+
 	it('keeps each client to itself', async () => {
 		const one = fakeClient()
 		const two = fakeClient()

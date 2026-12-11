@@ -107,11 +107,13 @@ type Start<T> = (
 	client: WaftClient,
 	set: (next: Snapshot<T>) => void,
 	get: () => Snapshot<T>
-) => void
+) => (() => void) | undefined
 type Entry = {
 	value: Snapshot<unknown>
 	listeners: Set<() => void>
 	started: boolean
+	/** Loads again; a new reader calls it while the first load has failed. */
+	retry?: () => void
 }
 
 const snapshots = new WeakMap<WaftClient, Map<string, Entry>>()
@@ -133,7 +135,7 @@ function started<T>(client: WaftClient, key: string, start: Start<T>): Entry {
 	const entry = entryFor(client, key)
 	if (!entry.started) {
 		entry.started = true
-		start(
+		entry.retry = start(
 			client,
 			(next) => {
 				entry.value = next
@@ -155,7 +157,10 @@ function useSnapshot<T>(key: string, start: Start<T>): Snapshot<T> {
 	const entry = entryFor(client, key)
 	const subscribe = useCallback(
 		(listener: () => void) => {
-			started(client, key, start).listeners.add(listener)
+			const e = started(client, key, start)
+			e.listeners.add(listener)
+			// Opening a screen again retries a load that failed, as before #537.
+			if (e.value.error !== undefined && e.value.data === undefined) e.retry?.()
 			return () => {
 				entry.listeners.delete(listener)
 			}
@@ -178,11 +183,14 @@ function liveStart<T>(
 		client.onEvent((event) => {
 			if (event.kind === kind) set({ data: event.data as T })
 		})
-		load(client).then(
-			// An event that came first is newer than the load's answer.
-			(value) => set({ ...get(), data: get().data ?? value }),
-			(e) => set({ ...get(), error: errorMessage(e) })
-		)
+		const fetch = () =>
+			load(client).then(
+				// An event that came first is newer than the load's answer.
+				(value) => set({ data: get().data ?? value }),
+				(e) => set({ ...get(), error: errorMessage(e) })
+			)
+		fetch()
+		return fetch
 	}
 	liveStarts.set(kind, start as Start<unknown>)
 	return start
@@ -208,13 +216,16 @@ function reloading<T>(
 	relevant: (settings: Settings) => unknown[],
 	reloadOn?: CoreEvent['kind']
 ): Start<T> {
-	return (client, set) => {
+	return (client, set, get) => {
 		let asked = 0
 		const reload = () => {
 			const n = ++asked
 			load(client).then(
 				(data) => n === asked && set({ data }),
-				() => {}
+				(e) =>
+					n === asked &&
+					get().data === undefined &&
+					set({ error: errorMessage(e) })
 			)
 		}
 		const settings = started(
@@ -240,6 +251,7 @@ function reloading<T>(
 				if (event.kind === reloadOn) reload()
 			})
 		reload()
+		return reload
 	}
 }
 
