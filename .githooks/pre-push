@@ -1,6 +1,8 @@
 #!/bin/sh
 # The fast half of CI (.github/workflows/ci.yml); clippy and builds stay in CI.
 set -e
+# Git sets GIT_DIR for hooks; a test running git in a temp repo would then write to this one.
+unset $(git rev-parse --local-env-vars)
 cd "$(git rev-parse --show-toplevel)"
 # Docs-only branches (Markdown or docs/, not docs/brand/) skip checks; AGENTS.md merges them at once.
 if ! git diff --name-only origin/main...HEAD | grep -v -E '\.md$|^docs/' | grep -q . &&

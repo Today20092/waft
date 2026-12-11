@@ -26,14 +26,19 @@ function merged(tip, pr) {
 			}
 }
 
-export function worktreeVerdict(w, prs) {
+/** `minIdleHours` keeps a worktree whose HEAD moved recently: its thread may still be working there. */
+export function worktreeVerdict(w, prs, minIdleHours = 0) {
 	if (w.main) return { kind: 'keep', reason: 'main worktree' }
 	if (w.current) return { kind: 'keep', reason: 'current worktree' }
+	if (w.locked) return { kind: 'keep', reason: 'locked' }
 	if (w.prunable || w.dirty === null) return { kind: 'remove' }
 	if (w.dirty > 0)
 		return { kind: 'keep', reason: `${w.dirty} uncommitted files` }
 	if (!w.branch) return { kind: 'keep', reason: 'detached HEAD' }
-	return merged(w.head, prs.get(w.branch))
+	const verdict = merged(w.head, prs.get(w.branch))
+	if (verdict.kind === 'remove' && w.idleHours < minIdleHours)
+		return { kind: 'keep', reason: `used in the last ${minIdleHours} hours` }
+	return verdict
 }
 
 /** Gone branches no worktree uses. Branches with a live upstream are left alone. */

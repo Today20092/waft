@@ -1,15 +1,18 @@
-// `pnpm worktrees [status|prune] [--apply]`: see AGENTS.md, "Agent threads".
+// `pnpm worktrees [status|prune|maintain] [--apply]`: see AGENTS.md, "Agent threads".
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import * as z from 'zod'
+import { fastForward } from './fast-forward.mjs'
 import { branchVerdicts, latestPrs, worktreeVerdict } from './plan.mjs'
 
-const USAGE = `Usage: pnpm worktrees [status|prune] [--apply]
+const USAGE = `Usage: pnpm worktrees [status|prune|maintain] [--apply]
   status            each worktree's branch, PR state, uncommitted files and node_modules
   prune             preview removing clean worktrees and gone branches whose PR merged
-  prune --apply     remove them`
+  prune --apply     remove them
+  maintain          preview fast-forwarding the shared checkout's main, then pruning what sat idle for a day
+  maintain --apply  do both; a daily task runs this (scripts/worktrees/schedule.ps1)`
 
 const run = (cmd, args, cwd) =>
 	execFileSync(cmd, args, {
@@ -28,7 +31,7 @@ const { values, positionals } = parseArgs({
 	options: { apply: { type: 'boolean' } },
 })
 const command = positionals[0] ?? 'status'
-if (command !== 'status' && command !== 'prune') {
+if (!['status', 'prune', 'maintain'].includes(command)) {
 	console.error(USAGE)
 	process.exit(1)
 }
@@ -52,6 +55,7 @@ function worktrees() {
 					path,
 					head: fields.get('HEAD') ?? '',
 					branch: fields.get('branch')?.replace(/^refs\/heads\//, '') ?? null,
+					locked: fields.has('locked'),
 					prunable: fields.has('prunable'),
 				},
 			]
@@ -80,7 +84,11 @@ const PullRequests = z.array(
 	})
 )
 
+const apply = values.apply === true
 run('git', ['fetch', '--prune', '--quiet', 'origin'])
+const list = worktrees()
+// First, so the checkout moves even when GitHub's API is out of reach.
+if (command === 'maintain') console.log(fastForward(list[0].path, apply))
 const prs = latestPrs(
 	PullRequests.parse(
 		JSON.parse(
@@ -98,15 +106,26 @@ const prs = latestPrs(
 	)
 )
 const current = run('git', ['rev-parse', '--show-toplevel']).trim()
-const list = worktrees()
+/** A removal that Windows cut short leaves only `.git`: no work in it, though git calls every file deleted. */
+const emptied = (path) => readdirSync(path).every((name) => name === '.git')
+/** Hours since HEAD last moved. `git status` rewrites the index, so its age says nothing. */
+function idleHours(path) {
+	const log = run('git', ['rev-parse', '--git-path', 'logs/HEAD'], path).trim()
+	return (Date.now() - statSync(resolve(path, log)).mtimeMs) / 3_600_000
+}
 const facts = list.map((w, i) => {
 	const present = !w.prunable && existsSync(w.path)
+	const empty = present && i > 0 && emptied(w.path)
 	return {
 		...w,
+		empty,
+		idleHours: present ? idleHours(w.path) : 0,
 		main: i === 0,
 		current: samePath(w.path, current),
 		dirty: present
-			? lines(run('git', ['status', '--porcelain'], w.path)).length
+			? empty
+				? 0
+				: lines(run('git', ['status', '--porcelain'], w.path)).length
 			: null,
 		nodeModules: present && existsSync(join(w.path, 'node_modules')),
 	}
@@ -131,7 +150,6 @@ if (command === 'status') {
 	process.exit(0)
 }
 
-const apply = values.apply === true
 const say = (text) => console.log(`${apply ? '' : 'would '}${text}`)
 let failures = 0
 const attempt = (text, action) => {
@@ -147,16 +165,17 @@ const attempt = (text, action) => {
 	}
 }
 
+const minIdleHours = command === 'maintain' ? 24 : 0
 let stale = false
 for (const w of facts) {
-	if (worktreeVerdict(w, prs).kind !== 'remove') continue
+	if (worktreeVerdict(w, prs, minIdleHours).kind !== 'remove') continue
 	if (w.dirty === null) {
 		say(`forget missing worktree ${w.path}`)
 		stale = true
 		continue
 	}
 	attempt(`remove worktree ${w.path} and branch ${w.branch ?? ''}`, () => {
-		run('git', ['worktree', 'remove', w.path])
+		run('git', ['worktree', 'remove', ...(w.empty ? ['--force'] : []), w.path])
 		if (w.branch) run('git', ['branch', '-D', w.branch])
 	})
 }
@@ -170,6 +189,6 @@ for (const { branch, verdict } of branchVerdicts(branches(), list, prs)) {
 }
 if (!apply)
 	console.log(
-		'\nDry run: nothing changed. Run `pnpm worktrees prune --apply` to do it.'
+		`\nDry run: nothing changed. Run \`pnpm worktrees ${command} --apply\` to do it.`
 	)
 process.exitCode = failures ? 1 : 0
