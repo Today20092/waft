@@ -9,14 +9,14 @@ Before you make a branch, check whether someone is already on it:
 ```sh
 gh pr list                                  # open PRs; add --search "<words>" to narrow
 git fetch && git branch -r                  # remote branches, including ones with no PR yet
-gh issue view <n> --comments                # assignee, linked PRs, status comments
+pnpm ticket status                          # claimed issues, their paths and PRs
 ```
 
 Look for PRs and branches in the same area as your issue, not only ones that name its number. When you find one:
 
 - **An open PR that does the job, or most of it:** build on it. Review it, fix what it lacks on its branch (or on a branch off it), and get it merged. Don't start over. A ready fix that sits unmerged while a release cuts is a bug of its own.
 - **A remote branch with no PR:** read its commits (`git log origin/main..origin/<branch>`). If it is recent, start from it; if it is stale or superseded, say so on the issue and start fresh.
-- **An assignee who is not you:** leave the issue to them unless it has had no activity for days; then ask on the issue first.
+- **Another thread's claim:** leave the issue to it. A claim without a PR expires after 4 hours, and `pnpm ticket reap` clears it.
 
 ## 2. Make your own worktree
 
@@ -32,6 +32,22 @@ git worktree add ../waft-<n>-<slug> -b <type>/<n>-<slug> origin/main
 `git worktree add` runs `.githooks/post-checkout`, which writes `.cargo/worktree.toml`, so each checkout gets its own build of the workspace crates (`waft-core`, `waft-web`, `waft`, `waft-holder`, and the `vendor/` forks) in the shared `CARGO_TARGET_DIR` and two worktrees don't rebuild over each other. In a checkout made some other way, or one whose file predates a crate, run `sh .githooks/post-checkout` once; `pnpm install` runs it too.
 
 The stash stack is shared by every worktree. Set work aside with a WIP commit on your branch, not `git stash`.
+
+### Handing work to another agent
+
+One branch has one writer. When you hand an implementation to another agent (a subagent, a delegate, another thread), it owns the branch and its worktree until it reports back: don't edit, commit, rebase or push there meanwhile. To change course, message it, or stop it first and take the branch over.
+
+Ask for this report, and check each line yourself before you build on it:
+
+```text
+Branch: <name>, pushed at <commit>       git ls-remote origin <name>
+PR: <url>                                gh pr view <url>
+Review: <what was run>; <n> findings: <fixed or dismissed, and why>
+Checks: <commands run and their result>; CI <green, red or running>
+Left: <what it didn't do or couldn't prove, or "nothing">
+```
+
+Work with a line missing is not done. "Should pass" is not a result.
 
 ## 3. Keep the branch current
 
@@ -77,3 +93,9 @@ git branch -r --format='%(refname:lstrip=3)' | sort -u | comm -12 - merged.txt
 Delete those with `git push origin --delete <branch>`. A branch with no PR at all may hold unfinished work: check its last commit date and the related issue before you delete it.
 
 GitHub can delete head branches on merge by itself (Settings → General → "Automatically delete head branches"). It is off on this repo today; turning it on is the owner's call, and would make step 5's `git push origin --delete` unnecessary.
+
+## 6. Builds and disk space on the owner's PC
+
+`pnpm worktrees prune --apply` clears finished worktrees, and a daily task can do it (`AGENTS.md`, "Agent threads").
+
+Cargo never deletes old builds. A daily Windows task, `Waft prune cargo target`, runs `C:/Users/User/.cache/waft-tools/prune-target.py`, which deletes build units untouched for 24 h. To free space sooner, pass a shorter age: `python C:/Users/User/.cache/waft-tools/prune-target.py 6`. It deletes nothing while any `cargo` or `rustc` runs, since an up-to-date dependency a running build needs looks idle.

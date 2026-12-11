@@ -14,7 +14,7 @@ Other threads share this checkout: leave `main` to them (no stash, pull, reset o
 
 ## Agent threads
 
-Before you start an issue, check open pull requests and claim it, so two threads never work on the same one:
+Before you start, look for open PRs and remote branches in the same area and build on them (`docs/branch-workflow.md`), then claim the issue: it is your first write, so two threads never work on the same one. `docs/agents/issue-tracker.md` has the labels and how to hand an issue back.
 
 - `pnpm ticket next [--map <n>]`: `ready-for-agent` issues nobody has claimed (the sub-issues of map `<n>` in order), active claims and open PRs.
 - `pnpm ticket claim <n> --scope <paths...>`: claims the issue for 4 hours and warns when the paths overlap another claim or an open PR. Exit 0 claimed, 2 already claimed or an open PR closes it, 3 lost the race to another thread: pick another issue.
@@ -23,10 +23,6 @@ Before you start an issue, check open pull requests and claim it, so two threads
 A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `agent:claimed` label and you as assignee. Every reader folds the comments in order, so all threads agree on one winner.
 
 `pnpm worktrees` lists each worktree with its branch, PR state, uncommitted files and `node_modules`. `pnpm worktrees prune` previews removing clean worktrees whose PR merged at the commit they have checked out, and gone branches whose PR merged at their tip; `--apply` does it. Run it when you finish a task. `pnpm worktrees maintain --apply` also fast-forwards the shared checkout's `main`, unless it has uncommitted changes, a git lock or another branch, and leaves worktrees used in the last day; `scripts/worktrees/schedule.ps1` installs a daily Windows task that runs it.
-
-## Before you start
-
-Before you start, check open pull requests and claim the issue. Look for open PRs and remote branches in the same area and build on them (`docs/branch-workflow.md`), then assign the issue to yourself as your first write (`docs/agents/issue-tracker.md`).
 
 ## Module map
 
@@ -41,15 +37,22 @@ Before you start, check open pull requests and claim the issue. Look for open PR
 - `src/core`: the UI's only door to the core: `bindings.ts` (generated), `WaftClient`, Tauri and wasm adapters, React hooks. Screens import from `@/core`, never `@tauri-apps/*` (`pnpm lint` enforces it in `src/routes` and `src/components`).
 - `src/routes`, `src/components/sections`: screens and their sections (the owner's UI). `src/ux-prototype` is a dev-only gallery at `/__ux`; it ships in no build.
 - `src/components/ui`: coss/Base UI registry components. Re-pull with `pnpm dlx shadcn@latest add @coss/<name>`; icons use Phosphor. Waft's own changes to them are marked `// Waft:`; carry them over when you re-pull.
-  - Sheets (`Drawer`) are bottom sheets below 768 px and centred cards about 440 px wide from 768 px up, so text in them stays near 60 characters a line. Open one with `Drawer`, not a page-wide layout of your own, and keep page text to about 70 characters a line.
 - `src/styles/tokens.css`: the only place colours, radius and the font family change; the app and the site both import it, and `pnpm test` fails on colour literals anywhere else.
 - `services/api`: api.usewaft.app, a Cloudflare Worker with D1, for feedback, crash reports and the anonymous daily count (ADR 0008). Its own package: `pnpm check && pnpm test` there.
 - `vendor/`: patched forks of `iroh-blobs` and `swarm-discovery` (see the root `Cargo.toml`). Change them only to carry an upstream fix.
 - `site`: usewaft.app, its own Astro package. Adding or moving its components: read `docs/site-structure.md`. `pnpm deploy` there builds the web app (`pnpm build:web`, so set `WASM_BINDGEN` as under Build and test), adds it at `/receive` and `/pair`, and deploys to Cloudflare. Deploy only from an up-to-date `main` (`git fetch` and a worktree at `origin/main`), with Wrangler logged in (`pnpm -C site exec wrangler whoami`).
 
-## Deep modules
+## Writing and reviewing code
 
-Keep each module's interface small and its behaviour inside (ADR 0003). The core owns state: Outbox retries, History records itself from Transfer events, Settings persists itself; the UI only displays and asks. A new seam needs a second real adapter; otherwise call the code directly. Mark unbuilt paths `// TODO(waft): …` and return `CoreError::Unimplemented`. Planning a refactor across modules: read `docs/architecture-backlog.md`.
+Keep each module's interface small and its behaviour inside (ADR 0003): the core owns state, and the UI only displays and asks. Mark unbuilt paths `// TODO(waft): …` and return `CoreError::Unimplemented`.
+
+Before you open a PR, and when you review one, read `CODING_STANDARDS.md`: module, UI and lifecycle rules, how to check a review finding, and the whole-epic review that ends multi-PR work.
+
+## Read when you need it
+
+- What Waft is for and what it won't do: `PRODUCT.md`. Colours, type, spacing and components: `DESIGN.md`.
+- What works between which devices, and the rows only a person can test: `docs/testing/transfer-matrix.md`.
+- The Play listing, its forms and testers: `docs/play/README.md`.
 
 ## Typed bridge
 
@@ -66,11 +69,11 @@ Set these first; one target dir is shared to save space on C:. Keep incremental 
 export CARGO_TARGET_DIR=C:/Users/User/.cache/waft-target RUST_TEST_THREADS=8
 ```
 
-Cargo never deletes old builds. Each checkout builds its own copy of the workspace and `vendor/` crates (dependencies are shared): `.githooks/post-checkout` writes `.cargo/worktree.toml` on `git worktree add` (and `pnpm install` writes it too), so worktrees don't rebuild over each other. A checkout without that file shares builds with other such checkouts; run `sh .githooks/post-checkout` once. A daily Windows task, `Waft prune cargo target`, runs `C:/Users/User/.cache/waft-tools/prune-target.py`, which deletes build units untouched for 24 h. To free space sooner, run it with a shorter age: `python C:/Users/User/.cache/waft-tools/prune-target.py 6`. It deletes nothing while any `cargo` or `rustc` runs, since an up-to-date dependency a running build needs looks idle.
+Worktrees share that folder but build their own copy of the workspace crates. How that works, and how to free disk space: `docs/branch-workflow.md`, section 6.
 
-**Docs-only changes merge at once, without asking.** A branch that changes only Markdown files or `docs/` (never `docs/brand/`, nor `site/`, whose Markdown pages ship), such as research notes: the pre-push hook and CI run only the lint (formatting, ADR numbers) and `ci-ok` passes in about a minute, and you open the PR and run `gh pr merge <n> --squash --auto`. `main` requires `ci-ok` from everyone, admins included, so `--admin` no longer skips CI. Leave out `--delete-branch`: it can switch the shared checkout.
+**Docs-only changes merge at once, without asking.** A branch that changes only Markdown files or `docs/` (never `docs/brand/`, nor `site/`, whose Markdown pages ship), such as research notes: the pre-push hook and CI run only the lint (formatting, ADR numbers, file paths named in docs) and `ci-ok` passes in about a minute, and you open the PR and run `gh pr merge <n> --squash --auto`. `main` requires `ci-ok` from everyone, admins included, so `--admin` no longer skips CI. Leave out `--delete-branch`: it can switch the shared checkout.
 
-`pnpm install` turns on `.githooks/pre-push`, which runs `pnpm check:changed` (lint, typecheck and tests for what your branch changed) and `cargo fmt --all --check`, regenerates the bindings when a bridge type's file changed, and checks and builds the site when `site/` changed; run it yourself before pushing. A red hook is a red CI run caught early: fix it, then push. `pnpm check:all` runs everything CI does (bar the phone builds); run it before calling a change done.
+`pnpm install` turns on `.githooks/pre-push`, which runs `pnpm check:changed` (lint, doc paths, typecheck and tests for what your branch changed) and `cargo fmt --all --check`, regenerates the bindings when a bridge type's file changed, and checks and builds the site when `site/` changed; run it yourself before pushing. A red hook is a red CI run caught early: fix it, then push. `pnpm check:all` runs everything CI does (bar the phone builds); run it before calling a change done.
 
 - Rust: CI runs the tests with cargo-nextest (`.config/nextest.toml`), which retries a failing test twice and marks it FLAKY; on `main` each FLAKY test gets an open issue labelled `flaky` (`scripts/flaky-issues.mjs`), a bug to fix. A timed-out wait in `tests_network.rs` prints the core's state and the events it saw, so start there. In those tests, wait with `Device::until` or `Device::wait`, never a fixed sleep (`no_bare_sleeps` fails on one). Locally, `cargo test -p waft-core` (one module: `cargo test -p waft-core <name>`), `cargo test -p waft` for the shell, and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Browser core: `cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings` (test dependencies don't build for wasm, so no `--all-targets`). ring needs clang: `CC_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/clang.exe"`, `AR_wasm32_unknown_unknown="C:/Program Files/LLVM/bin/llvm-ar.exe"`.
@@ -89,6 +92,8 @@ Cargo never deletes old builds. Each checkout builds its own copy of the workspa
 
 ## Features and the website
 
-usewaft.app tracks every user-facing feature, so each one has a GitHub issue with a board label that moves with the work: `planned` when filed, `building` when its first PR opens, `done` once a release ships it (usewaft.app/ideas reads these labels). A release isn't finished until the site shows it: its `## What's new` bullets name the features it shipped, and the site deploys after publishing (`docs/releasing.md`).
+usewaft.app tracks every user-facing feature, so each one has a GitHub issue with a board label that moves with the work: `planned` when filed, `building` when its first PR opens, `done` once a release ships it (usewaft.app/ideas reads these labels). One thread owns a release; claim it first (`docs/releasing.md`). It isn't finished until the site shows it: its `## What's new` bullets name the features it shipped, and the site deploys after publishing (`docs/releasing.md`).
 
-One feature is one issue and one PR. Put the spec in the issue body; when the work needs a supporting change (a shared component, a doc), add it to the same issue and PR as its own commit rather than filing a second issue or stacking PRs. Split only when the owner asks.
+One feature is one issue and one PR. Put the spec in the issue body; when the work needs a supporting change (a shared component, a doc), add it to the same issue and PR as its own commit rather than filing a second issue or stacking PRs. Split only when the owner asks. File several related findings as one parent issue with a checklist or sub-issues, not as loose issues.
+
+Write PR descriptions, issue comments and discussion updates for a person who hasn't seen the code: plain words, short sentences, what changed for them first.

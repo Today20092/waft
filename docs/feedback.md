@@ -16,7 +16,7 @@ Each report becomes an issue in the private repo [Today20092/waft-feedback](http
 How it gets there depends on which secret the Worker has:
 
 - **`GITHUB_TOKEN` set:** the Worker files the issue at once, as the token's owner.
-- **No token (today):** the Worker queues the issue in D1 (`pending`), and the inbox repo's workflow `File queued reports` (`.github/workflows/inbox.yml` there) files them hourly, or at once with `gh workflow run inbox.yml -R Today20092/waft-feedback`. It authenticates to `GET`/`POST /inbox` with `INBOX_SECRET` and uses its own repo-scoped token. To switch to instant filing, create a fine-grained token (Issues: read and write, `waft-feedback` only) and `wrangler secret put GITHUB_TOKEN`.
+- **No token (today):** the Worker queues the issue in D1 (`pending`), and the inbox repo's workflow `File queued reports` (`inbox.yml`) files them hourly, or at once with `gh workflow run inbox.yml -R Today20092/waft-feedback`. It authenticates to `GET`/`POST /inbox` with `INBOX_SECRET` and uses its own repo-scoped token. To switch to instant filing, create a fine-grained token (Issues: read and write, `waft-feedback` only) and `wrangler secret put GITHUB_TOKEN`.
 
 ## Crash files
 

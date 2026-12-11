@@ -28,5 +28,5 @@ metric measures and how much a timing swings.
    table shows the gain, or when you have dropped the fix and written why on the issue.
 6. **Ship it.** `pnpm check:all` green, then a PR titled `perf(<area>): <metric> <before> →
    <after>` with the compare table and the cause in two sentences. Turn on auto-merge:
-   `gh pr merge <n> --auto --squash`. A raised budget turns CI's budgets check red until a person
+   `gh pr merge <n> --auto --squash`. A raised budget turns CI's budgets check red until the owner
    adds the `budget-accepted` label, so such a PR waits for them by design.

@@ -8,7 +8,13 @@ Cutting a release is the owner's call. Read this before you change the version, 
 
 ## Cut a release
 
-Another thread may be releasing already. First run `gh release list --limit 5` and `gh run list --workflow release.yml --limit 3`: a draft release or a running **Cut release** belongs to that thread, so wait for it or finish it instead of starting another.
+**One thread owns a release, from the version bump to the published page.** Claim it before anything else:
+
+1. `gh release list --limit 5`, `gh run list --workflow release.yml --limit 3` and `gh issue list --search "Release v in:title"`. A draft release, a running **Cut release** or an open `Release v…` issue belongs to another thread: leave the release to it, and don't bump, tag, publish or deploy beside it.
+2. Otherwise open the issue and claim it: `gh issue create --title "Release v<version>" --body "<what ships>"`, then `pnpm ticket claim <n> --scope package.json`. If two threads open one at the same moment, the lower issue number wins and the other closes its own.
+3. Renew the claim while CI runs (`pnpm ticket heartbeat <n>`), and close the issue when the site shows the release. To take over from a thread that stopped, wait until its claim expires or is released.
+
+Then:
 
 1. Merge a PR that runs `node scripts/release.mjs set <version>`. `main` requires CI and the workflow can't push a bump commit, so it stops early if `main` isn't at the version.
 2. Run Actions → **Cut release** on `main` with the version, without `v`: `gh workflow run release.yml -f version=0.8.0-rc.1`. Add `-f dry_run=true` to build without pushing or releasing. The workflow:
@@ -63,6 +69,11 @@ Publishing a stable release (not an rc) runs `.github/workflows/distribute.yml`,
 | Homebrew   | `brew install --cask today20092/tap/waft` | [Today20092/homebrew-tap](https://github.com/Today20092/homebrew-tap) checks every 6 hours, installs the new `.dmg` on a Mac, then commits the cask. It follows the newest stable release, or the newest pre-release while there is none. | Nothing.                                                                                                                                                                                                                                                                   |
 
 Missing secrets show as warnings on the run, not failures. The cask clears macOS's quarantine flag after install because the app isn't notarized yet; remove its `postflight_steps` once it is.
+
+A red **Distribute** run doesn't always mean a bad secret:
+
+- `choco push` answers `403 (Forbidden)` while the package's first version waits for moderation. That failed 0.9.0 to 0.12.0 with a working key: the same key pushed 0.8.0 again on 8 December 2026, and 0.8.0 was approved on 11 December. Look at [the package page](https://community.chocolatey.org/packages/waft) before you replace the key, then run the workflow again for the newest tag.
+- winget-releaser says `Waft.Waft does not exist` until the first submission is merged: [winget-pkgs#497140](https://github.com/microsoft/winget-pkgs/pull/497140), validated and waiting for a moderator since 4 December 2026.
 
 ### First winget submission
 
