@@ -39,7 +39,7 @@ pub struct SharedDevice {
     /// The device keeps sends for its owner while their other devices are off.
     pub holds: bool,
     /// When the sharing device last heard from it, on the sharer's clock;
-    /// the newest wins (see [`Inner::person_devices`]).
+    /// the newest wins (see [`person_devices`]).
     #[serde(default)]
     #[specta(skip)]
     pub at_ms: u64,
@@ -233,6 +233,62 @@ const RETRY_WAITS: [Duration; 4] = [
     Duration::ZERO,
 ];
 
+/// A contact's other devices, merged from what every device of theirs
+/// shared: the one they share with may be off while another relays a
+/// change. The newest per device wins, as in [`merge`].
+///
+/// Only both sides listing each other counts (#347): a contact that just
+/// names `to`, or a device I'm paired with whose own list doesn't name
+/// `to` back, is not theirs. A device I'm not paired with is taken on the
+/// word of `to` or one of its confirmed devices.
+pub(crate) fn person_devices(contacts: &[Contact], to: &Contact) -> Vec<SharedDevice> {
+    if to.kind != ContactKind::Person {
+        return Vec::new();
+    }
+    let lists = |c: &Contact, id: &ContactId| c.devices.iter().any(|d| &d.id == id);
+    let in_group = |c: &Contact| c.id == to.id || (lists(to, &c.id) && lists(c, &to.id));
+    let vouched = |id: &ContactId| match contacts.iter().find(|c| &c.id == id) {
+        Some(c) if c.kind == ContactKind::Person => lists(c, &to.id),
+        _ => true,
+    };
+    let mut merged: Vec<SharedDevice> = Vec::new();
+    for c in contacts {
+        if c.kind != ContactKind::Person || !in_group(c) {
+            continue;
+        }
+        for d in &c.devices {
+            match merged.iter_mut().find(|m| m.id == d.id) {
+                Some(m) if d.at_ms > m.at_ms => *m = d.clone(),
+                Some(_) => {}
+                None => merged.push(d.clone()),
+            }
+        }
+    }
+    merged.retain(|d| d.id != to.id && vouched(&d.id));
+    merged
+}
+
+/// The devices of `to`'s person that I'm paired with and haven't blocked,
+/// `to` first (#129, #309). Just `to` for my own devices, which are
+/// picked on purpose.
+pub(crate) fn person_reach(contacts: &[Contact], to: &Contact) -> Vec<ContactId> {
+    let mut reach = vec![to.id.clone()];
+    if to.kind != ContactKind::Person {
+        return reach;
+    }
+    let paired = |id: &ContactId| {
+        (contacts.iter()).any(|c| &c.id == id && !c.blocked && c.kind == ContactKind::Person)
+    };
+    // A device that holds for its owner takes the send as a holder, not
+    // in place of the one it names (ADR 0013).
+    for d in person_devices(contacts, to) {
+        if !d.holds && paired(&d.id) && !reach.contains(&d.id) {
+            reach.push(d.id);
+        }
+    }
+    reach
+}
+
 impl Inner {
     /// "This is my device", or confirming the other device's ask. Confirmed at
     /// once if the other device asked already; otherwise it waits for it.
@@ -374,62 +430,14 @@ impl Inner {
         std::iter::once(me).chain(mine).collect()
     }
 
-    /// A contact's other devices, merged from what every device of theirs
-    /// shared: the one they share with may be off while another relays a
-    /// change. The newest per device wins, as in [`merge`].
-    ///
-    /// Only both sides listing each other counts (#347): a contact that just
-    /// names `to`, or a device I'm paired with whose own list doesn't name
-    /// `to` back, is not theirs. A device I'm not paired with is taken on the
-    /// word of `to` or one of its confirmed devices.
+    /// [`person_devices`] over my contacts now.
     pub(crate) fn person_devices(&self, to: &Contact) -> Vec<SharedDevice> {
-        if to.kind != ContactKind::Person {
-            return Vec::new();
-        }
-        let contacts = self.contacts.list();
-        let lists = |c: &Contact, id: &ContactId| c.devices.iter().any(|d| &d.id == id);
-        let in_group = |c: &Contact| c.id == to.id || (lists(to, &c.id) && lists(c, &to.id));
-        let vouched = |id: &ContactId| match contacts.iter().find(|c| &c.id == id) {
-            Some(c) if c.kind == ContactKind::Person => lists(c, &to.id),
-            _ => true,
-        };
-        let mut merged: Vec<SharedDevice> = Vec::new();
-        for c in &contacts {
-            if c.kind != ContactKind::Person || !in_group(c) {
-                continue;
-            }
-            for d in &c.devices {
-                match merged.iter_mut().find(|m| m.id == d.id) {
-                    Some(m) if d.at_ms > m.at_ms => *m = d.clone(),
-                    Some(_) => {}
-                    None => merged.push(d.clone()),
-                }
-            }
-        }
-        merged.retain(|d| d.id != to.id && vouched(&d.id));
-        merged
+        person_devices(&self.contacts.list(), to)
     }
 
-    /// The devices of `to`'s person that I'm paired with and haven't blocked,
-    /// `to` first (#129, #309). Just `to` for my own devices, which are
-    /// picked on purpose.
+    /// [`person_reach`] over my contacts now.
     pub(crate) fn person_reach(&self, to: &Contact) -> Vec<ContactId> {
-        let mut reach = vec![to.id.clone()];
-        if to.kind != ContactKind::Person {
-            return reach;
-        }
-        let contacts = self.contacts.list();
-        let paired = |id: &ContactId| {
-            (contacts.iter()).any(|c| &c.id == id && !c.blocked && c.kind == ContactKind::Person)
-        };
-        // A device that holds for its owner takes the send as a holder, not
-        // in place of the one it names (ADR 0013).
-        for d in self.person_devices(to) {
-            if !d.holds && paired(&d.id) && !reach.contains(&d.id) {
-                reach.push(d.id);
-            }
-        }
-        reach
+        person_reach(&self.contacts.list(), to)
     }
 
     pub(crate) fn share_with_contacts(self: &Arc<Self>) {
@@ -675,5 +683,82 @@ mod tests {
             None,
             "only once"
         );
+    }
+
+    fn person(id: &str, lists: &[(&str, u64, bool)]) -> Contact {
+        let mut c = Contact::new(ContactId(id.into()), id, DeviceKind::Phone);
+        c.devices = (lists.iter())
+            .map(|(d, at_ms, holds)| SharedDevice {
+                id: ContactId((*d).into()),
+                name: (*d).into(),
+                device_kind: DeviceKind::Phone,
+                holds: *holds,
+                at_ms: *at_ms,
+            })
+            .collect();
+        c
+    }
+
+    fn ids(devices: Vec<SharedDevice>) -> Vec<String> {
+        devices.into_iter().map(|d| d.id.0).collect()
+    }
+
+    #[test]
+    fn a_persons_devices_count_only_when_both_list_each_other() {
+        // Phone and laptop list each other; the tablet I'm not paired with
+        // is taken on their word.
+        let phone = person("phone", &[("laptop", 1, false), ("tablet", 1, false)]);
+        let laptop = person("laptop", &[("phone", 1, false), ("tablet", 2, true)]);
+        let contacts = [phone.clone(), laptop.clone()];
+        let devices = person_devices(&contacts, &phone);
+        assert_eq!(ids(devices.clone()), ["laptop", "tablet"]);
+        assert!(devices[1].holds, "the newest word wins");
+
+        // Mallory names the phone, but the phone doesn't name her back.
+        let mallory = person("mallory", &[("phone", 9, false), ("evil", 9, false)]);
+        let contacts = [phone.clone(), mallory.clone()];
+        assert_eq!(ids(person_devices(&contacts, &phone)), ["laptop", "tablet"]);
+        // Nor is the phone hers: it doesn't vouch for her.
+        assert_eq!(ids(person_devices(&contacts, &mallory)), ["evil"]);
+
+        // The phone names a contact I'm paired with that doesn't name it back.
+        let stranger = person("laptop", &[]);
+        let contacts = [phone.clone(), stranger];
+        assert_eq!(ids(person_devices(&contacts, &phone)), ["tablet"]);
+    }
+
+    #[test]
+    fn a_send_reaches_the_persons_paired_devices_but_not_its_holder() {
+        let phone = person(
+            "phone",
+            &[
+                ("laptop", 1, false),
+                ("holder", 1, true),
+                ("tablet", 1, false),
+            ],
+        );
+        let laptop = person("laptop", &[("phone", 1, false)]);
+        let holder = person("holder", &[("phone", 1, false)]);
+        let contacts = vec![phone.clone(), laptop.clone(), holder];
+        let reach = |contacts: &[Contact], to: &Contact| -> Vec<String> {
+            person_reach(contacts, to)
+                .into_iter()
+                .map(|c| c.0)
+                .collect()
+        };
+        // The tablet isn't paired here; the holder holds, it isn't reached.
+        assert_eq!(reach(&contacts, &phone), ["phone", "laptop"]);
+        assert_eq!(reach(&contacts, &laptop), ["laptop", "phone"]);
+
+        // A blocked device is not reached.
+        let mut blocked = contacts.clone();
+        blocked[1].blocked = true;
+        assert_eq!(reach(&blocked, &phone), ["phone"]);
+
+        // My own device is picked on purpose: just it.
+        let mut mine = phone;
+        mine.kind = ContactKind::MyDevice;
+        assert_eq!(reach(&contacts, &mine), ["phone"]);
+        assert!(person_devices(&contacts, &mine).is_empty());
     }
 }

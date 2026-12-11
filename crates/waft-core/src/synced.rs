@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::history::{now_ms, peer_ms};
-use crate::my_devices::SharedDevice;
+use crate::my_devices::{self, SharedDevice};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::SettingsPatch;
 use crate::wire::{Profile, Reply, Request};
@@ -162,13 +162,7 @@ pub(crate) struct SyncStore {
     state: Mutex<State>,
     /// Held while merging, so two members' entries can't interleave.
     merging: Mutex<()>,
-    /// Digests, and photos plus entries, this device was sent.
-    #[cfg(test)]
-    pub(crate) heard: Mutex<(usize, usize)>,
 }
-
-/// With this key stored, a test device acts as a member from before digests.
-pub(crate) const BEFORE_DIGESTS: &str = "test-synced-before-digests";
 
 impl SyncStore {
     pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
@@ -177,13 +171,7 @@ impl SyncStore {
             storage,
             state: Mutex::new(state),
             merging: Mutex::new(()),
-            #[cfg(test)]
-            heard: Mutex::new((0, 0)),
         }
-    }
-
-    fn before_digests(&self) -> bool {
-        cfg!(test) && matches!(self.storage.load(BEFORE_DIGESTS), Ok(Some(_)))
     }
 
     fn edit(&self, f: impl FnOnce(&mut State)) {
@@ -195,12 +183,8 @@ impl SyncStore {
         }
     }
 
-    pub(crate) fn removed_at(&self, id: &str) -> Option<u64> {
-        lock(&self.state)
-            .removed
-            .iter()
-            .find(|(r, _)| r == id)
-            .map(|(_, at)| *at)
+    pub(crate) fn removed(&self) -> Vec<(String, u64)> {
+        lock(&self.state).removed.clone()
     }
 
     fn set_removed(&self, id: &str, at_ms: Option<u64>) {
@@ -268,270 +252,171 @@ fn clean(e: Entry, me: &str) -> Option<Entry> {
     })
 }
 
-impl Inner {
-    /// The other members of My devices.
-    fn members(&self) -> Vec<ContactId> {
-        let me = self.node.device_id();
-        self.group
-            .entries()
-            .into_iter()
-            .filter(|e| e.member && e.id != me)
-            .map(|e| ContactId(e.id))
-            .collect()
+/// What sync reads of this device: a snapshot taken once per change.
+#[derive(Debug, Default)]
+pub(crate) struct View {
+    pub contacts: Vec<Contact>,
+    pub group: Vec<my_devices::Entry>,
+    /// Removal entries: id and when.
+    pub removed: Vec<(String, u64)>,
+    /// My photo, once it changed here or on another of my devices.
+    pub profile: Option<SyncedProfile>,
+}
+
+/// What merging a member's [`Synced`] asks this device to do, in order.
+#[derive(Debug, Default)]
+pub(crate) struct SyncEffects {
+    /// Whether it carried a digest, which only a newer member sends.
+    pub digested: bool,
+    /// Sent back: what is newer here than its digest.
+    pub reply: Vec<Synced>,
+    /// Its photo, newer than mine.
+    pub profile: Option<SyncedProfile>,
+    /// Removal entries to set (`Some`) or clear (`None`).
+    pub removed: Vec<(String, Option<u64>)>,
+    /// Contacts a newer removal forgets here.
+    pub forget: Vec<ContactId>,
+    /// Contacts to save.
+    pub upsert: Vec<Contact>,
+    /// Of those, blocked now: their link drops.
+    pub drop: Vec<ContactId>,
+    /// Of those, offline or just unblocked: dial them now.
+    pub wake: Vec<ContactId>,
+}
+
+impl View {
+    fn contact(&self, id: &str) -> Option<&Contact> {
+        self.contacts.iter().find(|c| c.id.0 == id)
+    }
+
+    fn is_member(&self, id: &str) -> bool {
+        self.group.iter().any(|e| e.id == id && e.member)
     }
 
     /// Contacts that sync: Person contacts outside the group.
-    fn synced_contact(&self, id: &ContactId) -> Option<Contact> {
-        self.contacts
-            .get(id)
-            .filter(|c| c.kind == ContactKind::Person && !self.group.is_member(&id.0))
-    }
-
-    fn entry(&self, id: &ContactId) -> Option<Entry> {
-        match self.synced_contact(id) {
-            Some(c) => Some(Entry::of(&c)),
-            None => self
-                .synced
-                .removed_at(&id.0)
-                .map(|at| Entry::removal(&id.0, at)),
-        }
-    }
-
-    fn send_synced(self: &Arc<Self>, to: &ContactId, synced: Synced) {
-        self.send_to(to, Request::Synced(synced));
-    }
-
-    /// Tells my other devices that a person changed this contact here.
-    pub(crate) fn sync_contact(self: &Arc<Self>, id: &ContactId) {
-        let Some(entry) = self.entry(id) else {
-            return;
-        };
-        for to in self.members() {
-            let contacts = vec![entry.clone()];
-            self.send_synced(
-                &to,
-                Synced {
-                    contacts,
-                    ..Synced::default()
-                },
-            );
-        }
-    }
-
-    /// Forgets a contact here and leaves a removal entry for my other devices.
-    /// `last_ms` is when the contact last changed, so the removal comes after.
-    pub(crate) fn sync_forgotten(self: &Arc<Self>, id: &ContactId, last_ms: u64) {
-        let at = now_ms().max(last_ms.saturating_add(1));
-        self.synced.set_removed(&id.0, Some(at));
-        self.sync_contact(id);
-    }
-
-    fn synced_profile(&self) -> Option<SyncedProfile> {
-        let at_ms = self.synced.profile_ms();
-        let settings = self.settings.get();
-        (at_ms > 0).then_some(SyncedProfile {
-            photo: settings.photo,
-            face: settings.face,
-            at_ms,
-        })
-    }
-
-    /// My photo changed here: tell my other devices.
-    pub(crate) fn sync_profile(self: &Arc<Self>) {
-        self.synced
-            .set_profile_ms(now_ms().max(self.synced.profile_ms() + 1));
-        for to in self.members() {
-            let profile = self.synced_profile();
-            self.send_synced(
-                &to,
-                Synced {
-                    profile,
-                    ..Synced::default()
-                },
-            );
-        }
+    fn synced(&self, c: &Contact) -> bool {
+        c.kind == ContactKind::Person && !self.is_member(&c.id.0)
     }
 
     /// Every entry: the Person contacts outside the group and the removals.
-    fn all_entries(&self) -> Vec<Entry> {
-        let mut entries: Vec<Entry> = self
-            .contacts
-            .list()
-            .iter()
-            .filter(|c| c.kind == ContactKind::Person && !self.group.is_member(&c.id.0))
-            .map(Entry::of)
-            .collect();
-        let removed = lock(&self.synced.state).removed.clone();
-        entries.extend(removed.iter().map(|(id, at)| Entry::removal(id, *at)));
-        entries
+    fn entries(&self) -> Vec<Entry> {
+        let contacts = (self.contacts.iter()).filter(|c| self.synced(c));
+        let removed = (self.removed.iter()).map(|(id, at)| Entry::removal(id, *at));
+        contacts.map(Entry::of).chain(removed).collect()
     }
 
-    /// For a member that just connected: a digest of what I have. It sends
-    /// back what is newer there, and I send what is newer here when its own
-    /// digest comes; an older member gets everything.
-    pub(crate) fn greet_with_synced(self: &Arc<Self>, to: &ContactId) {
-        if self.synced.before_digests() {
-            return self.send_newer(to, None);
+    pub(crate) fn entry(&self, id: &str) -> Option<Entry> {
+        match self.contact(id).filter(|c| self.synced(c)) {
+            Some(c) => Some(Entry::of(c)),
+            None => (self.removed.iter())
+                .find(|(r, _)| r == id)
+                .map(|(_, at)| Entry::removal(id, *at)),
         }
-        let digest = Digest {
-            profile_ms: self.synced.profile_ms(),
-            contacts: (self.all_entries().into_iter())
+    }
+
+    /// What a member that just connected hears first (#414).
+    pub(crate) fn digest(&self) -> Digest {
+        Digest {
+            profile_ms: self.profile.as_ref().map_or(0, |p| p.at_ms),
+            contacts: (self.entries().into_iter())
                 .map(|e| (e.id, e.at_ms, e.removed))
                 .collect(),
-        };
-        let request = Request::Synced(Synced {
-            digest: Some(digest),
-            ..Synced::default()
-        });
-        let (inner, to) = (self.clone(), to.clone());
-        n0_future::task::spawn(async move {
-            match inner.call_contact(&to, &request).await {
-                Ok(Reply::Digested) => {}
-                Ok(Reply::Done) => inner.send_newer(&to, None),
-                Ok(_) => {}
-                Err(e) => log::debug!("a device missed a My devices digest: {e}"),
-            }
-        });
+        }
     }
 
-    /// Sends `to` my photo and the entries newer than in `theirs`; without a
-    /// digest, everything.
-    fn send_newer(self: &Arc<Self>, to: &ContactId, theirs: Option<&Digest>) {
-        let has: HashMap<&str, (u64, bool)> = theirs
-            .map(|d| d.contacts.iter())
+    /// My photo and the entries newer than in `theirs`, in messages under the
+    /// size limit; without a digest, everything.
+    pub(crate) fn newer(&self, theirs: Option<&Digest>) -> Vec<Synced> {
+        let has: HashMap<&str, (u64, bool)> = (theirs.map(|d| d.contacts.iter()))
             .into_iter()
             .flatten()
             .map(|(id, at, removed)| (id.as_str(), (peer_ms(*at), *removed)))
             .collect();
-        let newer = |key: (u64, bool), id: &str| theirs.is_none() || has.get(id) < Some(&key);
-        if let Some(profile) = self.synced_profile()
-            && (theirs.is_none_or(|d| profile.at_ms > peer_ms(d.profile_ms)))
-        {
-            let profile = Some(profile);
-            self.send_synced(
-                to,
-                Synced {
-                    profile,
-                    ..Synced::default()
-                },
-            );
-        }
-        let entries: Vec<Entry> = (self.all_entries().into_iter())
-            .filter(|e| newer(e.key(), &e.id))
-            .collect();
-        for contacts in batches(entries) {
-            self.send_synced(
-                to,
-                Synced {
-                    contacts,
-                    ..Synced::default()
-                },
-            );
+        let newer = |e: &Entry| theirs.is_none() || has.get(e.id.as_str()) < Some(&e.key());
+        let profile = (self.profile.clone())
+            .filter(|p| theirs.is_none_or(|d| p.at_ms > peer_ms(d.profile_ms)))
+            .map(|p| Synced {
+                profile: Some(p),
+                ..Synced::default()
+            });
+        let entries = self.entries().into_iter().filter(newer).collect();
+        let contacts = batches(entries).into_iter().map(|contacts| Synced {
+            contacts,
+            ..Synced::default()
+        });
+        profile.into_iter().chain(contacts).collect()
+    }
+
+    /// What follows a member's answer to my digest: a member from before
+    /// digests answers `Done`, so it gets everything.
+    pub(crate) fn answered(&self, reply: &Reply) -> Vec<Synced> {
+        match reply {
+            Reply::Done => self.newer(None),
+            _ => Vec::new(),
         }
     }
 
-    /// Takes what member `from` sent: the newer entry wins. Whether it was a
-    /// digest, which only a newer member sends.
-    pub(crate) fn on_synced(self: &Arc<Self>, from: &ContactId, mut synced: Synced) -> bool {
-        if self.synced.before_digests() {
-            synced.digest = None;
-        }
-        #[cfg(test)]
-        {
-            let mut heard = lock(&self.synced.heard);
-            heard.0 += usize::from(synced.digest.is_some());
-            heard.1 += usize::from(synced.profile.is_some()) + synced.contacts.len();
-        }
-        let digested = synced.digest.is_some();
-        if let Some(digest) = &synced.digest {
-            self.send_newer(from, Some(digest));
-        }
-        if let Some(p) = synced.profile.map(|p| SyncedProfile {
-            at_ms: peer_ms(p.at_ms),
-            ..p
-        }) && p.at_ms > self.synced.profile_ms()
-        {
-            let patch = SettingsPatch {
-                photo: Some(p.photo.unwrap_or_default()),
-                face: Some(p.face.unwrap_or_default()),
-                ..SettingsPatch::default()
-            };
-            if self.settings.patch(patch, self.held.max()).is_ok() {
-                self.synced.set_profile_ms(p.at_ms);
-                self.announce_to_contacts();
-                #[cfg(not(target_family = "wasm"))]
-                self.announce_profile();
-            }
-        }
-        let me = self.node.device_id();
-        let _merging = lock(&self.synced.merging);
+    /// Merges what one of my other devices sent; `me` is this device's id.
+    /// The newer entry wins, and at the same time a removal.
+    pub(crate) fn merge(&self, synced: Synced, me: &str) -> SyncEffects {
+        let mut fx = SyncEffects {
+            digested: synced.digest.is_some(),
+            reply: (synced.digest.as_ref()).map_or_else(Vec::new, |d| self.newer(Some(d))),
+            ..SyncEffects::default()
+        };
+        let mine_ms = self.profile.as_ref().map_or(0, |p| p.at_ms);
+        fx.profile = (synced.profile)
+            .map(|p| SyncedProfile {
+                at_ms: peer_ms(p.at_ms),
+                ..p
+            })
+            .filter(|p| p.at_ms > mine_ms);
         // The newest entry per contact, so one write takes them all.
         let mut latest: HashMap<String, Entry> = HashMap::new();
         for e in synced.contacts.into_iter().take(MAX_ENTRIES) {
-            if let Some(e) = clean(e, &me)
+            if let Some(e) = clean(e, me)
                 && latest.get(&e.id).is_none_or(|l| e.key() > l.key())
             {
                 latest.insert(e.id.clone(), e);
             }
         }
-        let taken: Vec<(Contact, bool)> = latest
-            .into_values()
-            .filter_map(|e| self.take_entry(e))
-            .collect();
-        let was_blocked: HashMap<ContactId, bool> =
-            taken.iter().map(|(c, b)| (c.id.clone(), *b)).collect();
-        let contacts: Vec<Contact> = taken.into_iter().map(|(c, _)| c).collect();
-        let Ok(ids) = self.contacts.upsert_all(contacts) else {
-            return digested;
-        };
-        for id in ids {
-            self.nearby.forget(&id.0);
-            let Some(c) = self.contacts.get(&id) else {
-                continue;
-            };
-            if c.blocked {
-                self.drop_peer(&id);
-            } else if was_blocked.get(&id) == Some(&true) || !c.online {
-                // Met through my other device, or unblocked: dial it now.
-                self.contacts.wake();
-            }
+        for e in latest.into_values() {
+            self.take(e, &mut fx);
         }
-        digested
+        fx
     }
 
-    /// The contact to save for a newer entry, and whether it was blocked
-    /// here; a removal is applied at once.
-    fn take_entry(self: &Arc<Self>, e: Entry) -> Option<(Contact, bool)> {
+    /// Plans one entry newer than mine: a removal forgets the contact, any
+    /// other change saves it.
+    fn take(&self, e: Entry, fx: &mut SyncEffects) {
         let id = ContactId(e.id.clone());
-        let existing = self.contacts.get(&id);
-        if existing
-            .as_ref()
-            .is_some_and(|c| c.kind != ContactKind::Person)
-            || self.group.is_member(&e.id)
-        {
-            return None;
+        let existing = self.contact(&e.id);
+        if existing.is_some_and(|c| c.kind != ContactKind::Person) || self.is_member(&e.id) {
+            return;
         }
-        let mine = self.entry(&id).map_or((0, false), |m| m.key());
+        let mine = self.entry(&e.id).map_or((0, false), |m| m.key());
         if e.key() <= mine {
-            return None;
+            return;
         }
         if e.removed {
-            self.synced.set_removed(&e.id, Some(e.at_ms));
+            fx.removed.push((e.id, Some(e.at_ms)));
             if existing.is_some() {
-                let _ = self.forget_here(&id);
+                fx.forget.push(id);
             }
-            return None;
+            return;
         }
         // One of my devices that left and was forgotten here: my other
         // devices keep it as a person, but it doesn't come back here.
-        if existing.is_none() && self.group.knows(&e.id) {
-            return None;
+        if existing.is_none() && self.group.iter().any(|g| g.id == e.id) {
+            return;
         }
-        self.synced.set_removed(&e.id, None);
-        let was_blocked = existing.as_ref().is_some_and(|c| c.blocked);
+        if self.removed.iter().any(|(r, _)| *r == e.id) {
+            fx.removed.push((e.id.clone(), None));
+        }
+        let was_blocked = existing.is_some_and(|c| c.blocked);
         // Paired here directly: it may introduce others, whatever was synced.
-        let introduced = e.introduced && existing.as_ref().is_none_or(|c| c.introduced);
-        let mut c = existing.unwrap_or_else(|| {
+        let introduced = e.introduced && existing.is_none_or(|c| c.introduced);
+        let mut c = existing.cloned().unwrap_or_else(|| {
             let mut c = Contact::new(id.clone(), &e.own_name, e.kind);
             c.photo = e.photo.clone();
             c.devices = e.devices.clone();
@@ -558,31 +443,190 @@ impl Inner {
         if c.blocked {
             c.online = false;
             c.accepted_drop_folders.clear();
+            fx.drop.push(id);
+        } else if was_blocked || !c.online {
+            // Met through my other device, or unblocked: dial it now.
+            fx.wake.push(id);
         }
-        Some((c, was_blocked))
+        fx.upsert.push(c);
+    }
+}
+
+/// A stranger saying hello that one of my Person contacts lists among its
+/// own devices (ADR 0017): that person's, so the contact to add. Only a
+/// contact paired with, here or on my other devices, can introduce (#348).
+pub(crate) fn introduce(
+    contacts: &[Contact],
+    peer: &ContactId,
+    name: &str,
+    kind: DeviceKind,
+) -> Option<Contact> {
+    let listed = contacts.iter().any(|c| {
+        c.kind == ContactKind::Person
+            && !c.blocked
+            && !c.introduced
+            && c.devices.iter().any(|d| &d.id == peer)
+    });
+    listed.then(|| {
+        let mut contact = Contact::new(peer.clone(), name, kind);
+        contact.introduced = true;
+        contact.touch();
+        contact
+    })
+}
+
+impl Inner {
+    fn synced_profile(&self) -> Option<SyncedProfile> {
+        let at_ms = self.synced.profile_ms();
+        let settings = self.settings.get();
+        (at_ms > 0).then_some(SyncedProfile {
+            photo: settings.photo,
+            face: settings.face,
+            at_ms,
+        })
     }
 
-    /// A stranger saying hello that one of my Person contacts lists among its
-    /// own devices (ADR 0017): that person's, so it becomes a contact. Only a
-    /// contact paired with, here or on my other devices, can introduce (#348).
+    fn sync_view(&self) -> View {
+        View {
+            contacts: self.contacts.list(),
+            group: self.group.entries(),
+            removed: self.synced.removed(),
+            profile: self.synced_profile(),
+        }
+    }
+
+    /// The other members of My devices.
+    fn members(&self) -> Vec<ContactId> {
+        let me = self.node.device_id();
+        self.group
+            .entries()
+            .into_iter()
+            .filter(|e| e.member && e.id != me)
+            .map(|e| ContactId(e.id))
+            .collect()
+    }
+
+    fn send_synced(self: &Arc<Self>, to: &ContactId, synced: Synced) {
+        self.send_to(to, Request::Synced(synced));
+    }
+
+    /// Tells my other devices that a person changed this contact here.
+    pub(crate) fn sync_contact(self: &Arc<Self>, id: &ContactId) {
+        // Just this contact: a View of every contact copies all their photos.
+        let view = View {
+            contacts: self.contacts.get(id).into_iter().collect(),
+            group: self.group.entries(),
+            removed: self.synced.removed(),
+            profile: None,
+        };
+        let Some(entry) = view.entry(&id.0) else {
+            return;
+        };
+        for to in self.members() {
+            let contacts = vec![entry.clone()];
+            self.send_synced(
+                &to,
+                Synced {
+                    contacts,
+                    ..Synced::default()
+                },
+            );
+        }
+    }
+
+    /// Forgets a contact here and leaves a removal entry for my other devices.
+    /// `last_ms` is when the contact last changed, so the removal comes after.
+    pub(crate) fn sync_forgotten(self: &Arc<Self>, id: &ContactId, last_ms: u64) {
+        let at = now_ms().max(last_ms.saturating_add(1));
+        self.synced.set_removed(&id.0, Some(at));
+        self.sync_contact(id);
+    }
+
+    /// My photo changed here: tell my other devices.
+    pub(crate) fn sync_profile(self: &Arc<Self>) {
+        self.synced
+            .set_profile_ms(now_ms().max(self.synced.profile_ms() + 1));
+        let profile = self.synced_profile();
+        for to in self.members() {
+            self.send_synced(
+                &to,
+                Synced {
+                    profile: profile.clone(),
+                    ..Synced::default()
+                },
+            );
+        }
+    }
+
+    /// For a member that just connected: a digest of what I have. It sends
+    /// back what is newer there, and I send what is newer here when its own
+    /// digest comes.
+    pub(crate) fn greet_with_synced(self: &Arc<Self>, to: &ContactId) {
+        let request = Request::Synced(Synced {
+            digest: Some(self.sync_view().digest()),
+            ..Synced::default()
+        });
+        let (inner, to) = (self.clone(), to.clone());
+        n0_future::task::spawn(async move {
+            match inner.call_contact(&to, &request).await {
+                Ok(reply) => {
+                    for synced in inner.sync_view().answered(&reply) {
+                        inner.send_synced(&to, synced);
+                    }
+                }
+                Err(e) => log::debug!("a device missed a My devices digest: {e}"),
+            }
+        });
+    }
+
+    /// Takes what member `from` sent. Whether it was a digest.
+    pub(crate) fn on_synced(self: &Arc<Self>, from: &ContactId, synced: Synced) -> bool {
+        let _merging = lock(&self.synced.merging);
+        let fx = self.sync_view().merge(synced, &self.node.device_id());
+        for synced in fx.reply {
+            self.send_synced(from, synced);
+        }
+        if let Some(p) = fx.profile {
+            let patch = SettingsPatch {
+                photo: Some(p.photo.unwrap_or_default()),
+                face: Some(p.face.unwrap_or_default()),
+                ..SettingsPatch::default()
+            };
+            if self.settings.patch(patch, self.held.max()).is_ok() {
+                self.synced.set_profile_ms(p.at_ms);
+                self.announce_to_contacts();
+                #[cfg(not(target_family = "wasm"))]
+                self.announce_profile();
+            }
+        }
+        for (id, at) in &fx.removed {
+            self.synced.set_removed(id, *at);
+        }
+        for id in &fx.forget {
+            let _ = self.forget_here(id);
+        }
+        let Ok(ids) = self.contacts.upsert_all(fx.upsert) else {
+            return fx.digested;
+        };
+        for id in ids {
+            self.nearby.forget(&id.0);
+            if fx.drop.contains(&id) {
+                self.drop_peer(&id);
+            } else if fx.wake.contains(&id) {
+                self.contacts.wake();
+            }
+        }
+        fx.digested
+    }
+
+    /// A stranger saying hello that one of my contacts introduces: added.
     pub(crate) fn introduced(
         self: &Arc<Self>,
         peer: EndpointId,
         profile: &Profile,
     ) -> Option<Contact> {
         let id = ContactId(peer.to_string());
-        let listed = self.contacts.list().iter().any(|c| {
-            c.kind == ContactKind::Person
-                && !c.blocked
-                && !c.introduced
-                && c.devices.iter().any(|d| d.id == id)
-        });
-        if !listed {
-            return None;
-        }
-        let mut contact = Contact::new(id.clone(), &profile.name, profile.kind);
-        contact.introduced = true;
-        contact.touch();
+        let contact = introduce(&self.contacts.list(), &id, &profile.name, profile.kind)?;
         self.contacts.upsert(contact).ok()?;
         self.nearby.forget(&id.0);
         self.sync_contact(&id);
@@ -593,6 +637,57 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key() -> String {
+        iroh::SecretKey::generate().public().to_string()
+    }
+
+    fn person(id: &str, name: &str) -> Contact {
+        let mut c = Contact::new(ContactId(id.into()), name, DeviceKind::Phone);
+        c.changed_ms = 100;
+        c
+    }
+
+    /// An entry for `c` at `at_ms`.
+    fn entry(c: &Contact, at_ms: u64) -> Entry {
+        Entry {
+            at_ms,
+            ..Entry::of(c)
+        }
+    }
+
+    fn device(id: &str) -> SharedDevice {
+        SharedDevice {
+            id: ContactId(id.into()),
+            name: "Phone".into(),
+            device_kind: DeviceKind::Phone,
+            holds: false,
+            at_ms: 1,
+        }
+    }
+
+    fn member(id: &str, member: bool) -> my_devices::Entry {
+        my_devices::Entry {
+            id: id.into(),
+            name: "Laptop".into(),
+            kind: DeviceKind::Computer,
+            member,
+            at_ms: 1,
+        }
+    }
+
+    fn contacts(entries: Vec<Entry>) -> Synced {
+        Synced {
+            contacts: entries,
+            ..Synced::default()
+        }
+    }
+
+    fn sent(messages: &[Synced]) -> Vec<(String, bool)> {
+        (messages.iter().flat_map(|s| &s.contacts))
+            .map(|e| (e.id.clone(), e.removed))
+            .collect()
+    }
 
     #[test]
     fn a_full_sync_splits_under_the_message_limit() {
@@ -606,14 +701,11 @@ mod tests {
 
     #[test]
     fn a_far_future_stamp_from_a_peer_is_capped() {
-        let id = iroh::SecretKey::generate().public().to_string();
+        let id = key();
         let mut e = Entry::removal(&id, u64::MAX);
         e.devices = vec![SharedDevice {
-            id: ContactId(iroh::SecretKey::generate().public().to_string()),
-            name: "Phone".into(),
-            device_kind: DeviceKind::Phone,
-            holds: true,
             at_ms: u64::MAX,
+            ..device(&key())
         }];
         let e = clean(e, "me").unwrap();
         let soon = now_ms() + 2 * 60 * 60 * 1000;
@@ -626,5 +718,348 @@ mod tests {
         keep.removed = false;
         assert!(Entry::removal("a", 5).key() > keep.key());
         assert!(keep.key() > Entry::removal("a", 4).key());
+    }
+
+    #[test]
+    fn the_digest_lists_person_contacts_and_removals_but_not_my_devices() {
+        let (sara, gone, laptop) = (key(), key(), key());
+        let mut mine = person(&laptop, "Laptop");
+        mine.kind = ContactKind::MyDevice;
+        let view = View {
+            contacts: vec![person(&sara, "Sara"), mine],
+            group: vec![member(&laptop, true)],
+            removed: vec![(gone.clone(), 7)],
+            profile: None,
+        };
+        let digest = view.digest();
+        assert_eq!(digest.profile_ms, 0);
+        assert_eq!(digest.contacts, [(sara, 100, false), (gone, 7, true)]);
+    }
+
+    #[test]
+    fn a_digest_gets_back_only_what_is_newer_here() {
+        let (same, changed, unknown, gone) = (key(), key(), key(), key());
+        let view = View {
+            contacts: vec![
+                person(&same, "Same"),
+                person(&changed, "Changed"),
+                person(&unknown, "New"),
+            ],
+            removed: vec![(gone.clone(), 50)],
+            profile: Some(SyncedProfile {
+                photo: None,
+                face: Some("f".into()),
+                at_ms: 10,
+            }),
+            ..View::default()
+        };
+        let theirs = Digest {
+            profile_ms: 10,
+            contacts: vec![
+                (same.clone(), 100, false),
+                (changed.clone(), 99, false),
+                // A removal at the same time beats the contact here.
+                (gone.clone(), 50, true),
+            ],
+        };
+        let out = view.newer(Some(&theirs));
+        assert!(out.iter().all(|s| s.profile.is_none()), "same photo stays");
+        assert_eq!(sent(&out), [(changed, false), (unknown, false)]);
+
+        // Nothing changed: nothing goes.
+        assert!(View::default().newer(Some(&Digest::default())).is_empty());
+
+        // A newer photo goes alone, before the entries.
+        let older = Digest {
+            profile_ms: 9,
+            ..theirs
+        };
+        let out = view.newer(Some(&older));
+        assert_eq!(out[0].profile.as_ref().map(|p| p.at_ms), Some(10));
+        assert!(out[0].contacts.is_empty());
+    }
+
+    #[test]
+    fn a_member_from_before_digests_gets_everything() {
+        let (sara, gone) = (key(), key());
+        let view = View {
+            contacts: vec![person(&sara, "Sara")],
+            removed: vec![(gone.clone(), 1)],
+            profile: Some(SyncedProfile {
+                photo: None,
+                face: None,
+                at_ms: 3,
+            }),
+            ..View::default()
+        };
+        // It answers my digest `Done`, not `Digested`.
+        let out = view.answered(&Reply::Done);
+        assert!(out[0].profile.is_some());
+        assert_eq!(sent(&out), [(sara.clone(), false), (gone, true)]);
+        assert!(view.answered(&Reply::Digested).is_empty());
+        // And it sends no digest, so it hears nothing back but merges.
+        let fx = view.merge(contacts(vec![entry(&person(&key(), "Ann"), 200)]), "me");
+        assert!(!fx.digested && fx.reply.is_empty());
+        assert_eq!(fx.upsert.len(), 1);
+    }
+
+    #[test]
+    fn a_digest_from_a_member_is_answered_with_what_is_newer() {
+        let sara = key();
+        let view = View {
+            contacts: vec![person(&sara, "Sara")],
+            ..View::default()
+        };
+        let digest = Synced {
+            digest: Some(Digest::default()),
+            ..Synced::default()
+        };
+        let fx = view.merge(digest, "me");
+        assert!(fx.digested);
+        assert_eq!(sent(&fx.reply), [(sara, false)]);
+    }
+
+    #[test]
+    fn the_newer_entry_wins_and_renames_follow_it() {
+        let sara = key();
+        let here = person(&sara, "Sara");
+        let view = View {
+            contacts: vec![here.clone()],
+            ..View::default()
+        };
+        let mut renamed = entry(&here, 101);
+        renamed.name = "Sis".into();
+        renamed.renamed = true;
+        let mut older = renamed.clone();
+        older.at_ms = 100;
+
+        assert!(view.merge(contacts(vec![older]), "me").upsert.is_empty());
+        let fx = view.merge(contacts(vec![renamed.clone()]), "me");
+        let c = &fx.upsert[0];
+        assert_eq!(
+            (c.name.as_str(), c.renamed, c.changed_ms),
+            ("Sis", true, 101)
+        );
+        assert_eq!(fx.wake, std::slice::from_ref(&here.id), "offline: dial it");
+
+        // A rename cleared on the other side goes back to its own name.
+        let mut cleared = renamed;
+        cleared.at_ms = 102;
+        cleared.renamed = false;
+        let fx = view.merge(contacts(vec![cleared]), "me");
+        assert_eq!(
+            (fx.upsert[0].name.as_str(), fx.upsert[0].renamed),
+            ("Sara", false)
+        );
+    }
+
+    #[test]
+    fn the_newest_of_several_entries_for_one_contact_is_taken() {
+        let sara = key();
+        let c = person(&sara, "Sara");
+        let fx = View::default().merge(
+            contacts(vec![entry(&c, 5), Entry::removal(&sara, 6), entry(&c, 4)]),
+            "me",
+        );
+        assert!(fx.upsert.is_empty());
+        assert_eq!(fx.removed, [(sara, Some(6))]);
+    }
+
+    #[test]
+    fn a_removal_forgets_and_a_later_pairing_brings_it_back() {
+        let sara = key();
+        let here = person(&sara, "Sara");
+        let view = View {
+            contacts: vec![here.clone()],
+            ..View::default()
+        };
+        // Same time as the contact's change: the removal wins.
+        let fx = view.merge(contacts(vec![Entry::removal(&sara, 100)]), "me");
+        assert_eq!(fx.removed, [(sara.clone(), Some(100))]);
+        assert_eq!(fx.forget, std::slice::from_ref(&here.id));
+        assert!(fx.upsert.is_empty());
+
+        // Forgotten here: an older change of the contact stays out ...
+        let gone = View {
+            removed: vec![(sara.clone(), 100)],
+            ..View::default()
+        };
+        let fx = gone.merge(contacts(vec![entry(&here, 99)]), "me");
+        assert!(fx.upsert.is_empty() && fx.removed.is_empty());
+        // ... and an older removal changes nothing.
+        let fx = gone.merge(contacts(vec![Entry::removal(&sara, 90)]), "me");
+        assert!(fx.removed.is_empty() && fx.forget.is_empty());
+
+        // Paired again after: it comes back and its removal entry goes.
+        let fx = gone.merge(contacts(vec![entry(&here, 101)]), "me");
+        assert_eq!(fx.removed, [(sara, None)]);
+        assert_eq!(fx.upsert.len(), 1);
+
+        // A removal for a contact never seen here: kept, nothing forgotten.
+        let other = key();
+        let fx = View::default().merge(contacts(vec![Entry::removal(&other, 1)]), "me");
+        assert_eq!(fx.removed, [(other, Some(1))]);
+        assert!(fx.forget.is_empty());
+    }
+
+    #[test]
+    fn a_device_that_left_my_group_does_not_come_back_as_a_person() {
+        let (left, laptop) = (key(), key());
+        let view = View {
+            group: vec![member(&left, false), member(&laptop, true)],
+            ..View::default()
+        };
+        let fx = view.merge(
+            contacts(vec![
+                entry(&person(&left, "Old phone"), 500),
+                entry(&person(&laptop, "Laptop"), 500),
+            ]),
+            "me",
+        );
+        assert!(fx.upsert.is_empty(), "{fx:?}");
+
+        // Still listed here as a person: it updates as any other.
+        let view = View {
+            contacts: vec![person(&left, "Old phone")],
+            ..view
+        };
+        let fx = view.merge(contacts(vec![entry(&person(&left, "Old"), 500)]), "me");
+        assert_eq!(fx.upsert.len(), 1);
+    }
+
+    #[test]
+    fn my_devices_and_my_own_id_never_sync() {
+        let laptop = key();
+        let mut mine = person(&laptop, "Laptop");
+        mine.kind = ContactKind::MyDevice;
+        let view = View {
+            contacts: vec![mine],
+            ..View::default()
+        };
+        let me = key();
+        let fx = view.merge(
+            contacts(vec![
+                entry(&person(&laptop, "Laptop"), 500),
+                entry(&person(&me, "Me"), 500),
+                Entry::removal("not a key", 500),
+            ]),
+            &me,
+        );
+        assert!(fx.upsert.is_empty() && fx.removed.is_empty() && fx.forget.is_empty());
+    }
+
+    #[test]
+    fn what_a_contact_told_my_other_device_stands_in_until_we_meet() {
+        let sara = key();
+        let mut told = entry(&person(&sara, "Sara"), 200);
+        told.seals = true;
+        told.holds_for_contacts = true;
+        told.push_id = Some("push-id-of-sara-0001".into());
+        told.devices = vec![device(&key())];
+        let fx = View::default().merge(contacts(vec![told.clone()]), "me");
+        let c = &fx.upsert[0];
+        assert!(c.seals && c.holds_for_contacts && c.push_id.is_some());
+        assert_eq!(c.devices, told.devices, "a new contact takes its devices");
+
+        // Met here: its own hello wins.
+        let mut met = person(&sara, "Sara");
+        met.app_version = Some("1.0.0".into());
+        let view = View {
+            contacts: vec![met],
+            ..View::default()
+        };
+        let c = &view.merge(contacts(vec![told]), "me").upsert[0];
+        assert!(!c.seals && !c.holds_for_contacts && c.push_id.is_none());
+        assert!(c.devices.is_empty(), "the contact's own list stays");
+    }
+
+    #[test]
+    fn blocking_drops_the_link_and_unblocking_dials() {
+        let sara = key();
+        let mut here = person(&sara, "Sara");
+        here.online = true;
+        let view = View {
+            contacts: vec![here.clone()],
+            ..View::default()
+        };
+        let mut blocked = entry(&here, 200);
+        blocked.blocked = true;
+        let fx = view.merge(contacts(vec![blocked.clone()]), "me");
+        assert!(fx.upsert[0].blocked && !fx.upsert[0].online);
+        assert_eq!((fx.drop.len(), fx.wake.len()), (1, 0));
+
+        // Online and unchanged in block: no dial needed.
+        let fx = view.merge(contacts(vec![entry(&here, 200)]), "me");
+        assert!(fx.drop.is_empty() && fx.wake.is_empty());
+
+        // Unblocked on my other device: dial it.
+        let mut was = here;
+        was.blocked = true;
+        was.online = false;
+        let view = View {
+            contacts: vec![was.clone()],
+            ..View::default()
+        };
+        let fx = view.merge(contacts(vec![entry(&person(&sara, "Sara"), 300)]), "me");
+        assert!(!fx.upsert[0].blocked);
+        assert_eq!(fx.wake, [was.id]);
+    }
+
+    #[test]
+    fn only_a_contact_paired_with_can_introduce_and_it_stays_so() {
+        let (sara, phone) = (key(), key());
+        let mut paired = person(&sara, "Sara");
+        paired.devices = vec![device(&phone)];
+        let hello = ("Sara's phone", DeviceKind::Phone);
+        let peer = ContactId(phone.clone());
+        let c = introduce(std::slice::from_ref(&paired), &peer, hello.0, hello.1).unwrap();
+        assert!(c.introduced && c.kind == ContactKind::Person && c.changed_ms > 0);
+
+        // Not transitive: an introduced contact introduces nobody.
+        let mut met = paired.clone();
+        met.introduced = true;
+        assert!(introduce(&[met.clone()], &peer, hello.0, hello.1).is_none());
+        // Nor a blocked one, nor one that doesn't list it.
+        let mut blocked = paired.clone();
+        blocked.blocked = true;
+        assert!(introduce(&[blocked], &peer, hello.0, hello.1).is_none());
+        assert!(introduce(&[person(&sara, "Sara")], &peer, hello.0, hello.1).is_none());
+
+        // Synced as introduced: stays so, unless paired with here directly.
+        let mut e = entry(&met, 200);
+        e.introduced = true;
+        let fx = View::default().merge(contacts(vec![e.clone()]), "me");
+        assert!(fx.upsert[0].introduced);
+        let view = View {
+            contacts: vec![paired],
+            ..View::default()
+        };
+        assert!(!view.merge(contacts(vec![e]), "me").upsert[0].introduced);
+    }
+
+    #[test]
+    fn a_newer_photo_from_my_other_device_is_taken() {
+        let view = View {
+            profile: Some(SyncedProfile {
+                photo: None,
+                face: None,
+                at_ms: 10,
+            }),
+            ..View::default()
+        };
+        let photo = |at_ms| Synced {
+            profile: Some(SyncedProfile {
+                photo: None,
+                face: Some("f".into()),
+                at_ms,
+            }),
+            ..Synced::default()
+        };
+        assert!(view.merge(photo(10), "me").profile.is_none());
+        assert_eq!(
+            view.merge(photo(11), "me").profile.map(|p| p.at_ms),
+            Some(11)
+        );
+        assert!(View::default().merge(photo(1), "me").profile.is_some());
     }
 }

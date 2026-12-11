@@ -26,7 +26,7 @@ use crate::transfer::{
     TransferId, TransferOutcome,
 };
 use crate::wire::{HeldOutcome, Receipt, Request};
-use crate::{Inner, net};
+use crate::{Inner, my_devices, net};
 
 const KEY: &str = "outbox";
 const CANCELS_KEY: &str = "outbox-cancels";
@@ -1135,8 +1135,7 @@ impl Inner {
         let me = self.node.device_id();
         let contacts = self.contacts.list();
         let reachable = |c: &Contact| c.online && !c.blocked;
-        let theirs = self
-            .person_devices(to)
+        let theirs = my_devices::person_devices(&contacts, to)
             .into_iter()
             .filter(|d| d.holds)
             .map(|d| (d.id.0, d.name, true));
@@ -1916,7 +1915,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         let wake_reach: HashMap<ContactId, Vec<ContactId>> = (contacts.iter())
             .filter(|c| can_wake && waiting(&c.id))
             .map(|c| {
-                let reach = this.person_reach(c).into_iter();
+                let reach = my_devices::person_reach(&contacts, c).into_iter();
                 let devices = reach.filter(|d| !online.contains(d) && pushable(d));
                 (c.id.clone(), devices.collect::<Vec<_>>())
             })
@@ -1952,9 +1951,10 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         // A send to a person goes out once one of their devices is online
         // (#129), and is asked on each of them (#309). My own devices are
         // picked on purpose, so theirs stay as named.
-        let reach: HashMap<ContactId, ContactId> = (this.contacts.list().iter())
+        let reach: HashMap<ContactId, ContactId> = (contacts.iter())
             .filter_map(|c| {
-                let to = (this.person_reach(c).into_iter()).find(|id| online.contains(id))?;
+                let to = (my_devices::person_reach(&contacts, c).into_iter())
+                    .find(|id| online.contains(id))?;
                 Some((c.id.clone(), to))
             })
             .collect();
