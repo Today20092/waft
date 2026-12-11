@@ -53,6 +53,13 @@ describe('worktree pruning', () => {
 		)
 	})
 
+	it('keeps a locked worktree, and a recently used one when asked to', () => {
+		expect(verdict({ locked: true, prunable: true }).reason).toBe('locked')
+		const kind = (idleHours) =>
+			worktreeVerdict(tree({ idleHours }), prs, 24).kind
+		expect([kind(2), kind(30)]).toEqual(['keep', 'remove'])
+	})
+
 	it('forgets worktrees whose folder is gone', () => {
 		expect(verdict({ prunable: true, dirty: null })).toEqual({ kind: 'remove' })
 	})
