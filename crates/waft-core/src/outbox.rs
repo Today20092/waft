@@ -285,6 +285,14 @@ impl Outbox {
             if entry.waiting_since_ms == 0 {
                 entry.waiting_since_ms = entry.created_at_ms;
             }
+            // shortcut: entries saved before 0.13 carried this note instead of
+            // the flag; drop it once no install older than 0.13 remains.
+            if entry.note.as_deref()
+                == Some("The file was moved or deleted, so this can't be sent again")
+            {
+                entry.files_gone = true;
+                entry.note = None;
+            }
         }
         drop_folders.outbox_changed(&entries);
         let mut cancels: Vec<PendingCancel> = load_json(storage.as_ref(), CANCELS_KEY);
@@ -2545,6 +2553,20 @@ mod tests {
         assert_eq!(outbox.cancel(&entry.id).unwrap().state, OutboxState::Queued);
         assert!(outbox.list().is_empty());
         assert!(outbox.cancel(&entry.id).is_err());
+    }
+
+    #[test]
+    fn an_old_files_gone_note_loads_as_the_flag() {
+        let storage = Arc::new(MemoryStorage::default());
+        let outbox = Outbox::load(storage.clone(), EventBus::new(), no_folders());
+        let mut entry = outbox
+            .enqueue(ContactId("c".into()), vec![item()], None)
+            .unwrap();
+        entry.note = Some("The file was moved or deleted, so this can't be sent again".into());
+        save_json(storage.as_ref(), KEY, &vec![entry]).unwrap();
+        let loaded = Outbox::load(storage, EventBus::new(), no_folders()).list();
+        assert!(loaded[0].files_gone);
+        assert_eq!(loaded[0].note, None);
     }
 
     /// The switch and a tap at once make one copy, never seen as queued (which
