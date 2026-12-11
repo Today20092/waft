@@ -5,6 +5,7 @@
 //   node scripts/release.mjs set <version>
 //   node scripts/release.mjs notes <true|false: is the Android build signed>
 //   node scripts/release.mjs feed <folder of signed bundles> <version> <download base URL>
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
 
@@ -133,8 +134,21 @@ function feed(folder, version, base) {
 		}
 		for (const key of keys) platforms[key] = entry
 	}
+	// Android updates itself from the APK (#523). Not under `platforms`, where
+	// the desktop updater wants a signature: Android checks this hash, and its
+	// installer checks the signing key.
+	const apk = files.find((file) => /_android\.apk$/.test(file))
+	if (!apk) throw new Error(`no signed Android APK in ${folder}`)
+	const android = {
+		url: `${base}/${encodeURIComponent(basename(apk))}`,
+		sha256: createHash('sha256')
+			.update(readFileSync(join(folder, apk)))
+			.digest('hex'),
+	}
 	const pub_date = new Date().toISOString()
-	console.log(JSON.stringify({ version, pub_date, platforms }, null, 2))
+	console.log(
+		JSON.stringify({ version, pub_date, platforms, android }, null, 2)
+	)
 }
 
 const [command, argument, ...rest] = process.argv.slice(2)
