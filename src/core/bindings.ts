@@ -319,6 +319,24 @@ export type Contact_Serialize = {
 	faceWaiting: boolean,
 };
 
+/**  What sort of thing an item is, told by its name. */
+export type ContentKind = "photo" | "video" | "audio" | "document" | "folder" | "archive" | "text" | "link" | 
+/**  Anything else. */
+"file" | 
+/**  More than one of the kinds above. */
+"mixed";
+
+/**  What a transfer carries: "3 videos", their size and the first names. */
+export type ContentSummary = {
+	kind: ContentKind,
+	/**  Top-level items: a folder counts once. */
+	count: number,
+	/**  Bytes, all items together. */
+	size: number,
+	/**  A single item's name, or the first one or two that fit on a line. */
+	names: string[],
+};
+
 /**
  *  Every error the core reports to a shell or the UI.
  * 
@@ -957,11 +975,8 @@ export type Notification = Notification_Serialize | Notification_Deserialize;
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  */
 export type Notification_Deserialize = 
-/**
- *  `name` is `None` when the sender isn't a contact. `id` lets the
- *  notification answer the offer (`Core::respond_to_offer`).
- */
-{ key: "incomingOffer"; id: TransferId; name?: string | null; count: number; 
+/**  `id` lets the notification answer the offer (`Core::respond_to_offer`). */
+{ key: "incomingOffer"; id: TransferId; from: TransferPeer_Deserialize; content: ContentSummary; 
 /**  A held send for another of my devices, by name: "Take it here instead?". */
 insteadOf?: string | null; 
 /**
@@ -978,16 +993,25 @@ dropFolder?: string | null } |
 { key: "offerClosed"; id: TransferId } | 
 /**
  *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
- *  for `names`. `name` is the sender's as its offer named it, `None`
+ *  for `names`. `from` is the sender as its offer named it, `None`
  *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; name?: string | null; names: string[] } | 
+{ key: "receiveConflict"; id: TransferId; from?: TransferPeer_Deserialize | null; content: ContentSummary; names: string[] } | 
 /**  `PairClosed` takes it away. */
 { key: "pairRequest"; id: PairRequestId; name: string } | 
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
-{ key: "pairClosed"; id: PairRequestId } | { key: "received"; count: number; 
+{ key: "pairClosed"; id: PairRequestId } | 
+/**  `from` is `None` for a link or code, which doesn't say who shared it. */
+{ key: "received"; from?: TransferPeer_Deserialize | null; content: ContentSummary; 
 /**  Every file was already here, byte for byte, so none was saved again. */
-alreadyHere: boolean } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+alreadyHere: boolean } | 
+/**
+ *  `to` is `None` for a link or code, and for a send to several: it
+ *  completes once one of them has it, so naming any could be wrong.
+ */
+{ key: "sent"; to?: TransferPeer_Deserialize | null; content: ContentSummary } | { key: "transferFailed"; error: CoreError; 
+/**  The other side, `None` as in `Received` and `Sent`. */
+peer?: TransferPeer_Deserialize | null; 
 /**
  *  A send's id, so the notification can send it again
  *  (`Core::resend`); `None` for a receive.
@@ -999,11 +1023,8 @@ resend?: TransferId | null };
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
  */
 export type Notification_Serialize = 
-/**
- *  `name` is `None` when the sender isn't a contact. `id` lets the
- *  notification answer the offer (`Core::respond_to_offer`).
- */
-{ key: "incomingOffer"; id: TransferId; name: string | null; count: number; 
+/**  `id` lets the notification answer the offer (`Core::respond_to_offer`). */
+{ key: "incomingOffer"; id: TransferId; from: TransferPeer_Serialize; content: ContentSummary; 
 /**  A held send for another of my devices, by name: "Take it here instead?". */
 insteadOf: string | null; 
 /**
@@ -1020,16 +1041,25 @@ dropFolder: string | null } |
 { key: "offerClosed"; id: TransferId } | 
 /**
  *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
- *  for `names`. `name` is the sender's as its offer named it, `None`
+ *  for `names`. `from` is the sender as its offer named it, `None`
  *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; name: string | null; names: string[] } | 
+{ key: "receiveConflict"; id: TransferId; from: TransferPeer_Serialize | null; content: ContentSummary; names: string[] } | 
 /**  `PairClosed` takes it away. */
 { key: "pairRequest"; id: PairRequestId; name: string } | 
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
-{ key: "pairClosed"; id: PairRequestId } | { key: "received"; count: number; 
+{ key: "pairClosed"; id: PairRequestId } | 
+/**  `from` is `None` for a link or code, which doesn't say who shared it. */
+{ key: "received"; from: TransferPeer_Serialize | null; content: ContentSummary; 
 /**  Every file was already here, byte for byte, so none was saved again. */
-alreadyHere: boolean } | { key: "sent"; count: number } | { key: "transferFailed"; error: CoreError; 
+alreadyHere: boolean } | 
+/**
+ *  `to` is `None` for a link or code, and for a send to several: it
+ *  completes once one of them has it, so naming any could be wrong.
+ */
+{ key: "sent"; to: TransferPeer_Serialize | null; content: ContentSummary } | { key: "transferFailed"; error: CoreError; 
+/**  The other side, `None` as in `Received` and `Sent`. */
+peer: TransferPeer_Serialize | null; 
 /**
  *  A send's id, so the notification can send it again
  *  (`Core::resend`); `None` for a receive.
@@ -1697,6 +1727,42 @@ export type TransferOutcome = { kind: "completed" } | { kind: "cancelled" } |
 { kind: "heldExpired" } | 
 /**  The holder removed a held send before it was delivered. */
 { kind: "heldRemoved" } | { kind: "failed"; error: CoreError };
+
+/**
+ *  Who is on the other side of a transfer, so a notification can't let a
+ *  stranger's chosen name read like a contact's.
+ */
+export type TransferPeer = TransferPeer_Serialize | TransferPeer_Deserialize;
+
+/**
+ *  Who is on the other side of a transfer, so a notification can't let a
+ *  stranger's chosen name read like a contact's.
+ */
+export type TransferPeer_Deserialize = 
+/**  One of My devices, by its name. */
+{ kind: "myDevice"; name: string } | 
+/**  Someone in my contacts, by the name saved here. */
+{ kind: "contact"; name: string } | 
+/**
+ *  Not in my contacts. `name` is their own word, if they gave one: show it
+ *  only labelled as such.
+ */
+{ kind: "stranger"; name?: string | null };
+
+/**
+ *  Who is on the other side of a transfer, so a notification can't let a
+ *  stranger's chosen name read like a contact's.
+ */
+export type TransferPeer_Serialize = 
+/**  One of My devices, by its name. */
+{ kind: "myDevice"; name: string } | 
+/**  Someone in my contacts, by the name saved here. */
+{ kind: "contact"; name: string } | 
+/**
+ *  Not in my contacts. `name` is their own word, if they gave one: show it
+ *  only labelled as such.
+ */
+{ kind: "stranger"; name: string | null };
 
 /**  One Transfer as its events left it. */
 export type TransferStatus = TransferStatus_Serialize | TransferStatus_Deserialize;

@@ -4,6 +4,7 @@
 //! tickets. Receives fetch a collection, into the store or straight into the
 //! browser's page.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use bao_tree::io::BaoContentItem;
@@ -34,7 +35,8 @@ use crate::text::safe_relative_path;
 use crate::transfer::kept::StreamedReceive;
 use crate::transfer::{
     ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, MAX_LISTING, MAX_META,
-    PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, TransferId, parse_request, top_level,
+    PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, TransferId, folder_names, parse_request,
+    top_level,
 };
 use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
@@ -245,9 +247,9 @@ impl Inner {
     ) -> Ended {
         let race = Race::default();
         let mut events = self.events.subscribe();
-        let mut offered = std::collections::HashSet::new();
+        let mut offered = HashSet::new();
         // A link dropped mid-offer (one replaced just after pairing) is asked once more.
-        let mut redialed = std::collections::HashSet::new();
+        let mut redialed = HashSet::new();
         let mut legs = n0_future::FuturesUnordered::new();
         let mut ended: Option<Ended> = None;
         loop {
@@ -452,18 +454,20 @@ impl Inner {
 
     /// The items of a shared collection and their total size, read from what
     /// the sender proves (sizes are verified), fetching only the metadata.
-    /// Items are the top-level names, so a sent folder is one item.
+    /// Items are the top-level names, so a sent folder is one item; the names
+    /// that are folders come too.
     pub(in crate::transfer) async fn fetch_listing(
         &self,
         conn: &Connection,
         root: Hash,
-    ) -> Result<(Vec<ItemSummary>, u64, TempTag)> {
+    ) -> Result<(Vec<ItemSummary>, HashSet<String>, u64, TempTag)> {
         let (files, listing) = self
             .fetch_files(self.node.blobs.inbox(), conn, root)
             .await?;
         let (items, total) = top_level(files.iter().map(|(name, size)| (name.as_str(), *size)))
             .ok_or_else(|| CoreError::invalid("the offer's sizes don't add up"))?;
-        Ok((items, total, listing))
+        let folders = folder_names(files.iter().map(|(name, _)| name.as_str()));
+        Ok((items, folders, total, listing))
     }
 
     /// Every file of a shared collection, with its verified size, and the

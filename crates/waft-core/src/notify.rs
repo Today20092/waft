@@ -1,9 +1,13 @@
 //! System notifications: an incoming offer, a pair request, a receive
 //! waiting on keep both or replace, a finished transfer. Follows the event stream, like History, and respects Settings.
 
+mod summary;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 
+use summary::summarize;
+pub use summary::{ContentKind, ContentSummary, TransferPeer};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Inner;
@@ -14,14 +18,54 @@ use crate::transfer::{
     Direction, Recipient, TransferChange, TransferEvent, TransferId, TransferOutcome,
 };
 
+/// Every running Transfer together, for the notification that follows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningSummary {
+    /// `None` when they go both ways.
+    pub direction: Option<Direction>,
+    /// The other side and the items, when a single transfer runs.
+    pub peer: Option<TransferPeer>,
+    pub content: Option<ContentSummary>,
+    pub done: u64,
+    pub total: u64,
+}
+
+pub(crate) fn running_summary(inner: &Inner) -> Option<RunningSummary> {
+    let mut running = inner.transfers.statuses();
+    running.retain(|t| t.outcome.is_none());
+    let first = running.first()?;
+    let only = (running.len() == 1).then_some(first);
+    Some(RunningSummary {
+        direction: (running.iter().all(|t| t.direction == first.direction))
+            .then_some(first.direction),
+        peer: only.and_then(|t| peer_of(inner, &t.recipients)),
+        content: only.map(|t| summarize(&t.items, &inner.transfers.folders(&t.id))),
+        done: running.iter().map(|t| t.done).sum(),
+        total: running.iter().map(|t| t.total).sum(),
+    })
+}
+
+/// Who a transfer with `recipients` is with; `None` when it can't name one:
+/// several, or a link or code anyone may use.
+fn peer_of(inner: &Inner, recipients: &[Recipient]) -> Option<TransferPeer> {
+    match recipients {
+        [Recipient::Contact { id }] => inner.contacts.get(id).map(Into::into),
+        [with @ (Recipient::Nearby { .. } | Recipient::Request { .. })] => {
+            Some(TransferPeer::stranger(inner.peer_name(with)))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) async fn run_notifications(inner: Weak<Inner>) {
     let Some(mut rx) = inner.upgrade().map(|i| i.events.subscribe()) else {
         return;
     };
-    // Direction, item count and first recipient of each running transfer.
-    let mut running: HashMap<TransferId, (Direction, u32, Option<Recipient>)> = HashMap::new();
-    // The sender each offer named, for its receive's conflict question.
-    let mut senders: HashMap<TransferId, String> = HashMap::new();
+    // Direction, content and other side of each running transfer.
+    let mut running: HashMap<TransferId, (Direction, ContentSummary, Option<TransferPeer>)> =
+        HashMap::new();
+    // The sender as each offer named it: it may be gone from Nearby by the end.
+    let mut senders: HashMap<TransferId, TransferPeer> = HashMap::new();
     // Offers, conflict questions and pair requests that showed a notification,
     // to take it away once they leave the open questions.
     let mut offered: HashSet<TransferId> = HashSet::new();
@@ -42,12 +86,11 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
         };
         let note = match event {
             CoreEvent::IncomingOffer(offer) => {
-                // A stranger is named as the offer sheet names it, not "a nearby device".
-                let name = (this.contacts.get(&offer.from).map(|c| c.name))
-                    .or_else(|| offer.sender.map(|s| s.name));
-                if let Some(name) = &name {
-                    senders.insert(offer.id.clone(), name.clone());
-                }
+                let from = match this.contacts.get(&offer.from) {
+                    Some(contact) => contact.into(),
+                    None => TransferPeer::stranger(offer.sender.map(|s| s.name)),
+                };
+                senders.insert(offer.id.clone(), from.clone());
                 if offer.declined && offer.instead_of.is_some() {
                     // Left for the device it was for: nothing to undo, nobody told.
                     close(&offer.id);
@@ -56,9 +99,9 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                     Some(Notification::OfferDeclined { id: offer.id })
                 } else {
                     Some(Notification::IncomingOffer {
+                        content: summarize(&offer.items, &this.transfers.folders(&offer.id)),
                         id: offer.id,
-                        name,
-                        count: offer.items.len() as u32,
+                        from,
                         instead_of: offer.instead_of,
                         drop_folder: offer.drop_folder,
                     })
@@ -99,15 +142,18 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                     if asking.contains(&conflict.transfer) || !this.settings.get().notifications {
                         continue;
                     }
-                    let name = match running.get(&conflict.transfer) {
-                        Some((_, _, Some(Recipient::Contact { id }))) => {
-                            this.contacts.get(id).map(|c| c.name)
+                    let (content, peer) = match running.get(&conflict.transfer) {
+                        Some((_, content, peer)) => (content.clone(), peer.clone()),
+                        // Its start was missed: the files asked about stand in.
+                        None => {
+                            let count = conflict.names.len() as u32;
+                            (ContentSummary::files(count), None)
                         }
-                        _ => None,
                     };
                     asking.insert(conflict.transfer.clone());
                     this.platform.notify(Notification::ReceiveConflict {
-                        name: name.or_else(|| senders.get(&conflict.transfer).cloned()),
+                        from: senders.get(&conflict.transfer).cloned().or(peer),
+                        content,
                         id: conflict.transfer,
                         names: conflict.names,
                     });
@@ -120,17 +166,19 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                     items,
                     recipients,
                 } => {
-                    let first = recipients.into_iter().next();
-                    running.insert(id, (direction, items.len() as u32, first));
+                    let content = summarize(&items, &this.transfers.folders(&id));
+                    running.insert(id, (direction, content, peer_of(&this, &recipients)));
                     None
                 }
                 TransferChange::Finished { outcome } => {
-                    senders.remove(&id);
-                    running.remove(&id).and_then(|(direction, count, _)| {
+                    let sender = senders.remove(&id);
+                    running.remove(&id).and_then(|(direction, content, peer)| {
+                        let peer = sender.or(peer);
                         match (direction, outcome) {
                             (Direction::Receive, TransferOutcome::Completed) => {
                                 Some(Notification::Received {
-                                    count,
+                                    from: peer,
+                                    content,
                                     already_here: this
                                         .history
                                         .get(&id)
@@ -138,11 +186,12 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                                 })
                             }
                             (Direction::Send, TransferOutcome::Completed) => {
-                                Some(Notification::Sent { count })
+                                Some(Notification::Sent { to: peer, content })
                             }
                             (direction, TransferOutcome::Failed { error }) => {
                                 Some(Notification::TransferFailed {
                                     error,
+                                    peer,
                                     resend: (direction == Direction::Send).then_some(id),
                                 })
                             }
@@ -153,6 +202,7 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                                     error: crate::error::CoreError::invalid(
                                         "the recipient declined",
                                     ),
+                                    peer,
                                     resend: Some(id),
                                 })
                             }
@@ -162,6 +212,7 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                                     error: crate::error::CoreError::invalid(
                                         "Not delivered: the holder removed it",
                                     ),
+                                    peer,
                                     resend: Some(id),
                                 })
                             }
@@ -285,8 +336,8 @@ mod tests {
     fn incoming(id: &str) -> Notification {
         Notification::IncomingOffer {
             id: TransferId(id.into()),
-            name: None,
-            count: 0,
+            from: TransferPeer::Stranger { name: None },
+            content: ContentSummary::files(0),
             instead_of: None,
             drop_folder: None,
         }
@@ -305,10 +356,27 @@ mod tests {
         }
     }
 
-    fn asked(id: &str, name: Option<&str>) -> Notification {
+    fn pixel() -> TransferPeer {
+        TransferPeer::Stranger {
+            name: Some("Pixel".into()),
+        }
+    }
+
+    /// What [`started`] transfers carry.
+    fn two_documents() -> ContentSummary {
+        ContentSummary {
+            kind: ContentKind::Document,
+            count: 2,
+            size: 2,
+            names: vec!["a.txt".into(), "a.txt".into()],
+        }
+    }
+
+    fn asked(id: &str, from: Option<TransferPeer>, content: ContentSummary) -> Notification {
         Notification::ReceiveConflict {
             id: TransferId(id.into()),
-            name: name.map(Into::into),
+            from,
+            content,
             names: vec!["a.txt".into()],
         }
     }
@@ -371,12 +439,17 @@ mod tests {
                 closed("offer"),
                 Notification::PairClosed { id: bravo },
                 Notification::Received {
-                    count: 2,
+                    from: None,
+                    content: two_documents(),
                     already_here: false,
                 },
-                Notification::Sent { count: 2 },
+                Notification::Sent {
+                    to: None,
+                    content: two_documents(),
+                },
                 Notification::TransferFailed {
                     error,
+                    peer: None,
                     resend: Some(TransferId("bad".into())),
                 },
             ],
@@ -434,8 +507,8 @@ mod tests {
             &[
                 Notification::IncomingOffer {
                     id: TransferId("held".into()),
-                    name: None,
-                    count: 0,
+                    from: TransferPeer::Stranger { name: None },
+                    content: ContentSummary::files(0),
                     instead_of: Some("Phone".into()),
                     drop_folder: None,
                 },
@@ -444,13 +517,13 @@ mod tests {
                 closed("held"),
                 Notification::IncomingOffer {
                     id: TransferId("folder".into()),
-                    name: Some("Pixel".into()),
-                    count: 0,
+                    from: pixel(),
+                    content: ContentSummary::files(0),
                     instead_of: None,
                     drop_folder: Some("Scans".into()),
                 },
                 closed("folder"),
-                asked("folder", Some("Pixel")),
+                asked("folder", Some(pixel()), ContentSummary::files(1)),
             ],
         )
         .await;
@@ -465,7 +538,14 @@ mod tests {
             q.conflicts.push(conflict("in"));
         });
         events.emit(CoreEvent::IncomingOffer(offer("offer")));
-        assert_shown(&platform, &[asked("in", None), incoming("offer")]).await;
+        assert_shown(
+            &platform,
+            &[
+                asked("in", None, ContentSummary::files(1)),
+                incoming("offer"),
+            ],
+        )
+        .await;
         // Answered, then more events than the channel holds, so the task
         // misses the change itself.
         events.questions_change(|q| *q = Questions::default());
@@ -475,7 +555,7 @@ mod tests {
         assert_shown(
             &platform,
             &[
-                asked("in", None),
+                asked("in", None, ContentSummary::files(1)),
                 incoming("offer"),
                 closed("offer"),
                 closed("in"),
@@ -498,6 +578,10 @@ mod tests {
         core.inner
             .events
             .emit(CoreEvent::Questions(Questions::default()));
-        assert_shown(&platform, &[asked("in", None), closed("in")]).await;
+        assert_shown(
+            &platform,
+            &[asked("in", None, two_documents()), closed("in")],
+        )
+        .await;
     }
 }

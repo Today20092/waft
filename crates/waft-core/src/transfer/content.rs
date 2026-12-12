@@ -7,8 +7,12 @@
 use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::format::collection::Collection;
+use std::collections::HashSet;
 
-use super::{BROWSER_SEND_MAX, ItemSource, ItemSummary, MAX_TEXT, SendItem, numbered, top_level};
+use super::{
+    BROWSER_SEND_MAX, ItemSource, ItemSummary, MAX_TEXT, SendItem, folder_names, numbered,
+    top_level,
+};
 use crate::Inner;
 use crate::blobs::Lease;
 use crate::error::{CoreError, Result};
@@ -19,6 +23,8 @@ use crate::text::{display_name, safe_relative_path};
 pub(crate) struct Content {
     pub(crate) root: Hash,
     pub(crate) items: Vec<ItemSummary>,
+    /// The names among `items` that are folders.
+    pub(crate) folders: HashSet<String>,
     pub(crate) total: u64,
     _lease: Lease,
     /// Files the store reads in place, as they were when imported.
@@ -133,7 +139,7 @@ impl Inner {
             lease: self.node.blobs.send_lease(),
             referenced: Vec::new(),
             chunked: 0,
-            seen: std::collections::HashSet::new(),
+            seen: HashSet::new(),
         };
         let mut sizes: Vec<(String, u64)> = Vec::new();
         let mut texts: Vec<(String, String)> = Vec::new();
@@ -174,10 +180,12 @@ impl Inner {
             referenced,
             ..
         } = add;
+        let folders = folder_names(collection.iter().map(|(name, _)| name.as_str()));
         let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
         Ok(Content {
             root,
             items: summaries,
+            folders,
             total,
             _lease: lease,
             referenced,
@@ -223,6 +231,7 @@ impl Inner {
         Ok(Content {
             root,
             items: content.items.clone(),
+            folders: content.folders.clone(),
             total,
             _lease: lease,
             // The store holds its own ciphertext; the sources no longer matter.
@@ -334,7 +343,7 @@ struct Import<'a> {
     referenced: Vec<Referenced>,
     /// Bytes streamed in from the browser so far.
     chunked: u64,
-    seen: std::collections::HashSet<String>,
+    seen: HashSet<String>,
 }
 
 impl Import<'_> {

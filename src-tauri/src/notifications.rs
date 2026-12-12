@@ -324,6 +324,8 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
     if let Err(err) = builder.show() {
         eprintln!("waft: notification failed: {err}");
     }
+    #[cfg(target_os = "android")]
+    mobile::show_titles_when_locked();
 }
 
 #[cfg(test)]

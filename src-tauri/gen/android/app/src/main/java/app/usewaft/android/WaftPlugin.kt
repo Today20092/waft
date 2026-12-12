@@ -1,6 +1,7 @@
 package app.usewaft.android
 
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -18,6 +19,7 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -607,6 +609,35 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
+  @Command
+  fun showTitlesWhenLocked(invoke: Invoke) {
+    handler.post { titlesWhenLocked(10) }
+    invoke.resolve()
+  }
+
+  /**
+   * Gives each notification of the core's channel a lock-screen version with
+   * its title alone: the notification plugin can't set one. The system lists a
+   * notification a moment after it was posted, hence the [tries].
+   */
+  private fun titlesWhenLocked(tries: Int) {
+    val manager = app.getSystemService(NotificationManager::class.java)
+    val waiting = manager.activeNotifications.filter {
+      it.notification.publicVersion == null &&
+        NotificationCompat.getChannelId(it.notification) == CORE_CHANNEL
+    }
+    if (waiting.isEmpty() && tries > 0) handler.postDelayed({ titlesWhenLocked(tries - 1) }, 50)
+    for (shown in waiting) {
+      val note = shown.notification
+      note.publicVersion = NotificationCompat.Builder(app, CORE_CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat_waft)
+        .setContentTitle(NotificationCompat.getContentTitle(note))
+        .build()
+      // Posted with "alert once" by the plugin, so this makes no second sound.
+      manager.notify(shown.tag, shown.id, note)
+    }
+  }
+
   override fun onPause(activity: AppCompatActivity) {
     super.onPause(activity)
     nativeForeground(false)
@@ -633,6 +664,9 @@ class WaftPlugin(private val activity: Activity) : Plugin(activity) {
   companion object {
     /** Android 16+'s runtime permission for the local network. */
     const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+
+    /** The core's notifications: `ANDROID_CHANNEL` in `notifications.rs`. */
+    const val CORE_CHANNEL = "waft"
 
     const val HOTSPOT_PERMISSION = "Allow Waft to find nearby devices, then try again."
 
