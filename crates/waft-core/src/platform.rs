@@ -166,10 +166,16 @@ pub trait FileSink: Send + Sync {
     fn open(&self, path: String) -> BoxFuture<Result<()>>;
     /// Appends the next piece of the open file.
     fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>>;
-    /// The open file is complete. Returns where it is, when the host can show it.
+    /// The open file is complete. Returns where it is, when the host can show
+    /// it. On an error it stays open, for `abort` or `keep`.
     fn close(&self) -> BoxFuture<Result<Option<String>>>;
     /// The receive failed: drop the open file, leaving nothing half-written.
     fn abort(&self) -> BoxFuture<Result<()>>;
+    /// The open file closes as `path` instead: something took its name since
+    /// it was opened. Asked only of a destination with a folder.
+    fn rename(&self, _path: String) -> BoxFuture<Result<()>> {
+        Box::pin(async { Err(CoreError::unimplemented("renaming a file being received")) })
+    }
     /// Called once after the last file (closes a zip, for example).
     fn finish(&self) -> BoxFuture<Result<()>>;
 

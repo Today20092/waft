@@ -90,9 +90,9 @@ impl Target {
         }
     }
 
-    /// Writes stored files under the names [`names`] chose, each replacing
-    /// any file there. Returns what to show: the file when there is one, else
-    /// the folder.
+    /// Writes stored files under the names [`names`] chose, replacing a file
+    /// there only where the user said to ([`Reservation::settle`]). Returns
+    /// what to show: the file when there is one, else the folder.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn save(
         &self,
@@ -100,10 +100,11 @@ impl Target {
         files: Vec<(String, Hash)>,
         here: &[Option<String>],
         key: Option<ContentKey>,
+        reserved: &Reservation<'_>,
     ) -> Result<Option<String>> {
         let store = blobs.inbox();
         match self {
-            Self::Folder(dir) => save_in_folder(dir, blobs, files, here, key).await,
+            Self::Folder(dir) => save_in_folder(dir, blobs, files, here, key, reserved).await,
             Self::Host { sink, folder } => {
                 let mut saved = Vec::new();
                 for (index, (name, hash)) in files.into_iter().enumerate() {
@@ -111,13 +112,17 @@ impl Target {
                         saved.push(Some(at.clone()));
                         continue;
                     }
-                    sink.open(name).await?;
+                    sink.open(name.clone()).await?;
                     let mut pieces = Pieces::new(store, hash, key, index);
-                    let written = match copy(&mut pieces, &**sink).await {
-                        Ok(()) => sink.close().await,
-                        Err(e) => Err(e),
+                    let written = async {
+                        copy(&mut pieces, &**sink).await?;
+                        let free = reserved.settle(self, &name).await?;
+                        if free != name {
+                            sink.rename(free).await?;
+                        }
+                        sink.close().await
                     };
-                    match written {
+                    match written.await {
                         Ok(at) => saved.push(at),
                         // An unfinished file is dropped, never left looking complete.
                         Err(e) => {
@@ -142,6 +147,7 @@ impl Target {
         _: Vec<(String, Hash)>,
         _: &[Option<String>],
         _: Option<ContentKey>,
+        _: &Reservation<'_>,
     ) -> Result<Option<String>> {
         Err(CoreError::unimplemented(
             "saving a stored receive in the browser",
@@ -166,13 +172,80 @@ impl Reservations {
                 .is_some_and(|s| s.contains(&name.to_lowercase()))
         })
     }
+
+    /// Reserves `names` in `folder`; those in `replace` may be written over.
+    pub(crate) fn hold(
+        &self,
+        folder: Option<String>,
+        names: impl IntoIterator<Item = String>,
+        replace: HashSet<String>,
+    ) -> Reservation<'_> {
+        let names: Vec<String> = names.into_iter().map(|n| n.to_lowercase()).collect();
+        if let Some(f) = &folder {
+            lock(&self.names)
+                .entry(f.clone())
+                .or_default()
+                .extend(names.iter().cloned());
+        }
+        Reservation {
+            all: self,
+            folder,
+            names: names.into(),
+            replace,
+            folders: Folders::default(),
+        }
+    }
 }
 
 /// One receive's chosen names, reserved until it is dropped (saved or failed).
 pub(crate) struct Reservation<'a> {
     all: &'a Reservations,
     folder: Option<String>,
-    names: Vec<String>,
+    names: std::sync::Mutex<Vec<String>>,
+    /// The names whose files the user said to replace.
+    replace: HashSet<String>,
+    folders: Folders,
+}
+
+impl Reservation<'_> {
+    /// The name the file chosen as `name` is published under, now that it is
+    /// whole: `name`, unless something took it meanwhile that nobody agreed to
+    /// replace; then the next free one.
+    // shortcut: looked at just before the rename, not in one step with it,
+    // which no portable call does on every file system people save to.
+    pub(crate) async fn settle(&self, target: &Target, name: &str) -> Result<String> {
+        // A host without a folder (the page) puts files nowhere they can clash.
+        if self.folder.is_none()
+            || self.replace.contains(name)
+            || target.look(name, &self.folders).await? == There::Nothing
+        {
+            return Ok(name.to_owned());
+        }
+        self.next_free(target, name).await
+    }
+
+    /// The first "name (n).ext" free in `target`, reserved with the rest.
+    async fn next_free(&self, target: &Target, name: &str) -> Result<String> {
+        let _choosing = self.all.choosing.lock().await;
+        // Bounded: if this many names are all taken, something else is wrong.
+        for n in 1..10_000 {
+            let free = numbered(name, n);
+            if self.all.has(self.folder.as_ref(), &free)
+                || target.look(&free, &self.folders).await? != There::Nothing
+            {
+                continue;
+            }
+            if let Some(f) = &self.folder {
+                let mut all = lock(&self.all.names);
+                all.entry(f.clone())
+                    .or_default()
+                    .insert(free.to_lowercase());
+                lock(&self.names).push(free.to_lowercase());
+            }
+            return Ok(free);
+        }
+        Err(CoreError::storage("no free name in the folder"))
+    }
 }
 
 impl Drop for Reservation<'_> {
@@ -180,7 +253,7 @@ impl Drop for Reservation<'_> {
         let Some(folder) = &self.folder else { return };
         let mut all = lock(&self.all.names);
         if let Some(set) = all.get_mut(folder) {
-            for name in &self.names {
+            for name in lock(&self.names).iter() {
                 set.remove(name);
             }
             if set.is_empty() {
@@ -199,7 +272,7 @@ impl Drop for Reservation<'_> {
 /// "name (n).ext" free in the target and unused by this receive. A name
 /// another receive reserved, or one saved since the question, is numbered
 /// without asking. Keep the returned reservation until the files are saved.
-pub(crate) async fn names<'r, Ask, Asked>(
+pub(super) async fn names<'r, Ask, Asked>(
     target: &Target,
     files: Vec<(String, Hash)>,
     same_within: Option<u64>,
@@ -281,22 +354,9 @@ where
         claimed.insert(free.to_lowercase());
         named.push((free, hash));
     }
-    let names: Vec<String> = named.iter().map(|(n, _)| n.to_lowercase()).collect();
-    if let Some(f) = &folder {
-        lock(&reserved.names)
-            .entry(f.clone())
-            .or_default()
-            .extend(names.iter().cloned());
-    }
-    Ok((
-        named,
-        here,
-        Reservation {
-            all: reserved,
-            folder,
-            names,
-        },
-    ))
+    let replace = if replace { taken } else { HashSet::new() };
+    let held = reserved.hold(folder, named.iter().map(|(n, _)| n.clone()), replace);
+    Ok((named, here, held))
 }
 
 /// Whether `bytes` hash to `hash`, read off the async threads.
@@ -379,6 +439,7 @@ async fn save_in_folder(
     files: Vec<(String, Hash)>,
     here: &[Option<String>],
     key: Option<ContentKey>,
+    reserved: &Reservation<'_>,
 ) -> Result<Option<String>> {
     use n0_future::{BufferedStreamExt, StreamExt};
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
@@ -387,10 +448,11 @@ async fn save_in_folder(
     let retiring = blobs.retiring();
     let save = Save {
         dir: &dir,
+        target: Target::Folder(dir.clone()),
         store: blobs.inbox(),
         key,
         retiring: &retiring,
-        names: files.iter().map(|(n, _)| n.to_lowercase()).collect(),
+        reserved,
         folders: Folders::default(),
         aside: std::sync::Mutex::default(),
     };
@@ -462,18 +524,24 @@ async fn save_in_folder(
 #[cfg(not(target_family = "wasm"))]
 struct Save<'a> {
     dir: &'a Path,
+    /// `dir` again, to look names up in.
+    target: Target,
     store: &'a iroh_blobs::api::Store,
     key: Option<ContentKey>,
     retiring: &'a crate::blobs::Retiring,
-    /// Names this receive writes, which a renamed fallback must not take.
-    names: HashSet<String>,
+    reserved: &'a Reservation<'a>,
     folders: Folders,
-    /// Files kept under another name; held while one picks its name.
+    /// Files kept under another name.
     aside: std::sync::Mutex<Vec<String>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Save<'_> {
+    /// Where `name` lands in the folder.
+    fn at(&self, name: &str) -> Result<PathBuf> {
+        Ok(in_folder(self.dir, name, &self.folders)?.0)
+    }
+
     /// Saves file `index` at `target`, copying `from` (the same content saved
     /// already) when given; returns where it landed.
     async fn one(
@@ -508,8 +576,13 @@ impl Save<'_> {
                 part
             }
         };
-        let error = match std::fs::rename(part.path(), &target) {
-            Ok(()) => {
+        let settled = self.reserved.settle(&self.target, name).await;
+        let renamed = settled.and_then(|name| self.at(&name)).and_then(|target| {
+            std::fs::rename(part.path(), &target).map_err(CoreError::storage)?;
+            Ok(target)
+        });
+        let error = match renamed {
+            Ok(target) => {
                 part.keep();
                 return Ok(target);
             }
@@ -517,17 +590,9 @@ impl Save<'_> {
         };
         // The store's copy is gone, so the download is kept under another
         // name rather than deleted (Windows: the old file is open elsewhere).
-        let mut aside = lock(&self.aside);
-        // Bounded: if this many names are all taken, something else is wrong.
-        let free = (1..10_000).map(|n| numbered(name, n)).find(|c| {
-            !self.names.contains(&c.to_lowercase())
-                && in_folder(self.dir, c, &self.folders)
-                    .is_ok_and(|(_, there)| there == There::Nothing)
-        });
-        let at = free
-            .as_deref()
-            .and_then(|free| in_folder(self.dir, free, &self.folders).ok());
-        let (Some(free), Some((at, _))) = (free, at) else {
+        let free = self.reserved.next_free(&self.target, name).await;
+        let free = free.and_then(|free| Ok((self.at(&free)?, free)));
+        let Ok((at, free)) = free else {
             let left = part.keep();
             return Err(CoreError::storage(format!(
                 "couldn't save {} ({error}); the download is at {}",
@@ -545,7 +610,7 @@ impl Save<'_> {
             )));
         }
         part.keep();
-        aside.push(format!(
+        lock(&self.aside).push(format!(
             "{} as {} ({error})",
             crate::text::quoted(name),
             crate::text::quoted(&free)

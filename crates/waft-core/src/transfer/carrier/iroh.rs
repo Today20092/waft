@@ -33,8 +33,9 @@ use crate::net::{self, BlobDial};
 use crate::text::safe_relative_path;
 use crate::transfer::kept::StreamedReceive;
 use crate::transfer::{
-    ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, MAX_LISTING, MAX_META,
-    PROGRESS_EVERY, ReceiveSink, Recipient, SAVE_WAIT, TransferId, parse_request, top_level,
+    ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, Landing, MAX_LISTING,
+    MAX_META, PROGRESS_EVERY, ReceiveSink, Recipient, Room, SAVE_WAIT, TransferId, UNWRITTEN,
+    parse_request, top_level,
 };
 use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
@@ -643,14 +644,13 @@ impl Inner {
 
     /// Fetches a collection into the store, resuming whatever is already
     /// local, once the disks have room for the rest. `sender` hears progress
-    /// too, on a receive it offered.
+    /// too, on a receive it offered. Returns the room the save still holds.
     pub(in crate::transfer) async fn fetch_blobs(
         &self,
         fetch: &Fetch<'_>,
-        sink: &ReceiveSink,
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
-    ) -> Result<()> {
+    ) -> Result<Room> {
         let store = self.node.blobs.inbox();
         let content = HashAndFormat::hash_seq(fetch.root);
         // A fresh dial may send the request in 0-RTT (#418).
@@ -669,12 +669,15 @@ impl Inner {
             .await
             .map_err(CoreError::storage)?;
         let local = here.local_bytes();
-        let _room = self.check_room(sink, fetch.total.saturating_sub(local))?;
+        let missing = fetch.total.saturating_sub(local);
+        let mut room =
+            self.check_room(&fetch.sink, missing, fetch.total, fetch.opened.is_some())?;
         // Everything is here (small files come with the listing): a link still
         // asks for one chunk of names, so its sender hears it was downloaded.
         let request = match here.is_complete() {
             true if !matches!(fetch.from, Recipient::Link) => {
-                return tell(report, sender, fetch.total, fetch.total).await;
+                tell(report, sender, fetch.total, fetch.total).await?;
+                return Ok(room);
             }
             true => iroh_blobs::protocol::GetRequest::builder()
                 .root(ChunkRanges::empty())
@@ -702,6 +705,7 @@ impl Inner {
                         {
                             return Err(CoreError::network("cut off"));
                         }
+                        room.left(missing.saturating_sub(n));
                         if last.elapsed() < PROGRESS_EVERY {
                             continue;
                         }
@@ -709,6 +713,10 @@ impl Inner {
                         tell(report, sender.as_deref_mut(), local + n, fetch.total).await?;
                     }
                     iroh_blobs::api::remote::GetProgressItem::Done(_) => break,
+                    iroh_blobs::api::remote::GetProgressItem::Error(e) if unwritten(&e) => {
+                        log::warn!("a download couldn't be written: {e}");
+                        return Err(CoreError::storage(UNWRITTEN));
+                    }
                     // The error can quote the sender's reason for closing.
                     iroh_blobs::api::remote::GetProgressItem::Error(_) => {
                         stopped = true;
@@ -726,7 +734,9 @@ impl Inner {
                     .ok_or_else(|| CoreError::network("the download stopped"))?,
             );
         }
-        tell(report, sender, fetch.total, fetch.total).await
+        room.left(0);
+        tell(report, sender, fetch.total, fetch.total).await?;
+        Ok(room)
     }
 
     /// Streams a collection's files from the sender into `into`, each under
@@ -738,12 +748,12 @@ impl Inner {
     pub(in crate::transfer) async fn stream_blobs(
         &self,
         fetch: &Fetch<'_>,
-        files: &[(String, Hash)],
-        here: &[Option<String>],
+        landing: Landing<'_>,
         into: &mut StreamedReceive<'_>,
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
     ) -> Result<Vec<Option<String>>> {
+        let Landing { files, here, .. } = landing;
         let conn = self.fetch_conn(fetch).await?;
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.clone().into(), report.clone());
@@ -767,6 +777,22 @@ impl Inner {
         }
         if let Some(from) = from {
             done += from.blob_from;
+        }
+        // Once the part is open, as what it holds needs no more room.
+        let mut room = match fetch.sink {
+            // The browser keeps its own limits.
+            ReceiveSink::Browser => None,
+            _ => {
+                let missing = fetch.total.saturating_sub(done);
+                let room = self.check_room_streamed(&fetch.sink, missing);
+                if room.is_err() && done == 0 {
+                    // Nothing arrived, so nothing is kept to carry on.
+                    into.stop(true).await;
+                }
+                Some(room?)
+            }
+        };
+        if from.is_some() {
             tell(report, sender.as_deref_mut(), done, fetch.total).await?;
         }
         let connected = within(
@@ -802,6 +828,9 @@ impl Inner {
                             budget.take(data.len() as u64)?;
                             done += data.len() as u64;
                             into.write(data).await?;
+                            if let Some(room) = &mut room {
+                                room.left(fetch.total.saturating_sub(done));
+                            }
                             if last.elapsed() >= PROGRESS_EVERY {
                                 last = Instant::now();
                                 tell(report, sender.as_deref_mut(), done, fetch.total).await?;
@@ -811,6 +840,10 @@ impl Inner {
                     BlobContentNext::Done(end) => break end,
                 }
             };
+            let free = landing.reserved.settle(landing.target, name).await?;
+            if free != *name {
+                into.rename(index, free).await?;
+            }
             saved.push(into.close(index, done).await?);
             next = match end.next() {
                 EndBlobNext::MoreChildren(child) => ConnectedNext::StartChild(child),
@@ -837,8 +870,6 @@ async fn tell(
     Ok(())
 }
 
-/// Any failure while streaming a download. The error can quote the sender's
-/// reason for closing, so none of it is passed on.
 /// Whether a request on a link is a receiver's download, not its listing:
 /// every Waft version reads the hash sequence (the root) first and asks for
 /// none of it again when it downloads.
@@ -850,6 +881,17 @@ fn is_download(request: &iroh_blobs::protocol::GetRequest) -> bool {
         .is_some_and(|root| root.is_empty())
 }
 
+/// Whether a download ended on this device's side, as on a full disk.
+fn unwritten(error: &iroh_blobs::get::GetError) -> bool {
+    use iroh_blobs::get::GetError;
+    matches!(
+        error,
+        GetError::LocalFailure { .. } | GetError::IrpcSend { .. }
+    )
+}
+
+/// Any failure while streaming a download. The error can quote the sender's
+/// reason for closing, so none of it is passed on.
 fn stopped<E>(_: E) -> CoreError {
     CoreError::network("the download stopped")
 }

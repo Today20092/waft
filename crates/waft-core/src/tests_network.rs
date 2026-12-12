@@ -79,6 +79,8 @@ pub(crate) struct TestPlatform {
     /// The next picked-folder receive stops after this many bytes: failing
     /// (`false`) or hanging until cancelled (`true`). Taken once it stops.
     sink_stop: Arc<Mutex<Option<(u64, bool)>>>,
+    /// A file another app saves into the picked folder during the next write.
+    appears: Arc<Mutex<Option<String>>>,
 }
 
 /// A `FileSink` that keeps what it is given, and the largest piece it got.
@@ -143,9 +145,11 @@ impl FileSink for TestSink {
 /// for a provider that can't reopen a file to append.
 struct TreeSink {
     dir: PathBuf,
-    open: Mutex<Option<(std::fs::File, String)>>,
+    /// The open file, its part, and the name it closes as.
+    open: Mutex<Option<(std::fs::File, PathBuf, String)>>,
     appends: bool,
     stop: Arc<Mutex<Option<(u64, bool)>>>,
+    appears: Arc<Mutex<Option<String>>>,
 }
 
 impl TreeSink {
@@ -164,13 +168,17 @@ impl FileSink for TreeSink {
     }
 
     fn open(&self, path: String) -> BoxFuture<Result<()>> {
-        let file = std::fs::File::create(self.part(&path)).map_err(CoreError::storage);
-        let opened = file.map(|f| *self.open.lock().unwrap() = Some((f, path)));
+        let part = self.part(&path);
+        let file = std::fs::File::create(&part).map_err(CoreError::storage);
+        let opened = file.map(|f| *self.open.lock().unwrap() = Some((f, part, path)));
         Box::pin(async move { opened })
     }
 
     fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<Result<()>> {
         use std::io::Write;
+        if let Some(name) = self.appears.lock().unwrap().take() {
+            std::fs::write(self.at(&name), b"not from a peer").unwrap();
+        }
         let mut stop = self.stop.lock().unwrap();
         if let Some((left, hang)) = *stop {
             if (data.len() as u64) > left {
@@ -188,19 +196,29 @@ impl FileSink for TreeSink {
     }
 
     fn close(&self) -> BoxFuture<Result<Option<String>>> {
-        let (file, name) = self.open.lock().unwrap().take().expect("a file is open");
+        let (file, part, name) = self.open.lock().unwrap().take().expect("a file is open");
         drop(file);
-        let renamed = std::fs::rename(self.part(&name), self.at(&name))
+        let renamed = std::fs::rename(part, self.at(&name))
             .map(|()| Some(format!("content://saved/{name}")))
             .map_err(CoreError::storage);
         Box::pin(async move { renamed })
     }
 
     fn abort(&self) -> BoxFuture<Result<()>> {
-        if let Some((file, name)) = self.open.lock().unwrap().take() {
+        if let Some((file, part, _)) = self.open.lock().unwrap().take() {
             drop(file);
-            let _ = std::fs::remove_file(self.part(&name));
+            let _ = std::fs::remove_file(part);
         }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn rename(&self, path: String) -> BoxFuture<Result<()>> {
+        self.open
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("a file is open")
+            .2 = path;
         Box::pin(async { Ok(()) })
     }
 
@@ -222,8 +240,9 @@ impl FileSink for TreeSink {
         };
         let opened = file.map_err(CoreError::storage).and_then(|f| {
             let held = f.metadata().map_err(CoreError::storage)?.len();
-            *self.open.lock().unwrap() = Some((f, path));
-            Ok((held, part.to_string_lossy().into_owned()))
+            let kept = part.to_string_lossy().into_owned();
+            *self.open.lock().unwrap() = Some((f, part, path));
+            Ok((held, kept))
         });
         Box::pin(async move { opened })
     }
@@ -269,6 +288,7 @@ impl TestPlatform {
             no_wake: Default::default(),
             awake: Mutex::default(),
             sink_stop: Arc::default(),
+            appears: Arc::default(),
         })
     }
 }
@@ -387,6 +407,7 @@ impl Platform for TestPlatform {
                 open: Mutex::default(),
                 appends: !f.contains("no-append"),
                 stop: self.sink_stop.clone(),
+                appears: self.appears.clone(),
             })),
             Some(_) => None,
         };
@@ -4553,6 +4574,18 @@ async fn a_gigabyte_arrives_intact() {
     b.core.shutdown().await;
 }
 
+/// `names` reserved in `target`, as `target::names` does.
+fn hold<'a>(
+    inner: &'a crate::Inner,
+    target: &transfer::target::Target,
+    names: &[&str],
+    replace: bool,
+) -> transfer::target::Reservation<'a> {
+    let names = || names.iter().map(|n| n.to_string());
+    let replaced = names().filter(|_| replace).collect();
+    inner.reservations.hold(target.folder(), names(), replaced)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_platform_write_leaves_no_file_behind() {
     let a = Device::start("a").await;
@@ -4564,7 +4597,10 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     };
     let target = inner.target(&sink, 1).await.unwrap();
     let files = vec![("photo.jpg".into(), missing)];
-    let saved = target.save(&inner.node.blobs, files, &[None], None).await;
+    let held = hold(inner, &target, &["photo.jpg"], false);
+    let saved = target
+        .save(&inner.node.blobs, files, &[None], None, &held)
+        .await;
     assert!(saved.is_err(), "a failed write reported success");
     let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
         .unwrap()
@@ -4603,7 +4639,9 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
     };
     let target = inner.target(&folder, 1).await.unwrap();
     let files = vec![("a.bin".into(), hash), ("b.bin".into(), hash)];
-    let mut save = Box::pin(target.save(&inner.node.blobs, files, &[None, None], None));
+    let held = hold(inner, &target, &["a.bin", "b.bin"], false);
+    let save = target.save(&inner.node.blobs, files, &[None, None], None, &held);
+    let mut save = Box::pin(save);
     // Cancelled once the first file is saved and the second's copy is under way.
     // Not as soon as a.bin lands: b's copy is then only queued, so its part file
     // would appear after the check below found none.
@@ -4660,7 +4698,11 @@ async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
     };
     let target = inner.target(&folder, 1).await.unwrap();
     let files = vec![("photo.jpg".into(), tag.hash())];
-    let saved = target.save(&inner.node.blobs, files, &[None], None).await;
+    // The user said to replace it.
+    let held = hold(inner, &target, &["photo.jpg"], true);
+    let saved = target
+        .save(&inner.node.blobs, files, &[None], None, &held)
+        .await;
     let error = saved
         .expect_err("a failed rename reported success")
         .to_string();
@@ -4671,6 +4713,64 @@ async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
     );
     assert_eq!(part_files(dir.path()), Vec::<std::ffi::OsString>::new());
     a.core.shutdown().await;
+}
+
+/// A file put in the folder between choosing names and the save, by another
+/// app or a second receive path, is kept and the received one numbered (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_appears_before_a_folder_save_is_not_replaced() {
+    let a = Device::start("a").await;
+    let inner = &a.core.inner;
+    let dir = tempfile::tempdir().unwrap();
+    let add = |bytes: &'static [u8]| inner.node.blobs.inbox().add_bytes(bytes).temp_tag();
+    let (one, two) = (add(b"one").await.unwrap(), add(b"two").await.unwrap());
+    let folder = ReceiveSink::Directory {
+        path: dir.path().to_string_lossy().into(),
+    };
+    let target = inner.target(&folder, 2).await.unwrap();
+    let files = vec![("a.txt".into(), one.hash()), ("b.txt".into(), two.hash())];
+    let held = hold(inner, &target, &["a.txt", "b.txt"], false);
+    std::fs::write(dir.path().join("a.txt"), b"mine").unwrap();
+    (target.save(&inner.node.blobs, files, &[None, None], None, &held))
+        .await
+        .unwrap();
+    let read = |name: &str| std::fs::read(dir.path().join(name)).unwrap();
+    assert_eq!(read("a.txt"), b"mine");
+    assert_eq!(read("a (1).txt"), b"one");
+    assert_eq!(read("b.txt"), b"two");
+    assert_eq!(part_files(dir.path()), Vec::<std::ffi::OsString>::new());
+    a.core.shutdown().await;
+}
+
+/// A save the folder refuses ends with a storage error that names no local
+/// path to the sender, leaves nothing that looks received, and frees its room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_refuses_writes_fails_the_receive_and_frees_its_room() {
+    let (mut a, mut b) = paired().await;
+    // A file stands where the folder should be, so nothing can be made in it.
+    let not_a_folder = a.data_dir().join("blocked");
+    std::fs::write(&not_a_folder, b"in the way").unwrap();
+    disk_has(&a, 10 * M);
+    let item = b.big_file("big.bin", 8);
+    let sent = b
+        .core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let offer = a.offered().await;
+    let path = not_a_folder.to_string_lossy().into_owned();
+    a.core.accept_offer_into(&offer.id, path).unwrap();
+    let outcome = a.finished(&offer.id).await;
+    assert!(
+        matches!(&outcome, TransferOutcome::Failed { error } if matches!(error, CoreError::Storage { .. })),
+        "{outcome:?}"
+    );
+    let told = format!("{:?}", b.finished(&sent).await);
+    assert!(!told.contains("blocked"), "{told}");
+    assert_eq!(std::fs::read(&not_a_folder).unwrap(), b"in the way");
+    assert!(has_room(&a, 9 * M), "the failed receive still holds room");
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }
 
 /// Android calls sync commands from its IPC thread, which has no Tokio runtime.
@@ -7983,11 +8083,279 @@ async fn receives_together_hold_their_room() {
     };
     let free = transfer::free_space(a.data_dir()).expect("a disk with free space");
     let most = free / 10 * 6;
-    let first = inner.check_room(&sink, most).unwrap();
-    assert!(inner.check_room(&sink, most).is_err());
+    let first = inner.check_room(&sink, most, most, false).unwrap();
+    assert!(inner.check_room(&sink, most, most, false).is_err());
     drop(first);
-    drop(inner.check_room(&sink, most).unwrap());
+    drop(inner.check_room(&sink, most, most, false).unwrap());
     a.core.shutdown().await;
+}
+
+/// Tests say every disk has `bytes` free.
+fn disk_has(a: &Device, bytes: u64) {
+    *a.core.inner.transfers.free.lock().unwrap() = Some(bytes);
+}
+
+/// Whether a receive of `bytes` more into the Download folder has room.
+fn has_room(a: &Device, bytes: u64) -> bool {
+    let sink = ReceiveSink::DownloadDir;
+    a.core.inner.check_room(&sink, bytes, bytes, false).is_ok()
+}
+
+const M: u64 = MIB as u64;
+
+/// What landed has left the disk's free space already, so only what is still
+/// to come counts against the next receive; a cancel gives that back too (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_holds_room_only_for_what_is_still_to_come() {
+    let (mut a, b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    stop_writes_after(&a, 6 * M, true);
+    let item = b.big_file("big.bin", 8);
+    b.core
+        .send_one(vec![item], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    a.until(|_| part_len(&a, "big.bin") >= Some(5 * M)).await;
+
+    disk_has(&a, 4 * M);
+    assert!(has_room(&a, M), "2 MiB to come and 1 more fit in 4");
+    assert!(!has_room(&a, 3 * M), "2 MiB to come and 3 more don't");
+    a.core.cancel_transfer(&got).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    assert!(has_room(&a, 3 * M), "a cancelled receive holds nothing");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Two sends that each fit but not together: the second fails with the sizes
+/// and leaves nothing, and goes through once the first let go (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_receive_that_no_longer_fits_is_refused_until_the_first_ends() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    disk_has(&a, 12 * M);
+    stop_writes_after(&a, 0, true);
+    let to = Recipient::Contact { id: a.id() };
+    let first = b.big_file("first.bin", 8);
+    b.core.send_one(vec![first], to.clone()).await.unwrap();
+    let first = a.incoming().await;
+    a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+        .await;
+
+    let item = b.big_file("second.bin", 7);
+    let sent = b.core.send_one(vec![item.clone()], to).await.unwrap();
+    let second = a.incoming().await;
+    let TransferOutcome::Failed { error } = a.finished(&second).await else {
+        panic!("both were let in");
+    };
+    assert!(matches!(error, CoreError::Storage { .. }), "{error:?}");
+    assert!(error.to_string().contains("not enough free space"));
+    assert_eq!(part_len(&a, "second.bin"), None, "nothing was started");
+    b.finished(&sent).await;
+
+    a.core.cancel_transfer(&first).unwrap();
+    a.finished(&first).await;
+    b.core.resend(&sent, None).await.unwrap();
+    let again = a.incoming().await;
+    assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("second.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A cut-off file carries on when the disk has room for the rest, though not
+/// for the whole file again (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_receive_needs_room_only_for_the_rest() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    let item = b.big_file("resume.bin", 8);
+    let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
+    let held = part_len(&a, "resume.bin").unwrap();
+    assert!(held >= 2 * M, "{held}");
+
+    disk_has(&a, 7 * M);
+    b.core.resend(&sent, None).await.unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("resume.bin", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A file that takes the name while a receive runs was never asked about: it
+/// stays, and the received one is numbered (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_appears_during_a_receive_is_not_replaced() {
+    let (mut a, b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    *a.platform.appears.lock().unwrap() = Some("photo.jpg".into());
+    let item = b.big_file("photo.jpg", 3);
+    b.core
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("photo.jpg"), b"not from a peer");
+    assert!(a.downloaded_matches("photo (1).jpg", &item));
+    assert_eq!(part_len(&a, "photo.jpg"), None);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A replacement cut off midway leaves the old file as it was, and the retry
+/// still replaces it when told to (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_replacement_leaves_the_old_file() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    std::fs::write(a.downloads_dir().join("photo.jpg"), b"old").unwrap();
+    stop_writes_after(&a, 2 * M, false);
+    let item = b.big_file("photo.jpg", 4);
+    let sent = b
+        .core
+        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.conflict().await.transfer;
+    a.core.resolve_conflict(&got, true).unwrap();
+    let ended = a.finished(&got).await;
+    assert!(
+        matches!(
+            &ended,
+            TransferOutcome::Failed {
+                error: CoreError::Storage { .. }
+            }
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(a.downloaded("photo.jpg"), b"old");
+    b.finished(&sent).await;
+
+    b.core.resend(&sent, None).await.unwrap();
+    let again = a.conflict().await.transfer;
+    a.core.resolve_conflict(&again, true).unwrap();
+    assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
+    assert!(a.downloaded_matches("photo.jpg", &item));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Blocking the sender while its offer waits takes the question away; a late
+/// tap on Accept (an old notification) is refused and nothing is saved (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn blocking_takes_back_a_waiting_offer_and_a_late_accept_saves_nothing() {
+    let (mut a, mut b) = paired().await;
+    let sent = b
+        .core
+        .send_one(
+            vec![b.file("photo.jpg", b"x")],
+            Recipient::Contact { id: a.id() },
+        )
+        .await
+        .unwrap();
+    let offer = a.offered().await;
+    a.core.set_contact_blocked(&b.id(), true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Cancelled);
+    assert!(a.core.questions().offers.is_empty());
+    assert!(a.core.respond_to_offer(&offer.id, true).is_err());
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(std::fs::read_dir(a.downloads_dir()).unwrap().count(), 0);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Blocked while its offer's list of files is still being read, a sender is
+/// refused: not asked about, nor taken by its accept rule (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_blocked_while_its_offer_is_checked_is_refused() {
+    let (a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    let (inner, id) = (a.core.inner.clone(), b.id());
+    let block = move || inner.contacts.set_blocked(&id, true).unwrap();
+    *a.core.inner.during_check.lock().unwrap() = Some(Box::new(block));
+    let sent = b
+        .core
+        .send_one(
+            vec![b.file("photo.jpg", b"x")],
+            Recipient::Contact { id: a.id() },
+        )
+        .await
+        .unwrap();
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert!(a.core.questions().offers.is_empty());
+    assert!(a.core.history().is_empty());
+    assert_eq!(std::fs::read_dir(a.downloads_dir()).unwrap().count(), 0);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A folder of many small and empty files arrives whole on both kinds of
+/// folder and leaves no part, partial download or held room (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn many_small_and_empty_files_arrive_and_leave_nothing_behind() {
+    let (mut a, b) = paired().await;
+    a.accept_from(&b.id());
+    for tree in [false, true] {
+        let name = if tree { "tree" } else { "folder" };
+        if tree {
+            save_to_tree(&a, "content://tree/Waft");
+        }
+        let items = (0..300)
+            .map(|n| b.file(&format!("{name} {n}.txt"), "x".repeat(n % 3).as_bytes()))
+            .collect();
+        b.core
+            .send_one(items, Recipient::Contact { id: a.id() })
+            .await
+            .unwrap();
+        let got = a.incoming().await;
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        for n in 0..300 {
+            let saved = a.downloaded(&format!("{name} {n}.txt"));
+            assert_eq!(saved, "x".repeat(n % 3).as_bytes());
+        }
+    }
+    let left = std::fs::read_dir(a.downloads_dir()).unwrap().count();
+    assert_eq!(left, 600, "no parts");
+    assert!(a.core.inner.node.blobs.partials().await.is_empty());
+    disk_has(&a, 100);
+    assert!(has_room(&a, 100), "no room is held");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Parts a crash left are swept at start from every folder receives save to,
+/// not only the Download folder (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn old_parts_are_swept_from_a_contacts_folder_at_start() {
+    let (a, b) = paired().await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_string_lossy().into_owned();
+    (a.core.set_contact_save_dir(&b.id(), Some(folder))).unwrap();
+    let part = dir.path().join(".a.jpg.0011223344556677.waft-part");
+    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    let file = std::fs::File::create(&part).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    let a = a.restart().await;
+    a.until(|_| !part.exists()).await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }
 
 /// A held offer from anyone but a contact's sealed send, for a root this

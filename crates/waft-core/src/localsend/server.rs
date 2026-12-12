@@ -24,7 +24,7 @@ use crate::net::is_local;
 use crate::platform::lock;
 use crate::settings::Discoverability;
 use crate::text::safe_relative_path;
-use crate::transfer::Pushed;
+use crate::transfer::{Pushed, UNWRITTEN};
 
 /// Caps on what a sender may ask: JSON bodies (previews make them big), files
 /// per offer (as for Waft shares), and connections at once, in all and from
@@ -378,10 +378,12 @@ async fn upload(
             // leaving it waiting for bytes that won't come. CONFLICT: the
             // receive already ended.
             if code != StatusCode::CONFLICT {
-                let error = if code == StatusCode::UNPROCESSABLE_ENTITY {
-                    crate::CoreError::invalid("a file arrived damaged (its checksum didn't match)")
-                } else {
-                    crate::CoreError::network("a file didn't arrive whole")
+                let error = match code {
+                    StatusCode::UNPROCESSABLE_ENTITY => crate::CoreError::invalid(
+                        "a file arrived damaged (its checksum didn't match)",
+                    ),
+                    StatusCode::INTERNAL_SERVER_ERROR => crate::CoreError::storage(UNWRITTEN),
+                    _ => crate::CoreError::network("a file didn't arrive whole"),
                 };
                 let _ = to_transfer.send(Pushed::Failed(error)).await;
             }

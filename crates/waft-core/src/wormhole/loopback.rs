@@ -501,6 +501,73 @@ async fn a_zip_that_leaves_its_folder_is_refused() {
     assert!(!downloads.parent().unwrap().join("evil.txt").exists());
 }
 
+/// What a Wormhole receive still waits for stays held against other receives
+/// until it ends (#594).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_holds_its_room_until_it_ends() {
+    const M: u64 = 1 << 20;
+    let servers = servers().await;
+    let mut b = device("B", &servers).await;
+    let pending = mailbox::allocate(&servers.mailbox, "hold-room")
+        .await
+        .unwrap();
+    let code = pending.code().to_owned();
+    let relay = servers.relay.clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let sender = tokio::spawn(async move {
+        let mut mailbox = pending.exchange().await.unwrap();
+        let listener = transit::relay_only(&relay);
+        let hints = listener.hints.to_json();
+        mailbox.send(&json!({ "transit": hints })).await.unwrap();
+        let offer = json!({ "offer": { "file": { "filename": "big.bin", "filesize": 8 * M }}});
+        mailbox.send(&offer).await.unwrap();
+        let mut theirs = Hints::default();
+        loop {
+            let m = mailbox.read().await.unwrap();
+            if let Some(t) = m.get("transit") {
+                theirs = Hints::from_json(t);
+            }
+            if m.get("answer").is_some() {
+                break;
+            }
+        }
+        theirs.direct.clear();
+        let key = transit_key(&mailbox.key);
+        let (mut pipe, _) = transit::connect(key, Role::Sender, listener, &theirs)
+            .await
+            .unwrap();
+        for _ in 0..4 * 16 {
+            pipe.send(&vec![7u8; 1 << 16]).await.unwrap();
+        }
+        // Gone with half still to come.
+        let _ = stopped.await;
+    });
+    let inner = b.core.inner.clone();
+    let disk_has = |bytes| *inner.transfers.free.lock().unwrap() = Some(bytes);
+    let fits = |bytes| {
+        let room = inner.check_room(&ReceiveSink::DownloadDir, bytes, bytes, false);
+        room.is_ok()
+    };
+    disk_has(20 * M);
+    let got = b
+        .core
+        .receive(offer(&code), ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    b.until(|_| inner.held_room() > 0).await;
+    b.until(|_| inner.held_room() < 5 * M).await;
+    disk_has(8 * M);
+    assert!(fits(3 * M), "4 MiB to come and 3 more fit in 8");
+    assert!(!fits(5 * M), "4 MiB to come and 5 more don't");
+    stop.send(()).unwrap();
+    assert!(matches!(
+        b.finished(&got).await,
+        TransferOutcome::Failed { .. }
+    ));
+    assert_eq!(inner.held_room(), 0);
+    sender.await.unwrap();
+}
+
 /// By hand, against the public servers and the Python CLI
 /// (`uv tool install magic-wormhole`). Not run by default:
 ///
