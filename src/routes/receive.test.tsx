@@ -96,6 +96,7 @@ async function receiveFile(
 				recipients: [],
 				route: null,
 				outcome,
+				queued: [],
 				startedAtMs: 0,
 				finishedAtMs: 1,
 				sources: [],

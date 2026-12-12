@@ -14,6 +14,7 @@ import { SendPage } from './send'
 vi.mock('@/lib/platform', async (original) => ({
 	...(await original<typeof import('@/lib/platform')>()),
 	IS_TAURI: true,
+	IS_WEB: false,
 }))
 
 // Window drag-and-drop needs a real webview.
@@ -481,6 +482,9 @@ describe('the Sending screen', () => {
 		expect(
 			screen.getByRole('heading', { name: 'Waiting to send' })
 		).toBeTruthy()
+		// Only this device has it: closing Waft stops it (#591).
+		expect(text(/^1 send waits on this device/)).not.toBeNull()
+		expect(text(/^You can close Waft/)).toBeNull()
 
 		send.emit(
 			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
@@ -488,6 +492,8 @@ describe('the Sending screen', () => {
 		expect(
 			text(/^Held on Office PC: delivers when Sam is online/)
 		).not.toBeNull()
+		expect(text(/^You can close Waft\. Office PC has it\.$/)).not.toBeNull()
+		expect(text(/waits on this device/)).toBeNull()
 
 		// The holder delivered: the core records its end, then the entry goes,
 		// so the row never reads "Cancelled" in between.
@@ -570,7 +576,9 @@ describe('the Sending screen', () => {
 			screen.getByRole('heading', { name: 'Waiting to send' })
 		).toBeTruthy()
 		send.emit(outbox({ kind: 'queued' }))
-		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
+		expect(
+			text(/^Sam is online\. Waft keeps trying to send it\.$/)
+		).not.toBeNull()
 	})
 
 	it('says what it knows when the last reply is lost (#584)', async () => {
@@ -603,7 +611,9 @@ describe('the Sending screen', () => {
 		expect(text(/^Sam: Sending$/)).not.toBeNull()
 
 		send.emit(outbox({ kind: 'queued' }))
-		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
+		expect(
+			text(/^Sam is online\. Waft keeps trying to send it\.$/)
+		).not.toBeNull()
 	})
 
 	it('says while it wakes an offline phone, then that it did not answer (#399)', async () => {
@@ -615,7 +625,9 @@ describe('the Sending screen', () => {
 			text(/^Sam’s phone didn’t answer\. It sends when Waft opens there\.$/)
 		).not.toBeNull()
 		send.emit(outbox({ kind: 'queued' }, 'none'))
-		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
+		expect(
+			text(/^Sam is online\. Waft keeps trying to send it\.$/)
+		).not.toBeNull()
 	})
 
 	it('says Cancelled when the send leaves the Outbox without ending', async () => {

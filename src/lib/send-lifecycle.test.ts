@@ -211,7 +211,34 @@ describe('outboxRow', () => {
 		expect(held).toMatchObject({
 			held: true,
 			status: 'Held on Sam’s PC: delivers when Sara is online',
+			custody: 'You can close Waft. Sam’s PC has it.',
 		})
+		expect(copying.custody).toBeUndefined()
+	})
+
+	it('says who has a held send when the core’s note is its status', () => {
+		const note = 'Held on Office PC · Office PC keeps waking Sara'
+		const state = {
+			kind: 'held' as const,
+			holder: 'office',
+			holderName: 'Office PC',
+			root: 'r',
+			copies: [{ holder: 'laptop', holderName: 'Laptop' }],
+		}
+		const row = outboxRow(entry(state, { note }), [sara, office], t)
+		expect(row).toMatchObject({
+			status: note,
+			custody: 'You can close Waft. Office PC and Laptop have it.',
+		})
+		// Said once when the status has it.
+		expect(outboxRow(entry(state), [sara, office], t).custody).toBeUndefined()
+	})
+
+	it('says it keeps trying once its recipient is online', () => {
+		const online = { ...sara, online: true }
+		expect(outboxRow(queued, [online], t).status).toBe(
+			'Sara is online. Waft keeps trying to send it.'
+		)
 	})
 
 	it('shimmers while waking, and warns when one device didn’t answer', () => {

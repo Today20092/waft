@@ -68,9 +68,9 @@ pub struct HistoryEntry {
     /// was kept: their `outcome` is all that is known.
     #[serde(default)]
     pub results: BTreeMap<String, RecipientResult>,
-    /// Recipients the Outbox took over, and the entry each waits in.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[specta(skip)]
+    /// Recipients the Outbox took over, and the entry each waits in, whose
+    /// state names the holder.
+    #[serde(default)]
     pub queued: Vec<(Recipient, OutboxId)>,
 }
 
@@ -234,23 +234,23 @@ impl History {
     }
 
     /// The recipient's own receipt for the held send at `root` arrived: a row
-    /// that rested on its holder's word now says delivered (#443).
-    pub(crate) fn verify(&self, root: &str) {
+    /// that rested on its holder's word now says delivered (#443). Returns it.
+    pub(crate) fn verify(&self, root: &str) -> Option<TransferId> {
         let mut entries = lock(&self.entries);
-        let Some(row) = (entries.iter_mut()).find(|e| e.held_root.as_deref() == Some(root)) else {
-            return;
-        };
+        let row = (entries.iter_mut()).find(|e| e.held_root.as_deref() == Some(root))?;
+        let id = row.id.clone();
         row.unverified = false;
         row.held_root = None;
         for r in row.results.values_mut() {
             *r = Delivery::Delivered.into();
         }
         // The row's id is its Outbox entry's: the send it came from knows too.
-        let entry = OutboxId(row.id.0.clone());
+        let entry = OutboxId(id.0.clone());
         for e in entries.iter_mut() {
             e.queued_is(&entry, &Delivery::Delivered.into());
         }
         self.changed(entries);
+        Some(id)
     }
 
     /// Saves and shows the rows as they are now.
@@ -575,6 +575,7 @@ mod tests {
             alongside: None,
             wake: Default::default(),
             files_gone: false,
+            past_roots: Vec::new(),
         }
     }
 
@@ -650,6 +651,42 @@ mod tests {
         assert_eq!(last().missed, vec![to("late")]);
         let reloaded = History::load(storage, EventBus::new());
         assert_eq!(reloaded.get(&TransferId("a".into())), Some(last()));
+    }
+
+    /// "The holder says" survives a restart, and the recipient's receipt then
+    /// verifies that row and the send it came from (#591).
+    #[test]
+    fn a_receipt_after_a_restart_verifies_the_holders_word_everywhere() {
+        let (h, storage) = history();
+        let to = Recipient::Link;
+        h.record(&started("sent"));
+        let state = RecipientState::Queued {
+            entry: OutboxId("held".into()),
+        };
+        let recipient = to.clone();
+        h.record(&event(
+            "sent",
+            TransferChange::Recipient { recipient, state },
+        ));
+        h.record(&finished("sent", TransferOutcome::Completed));
+        h.record(&started("held"));
+        h.mark_unverified(&TransferId("held".into()), "root");
+        h.record(&finished("held", TransferOutcome::Completed));
+
+        let h = History::load(storage.clone(), EventBus::new());
+        let both = |h: &History, expected| {
+            for row in h.list() {
+                let got = row.results[&recipient_key(&to)].delivery;
+                assert_eq!(got, expected, "{}", row.id.0);
+            }
+        };
+        both(&h, Delivery::HolderSays);
+        assert_eq!(h.verify("root"), Some(TransferId("held".into())));
+        assert_eq!(h.verify("root"), None, "once");
+        both(
+            &History::load(storage, EventBus::new()),
+            Delivery::Delivered,
+        );
     }
 
     fn route(id: &str, route: Route) -> TransferEvent {

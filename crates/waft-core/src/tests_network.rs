@@ -6501,8 +6501,7 @@ async fn send_unreachable(a: &mut Device, to: &ContactId, name: &str, body: &[u8
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
     let (mut a, h, mut r) = online_but_cut_off(true).await;
-    let (a_id, r_id) = (a.id(), r.id());
-    r.accept_from(&a_id);
+    let r_id = r.id();
 
     let body = b"through my desktop";
     let entry = send_unreachable(&mut a, &r_id, "via.txt", body).await;
@@ -6525,8 +6524,11 @@ async fn a_send_to_an_online_contact_i_cant_reach_goes_through_my_holder() {
     // The tries that missed left no "Failed" row: the Outbox row says it (#466).
     assert!(a.core.history().is_empty(), "{:?}", a.core.history());
 
-    let got = r.incoming().await;
-    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    // Romeo answers only now: taken unasked, it could leave the Outbox before
+    // the wait above saw it held (#580).
+    let offer = r.offered().await;
+    r.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(r.finished(&offer.id).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("via.txt"), body);
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
     for d in [a, h, r] {
@@ -7338,6 +7340,123 @@ async fn the_recipients_own_receipt_closes_a_held_send_the_holder_never_reports(
     }
 }
 
+/// Romeo's signed receipt for `held`, told by `from`, as it arrives at `a`.
+fn receipt_arrives(a: &Device, from: &ContactId, r: &Device, held: &OutboxEntry) {
+    let OutboxState::Held { root, .. } = &held.state else {
+        panic!("held: {held:?}")
+    };
+    let r_id = r.id().0;
+    let receipt = wire::Receipt::sign(r.core.inner.node.endpoint.secret_key(), root, &r_id);
+    let delivered = wire::HeldOutcome::Delivered;
+    let inner = &a.core.inner;
+    assert!(
+        inner.settle_held(&from.0, root, &r_id, delivered, Some(receipt)),
+        "told again and again"
+    );
+}
+
+/// A receipt later than its copy's end closes the send that went back to the
+/// queue, also after a restart: it isn't sent a second time (#591).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_after_the_copy_expired_closes_the_queued_send() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let entry = send_held(&mut a, &r_id, "late.txt", b"it had arrived").await;
+    expire_only_copy(&a, &h, &entry).await;
+
+    let a = a.restart().await;
+    receipt_arrives(&a, &r_id, &r, &entry);
+    assert!(a.core.outbox().is_empty(), "{:?}", a.core.outbox());
+    let id = TransferId(entry.id.0.clone());
+    assert_eq!(got_of(&a.core, &id, &r_id), Delivery::Delivered);
+    for d in [a, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The same receipt when the send is held again by then: the new copy goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_for_an_ended_copy_drops_the_copy_held_since() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let r_id = r.id();
+    let first = send_held(&mut a, &r_id, "again.txt", b"held twice over").await;
+    h.core.inner.held.expire(u64::MAX).await;
+    back_in_queue(&a, &first).await;
+    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
+        .await;
+
+    receipt_arrives(&a, &r_id, &r, &first);
+    assert!(a.core.outbox().is_empty(), "{:?}", a.core.outbox());
+    h.until(|core| core.inner.held.list().is_empty()).await;
+    let id = TransferId(first.id.0.clone());
+    assert_eq!(got_of(&a.core, &id, &r_id), Delivery::Delivered);
+    for d in [a, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A cancel that lost the race: the recipient's own receipt turns the
+/// cancelled row into a delivered one, whether the send was held or back in
+/// the queue, and the holder's later word doesn't announce it again (#591).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_after_a_cancel_says_delivered_once() {
+    let (mut a, h, r) = holder_and_offline_contact().await;
+    let (h_id, r_id) = (h.id(), r.id());
+    let held = send_held(&mut a, &r_id, "held.txt", b"cancelled too late").await;
+    a.core.cancel_outbox(&held.id).unwrap();
+    let queued = send_held(&mut a, &r_id, "queued.txt", b"cancelled in the queue").await;
+    expire_only_copy(&a, &h, &queued).await;
+    a.core.cancel_outbox(&queued.id).unwrap();
+
+    let a = a.restart().await;
+    for entry in [&held, &queued] {
+        let id = TransferId(entry.id.0.clone());
+        assert_eq!(got_of(&a.core, &id, &r_id), Delivery::Cancelled);
+        receipt_arrives(&a, &r_id, &r, entry);
+        assert_eq!(got_of(&a.core, &id, &r_id), Delivery::Delivered);
+    }
+    receipt_arrives(&a, &h_id, &r, &held);
+    let sent = |a: &Device| {
+        let notes = a.platform.notes.lock().unwrap();
+        (notes.iter())
+            .filter(|n| matches!(n, Notification::Sent { .. }))
+            .count()
+    };
+    a.until(|_| sent(&a) >= 2).await;
+    quiet_for(Duration::from_secs(1)).await;
+    assert_eq!(sent(&a), 2, "each delivery is announced once");
+    for d in [a, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// A try of a queued send that fails midway stays quiet: the Outbox still has
+/// it, so History and the notifications don't call it failed (#591).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_sends_failed_try_is_no_final_failure() {
+    let (a, mut b) = paired().await;
+    let b_id = b.id();
+    b.accept_from(&a.id());
+    save_to_tree(&b, "content://tree/Waft");
+    stop_writes_after(&b, MIB as u64, false);
+    a.until(|core| contact_of(core, &b_id).is_some_and(|c| c.online))
+        .await;
+    let file = a.big_file("big.bin", 4);
+    a.core.enqueue(b_id, vec![file]).unwrap();
+    let got = b.incoming().await;
+    assert_ne!(b.finished(&got).await, TransferOutcome::Completed);
+    let back = |core: &Core| core.outbox()[0].state == OutboxState::Queued;
+    a.until(back).await;
+    assert!(a.core.history().is_empty(), "{:?}", a.core.history());
+    quiet_for(Duration::from_secs(1)).await;
+    let notes = a.platform.notes.lock().unwrap().clone();
+    let failed = |n: &Notification| matches!(n, Notification::TransferFailed { .. });
+    assert!(!notes.iter().any(failed), "{notes:?}");
+    for d in [a, b] {
+        d.core.shutdown().await;
+    }
+}
+
 /// A recipient from before #321 signs no receipt: its holder's word still
 /// closes the send, marked as the holder's word.
 #[tokio::test(flavor = "multi_thread")]
@@ -7409,6 +7528,13 @@ async fn an_older_holders_word_closes_a_held_send_until_the_recipients_receipt_v
     mute.store(false, std::sync::atomic::Ordering::SeqCst);
     r.core.inner.held.wake.notify_one();
     a.until(|core| !core.history()[0].unverified).await;
+    // The Send screen, still open on it, says the same.
+    let id = a.core.history()[0].id.clone();
+    let shown = |core: &Core| {
+        let status = core.transfers().into_iter().find(|t| t.id == id);
+        status.map(|t| t.results == row_of(core, &id).results)
+    };
+    a.until(|core| shown(core) == Some(true)).await;
     // Beside the direct try that couldn't connect, one row: the held send's.
     let rows = a.core.history();
     let held: Vec<_> = (rows.iter())

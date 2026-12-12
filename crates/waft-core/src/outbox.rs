@@ -196,6 +196,11 @@ pub struct OutboxEntry {
     /// and not tried again until the user keeps it.
     #[serde(default)]
     pub files_gone: bool,
+    /// Roots of held copies that ended without proof of delivery: the
+    /// recipient's receipt for one, arriving late, still closes the entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(skip)]
+    pub past_roots: Vec<String>,
 }
 
 /// A cancel for a holder's copy, saved until the holder confirms it, so a
@@ -236,6 +241,7 @@ fn new_entry(
         alongside: None,
         wake: WakeStage::None,
         files_gone: false,
+        past_roots: Vec::new(),
     })
 }
 
@@ -366,6 +372,14 @@ impl Outbox {
             });
         });
         taken
+    }
+
+    /// The entry the user cancelled whose held copy was `root`, whichever
+    /// holder kept it.
+    fn cancelled(&self, root: &str, for_device: &str) -> Option<PendingCancel> {
+        (lock(&self.cancels).iter())
+            .find(|c| c.entry.is_some() && c.root == root && c.for_device == for_device)
+            .cloned()
     }
 
     pub(crate) fn list(&self) -> Vec<OutboxEntry> {
@@ -633,11 +647,30 @@ impl Outbox {
                 *holder_name = next.holder_name;
             } else if let (false, Some(note)) = (last, requeue) {
                 let entry = &mut entries[index];
+                entry.past_roots.push(root.to_owned());
                 entry.state = OutboxState::Queued;
                 entry.note = Some(note);
                 // A fresh week's wait: the copy may have been kept longer.
                 entry.waiting_since_ms = now_ms();
             } else if last || h.0 == holder {
+                ending(&entries[index]);
+                taken = Some(entries.remove(index));
+            }
+            Ok(())
+        });
+        taken
+    }
+
+    /// `id` arrived after all: it leaves the list, `ending` run first as in
+    /// [`Self::take_held`]. Returns it as it was.
+    fn take_arrived(
+        &self,
+        id: &OutboxId,
+        ending: impl FnOnce(&OutboxEntry),
+    ) -> Option<OutboxEntry> {
+        let mut taken = None;
+        let _ = self.change(|entries| {
+            if let Some(index) = entries.iter().position(|e| &e.id == id) {
                 ending(&entries[index]);
                 taken = Some(entries.remove(index));
             }
@@ -938,13 +971,27 @@ impl Inner {
             recipient: &recipient,
             recipient_signs: to.as_ref().is_some_and(Contact::supports_receipts),
             older_holder,
-            cancel: self.outbox.take_cancel(holder, root, for_device),
+            cancel: (self.outbox.take_cancel(holder, root, for_device)).or_else(|| {
+                // Proven by the recipient: the holders' own cancels stay.
+                let signed = receipt.as_ref()?;
+                let proven = recipient.contains(&signed.by.to_string())
+                    && signed.checks_out(root, for_device);
+                proven.then(|| self.outbox.cancelled(root, for_device))?
+            }),
         };
         let (verify, settled) = settle::decide(&word, known);
         if verify {
             // It may have closed on an older holder's word already.
-            self.history.verify(root);
+            if let Some(row) = self.history.verify(root) {
+                self.transfers.results_changed(&row);
+            }
         }
+        let ended = |entry: &OutboxEntry, outcome| {
+            let to = Recipient::Contact {
+                id: entry.contact.clone(),
+            };
+            self.record_held_end(entry.id.clone(), entry.items.clone(), to, true, outcome);
+        };
         let (holder, last, requeue, outcome, unverified) = match settled {
             settle::Settle::Later => return false,
             settle::Settle::Cancelled {
@@ -953,6 +1000,34 @@ impl Inner {
             } => {
                 if let Some(entry) = delivered {
                     self.delivered_before_cancel(&entry, unverified.then_some(root));
+                }
+                return true;
+            }
+            settle::Settle::Arrived(id) => {
+                let arrived = |e: &OutboxEntry| ended(e, TransferOutcome::Completed);
+                let taken = self.outbox.take_arrived(&id, arrived);
+                // Held again meanwhile: those copies go, told by the loop.
+                if let Some(entry) = taken
+                    && let OutboxState::Held {
+                        holder,
+                        root,
+                        copies,
+                        ..
+                    } = entry.state
+                {
+                    let holders =
+                        std::iter::once(holder).chain(copies.into_iter().map(|c| c.holder));
+                    self.outbox.change_cancels(|cancels| {
+                        cancels.extend(holders.map(|holder| PendingCancel {
+                            holder: holder.0,
+                            root: root.clone(),
+                            for_device: for_device.to_owned(),
+                            entry: None,
+                            told: false,
+                            at_ms: now_ms(),
+                        }));
+                    });
+                    self.outbox.wake.notify_one();
                 }
                 return true;
             }
@@ -967,14 +1042,11 @@ impl Inner {
         let requeue = requeue.map(str::to_owned);
         self.outbox
             .take_held(&holder, root, for_device, last, requeue, |entry| {
-                let to = Recipient::Contact {
-                    id: entry.contact.clone(),
-                };
-                let id = TransferId(entry.id.0.clone());
                 if unverified {
+                    let id = TransferId(entry.id.0.clone());
                     self.history.mark_unverified(&id, root);
                 }
-                self.record_held_end(entry.id.clone(), entry.items.clone(), to, true, outcome);
+                ended(entry, outcome);
             });
         // An entry back in the queue is looked at now.
         self.outbox.wake.notify_one();
@@ -989,6 +1061,19 @@ impl Inner {
         let to = Recipient::Contact {
             id: entry.contact.clone(),
         };
+        // A receipt for an ended copy may still turn the row into delivered.
+        if by_user && !entry.past_roots.is_empty() {
+            self.outbox.change_cancels(|cancels| {
+                cancels.extend(entry.past_roots.iter().map(|root| PendingCancel {
+                    holder: entry.contact.0.clone(),
+                    root: root.clone(),
+                    for_device: entry.contact.0.clone(),
+                    entry: Some(entry.id.clone()),
+                    told: true,
+                    at_ms: now_ms(),
+                }));
+            });
+        }
         match entry.state {
             // The running transfer's own end gives History its row.
             OutboxState::Delivering { transfer } => {
@@ -1035,6 +1120,10 @@ impl Inner {
         let Some(row) = self.history.get(&id) else {
             return;
         };
+        // Told before, by the recipient or the other holder.
+        if row.outcome == TransferOutcome::Completed {
+            return;
+        }
         let Some(to) = row.recipients.into_iter().next() else {
             return;
         };

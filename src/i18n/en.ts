@@ -260,6 +260,8 @@ export const en = {
 	},
 	'nav.count': '{label}, {count} waiting',
 	'history.status.heldExpired': 'Expired: not delivered',
+	'history.holderSays':
+		'The desktop that held it says it was delivered. The device it was for hasn’t confirmed it.',
 	'history.sendAgain': 'Send again',
 	'history.copyText': 'Copy text',
 	'history.showInFolder': 'Show in folder',
@@ -271,6 +273,7 @@ export const en = {
 	'outboxScreen.noAnswer':
 		'{name}’s {device} didn’t answer. It sends when Waft opens there.',
 	'outboxScreen.backOnline': 'Sends when {name} is back online',
+	'outboxScreen.retrying': '{name} is online. Waft keeps trying to send it.',
 	'outboxScreen.firstOnline':
 		'Sends to the first of {name}’s devices that comes online',
 	'outboxScreen.phone': 'phone',
@@ -291,6 +294,13 @@ export const en = {
 	'handOver.copying': 'Copying to {holder}… {percent}%',
 	'handOver.held': 'Held on {holder} · you can close Waft',
 	'handOver.heldTwice': 'Held on {holder} and {other} · you can close Waft',
+	'handOver.custody': 'You can close Waft. {holder} has it.',
+	'handOver.custodyTwice': 'You can close Waft. {holder} and {other} have it.',
+	'outboxScreen.waitsHere': {
+		one: '{count} send waits on this device. It goes only while Waft runs here.',
+		other:
+			'{count} sends wait on this device. They go only while Waft runs here.',
+	},
 	'outboxScreen.sendingSoon': 'Sending now',
 	'outboxScreen.stale': 'Waited a week. Still send?',
 	'outboxScreen.keepTrying': 'Keep trying',
