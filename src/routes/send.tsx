@@ -310,6 +310,7 @@ export function SendPage() {
 	const finish = () => {
 		sender.reset()
 		setPicked([])
+		setLinkOpen(false)
 		// A stop sheet the send outran mustn't open on the next one.
 		setStopOpen(false)
 	}
@@ -419,19 +420,27 @@ export function SendPage() {
 				: describeError(codeOutcome.error)
 			: codeOutcome?.kind === 'declined'
 				? t('sendScreen.codeDeclined')
-				: undefined)
+				: codeOutcome && codeOutcome.kind !== 'completed'
+					? outcomeParts(Object.values(codeTransfer.results)).join(' · ')
+					: undefined)
 	const codeFailure =
 		code?.error ??
 		(codeOutcome?.kind === 'failed' ? codeOutcome.error : undefined)
-	// Someone typed the code and bytes move: follow it like a link download.
+	// Someone typed the code: follow it. An empty file moves no bytes.
+	const codeState = codeTransfer?.states.wormhole?.kind
+	// A link reports no bytes: the served request says it was downloaded.
+	const served = linkTransfer?.results.link?.delivery === 'served'
 	const shared =
-		codeTransfer && (codeTransfer.done > 0 || codeOutcome?.kind === 'completed')
+		codeTransfer &&
+		(codeTransfer.done > 0 ||
+			codeState === 'transferring' ||
+			codeOutcome?.kind === 'completed')
 			? {
 					transfer: codeTransfer,
 					title: t('sendScreen.codeTitle'),
 					who: t('sendScreen.someoneWithCode'),
 				}
-			: linkTransfer && linkTransfer.done > 0
+			: linkTransfer && served
 				? {
 						transfer: linkTransfer,
 						title: t('sendScreen.linkTitle'),
@@ -842,9 +851,10 @@ export function SendPage() {
 		const { transfer } = shared
 		const outcome = transfer.outcome
 		// Any outcome ends the screen; its result says how it went.
-		const done = outcome !== undefined
-		const results = done ? Object.values(transfer.results) : []
-		const ok = done && outcomeTone(results) === 'success'
+		const done = outcome != null
+		const results = Object.values(transfer.results)
+		const live = !done && transfer === linkTransfer
+		const ok = (done || live) && outcomeTone(results) === 'success'
 		const pct = percent(transfer.done, transfer.total)
 		return (
 			<ScreenShell
@@ -853,7 +863,11 @@ export function SendPage() {
 					<Button
 						size="lg"
 						variant={done ? 'default' : 'ghost'}
-						onClick={() => (done ? finish() : void sender.stopLink())}
+						onClick={() =>
+							done
+								? finish()
+								: void (live ? sender.endLink() : sender.stopLink())
+						}
 					>
 						{t(done ? 'sendScreen.sendMore' : 'sendScreen.stopSharing')}
 					</Button>
@@ -864,13 +878,22 @@ export function SendPage() {
 						{
 							contact: { name: shared.who },
 							value: ok ? 100 : pct,
-							status: done
-								? outcomeParts(results).join(' · ')
-								: t('sendScreen.sending'),
+							status:
+								done || live
+									? outcomeParts(results).join(' · ')
+									: t('sendScreen.sending'),
 							tone: ok ? 'success' : done ? 'error' : 'default',
 						},
 					]}
 				/>
+				{live && (
+					<ShareLink
+						url={transfer.link ?? ''}
+						onShare={share ? () => share(transfer.link ?? '') : undefined}
+						expiresAtMs={transfer.linkExpiresAtMs ?? undefined}
+						note={t('sendScreen.linkStillWorks')}
+					/>
+				)}
 				{outcome?.kind === 'failed' && (
 					<div className="flex justify-center">
 						<ReportThis what="send" error={outcome.error} />
@@ -1151,6 +1174,12 @@ export function SendPage() {
 							>
 								{t('sendScreen.stop')}
 							</Button>
+							{shareTab === 'link' &&
+								linkTransfer?.outcome?.kind === 'expired' && (
+									<Button size="lg" onClick={() => void sender.shareLink()}>
+										{t('sendScreen.newLink')}
+									</Button>
+								)}
 							{shareTab === 'code' && codeError && (
 								<Button size="lg" onClick={() => void sender.shareCode()}>
 									{t('sendScreen.newCode')}

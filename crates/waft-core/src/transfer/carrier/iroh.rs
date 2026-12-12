@@ -417,6 +417,9 @@ impl Inner {
                 Some(completed) = done_rx.recv() => {
                     if !completed {
                         in_flight -= 1;
+                        if in_flight == 0 && !served {
+                            report.report(Step::Waiting);
+                        }
                     } else {
                         served = true;
                         report.report(Step::Served);
@@ -434,7 +437,10 @@ impl Inner {
                         let download = is_download(&msg.request);
                         msg.tx.send(Ok(())).await.ok();
                         in_flight += 1;
-                        report.report(Step::Transferring);
+                        // Another download doesn't take back the one served.
+                        if download && !served {
+                            report.report(Step::Transferring);
+                        }
                         let mut updates = msg.rx;
                         let done = done_tx.clone();
                         n0_future::task::spawn(async move {

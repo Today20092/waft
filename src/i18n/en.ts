@@ -97,6 +97,9 @@ export const en = {
 	'boot.retry': 'Try again',
 	'sendScreen.linkNote':
 		'Anyone with this link can download the files while this screen is open.',
+	'sendScreen.linkStillWorks':
+		'The link still works: anyone with it can download until you stop sharing.',
+	'sendScreen.newLink': 'Create new link',
 	'sendScreen.linkTitle': 'Sending by link',
 	'sendScreen.linkExpired': 'This link has expired',
 	'sendScreen.linkExpiredBody':

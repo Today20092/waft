@@ -1788,6 +1788,78 @@ async fn a_link_share_works_when_the_relay_never_comes_online() {
     b.core.shutdown().await;
 }
 
+/// What the sender's screen knows of its one link share.
+fn link_result(core: &Core, id: &TransferId) -> Option<Delivery> {
+    let shown = core.transfers().into_iter().find(|t| t.id == *id)?;
+    Some(shown.results["link"].delivery)
+}
+
+// Issue #585: a link reports no progress, so only the served request says it
+// was downloaded, while the link goes on working.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_says_served_on_the_first_download_and_stays_usable() {
+    let mut a = Device::start("Alpha").await;
+    let mut b = Device::start("Bravo").await;
+    let mut c = Device::start("Charlie").await;
+    let file = b.file("empty.txt", b"");
+    let (sent, url) = b.share(file).await;
+
+    // Looking at what the link holds downloads nothing.
+    let ticket = crate::transfer::parse_link(&url).unwrap();
+    let endpoint = net::ephemeral_endpoint().await.unwrap();
+    let conn = endpoint
+        .connect(ticket.addr().clone(), iroh_blobs::ALPN)
+        .await
+        .unwrap();
+    let ai = &a.core.inner;
+    let _listing = ai
+        .fetch_files(ai.node.blobs.inbox(), &conn, ticket.hash())
+        .await
+        .unwrap();
+    endpoint.close().await;
+    assert_eq!(link_result(&b.core, &sent), Some(Delivery::Pending));
+
+    for device in [&mut a, &mut c] {
+        let offer = Offer {
+            ticket: url.clone(),
+        };
+        let got = (device.core)
+            .receive(offer, ReceiveSink::DownloadDir)
+            .await
+            .unwrap();
+        assert_eq!(device.finished(&got).await, TransferOutcome::Completed);
+        b.until(|core| link_result(core, &sent) == Some(Delivery::Served))
+            .await;
+        let shown = b.core.transfers().into_iter().find(|t| t.id == sent);
+        assert_eq!(shown.unwrap().outcome, None, "the link still works");
+    }
+
+    b.core.cancel_transfer(&sent).unwrap();
+    let mut seen = Vec::new();
+    let ended = b.wait(|e| match e {
+        CoreEvent::Transfers(all) => {
+            let shown = all.iter().find(|t| t.id == sent)?;
+            seen.push(shown.results["link"].delivery);
+            shown.outcome.clone()
+        }
+        _ => None,
+    });
+    assert_eq!(ended.await, TransferOutcome::Completed);
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [Delivery::Pending, Delivery::Served],
+        "the second download took nothing back"
+    );
+    assert_eq!(link_result(&b.core, &sent), Some(Delivery::Served));
+    let row = &b.core.history()[0];
+    assert_eq!(row.results["link"].delivery, Delivery::Served);
+
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_share_stops_serving_when_it_expires() {
     let mut b = Device::start("Bravo").await;
@@ -1810,7 +1882,9 @@ async fn a_link_share_stops_serving_when_it_expires() {
         .await;
     assert!(expires_at_ms >= before + 1000);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Expired);
-    assert_eq!(b.core.history()[0].outcome, TransferOutcome::Expired);
+    let row = &b.core.history()[0];
+    assert_eq!(row.outcome, TransferOutcome::Expired);
+    assert_eq!(row.results["link"].delivery, Delivery::Expired);
     b.core.shutdown().await;
 }
 

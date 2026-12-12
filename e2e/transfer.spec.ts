@@ -103,3 +103,48 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 	})
 	await Promise.all(cues)
 })
+
+test('a browser link says served, and works until sharing stops (#585)', async ({
+	browser,
+}) => {
+	const sender = await client(browser)
+	await sender.getByRole('link', { name: 'Send' }).click()
+	const file = randomBytes(64 * 1024)
+	const chooser = sender.waitForEvent('filechooser')
+	await sender.getByRole('button', { name: 'Send with a link' }).click()
+	await (await chooser).setFiles({
+		name: 'linked.bin',
+		mimeType: 'application/octet-stream',
+		buffer: file,
+	})
+	const link =
+		(await sender
+			.getByText(/^https:\/\/usewaft\.app\/receive#/)
+			.textContent({ timeout: 60_000 })) ?? ''
+
+	// The same link twice: the first download doesn't end it.
+	for (const _ of [1, 2]) {
+		const receiver = await client(browser)
+		await receiver.goto(`/receive#${link.split('#')[1]}`)
+		const download = receiver.waitForEvent('download', { timeout: 90_000 })
+		await receiver
+			.getByRole('button', { name: /^(Receive|Download|Accept)/ })
+			.first()
+			.click({ timeout: 60_000 })
+		const bytes = await readFile(await (await download).path())
+		expect(bytes.equals(file), 'the bytes differ from the shared file').toBe(
+			true
+		)
+		await expect(sender.getByRole('main')).toContainText('Download served', {
+			timeout: 30_000,
+		})
+		await expect(sender.getByText(link)).toBeVisible()
+	}
+
+	await sender.getByRole('button', { name: 'Stop sharing' }).click()
+	await expect(sender.getByRole('button', { name: 'Send more' })).toBeVisible()
+	await expect(sender.getByRole('main')).toContainText('Download served')
+	await expect(sender.getByText(link)).toBeHidden()
+	await sender.getByRole('link', { name: 'History' }).first().click()
+	await expect(sender.getByRole('main')).toContainText('Download served')
+})

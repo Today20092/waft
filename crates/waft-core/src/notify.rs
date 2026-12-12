@@ -16,8 +16,8 @@ use crate::history::HistoryEntry;
 use crate::pairing::PairRequestId;
 use crate::platform::Notification;
 use crate::transfer::{
-    Delivery, Direction, Recipient, RecipientResult, TransferChange, TransferEvent, TransferId,
-    TransferOutcome,
+    Delivery, Direction, Recipient, RecipientResult, RecipientState, TransferChange, TransferEvent,
+    TransferId, TransferOutcome,
 };
 
 /// Every running Transfer together, for the notification that follows them.
@@ -172,6 +172,20 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                     running.insert(id, (direction, content, peer_of(&this, &recipients)));
                     None
                 }
+                // A link goes on for hours after a download: the first one is the
+                // news, so its end says nothing more.
+                TransferChange::Recipient {
+                    recipient: Recipient::Link,
+                    state: RecipientState::Done,
+                } if matches!(running.get(&id), Some((Direction::Send, ..))) => running
+                    .remove(&id)
+                    .map(|(_, content, _)| Notification::SendEnded {
+                        id,
+                        to: None,
+                        content,
+                        results: vec![Delivery::Served.into()],
+                        resend: false,
+                    }),
                 TransferChange::Finished { outcome } => {
                     let sender = senders.remove(&id);
                     running.remove(&id).and_then(|(direction, content, peer)| {
@@ -477,6 +491,47 @@ mod tests {
             ],
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_link_is_announced_on_its_first_download_only() {
+        let (platform, core) = start().await;
+        let link = |id: &str, change| {
+            let id = TransferId(id.into());
+            CoreEvent::Transfer(TransferEvent { id, change })
+        };
+        let shared = |id| {
+            let CoreEvent::Transfer(mut event) = started(id, Direction::Send) else {
+                unreachable!()
+            };
+            if let TransferChange::Started { recipients, .. } = &mut event.change {
+                *recipients = vec![Recipient::Link];
+            }
+            CoreEvent::Transfer(event)
+        };
+        let served = || TransferChange::Recipient {
+            recipient: Recipient::Link,
+            state: RecipientState::Done,
+        };
+        for event in [
+            shared("used"),
+            link("used", served()),
+            link("used", served()),
+            finished("used", TransferOutcome::Completed),
+            shared("unused"),
+            finished("unused", TransferOutcome::Expired),
+            CoreEvent::IncomingOffer(offer("after")),
+        ] {
+            core.inner.events.emit(event);
+        }
+        let used = Notification::SendEnded {
+            id: TransferId("used".into()),
+            to: None,
+            content: two_documents(),
+            results: vec![Delivery::Served.into()],
+            resend: false,
+        };
+        assert_shown(&platform, &[used, incoming("after")]).await;
     }
 
     #[tokio::test]

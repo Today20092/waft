@@ -1306,17 +1306,25 @@ export const flows: Flow[] = [
 			},
 			{
 				id: 'progress',
-				label: 'Someone is downloading',
+				label: 'Downloaded once, still shared (#585)',
 				screen: (
-					<ScreenShell title="Link" back action={S('Stop sharing', 'ghost')}>
+					<ScreenShell
+						title="Sending by link"
+						action={S('Stop sharing', 'ghost')}
+					>
 						<RecipientProgress
 							recipients={[
 								{
 									contact: { name: 'Someone with the link' },
-									value: 28,
-									status: 'via relay · 6 MB/s · ~3 min',
+									value: 100,
+									status: 'Download served',
+									tone: 'success',
 								},
 							]}
+						/>
+						<ShareLink
+							url={url}
+							note="The link still works: anyone with it can download until you stop sharing."
 						/>
 					</ScreenShell>
 				),
