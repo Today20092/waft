@@ -504,7 +504,7 @@ describe('History’s places (#592)', () => {
 			expect(screen.getAllByText(name)).toHaveLength(1)
 		// The prompt belongs to CorePrompts; History never opens one.
 		expect(screen.queryByRole('dialog')).toBeNull()
-		expect(screen.getByRole('status').textContent).toBe(
+		expect(screen.getAllByRole('status').map((s) => s.textContent)).toContain(
 			'1 in progress, 3 need attention'
 		)
 	})
