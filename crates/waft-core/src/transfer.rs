@@ -1477,10 +1477,13 @@ impl Inner {
                 None => unreachable!("links are handled above"),
                 Some((_, Carrier::Iroh(peer))) => {
                     // A Drop folder belongs to the one device it was set up with.
-                    let asked = self.outbox.unsure_of(content.delivery.as_deref());
                     let reach = match &recipient {
                         // That device may have it all already: no other is offered it.
-                        _ if asked.is_some() => Vec::new(),
+                        Recipient::Contact { id }
+                            if self.outbox.only_to(content.delivery.as_deref(), id) =>
+                        {
+                            Vec::new()
+                        }
                         Recipient::Contact { id } if content.drop_folder.is_none() => {
                             (self.contacts.get(id))
                                 .map(|c| self.person_reach(&c))

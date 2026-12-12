@@ -586,10 +586,14 @@ impl Outbox {
         *count = count.saturating_add(1);
     }
 
-    /// Whether `device` may have all of `delivery` already, or (`None`) is
-    /// known not to.
-    pub(crate) fn unsure(&self, delivery: Option<&str>, device: Option<ContactId>) {
-        let of = |e: &OutboxEntry| Some(e.delivery()) == delivery && e.unsure != device;
+    /// Whether `device` may have all of what `transfer`, a try of an entry,
+    /// brings, or (`None`) is known not to.
+    pub(crate) fn unsure(&self, transfer: &TransferId, device: Option<ContactId>) {
+        // By the try, not its delivery: a send to several shares that (#590).
+        let of = |e: &OutboxEntry| {
+            e.unsure != device
+                && matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer)
+        };
         if !lock(&self.entries).iter().any(of) {
             return;
         }
@@ -601,10 +605,10 @@ impl Outbox {
         });
     }
 
-    pub(crate) fn unsure_of(&self, delivery: Option<&str>) -> Option<ContactId> {
+    /// Whether `device` alone is to be offered `delivery`.
+    pub(crate) fn only_to(&self, delivery: Option<&str>, device: &ContactId) -> bool {
         (lock(&self.entries).iter())
-            .find(|e| Some(e.delivery()) == delivery)
-            .and_then(|e| e.unsure.clone())
+            .any(|e| Some(e.delivery()) == delivery && e.unsure.as_ref() == Some(device))
     }
 
     /// Whether `id`'s contact can't be reached from here although it may show
@@ -2760,6 +2764,32 @@ mod tests {
         assert_eq!(outbox.list()[0].state, OutboxState::Stale);
         outbox.keep(&entry.id).unwrap();
         assert!(Outbox::sendable(&outbox.list()[0]));
+    }
+
+    /// A send to two people is one delivery in two entries: not knowing
+    /// whether Romeo's tablet has it says nothing about Julia (#590).
+    #[test]
+    fn being_unsure_of_one_person_never_moves_anothers_send() {
+        let storage = Arc::new(MemoryStorage::default());
+        let load = || Outbox::load(storage.clone(), EventBus::new(), no_folders(), no_history());
+        let c = |id: &str| ContactId(id.into());
+        let outbox = load();
+        let queue = |to: &str| {
+            let delivery = Some("d".to_owned());
+            (outbox.enqueue_again(c(to), vec![item()], None, delivery)).unwrap()
+        };
+        let (romeo, julia) = (queue("romeo"), queue("julia"));
+        for (entry, t) in [(&romeo, "1"), (&julia, "2")] {
+            let transfer = TransferId(t.into());
+            outbox.set_state(&entry.id, OutboxState::Delivering { transfer });
+        }
+        outbox.unsure(&TransferId("1".into()), Some(c("tablet")));
+        // Kept over a restart, which ends the tries.
+        let outbox = load();
+        assert_eq!(outbox.get(&romeo.id).unwrap().unsure, Some(c("tablet")));
+        assert_eq!(outbox.get(&julia.id).unwrap().unsure, None);
+        assert!(outbox.only_to(Some("d"), &c("tablet")));
+        assert!(!outbox.only_to(Some("d"), &c("julia")));
     }
 
     #[test]

@@ -196,7 +196,7 @@ impl Inner {
         match answer {
             Reply::Accepted => {
                 // It asked its person or took it: it doesn't have it already.
-                self.outbox.unsure(content.delivery.as_deref(), None);
+                self.outbox.unsure(id, None);
                 self.node.guests.refresh(content.root, peer);
             }
             Reply::Refused => return Ok(End::Declined),
@@ -224,8 +224,7 @@ impl Inner {
             match reply.map_err(|e| match all_there {
                 true => {
                     let device = ContactId(peer.to_string());
-                    self.outbox
-                        .unsure(content.delivery.as_deref(), Some(device));
+                    self.outbox.unsure(id, Some(device));
                     End::Failed(CoreError::Unconfirmed)
                 }
                 // Gone partway, without a word: the Outbox tries again, and their device
