@@ -622,9 +622,14 @@ impl Outbox {
     /// The queued entries a holder may take (ADR 0013): for a Contact that
     /// takes sealed sends and isn't blocked, while it is offline or, after
     /// the usual misses, out of reach from here (#162).
-    pub(crate) fn holdable(&self, contacts: &[Contact]) -> Vec<OutboxEntry> {
-        self.list()
-            .into_iter()
+    /// Picked from `entries`, the list the caller acts on: one queued since
+    /// would be marked as on its way to a holder and never go.
+    pub(crate) fn holdable(
+        &self,
+        entries: &[OutboxEntry],
+        contacts: &[Contact],
+    ) -> Vec<OutboxEntry> {
+        (entries.iter())
             .filter(|e| {
                 e.state == OutboxState::Queued
                     && e.unsure.is_none()
@@ -635,6 +640,7 @@ impl Outbox {
                             && (!c.online || self.unreachable(&e.id))
                     })
             })
+            .cloned()
             .collect()
     }
 
@@ -1959,7 +1965,7 @@ pub(crate) async fn run_delivery(inner: Weak<Inner>, retry_tick: Duration, hold_
         let contacts = this.contacts.list();
         let can_wake = this.platform.can_wake();
         let mine: Vec<ContactId> = this.my_holders().into_iter().map(|c| c.id).collect();
-        let holdable = (this.outbox.holdable(&contacts).into_iter())
+        let holdable = (this.outbox.holdable(&entries, &contacts).into_iter())
             .map(|e| {
                 let handed = lock(&this.outbox.hand_now).contains(&e.id);
                 let to = contacts.iter().find(|c| c.id == e.contact);
@@ -2412,7 +2418,7 @@ mod tests {
             outbox.enqueue(c.id.clone(), vec![item()], None).unwrap();
         }
         let held = || -> Vec<String> {
-            let entries = outbox.holdable(&contacts).into_iter();
+            let entries = outbox.holdable(&outbox.list(), &contacts).into_iter();
             entries.map(|e| e.contact.0).collect()
         };
         assert_eq!(held(), ["away"]);
