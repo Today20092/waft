@@ -61,15 +61,15 @@
 	},
 	"wasm.br": {
 		"unit": "bytes",
-		"baseline": 1659085,
-		"budget": 1742040,
-		"note": "1.0 core hardening (#483-#486): DoS caps, durable saves, receive leases, retried My devices messages (CI transfer job, 1620.2 KB)"
+		"baseline": 1729853,
+		"budget": 1902839,
+		"note": "Transfer reliability (#583): results per recipient, delivery ids and Check delivery (#584, #585, #589)"
 	},
 	"wasm.raw": {
 		"unit": "bytes",
-		"baseline": 9846272,
-		"budget": 10338586,
-		"note": "1.0 core hardening (#483-#486): DoS caps, durable saves, receive leases, retried My devices messages (CI transfer job, 9615.5 KB)"
+		"baseline": 10414506,
+		"budget": 11455957,
+		"note": "Transfer reliability (#583): results per recipient, delivery ids and Check delivery (#584, #585, #589)"
 	},
 	"web.css": {
 		"unit": "bytes",
