@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { ContactFace } from '@/components/sections/ContactFace'
-import { HandButton } from '@/components/sections/HandToHolder'
+import { HandButton, handHint } from '@/components/sections/HandToHolder'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import {
@@ -25,19 +25,11 @@ import {
 } from '@/core'
 import { waitingSends } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
+import { HOLD_SENDS, markAnswered, wasAnswered } from '@/lib/answered'
 import { toFace } from '@/lib/format'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
 import { type OutboxRow, outboxRow } from '@/lib/send-lifecycle'
 import { cn } from '@/lib/utils'
-
-const SUGGESTED = 'waft.holdingSuggested'
-const suggested = () => {
-	try {
-		return localStorage.getItem(SUGGESTED) === '1'
-	} catch {
-		return false
-	}
-}
 
 const toneText = {
 	muted: 'text-muted-foreground',
@@ -61,7 +53,7 @@ export function WaitingToSend() {
 	const settings = useSettings().data
 	const navigate = useNavigate()
 	const { hash } = useLocation()
-	const [dismissed, setDismissed] = useState(suggested)
+	const [dismissed, setDismissed] = useState(() => wasAnswered(HOLD_SENDS))
 	// Opened from /outbox: bring the section into view once it first appears.
 	const scrollHere = useCallback(
 		(el: HTMLElement | null) => {
@@ -85,9 +77,7 @@ export function WaitingToSend() {
 		sends.some((s) => s.state.kind === 'queued')
 	const hideSuggestion = () => {
 		setDismissed(true)
-		try {
-			localStorage.setItem(SUGGESTED, '1')
-		} catch {}
+		markAnswered(HOLD_SENDS)
 	}
 
 	const deviceOf = (send: OutboxEntry) =>
@@ -102,6 +92,12 @@ export function WaitingToSend() {
 		reach > 1
 			? { ...toFace(d), device: t('devices.count', { count: reach }) }
 			: toFace(d)
+
+	// One tap for every send an idle desktop of mine could take (#571).
+	const [turnOnFailed, setTurnOnFailed] = useState('')
+	const takeable = sends.filter((s) => rowOf(s).turnOn)
+	const idle = takeable[0] && rowOf(takeable[0]).turnOn
+	const takeableFor = [...new Set(takeable.map((s) => deviceOf(s)?.name ?? ''))]
 
 	const open = sends.find((s) => s.id === openId)
 	const openRow = open && rowOf(open)
@@ -193,11 +189,28 @@ export function WaitingToSend() {
 								{t('outboxScreen.suggestOpen')}
 							</Button>
 							<Button size="sm" variant="ghost" onClick={hideSuggestion}>
-								{t('devices.decline')}
+								{t('setup.later')}
 							</Button>
 						</div>
 					</div>
 				</StatusNotice>
+			)}
+			{idle && (
+				<div className="flex flex-col items-start gap-2 rounded-3xl bg-muted/60 p-4">
+					<p
+						role={turnOnFailed ? 'alert' : undefined}
+						className="m-0 text-muted-foreground text-sm"
+					>
+						{turnOnFailed || handHint(idle, takeableFor, t, true)}
+					</p>
+					<HandButton
+						holder={idle}
+						sends={takeable.map((s) => ({ kind: 'queued', id: s.id }))}
+						names={takeableFor}
+						turnOn
+						onTurnOnFailed={setTurnOnFailed}
+					/>
+				</div>
 			)}
 			<ul className="flex flex-col gap-3">
 				{sends.map((send) => {

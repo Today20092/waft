@@ -187,6 +187,10 @@ pub struct Contact {
     #[serde(default)]
     #[specta(skip)]
     pub holds_now: bool,
+    /// A desktop that could hold sends, whether it does or not: one of my own
+    /// can be told to start (`Core::turn_on_holding`).
+    #[serde(default)]
+    pub can_hold: bool,
     /// The contact's Drop folders this device said yes to: their sends
     /// arrive unasked (#159). Blocking clears them; forgetting drops them.
     #[serde(default)]
@@ -271,6 +275,7 @@ impl Contact {
             holds: false,
             holds_for_contacts: false,
             holds_now: false,
+            can_hold: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,
@@ -540,6 +545,7 @@ impl Contacts {
             c.holds = profile.holds_mine;
             c.holds_for_contacts = profile.holds_contacts;
             c.holds_now = profile.holds_now;
+            c.can_hold = profile.can_hold;
             c.push_id = profile.push;
             c.receipts = profile.receipts;
             c.protocol = profile.protocol;
@@ -1178,6 +1184,7 @@ mod tests {
             holds: false,
             holds_for_contacts: false,
             holds_now: false,
+            can_hold: false,
             accepted_drop_folders: Vec::new(),
             save_dir: None,
             push_id: None,

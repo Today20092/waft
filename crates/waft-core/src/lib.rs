@@ -648,6 +648,30 @@ impl Core {
         }
     }
 
+    /// Makes my online desktop `device` hold sends for my devices from now on
+    /// (ADR 0013), as if its _My devices_ switch was turned on there. Once this
+    /// returns, [`Core::hand_to_holder`] can give it sends.
+    pub async fn turn_on_holding(&self, device: &ContactId) -> Result<()> {
+        let contact = self.inner.usable_contact(device)?;
+        let reply = (self.inner)
+            .call_contact(device, &wire::Request::TurnOnHolding)
+            .await?;
+        let name = &contact.name;
+        match reply {
+            // Its new profile is on the way; the next hand-off needn't wait for it.
+            wire::Reply::Done => self.inner.contacts.update(device, |c| c.holds = true),
+            wire::Reply::Failed { reason } => Err(CoreError::invalid(format!(
+                "{name} couldn't turn on holding: {reason}"
+            ))),
+            wire::Reply::Unsupported => Err(CoreError::invalid(format!(
+                "{name} runs an older Waft that can't be told to hold sends"
+            ))),
+            _ => Err(CoreError::invalid(format!(
+                "{name} didn't turn on holding: it's not one of your devices"
+            ))),
+        }
+    }
+
     /// Keeps a stale entry waiting another 7 days.
     pub fn keep_outbox(&self, id: &OutboxId) -> Result<()> {
         let _rt = self.rt();
@@ -879,6 +903,7 @@ impl Inner {
             holds_mine: holder && settings.hold_for_my_devices,
             holds_contacts: holder && settings.hold_for_contacts,
             holds_now: holder && settings.hold_for_my_devices && settings.hold_right_away,
+            can_hold: holder,
             push: None,
             receipts: self.signs_receipts(),
             protocol: self.protocol(),

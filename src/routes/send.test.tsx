@@ -17,6 +17,9 @@ vi.mock('@/lib/platform', async (original) => ({
 }))
 
 // Window drag-and-drop needs a real webview.
+vi.mock('@/components/sections/OpenAtLoginCard', () => ({
+	OpenAtLoginCard: () => null,
+}))
 vi.mock('@/hooks/useFileDrop', () => ({ useFileDrop: () => false }))
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))

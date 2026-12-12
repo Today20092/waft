@@ -10,6 +10,7 @@ import {
 	AcceptedDropFolders,
 	DropFolderSection,
 } from '@/components/sections/DropFolderSection'
+import { HoldSends } from '@/components/sections/HoldSends'
 import { type Setting, SettingsList } from '@/components/sections/SettingsList'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
@@ -152,6 +153,7 @@ export function ContactsPage({
 						{t('contacts.emptyBody')}
 					</p>
 				</section>
+				<HoldSends />
 				{sheet}
 			</ScreenShell>
 		)
@@ -206,6 +208,7 @@ export function ContactsPage({
 				empty={t('contacts.myDevicesEmpty')}
 				rows={mine.map((d) => row(d))}
 			/>
+			<HoldSends offer />
 			<ContactList
 				label={t('contacts.people')}
 				action={

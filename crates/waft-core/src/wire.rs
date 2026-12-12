@@ -60,6 +60,10 @@ pub(crate) struct Profile {
     /// device at once, without first waiting for a wake (ADR 0013).
     #[serde(default, skip_serializing_if = "is_false")]
     pub holds_now: bool,
+    /// A desktop that could hold sends, holding or not, and takes
+    /// [`Request::TurnOnHolding`] from its owner's devices. Older ones send none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_hold: bool,
     /// The push ID that wakes this device when it's closed (ADR 0016). Only
     /// Contacts get it: `Inner::profile` leaves it out, `contact_profile` adds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +103,8 @@ struct UncheckedProfile {
     #[serde(default)]
     holds_now: bool,
     #[serde(default)]
+    can_hold: bool,
+    #[serde(default)]
     push: Option<String>,
     #[serde(default)]
     receipts: bool,
@@ -123,6 +129,7 @@ impl From<UncheckedProfile> for Profile {
             holds_mine: raw.holds_mine,
             holds_contacts: raw.holds_contacts,
             holds_now: raw.holds_now,
+            can_hold: raw.can_hold,
             push: raw.push.filter(|p| valid_push_id(p)),
             receipts: raw.receipts,
             protocol: raw.protocol,
@@ -190,6 +197,10 @@ pub(crate) enum Request {
     /// `Accepted`; the holder then pulls the ciphertext and answers `Done` or
     /// `Failed`.
     Hold(HoldMsg),
+    /// "Hold sends for our devices from now on" (ADR 0013), from another of My
+    /// devices to a desktop whose profile says `can_hold`. Answered with
+    /// `Done`, `Refused` (not a member) or `Failed` (it can't hold now).
+    TurnOnHolding,
     /// The sender cancelled a send held here. Answered with `Done`.
     HoldCancel { root: String, for_device: String },
     /// The sender's direct offer ended without the send: a standby copy held
@@ -599,6 +610,7 @@ mod tests {
                 holds_mine: false,
                 holds_contacts: false,
                 holds_now: false,
+                can_hold: false,
                 push: None,
                 receipts: false,
                 protocol: 0,

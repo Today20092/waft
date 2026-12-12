@@ -21,6 +21,7 @@ async function openPeople(contacts: ReturnType<typeof contact>[]) {
 		onEvent: () => () => {},
 		getSettings: async () => ({ theme: 'system', accent: 'periwinkle' }),
 		listContacts: async () => contacts,
+		holding: async () => ({ available: false, items: [] }),
 		myDevice: async () => ({ id: 'me', name: 'My laptop' }),
 	} as unknown as WaftClient
 	const onOpenMap = vi.fn()

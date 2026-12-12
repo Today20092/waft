@@ -30,6 +30,7 @@ import { FaceRow } from '@/components/sections/FaceRow'
 import { FaceStudio } from '@/components/sections/FaceStudio'
 import { HistoryList } from '@/components/sections/HistoryList'
 import { HoldingForOthers } from '@/components/sections/HoldingForOthers'
+import { HoldSends } from '@/components/sections/HoldSends'
 import {
 	DeclinedOffer,
 	IncomingRequestDetails,
@@ -98,6 +99,7 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	seals: true,
 	holds: false,
 	holdsForContacts: false,
+	canHold: false,
 	protocol: 1,
 	appVersion: null,
 	online: true,
@@ -313,6 +315,7 @@ const holdingClient = {
 	listOutbox: async () => waitingSample.slice(1, 3),
 	getSettings: async () => ({
 		holdForMyDevices: true,
+		holdTurnedOnBy: 'Pixel 8',
 		holdForContacts: true,
 		holdRightAway: false,
 		holdLimitBytes: 10 * GB,
@@ -326,6 +329,18 @@ const holdingClient = {
 	}),
 	patchSettings: async () => ({}),
 	dropHeld: async () => {},
+} as unknown as WaftClient
+/** A desktop with linked devices where nothing holds yet (#570). */
+const idleHoldingClient = {
+	...holdingClient,
+	listContacts: async () => sampleDevices,
+	holding: async () => ({ ...holdingSample, items: [], usedBytes: 0 }),
+	getSettings: async () => ({
+		holdForMyDevices: false,
+		holdForContacts: false,
+		holdTurnedOnBy: null,
+		holdLimitBytes: 10 * GB,
+	}),
 } as unknown as WaftClient
 
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
@@ -860,6 +875,33 @@ export const flows: Flow[] = [
 						}
 					>
 						<RecipientProgress source={source} recipients={handRows} />
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'turn-on-at-desktop',
+				label: 'Phone: my desktop could hold it (#571)',
+				screen: (
+					<ScreenShell
+						title="Sending"
+						back
+						action={
+							<div className="flex flex-col gap-2">
+								<p className="m-0 text-center text-muted-foreground text-xs">
+									Office PC can keep this and deliver it when Sara’s online. It
+									will hold your later sends too.
+								</p>
+								<div className="flex gap-2 *:flex-1 *:rounded-full">
+									{S('Send more', 'outline')}
+									{P('Let Office PC hold it')}
+								</div>
+							</div>
+						}
+					>
+						<RecipientProgress
+							source={source}
+							recipients={handRows.slice(1, 2)}
+						/>
 					</ScreenShell>
 				),
 			},
@@ -2805,7 +2847,8 @@ export const flows: Flow[] = [
 		],
 		counts: {
 			today: 'People → Map → scroll to the bottom.',
-			proposed: 'In History, with a count on its tab; Settings → Hold sends.',
+			proposed:
+				'On People; in History, with a count on its tab; Settings → Hold sends.',
 		},
 		gaps: [],
 		states: [
@@ -2885,6 +2928,28 @@ export const flows: Flow[] = [
 				screen: (
 					<CoreProvider client={holdingClient}>
 						<DevicesPage />
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'people-offer',
+				label: 'People, asked once (desktop)',
+				screen: (
+					<CoreProvider client={idleHoldingClient}>
+						<ScreenShell title="People" nav="contacts">
+							<HoldSends offer />
+						</ScreenShell>
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'people-row',
+				label: 'People, afterwards (desktop)',
+				screen: (
+					<CoreProvider client={holdingClient}>
+						<ScreenShell title="People" nav="contacts">
+							<HoldSends />
+						</ScreenShell>
 					</CoreProvider>
 				),
 			},

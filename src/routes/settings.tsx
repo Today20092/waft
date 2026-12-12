@@ -1,5 +1,5 @@
 import { CaretRightIcon, CheckIcon } from '@phosphor-icons/react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
@@ -35,6 +35,7 @@ import {
 	useSettings,
 	useUpdate,
 } from '@/core'
+import { useOpenAtLogin } from '@/hooks/useOpenAtLogin'
 import { useTranslation } from '@/i18n'
 import { ACCENTS } from '@/lib/accent'
 import { folderLabel } from '@/lib/format'
@@ -209,44 +210,17 @@ function UpdateRow({
 	)
 }
 
-/**
- * Open at login, desktop only. The OS holds the value, so it is read on open
- * and the switch shows whatever the OS reports after a change.
- */
-function useOpenAtLogin(): Setting | null {
+/** Open at login as a switch; nothing where there is no such switch. */
+function useOpenAtLoginSetting(): Setting | null {
 	const { t } = useTranslation()
-	const client = useClient()
-	const [on, setOn] = useState<boolean | null>(null)
-
-	useEffect(() => {
-		if (!IS_TAURI || IS_MOBILE) return
-		let current = true
-		client.openAtLogin().then(
-			(value) => current && setOn(value),
-			() => {}
-		)
-		return () => {
-			current = false
-		}
-	}, [client])
-
+	const { on, set } = useOpenAtLogin()
 	if (on === null) return null
 	return {
 		kind: 'toggle',
 		label: t('settingsScreen.openAtLogin'),
 		description: t('settingsScreen.openAtLoginHint'),
 		on,
-		onChange: (next) => {
-			setOn(next)
-			client.setOpenAtLogin(next).then(setOn, (e) => {
-				setOn(!next)
-				toastManager.add({
-					title: t('contacts.failed'),
-					description: errorMessage(e),
-					type: 'error',
-				})
-			})
-		},
+		onChange: set,
 	}
 }
 
@@ -463,7 +437,7 @@ export function SettingsPage() {
 	const { permissions, ask: askPermission } = usePermissions()
 	const holding = useHolding()
 	const navigate = useNavigate()
-	const openAtLogin = useOpenAtLogin()
+	const openAtLogin = useOpenAtLoginSetting()
 	const openFeedback = useFeedback()
 	const [seeingUsage, setSeeingUsage] = useState(false)
 	const [offline, setOffline] = useState(false)

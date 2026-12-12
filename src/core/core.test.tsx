@@ -27,6 +27,7 @@ const settings: Settings = {
 	face: null,
 	usageCounts: null,
 	holdForMyDevices: false,
+	holdTurnedOnBy: null,
 	holdForContacts: false,
 	holdRightAway: false,
 	holdLimitBytes: 10 * 2 ** 30,

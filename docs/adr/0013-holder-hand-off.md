@@ -133,3 +133,16 @@ Consequences:
 
 - A copy costs one more upload, from the first holder, and room on the second, for every send to a group with two holders online at different times.
 - A holder that comes online before the copying holder's next tick waits up to a minute for its copy.
+
+## Addendum: turning holding on from another of my devices (2026-12-11)
+
+Someone who mostly sends from their phone never sees their desktop's holding switch, so their sends wait on the phone although the desktop could keep them (#571).
+
+- **`Request::TurnOnHolding`**, from one of My devices to a desktop: it turns on _My devices_ holding there, as its own switch would. Holding for contacts, _Take sends right away_ and the storage limit stay as they are. Answered with `Done`, `Refused` (the sender isn't in the group) or `Failed` with the reason (it can't hold now).
+- **The tap on the other device is the consent.** The desktop doesn't ask. It remembers which device did it (`Settings.hold_turned_on_by`) and shows the name beside its holding state, until the switch is changed there.
+- **Who can be asked:** a desktop that could hold says `can_hold` in its profile, holding or not. Older versions say nothing, so they are never offered.
+- **Only online.** The request is never queued: the phone offers it while the desktop is connected and none of My devices holds. It then hands over the waiting sends with the existing `Core::hand_to_holder`, and later sends follow the existing rules.
+
+Consequences:
+
+- Any device in the group can make a desktop of the group use disk space, up to its storage limit. That is the trust My devices already have: they share contacts and blocks (ADR 0017).
