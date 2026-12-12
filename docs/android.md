@@ -60,6 +60,8 @@ Play Console: each type needs a declaration under App content → Foreground ser
 
 An offer's notification has Accept and Decline (`src-tauri/src/notifications.rs`). Decline holds for 5 s in the core: the same notification (one id per offer) turns into "Declined" with an Undo button, Undo brings the offer back, and when the window ends the sender is told and the notification goes. The shell skips notifications while Waft is in front, so test with Waft in the background: send from a second device, Decline from the shade, Undo, then Accept; the transfer must complete and the sender must never show Declined. **Not yet checked on a phone** (#222), including whether Android brings Waft forward on a button tap, which would hide the "Declined" notification behind the in-app sheet.
 
+On a locked screen set to hide sensitive content, a core notification shows its title alone (who and what: "Photo received from Laptop"), never the file names in its body. The notification plugin can't set a lock-screen version, so `WaftPlugin.showTitlesWhenLocked` adds one right after the plugin posts (#550). Keep file names and a stranger's own name out of titles. **Not yet checked on a phone.**
+
 ## Push wake-up
 
 With Wake by push on and Google Play services present, the service runs only during transfers and for two minutes after a push wake (ADR 0016). `WakeService.kt` receives the wake: with the core running it calls `nativeWake` (redial Contacts, hold the service); without it, it shows a plain "Something is waiting for you" notification. `app/google-services.json` (public client IDs of the `waft-play-publisher` Firebase project) configures Firebase Messaging.
