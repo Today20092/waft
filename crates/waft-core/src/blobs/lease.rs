@@ -230,7 +230,7 @@ impl Drop for Lease {
 }
 
 /// Removes entries now, whatever tags protect them.
-async fn delete(blobs: &Blobs, hashes: Vec<Hash>) {
+pub(super) async fn delete(blobs: &Blobs, hashes: Vec<Hash>) {
     let options = iroh_blobs::api::proto::BlobDeleteRequest {
         hashes,
         force: true,

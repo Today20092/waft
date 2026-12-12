@@ -190,6 +190,33 @@ impl Blobs {
         self.0.inbox_leases.retiring(&self.0.inbox)
     }
 
+    /// Reads `hashes` in the inbox back whole and lets go of those whose bytes
+    /// are not what was sent: the disk may have changed what an earlier try
+    /// stored, which the store takes on trust (#590). Whether all were sound.
+    pub(crate) async fn drop_damaged(&self, hashes: Vec<Hash>) -> bool {
+        use iroh_blobs::protocol::ChunkRanges;
+        use n0_future::StreamExt;
+        let mut damaged = Vec::new();
+        for hash in hashes {
+            let mut read = (self.inbox().blobs())
+                .export_bao(hash, ChunkRanges::all())
+                .stream();
+            let mut whole = true;
+            while let Some(item) = read.next().await {
+                whole &= !matches!(item, bao_tree::io::mixed::EncodedItem::Error(_));
+            }
+            if !whole {
+                damaged.push(hash);
+            }
+        }
+        let sound = damaged.is_empty();
+        if !sound {
+            log::warn!("{} kept files were damaged; fetching again", damaged.len());
+            lease::delete(self.inbox(), damaged).await;
+        }
+        sound
+    }
+
     /// A download of `root` into the inbox, to keep through restarts.
     pub(crate) fn partial(&self, root: Hash) -> Partial {
         Partial::new(&self.0.inbox, root)

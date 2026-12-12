@@ -265,6 +265,12 @@ impl FileSink for TreeSink {
         Box::pin(async { Ok(()) })
     }
 
+    fn written(&self) -> BoxFuture<Result<Box<dyn std::io::Read + Send>>> {
+        let part = self.open.lock().unwrap().as_ref().unwrap().1.clone();
+        let file = std::fs::File::open(part).map_err(CoreError::storage);
+        Box::pin(async move { Ok(Box::new(file?) as _) })
+    }
+
     fn discard(&self, kept: String) -> BoxFuture<Result<()>> {
         let _ = std::fs::remove_file(kept);
         Box::pin(async { Ok(()) })
@@ -4700,6 +4706,67 @@ async fn a_cut_off_download_resumes_when_sent_again() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
+}
+
+/// Changes one byte in the middle of the file at `path`, keeping its ends.
+/// Returns how long it is.
+fn damage(path: &std::path::Path) -> u64 {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut bytes = std::fs::read(path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(middle as u64)).unwrap();
+    file.write_all(&bytes[middle..=middle]).unwrap();
+    bytes.len() as u64
+}
+
+/// A byte of the kept part changed on disk while the transfer was cut off,
+/// its first and last 64 KiB intact: the resumed file still arrives as sent,
+/// on a desktop and in an Android folder, one copy of it (#590).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_part_never_reaches_the_folder() {
+    for tree in [false, true] {
+        let (mut a, mut b) = paired().await;
+        a.accept_from(&b.id());
+        let item = b.big_file("resume.bin", 64);
+        let sent = if tree {
+            save_to_tree(&a, "content://tree/Waft");
+            cut_off_send(&mut a, &mut b, vec![item.clone()]).await
+        } else {
+            (a.core.inner.cut_download).store(true, std::sync::atomic::Ordering::SeqCst);
+            let to = Recipient::Contact { id: a.id() };
+            let sent = b.core.send_one(vec![item.clone()], to).await.unwrap();
+            let got = a.incoming().await;
+            assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+            b.finished(&sent).await;
+            a = a.restart().await;
+            sent
+        };
+        let part = if tree {
+            a.platform.downloads.path().join("resume.bin.part")
+        } else {
+            let ItemSource::Path { path } = &item.source else {
+                unreachable!()
+            };
+            let hash = iroh_blobs::Hash::new(std::fs::read(path).unwrap());
+            (a.data_dir().join("inbox/data")).join(format!("{}.data", hash.to_hex()))
+        };
+        assert!(
+            damage(&part) > 2 * 64 * 1024 + 2,
+            "a part big enough to hide it"
+        );
+
+        let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+        let got = a.incoming().await;
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+        assert!(a.downloaded_matches("resume.bin", &item), "tree {tree}");
+        assert_eq!(saved_names(&a), ["resume.bin"]);
+
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
 }
 
 /// Receives into an Android-like picked folder at `folder` from now on.
