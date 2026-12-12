@@ -204,6 +204,41 @@ describe('History rows', () => {
 		expect(sheet.textContent).toMatch(/hasn’t confirmed it/)
 	})
 
+	it('checks an unconfirmed delivery before it offers Send again (#589)', async () => {
+		const answers = ['saving', 'unsupported']
+		const checkDelivery = vi.fn(async () => answers.shift())
+		await showing(
+			[
+				row('lost', { kind: 'failed', error: { kind: 'unconfirmed' } }, null, {
+					missed: [sam],
+					results: { 'contact:sam': { delivery: 'unconfirmed', items: null } },
+					sources: [
+						{
+							name: 'lost.txt',
+							size: 1,
+							source: { kind: 'path', path: 'lost.txt' },
+						},
+					] as HistoryEntry['sources'],
+				}),
+			],
+			{ checkDelivery } as never
+		)
+		const check = () =>
+			fireEvent.click(
+				screen.getByRole('button', { name: 'Check delivery with Sam' })
+			)
+		check()
+		expect(checkDelivery).toHaveBeenCalledWith('lost', sam)
+		await act(async () => {})
+		// Still saving: ask again later, don't send.
+		expect(status('lost.txt')).toMatch(/still saving it/)
+		check()
+		expect(
+			await screen.findByRole('button', { name: 'Send again to Sam' })
+		).toBeTruthy()
+		expect(status('lost.txt')).toMatch(/can't answer.*second copy/)
+	})
+
 	it("sends again to the core's default, named on the row", async () => {
 		const resend = vi.fn(async () => ({
 			transfer: 't2',

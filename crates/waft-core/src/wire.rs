@@ -35,11 +35,13 @@ const READ_STEP: usize = 16 * 1024;
 /// feature is there before using it. 0 is v0.10.0 and older, which send none:
 /// their features read from the profile's flags instead. 1 adds signed
 /// receipts (#321) and holder-to-holder copies (#322), 2 a face per device
-/// ([`FACES_PROTOCOL`]).
-pub(crate) const PROTOCOL_VERSION: u16 = 2;
+/// ([`FACES_PROTOCOL`]), 3 the answer to "did it arrive?" ([`DELIVERY_PROTOCOL`]).
+pub(crate) const PROTOCOL_VERSION: u16 = 3;
 /// From this level a member of My devices keeps each device's own face (ADR
 /// 0017); one below it can't take a face picked on another device.
 pub(crate) const FACES_PROTOCOL: u16 = 2;
+/// From this level a receiver answers [`Request::Delivery`] (#589).
+pub(crate) const DELIVERY_PROTOCOL: u16 = 3;
 
 /// What a device tells others about itself. Cleaned when received: the name
 /// loses hidden characters and length, a photo that isn't a small PNG, JPEG or
@@ -182,6 +184,14 @@ pub(crate) enum Request {
     /// Files waiting to be fetched over iroh-blobs. Answered with `Accepted` or
     /// `Refused`, then `Progress`… and `Done` or `Failed`.
     Offer(OfferMsg),
+    /// "How did this direct send end at your side?", asked when its last reply
+    /// was lost (#589). Answered with that reply, `Done` or `Failed`, or with
+    /// `Unrecorded`. Only the device that sent it hears anything.
+    Delivery {
+        /// [`OfferMsg::delivery`], or its `transfer` when it had none.
+        id: String,
+        root: String,
+    },
     /// "This is my device" (ADR 0011). Answered with `MyDeviceAnswer`:
     /// confirmed when the receiver asked too, or already counts the sender in.
     MyDeviceAsk,
@@ -373,6 +383,11 @@ pub(crate) struct OfferMsg {
     /// holders leave it out, so they never get one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub receipt: bool,
+    /// The delivery this is another attempt at, named by the first one's id
+    /// (#589): a receiver that has it answers `Done` and asks nothing. `None`
+    /// on a first attempt, which `transfer` names. Older peers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
 
 /// Which Drop folder a send comes from: its stable id and its name, shown in
@@ -409,7 +424,7 @@ impl From<UncheckedDropTag> for DropTag {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum Reply {
     Hello(Profile),
     Refused,
@@ -445,6 +460,10 @@ pub(crate) enum Reply {
     },
     MyDeviceAnswer {
         confirmed: bool,
+    },
+    /// To [`Request::Delivery`]: no end is kept for it, or it is still `saving`.
+    Unrecorded {
+        saving: bool,
     },
     /// The request link an offer named no longer works (#140). Sent only to
     /// an offer that named one, so older senders never see it.
@@ -692,6 +711,7 @@ mod tests {
             request: None,
             person: true,
             receipt: false,
+            delivery: None,
         };
         let sent = serde_json::to_string(&offer).unwrap();
         // OfferMsg as it was before #159.

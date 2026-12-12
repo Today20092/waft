@@ -5,6 +5,7 @@ import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import type { Contact } from '@/core/types'
+import { PROTOCOL_VERSION } from '@/lib/format'
 import { ContactDetailPage, ContactsPage } from './contacts'
 
 const contact = (id: string, name: string, kind: 'myDevice' | 'person') => ({
@@ -77,8 +78,7 @@ afterEach(cleanup)
 
 // #446: an own device on an older Waft gets a calm hint to update it.
 describe('Older version hint', () => {
-	const update =
-		'Update Waft on it to use every feature, such as changing its face from here.'
+	const update = 'Update Waft on it to use every feature.'
 
 	it('names the version of an older device of mine', async () => {
 		await openDetail({ appVersion: '0.10.0' })
@@ -100,7 +100,7 @@ describe('Older version hint', () => {
 	})
 
 	it.each<[string, Partial<Contact>]>([
-		['an up-to-date device', { protocol: 2 }],
+		['an up-to-date device', { protocol: PROTOCOL_VERSION }],
 		['a device never seen', { lastSeenMs: null }],
 		['a person', { kind: 'person' }],
 	])('says nothing for %s', async (_, device) => {

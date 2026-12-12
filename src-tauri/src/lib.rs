@@ -29,11 +29,11 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
-    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, Diagnostics, Discoverability,
-    DropFolder, FileStorage, HandOver, HistoryEntry, Holding, InviteLink, MyDevice, NearbyDevice,
-    NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId, PendingDropFile, Questions,
-    ReceiveSink, Recipient, RequestLink, SendItem, Sent, Settings, SettingsPatch, TransferId,
-    TransferStatus, UsageReport,
+    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, DeliveryCheck, Diagnostics,
+    Discoverability, DropFolder, FileStorage, HandOver, HistoryEntry, Holding, InviteLink,
+    MyDevice, NearbyDevice, NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId,
+    PendingDropFile, Questions, ReceiveSink, Recipient, RequestLink, SendItem, Sent, Settings,
+    SettingsPatch, TransferId, TransferStatus, UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -351,6 +351,16 @@ async fn resend(core: CoreState<'_>, id: TransferId, to: Option<Vec<Recipient>>)
 
 #[tauri::command]
 #[specta::specta]
+async fn check_delivery(
+    core: CoreState<'_>,
+    id: TransferId,
+    to: Recipient,
+) -> Result<DeliveryCheck> {
+    core.check_delivery(&id, &to).await
+}
+
+#[tauri::command]
+#[specta::specta]
 fn list_history(core: CoreState<'_>) -> Vec<HistoryEntry> {
     core.history()
 }
@@ -582,6 +592,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             unsend_drop_file,
             accept_offer_into,
             resend,
+            check_delivery,
             pick_files,
             pick_folder,
             reveal_in_folder,

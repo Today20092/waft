@@ -38,6 +38,7 @@ import {
 	useTransfers,
 } from '@/core'
 import { waitingSends } from '@/hooks/useActivity'
+import { useDeliveryCheck } from '@/hooks/useDeliveryCheck'
 import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import { deliveryText, outcomeText, outcomeTone } from '@/i18n/outcome'
@@ -177,6 +178,19 @@ export function HistoryPage() {
 	const cancel = (id: string) => act(() => client.cancelTransfer(id))
 	const [resent, setResent] = useState<Record<string, Resent>>({})
 	const sender = useSenderContext()
+	const delivery = useDeliveryCheck()
+	/** Sent whole but never confirmed: worth asking before a second copy. */
+	const toCheck = (rec: HistoryRecord) =>
+		rec.direction === 'send'
+			? rec.recipients.flatMap((to) => {
+					const check = delivery.of(rec.id, to, rec.results[recipientKey(to)])
+					return check ? [{ to, ...check }] : []
+				})
+			: []
+	const checkAll = (rec: HistoryRecord) => {
+		for (const c of toCheck(rec))
+			if (!c.inconclusive) void delivery.check(rec.id, c.to)
+	}
 	const open = records?.find((r) => r.id === openId)
 	const canResend = !!open?.sources.length
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
@@ -286,7 +300,21 @@ export function HistoryPage() {
 						: next?.done
 							? `${percent(next.done, next.total)}%`
 							: t('sendScreen.asking')
-			} else if (missedBySomeone(rec)) entry.action = sendAgainAction
+			} else {
+				const checks = toCheck(rec)
+				if (checks.some((c) => !c.inconclusive))
+					entry.action = {
+						label: t('deliveryCheck.check'),
+						ariaLabel: t('deliveryCheck.checkWith', {
+							name: peerOf({ recipients: checks.map((c) => c.to) }, devices, t)
+								.name,
+						}),
+						onClick: () => checkAll(rec),
+					}
+				else if (missedBySomeone(rec)) entry.action = sendAgainAction
+				const note = checks.find((c) => c.note)?.note
+				if (note) entry.status = note
+			}
 			const text = rec.direction === 'receive' ? textOf(rec) : null
 			if (text && !entry.action)
 				entry.action = {
@@ -306,6 +334,9 @@ export function HistoryPage() {
 					{error}
 				</StatusNotice>
 			)}
+			<p role="status" className="sr-only">
+				{delivery.said}
+			</p>
 			{running.length > 0 && (
 				<section className="flex flex-col gap-3">
 					<h2 className="px-1 font-medium text-muted-foreground text-xs">
@@ -420,9 +451,31 @@ export function HistoryPage() {
 									{t('history.holderSays')}
 								</p>
 							)}
+							{toCheck(open).map(({ to, note }) => (
+								<DrawerPanel key={recipientKey(to)}>
+									<p className="text-muted-foreground text-sm">
+										{toCheck(open).length > 1 &&
+											`${peerOf({ recipients: [to] }, devices, t).name}: `}
+										{note ?? t('error.unconfirmed')}
+									</p>
+								</DrawerPanel>
+							))}
 							<DrawerFooter className="*:rounded-full">
+								{toCheck(open).some((c) => !c.inconclusive) && (
+									<Button size="lg" onClick={() => checkAll(open)}>
+										{t('deliveryCheck.check')}
+									</Button>
+								)}
 								{canResend && (
-									<Button size="lg" onClick={() => sendAgain(open)}>
+									<Button
+										size="lg"
+										variant={
+											toCheck(open).some((c) => !c.inconclusive)
+												? 'secondary'
+												: 'default'
+										}
+										onClick={() => sendAgain(open)}
+									>
 										{t('history.sendAgain')}
 									</Button>
 								)}

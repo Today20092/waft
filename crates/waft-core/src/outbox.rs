@@ -1240,6 +1240,7 @@ impl Inner {
         };
         content.drop_folder =
             (entry.drop_folder.as_deref()).and_then(|id| self.drop_folders.tag(id));
+        content.delivery = Some(entry.id.0.clone());
         let content = Arc::new(content);
         lock(cache).entry(entry.id.clone()).or_default().plain = Some(content.clone());
         Ok(content)

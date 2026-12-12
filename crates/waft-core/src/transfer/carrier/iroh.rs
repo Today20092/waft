@@ -121,6 +121,7 @@ impl Inner {
             },
             person: race.is_some(),
             receipt: false,
+            delivery: content.delivery.clone(),
         });
         // A link lost to a crossed dial under the offer carries it once more
         // on the link kept, instead of waiting in the Outbox (#493, #508, #511).
@@ -228,19 +229,7 @@ impl Inner {
                         total: content.total,
                     })
                 }
-                Reply::Done => return Ok(End::Done),
-                // They stopped it on purpose: a "no", which the Outbox doesn't retry.
-                Reply::Failed { reason, .. } if reason == RECEIVER_CANCELLED => {
-                    return Ok(End::Declined);
-                }
-                // Saved whole after all, if under another name.
-                Reply::Failed { items, .. } if all_saved(content.items.len(), &items) => {
-                    return Ok(End::Done);
-                }
-                Reply::Failed { items, .. } if items.iter().any(|i| i.saved) => {
-                    return Err(End::Partial(receiver_stopped(()), items));
-                }
-                other => return Err(receiver_stopped(other).into()),
+                last => return ended(last, content.items.len()),
             }
         }
     }
@@ -924,6 +913,21 @@ fn receiver_stopped<T>(_: T) -> CoreError {
     CoreError::network("the receiving device stopped")
 }
 
+/// What the receiver's last reply says of a send of `offered` items.
+pub(in crate::transfer) fn ended(last: Reply, offered: usize) -> Ended {
+    match last {
+        Reply::Done => Ok(End::Done),
+        // They stopped it on purpose: a "no", which the Outbox doesn't retry.
+        Reply::Failed { reason, .. } if reason == RECEIVER_CANCELLED => Ok(End::Declined),
+        // Saved whole after all, if under another name.
+        Reply::Failed { items, .. } if all_saved(offered, &items) => Ok(End::Done),
+        Reply::Failed { items, .. } if items.iter().any(|i| i.saved) => {
+            Err(End::Partial(receiver_stopped(()), items))
+        }
+        other => Err(receiver_stopped(other).into()),
+    }
+}
+
 /// Whether the receiver reports every one of `offered` items saved.
 fn all_saved(offered: usize, reports: &[ItemEnd]) -> bool {
     let tally = tally_items(offered as u32, &all(offered), reports);
@@ -1153,6 +1157,7 @@ impl Inner {
             person: false,
             // v0.10.0 holders (tests: `older`) ask for no receipt.
             receipt: self.signs_receipts(),
+            delivery: None,
         });
         wire::write(&mut send, &offer).await?;
         let answer = tokio::select! {

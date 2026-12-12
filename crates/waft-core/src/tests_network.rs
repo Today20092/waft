@@ -1519,6 +1519,7 @@ async fn raw_offer_stream(
         request: None,
         person: false,
         receipt: false,
+        delivery: None,
     });
     wire::write(&mut send, &offer).await.unwrap();
     (send, recv)
@@ -4591,6 +4592,139 @@ async fn a_lost_last_reply_leaves_the_delivery_unconfirmed() {
     a.core.shutdown().await;
     b.finished(&sent).await;
     assert_eq!(got_of(&b.core, &sent, &a_id), Delivery::Unconfirmed);
+    b.core.shutdown().await;
+}
+
+/// B's send to A, whose last reply is lost after `crash`: every byte is there.
+async fn unconfirmed_send(
+    a: &mut Device,
+    b: &mut Device,
+    crash: crate::transfer::CrashAfter,
+) -> TransferId {
+    a.accept_from(&b.id());
+    *crate::platform::lock(&a.core.inner.crash_after) = Some(crash);
+    let to = Recipient::Contact { id: a.id() };
+    let file = b.file("once.txt", b"only once");
+    let sent = b.core.send_one(vec![file], to).await.unwrap();
+    b.finished(&sent).await;
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
+    a.until(|core| !core.history().is_empty()).await;
+    *crate::platform::lock(&a.core.inner.crash_after) = None;
+    sent
+}
+
+fn saved_names(device: &Device) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(device.downloads_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The sender asks how a send with a lost last reply ended, after both
+/// devices restarted, and both then say the same (#589).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_confirmation_is_recovered_by_asking() {
+    let (mut a, mut b) = paired().await;
+    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    let a = a.restart().await;
+    let b = b.restart().await;
+    let to = Recipient::Contact { id: a.id() };
+    b.until(|core| contact_of(core, &a.id()).is_some_and(|c| c.online))
+        .await;
+
+    // Nobody else hears about it, and other content is another delivery.
+    let mut c = Device::start("Charlie").await;
+    pair(&mut c, &a).await;
+    let delivery = row_of(&b.core, &sent).delivery.unwrap();
+    let ask = |root: &str| wire::Request::Delivery {
+        id: delivery.id.clone(),
+        root: root.to_owned(),
+    };
+    let a_id = net::parse_id(&a.id().0).unwrap();
+    for (asker, root) in [(&c, delivery.root.as_str()), (&b, "anotherroot")] {
+        let reply = (asker.core.inner)
+            .call(a_id, crate::control::Dial::Standard, &ask(root))
+            .await
+            .unwrap();
+        assert!(
+            matches!(reply, wire::Reply::Unrecorded { saving: false }),
+            "{reply:?}"
+        );
+    }
+
+    for _ in 0..2 {
+        let checked = b.core.check_delivery(&sent, &to).await.unwrap();
+        assert_eq!(checked, DeliveryCheck::Settled);
+        let row = row_of(&b.core, &sent);
+        assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
+        assert_eq!(row.outcome, TransferOutcome::Completed);
+        assert!(row.missed.is_empty());
+    }
+    assert_eq!(a.core.history()[0].outcome, TransferOutcome::Completed);
+    assert_eq!(saved_names(&a), ["once.txt"]);
+    for device in [a, b, c] {
+        device.core.shutdown().await;
+    }
+}
+
+/// The receiver stopped between saving and keeping the end: nothing proves it
+/// arrived, so it stays unconfirmed and nothing is sent again by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_end_nobody_kept_stays_unconfirmed() {
+    let (mut a, mut b) = paired().await;
+    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Save).await;
+    let to = Recipient::Contact { id: a.id() };
+    let checked = b.core.check_delivery(&sent, &to).await.unwrap();
+    assert_eq!(checked, DeliveryCheck::Unknown);
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
+    assert!(b.core.outbox().is_empty());
+
+    // An older Waft can't be asked.
+    let a_id = a.id();
+    (b.core.inner.contacts)
+        .update(&a_id, |c| c.protocol = 2)
+        .unwrap();
+    let checked = b.core.check_delivery(&sent, &to).await.unwrap();
+    assert_eq!(checked, DeliveryCheck::Unsupported);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A retry is another attempt at the same delivery: a receiver that has it
+/// says so, asks nothing and saves nothing again. The same files sent anew
+/// are a new delivery.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_after_a_lost_confirmation_saves_one_copy() {
+    let (a, mut b) = paired().await;
+    let a_id = a.id();
+    a.accept_from(&b.id());
+    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
+    let item = b.file("once.txt", b"only once");
+    let entry = (b.core.inner.outbox)
+        .enqueue(a_id.clone(), vec![item.clone()], None)
+        .unwrap();
+    b.core.inner.outbox.wake.notify_one();
+    b.until(|core| {
+        (core.transfers().iter())
+            .any(|t| matches!(&t.outcome, Some(o) if *o != TransferOutcome::Completed))
+    })
+    .await;
+    // It comes back after the crash, so it is tried again at once.
+    let a = a.restart().await;
+    b.until(|core| core.outbox().iter().all(|e| e.id != entry.id))
+        .await;
+    let last = &b.core.history()[0];
+    assert_eq!(got_of(&b.core, &last.id, &a_id), Delivery::Delivered);
+    assert_eq!(a.core.history().len(), 1, "nothing was received twice");
+    assert_eq!(saved_names(&a), ["once.txt"]);
+
+    let to = Recipient::Contact { id: a_id };
+    let anew = b.core.send_one(vec![item], to).await.unwrap();
+    assert_eq!(b.finished(&anew).await, TransferOutcome::Completed);
+    a.until(|core| core.history().len() == 2).await;
+    a.core.shutdown().await;
     b.core.shutdown().await;
 }
 
@@ -8730,6 +8864,7 @@ async fn a_forged_held_offer_gets_no_receipt_and_locks_nothing() {
             request: None,
             person: false,
             receipt: true,
+            delivery: None,
         });
         wire::write(&mut send, &offer).await.unwrap();
         let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();

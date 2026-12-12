@@ -581,8 +581,9 @@ describe('the Sending screen', () => {
 		).not.toBeNull()
 	})
 
-	it('says what it knows when the last reply is lost (#584)', async () => {
-		const send = await sending()
+	it('asks their device before it offers a second copy (#584, #589)', async () => {
+		const checkDelivery = vi.fn(async () => 'unknown')
+		const send = await sending({ checkDelivery } as never)
 		send.publish({
 			states: {
 				'contact:sam': { kind: 'failed', error: { kind: 'unconfirmed' } },
@@ -594,6 +595,16 @@ describe('the Sending screen', () => {
 			screen.getByRole('heading', { name: 'Delivery unconfirmed' })
 		).toBeTruthy()
 		expect(text(/^Everything was sent, but/)).not.toBeNull()
+		expect(screen.queryByRole('button', { name: /^Send again/ })).toBeNull()
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Check delivery with Sam' })
+		)
+		expect(checkDelivery).toHaveBeenCalledWith('t1', sam)
+		await act(async () => {})
+		expect(
+			screen.getByRole('button', { name: 'Send again to Sam' })
+		).toBeTruthy()
+		expect(screen.getByRole('status').textContent).toMatch(/second copy/)
 	})
 
 	it('waits for a queued send that the Outbox list has not caught up with', async () => {

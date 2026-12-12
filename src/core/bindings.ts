@@ -67,6 +67,7 @@ export const commands = {
 	unsendDropFile: (folder: string, path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("unsend_drop_file", { folder, path }, options)),
 	acceptOfferInto: (id: TransferId, folder: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("accept_offer_into", { id, folder }, options)),
 	resend: (id: TransferId, to: Recipient[] | null, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id, to }, options)),
+	checkDelivery: (id: TransferId, to: Recipient, options?: InvokeOptions) => typedError<DeliveryCheck, CoreError>(__TAURI_INVOKE("check_delivery", { id, to }, options)),
 	/**
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
 	 *  chosen files as items to send. Empty when the user cancels.
@@ -512,6 +513,17 @@ export type Delivery =
 "unconfirmed" | "declined" | "failed" | "expired" | 
 /**  The holder dropped it before it was delivered. */
 "removed" | "cancelled";
+
+/**  What checking an unconfirmed delivery came to. */
+export type DeliveryCheck = 
+/**  Their device said how it ended, and the results now say so. */
+"settled" | 
+/**  Their device has it all and is still saving, or asking its person. */
+"saving" | 
+/**  Their device doesn't know it: still neither delivered nor failed. */
+"unknown" | 
+/**  Their app can't be asked. */
+"unsupported";
 
 /**
  *  What sort of device this is, so others can show a phone apart from a laptop.

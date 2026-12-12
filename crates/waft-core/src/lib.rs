@@ -63,8 +63,8 @@ pub use platform::{
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
-    Bytes, Delivery, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally, Offer,
-    OfferSender, ReceiveConflict, ReceiveSink, Recipient, RecipientResult, RecipientState,
+    Bytes, Delivery, DeliveryCheck, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally,
+    Offer, OfferSender, ReceiveConflict, ReceiveSink, Recipient, RecipientResult, RecipientState,
     RequestLink, Route, SaveFolderMissing, SendItem, TransferChange, TransferEvent, TransferId,
     TransferOutcome, TransferStatus,
 };
@@ -156,12 +156,15 @@ pub(crate) struct Inner {
     /// Tests run this once while an offer's list of files is being read.
     #[cfg(test)]
     during_check: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    crash_after: std::sync::Mutex<Option<transfer::CrashAfter>>,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
     kept: transfer::kept::KeptReceives,
     /// Held sends this device has or is receiving now (ADR 0013, decision 7).
     held_receives: transfer::held_receive::HeldReceives,
+    deliveries: transfer::delivery::Deliveries,
 }
 
 impl Core {
@@ -201,6 +204,7 @@ impl Core {
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
+            deliveries: transfer::delivery::Deliveries::load(storage.clone()),
             outbox: outbox::Outbox::load(
                 storage,
                 events.clone(),
@@ -229,6 +233,8 @@ impl Core {
             close_offer_conn: Default::default(),
             #[cfg(test)]
             during_check: Default::default(),
+            #[cfg(test)]
+            crash_after: Default::default(),
             reservations: Default::default(),
             history,
             node,
@@ -791,6 +797,12 @@ impl Core {
         }
         let sent = self.inner.send_or_queue(items, to, None).await?;
         Ok(Sent { missing, ..sent })
+    }
+
+    /// Asks `to`'s device how a send whose last reply was lost ended there
+    /// (#589). Its History row and Transfer change when it says.
+    pub async fn check_delivery(&self, id: &TransferId, to: &Recipient) -> Result<DeliveryCheck> {
+        self.inner.check_delivery(id, to).await
     }
 
     // Usage

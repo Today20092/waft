@@ -57,6 +57,7 @@ import {
 	useOutbox,
 	useTransfers,
 } from '@/core'
+import { useDeliveryCheck } from '@/hooks/useDeliveryCheck'
 import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useShare } from '@/hooks/useShare'
@@ -143,6 +144,7 @@ export function SendPage() {
 	const navigate = useNavigate()
 	// The app-wide sender, so a send keeps going while you visit other screens.
 	const sender = useSenderContext()
+	const delivery = useDeliveryCheck()
 	const { items, attempts, link, code } = sender
 	const transfers = useTransfers()
 	const share = useShare()
@@ -696,11 +698,25 @@ export function SendPage() {
 				to.kind === 'nearby' &&
 				row.stage === 'failed' &&
 				!nearby?.some((d) => d.id === to.deviceId)
+			// Sent whole but never confirmed: ask before sending a second copy.
+			const ended = attempt.transfer && transfers[attempt.transfer]?.outcome
+			const checked = ended
+				? delivery.of(attempt.transfer ?? '', to, row.result)
+				: undefined
+			const ask = checked && !checked.inconclusive && attempt.transfer
 			return {
 				...row,
-				hint,
+				hint: checked?.note || hint,
 				status: away ? t('sendScreen.notNearby') : row.status,
-				action: (
+				action: ask ? (
+					<Button
+						size="sm"
+						aria-label={t('deliveryCheck.checkWith', { name })}
+						onClick={() => void delivery.check(ask, to)}
+					>
+						{t('deliveryCheck.check')}
+					</Button>
+				) : (
 					<Button
 						size="sm"
 						aria-label={t('sendScreen.sendAgainTo', { name })}
@@ -816,6 +832,9 @@ export function SendPage() {
 						{others.join(' · ')}
 					</p>
 				)}
+				<p role="status" className="sr-only">
+					{delivery.said}
+				</p>
 				<RecipientProgress
 					recipients={shown}
 					source={{

@@ -113,6 +113,7 @@ mod tests {
             already_here: false,
             results: Default::default(),
             queued: Vec::new(),
+            delivery: None,
         }
     }
 

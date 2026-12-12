@@ -10,6 +10,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::outbox::{OutboxEntry, OutboxId, OutboxState};
 use crate::platform::{Storage, load_json, lock, save_json};
+use crate::transfer::delivery::SentDelivery;
 use crate::transfer::{
     Delivery, Direction, ItemSummary, Recipient, RecipientResult, RecipientState, Route, SendItem,
     TransferChange, TransferEvent, TransferId, TransferOutcome, recipient_key, result,
@@ -72,6 +73,10 @@ pub struct HistoryEntry {
     /// state names the holder.
     #[serde(default)]
     pub queued: Vec<(Recipient, OutboxId)>,
+    /// What to ask a recipient whose last reply was lost (#589).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub delivery: Option<SentDelivery>,
 }
 
 impl HistoryEntry {
@@ -131,6 +136,7 @@ struct Details {
     already_here: bool,
     /// Sends to people: each Recipient named, and the device that took it.
     taken: Vec<(Recipient, Recipient)>,
+    delivery: Option<SentDelivery>,
 }
 
 /// A transfer that has started but not finished.
@@ -208,6 +214,33 @@ impl History {
 
     pub(crate) fn remember_sources(&self, id: &TransferId, sources: Vec<SendItem>) {
         lock(&self.details).entry(id.clone()).or_default().sources = sources;
+    }
+
+    pub(crate) fn remember_delivery(&self, id: &TransferId, delivery: SentDelivery) {
+        lock(&self.details).entry(id.clone()).or_default().delivery = Some(delivery);
+    }
+
+    /// `to`'s device said how an unconfirmed send ended: the row says so now.
+    /// `None` if it already knew.
+    pub(crate) fn confirm(
+        &self,
+        id: &TransferId,
+        to: &Recipient,
+        got: RecipientResult,
+    ) -> Option<()> {
+        let mut entries = lock(&self.entries);
+        let row = entries.iter_mut().find(|e| e.id == *id)?;
+        let was = row.results.get_mut(&recipient_key(to))?;
+        if was.delivery != Delivery::Unconfirmed {
+            return None;
+        }
+        *was = got;
+        if row.results.values().all(|r| r.delivery.arrived()) {
+            row.outcome = TransferOutcome::Completed;
+        }
+        row.settle();
+        self.changed(entries);
+        Some(())
     }
 
     /// What a running send was made from; empty for a receive.
@@ -455,6 +488,7 @@ impl History {
                     unverified: details.unverified.is_some(),
                     held_root: details.unverified,
                     already_here: details.already_here,
+                    delivery: details.delivery,
                 };
                 entry.settle();
                 // `running` is held until here, so a recipient queued
