@@ -362,6 +362,15 @@ const outcomesClient = () => {
 				results['contact:sara']?.delivery ?? ''
 			),
 			results,
+			retries: {
+				to: recipients.filter((_, i) =>
+					['failed', 'partial'].includes(
+						Object.values(results)[i]?.delivery ?? ''
+					)
+				),
+				running: [],
+				rows: [],
+			},
 			queued: results['contact:Mum']
 				? [
 						[{ kind: 'contact', id: 'Mum' }, heldSend.id],
@@ -378,6 +387,18 @@ const outcomesClient = () => {
 		sources: [],
 		savedTo,
 	})
+	// One of each end in one send: only those it failed for are retried (#593).
+	const mixed = send(
+		'Agenda',
+		{
+			'contact:Sara': all('delivered'),
+			'contact:Pixel 8': all('failed'),
+			'contact:Office PC': all('failed'),
+			'contact:iPad': all('unconfirmed'),
+			'contact:Omar': all('declined'),
+		},
+		true
+	)
 	return {
 		...receivingClient(linkReceive()),
 		listTransfers: async () => [],
@@ -416,6 +437,7 @@ const outcomesClient = () => {
 			),
 			send('Report', { 'contact:sara': all('unconfirmed') }, true),
 			send('Plan', { 'contact:sara': all('received') }),
+			{ ...mixed, missed: mixed.recipients.slice(1) },
 		],
 	} as unknown as WaftClient
 }
@@ -1283,6 +1305,53 @@ export const flows: Flow[] = [
 								},
 							]}
 						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'retry-failed',
+				label: 'Retry failed, only for those it failed for (#593)',
+				screen: (
+					<ScreenShell title="1 of 4 delivered" back action={P('Send more')}>
+						{othersLine('2 failed · 1 unconfirmed')}
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: sara,
+									value: 100,
+									status: 'Delivered',
+									tone: 'success',
+									stage: 'done',
+								},
+								...[omar, { name: 'Lee' }].map((contact) => ({
+									contact,
+									value: 40,
+									status: 'Stopped before it finished',
+									tone: 'error' as const,
+									stage: 'failed' as const,
+									action: rowAction(
+										'Retry failed',
+										`Retry failed for ${contact.name}`
+									),
+								})),
+								{
+									contact: { name: 'Kim' },
+									value: 100,
+									status: 'Delivery unconfirmed',
+									hint: "Their device didn't confirm whether it saved this.",
+									tone: 'warning',
+									stage: 'failed',
+									action: rowAction(
+										'Check delivery',
+										'Check delivery with Kim'
+									),
+								},
+							]}
+						/>
+						<Button variant="secondary" className="self-center rounded-full">
+							Retry failed for 2 devices
+						</Button>
 					</ScreenShell>
 				),
 			},

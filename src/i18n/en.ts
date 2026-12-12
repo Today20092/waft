@@ -139,7 +139,6 @@ export const en = {
 	'sendScreen.codeDeclined': 'The recipient declined',
 	'sendScreen.sendAgainTo': 'Send again to {name}',
 	'sendScreen.notNearby': 'Not nearby right now',
-	'sendScreen.filesGone': 'These files are gone.',
 	'sendScreen.pickAgain': 'Pick again',
 	'sendScreen.pickAgainFor': 'Pick the files again for {name}',
 	'sendScreen.someFilesGone': {
@@ -320,6 +319,11 @@ export const en = {
 	'history.keptUntil':
 		"If the download didn't appear, you can save it again until {time} or until you close this tab.",
 	'history.sendAgain': 'Send again',
+	'history.retryFailed': 'Retry failed',
+	'history.retryFailedFor': 'Retry failed for {name}',
+	'history.copiesTitle': 'Send everything again?',
+	'history.copiesBody':
+		'{name} may already have some of these files. This sends all of them again, so they may get second copies.',
 	'history.copyText': 'Copy text',
 	'history.showInFolder': 'Show in folder',
 

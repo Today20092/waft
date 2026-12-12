@@ -168,24 +168,24 @@ export function RecipientProgress({
 								beat={r.stage ?? Math.floor(r.value / 25)}
 								text={`${r.contact.name}: ${r.stage ? [r.status, r.hint].filter(Boolean).join('. ') : `${r.value}%`}`}
 							/>
+							{/* Beside a hint, it would squeeze the words into a sliver. */}
+							{r.hint && r.action && <div className="mt-2">{r.action}</div>}
 						</div>
-						{r.action ? (
-							<span className="shrink-0">{r.action}</span>
-						) : (
-							r.stage !== 'held' &&
-							r.stage !== 'offline' &&
-							r.stage !== 'declined' && (
-								<span
-									className={cn(
-										'flex items-baseline font-semibold text-lg tabular-nums',
-										r.stage === 'done' && 'text-muted-foreground'
-									)}
-								>
-									<SlidingNumber value={r.value} />
-									<span className="text-muted-foreground text-xs">%</span>
-								</span>
-							)
-						)}
+						{r.action
+							? !r.hint && <span className="shrink-0">{r.action}</span>
+							: r.stage !== 'held' &&
+								r.stage !== 'offline' &&
+								r.stage !== 'declined' && (
+									<span
+										className={cn(
+											'flex items-baseline font-semibold text-lg tabular-nums',
+											r.stage === 'done' && 'text-muted-foreground'
+										)}
+									>
+										<SlidingNumber value={r.value} />
+										<span className="text-muted-foreground text-xs">%</span>
+									</span>
+								)}
 					</motion.li>
 				))}
 			</ul>

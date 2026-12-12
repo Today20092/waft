@@ -110,6 +110,7 @@ async function receiveFile(
 				alreadyHere: false,
 				needsAttention: false,
 				results: {},
+				retries: { to: [], running: [], rows: [] },
 			},
 		],
 	})

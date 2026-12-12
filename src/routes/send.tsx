@@ -53,6 +53,7 @@ import {
 	type RecipientResult,
 	type SendItem,
 	useContacts,
+	useHistory,
 	useNearby,
 	useOutbox,
 	useTransfers,
@@ -77,6 +78,7 @@ import {
 import { spring } from '@/lib/motion'
 import { devicesOfPerson, reachOf } from '@/lib/people'
 import { IS_TAURI, IS_WEB } from '@/lib/platform'
+import { isRetrying, mayCopy, originOf, recoveryOf } from '@/lib/recovery'
 import {
 	handOverStatus,
 	idleDesktop,
@@ -146,6 +148,9 @@ export function SendPage() {
 	// The app-wide sender, so a send keeps going while you visit other screens.
 	const sender = useSenderContext()
 	const delivery = useDeliveryCheck()
+	const records = useHistory().data
+	// Someone who may have some of it: says so before everything goes again.
+	const [copies, setCopies] = useState<{ to: Recipient; name: string }>()
 	const { items, attempts, link, code } = sender
 	const transfers = useTransfers()
 	const share = useShare()
@@ -466,6 +471,9 @@ export function SendPage() {
 			if (transfer?.outcome?.kind === 'failed') return transfer.outcome.error
 			return undefined
 		}
+		// The send's one History row, which every further attempt ends up in (#593).
+		const recordOf = (a: SendAttempt) =>
+			originOf(records, a.transfer ?? a.outbox)
 		// The standby copy a holder keeps beside an offer still waiting (ADR 0013).
 		const besideOf = ({ transfer, recipient: to }: SendAttempt) =>
 			transfer && to.kind === 'contact'
@@ -495,9 +503,12 @@ export function SendPage() {
 				)
 					handable.push({ send, name: contact.name })
 			}
+			const rec = recordOf(attempt)
 			if (attempt.error)
 				return {
 					contact,
+					// What they have from before still counts.
+					result: rec?.results[sender.keyOf(recipient)],
 					value: 0,
 					status: attempt.error,
 					tone: 'error',
@@ -575,7 +586,13 @@ export function SendPage() {
 			const state = transfer.states[key]
 			const moved = transfer.progress[key]
 			const value = moved ? percent(moved.done, moved.total) : 0
-			const result = transfer.results[key]
+			// An attempt with only the failed files says nothing of the others.
+			const merged =
+				transfer.outcome &&
+				rec?.retries.rows.length &&
+				!isRetrying(rec, recipient) &&
+				rec.results[key]
+			const result = merged || transfer.results[key]
 			if (result && result.delivery !== 'pending') {
 				const row = { contact, result, status: deliveryText(result) }
 				if (outcomeTone([result]) === 'success')
@@ -625,9 +642,11 @@ export function SendPage() {
 			if (state?.kind === 'transferring') {
 				const route = routeStatus(transfer)
 				// Only Waft's own transfers go in order; LocalSend sends several at once.
+				// And a retry's may be only some of the files listed here.
 				const ordered =
-					recipient.kind !== 'nearby' ||
-					!recipient.deviceId.startsWith('localsend:')
+					transfer.items.length === files.length &&
+					(recipient.kind !== 'nearby' ||
+						!recipient.deviceId.startsWith('localsend:'))
 				const file =
 					moved && ordered ? fileAt(sizes, moved.done, moved.total) : 0
 				const status = route ?? t('sendScreen.sending')
@@ -708,7 +727,7 @@ export function SendPage() {
 				return {
 					...row,
 					hint,
-					status: t('sendScreen.filesGone'),
+					status: attempt.error ?? '',
 					action: (
 						<Button
 							size="sm"
@@ -724,20 +743,39 @@ export function SendPage() {
 				row.stage === 'failed' &&
 				!nearby?.some((d) => d.id === to.deviceId)
 			// Sent whole but never confirmed: ask before sending a second copy.
+			const rec = recordOf(attempt)
 			const ended = attempt.transfer && transfers[attempt.transfer]?.outcome
-			const checked = ended
-				? delivery.of(attempt.transfer ?? '', to, row.result)
-				: undefined
-			const ask = checked && !checked.inconclusive && attempt.transfer
-			return {
+			const id = rec?.id ?? (attempt.transfer || '')
+			const checked = ended ? delivery.of(id, to, row.result) : undefined
+			const ask = checked && !checked.inconclusive
+			const shared = {
 				...row,
 				hint: checked?.note || hint,
 				status: away ? t('sendScreen.notNearby') : row.status,
+			}
+			// Tried again from History or a notification: one attempt at a time.
+			if (rec && isRetrying(rec, to))
+				return { ...shared, status: t('history.sentAgain') }
+			if (rec && recoveryOf(rec, to) === 'retry')
+				return {
+					...shared,
+					action: (
+						<Button
+							size="sm"
+							aria-label={t('history.retryFailedFor', { name })}
+							onClick={() => void sender.retryFailed(rec.id, [to])}
+						>
+							{t('history.retryFailed')}
+						</Button>
+					),
+				}
+			return {
+				...shared,
 				action: ask ? (
 					<Button
 						size="sm"
 						aria-label={t('deliveryCheck.checkWith', { name })}
-						onClick={() => void delivery.check(ask, to)}
+						onClick={() => void delivery.check(id, to)}
 					>
 						{t('deliveryCheck.check')}
 					</Button>
@@ -745,13 +783,23 @@ export function SendPage() {
 					<Button
 						size="sm"
 						aria-label={t('sendScreen.sendAgainTo', { name })}
-						onClick={() => void sender.sendAgain(to)}
+						onClick={() =>
+							rec && mayCopy(rec, to)
+								? setCopies({ to, name })
+								: void sender.sendAgain(to)
+						}
 					>
 						{t('history.sendAgain')}
 					</Button>
 				),
 			}
 		})
+		// Everyone it failed for, in one go.
+		const record = attempts.map(recordOf).find((r) => r?.retries.to.length)
+		const retryable = attempts
+			.filter((a) => !a.filesGone && recordOf(a) === record)
+			.map((a) => a.recipient)
+			.filter((to) => record && recoveryOf(record, to) === 'retry')
 		const settled: ProgressRow['stage'][] = [
 			'done',
 			'failed',
@@ -859,6 +907,14 @@ export function SendPage() {
 					dismiss={t('sendScreen.keepSending')}
 					onConfirm={sender.cancel}
 				/>
+				<ConfirmSheet
+					open={!!copies}
+					onOpenChange={(o) => !o && setCopies(undefined)}
+					title={t('history.copiesTitle')}
+					body={t('history.copiesBody', { name: copies?.name ?? '' })}
+					action={t('history.sendAgain')}
+					onConfirm={() => copies && void sender.sendAgain(copies.to)}
+				/>
 				{others.length > 0 && (
 					<p role="status" className="-mt-2 text-muted-foreground text-sm">
 						{others.join(' · ')}
@@ -877,6 +933,17 @@ export function SendPage() {
 						files,
 					}}
 				/>
+				{record && retryable.length > 1 && (
+					<Button
+						variant="secondary"
+						className="self-center rounded-full"
+						onClick={() => void sender.retryFailed(record.id, retryable)}
+					>
+						{t('history.retryFailedFor', {
+							name: t('history.row.devices', { count: retryable.length }),
+						})}
+					</Button>
+				)}
 				{done && failure && (
 					<div className="flex justify-center">
 						<ReportThis what="send" error={failure} />

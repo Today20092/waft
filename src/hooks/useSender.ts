@@ -29,13 +29,14 @@ export type SendAttempt = Following & {
 	error?: string
 	/** Sent again: how many files were moved or deleted and left out. */
 	missing?: number
-	/** Sent again, but every file was moved or deleted: pick them again. */
+	/** Sent again, but the files are gone or changed: pick them again. */
 	filesGone?: boolean
 }
 
-/** Whether a send failed because every file was moved or deleted. */
+/** Whether a send failed because its files are gone, or aren't what they were. */
 export const isFilesGone = (error: unknown) =>
-	error instanceof WaftError && error.error.kind === 'filesGone'
+	error instanceof WaftError &&
+	(error.error.kind === 'filesGone' || error.error.kind === 'filesChanged')
 
 /** The selection, the sends started from it, and the link and code shares. */
 export function useSender(onExternal?: () => void) {
@@ -229,8 +230,9 @@ export function useSender(onExternal?: () => void) {
 			const before = attempts?.find((a) => recipientKey(a.recipient) === key)
 			set({ recipient })
 			try {
-				const resend = before?.transfer
-					? client.resend(before.transfer, [recipient]).catch((error) => {
+				const row = before?.transfer ?? before?.outbox
+				const resend = row
+					? client.resend(row, [recipient]).catch((error) => {
 							// No History row (it never started, or the Outbox had it): send the selection.
 							if (error instanceof WaftError && error.error.kind === 'notFound')
 								return client.send(items, [recipient])
@@ -245,14 +247,62 @@ export function useSender(onExternal?: () => void) {
 					missing: missing.length || undefined,
 				})
 			} catch (error) {
+				// Still the same send: the next try goes through its row too.
 				set({
+					...before,
 					recipient,
+					missing: undefined,
 					error: errorMessage(error),
 					filesGone: isFilesGone(error),
 				})
 			}
 		},
 		[attempts, client, items]
+	)
+
+	/** Retry failed for these recipients of the send whose History row is `id`.
+	 * The core starts at most one attempt for each; one it didn't start keeps
+	 * its row as it was. */
+	const retryFailed = useCallback(
+		async (id: string, to: Recipient[]) => {
+			const keys = new Set(to.map(recipientKey))
+			const before = attempts ?? []
+			const set = (next: (a: SendAttempt) => SendAttempt) =>
+				setAttempts(
+					(current) =>
+						current?.map((a) =>
+							keys.has(recipientKey(a.recipient)) ? next(a) : a
+						) ?? null
+				)
+			const was = (a: SendAttempt) =>
+				before.find(
+					(b) => recipientKey(b.recipient) === recipientKey(a.recipient)
+				)
+			setStopping(false)
+			set(({ recipient }) => ({ recipient }))
+			try {
+				const started = await client.retryFailed(id, to)
+				set((a) => {
+					const mine = started.find(
+						(r) => recipientKey(r.to) === recipientKey(a.recipient)
+					)
+					if (!mine) return was(a) ?? a
+					return {
+						recipient: a.recipient,
+						transfer: mine.transfer ?? undefined,
+						outbox: mine.entry ?? undefined,
+					}
+				})
+			} catch (error) {
+				set((a) => ({
+					...(was(a) ?? a),
+					missing: undefined,
+					error: errorMessage(error),
+					filesGone: isFilesGone(error),
+				}))
+			}
+		},
+		[attempts, client]
 	)
 
 	// Bumped by Stop and reset, so a share still starting is cancelled, not shown.
@@ -379,6 +429,7 @@ export function useSender(onExternal?: () => void) {
 			setItems((current) => current.filter((_, i) => i !== index)),
 		send,
 		sendAgain,
+		retryFailed,
 		shareLink,
 		shareCode,
 		/** Stops the link share but keeps it, so its result still shows. */

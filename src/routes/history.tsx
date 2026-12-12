@@ -73,6 +73,7 @@ import {
 	toFace,
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
+import { mayCopy, originOf, recoveryOf } from '@/lib/recovery'
 import { OutboxTracker, outboxRow } from '@/lib/send-lifecycle'
 import { cn } from '@/lib/utils'
 
@@ -185,13 +186,9 @@ interface Resent {
 	missing?: number
 	error?: string
 	filesGone?: boolean
+	/** Who it was for; null for the core's default. */
+	to?: Recipient[] | null
 }
-
-/** Declined or failed for someone: Send again sits on the row, not only in the sheet. */
-const missedBySomeone = (rec: HistoryRecord) =>
-	rec.direction === 'send' &&
-	rec.sources.length > 0 &&
-	(rec.missed.length > 0 || rec.outcome.kind === 'failed')
 
 /** A text send's words (#142): its one item's text, when it came with it. */
 const textOf = (rec: { items: { text?: string | null }[] }) =>
@@ -253,20 +250,37 @@ export function HistoryPage() {
 	const delivery = useDeliveryCheck()
 	/** Sent whole but never confirmed: worth asking before a second copy. */
 	const toCheck = (rec: HistoryRecord) =>
-		rec.direction === 'send'
-			? rec.recipients.flatMap((to) => {
-					const check = delivery.of(rec.id, to, rec.results[recipientKey(to)])
-					return check ? [{ to, ...check }] : []
-				})
-			: []
+		rec.recipients.flatMap((to) => {
+			if (recoveryOf(rec, to) !== 'check') return []
+			const check = delivery.of(rec.id, to, rec.results[recipientKey(to)])
+			return check ? [{ to, ...check }] : []
+		})
 	const checkAll = (rec: HistoryRecord) => {
 		for (const c of toCheck(rec))
 			if (!c.inconclusive) void delivery.check(rec.id, c.to)
 	}
-	const open = records?.find((r) => r.id === openId)
+	/** What to offer for one person; a check that settled nothing is done with. */
+	const nextFor = (rec: HistoryRecord, to: Recipient) => {
+		const next = recoveryOf(rec, to)
+		const check = delivery.of(rec.id, to, rec.results[recipientKey(to)])
+		return next === 'check' && check?.inconclusive ? 'again' : next
+	}
+	/** Who Send again on the whole row goes to: the one person left without it
+	 * (several each get their own in the sheet), or everyone again (null) when
+	 * nobody missed it. */
+	const againTo = (rec: HistoryRecord): Recipient[] | null | undefined => {
+		if (!rec.sources.length) return undefined
+		const next = rec.recipients.map((to) => nextFor(rec, to))
+		if (next.some((n) => n === 'retry' || n === 'check')) return undefined
+		const left = rec.recipients.filter((_, i) => next[i] === 'again')
+		if (left.length === 1) return left
+		return rec.missed.length ? undefined : null
+	}
+	// An attempt's own row is part of the send it was for.
+	const open = originOf(records, openId)
 	// Its record takes over in the open sheet once it ends.
 	const openRunning = open ? undefined : live.find((v) => v.id === openId)
-	const canResend = !!open?.sources.length
+	const openAgainTo = open && againTo(open)
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
 	const openText = open && textOf(open)
 	const keptUntil = useKeptDownload(open?.id)
@@ -274,9 +288,13 @@ export function HistoryPage() {
 	/** What one recipient got; while it waits, where, and on whose desktop. */
 	const recipientText = (rec: HistoryRecord, key: string) => {
 		const result = rec.results[key]
+		if (rec.retries.running.some((to) => recipientKey(to) === key))
+			return t('history.sentAgain')
 		const id = rec.queued.find(([to]) => recipientKey(to) === key)?.[1]
 		const entry = outbox?.find((e) => e.id === id)
 		if (entry) return outboxRow(entry, devices, t).status
+		const note = toCheck(rec).find((c) => recipientKey(c.to) === key)?.note
+		if (note) return note
 		return result && deliveryText(result)
 	}
 
@@ -306,31 +324,54 @@ export function HistoryPage() {
 		keepPlace()
 	}
 
-	const sendAgain = (rec: HistoryRecord) => {
+	/** Starts another attempt from this row, which says how that goes. */
+	const start = (
+		rec: HistoryRecord,
+		to: Recipient[] | null,
+		run: () => Promise<Resent | undefined>
+	) => {
 		setOpenId(null)
 		if (rec.needsAttention) keepPlace()
-		const set = (state: Resent) => setResent((r) => ({ ...r, [rec.id]: state }))
+		const set = (state?: Resent) =>
+			setResent(({ [rec.id]: _, ...others }) =>
+				state ? { ...others, [rec.id]: state } : others
+			)
 		set({})
-		client.resend(rec.id, null).then(
-			({ transfer, queued, missing }) =>
-				set({
-					transfer: transfer ?? undefined,
-					queued: queued[0]?.id,
-					missing: missing.length || undefined,
-				}),
-			(error) =>
-				set({
-					error: errorMessage(error),
-					filesGone: isFilesGone(error),
-				})
+		run().then(set, (error) =>
+			set({ error: errorMessage(error), filesGone: isFilesGone(error), to })
 		)
 	}
+	// Someone who may have some of it: says so before everything goes again.
+	const [copies, setCopies] = useState<{
+		rec: HistoryRecord
+		to: Recipient[]
+	} | null>(null)
+	const resend = (rec: HistoryRecord, to: Recipient[] | null) =>
+		start(rec, to, async () => {
+			const { transfer, queued, missing } = await client.resend(rec.id, to)
+			return {
+				transfer: transfer ?? undefined,
+				queued: queued[0]?.id,
+				missing: missing.length || undefined,
+			}
+		})
+	const sendAgain = (rec: HistoryRecord, to: Recipient[] | null) => {
+		if (!to?.some((r) => mayCopy(rec, r))) return resend(rec, to)
+		setOpenId(null)
+		setCopies({ rec, to })
+	}
+	/** Only what failed, for those it failed for. The row follows by itself. */
+	const retryFailed = (rec: HistoryRecord, to: Recipient[]) =>
+		start(rec, to, async () => {
+			await client.retryFailed(rec.id, to)
+			return undefined
+		})
 
 	/** The files are gone: pick new ones, with the same people chosen. */
-	const pickAgain = async (rec: HistoryRecord) => {
+	const pickAgain = async (to: Recipient[]) => {
 		sender.reset()
 		if (!(await sender.pickFiles()).length) return
-		navigate('/', { state: { sendTo: rec.sendAgainTo.map(pickId) } })
+		navigate('/', { state: { sendTo: to.map(pickId) } })
 	}
 
 	// Not memoised: each row's Send again reads the latest state.
@@ -349,30 +390,56 @@ export function HistoryPage() {
 			tone: toneOf(rec),
 			onClick: () => setOpenId(rec.id),
 		}
-		const name = peerOf({ recipients: rec.sendAgainTo }, devices, t).name
+		const nameOf = (recipients: Recipient[]) =>
+			peerOf({ recipients }, devices, t).name
 		const again = resent[rec.id]
 		const next = again?.transfer ? transfers[again.transfer] : undefined
-		const sendAgainAction = {
-			label: t('history.sendAgain'),
-			ariaLabel: t('sendScreen.sendAgainTo', { name }),
-			onClick: () => sendAgain(rec),
-		}
+		const checks = toCheck(rec)
+		const left = againTo(rec)
+		const actions: HistoryEntry['actions'] = []
+		const failed = rec.retries.to
+		if (rec.direction === 'send' && failed.length)
+			actions.push({
+				label: t('history.retryFailed'),
+				ariaLabel: t('history.retryFailedFor', { name: nameOf(failed) }),
+				onClick: () => retryFailed(rec, failed),
+			})
+		if (checks.some((c) => !c.inconclusive))
+			actions.push({
+				label: t('deliveryCheck.check'),
+				ariaLabel: t('deliveryCheck.checkWith', {
+					name: nameOf(checks.map((c) => c.to)),
+				}),
+				onClick: () => checkAll(rec),
+			})
+		// On the row only when someone went without; the sheet has it otherwise.
+		if (left || (left === null && rec.outcome.kind === 'failed'))
+			actions.push({
+				label: t('history.sendAgain'),
+				ariaLabel: t('sendScreen.sendAgainTo', {
+					name: nameOf(left ?? rec.sendAgainTo),
+				}),
+				onClick: () => sendAgain(rec, left),
+			})
 		if (again?.filesGone) {
-			entry.status = t('sendScreen.filesGone')
+			const to = again.to ?? rec.sendAgainTo
+			entry.status = again.error ?? ''
 			entry.tone = 'error'
 			entry.actions = [
 				{
 					label: t('sendScreen.pickAgain'),
-					ariaLabel: t('sendScreen.pickAgainFor', { name }),
-					onClick: () => void pickAgain(rec),
+					ariaLabel: t('sendScreen.pickAgainFor', { name: nameOf(to) }),
+					onClick: () => void pickAgain(to),
 				},
 			]
 		} else if (again?.error) {
 			entry.status = again.error
 			entry.tone = 'error'
-			entry.actions = [sendAgainAction]
+			entry.actions = actions
 		} else if (
 			again &&
+			// Once the core follows the attempt, the row is about the others.
+			!rec.retries.running.length &&
 			(again.transfer ? !next?.outcome : !leftOutbox(again.queued))
 		) {
 			// Sent again: the new attempt shows in progress. Until it ends, this
@@ -385,24 +452,12 @@ export function HistoryPage() {
 					? t('history.sentAgain')
 					: t('sendScreen.asking')
 		} else {
-			const checks = toCheck(rec)
-			if (checks.some((c) => !c.inconclusive))
-				entry.actions = [
-					{
-						label: t('deliveryCheck.check'),
-						ariaLabel: t('deliveryCheck.checkWith', {
-							name: peerOf({ recipients: checks.map((c) => c.to) }, devices, t)
-								.name,
-						}),
-						onClick: () => checkAll(rec),
-					},
-				]
-			else if (missedBySomeone(rec)) entry.actions = [sendAgainAction]
+			entry.actions = actions
 			const note = checks.find((c) => c.note)?.note
 			if (note) entry.status = note
 		}
 		const text = rec.direction === 'receive' ? textOf(rec) : null
-		if (text && !entry.actions)
+		if (text && !entry.actions?.length)
 			entry.actions = [
 				{
 					label: t('history.copyText'),
@@ -434,7 +489,8 @@ export function HistoryPage() {
 	const recipientList = (
 		recipients: Recipient[],
 		results: HistoryRecord['results'],
-		textFor: (key: string) => string | undefined
+		textFor: (key: string) => string | undefined,
+		actionFor?: (to: Recipient, name: string) => ReactNode
 	) =>
 		recipients.length > 1 && (
 			<DrawerPanel>
@@ -442,20 +498,32 @@ export function HistoryPage() {
 					{recipients.map((to) => {
 						const key = recipientKey(to)
 						const result = results[key]
+						const { name } = peerOf({ recipients: [to] }, devices, t)
+						const action = actionFor?.(to, name)
 						return (
 							result && (
-								<li key={key} className="flex justify-between gap-3">
-									<span className="min-w-0 truncate">
-										{peerOf({ recipients: [to] }, devices, t).name}
-									</span>
-									<span
+								<li
+									key={key}
+									className="flex items-center justify-between gap-3"
+								>
+									{/* With a button beside it, the result goes under the name. */}
+									<div
 										className={cn(
-											'max-w-2/3 shrink-0 text-end',
-											toneText[outcomeTone([result])]
+											'flex min-w-0 flex-1',
+											action ? 'flex-col' : 'justify-between gap-3'
 										)}
 									>
-										{textFor(key)}
-									</span>
+										<span className="min-w-0 truncate">{name}</span>
+										<span
+											className={cn(
+												!action && 'max-w-2/3 shrink-0 text-end',
+												toneText[outcomeTone([result])]
+											)}
+										>
+											{textFor(key)}
+										</span>
+									</div>
+									{action}
 								</li>
 							)
 						)
@@ -463,6 +531,39 @@ export function HistoryPage() {
 				</ul>
 			</DrawerPanel>
 		)
+
+	/** What one of several people can be offered on their own. */
+	const recoverButton = (rec: HistoryRecord, to: Recipient, name: string) => {
+		const next = nextFor(rec, to)
+		if (!next) return null
+		const [label, ariaLabel, onClick] = {
+			retry: [
+				t('history.retryFailed'),
+				t('history.retryFailedFor', { name }),
+				() => retryFailed(rec, [to]),
+			] as const,
+			check: [
+				t('deliveryCheck.check'),
+				t('deliveryCheck.checkWith', { name }),
+				() => void delivery.check(rec.id, to),
+			] as const,
+			again: [
+				t('history.sendAgain'),
+				t('sendScreen.sendAgainTo', { name }),
+				() => sendAgain(rec, [to]),
+			] as const,
+		}[next]
+		return (
+			<Button
+				size="sm"
+				variant="outline"
+				aria-label={ariaLabel}
+				onClick={onClick}
+			>
+				{label}
+			</Button>
+		)
+	}
 
 	const rows = {
 		whoOf: (v: TransferView) => peerOf(v, devices, t),
@@ -552,6 +653,18 @@ export function HistoryPage() {
 				dismiss={t('history.keepGoing')}
 				onConfirm={() => stopping && cancel(stopping.id)}
 			/>
+			<ConfirmSheet
+				open={!!copies}
+				onOpenChange={(o) => !o && setCopies(null)}
+				title={t('history.copiesTitle')}
+				body={t('history.copiesBody', {
+					name: copies
+						? peerOf({ recipients: copies.to }, devices, t).name
+						: '',
+				})}
+				action={t('history.sendAgain')}
+				onConfirm={() => copies && resend(copies.rec, copies.to)}
+			/>
 			<Drawer
 				open={!!open || !!openRunning}
 				onOpenChange={(o) => !o && setOpenId(null)}
@@ -595,8 +708,11 @@ export function HistoryPage() {
 									<CopyButton text={openText} label={t('history.copyText')} />
 								</DrawerPanel>
 							)}
-							{recipientList(open.recipients, open.results, (key) =>
-								recipientText(open, key)
+							{recipientList(
+								open.recipients,
+								open.results,
+								(key) => recipientText(open, key),
+								(to, name) => recoverButton(open, to, name)
 							)}
 							{resultsOf(open).some((r) => r.delivery === 'holderSays') && (
 								<p className="m-0 px-6 pb-4 text-muted-foreground text-sm">
@@ -610,35 +726,42 @@ export function HistoryPage() {
 									</p>
 								</DrawerPanel>
 							)}
-							{toCheck(open).map(({ to, note }) => (
-								<DrawerPanel key={recipientKey(to)}>
-									<p className="text-muted-foreground text-sm">
-										{toCheck(open).length > 1 &&
-											`${peerOf({ recipients: [to] }, devices, t).name}: `}
-										{note ?? t('error.unconfirmed')}
-									</p>
-								</DrawerPanel>
-							))}
+							{/* With several, each one's note is in the list. */}
+							{open.recipients.length === 1 &&
+								toCheck(open).map(({ to, note }) => (
+									<DrawerPanel key={recipientKey(to)}>
+										<p className="text-muted-foreground text-sm">
+											{note ?? t('error.unconfirmed')}
+										</p>
+									</DrawerPanel>
+								))}
 							<DrawerFooter className="*:rounded-full">
 								{keptUntil && (
 									<Button size="lg" onClick={() => saveAgain(open.id)}>
 										{t('receiveScreen.saveAgain')}
 									</Button>
 								)}
+								{open.retries.to.length > 0 && (
+									<Button
+										size="lg"
+										onClick={() => retryFailed(open, open.retries.to)}
+									>
+										{t('history.retryFailed')}
+									</Button>
+								)}
 								{toCheck(open).some((c) => !c.inconclusive) && (
-									<Button size="lg" onClick={() => checkAll(open)}>
+									<Button
+										size="lg"
+										variant={open.retries.to.length ? 'secondary' : 'default'}
+										onClick={() => checkAll(open)}
+									>
 										{t('deliveryCheck.check')}
 									</Button>
 								)}
-								{canResend && (
+								{openAgainTo !== undefined && (
 									<Button
 										size="lg"
-										variant={
-											toCheck(open).some((c) => !c.inconclusive)
-												? 'secondary'
-												: 'default'
-										}
-										onClick={() => sendAgain(open)}
+										onClick={() => sendAgain(open, openAgainTo)}
 									>
 										{t('history.sendAgain')}
 									</Button>

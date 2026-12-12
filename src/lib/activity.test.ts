@@ -21,6 +21,7 @@ const record = (id: string, more: object = {}) =>
 		recipients: [to('sam')],
 		results: { 'contact:sam': { delivery: 'delivered', items: null } },
 		queued: [],
+		retries: { to: [], running: [], rows: [] },
 		needsAttention: false,
 		...more,
 	}) as unknown as HistoryEntry
@@ -71,6 +72,30 @@ describe('placeActivity', () => {
 			attention: ['bad'],
 			completed: ['ok'],
 		})
+	})
+
+	it('shows another attempt once, in progress, and leaves the rest of its send', () => {
+		const ana = { 'contact:ana': { delivery: 'failed', items: null } }
+		const sent = (retries: object, results: object = ana) =>
+			mixed({
+				queued: [],
+				results: { ...mixed().results, ...results },
+				retries: { to: [], running: [], rows: [], ...retries },
+			})
+		const during = {
+			transfers: live(view('t2')),
+			records: [sent({ running: [to('ana')] })],
+		}
+		expect(places(during)).toEqual({ running: ['t2'], completed: ['two'] })
+		expect(placeActivity(during).completed[0]?.recipients).toEqual([to('sam')])
+		// Ended: its own row is told by the send's.
+		const after = placeActivity({
+			transfers: {},
+			records: [record('t2'), sent({ rows: ['t2'] })],
+		})
+		expect(after.completed.map((r) => [r.id, r.recipients.length])).toEqual([
+			['two', 2],
+		])
 	})
 
 	it('follows a queued send to its end without showing it twice', () => {
