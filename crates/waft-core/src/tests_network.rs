@@ -5235,6 +5235,18 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
         .unwrap();
     b.until(|core| core.settings().photo.is_none()).await;
 
+    // A sync that lands while a pick is being saved doesn't undo it.
+    let inner = &a.core.inner;
+    let pick = SettingsPatch {
+        photo: Some(FOX.into()),
+        ..SettingsPatch::default()
+    };
+    let picked = inner.settings.patch(pick, None).unwrap();
+    inner.follow_faces();
+    inner.wore(&picked).unwrap();
+    assert_eq!(a.core.settings().photo, picked.photo);
+    wear(&a, PHOTO, "");
+
     // Only my devices, and only a picture that could be sent.
     let refused = |id, photo: &str| a.core.set_device_face(id, photo.into(), String::new());
     assert!(refused(&s_id, FOX).is_err());

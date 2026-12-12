@@ -14,7 +14,7 @@ use crate::error::{CoreError, Result};
 use crate::history::{now_ms, peer_ms};
 use crate::my_devices::MAX_DEVICES;
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::settings::{MAX_FACE_BYTES, SettingsPatch};
+use crate::settings::{MAX_FACE_BYTES, Settings, SettingsPatch};
 use crate::synced::Synced;
 use crate::wire::{FACES_PROTOCOL, Request};
 use crate::{Inner, net, text};
@@ -244,10 +244,11 @@ impl Inner {
         self.change_faces(|f, now| f.wear(&id.0, photo, face, now))
     }
 
-    /// This device's photo or recipe changed in Settings.
-    pub(crate) fn wore(self: &Arc<Self>) -> Result<()> {
-        let (me, worn) = (self.node.device_id(), self.settings.get());
-        self.change_faces(|f, now| f.wear(&me, worn.photo, worn.face, now))
+    /// This device's photo or recipe changed, to what `saved` says: Settings
+    /// may already wear an older face again, if a member synced meanwhile.
+    pub(crate) fn wore(self: &Arc<Self>, saved: &Settings) -> Result<()> {
+        let me = self.node.device_id();
+        self.change_faces(|f, now| f.wear(&me, saved.photo.clone(), saved.face.clone(), now))
     }
 
     /// Turns "Same face on all my devices" on, with this device's, or off.

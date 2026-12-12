@@ -848,7 +848,7 @@ impl Core {
         let profile_changed =
             settings.device_name != before.device_name || settings.photo != before.photo;
         let wore = if settings.photo != before.photo || settings.face != before.face {
-            self.inner.wore()
+            self.inner.wore(&settings)
         } else {
             Ok(())
         };
