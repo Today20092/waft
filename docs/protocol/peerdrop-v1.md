@@ -547,6 +547,6 @@ Implementers should expect these parts to change:
 
 - **Delivery identity:** `transfer_id` does not yet separate a delivery from its retries, and a sender cannot ask for the result after it loses `complete`.
 - **Results:** The `complete` statuses do not yet cover cancelled items or full storage, or say what proves each result.
-- **Cancel during save:** The result is not defined when `cancel` arrives while a file is being saved.
+- **Cancel during save:** The result is not defined when `cancel` arrives while a file is being saved. Waft's own rule is ADR 0021.
 - **`max_uses`:** The rules for when a use is reserved, spent or given back are not defined, including for two deliveries at once and for a resumed delivery.
 - **Storage limits:** The rules for limits while bytes arrive are not defined, including for files of unknown length.

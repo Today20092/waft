@@ -32,6 +32,7 @@ import {
 	errorMessage,
 	type TransferId,
 	useClient,
+	useConflicts,
 	useHistory,
 	useSettings,
 	useTransfers,
@@ -39,6 +40,7 @@ import {
 import { useKeptDownload } from '@/hooks/useKeptDownload'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
+import { partlySaved } from '@/i18n/outcome'
 import {
 	CAN_PICK_FOLDER,
 	chooseSaveFolder,
@@ -53,7 +55,7 @@ import {
 	formatFileSize,
 	itemsTitle,
 	percent,
-	routeStatus,
+	runningStage,
 } from '@/lib/format'
 import { readClipboard } from '@/lib/invite'
 import { IS_ANDROID, IS_IOS, IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
@@ -182,10 +184,25 @@ export function ReceivePage() {
 		setId(undefined)
 		void receive()
 	}
+	// Cancel was pressed: the screen stays until the core says how it ended,
+	// since a save that was done by then still counts (#587).
+	const [stopping, setStopping] = useState<TransferId>()
 	const cancel = () => {
-		if (id) void client.cancelTransfer(id).catch(() => {})
-		reset()
+		if (!id) return
+		setStopping(id)
+		client.cancelTransfer(id).catch(() => setStopping(undefined))
 	}
+	const ended = stopping === id ? transfer?.outcome : undefined
+	const keptSome = transfer && partlySaved(transfer.results)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when the cancelled receive ends
+	useEffect(() => {
+		if (!ended) return
+		setStopping(undefined)
+		if (ended.kind !== 'cancelled' || keptSome) return
+		reset()
+		toastManager.add({ title: t('outcome.cancelled'), type: 'info' })
+	}, [ended])
+	const conflicts = useConflicts()
 	const chooseFolder = async () => {
 		if (IS_WEB) {
 			const name = await chooseSaveFolder()
@@ -474,6 +491,11 @@ export function ReceivePage() {
 				<p className="text-center text-sm">
 					{itemsTitle(transfer.items)} · {formatFileSize(transfer.total)}
 				</p>
+				{stopped && keptSome && (
+					<p className="text-center text-muted-foreground text-sm">
+						{keptSome}
+					</p>
+				)}
 				{IS_WEB && !stopped && (keptUntil || record) && (
 					<div className="mx-auto flex max-w-sm flex-col gap-2 text-center text-muted-foreground text-sm">
 						{savedTo ? (
@@ -506,9 +528,18 @@ export function ReceivePage() {
 	}
 
 	const p = transfer
-	const value = p ? percent(p.done, p.total) : 0
 	// Until the sender says what's coming, there is nothing to name or count.
-	const known = !!p?.items.length && p.total > 0
+	const row = p
+		? runningStage(
+				{ ...p, cancelling: p.cancelling || stopping === id },
+				conflicts?.some((c) => c.transfer === p.id)
+			)
+		: { stage: 'asking' as const, status: t('receiver.connectingToSender') }
+	const value =
+		p && row.stage !== 'finishing' ? percent(p.done, p.total) : p ? 100 : 0
+	const said =
+		row.status ??
+		(p && `${formatFileSize(p.done)} / ${formatFileSize(p.total)}`)
 	return (
 		<ScreenShell
 			title={t('receiveScreen.receiving')}
@@ -517,9 +548,14 @@ export function ReceivePage() {
 				<Button
 					size="lg"
 					variant="ghost"
-					onClick={() =>
-						p && asksBeforeStop(p) ? setStopOpen(true) : cancel()
-					}
+					// Not `disabled`, which would drop keyboard focus.
+					aria-disabled={stopping === id}
+					className="aria-disabled:opacity-64"
+					onClick={() => {
+						if (stopping === id) return
+						if (p && asksBeforeStop(p)) setStopOpen(true)
+						else cancel()
+					}}
 				>
 					{t('cancel')}
 				</Button>
@@ -544,16 +580,19 @@ export function ReceivePage() {
 					{
 						contact: sender,
 						value,
-						status:
-							p && known
-								? `${itemsTitle(p.items)} · ${routeStatus(p) ?? `${formatFileSize(p.done)} / ${formatFileSize(p.total)}`}`
-								: t('receiver.connectingToSender'),
+						stage: row.stage,
+						status: said ?? '',
+						// Its own line, so a long name can't push the stage off a phone.
+						hint: p?.items.length ? itemsTitle(p.items) : undefined,
 					},
 				]}
 			/>
 			<BrowserLinkNotes direction="download" active />
 			{/* A browser always uses the relay; on a desktop a firewall can force it, and Fix helps. */}
-			{IS_TAURI && !IS_MOBILE && p?.route === 'relay' && <RelayHint />}
+			{IS_TAURI &&
+				!IS_MOBILE &&
+				row.stage === 'moving' &&
+				p?.route === 'relay' && <RelayHint />}
 			{notice}
 		</ScreenShell>
 	)

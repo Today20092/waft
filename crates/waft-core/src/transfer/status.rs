@@ -36,6 +36,8 @@ pub struct TransferStatus {
     pub link_expires_at_ms: Option<u64>,
     /// The Wormhole code a code share waits on.
     pub wormhole_code: Option<String>,
+    /// Somebody asked to stop it, and how it ended isn't known yet.
+    pub cancelling: bool,
     pub outcome: Option<TransferOutcome>,
     /// What each recipient got so far, keyed like `states`.
     pub results: BTreeMap<String, RecipientResult>,
@@ -95,6 +97,7 @@ pub(super) fn apply(list: &mut Vec<TransferStatus>, TransferEvent { id, change }
             link: None,
             link_expires_at_ms: None,
             wormhole_code: None,
+            cancelling: false,
             outcome: None,
             results: BTreeMap::new(),
         };
@@ -138,7 +141,9 @@ pub(super) fn apply(list: &mut Vec<TransferStatus>, TransferEvent { id, change }
             t.link_expires_at_ms = Some(*expires_at_ms);
         }
         TransferChange::WormholeCodeReady { code } => t.wormhole_code = Some(code.clone()),
+        TransferChange::Cancelling => t.cancelling = t.outcome.is_none(),
         TransferChange::Finished { outcome } => {
+            t.cancelling = false;
             t.outcome = Some(outcome.clone());
             t.settle();
             // An app left open for weeks would otherwise keep every transfer.

@@ -81,7 +81,17 @@ pub(crate) struct TestPlatform {
     sink_stop: Arc<Mutex<Option<(u64, bool)>>>,
     /// A file another app saves into the picked folder during the next write.
     appears: Arc<Mutex<Option<String>>>,
+    /// The picked folder's next file, once in place, waits here to close.
+    closing: Arc<Mutex<Option<Gate>>>,
+    /// Each write to the picked folder blocks for this many milliseconds.
+    slow_ms: Arc<std::sync::atomic::AtomicU64>,
 }
+
+/// Says it was reached, then waits to be let through.
+type Gate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 
 /// A `FileSink` that keeps what it is given, and the largest piece it got.
 #[derive(Default)]
@@ -163,6 +173,8 @@ struct TreeSink {
     appends: bool,
     stop: Arc<Mutex<Option<(u64, bool)>>>,
     appears: Arc<Mutex<Option<String>>>,
+    closing: Arc<Mutex<Option<Gate>>>,
+    slow_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl TreeSink {
@@ -205,6 +217,10 @@ impl FileSink for TreeSink {
         }
         let mut open = self.open.lock().unwrap();
         let written = open.as_mut().expect("a file is open").0.write_all(&data);
+        let slow = self.slow_ms.load(std::sync::atomic::Ordering::Relaxed);
+        // Blocks the thread, so what arrives meanwhile is all seen at once, as
+        // on a machine too busy to run the receive.
+        std::thread::sleep(Duration::from_millis(slow));
         Box::pin(async move { written.map_err(CoreError::storage) })
     }
 
@@ -214,7 +230,14 @@ impl FileSink for TreeSink {
         let renamed = std::fs::rename(part, self.at(&name))
             .map(|()| Some(format!("content://saved/{name}")))
             .map_err(CoreError::storage);
-        Box::pin(async move { renamed })
+        let gate = self.closing.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some((reached, go)) = gate {
+                let _ = reached.send(());
+                let _ = go.await;
+            }
+            renamed
+        })
     }
 
     fn abort(&self) -> BoxFuture<Result<()>> {
@@ -308,6 +331,8 @@ impl TestPlatform {
             awake: Mutex::default(),
             sink_stop: Arc::default(),
             appears: Arc::default(),
+            closing: Arc::default(),
+            slow_ms: Arc::default(),
         })
     }
 }
@@ -427,6 +452,8 @@ impl Platform for TestPlatform {
                 appends: !f.contains("no-append"),
                 stop: self.sink_stop.clone(),
                 appears: self.appears.clone(),
+                closing: self.closing.clone(),
+                slow_ms: self.slow_ms.clone(),
             })),
             Some(_) => None,
         };
@@ -4599,9 +4626,161 @@ async fn either_side_can_cancel_mid_way() {
     a.progress(&got).await;
     b.core.cancel_transfer(&sent).unwrap();
     assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
-    assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
     assert!(!a.platform.downloads.path().join("two.bin").exists());
+    assert_eq!(a.core.inner.node.blobs.partials().await, vec![]);
 
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Who presses Cancel in the tests below: the sender, or the receiver.
+const SIDES: [bool; 2] = [true, false];
+
+/// Sends `items` from `b` into `a`'s picked folder: the send and the receive.
+async fn send_to_tree(
+    a: &mut Device,
+    b: &Device,
+    items: Vec<SendItem>,
+) -> (TransferId, TransferId) {
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send_one(items, to).await.unwrap();
+    (sent, a.incoming().await)
+}
+
+/// Holds `a`'s next file once it is in its folder, before its close returns:
+/// resolves when it is there, and lets it go on with the sender returned.
+fn hold_close(
+    a: &Device,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (reached, there) = tokio::sync::oneshot::channel();
+    let (go, wait) = tokio::sync::oneshot::channel();
+    *a.platform.closing.lock().unwrap() = Some((reached, wait));
+    (there, go)
+}
+
+/// A cancel that comes while the last file is being put in place is too late:
+/// both sides say the send arrived, whoever pressed it (#587).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_save_wins_over_a_cancel() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    for by_sender in SIDES {
+        let (there, go) = hold_close(&a);
+        let name = format!("late-{by_sender}.txt");
+        let items = vec![b.file(&name, b"saved")];
+        let (sent, got) = send_to_tree(&mut a, &b, items).await;
+        there.await.unwrap();
+        if by_sender {
+            b.core.cancel_transfer(&sent).unwrap();
+        } else {
+            a.core.cancel_transfer(&got).unwrap();
+        }
+        // The receiver has the cancel before the save is let go on.
+        a.until(|core| core.transfers().iter().any(|t| t.id == got && t.cancelling))
+            .await;
+        go.send(()).unwrap();
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+        assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
+        assert_eq!(a.downloaded(&name), b"saved");
+    }
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A cancel between two files keeps the one saved and stops the other, and
+/// both sides say so (#587).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_keeps_the_files_already_saved() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    for by_sender in SIDES {
+        let name = |n: &str| format!("{n}-{by_sender}.bin");
+        // The second file stops on its way in, and waits for the cancel.
+        stop_writes_after(&a, 2 * MIB as u64, true);
+        let items = vec![b.big_file(&name("one"), 1), b.big_file(&name("two"), 8)];
+        let (sent, got) = send_to_tree(&mut a, &b, items).await;
+        a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+            .await;
+        if by_sender {
+            b.core.cancel_transfer(&sent).unwrap();
+        } else {
+            a.core.cancel_transfer(&got).unwrap();
+        }
+        assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+        assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
+        for (device, id) in [(&a, &got), (&b, &sent)] {
+            let result = row_of(&device.core, id).results.into_values().next();
+            let result = result.unwrap();
+            let items = result.items.unwrap();
+            assert_eq!(result.delivery, Delivery::Partial);
+            assert_eq!((items.total, items.delivered), (2, 1));
+            assert_eq!((items.cancelled, items.failed), (1, 0));
+        }
+        assert!(a.platform.downloads.path().join(name("one")).exists());
+        assert!(!a.platform.downloads.path().join(name("two")).exists());
+        assert!(part_len(&a, &name("two")).is_none(), "part kept");
+    }
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Before anything is saved, as at the name question, a cancel stops it on
+/// both sides, and both say cancelled (#587). However late it comes: the
+/// receive listens for it to the end, not only for its first seconds (#526).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_cancel_at_the_name_question_saves_nothing() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
+    let item = b.file("note.txt", b"new");
+    let (sent, got) = send_to_tree(&mut a, &b, vec![item]).await;
+    a.conflict().await;
+    let asked = std::time::Instant::now();
+    a.until(|_| asked.elapsed() > wire::START_WAIT).await;
+    b.core.cancel_transfer(&sent).unwrap();
+    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Cancelled);
+    assert!(a.core.questions().conflicts.is_empty());
+    assert_eq!(a.downloaded("note.txt"), b"old");
+    assert_eq!(saved_names(&a), ["note.txt"]);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// The answer to a cancel is lost after the save: the sender can't say it was
+/// cancelled, and asking later settles it (#587, #589).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_nobody_answers_is_not_called_cancelled() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
+    let (there, go) = hold_close(&a);
+    let items = vec![b.file("late.txt", b"saved")];
+    let (sent, got) = send_to_tree(&mut a, &b, items).await;
+    there.await.unwrap();
+    b.core.cancel_transfer(&sent).unwrap();
+    a.until(|core| core.transfers().iter().any(|t| t.id == got && t.cancelling))
+        .await;
+    go.send(()).unwrap();
+    a.finished(&got).await;
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
+
+    let to = Recipient::Contact { id: a.id() };
+    let checked = b.core.check_delivery(&sent, &to).await.unwrap();
+    assert_eq!(checked, DeliveryCheck::Settled);
+    let row = row_of(&b.core, &sent);
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
+    assert_eq!(row.outcome, TransferOutcome::Completed);
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
@@ -5233,7 +5412,14 @@ async fn a_failed_platform_write_leaves_no_file_behind() {
     let files = vec![("photo.jpg".into(), missing)];
     let held = hold(inner, &target, &["photo.jpg"], false);
     let saved = target
-        .save(&inner.node.blobs, files, &[None], None, &held)
+        .save(
+            &inner.node.blobs,
+            files,
+            &[None],
+            None,
+            &held,
+            &Default::default(),
+        )
         .await;
     assert!(saved.is_err(), "a failed write reported success");
     let left: Vec<_> = std::fs::read_dir(a.platform.downloads.path())
@@ -5274,7 +5460,15 @@ async fn a_save_cancelled_midway_leaves_no_part_file() {
     let target = inner.target(&folder, 1).await.unwrap();
     let files = vec![("a.bin".into(), hash), ("b.bin".into(), hash)];
     let held = hold(inner, &target, &["a.bin", "b.bin"], false);
-    let save = target.save(&inner.node.blobs, files, &[None, None], None, &held);
+    let landed = Default::default();
+    let save = target.save(
+        &inner.node.blobs,
+        files,
+        &[None, None],
+        None,
+        &held,
+        &landed,
+    );
     let mut save = Box::pin(save);
     // Cancelled once the first file is saved and the second's copy is under way.
     // Not as soon as a.bin lands: b's copy is then only queued, so its part file
@@ -5335,7 +5529,14 @@ async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
     // The user said to replace it.
     let held = hold(inner, &target, &["photo.jpg"], true);
     let saved = target
-        .save(&inner.node.blobs, files, &[None], None, &held)
+        .save(
+            &inner.node.blobs,
+            files,
+            &[None],
+            None,
+            &held,
+            &Default::default(),
+        )
         .await;
     let error = saved
         .expect_err("a failed rename reported success")
@@ -5366,9 +5567,16 @@ async fn a_file_that_appears_before_a_folder_save_is_not_replaced() {
     let files = vec![("a.txt".into(), one.hash()), ("b.txt".into(), two.hash())];
     let held = hold(inner, &target, &["a.txt", "b.txt"], false);
     std::fs::write(dir.path().join("a.txt"), b"mine").unwrap();
-    (target.save(&inner.node.blobs, files, &[None, None], None, &held))
-        .await
-        .unwrap();
+    (target.save(
+        &inner.node.blobs,
+        files,
+        &[None, None],
+        None,
+        &held,
+        &Default::default(),
+    ))
+    .await
+    .unwrap();
     let read = |name: &str| std::fs::read(dir.path().join(name)).unwrap();
     assert_eq!(read("a.txt"), b"mine");
     assert_eq!(read("a (1).txt"), b"one");
@@ -8165,10 +8373,9 @@ async fn a_cancel_the_holder_missed_is_told_again_later() {
     }
 }
 
-/// A send cancelled while its recipient downloads it from the holder stops
-/// there, as a direct send's cancel does, and isn't offered again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancel_during_a_held_download_stops_it() {
+/// A (the sender), B (away) and B's holder H, which holds `mib` MiB of
+/// `big.bin` from A for B, as the Outbox entry returned.
+async fn held_for_later(mib: usize) -> (Device, Device, Device, crate::OutboxEntry) {
     let (mut b, h) = paired().await;
     holds(&h, true, false);
     let h_id = h.id();
@@ -8186,26 +8393,26 @@ async fn a_cancel_during_a_held_download_stops_it() {
     save_to_tree(&b, "content://tree/Waft");
     b.core.shutdown().await;
     seen_offline(&a, &b_id).await;
-    let item = a.big_file("big.bin", 8);
+    let item = a.big_file("big.bin", mib);
     let to = vec![Recipient::Contact { id: b_id.clone() }];
     let sent = a.core.send(vec![item], to).await.unwrap();
     let entry = sent.queued[0].clone();
     a.until(|core| matches!(core.outbox()[0].state, OutboxState::Held { .. }))
         .await;
     h.until(|core| core.inner.held.list().len() == 1).await;
+    (a, b, h, entry)
+}
 
+/// Its sender cancels a held send while the recipient downloads it: the
+/// recipient stops and saves nothing, as for a direct send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_during_a_held_download_stops_it() {
+    let (a, b, h, entry) = held_for_later(8).await;
     // Back online, the phone takes it from the desktop and stalls 1 MiB in.
     stop_writes_after(&b, MIB as u64, true);
     let mut b = b.restart().await;
     let got = b.incoming().await;
-    b.wait(|e| match e {
-        CoreEvent::Transfer(TransferEvent {
-            id,
-            change: TransferChange::Progress { .. },
-        }) if *id == got => Some(()),
-        _ => None,
-    })
-    .await;
+    b.progress(&got).await;
 
     a.core.cancel_outbox(&entry.id).unwrap();
     h.until(|core| core.inner.held.list().is_empty()).await;
@@ -8215,6 +8422,32 @@ async fn a_cancel_during_a_held_download_stops_it() {
     assert!(part_len(&b, "big.bin").is_none(), "part kept");
     let row = a.core.history().into_iter().next().unwrap();
     assert_eq!(row.outcome, TransferOutcome::Cancelled);
+    for d in [a, b, h] {
+        d.core.shutdown().await;
+    }
+}
+
+/// The same with nothing stalled and a recipient too busy to look up, so the
+/// cancel crosses progress reports and the end of the data on its way: the
+/// data stays until the recipient can read why it stops, so it never says the
+/// send failed (#526).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_download_cut_by_a_cancel_never_says_failed() {
+    let (a, b, h, entry) = held_for_later(16).await;
+    (b.platform.slow_ms).store(40, std::sync::atomic::Ordering::Relaxed);
+    let mut b = b.restart().await;
+    let got = b.incoming().await;
+    b.until(|_| part_len(&b, "big.bin").is_some_and(|n| n > 0))
+        .await;
+    a.core.cancel_outbox(&entry.id).unwrap();
+    let outcome = b.finished(&got).await;
+    let there = b.platform.downloads.path().join("big.bin").exists();
+    match outcome {
+        TransferOutcome::Cancelled => assert!(!there),
+        // It was quicker than the cancel.
+        TransferOutcome::Completed => assert!(there),
+        other => panic!("{other:?}"),
+    }
     for d in [a, b, h] {
         d.core.shutdown().await;
     }

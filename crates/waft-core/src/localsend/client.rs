@@ -53,6 +53,8 @@ pub(crate) enum Step {
     Sending,
     /// Bytes sent so far, of the files the receiver accepted.
     Progress { done: u64, total: u64 },
+    /// The device has this file, by its place in the list, whole.
+    Taken(usize),
 }
 
 #[derive(Deserialize)]
@@ -285,7 +287,10 @@ impl LocalSend {
                 );
                 let (client, size) = (client.clone(), file.size);
                 let body = file_body(store, file.hash, sent.clone());
-                Some(async move { check_upload(client.post(&path, body, size).await?) })
+                Some(async move {
+                    check_upload(client.post(&path, body, size).await?)?;
+                    Ok::<_, CoreError>(i)
+                })
             })
             .collect();
         let mut uploads = n0_future::stream::iter(uploads).buffered_unordered(UPLOADS_AT_ONCE);
@@ -295,7 +300,7 @@ impl LocalSend {
         loop {
             tokio::select! {
                 uploaded = uploads.next() => match uploaded {
-                    Some(result) => result?,
+                    Some(result) => step(Step::Taken(result?)),
                     None => break,
                 },
                 _ = tick.tick() => {

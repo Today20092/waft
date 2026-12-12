@@ -64,6 +64,7 @@ import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import { deliveryText, outcomeParts, outcomeTone } from '@/i18n/outcome'
 import {
+	allMoved,
 	asksBeforeStop,
 	fileAt,
 	formatFileSize,
@@ -502,6 +503,15 @@ export function SendPage() {
 					tone: 'error',
 					stage: 'failed',
 				}
+			// Asked to stop, and it hasn't ended: a save that was done may still win.
+			const requested = (value = 0): Row => ({
+				contact,
+				value,
+				status: t('transfer.cancelRequested'),
+				stage: 'stopping',
+			})
+			if (sender.stopping && !attempt.transfer && !attempt.outbox)
+				return requested()
 			// Offline: the Outbox keeps it, maybe on a holder, until they're back.
 			if (attempt.outbox && !attempt.transfer) {
 				const id = attempt.outbox
@@ -556,7 +566,9 @@ export function SendPage() {
 					: {
 							contact,
 							value: 0,
-							status: t('sendScreen.connecting', { name: contact.name }),
+							status: attempt.transfer
+								? t('sendScreen.connecting', { name: contact.name })
+								: t('sendScreen.preparing'),
 							stage: 'asking',
 						}
 			const key = sender.keyOf(recipient)
@@ -601,16 +613,29 @@ export function SendPage() {
 						return { ...row, value, tone: 'error', stage: 'failed' }
 				}
 			}
+			if (!transfer.outcome && (transfer.cancelling || sender.stopping))
+				return requested(value)
+			if (state?.kind === 'transferring' && allMoved(transfer, key))
+				return {
+					contact,
+					value: 100,
+					status: t('transfer.waitingConfirm'),
+					stage: 'finishing',
+				}
 			if (state?.kind === 'transferring') {
 				const route = routeStatus(transfer)
-				// shortcut: assumes files arrive in send order, which iroh does; LocalSend may not, so its rows could name the wrong one.
-				const file = moved ? fileAt(sizes, moved.done, moved.total) : 0
+				// Only Waft's own transfers go in order; LocalSend sends several at once.
+				const ordered =
+					recipient.kind !== 'nearby' ||
+					!recipient.deviceId.startsWith('localsend:')
+				const file =
+					moved && ordered ? fileAt(sizes, moved.done, moved.total) : 0
 				const status = route ?? t('sendScreen.sending')
 				return {
 					contact,
 					value,
 					status:
-						files.length > 1
+						files.length > 1 && ordered
 							? t('sendScreen.fileOf', {
 									n: file + 1,
 									count: files.length,
@@ -623,7 +648,7 @@ export function SendPage() {
 				}
 			}
 			// Still reaching them: not asked yet, so nothing to hand over.
-			if (state?.kind === 'connecting')
+			if (!state || state.kind === 'connecting')
 				return {
 					contact,
 					value: 0,
@@ -750,7 +775,9 @@ export function SendPage() {
 				const key = sender.keyOf(a.recipient)
 				return (
 					!transfer?.outcome &&
+					!transfer?.cancelling &&
 					transfer?.states[key]?.kind === 'transferring' &&
+					!allMoved(transfer, key) &&
 					transfer.routes[key] === 'relay'
 				)
 			})
@@ -785,9 +812,14 @@ export function SendPage() {
 						<Button
 							size="lg"
 							variant="ghost"
-							onClick={() =>
-								invested() ? setStopOpen(true) : void sender.cancel()
-							}
+							// Not `disabled`, which would drop keyboard focus.
+							aria-disabled={sender.stopping}
+							className="aria-disabled:opacity-64"
+							onClick={() => {
+								if (sender.stopping) return
+								if (invested()) setStopOpen(true)
+								else sender.cancel()
+							}}
 						>
 							{t('sendScreen.cancel')}
 						</Button>
@@ -825,7 +857,7 @@ export function SendPage() {
 					body={t('sendScreen.stopBody')}
 					action={t('sendScreen.stopSend')}
 					dismiss={t('sendScreen.keepSending')}
-					onConfirm={() => void sender.cancel()}
+					onConfirm={sender.cancel}
 				/>
 				{others.length > 0 && (
 					<p role="status" className="-mt-2 text-muted-foreground text-sm">
@@ -908,7 +940,11 @@ export function SendPage() {
 							status:
 								done || live
 									? outcomeParts(results).join(' · ')
-									: t('sendScreen.sending'),
+									: transfer.cancelling
+										? t('transfer.cancelRequested')
+										: allMoved(transfer)
+											? t('transfer.waitingConfirm')
+											: t('sendScreen.sending'),
 							tone: ok ? 'success' : done ? 'error' : 'default',
 						},
 					]}

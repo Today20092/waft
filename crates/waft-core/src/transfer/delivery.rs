@@ -18,7 +18,7 @@ use tokio::sync::broadcast::error::RecvError;
 use super::carrier::End;
 use super::carrier::iroh::ended;
 use super::{
-    Carrier, Delivery, Recipient, RecipientResult, TransferChange, TransferEvent, TransferId, all,
+    Carrier, Delivery, Recipient, RecipientResult, TransferChange, TransferEvent, TransferId,
     recipient_key,
 };
 use crate::contacts::ContactId;
@@ -232,9 +232,8 @@ impl Inner {
                 Ok(End::Done) if browser => Delivery::Received.into(),
                 Ok(End::Done) => Delivery::Delivered.into(),
                 Ok(_) => Delivery::Declined.into(),
-                Err(End::Partial(_, ends)) => {
-                    super::tally_items(offered as u32, &all(offered), &ends).into()
-                }
+                Err(End::Partial(error, ends)) => super::tally(&error, offered, &ends).into(),
+                Err(End::Cancelled) => Delivery::Cancelled.into(),
                 Err(_) => Delivery::Failed.into(),
             },
             _ => return Err(CoreError::network("the device gave no answer")),

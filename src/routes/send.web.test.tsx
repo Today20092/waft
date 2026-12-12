@@ -76,6 +76,7 @@ async function openRequest() {
 				link: null,
 				linkExpiresAtMs: null,
 				wormholeCode: null,
+				cancelling: false,
 				outcome: null,
 				...change,
 			}

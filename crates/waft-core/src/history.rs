@@ -580,7 +580,9 @@ impl History {
                     self.add_queued(&event.id, recipient, entry);
                 }
             }
-            TransferChange::LinkReady { .. } | TransferChange::WormholeCodeReady { .. } => {}
+            TransferChange::LinkReady { .. }
+            | TransferChange::WormholeCodeReady { .. }
+            | TransferChange::Cancelling => {}
         }
     }
 

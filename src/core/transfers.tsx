@@ -17,10 +17,16 @@ import type {
 export type TransferView = TransferStatus & {
 	/** When the UI first saw the transfer, from its clock. */
 	startedAtMs: number
-	/** Recent speed in bytes per second, smoothed; 0 until bytes move. */
+	/** Speed over the last `RATE_WINDOW_MS`; 0 until there is enough to go by. */
 	bytesPerSecond: number
-	/** When the last progress event arrived. */
-	progressAtMs?: number
+	/** The recent progress events the speed comes from, oldest first. */
+	samples: Sample[]
+}
+
+interface Sample {
+	at: number
+	done: number
+	total: number
 }
 
 export type Transfers = Record<TransferId, TransferView>
@@ -50,11 +56,39 @@ export function applySnapshot(
 					...status,
 					startedAtMs: seen?.startedAtMs ?? now,
 					bytesPerSecond: seen?.bytesPerSecond ?? 0,
-					progressAtMs: seen?.progressAtMs,
+					samples: seen?.samples ?? [],
 				},
 			]
 		})
 	)
+}
+
+/** No new bytes for this long and a running transfer's speed is stale. */
+export const STALL_MS = 3000
+/** The speed is the average over this long, so it doesn't jump about. */
+const RATE_WINDOW_MS = 5000
+/** Less than this between the first and last sample says too little. */
+const RATE_AFTER_MS = 1000
+
+/** The samples the speed may use after `next`. They start over when bytes
+ * moved without being seen to: after a stall, a resume or a new recipient. */
+function sampled(samples: Sample[], next: Sample): Sample[] {
+	const last = samples.at(-1)
+	if (
+		!last ||
+		next.at - last.at >= STALL_MS ||
+		next.done < last.done ||
+		next.total !== last.total
+	)
+		return [next]
+	return [...samples.filter((s) => next.at - s.at <= RATE_WINDOW_MS), next]
+}
+
+function rateOf(samples: Sample[]): number {
+	const first = samples[0]
+	const last = samples.at(-1)
+	if (!first || !last || last.at - first.at < RATE_AFTER_MS) return 0
+	return ((last.done - first.done) * 1000) / (last.at - first.at)
 }
 
 /** Applies a progress event, received at `now`, and measures speed. Progress
@@ -76,8 +110,7 @@ export function applyProgress(
 	const all = Object.values(progress)
 	const done = all.reduce((sum, p) => sum + p.done, 0)
 	const total = all.reduce((sum, p) => sum + p.total, 0)
-	const since = (now - (current.progressAtMs ?? current.startedAtMs)) / 1000
-	const rate = Math.max(since > 0 ? (done - current.done) / since : 0, 0)
+	const samples = sampled(current.samples, { at: now, done, total })
 	return {
 		...transfers,
 		[id]: {
@@ -85,17 +118,11 @@ export function applyProgress(
 			progress,
 			done,
 			total,
-			progressAtMs: now,
-			// Smooths bursty progress events into a readable speed.
-			bytesPerSecond: current.bytesPerSecond
-				? current.bytesPerSecond * 0.7 + rate * 0.3
-				: rate,
+			samples,
+			bytesPerSecond: rateOf(samples),
 		},
 	}
 }
-
-/** No new bytes for this long and a running transfer's speed is stale. */
-export const STALL_MS = 3000
 
 /** Clears the speed of running transfers that have had no progress for
  * `STALL_MS`, so a stall shows waiting, not its last speed and ETA. Returns
@@ -106,7 +133,7 @@ export function clearStalled(
 ): Transfers {
 	let next = transfers
 	for (const view of Object.values(transfers)) {
-		const last = view.progressAtMs ?? view.startedAtMs
+		const last = view.samples.at(-1)?.at ?? view.startedAtMs
 		if (view.outcome || !view.bytesPerSecond || now - last < STALL_MS) continue
 		if (next === transfers) next = { ...transfers }
 		next[view.id] = { ...view, bytesPerSecond: 0 }

@@ -338,7 +338,8 @@
 					"delivered": 7,
 					"skipped": 2,
 					"failed": 1,
-					"unconfirmed": 0
+					"unconfirmed": 0,
+					"cancelled": 0
 				}
 			}
 		],
@@ -353,7 +354,8 @@
 					"delivered": 0,
 					"skipped": 0,
 					"failed": 0,
-					"unconfirmed": 3
+					"unconfirmed": 3,
+					"cancelled": 0
 				}
 			}
 		],
@@ -368,7 +370,8 @@
 					"delivered": 7,
 					"skipped": 2,
 					"failed": 1,
-					"unconfirmed": 0
+					"unconfirmed": 0,
+					"cancelled": 0
 				}
 			},
 			{
@@ -377,5 +380,21 @@
 			}
 		],
 		"parts": ["1 of 2 delivered", "1 delivered in part"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "partial",
+				"items": {
+					"total": 5,
+					"delivered": 2,
+					"skipped": 0,
+					"failed": 0,
+					"unconfirmed": 1,
+					"cancelled": 2
+				}
+			}
+		],
+		"parts": ["2 of 5 delivered", "1 unconfirmed", "2 cancelled"]
 	}
 ]

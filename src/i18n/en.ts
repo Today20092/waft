@@ -129,6 +129,11 @@ export const en = {
 	'sendScreen.sendMore': 'Send more',
 	'sendScreen.cancel': 'Cancel',
 	'sendScreen.asking': 'Asking…',
+	'sendScreen.preparing': 'Preparing…',
+	'transfer.cancelRequested': 'Cancellation requested',
+	'transfer.waitingConfirm': 'Waiting for confirmation',
+	'transfer.saving': 'Saving…',
+	'transfer.choosingNames': 'Waiting for you to choose about the names',
 	'sendScreen.connecting': 'Connecting to {name}…',
 	'sendScreen.waitingAccept': 'Waiting for them to accept',
 	'sendScreen.codeDeclined': 'The recipient declined',
@@ -156,7 +161,7 @@ export const en = {
 	},
 	'sendScreen.stopTitle': 'Stop sending?',
 	'sendScreen.stopBody':
-		'It stops for everyone you’re sending to. Your files stay picked, so you can send again.',
+		'It stops for everyone you’re sending to. They keep what’s already saved. Your files stay picked, so you can send again.',
 	'sendScreen.stopSend': 'Stop sending',
 	'sendScreen.keepSending': 'Keep sending',
 
@@ -198,6 +203,7 @@ export const en = {
 	'receiveScreen.receiving': 'Receiving',
 	'receiveScreen.received': 'Received',
 	'receiveScreen.stopped': 'Stopped',
+	'receiveScreen.savedCount': '{count} of {total} saved',
 	'receiveScreen.failed': "Couldn't receive",
 	'receiveScreen.tryAgain': 'Try again',
 	'receiveScreen.saveAgain': 'Save again',
@@ -237,7 +243,7 @@ export const en = {
 		'iPhone pauses apps in the background, so stay on this screen until it finishes.',
 	'receiveScreen.stopTitle': 'Stop receiving?',
 	'receiveScreen.stopBody':
-		'It stops now. To get these files, the sender has to send them again.',
+		'It stops now. You keep what’s already saved. To get the rest, the sender has to send it again.',
 	'receiveScreen.stopReceive': 'Stop receiving',
 	'receiveScreen.keepReceiving': 'Keep receiving',
 	'receiver.connectingToSender': 'Connecting…',
@@ -268,7 +274,7 @@ export const en = {
 	'history.inProgress': 'In progress',
 	'history.stopTitle': 'Stop this transfer?',
 	'history.stopBody':
-		'It stops now. To finish it, the files have to be sent again.',
+		'It stops now. What’s already saved stays. To finish it, the rest has to be sent again.',
 	'history.stop': 'Stop',
 	'history.keepGoing': 'Keep going',
 	'history.loadFailed': "Couldn't load history",

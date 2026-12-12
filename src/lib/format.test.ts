@@ -8,6 +8,7 @@ import {
 	percent,
 	requestLinkName,
 	routeStatus,
+	runningStage,
 	timeAgo,
 	timeLeft,
 	toFace,
@@ -33,25 +34,30 @@ function running(route: Route) {
 				link: null,
 				linkExpiresAtMs: null,
 				wormholeCode: null,
+				cancelling: false,
 				outcome: null,
 			},
 		],
 		0
 	)
 	// 38 MB in the first second.
-	state = applyProgress(
-		state,
-		{
-			id: 't',
-			change: {
-				kind: 'progress',
-				recipient: link,
-				done: 38 * 1024 * 1024,
-				total: 1024 * 1024 * 1024,
+	for (const [at, done] of [
+		[0, 0],
+		[1000, 38 * 1024 * 1024],
+	] as const)
+		state = applyProgress(
+			state,
+			{
+				id: 't',
+				change: {
+					kind: 'progress',
+					recipient: link,
+					done,
+					total: 1024 * 1024 * 1024,
+				},
 			},
-		},
-		1000
-	)
+			at
+		)
 	return state.t as NonNullable<typeof state.t>
 }
 
@@ -94,11 +100,103 @@ describe('routeStatus', () => {
 		)
 	})
 
+	it('gives no estimate without a speed to go by', () => {
+		const still = (route: Route) => ({ ...running(route), bytesPerSecond: 0 })
+		expect(routeStatus(still('direct'), 1000)).toBeUndefined()
+		expect(routeStatus(still('local'), 1000)).toBe('On local network · …')
+	})
+
 	it('waits 5 s before calling a route relayed, since it may go direct', () => {
 		expect(routeStatus(running('relay'), 1000)).toBeUndefined()
 		expect(routeStatus(running('relay'), 5000)).toBe(
 			'Via relay · 38 MB/s · about 30 s left'
 		)
+	})
+})
+
+describe('runningStage', () => {
+	const sam = { kind: 'contact', id: 'sam' } as const
+	const ana = { kind: 'contact', id: 'ana' } as const
+	type View = ReturnType<typeof running>
+	const send = (more: Partial<View>): View => ({
+		...running('direct'),
+		recipients: [sam],
+		done: 5,
+		total: 10,
+		...more,
+	})
+	const receive = (more: Partial<View>) =>
+		send({ direction: 'receive', ...more })
+	const at = (done: number, total = 10) => ({ 'contact:sam': { done, total } })
+	const going = { 'contact:sam': { kind: 'transferring' } } as const
+
+	it.each<[string, View, boolean, string, string | undefined]>([
+		['not reached', send({}), false, 'asking', 'Connecting…'],
+		[
+			'asked',
+			send({ states: { 'contact:sam': { kind: 'waiting' } } }),
+			false,
+			'asking',
+			'Waiting for them to accept',
+		],
+		[
+			'on its way',
+			send({ states: going, progress: at(5), bytesPerSecond: 0 }),
+			false,
+			'moving',
+			undefined,
+		],
+		[
+			'all sent',
+			send({ states: going, progress: at(10) }),
+			false,
+			'finishing',
+			'Waiting for confirmation',
+		],
+		[
+			'an empty file',
+			send({ states: going, progress: {}, done: 0, total: 0 }),
+			false,
+			'finishing',
+			'Waiting for confirmation',
+		],
+		[
+			'all sent to one of two',
+			send({
+				recipients: [sam, ana],
+				states: { ...going, 'contact:ana': { kind: 'transferring' } },
+				progress: { ...at(10), 'contact:ana': { done: 1, total: 10 } },
+				bytesPerSecond: 0,
+			}),
+			false,
+			'moving',
+			undefined,
+		],
+		['a link nobody opened', running('direct'), false, 'asking', undefined],
+		['all received', receive({ done: 10 }), false, 'finishing', 'Saving…'],
+		[
+			'an empty file received',
+			receive({ done: 0, total: 0 }),
+			false,
+			'finishing',
+			'Saving…',
+		],
+		[
+			'names to choose about',
+			receive({ done: 10 }),
+			true,
+			'asking',
+			'Waiting for you to choose about the names',
+		],
+		[
+			'asked to stop, whatever it was doing',
+			receive({ done: 10, cancelling: true }),
+			true,
+			'stopping',
+			'Cancellation requested',
+		],
+	])('%s', (_, view, choosing, stage, status) => {
+		expect(runningStage(view, choosing)).toEqual({ stage, status })
 	})
 })
 

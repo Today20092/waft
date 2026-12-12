@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use iroh_blobs::Hash;
 
-use super::carrier::Ended;
+use super::carrier::{End, Ended, cancelled};
 use super::numbered;
 use crate::error::{CoreError, Result};
 use crate::platform::{FileSink, lock};
@@ -34,6 +34,63 @@ impl From<CoreError> for Unsaved {
         Self {
             error,
             saved: Vec::new(),
+        }
+    }
+}
+
+/// Which files of one receive are in place for good, and the point after
+/// which a cancel comes too late (#587): a file counts once its final name is
+/// on it, and once the last one does, the receive finishes whatever is asked.
+#[derive(Default)]
+pub(crate) struct Landed {
+    /// How many files must land; unknown until the names are settled.
+    expected: std::sync::OnceLock<usize>,
+    /// Places in the receive's list of files.
+    files: std::sync::Mutex<Vec<usize>>,
+    /// Held while a host puts a file in place, which can't be cut short.
+    publishing: tokio::sync::Mutex<()>,
+}
+
+impl Landed {
+    pub(crate) fn expect(&self, files: usize) {
+        let _ = self.expected.set(files);
+    }
+
+    pub(crate) fn add(&self, file: usize) {
+        lock(&self.files).push(file);
+    }
+
+    pub(crate) fn files(&self) -> Vec<usize> {
+        lock(&self.files).clone()
+    }
+
+    /// Every file is in place: only tidying up is left.
+    pub(crate) fn whole(&self) -> bool {
+        (self.expected.get()).is_some_and(|expected| lock(&self.files).len() >= *expected)
+    }
+
+    /// Hold it from the last look at a name until [`Self::add`].
+    pub(crate) async fn publishing(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.publishing.lock().await
+    }
+
+    /// Runs `work` until `cancel` fires, but never stops it halfway through
+    /// putting a file in place, nor once every file is.
+    pub(super) async fn until_cancelled(
+        &self,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+        work: impl Future<Output = Ended>,
+    ) -> Ended {
+        let stop = async {
+            cancelled(&mut cancel).await;
+            let _published = self.publishing.lock().await;
+            if self.whole() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            ended = work => ended,
+            () = stop => Err(End::Cancelled),
         }
     }
 }
@@ -119,10 +176,17 @@ impl Target {
         here: &[Option<String>],
         key: Option<ContentKey>,
         reserved: &Reservation<'_>,
+        landed: &Landed,
     ) -> Result<Option<String>, Unsaved> {
         let store = blobs.inbox();
+        landed.expect(files.len());
+        for (index, _) in here.iter().enumerate().filter(|(_, at)| at.is_some()) {
+            landed.add(index);
+        }
         match self {
-            Self::Folder(dir) => save_in_folder(dir, blobs, files, here, key, reserved).await,
+            Self::Folder(dir) => {
+                save_in_folder(dir, blobs, files, here, key, reserved, landed).await
+            }
             Self::Host { sink, folder } => {
                 let mut saved = Vec::new();
                 let mut failed = None;
@@ -137,11 +201,14 @@ impl Target {
                         sink.open(name.clone()).await?;
                         let mut pieces = Pieces::new(store, hash, key, index);
                         copy(&mut pieces, &**sink).await?;
+                        let _publishing = landed.publishing().await;
                         let free = reserved.settle(self, &name).await?;
                         if free != name {
                             sink.rename(free).await?;
                         }
-                        sink.close().await
+                        let at = sink.close().await?;
+                        landed.add(index);
+                        Ok(at)
                     };
                     let written = write.await;
                     match written {
@@ -176,6 +243,7 @@ impl Target {
         _: &[Option<String>],
         _: Option<ContentKey>,
         _: &Reservation<'_>,
+        _: &Landed,
     ) -> Result<Option<String>, Unsaved> {
         Err(CoreError::unimplemented("saving a stored receive in the browser").into())
     }
@@ -482,6 +550,7 @@ async fn save_in_folder(
     here: &[Option<String>],
     key: Option<ContentKey>,
     reserved: &Reservation<'_>,
+    landed: &Landed,
 ) -> Result<Option<String>, Unsaved> {
     use n0_future::{BufferedStreamExt, StreamExt};
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
@@ -495,6 +564,7 @@ async fn save_in_folder(
         key,
         retiring: &retiring,
         reserved,
+        landed,
         folders: Folders::default(),
         aside: std::sync::Mutex::default(),
     };
@@ -581,6 +651,7 @@ struct Save<'a> {
     key: Option<ContentKey>,
     retiring: &'a crate::blobs::Retiring,
     reserved: &'a Reservation<'a>,
+    landed: &'a Landed,
     folders: Folders,
     /// Files kept under another name.
     aside: std::sync::Mutex<Vec<String>>,
@@ -633,8 +704,10 @@ impl Save<'_> {
             Ok(target)
         });
         let error = match renamed {
+            // No await since the rename: a cancel sees both or neither.
             Ok(target) => {
                 part.keep();
+                self.landed.add(index);
                 return Ok(target);
             }
             Err(error) => error,
@@ -661,6 +734,7 @@ impl Save<'_> {
             )));
         }
         part.keep();
+        self.landed.add(index);
         lock(&self.aside).push(format!(
             "{} as {} ({error})",
             crate::text::quoted(name),

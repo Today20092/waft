@@ -13,7 +13,7 @@ import {
 import type { Recipient, TransferView } from '@/core'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
-import { itemsTitle, percent, routeStatus } from '@/lib/format'
+import { itemsTitle, percent, runningStage } from '@/lib/format'
 
 /** What a running transfer carries, or that it is still connecting. */
 const useTitle = () => {
@@ -26,7 +26,7 @@ const useTitle = () => {
 export function RunningTransfers({
 	transfers,
 	whoOf,
-	hintOf = routeStatus,
+	hintOf = (v) => runningStage(v).status,
 	onOpen,
 	onCancel,
 }: {
@@ -39,43 +39,49 @@ export function RunningTransfers({
 }) {
 	const { t } = useTranslation()
 	const titleOf = useTitle()
-	return transfers.map((v) => (
-		<div
-			key={v.id}
-			className="relative flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-3 has-[>button:hover]:bg-muted"
-		>
-			{/* Over the row, so it stays one tap target; Cancel sits above it. */}
-			<button
-				type="button"
-				onClick={() => onOpen(v)}
-				aria-label={`${titleOf(v)}, ${whoOf(v).name}`}
-				className="absolute inset-0 z-10 rounded-3xl focus-visible:outline-2 focus-visible:outline-ring"
-			/>
-			<div className="min-w-0 grow basis-56">
-				<RecipientProgress
-					recipients={[
-						{
-							id: v.id,
-							contact: whoOf(v),
-							value: percent(v.done, v.total),
-							status: titleOf(v),
-							// Its own line: the row is narrow, and the name would cut it off.
-							hint: hintOf(v),
-						},
-					]}
-				/>
-			</div>
-			<Button
-				size="sm"
-				variant="ghost"
-				className="relative z-20 ms-auto"
-				aria-label={t('history.cancelItem', { title: titleOf(v) })}
-				onClick={() => onCancel(v)}
+	return transfers.map((v) => {
+		const { stage } = runningStage(v)
+		return (
+			<div
+				key={v.id}
+				className="relative flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-3 has-[>button:hover]:bg-muted"
 			>
-				{t('sendScreen.cancel')}
-			</Button>
-		</div>
-	))
+				{/* Over the row, so it stays one tap target; Cancel sits above it. */}
+				<button
+					type="button"
+					onClick={() => onOpen(v)}
+					aria-label={`${titleOf(v)}, ${whoOf(v).name}`}
+					className="absolute inset-0 z-10 rounded-3xl focus-visible:outline-2 focus-visible:outline-ring"
+				/>
+				<div className="min-w-0 grow basis-56">
+					<RecipientProgress
+						recipients={[
+							{
+								id: v.id,
+								contact: whoOf(v),
+								value: stage === 'finishing' ? 100 : percent(v.done, v.total),
+								stage,
+								status: titleOf(v),
+								// Its own line: the row is narrow, and the name would cut it off.
+								hint: hintOf(v),
+							},
+						]}
+					/>
+				</div>
+				<Button
+					size="sm"
+					variant="ghost"
+					className="relative z-20 ms-auto aria-disabled:opacity-64"
+					aria-label={t('history.cancelItem', { title: titleOf(v) })}
+					// Not `disabled`, which would drop keyboard focus.
+					aria-disabled={v.cancelling}
+					onClick={() => !v.cancelling && onCancel(v)}
+				>
+					{t('sendScreen.cancel')}
+				</Button>
+			</div>
+		)
+	})
 }
 
 /** The sheet of one running transfer: each recipient, and the link or code
@@ -108,7 +114,7 @@ export function RunningDetails({
 							name: who(v.recipients).name,
 						}),
 						`${percent(v.done, v.total)}%`,
-						routeStatus(v),
+						runningStage(v).status,
 					]
 						.filter(Boolean)
 						.join(' · ')}
@@ -130,7 +136,13 @@ export function RunningDetails({
 			)}
 			{results}
 			<DrawerFooter className="*:rounded-full">
-				<Button size="lg" variant="secondary" onClick={onCancel}>
+				<Button
+					size="lg"
+					variant="secondary"
+					className="aria-disabled:opacity-64"
+					aria-disabled={v.cancelling}
+					onClick={() => !v.cancelling && onCancel()}
+				>
 					{t('history.stop')}
 				</Button>
 				<Button size="lg" variant="ghost" onClick={onClose}>

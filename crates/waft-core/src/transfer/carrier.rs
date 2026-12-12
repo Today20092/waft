@@ -90,7 +90,8 @@ pub(super) enum End {
     Done,
     /// The other end said no, or its person stopped the transfer on purpose.
     Declined,
-    /// Cancelled here, or a receive's sender gave up.
+    /// Cancelled here, or a receive's sender gave up. Nothing was saved, or
+    /// it ends [`End::Partial`] with [`CoreError::Cancelled`].
     Cancelled,
     /// A link share reached its time limit without being used.
     Expired,
@@ -115,16 +116,47 @@ pub(super) type Ended<T = End> = std::result::Result<T, End>;
 
 /// Where an adapter reports. Cheap to clone; never blocks.
 #[derive(Clone)]
-pub(super) struct Reporter(mpsc::UnboundedSender<Step>);
+pub(super) struct Reporter {
+    steps: mpsc::UnboundedSender<Step>,
+    /// Every byte was reported sent.
+    #[cfg(not(target_family = "wasm"))]
+    all_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Reporter {
     pub(super) fn new() -> (Self, mpsc::UnboundedReceiver<Step>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self(tx), rx)
+        let reporter = Self {
+            steps: tx,
+            #[cfg(not(target_family = "wasm"))]
+            all_sent: Default::default(),
+        };
+        (reporter, rx)
     }
 
     pub(super) fn report(&self, step: Step) {
-        let _ = self.0.send(step);
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(step, Step::Progress { done, total } if done >= total) {
+            (self.all_sent).store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let _ = self.steps.send(step);
+    }
+
+    /// `ended`, for a protocol that can't be asked to stop: a cancel once
+    /// every byte was sent may come after their app saved it, so it isn't
+    /// called cancelled.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn unless_all_sent(&self, ended: Ended) -> Ended {
+        let all_sent = self.all_sent.load(std::sync::atomic::Ordering::Relaxed);
+        match ended {
+            Err(End::Cancelled) if all_sent => Err(End::Failed(CoreError::Unconfirmed)),
+            // Those it didn't say it has stay unknown.
+            Err(End::Partial(error, mut items)) if all_sent => {
+                items.retain(|i| i.saved);
+                Err(End::Partial(error, items))
+            }
+            ended => ended,
+        }
     }
 }
 
@@ -137,10 +169,10 @@ pub(super) async fn cancelled(cancel: &mut watch::Receiver<bool>) {
 }
 
 /// Runs `work` unless the transfer is cancelled first.
-pub(super) async fn until_cancelled(
+pub(super) async fn until_cancelled<T>(
     mut cancel: watch::Receiver<bool>,
-    work: impl Future<Output = Ended>,
-) -> Ended {
+    work: impl Future<Output = Ended<T>>,
+) -> Ended<T> {
     tokio::select! {
         r = work => r,
         () = cancelled(&mut cancel) => Err(End::Cancelled),

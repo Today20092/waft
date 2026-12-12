@@ -379,7 +379,9 @@ export type CoreError =
  *  Everything was sent, but the receiver's last reply never came: it may
  *  have saved the files or not.
  */
-{ kind: "unconfirmed" };
+{ kind: "unconfirmed" } | 
+/**  Cancelled after some of the items were saved: the rest weren't. */
+{ kind: "cancelled" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -987,7 +989,10 @@ export type ItemSummary_Serialize = {
 };
 
 /**  How the items offered to one recipient ended. Counts items, never recipients. */
-export type ItemTally = {
+export type ItemTally = ItemTally_Serialize | ItemTally_Deserialize;
+
+/**  How the items offered to one recipient ended. Counts items, never recipients. */
+export type ItemTally_Deserialize = {
 	total: number,
 	delivered: number,
 	/**  Left out on purpose when the offer was accepted. */
@@ -995,6 +1000,21 @@ export type ItemTally = {
 	failed: number,
 	/**  Accepted, with no usable word on how it ended. */
 	unconfirmed: number,
+	/**  Stopped by a cancel before it was saved. */
+	cancelled?: number,
+};
+
+/**  How the items offered to one recipient ended. Counts items, never recipients. */
+export type ItemTally_Serialize = {
+	total: number,
+	delivered: number,
+	/**  Left out on purpose when the offer was accepted. */
+	skipped: number,
+	failed: number,
+	/**  Accepted, with no usable word on how it ended. */
+	unconfirmed: number,
+	/**  Stopped by a cancel before it was saved. */
+	cancelled: number,
 };
 
 /**  How a transfer connected, in the words a report uses. */
@@ -1537,19 +1557,27 @@ export type RecipientResult = RecipientResult_Serialize | RecipientResult_Deseri
 export type RecipientResult_Deserialize = {
 	delivery: Delivery,
 	/**  Per item, when the recipient said how each ended and they differ. */
-	items?: ItemTally | null,
+	items?: ItemTally_Deserialize | null,
 };
 
 /**  One recipient's result. */
 export type RecipientResult_Serialize = {
 	delivery: Delivery,
 	/**  Per item, when the recipient said how each ended and they differ. */
-	items: ItemTally | null,
+	items: ItemTally_Serialize | null,
 };
 
-export type RecipientState = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | 
+export type RecipientState = RecipientState_Serialize | RecipientState_Deserialize;
+
+export type RecipientState_Deserialize = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | 
 /**  Some of the items were saved before it failed. */
-{ kind: "partial"; items: ItemTally; error: CoreError } | { kind: "failed"; error: CoreError } | 
+{ kind: "partial"; items: ItemTally_Deserialize; error: CoreError } | { kind: "failed"; error: CoreError } | 
+/**  Out of reach before it answered: the Outbox keeps the send in `entry`. */
+{ kind: "queued"; entry: OutboxId };
+
+export type RecipientState_Serialize = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | 
+/**  Some of the items were saved before it failed. */
+{ kind: "partial"; items: ItemTally_Serialize; error: CoreError } | { kind: "failed"; error: CoreError } | 
 /**  Out of reach before it answered: the Outbox keeps the send in `entry`. */
 { kind: "queued"; entry: OutboxId };
 
@@ -1876,23 +1904,33 @@ export type TransferChange = TransferChange_Serialize | TransferChange_Deseriali
 
 export type TransferChange_Deserialize = { kind: "started"; direction: Direction; items: ItemSummary_Deserialize[]; recipients: Recipient[] } | 
 /**  Bytes moved for one recipient (for a receive: the sender). */
-{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState } | { kind: "route"; recipient: Recipient; route: Route } | 
+{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState_Deserialize } | { kind: "route"; recipient: Recipient; route: Route } | 
 /**  A Link send is ready: anyone with `url` can receive. */
 { kind: "linkReady"; url: string; 
 /**  When the link stops working (milliseconds since the Unix epoch). */
 expiresAtMs: number } | 
 /**  A Wormhole send is ready: whoever types `code` receives. It works once. */
-{ kind: "wormholeCodeReady"; code: string } | { kind: "finished"; outcome: TransferOutcome };
+{ kind: "wormholeCodeReady"; code: string } | 
+/**
+ *  Somebody asked to stop it. How it ended comes with `Finished`: a save
+ *  that was done by then still counts.
+ */
+{ kind: "cancelling" } | { kind: "finished"; outcome: TransferOutcome };
 
 export type TransferChange_Serialize = { kind: "started"; direction: Direction; items: ItemSummary_Serialize[]; recipients: Recipient[] } | 
 /**  Bytes moved for one recipient (for a receive: the sender). */
-{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState } | { kind: "route"; recipient: Recipient; route: Route } | 
+{ kind: "progress"; recipient: Recipient; done: number; total: number } | { kind: "recipient"; recipient: Recipient; state: RecipientState_Serialize } | { kind: "route"; recipient: Recipient; route: Route } | 
 /**  A Link send is ready: anyone with `url` can receive. */
 { kind: "linkReady"; url: string; 
 /**  When the link stops working (milliseconds since the Unix epoch). */
 expiresAtMs: number } | 
 /**  A Wormhole send is ready: whoever types `code` receives. It works once. */
-{ kind: "wormholeCodeReady"; code: string } | { kind: "finished"; outcome: TransferOutcome };
+{ kind: "wormholeCodeReady"; code: string } | 
+/**
+ *  Somebody asked to stop it. How it ended comes with `Finished`: a save
+ *  that was done by then still counts.
+ */
+{ kind: "cancelling" } | { kind: "finished"; outcome: TransferOutcome };
 
 export type TransferEvent = TransferEvent_Serialize | TransferEvent_Deserialize;
 
@@ -1972,7 +2010,7 @@ export type TransferStatus_Deserialize = {
 	done: number,
 	total: number,
 	/**  Per recipient, keyed by [`recipient_key`]. */
-	states: { [key in string]: RecipientState },
+	states: { [key in string]: RecipientState_Deserialize },
 	progress: { [key in string]: Bytes },
 	routes: { [key in string]: Route },
 	/**  The latest of `routes`. */
@@ -1982,6 +2020,8 @@ export type TransferStatus_Deserialize = {
 	linkExpiresAtMs?: number | null,
 	/**  The Wormhole code a code share waits on. */
 	wormholeCode?: string | null,
+	/**  Somebody asked to stop it, and how it ended isn't known yet. */
+	cancelling: boolean,
 	outcome?: TransferOutcome | null,
 	/**  What each recipient got so far, keyed like `states`. */
 	results: { [key in string]: RecipientResult_Deserialize },
@@ -1997,7 +2037,7 @@ export type TransferStatus_Serialize = {
 	done: number,
 	total: number,
 	/**  Per recipient, keyed by [`recipient_key`]. */
-	states: { [key in string]: RecipientState },
+	states: { [key in string]: RecipientState_Serialize },
 	progress: { [key in string]: Bytes },
 	routes: { [key in string]: Route },
 	/**  The latest of `routes`. */
@@ -2007,6 +2047,8 @@ export type TransferStatus_Serialize = {
 	linkExpiresAtMs: number | null,
 	/**  The Wormhole code a code share waits on. */
 	wormholeCode: string | null,
+	/**  Somebody asked to stop it, and how it ended isn't known yet. */
+	cancelling: boolean,
 	outcome: TransferOutcome | null,
 	/**  What each recipient got so far, keyed like `states`. */
 	results: { [key in string]: RecipientResult_Serialize },

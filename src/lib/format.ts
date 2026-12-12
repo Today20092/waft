@@ -1,4 +1,5 @@
 import type { Contact as Face } from '@/components/sections/ContactFace'
+import type { Stage } from '@/components/sections/RecipientProgress'
 import type {
 	Contact,
 	ItemSummary,
@@ -6,6 +7,7 @@ import type {
 	Route,
 	TransferView,
 } from '@/core'
+import { recipientKey } from '@/core/transfers'
 import { t } from '@/i18n'
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -147,7 +149,7 @@ export function timeLeft(seconds: number): string {
  * How fast a running transfer goes and how long is left:
  * "38 MB/s · about 5 s left". The route is named only where it explains the
  * speed: "On local network · …", "Via relay · …"; a direct route says nothing
- * worth knowing. Undefined until there's a route.
+ * worth knowing. Undefined until there's a route, or with nothing to say.
  */
 export function routeStatus(
 	transfer: TransferView,
@@ -158,6 +160,7 @@ export function routeStatus(
 	if (route === 'relay' && now - transfer.startedAtMs < RELAY_LABEL_AFTER_MS)
 		return undefined
 	const rate = transfer.bytesPerSecond
+	if (route === 'direct' && !rate) return undefined
 	const parts =
 		rate > 0
 			? [
@@ -167,6 +170,54 @@ export function routeStatus(
 			: ['…']
 	if (route !== 'direct') parts.unshift(routeLabel(route))
 	return parts.join(' · ')
+}
+
+/** Every byte has moved, so what's left is the saving and the word of it. An
+ * empty file has none to move. */
+export const allMoved = (transfer: TransferView, key?: string): boolean => {
+	const moved = key === undefined ? transfer : transfer.progress[key]
+	return moved ? moved.done >= moved.total : transfer.total === 0
+}
+
+/**
+ * Where a running transfer is, for a row that stands for all of it, and what
+ * to say about it. `choosing`: this device has yet to say what happens to
+ * names it already has.
+ */
+export function runningStage(
+	transfer: TransferView,
+	choosing = false
+): { stage: Stage; status?: string } {
+	if (transfer.cancelling)
+		return { stage: 'stopping', status: t('transfer.cancelRequested') }
+	if (transfer.direction === 'receive') {
+		if (choosing)
+			return { stage: 'asking', status: t('transfer.choosingNames') }
+		if (!transfer.items.length)
+			return { stage: 'asking', status: t('receiver.connectingToSender') }
+		return allMoved(transfer)
+			? { stage: 'finishing', status: t('transfer.saving') }
+			: { stage: 'moving', status: routeStatus(transfer) }
+	}
+	const kinds = transfer.recipients.map(recipientKey).map((key) => {
+		const kind = transfer.states[key]?.kind ?? 'connecting'
+		return kind === 'transferring' && allMoved(transfer, key) ? 'moved' : kind
+	})
+	if (kinds.includes('transferring'))
+		return { stage: 'moving', status: routeStatus(transfer) }
+	if (kinds.includes('moved'))
+		return { stage: 'finishing', status: t('transfer.waitingConfirm') }
+	// A link or code waits for someone to use it, not for an answer.
+	if (
+		transfer.recipients.some((r) => r.kind === 'link' || r.kind === 'wormhole')
+	)
+		return { stage: 'asking' }
+	return {
+		stage: 'asking',
+		status: kinds.includes('waiting')
+			? t('sendScreen.waitingAccept')
+			: t('receiver.connectingToSender'),
+	}
 }
 
 // Cancel asks first once a transfer has moved this much or run this long.

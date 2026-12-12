@@ -92,6 +92,9 @@ pub struct ItemTally {
     pub failed: u32,
     /// Accepted, with no usable word on how it ended.
     pub unconfirmed: u32,
+    /// Stopped by a cancel before it was saved.
+    #[serde(default)]
+    pub cancelled: u32,
 }
 
 /// How one accepted item ended, as its receiver reports it.
@@ -134,10 +137,12 @@ impl From<ItemTally> for RecipientResult {
             ItemTally {
                 failed: 0,
                 unconfirmed: 0,
+                cancelled: 0,
                 ..
             } => Delivery::Delivered,
             _ if items.delivered > 0 => Delivery::Partial,
             _ if items.unconfirmed > 0 => Delivery::Unconfirmed,
+            _ if items.cancelled > 0 => Delivery::Cancelled,
             _ => Delivery::Failed,
         };
         Self {
@@ -312,6 +317,7 @@ mod tests {
                 skipped: 2,
                 failed: 1,
                 unconfirmed: 0,
+                cancelled: 0,
             }
         );
         assert_eq!(RecipientResult::from(tally).delivery, Delivery::Partial);

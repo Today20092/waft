@@ -39,6 +39,7 @@ function open(link?: string, history: unknown[] = []) {
 			return () => listeners.delete(listener)
 		},
 		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		listHistory: async () => history,
 		listTransfers: async () => [],
 		receive,
@@ -80,6 +81,7 @@ function open(link?: string, history: unknown[] = []) {
 							link: null,
 							linkExpiresAtMs: null,
 							wormholeCode: null,
+							cancelling: false,
 							outcome,
 						},
 					],

@@ -1140,7 +1140,18 @@ impl Inner {
     /// every holder of it to delete its copy. `by_user`: the user pressed
     /// Cancel, so History gets a row saying the send was cancelled.
     pub(crate) fn cancel_queued(self: &Arc<Self>, id: &OutboxId, by_user: bool) -> Result<()> {
-        let entry = self.outbox.cancel(id)?;
+        let entries = self.outbox.list();
+        // Being delivered: that transfer's end says what arrived, and closes
+        // the entry.
+        let ending = entries.into_iter().find(|e| {
+            by_user
+                && e.id == *id
+                && matches!(&e.state, OutboxState::Delivering { transfer } if self.transfers.cancel(transfer).is_ok())
+        });
+        let entry = match ending {
+            Some(entry) => entry,
+            None => self.outbox.cancel(id)?,
+        };
         let to = Recipient::Contact {
             id: entry.contact.clone(),
         };
@@ -1158,7 +1169,8 @@ impl Inner {
             });
         }
         match entry.state {
-            // The running transfer's own end gives History its row.
+            // The running transfer's own end gives History its row. Asked
+            // again, when `by_user` did above, does nothing more.
             OutboxState::Delivering { transfer } => {
                 let _ = self.transfers.cancel(&transfer);
                 return Ok(());

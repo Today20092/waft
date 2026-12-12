@@ -72,8 +72,29 @@ const status = (id: string): TransferStatus => ({
 	link: null,
 	linkExpiresAtMs: null,
 	wormholeCode: null,
+	cancelling: false,
 	outcome: null,
 })
+
+/** `t1` after its one recipient's progress, as [when, done] of 1000. */
+const moving = (...events: (readonly [number, number])[]) =>
+	events.reduce(
+		(state, [at, done]) =>
+			applyProgress(
+				state,
+				{
+					id: 't1',
+					change: {
+						kind: 'progress',
+						recipient: { kind: 'contact', id: 'c1' },
+						done,
+						total: 1000,
+					},
+				},
+				at
+			),
+		applySnapshot({}, [status('t1')], 0)
+	)
 
 describe('transfers', () => {
 	it('follows the snapshot and keeps what it measured', () => {
@@ -87,13 +108,23 @@ describe('transfers', () => {
 			},
 			1000
 		)
-		expect(state.t1).toMatchObject({ done: 4, total: 10, bytesPerSecond: 4 })
+		// One sample says where it is, not how fast it goes.
+		expect(state.t1).toMatchObject({ done: 4, total: 10, bytesPerSecond: 0 })
+		state = applyProgress(
+			state,
+			{
+				id: 't1',
+				change: { kind: 'progress', recipient: c1, done: 8, total: 10 },
+			},
+			2000
+		)
+		expect(state.t1).toMatchObject({ done: 8, bytesPerSecond: 4 })
 		// t2 is gone from the core's list; t1 finished. Speed and start survive.
-		const finished = { ...status('t1'), done: 4, total: 10 }
+		const finished = { ...status('t1'), done: 8, total: 10 }
 		state = applySnapshot(
 			state,
 			[{ ...finished, outcome: { kind: 'completed' } }],
-			2000
+			2500
 		)
 		expect(Object.keys(state)).toEqual(['t1'])
 		expect(state.t1).toMatchObject({
@@ -104,20 +135,7 @@ describe('transfers', () => {
 	})
 
 	it('stops showing a speed once bytes stop for over 3 s', () => {
-		let state = applySnapshot({}, [status('t1')], 0)
-		state = applyProgress(
-			state,
-			{
-				id: 't1',
-				change: {
-					kind: 'progress',
-					recipient: { kind: 'link' },
-					done: 4,
-					total: 10,
-				},
-			},
-			1000
-		)
+		const state = moving([0, 0], [1000, 4])
 		// Still fresh: nothing changes, so nothing re-renders.
 		expect(clearStalled(state, 3999)).toBe(state)
 		const stalled = clearStalled(state, 4000)
@@ -125,6 +143,80 @@ describe('transfers', () => {
 		// A finished transfer keeps its last speed.
 		const done = { t1: { ...state.t1!, outcome: { kind: 'completed' } } }
 		expect(clearStalled(done as typeof state, 9000)).toBe(done)
+	})
+
+	it.each([
+		['a speed that holds', [0, 0], [500, 5], [1000, 10], 10],
+		[
+			'a speed that changes, as its average',
+			[0, 0],
+			[1000, 30],
+			[2000, 40],
+			20,
+		],
+		[
+			'nothing after less than a second, as for a tiny file',
+			[0, 0],
+			[300, 50],
+			[900, 100],
+			0,
+		],
+		[
+			'no negative speed when it starts over',
+			[0, 50],
+			[1000, 80],
+			[1200, 5],
+			0,
+		],
+	] as const)('measures %s', (_, a, b, c, speed) => {
+		expect(moving(a, b, c).t1?.bytesPerSecond).toBe(speed)
+	})
+
+	it('goes by the last 5 seconds, so an old speed does not linger', () => {
+		// 100 B/s for five seconds, then 10 B/s for five more.
+		const fast = [0, 1, 2, 3, 4, 5].map((s) => [s * 1000, s * 100] as const)
+		const slow = [6, 7, 8, 9, 10].map(
+			(s) => [s * 1000, 500 + (s - 5) * 10] as const
+		)
+		expect(moving(...fast).t1?.bytesPerSecond).toBe(100)
+		expect(moving(...fast, ...slow).t1?.bytesPerSecond).toBe(10)
+	})
+
+	it('does not count bytes a resume already had, or a stall, as speed', () => {
+		// Resumed at 900: the first sample is where it starts, not its speed.
+		expect(moving([0, 900], [1000, 910]).t1?.bytesPerSecond).toBe(10)
+		// Cut off for 10 s and back with 800 more kept: measured afresh.
+		const back = moving([0, 0], [1000, 10], [11_000, 810])
+		expect(back.t1?.bytesPerSecond).toBe(0)
+		expect(
+			moving([0, 0], [1000, 10], [11_000, 810], [12_000, 820]).t1
+				?.bytesPerSecond
+		).toBe(10)
+	})
+
+	it('starts over when a second recipient accepts', () => {
+		const state = moving([0, 0], [1000, 10])
+		const joined = applyProgress(
+			state,
+			{
+				id: 't1',
+				change: {
+					kind: 'progress',
+					recipient: { kind: 'contact', id: 'c2' },
+					done: 700,
+					total: 1000,
+				},
+			},
+			1200
+		)
+		expect(joined.t1).toMatchObject({ done: 710, bytesPerSecond: 0 })
+	})
+
+	it('keeps progress and speed when only the route changes', () => {
+		const before = moving([0, 0], [1000, 10])
+		const { startedAtMs, bytesPerSecond, samples, ...core } = before.t1!
+		const after = applySnapshot(before, [{ ...core, route: 'direct' }], 1500)
+		expect(after.t1).toEqual({ ...before.t1, route: 'direct' })
 	})
 
 	it('ignores progress for transfers it has no snapshot of', () => {

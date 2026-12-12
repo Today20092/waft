@@ -49,6 +49,9 @@ pub enum CoreError {
     /// have saved the files or not.
     #[error("the delivery wasn't confirmed")]
     Unconfirmed,
+    /// Cancelled after some of the items were saved: the rest weren't.
+    #[error("the transfer was cancelled")]
+    Cancelled,
 }
 
 impl CoreError {
