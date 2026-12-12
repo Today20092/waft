@@ -8,7 +8,7 @@ use tracing::warn;
 use super::options::PathOptions;
 use crate::Hash;
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum BaoFilePart {
     Outboard,
     Data,
@@ -138,6 +138,12 @@ impl<'a> FileTransaction<'a> {
     pub fn delete(&self, hash: Hash, parts: impl IntoIterator<Item = BaoFilePart>) {
         let mut guard = self.0.ds.lock().unwrap();
         guard.delete(hash, parts);
+    }
+
+    // Waft: an import can follow a delete of the same hash in one transaction.
+    /// Keep files an entry written after their delete uses again.
+    pub fn keep(&self, hash: Hash, parts: impl IntoIterator<Item = BaoFilePart>) {
+        self.0.ds.lock().unwrap().protect(hash, parts);
     }
 
     /// Apply the delete set and clear it.
