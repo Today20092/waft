@@ -42,6 +42,7 @@ use crate::wire::{self, OfferMsg, Reply};
 
 mod carrier;
 mod content;
+pub(crate) mod delivery;
 pub(crate) mod held_receive;
 pub(crate) mod kept;
 mod offer_policy;
@@ -54,6 +55,8 @@ use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use content::blob_bytes;
+pub use delivery::DeliveryCheck;
+use delivery::{DeliveryKey, SentDelivery};
 use kept::StreamedReceive;
 use offer_policy::{From, Gate};
 pub use result::{Delivery, ItemTally, RecipientResult};
@@ -1080,6 +1083,16 @@ fn alone_if_link_or_code(to: &[Recipient]) -> Result<()> {
     Ok(())
 }
 
+/// Where a test stops a receiver between saving and replying (#589).
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CrashAfter {
+    /// The files are saved; nothing says so yet.
+    Save,
+    /// The end is kept; the sender hasn't heard it.
+    Keep,
+}
+
 /// What a send does with a Contact that goes away before it answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IfUnreachable {
@@ -1195,6 +1208,11 @@ impl Inner {
         let id = TransferId::random();
         let cancel = self.transfers.begin(&id, peers)?;
         self.history.remember_sources(&id, items.clone());
+        let delivery = SentDelivery {
+            id: content.delivery.clone().unwrap_or_else(|| id.0.clone()),
+            root: content.root.to_string(),
+        };
+        self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, &to);
         (self.transfers).remember_folders(&id, content.folders.clone());
         self.transfers.change(
@@ -1729,6 +1747,19 @@ impl Inner {
                 return;
             }
         };
+        // Another attempt at a direct send that already arrived hears so
+        // (#589); one at a send still being received waits for its end.
+        let attempt = offer.transfer.clone();
+        let turn = match DeliveryKey::of(peer, &offer) {
+            Some(key) => Some(self.deliveries.turn(key).await),
+            None => None,
+        };
+        if let Some(reply) = (turn.as_ref()).and_then(|t| self.deliveries.replay(&t.key, &attempt))
+        {
+            let _ = wire::write(&mut send, &Reply::Accepted).await;
+            let _ = wire::write(&mut send, &reply).await;
+            return;
+        }
         // A held send kept twice (ADR 0013, decision 7) is taken once: a
         // repeat offer hears it is here, one during the receive "not now".
         let held_root = offer.held.then(|| offer.root.clone());
@@ -1855,6 +1886,7 @@ impl Inner {
             .map(|o| o.sender)
             .filter(|_| held_at.is_some());
         let (left, elsewhere, recv) = (&left, &elsewhere, &recv);
+        let (turn, attempt) = (&turn, &attempt);
         let for_device = &for_device;
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
             let asked_drop = approving.is_some();
@@ -1950,6 +1982,17 @@ impl Inner {
                 }
                 End::Cancelled | End::Expired => Reply::failed(RECEIVER_CANCELLED),
             };
+            #[cfg(test)]
+            if *lock(&self.crash_after) == Some(CrashAfter::Save) {
+                return end;
+            }
+            if let Some(turn) = turn {
+                self.deliveries.keep(&turn.key, attempt, &reply);
+            }
+            #[cfg(test)]
+            if *lock(&self.crash_after) == Some(CrashAfter::Keep) {
+                return end;
+            }
             let _ = wire::write(&mut send, &reply).await;
             let _ = send.finish();
             end

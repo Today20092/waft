@@ -95,6 +95,17 @@ export const en = {
 	'boot.failedBody':
 		'Check your internet connection, then try again. If it keeps happening, try another browser.',
 	'boot.retry': 'Try again',
+	'deliveryCheck.check': 'Check delivery',
+	'deliveryCheck.checkWith': 'Check delivery with {name}',
+	'deliveryCheck.asking': 'Asking their device…',
+	'deliveryCheck.settled': 'Their device answered.',
+	'deliveryCheck.failed':
+		"Couldn't reach their device to ask. If you send it again, they may get a second copy.",
+	'deliveryCheck.saving': 'Their device has it and is still saving it.',
+	'deliveryCheck.unknown':
+		"Their device can't say if it arrived. If you send it again, they may get a second copy.",
+	'deliveryCheck.unsupported':
+		"Their app can't answer. If you send it again, they may get a second copy.",
 	'sendScreen.linkNote':
 		'Anyone with this link can download the files while this screen is open.',
 	'sendScreen.linkStillWorks':
@@ -349,8 +360,7 @@ export const en = {
 	'contacts.lastSeen': 'Seen {when}',
 	'contacts.older': 'Running an older version of Waft.',
 	'contacts.olderVersion': 'Running an older version of Waft ({version}).',
-	'contacts.olderUpdate':
-		'Update Waft on it to use every feature, such as changing its face from here.',
+	'contacts.olderUpdate': 'Update Waft on it to use every feature.',
 	'contacts.saveTo': 'Save files from {name} to',
 	'contacts.saveToDefault': 'Your save folder',
 	'contacts.saveFolderMissing': "{name}'s folder wasn't available",

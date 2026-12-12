@@ -543,6 +543,13 @@ impl WaftCore {
                     )
                     .await,
                 ),
+                "check_delivery" => settle(
+                    core.check_delivery(
+                        &from_js::<TransferId>(arg("id"))?,
+                        &from_js::<Recipient>(arg("to"))?,
+                    )
+                    .await,
+                ),
                 "respond_to_offer" => settle(core.respond_to_offer(
                     &from_js::<TransferId>(arg("id"))?,
                     from_js::<bool>(arg("accept"))?,

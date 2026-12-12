@@ -1,0 +1,322 @@
+//! Whether a direct send arrived when its last reply was lost (#589). The
+//! receiver keeps how each delivery ended, and the sender can ask. A delivery
+//! keeps its id across attempts, so an attempt at one that already arrived
+//! hears so, and nothing is asked or saved twice.
+//!
+//! The receiver saves the files, then keeps the end, then replies. Lost before
+//! the end is kept, the delivery stays unknown: never a reason to say it failed.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use iroh::EndpointId;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use super::carrier::End;
+use super::carrier::iroh::ended;
+use super::{Carrier, Delivery, Recipient, RecipientResult, TransferId, all, recipient_key};
+use crate::control::Dial;
+use crate::error::{CoreError, Result};
+use crate::history::now_ms;
+use crate::platform::{Storage, load_json, lock, save_json};
+use crate::wire::{DELIVERY_PROTOCOL, OfferMsg, Reply, Request};
+use crate::{DeviceKind, Inner};
+
+const KEY: &str = "deliveries";
+/// How many ends a receiver keeps, and for how long.
+const KEEP: usize = 500;
+const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// Ends that name more items than this aren't kept: the delivery stays unknown.
+const MAX_ITEMS: usize = 1000;
+
+/// One delivery as its receiver knows it: from whom, under which id, and the
+/// root of what was offered. Another sender or other content never matches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct DeliveryKey {
+    from: String,
+    id: String,
+    root: String,
+}
+
+impl DeliveryKey {
+    /// `None` for an id no Waft device makes.
+    pub(crate) fn new(from: EndpointId, id: &str, root: &str) -> Option<Self> {
+        let named = |s: &str| {
+            (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        (named(id) && named(root)).then(|| Self {
+            from: from.to_string(),
+            id: id.to_owned(),
+            root: root.to_owned(),
+        })
+    }
+
+    /// A direct offer's; a held send has its receipts instead (#321).
+    pub(crate) fn of(from: EndpointId, offer: &OfferMsg) -> Option<Self> {
+        let id = offer.delivery.as_ref().unwrap_or(&offer.transfer.0);
+        (!offer.held)
+            .then(|| Self::new(from, id, &offer.root))
+            .flatten()
+    }
+}
+
+/// What a sender keeps to ask about a delivery later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentDelivery {
+    pub(crate) id: String,
+    pub(crate) root: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Ended {
+    key: DeliveryKey,
+    /// The attempt that ended so, by its sender's id for it.
+    attempt: TransferId,
+    reply: Reply,
+    at_ms: u64,
+}
+
+pub(crate) struct Deliveries {
+    storage: Arc<dyn Storage>,
+    ended: Mutex<Vec<Ended>>,
+    /// Deliveries being received now. A second attempt waits for the first.
+    running: Mutex<HashMap<DeliveryKey, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// A delivery's turn, until dropped.
+pub(crate) struct Turn<'a> {
+    of: &'a Deliveries,
+    pub(crate) key: DeliveryKey,
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut running = lock(&self.of.running);
+        self.held.take();
+        // Nobody else waits for it: only the map still has it.
+        if (running.get(&self.key)).is_some_and(|turn| Arc::strong_count(turn) == 1) {
+            running.remove(&self.key);
+        }
+    }
+}
+
+impl Deliveries {
+    pub(crate) fn load(storage: Arc<dyn Storage>) -> Self {
+        Self {
+            ended: Mutex::new(load_json(storage.as_ref(), KEY)),
+            storage,
+            running: Mutex::default(),
+        }
+    }
+
+    /// Waits for an earlier attempt at `key` to end, then takes its place.
+    pub(crate) async fn turn(&self, key: DeliveryKey) -> Turn<'_> {
+        let turn = lock(&self.running).entry(key.clone()).or_default().clone();
+        Turn {
+            of: self,
+            held: Some(turn.lock_owned().await),
+            key,
+        }
+    }
+
+    /// What `attempt` is answered without receiving anything: the delivery
+    /// arrived, or this very attempt already ended.
+    pub(crate) fn replay(&self, key: &DeliveryKey, attempt: &TransferId) -> Option<Reply> {
+        let ended = self.ended(key, now_ms())?;
+        (matches!(ended.reply, Reply::Done) || ended.attempt == *attempt).then_some(ended.reply)
+    }
+
+    /// The answer to "did it arrive?".
+    pub(crate) fn status(&self, key: &DeliveryKey) -> Reply {
+        match self.ended(key, now_ms()) {
+            Some(ended) => ended.reply,
+            None => Reply::Unrecorded {
+                saving: lock(&self.running).contains_key(key),
+            },
+        }
+    }
+
+    fn ended(&self, key: &DeliveryKey, now: u64) -> Option<Ended> {
+        (lock(&self.ended).iter())
+            .find(|e| e.key == *key && now.saturating_sub(e.at_ms) < KEEP_MS)
+            .cloned()
+    }
+
+    /// Keeps how `attempt` ended. One that arrived stays arrived.
+    pub(crate) fn keep(&self, key: &DeliveryKey, attempt: &TransferId, reply: &Reply) {
+        self.keep_at(key, attempt, reply, now_ms());
+    }
+
+    fn keep_at(&self, key: &DeliveryKey, attempt: &TransferId, reply: &Reply, now: u64) {
+        if matches!(reply, Reply::Failed { items, .. } if items.len() > MAX_ITEMS) {
+            return;
+        }
+        let mut ended = lock(&self.ended);
+        if (ended.iter()).any(|e| e.key == *key && matches!(e.reply, Reply::Done)) {
+            return;
+        }
+        ended.retain(|e| e.key != *key && now.saturating_sub(e.at_ms) < KEEP_MS);
+        ended.push(Ended {
+            key: key.clone(),
+            attempt: attempt.clone(),
+            reply: reply.clone(),
+            at_ms: now,
+        });
+        let extra = ended.len().saturating_sub(KEEP);
+        ended.drain(..extra);
+        // Unsaved, it is lost on a restart, and the sender then hears "unknown".
+        if let Err(e) = save_json(self.storage.as_ref(), KEY, &*ended) {
+            log::warn!("couldn't keep how a delivery ended: {e}");
+        }
+    }
+}
+
+/// What checking an unconfirmed delivery came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeliveryCheck {
+    /// Their device said how it ended, and the results now say so.
+    Settled,
+    /// Their device has it all and is still saving, or asking its person.
+    Saving,
+    /// Their device doesn't know it: still neither delivered nor failed.
+    Unknown,
+    /// Their app can't be asked.
+    Unsupported,
+}
+
+impl Inner {
+    /// Asks `to`'s device how the send `id` ended there, if this one doesn't know.
+    pub(crate) async fn check_delivery(
+        &self,
+        id: &TransferId,
+        to: &Recipient,
+    ) -> Result<DeliveryCheck> {
+        let row = (self.history.get(id)).ok_or_else(|| CoreError::not_found("history entry"))?;
+        let unconfirmed = (row.results.get(&recipient_key(to)))
+            .is_some_and(|r| r.delivery == Delivery::Unconfirmed);
+        if !unconfirmed {
+            return Ok(DeliveryCheck::Settled);
+        }
+        let contact = match to {
+            Recipient::Contact { id } => self.contacts.get(id),
+            _ => None,
+        };
+        let too_old = (contact.as_ref()).is_some_and(|c| c.protocol < DELIVERY_PROTOCOL);
+        let browser = contact.is_some_and(|c| c.device_kind == DeviceKind::Browser);
+        let (Some(sent), Some((_, Carrier::Iroh(peer))), false) =
+            (row.delivery, self.carrier(to)?, too_old)
+        else {
+            return Ok(DeliveryCheck::Unsupported);
+        };
+        let ask = Request::Delivery {
+            id: sent.id,
+            root: sent.root,
+        };
+        let offered = row.items.len();
+        let result: RecipientResult = match self.call(peer, Dial::Standard, &ask).await? {
+            Reply::Unrecorded { saving: true } => return Ok(DeliveryCheck::Saving),
+            Reply::Unrecorded { saving: false } => return Ok(DeliveryCheck::Unknown),
+            Reply::Unsupported => return Ok(DeliveryCheck::Unsupported),
+            reply @ (Reply::Done | Reply::Failed { .. }) => match ended(reply, offered) {
+                // A browser asked for a download, and can't say it was saved (#586).
+                Ok(End::Done) if browser => Delivery::Received.into(),
+                Ok(End::Done) => Delivery::Delivered.into(),
+                Ok(_) => Delivery::Declined.into(),
+                Err(End::Partial(_, ends)) => {
+                    super::tally_items(offered as u32, &all(offered), &ends).into()
+                }
+                Err(_) => Delivery::Failed.into(),
+            },
+            _ => return Err(CoreError::network("the device gave no answer")),
+        };
+        if self.history.confirm(id, to, result).is_some() {
+            self.transfers.results_changed(id);
+        }
+        Ok(DeliveryCheck::Settled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::MemoryStorage;
+
+    fn key(id: &str) -> DeliveryKey {
+        DeliveryKey::new(iroh::SecretKey::from_bytes(&[1; 32]).public(), id, "root").unwrap()
+    }
+
+    fn attempt(id: &str) -> TransferId {
+        TransferId(id.into())
+    }
+
+    #[test]
+    fn an_end_is_kept_across_restarts_until_it_expires() {
+        let storage = Arc::new(MemoryStorage::default());
+        let kept = Deliveries::load(storage.clone());
+        kept.keep_at(&key("d"), &attempt("1"), &Reply::Done, 1000);
+        let again = Deliveries::load(storage);
+        assert!(again.ended(&key("d"), 1000 + KEEP_MS - 1).is_some());
+        assert!(again.ended(&key("d"), 1000 + KEEP_MS).is_none());
+    }
+
+    #[test]
+    fn a_late_failure_does_not_undo_an_arrival() {
+        let kept = Deliveries::load(Arc::new(MemoryStorage::default()));
+        kept.keep(&key("d"), &attempt("1"), &Reply::failed("failed"));
+        assert!(matches!(
+            kept.replay(&key("d"), &attempt("1")),
+            Some(Reply::Failed { .. })
+        ));
+        assert!(
+            kept.replay(&key("d"), &attempt("2")).is_none(),
+            "a new attempt may try again"
+        );
+        kept.keep(&key("d"), &attempt("2"), &Reply::Done);
+        kept.keep(&key("d"), &attempt("1"), &Reply::failed("failed"));
+        assert!(matches!(kept.status(&key("d")), Reply::Done));
+        assert!(matches!(
+            kept.replay(&key("d"), &attempt("3")),
+            Some(Reply::Done)
+        ));
+    }
+
+    #[test]
+    fn only_so_many_ends_are_kept() {
+        let kept = Deliveries::load(Arc::new(MemoryStorage::default()));
+        for n in 0..=KEEP {
+            kept.keep(&key(&n.to_string()), &attempt("1"), &Reply::Done);
+        }
+        assert!(matches!(
+            kept.status(&key("0")),
+            Reply::Unrecorded { saving: false }
+        ));
+        assert!(matches!(kept.status(&key("1")), Reply::Done));
+    }
+
+    #[tokio::test]
+    async fn a_second_attempt_waits_for_the_first() {
+        let kept = Deliveries::load(Arc::new(MemoryStorage::default()));
+        let first = kept.turn(key("d")).await;
+        assert!(matches!(
+            kept.status(&key("d")),
+            Reply::Unrecorded { saving: true }
+        ));
+        let mut second = Box::pin(kept.turn(key("d")));
+        assert!(ready_now(&mut second).await.is_none());
+        drop(first);
+        drop(second.await);
+        assert!(lock(&kept.running).is_empty());
+    }
+
+    /// `future`'s value if it is ready now.
+    async fn ready_now<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
+        tokio::select! {
+            biased;
+            done = future => Some(done),
+            () = std::future::ready(()) => None,
+        }
+    }
+}
