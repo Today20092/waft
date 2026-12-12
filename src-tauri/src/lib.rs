@@ -135,6 +135,12 @@ fn set_contact_kind(core: CoreState<'_>, id: ContactId, kind: ContactKind) -> Re
 
 #[tauri::command]
 #[specta::specta]
+fn set_device_face(core: CoreState<'_>, id: ContactId, photo: String, face: String) -> Result<()> {
+    core.set_device_face(&id, photo, face)
+}
+
+#[tauri::command]
+#[specta::specta]
 fn set_contact_blocked(core: CoreState<'_>, id: ContactId, blocked: bool) -> Result<()> {
     core.set_contact_blocked(&id, blocked)
 }
@@ -537,6 +543,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             set_contact_save_dir,
             set_contact_favorite,
             set_contact_kind,
+            set_device_face,
             set_contact_blocked,
             forget_contact,
             list_nearby,

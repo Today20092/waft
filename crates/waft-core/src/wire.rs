@@ -34,8 +34,12 @@ const READ_STEP: usize = 16 * 1024;
 /// This build's `waft/control/1` level, raised when a peer must know a newer
 /// feature is there before using it. 0 is v0.10.0 and older, which send none:
 /// their features read from the profile's flags instead. 1 adds signed
-/// receipts (#321) and holder-to-holder copies (#322).
-pub(crate) const PROTOCOL_VERSION: u16 = 1;
+/// receipts (#321) and holder-to-holder copies (#322), 2 a face per device
+/// ([`FACES_PROTOCOL`]).
+pub(crate) const PROTOCOL_VERSION: u16 = 2;
+/// From this level a member of My devices keeps each device's own face (ADR
+/// 0017); one below it can't take a face picked on another device.
+pub(crate) const FACES_PROTOCOL: u16 = 2;
 
 /// What a device tells others about itself. Cleaned when received: the name
 /// loses hidden characters and length, a photo that isn't a small PNG, JPEG or
@@ -189,7 +193,7 @@ pub(crate) enum Request {
     /// The sender's My devices as it shows them to a Person contact.
     /// Answered with `Done` or `Refused`.
     SharedDevices(Vec<crate::my_devices::SharedDevice>),
-    /// Contacts, rules and photo from another member of My devices (ADR
+    /// Contacts, rules and faces from another member of My devices (ADR
     /// 0017), to merge. Answered with `Done` or `Refused`.
     Synced(crate::synced::Synced),
     /// "Hold this sealed send for a device that is off" (ADR 0013), asked of a

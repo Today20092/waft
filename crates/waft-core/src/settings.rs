@@ -81,6 +81,8 @@ pub struct Settings {
     /// can be edited again and drawn live on this device. Contacts only get
     /// the photo. `None` when the photo is anything else.
     pub face: Option<String>,
+    /// All My devices wear one face (ADR 0017): the same on every one of them.
+    pub same_face: bool,
     /// The anonymous daily count: `None` until asked, then Allow (`true`) or
     /// No thanks / off (`false`).
     pub usage_counts: Option<bool>,
@@ -111,7 +113,7 @@ pub struct Settings {
 
 pub(crate) const GB: u64 = 1 << 30;
 /// A Waftling recipe is a few hundred bytes of JSON; this leaves room to grow.
-const MAX_FACE_BYTES: usize = 2048;
+pub(crate) const MAX_FACE_BYTES: usize = 2048;
 pub(crate) const MIN_HOLD_LIMIT: u64 = GB;
 pub(crate) const KEEP_DAYS: std::ops::RangeInclusive<u32> = 1..=30;
 
@@ -129,6 +131,7 @@ impl Default for Settings {
             auto_accept_from_my_devices: true,
             photo: None,
             face: None,
+            same_face: false,
             usage_counts: None,
             hold_for_my_devices: false,
             hold_turned_on_by: None,
@@ -160,6 +163,8 @@ pub struct SettingsPatch {
     pub photo: Option<String>,
     /// A new Waftling recipe (at most 2 KB); an empty string removes it.
     pub face: Option<String>,
+    /// On gives every one of My devices this device's face; off changes none.
+    pub same_face: Option<bool>,
     pub usage_counts: Option<bool>,
     pub hold_for_my_devices: Option<bool>,
     pub hold_for_contacts: Option<bool>,
@@ -170,6 +175,19 @@ pub struct SettingsPatch {
     pub hold_keep_days: Option<u32>,
     pub install_updates_automatically: Option<bool>,
     pub wake_by_push: Option<bool>,
+}
+
+/// Whether a photo and the recipe behind it may be kept and sent.
+pub(crate) fn check_look(photo: Option<&str>, face: Option<&str>) -> Result<()> {
+    if photo.is_some_and(|p| !text::valid_photo(p)) {
+        return Err(CoreError::invalid(
+            "a photo must be a PNG, JPEG or WebP of at most 256 KB",
+        ));
+    }
+    if face.is_some_and(|f| f.len() > MAX_FACE_BYTES) {
+        return Err(CoreError::invalid("a face recipe is at most 2 KB"));
+    }
+    Ok(())
 }
 
 pub(crate) struct SettingsStore {
@@ -250,21 +268,15 @@ impl SettingsStore {
         if let Some(photo) = patch.photo {
             // A new picture drops the old recipe unless the same patch sends the recipe behind it.
             next.face = None;
-            if photo.is_empty() {
-                next.photo = None;
-            } else if !text::valid_photo(&photo) {
-                return Err(CoreError::invalid(
-                    "a photo must be a PNG, JPEG or WebP of at most 256 KB",
-                ));
-            } else {
-                next.photo = Some(photo);
-            }
+            next.photo = (!photo.is_empty()).then_some(photo);
+            check_look(next.photo.as_deref(), None)?;
         }
         if let Some(face) = patch.face {
-            if face.len() > MAX_FACE_BYTES {
-                return Err(CoreError::invalid("a face recipe is at most 2 KB"));
-            }
             next.face = (!face.is_empty()).then_some(face);
+            check_look(None, next.face.as_deref())?;
+        }
+        if let Some(v) = patch.same_face {
+            next.same_face = v;
         }
         if let Some(v) = patch.discoverability {
             next.discoverability = v;

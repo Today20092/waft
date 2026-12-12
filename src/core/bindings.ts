@@ -23,6 +23,7 @@ export const commands = {
 	setContactSaveDir: (id: ContactId, dir: string | null, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_save_dir", { id, dir }, options)),
 	setContactFavorite: (id: ContactId, favorite: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_favorite", { id, favorite }, options)),
 	setContactKind: (id: ContactId, kind: ContactKind, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_kind", { id, kind }, options)),
+	setDeviceFace: (id: ContactId, photo: string, face: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_device_face", { id, photo, face }, options)),
 	setContactBlocked: (id: ContactId, blocked: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("set_contact_blocked", { id, blocked }, options)),
 	forgetContact: (id: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("forget_contact", { id }, options)),
 	listNearby: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyDevice_Serialize[]>("list_nearby", undefined, options),
@@ -236,6 +237,18 @@ export type Contact_Deserialize = {
 	protocol?: number,
 	/**  The app version its profile gave; `None` for v0.10.0 and older. */
 	appVersion?: string | null,
+	/**  One of My devices: the Waftling recipe behind its photo. */
+	face?: string | null,
+	/**
+	 *  One of My devices whose face can be changed from here; not before it
+	 *  connected once with a version that has faces per device (ADR 0017).
+	 */
+	faceSynced?: boolean,
+	/**
+	 *  `photo` was picked on another of My devices, and this one doesn't wear
+	 *  it yet.
+	 */
+	faceWaiting?: boolean,
 };
 
 export type Contact_Serialize = {
@@ -292,6 +305,18 @@ export type Contact_Serialize = {
 	protocol: number,
 	/**  The app version its profile gave; `None` for v0.10.0 and older. */
 	appVersion: string | null,
+	/**  One of My devices: the Waftling recipe behind its photo. */
+	face: string | null,
+	/**
+	 *  One of My devices whose face can be changed from here; not before it
+	 *  connected once with a version that has faces per device (ADR 0017).
+	 */
+	faceSynced: boolean,
+	/**
+	 *  `photo` was picked on another of My devices, and this one doesn't wear
+	 *  it yet.
+	 */
+	faceWaiting: boolean,
 };
 
 /**
@@ -1428,6 +1453,8 @@ export type SettingsPatch_Deserialize = {
 	photo?: string | null,
 	/**  A new Waftling recipe (at most 2 KB); an empty string removes it. */
 	face?: string | null,
+	/**  On gives every one of My devices this device's face; off changes none. */
+	sameFace?: boolean | null,
 	usageCounts?: boolean | null,
 	holdForMyDevices?: boolean | null,
 	holdForContacts?: boolean | null,
@@ -1455,6 +1482,8 @@ export type SettingsPatch_Serialize = {
 	photo: string | null,
 	/**  A new Waftling recipe (at most 2 KB); an empty string removes it. */
 	face: string | null,
+	/**  On gives every one of My devices this device's face; off changes none. */
+	sameFace: boolean | null,
 	usageCounts: boolean | null,
 	holdForMyDevices: boolean | null,
 	holdForContacts: boolean | null,
@@ -1489,6 +1518,8 @@ export type Settings_Deserialize = {
 	 *  the photo. `None` when the photo is anything else.
 	 */
 	face?: string | null,
+	/**  All My devices wear one face (ADR 0017): the same on every one of them. */
+	sameFace?: boolean,
 	/**
 	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
 	 *  No thanks / off (`false`).
@@ -1551,6 +1582,8 @@ export type Settings_Serialize = {
 	 *  the photo. `None` when the photo is anything else.
 	 */
 	face: string | null,
+	/**  All My devices wear one face (ADR 0017): the same on every one of them. */
+	sameFace: boolean,
 	/**
 	 *  The anonymous daily count: `None` until asked, then Allow (`true`) or
 	 *  No thanks / off (`false`).

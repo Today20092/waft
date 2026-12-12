@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
+use crate::faces::photo_hash;
 use crate::history::now_ms;
 use crate::my_devices::{MyDeviceRequest, SharedDevice};
 use crate::net::{self, CONTROL_ALPN};
@@ -224,6 +225,21 @@ pub struct Contact {
     /// The app version its profile gave; `None` for v0.10.0 and older.
     #[serde(default)]
     pub app_version: Option<String>,
+    /// One of My devices: the Waftling recipe behind its photo.
+    #[serde(default)]
+    pub face: Option<String>,
+    /// One of My devices whose face can be changed from here; not before it
+    /// connected once with a version that has faces per device (ADR 0017).
+    #[serde(default)]
+    pub face_synced: bool,
+    /// `photo` was picked on another of My devices, and this one doesn't wear
+    /// it yet.
+    #[serde(default)]
+    pub face_waiting: bool,
+    /// The photo its last profile said, by hash.
+    #[serde(default)]
+    #[specta(skip)]
+    pub said_photo: Option<String>,
 }
 
 /// What a holder or sender can take, by its protocol level or, for v0.10.0
@@ -284,6 +300,10 @@ impl Contact {
             receipts: false,
             protocol: 0,
             app_version: None,
+            face: None,
+            face_synced: false,
+            face_waiting: false,
+            said_photo: None,
         }
     }
 }
@@ -539,7 +559,17 @@ impl Contacts {
         // spares a disk write on every connect (see `change`).
         let _ = self.update(&ContactId(peer.to_string()), |c| {
             c.online = true;
-            c.photo = profile.photo;
+            c.said_photo = photo_hash(profile.photo.as_deref());
+            // Back on an older version, it only wears what it says.
+            c.face_synced &= profile.protocol >= wire::FACES_PROTOCOL;
+            if c.face_synced {
+                // The faces say what it wears; its profile, whether it does yet.
+                c.face_waiting = c.said_photo != photo_hash(c.photo.as_deref());
+            } else {
+                c.photo = profile.photo;
+                c.face = None;
+                c.face_waiting = false;
+            }
             c.device_kind = profile.kind;
             c.seals = profile.seals;
             c.holds = profile.holds_mine;
@@ -1193,6 +1223,10 @@ mod tests {
             receipts: false,
             protocol: 0,
             app_version: None,
+            face: None,
+            face_synced: false,
+            face_waiting: false,
+            said_photo: None,
         }
     }
 

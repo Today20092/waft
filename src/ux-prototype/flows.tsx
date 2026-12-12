@@ -63,12 +63,14 @@ import {
 	TransfersProvider,
 	type WaftClient,
 } from '@/core'
-import { olderVersion, toFace } from '@/lib/format'
+import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
+import { ContactDetailPage } from '@/routes/contacts'
 import { DevicesPage } from '@/routes/devices'
 import { HistoryPage } from '@/routes/history'
 import { HoldingPage } from '@/routes/holding'
+import { MePage } from '@/routes/me'
 import { ReceivePage } from '@/routes/receive'
 
 export interface State {
@@ -100,8 +102,11 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	holds: false,
 	holdsForContacts: false,
 	canHold: false,
-	protocol: 1,
+	protocol: PROTOCOL_VERSION,
 	appVersion: null,
+	face: null,
+	faceSynced: false,
+	faceWaiting: false,
 	online: true,
 	lastSeenMs: null,
 	photo: null,
@@ -342,6 +347,38 @@ const idleHoldingClient = {
 		holdLimitBytes: 10 * GB,
 	}),
 } as unknown as WaftClient
+
+/** Each of my devices with its own face (#567). */
+const face = (slug: string) => `${import.meta.env.BASE_URL}emoji/${slug}.svg`
+const facePhone = device('Pixel 8', {
+	kind: 'myDevice',
+	photo: face('fox'),
+	faceSynced: true,
+})
+const faceDevices = [
+	facePhone,
+	device('iPad', {
+		kind: 'myDevice',
+		deviceKind: 'tablet',
+		online: false,
+		lastSeenMs: Date.now() - 2 * 3_600_000,
+		photo: face('octopus'),
+		faceSynced: true,
+		faceWaiting: true,
+	}),
+]
+const faceClient = (sameFace: boolean) =>
+	({
+		...holdingClient,
+		listContacts: async () => faceDevices,
+		listDropFolders: async () => [],
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
+		getSettings: async () => ({
+			photo: face('owl'),
+			face: JSON.stringify(DEFAULT_RECIPE),
+			sameFace,
+		}),
+	}) as unknown as WaftClient
 
 const me: Contact = { name: 'Ayoub', device: 'MacBook', presence: 'mine' }
 const myPhone: Contact = {
@@ -2818,6 +2855,42 @@ export const flows: Flow[] = [
 		],
 		states: [
 			{ id: 'studio', label: 'Character studio', screen: <StudioPreview /> },
+			{
+				id: 'mine',
+				label: 'Me, with other devices',
+				screen: (
+					<CoreProvider client={faceClient(false)}>
+						<MePage />
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'other-device',
+				label: 'Another device’s face',
+				screen: (
+					<CoreProvider client={faceClient(false)}>
+						<ContactDetailPage device={facePhone} onBack={() => {}} />
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'other-device-off',
+				label: 'New face waits for a device that is off',
+				screen: (
+					<CoreProvider client={faceClient(false)}>
+						<ContactDetailPage device={faceDevices[1]} onBack={() => {}} />
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'shared',
+				label: 'One face on all devices',
+				screen: (
+					<CoreProvider client={faceClient(true)}>
+						<ContactDetailPage device={facePhone} onBack={() => {}} />
+					</CoreProvider>
+				),
+			},
 			{
 				id: 'studio-3d',
 				label: 'Character studio in 3D',

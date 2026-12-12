@@ -11,6 +11,7 @@ mod diagnostics;
 mod drop_folder;
 mod error;
 mod event;
+mod faces;
 mod held;
 mod history;
 mod holding;
@@ -111,6 +112,7 @@ pub(crate) struct Inner {
     contacts: contacts::Contacts,
     group: my_devices::Group,
     synced: synced::SyncStore,
+    faces: faces::FaceStore,
     pairing: pairing::Pairing,
     nearby: nearby::Nearby,
     #[cfg(not(target_family = "wasm"))]
@@ -175,6 +177,7 @@ impl Core {
         let inner = Arc::new(Inner {
             group: my_devices::Group::load(storage.clone(), &contacts),
             synced: synced::SyncStore::load(storage.clone()),
+            faces: faces::FaceStore::load(storage.clone()),
             contacts,
             settings,
             held: held::HeldStore::load(
@@ -244,6 +247,8 @@ impl Core {
             };
             inner.settings.patch(patch, None)?;
         }
+        // A device new to faces per device starts with the one it wears.
+        inner.follow_faces();
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
@@ -820,6 +825,14 @@ impl Core {
         Ok(moved)
     }
 
+    /// Gives another of my devices a face: a photo and the Waftling recipe
+    /// behind it, either empty for none. A device that is off takes it when
+    /// it next connects to any of my devices.
+    pub fn set_device_face(&self, id: &ContactId, photo: String, face: String) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.set_device_face(id, photo, face)
+    }
+
     pub fn patch_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let _rt = self.rt();
         let before = self.inner.settings.get();
@@ -834,8 +847,20 @@ impl Core {
         let push_changed = settings.wake_by_push != before.wake_by_push;
         let profile_changed =
             settings.device_name != before.device_name || settings.photo != before.photo;
-        if settings.photo != before.photo || settings.face != before.face {
-            self.inner.sync_profile();
+        let wore = if settings.photo != before.photo || settings.face != before.face {
+            self.inner.wore(&settings)
+        } else {
+            Ok(())
+        };
+        let shared = if settings.same_face == before.same_face {
+            Ok(())
+        } else {
+            self.inner.share_face(settings.same_face)
+        };
+        if let Err(e) = wore.and(shared) {
+            // Not saved for my other devices: this one goes back too.
+            self.inner.follow_faces();
+            return Err(e);
         }
         if profile_changed || holds_changed || push_changed {
             self.inner.announce_to_contacts();

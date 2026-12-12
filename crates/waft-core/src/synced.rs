@@ -1,4 +1,5 @@
-//! My devices keep their contacts, rules and photo in step (ADR 0017).
+//! My devices keep their contacts and rules in step (ADR 0017), and carry each
+//! other's faces (see `faces`).
 //!
 //! Each Person contact is one entry carrying when a person last changed it;
 //! a forgotten contact leaves a removal entry. Members swap a digest of their
@@ -13,10 +14,10 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 
 use crate::contacts::{Contact, ContactId, ContactKind};
+use crate::faces::{FacesDigest, Look, Shared};
 use crate::history::{now_ms, peer_ms};
 use crate::my_devices::{self, SharedDevice};
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::settings::SettingsPatch;
 use crate::wire::{Profile, Reply, Request};
 use crate::{DeviceKind, Inner, net, text};
 
@@ -27,12 +28,17 @@ const MAX_REMOVED: usize = 1024;
 const MAX_ENTRIES: usize = 1024;
 /// A full sync is split into messages under this, below the 384 KB limit.
 const BATCH_BYTES: usize = 300 * 1024;
+/// Newer than any photo a member could have.
+const NO_GROUP_PHOTO: u64 = u64::MAX;
 
 /// What one device tells the others in its group.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Synced {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<SyncedProfile>,
+    pub shared_face: Option<Shared>,
+    /// What some of the group's devices wear, by device id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<(String, Look)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<Entry>,
     /// What the sender has, sent on connect in place of everything (#414).
@@ -40,22 +46,20 @@ pub(crate) struct Synced {
     pub digest: Option<Digest>,
 }
 
-/// Each entry's version and the photo's, without the photos. A member that
+/// Each entry's version and each face's, without the photos. A member that
 /// reads it answers [`Reply::Digested`] and sends back only what is newer; an
 /// older one answers `Done`, so it gets everything as before.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Digest {
+    /// When the one photo of the whole group last changed, which versions from
+    /// before faces per device need. This one takes no such photo, so it says
+    /// [`NO_GROUP_PHOTO`] and they send none.
     pub profile_ms: u64,
+    /// `None` from those versions: they can't read faces, so they get none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<FacesDigest>,
     /// Id, `at_ms` and `removed` of every entry.
     pub contacts: Vec<(String, u64, bool)>,
-}
-
-/// My photo and the Waftling recipe behind it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SyncedProfile {
-    pub photo: Option<String>,
-    pub face: Option<String>,
-    pub at_ms: u64,
 }
 
 /// One Person contact, or a removal entry for a forgotten one.
@@ -151,8 +155,6 @@ impl Entry {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
-    /// When my photo last changed here or on another of my devices; 0 never.
-    profile_ms: u64,
     /// Forgotten contacts: id and when.
     removed: Vec<(String, u64)>,
 }
@@ -196,14 +198,6 @@ impl SyncStore {
                 s.removed.truncate(MAX_REMOVED);
             }
         });
-    }
-
-    fn profile_ms(&self) -> u64 {
-        lock(&self.state).profile_ms
-    }
-
-    fn set_profile_ms(&self, at_ms: u64) {
-        self.edit(|s| s.profile_ms = at_ms);
     }
 }
 
@@ -259,8 +253,6 @@ pub(crate) struct View {
     pub group: Vec<my_devices::Entry>,
     /// Removal entries: id and when.
     pub removed: Vec<(String, u64)>,
-    /// My photo, once it changed here or on another of my devices.
-    pub profile: Option<SyncedProfile>,
 }
 
 /// What merging a member's [`Synced`] asks this device to do, in order.
@@ -270,8 +262,6 @@ pub(crate) struct SyncEffects {
     pub digested: bool,
     /// Sent back: what is newer here than its digest.
     pub reply: Vec<Synced>,
-    /// Its photo, newer than mine.
-    pub profile: Option<SyncedProfile>,
     /// Removal entries to set (`Some`) or clear (`None`).
     pub removed: Vec<(String, Option<u64>)>,
     /// Contacts a newer removal forgets here.
@@ -317,15 +307,16 @@ impl View {
     /// What a member that just connected hears first (#414).
     pub(crate) fn digest(&self) -> Digest {
         Digest {
-            profile_ms: self.profile.as_ref().map_or(0, |p| p.at_ms),
+            profile_ms: NO_GROUP_PHOTO,
+            faces: None,
             contacts: (self.entries().into_iter())
                 .map(|e| (e.id, e.at_ms, e.removed))
                 .collect(),
         }
     }
 
-    /// My photo and the entries newer than in `theirs`, in messages under the
-    /// size limit; without a digest, everything.
+    /// The entries newer than in `theirs`, in messages under the size limit;
+    /// without a digest, everything.
     pub(crate) fn newer(&self, theirs: Option<&Digest>) -> Vec<Synced> {
         let has: HashMap<&str, (u64, bool)> = (theirs.map(|d| d.contacts.iter()))
             .into_iter()
@@ -333,18 +324,13 @@ impl View {
             .map(|(id, at, removed)| (id.as_str(), (peer_ms(*at), *removed)))
             .collect();
         let newer = |e: &Entry| theirs.is_none() || has.get(e.id.as_str()) < Some(&e.key());
-        let profile = (self.profile.clone())
-            .filter(|p| theirs.is_none_or(|d| p.at_ms > peer_ms(d.profile_ms)))
-            .map(|p| Synced {
-                profile: Some(p),
-                ..Synced::default()
-            });
         let entries = self.entries().into_iter().filter(newer).collect();
-        let contacts = batches(entries).into_iter().map(|contacts| Synced {
-            contacts,
-            ..Synced::default()
-        });
-        profile.into_iter().chain(contacts).collect()
+        (batches(entries).into_iter())
+            .map(|contacts| Synced {
+                contacts,
+                ..Synced::default()
+            })
+            .collect()
     }
 
     /// What follows a member's answer to my digest: a member from before
@@ -364,13 +350,6 @@ impl View {
             reply: (synced.digest.as_ref()).map_or_else(Vec::new, |d| self.newer(Some(d))),
             ..SyncEffects::default()
         };
-        let mine_ms = self.profile.as_ref().map_or(0, |p| p.at_ms);
-        fx.profile = (synced.profile)
-            .map(|p| SyncedProfile {
-                at_ms: peer_ms(p.at_ms),
-                ..p
-            })
-            .filter(|p| p.at_ms > mine_ms);
         // The newest entry per contact, so one write takes them all.
         let mut latest: HashMap<String, Entry> = HashMap::new();
         for e in synced.contacts.into_iter().take(MAX_ENTRIES) {
@@ -476,22 +455,11 @@ pub(crate) fn introduce(
 }
 
 impl Inner {
-    fn synced_profile(&self) -> Option<SyncedProfile> {
-        let at_ms = self.synced.profile_ms();
-        let settings = self.settings.get();
-        (at_ms > 0).then_some(SyncedProfile {
-            photo: settings.photo,
-            face: settings.face,
-            at_ms,
-        })
-    }
-
     fn sync_view(&self) -> View {
         View {
             contacts: self.contacts.list(),
             group: self.group.entries(),
             removed: self.synced.removed(),
-            profile: self.synced_profile(),
         }
     }
 
@@ -517,7 +485,6 @@ impl Inner {
             contacts: self.contacts.get(id).into_iter().collect(),
             group: self.group.entries(),
             removed: self.synced.removed(),
-            profile: None,
         };
         let Some(entry) = view.entry(&id.0) else {
             return;
@@ -542,62 +509,43 @@ impl Inner {
         self.sync_contact(id);
     }
 
-    /// My photo changed here: tell my other devices.
-    pub(crate) fn sync_profile(self: &Arc<Self>) {
-        self.synced
-            .set_profile_ms(now_ms().max(self.synced.profile_ms() + 1));
-        let profile = self.synced_profile();
-        for to in self.members() {
-            self.send_synced(
-                &to,
-                Synced {
-                    profile: profile.clone(),
-                    ..Synced::default()
-                },
-            );
-        }
-    }
-
-    /// For a member that just connected: a digest of what I have. It sends
-    /// back what is newer there, and I send what is newer here when its own
-    /// digest comes.
+    /// For a member that just connected or joined: a digest of what I have.
+    /// It sends back what is newer there, and I send what is newer here when
+    /// its own digest comes. Tried again while it refuses: it may not count
+    /// me in yet.
     pub(crate) fn greet_with_synced(self: &Arc<Self>, to: &ContactId) {
-        let request = Request::Synced(Synced {
-            digest: Some(self.sync_view().digest()),
-            ..Synced::default()
-        });
         let (inner, to) = (self.clone(), to.clone());
         n0_future::task::spawn(async move {
-            match inner.call_contact(&to, &request).await {
-                Ok(reply) => {
-                    for synced in inner.sync_view().answered(&reply) {
-                        inner.send_synced(&to, synced);
+            for wait in my_devices::RETRY_WAITS {
+                let request = Request::Synced(Synced {
+                    digest: Some(Digest {
+                        faces: Some(inner.faces_digest()),
+                        ..inner.sync_view().digest()
+                    }),
+                    ..Synced::default()
+                });
+                match inner.call_contact(&to, &request).await {
+                    Ok(Reply::Refused) => log::debug!("a device refused a My devices digest"),
+                    Ok(reply) => {
+                        for synced in inner.sync_view().answered(&reply) {
+                            inner.send_synced(&to, synced);
+                        }
+                        return;
                     }
+                    Err(e) => log::debug!("a device missed a My devices digest: {e}"),
                 }
-                Err(e) => log::debug!("a device missed a My devices digest: {e}"),
+                n0_future::time::sleep(wait).await;
             }
         });
     }
 
     /// Takes what member `from` sent. Whether it was a digest.
-    pub(crate) fn on_synced(self: &Arc<Self>, from: &ContactId, synced: Synced) -> bool {
+    pub(crate) fn on_synced(self: &Arc<Self>, from: &ContactId, mut synced: Synced) -> bool {
+        self.on_faces(from, &mut synced);
         let _merging = lock(&self.synced.merging);
         let fx = self.sync_view().merge(synced, &self.node.device_id());
         for synced in fx.reply {
             self.send_synced(from, synced);
-        }
-        if let Some(p) = fx.profile {
-            let patch = SettingsPatch {
-                photo: Some(p.photo.unwrap_or_default()),
-                face: Some(p.face.unwrap_or_default()),
-                ..SettingsPatch::default()
-            };
-            if self.settings.patch(patch, self.held.max()).is_ok() {
-                self.synced.set_profile_ms(p.at_ms);
-                self.announce_to_contacts();
-                #[cfg(not(target_family = "wasm"))]
-                self.announce_profile();
-            }
         }
         for (id, at) in &fx.removed {
             self.synced.set_removed(id, *at);
@@ -729,10 +677,8 @@ mod tests {
             contacts: vec![person(&sara, "Sara"), mine],
             group: vec![member(&laptop, true)],
             removed: vec![(gone.clone(), 7)],
-            profile: None,
         };
         let digest = view.digest();
-        assert_eq!(digest.profile_ms, 0);
         assert_eq!(digest.contacts, [(sara, 100, false), (gone, 7, true)]);
     }
 
@@ -746,37 +692,22 @@ mod tests {
                 person(&unknown, "New"),
             ],
             removed: vec![(gone.clone(), 50)],
-            profile: Some(SyncedProfile {
-                photo: None,
-                face: Some("f".into()),
-                at_ms: 10,
-            }),
             ..View::default()
         };
         let theirs = Digest {
-            profile_ms: 10,
             contacts: vec![
                 (same.clone(), 100, false),
                 (changed.clone(), 99, false),
                 // A removal at the same time beats the contact here.
                 (gone.clone(), 50, true),
             ],
+            ..Digest::default()
         };
         let out = view.newer(Some(&theirs));
-        assert!(out.iter().all(|s| s.profile.is_none()), "same photo stays");
         assert_eq!(sent(&out), [(changed, false), (unknown, false)]);
 
         // Nothing changed: nothing goes.
         assert!(View::default().newer(Some(&Digest::default())).is_empty());
-
-        // A newer photo goes alone, before the entries.
-        let older = Digest {
-            profile_ms: 9,
-            ..theirs
-        };
-        let out = view.newer(Some(&older));
-        assert_eq!(out[0].profile.as_ref().map(|p| p.at_ms), Some(10));
-        assert!(out[0].contacts.is_empty());
     }
 
     #[test]
@@ -785,16 +716,10 @@ mod tests {
         let view = View {
             contacts: vec![person(&sara, "Sara")],
             removed: vec![(gone.clone(), 1)],
-            profile: Some(SyncedProfile {
-                photo: None,
-                face: None,
-                at_ms: 3,
-            }),
             ..View::default()
         };
         // It answers my digest `Done`, not `Digested`.
         let out = view.answered(&Reply::Done);
-        assert!(out[0].profile.is_some());
         assert_eq!(sent(&out), [(sara.clone(), false), (gone, true)]);
         assert!(view.answered(&Reply::Digested).is_empty());
         // And it sends no digest, so it hears nothing back but merges.
@@ -1037,29 +962,21 @@ mod tests {
         assert!(!view.merge(contacts(vec![e]), "me").upsert[0].introduced);
     }
 
+    /// Before faces per device, the whole group had one photo: what such a
+    /// member says still reads, and its photo is left out.
     #[test]
-    fn a_newer_photo_from_my_other_device_is_taken() {
-        let view = View {
-            profile: Some(SyncedProfile {
-                photo: None,
-                face: None,
-                at_ms: 10,
-            }),
-            ..View::default()
-        };
-        let photo = |at_ms| Synced {
-            profile: Some(SyncedProfile {
-                photo: None,
-                face: Some("f".into()),
-                at_ms,
-            }),
-            ..Synced::default()
-        };
-        assert!(view.merge(photo(10), "me").profile.is_none());
-        assert_eq!(
-            view.merge(photo(11), "me").profile.map(|p| p.at_ms),
-            Some(11)
-        );
-        assert!(View::default().merge(photo(1), "me").profile.is_some());
+    fn a_member_from_before_faces_keeps_its_photo_to_itself() {
+        let sara = key();
+        let said = serde_json::json!({
+            "profile": { "photo": null, "face": "f", "at_ms": 10 },
+            "contacts": [entry(&person(&sara, "Sara"), 200)],
+            "digest": { "profile_ms": 10, "contacts": [] },
+        });
+        let synced: Synced = serde_json::from_value(said).unwrap();
+        assert!(synced.faces.is_empty() && synced.shared_face.is_none());
+        assert!(synced.digest.as_ref().is_some_and(|d| d.faces.is_none()));
+        assert_eq!(View::default().merge(synced, "me").upsert.len(), 1);
+        // It sends the photo only when its own is newer than this.
+        assert!(peer_ms(View::default().digest().profile_ms) > now_ms());
     }
 }
