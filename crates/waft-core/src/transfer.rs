@@ -51,7 +51,7 @@ pub(crate) mod retry;
 mod status;
 pub(crate) mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
-use carrier::iroh::{NOT_SAVED, RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED};
+use carrier::iroh::{NOT_SAVED, RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED, not_saved};
 #[cfg(not(target_family = "wasm"))]
 use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
@@ -1008,7 +1008,7 @@ impl Transfers {
             (recipient.clone(), end)
         });
         let ends = n0_future::join_all(legs).await;
-        let outcome = match outcome(&ends) {
+        let outcome = match outcome(&ends, *cancel.borrow()) {
             // Each recipient's result says what is known of it; nothing sends
             // a cancelled one again by itself.
             TransferOutcome::Failed { .. } if *cancel.borrow() => TransferOutcome::Cancelled,
@@ -1063,7 +1063,7 @@ impl Transfers {
             }
         };
         let outcome = match sink {
-            Ok(sink) => outcome(&[(from, carry(Some(sink), cancel).await)]),
+            Ok(sink) => outcome(&[(from, carry(Some(sink), cancel).await)], true),
             Err(declined) => {
                 carry(None, cancel).await;
                 if declined {
@@ -1386,8 +1386,11 @@ impl Inner {
                         }
                         // The Outbox keeps it and says so; a row saying it
                         // failed would be wrong (#466, #591).
+                        // Their cancel partway is an end, which nothing else would tell.
                         Err(end @ (End::Unreachable(_) | End::Failed(_) | End::Partial(..)))
-                            if unreachable == IfUnreachable::Retry && !*cancel.borrow() =>
+                            if unreachable == IfUnreachable::Retry
+                                && !*cancel.borrow()
+                                && !matches!(end, End::Partial(CoreError::Cancelled, _)) =>
                         {
                             inner.history.forget(task_id);
                             Err(end)
@@ -1566,6 +1569,11 @@ impl Inner {
             Ok(End::Declined) | Err(End::Unreachable(_)) if *cancel.borrow() => Err(End::Cancelled),
             Err(End::Failed(error)) if *cancel.borrow() && error != CoreError::Unconfirmed => {
                 Err(End::Cancelled)
+            }
+            // Every byte had gone out, or their device says why: an edit since
+            // has no part in it.
+            Err(End::Failed(error)) if error == CoreError::Unconfirmed || error == not_saved() => {
+                Err(End::Failed(error))
             }
             // A file edited mid-send fails every receiver: say which.
             Err(End::Failed(error)) => Err(End::Failed(match content.changed() {
@@ -2857,8 +2865,9 @@ fn default_sink() -> ReceiveSink {
 }
 
 /// How a transfer ends, from how each of its legs ended: the only place an
-/// outcome is decided, for sends and receives.
-fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
+/// outcome is decided, for sends and receives. `stopped`: cancelled here, not
+/// by one of several receivers, whose own result says so.
+fn outcome(ends: &[(Recipient, End)], stopped: bool) -> TransferOutcome {
     let ends: Vec<_> = (ends.iter())
         .filter(|(_, end)| !matches!(end, End::Queued(_)))
         .collect();
@@ -2873,9 +2882,12 @@ fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
     let served_link = ends
         .iter()
         .any(|(to, end)| *to == Recipient::Link && *end == End::Done);
-    let cancelled = (ends.iter())
-        .any(|(_, end)| matches!(end, End::Cancelled | End::Partial(CoreError::Cancelled, _)));
     let done = ends.iter().any(|(_, end)| *end == End::Done);
+    let cancelled = (ends.iter()).any(|(_, end)| match end {
+        End::Cancelled => true,
+        End::Partial(CoreError::Cancelled, _) => stopped || !done,
+        _ => false,
+    });
     if served_link || (!cancelled && done) {
         TransferOutcome::Completed
     } else if cancelled {
@@ -3626,7 +3638,7 @@ mod tests {
 
         // Downloaded, then stopped by the user: it served its purpose.
         let used = [(Recipient::Link, End::Done)];
-        assert_eq!(outcome(&used), TransferOutcome::Completed);
+        assert_eq!(outcome(&used, true), TransferOutcome::Completed);
     }
 
     #[tokio::test]
@@ -3658,7 +3670,14 @@ mod tests {
 
         // Nobody failed, everybody said no: the Outbox reads this as a "no".
         let declined_all = [(nearby("a"), End::Declined)];
-        assert_eq!(outcome(&declined_all), TransferOutcome::Declined);
+        assert_eq!(outcome(&declined_all, false), TransferOutcome::Declined);
+
+        // One of two stopped it partway: the send isn't cancelled for both.
+        let partway = End::Partial(CoreError::Cancelled, Vec::new());
+        let two = [(nearby("a"), End::Done), (nearby("b"), partway)];
+        assert_eq!(outcome(&two, false), TransferOutcome::Completed);
+        assert_eq!(outcome(&two, true), TransferOutcome::Cancelled);
+        assert_eq!(outcome(&two[1..], false), TransferOutcome::Cancelled);
     }
 
     #[tokio::test]
@@ -3671,7 +3690,10 @@ mod tests {
                 Err(End::Cancelled)
             })
             .await;
-        assert_eq!(outcome(&[(from.clone(), end)]), TransferOutcome::Cancelled);
+        assert_eq!(
+            outcome(&[(from.clone(), end)], false),
+            TransferOutcome::Cancelled
+        );
         assert_eq!(
             states(&changes(&mut rx), &from),
             [RecipientState::Transferring]

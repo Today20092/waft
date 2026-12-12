@@ -999,6 +999,7 @@ impl Inner {
         self.contacts.drop_link(peer);
         self.node.guests.revoke_everywhere(peer);
         self.transfers.cancel_with(peer);
+        self.outbox.forget_unsure(id);
     }
 }
 

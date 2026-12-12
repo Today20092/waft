@@ -270,6 +270,9 @@ pub(crate) async fn run_checks(inner: Weak<Inner>) {
         return;
     };
     let mut online: HashSet<ContactId> = HashSet::new();
+    // One chain of checks per send and Recipient: a link that comes and goes
+    // starts it over. Bounded by History's rows.
+    let mut checks = HashMap::new();
     loop {
         let event = match rx.recv().await {
             Ok(event) => Some(event),
@@ -305,7 +308,8 @@ pub(crate) async fn run_checks(inner: Weak<Inner>) {
         };
         for (id, to) in rows {
             let inner = inner.clone();
-            n0_future::task::spawn(async move {
+            let key = (id.clone(), recipient_key(&to));
+            let check = n0_future::task::spawn(async move {
                 for wait in CHECK_WAITS {
                     n0_future::time::sleep(Duration::from_secs(wait)).await;
                     let Some(this) = inner.upgrade() else { return };
@@ -316,6 +320,9 @@ pub(crate) async fn run_checks(inner: Weak<Inner>) {
                     }
                 }
             });
+            if let Some(old) = checks.insert(key, check) {
+                old.abort();
+            }
         }
     }
 }
