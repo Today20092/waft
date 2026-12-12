@@ -10,6 +10,8 @@ import { createContext, useContext } from 'react'
 import { Link } from 'react-router-dom'
 import lockupInk from '@/assets/brand/lockup-ink.svg'
 import lockupWhite from '@/assets/brand/lockup-white.svg'
+import { Button } from '@/components/ui/button'
+import { type ActivityCounts, activityText } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
 import { spring } from '@/lib/motion'
 import { cn } from '@/lib/utils'
@@ -32,9 +34,38 @@ const items = [
 	{ key: 'settings', label: 'Settings', Icon: GearSixIcon },
 ] as const
 
-/** Counts beside tabs, such as History's sends waiting (issue 447). RootLayout
- * provides them; the gallery shows none unless it sets some. */
-export const NavCounts = createContext<Partial<Record<NavKey, number>>>({})
+/** What History's tab counts (issues 447, 592). RootLayout provides it; the
+ * gallery shows none unless it sets some. */
+export const NavCounts = createContext<Partial<ActivityCounts>>({})
+
+/**
+ * The way to History while something is under way, for narrow screens that
+ * hide the tab bar.
+ */
+export function ActivityLink({ className }: { className?: string }) {
+	const { t } = useTranslation()
+	const counts = useContext(NavCounts)
+	const activity = activityText(counts, t)
+	if (!activity) return null
+	return (
+		<Button
+			variant="ghost"
+			className={cn('rounded-full tabular-nums', className)}
+			render={
+				<Link
+					to={paths.history}
+					aria-label={t('nav.count', { label: t('history.title'), activity })}
+				/>
+			}
+		>
+			<ClockCounterClockwiseIcon aria-hidden />
+			{total(counts)}
+		</Button>
+	)
+}
+
+const total = ({ history = 0, attention = 0 }: Partial<ActivityCounts>) =>
+	history + attention
 
 /**
  * Sidebar on wide screens, bottom tab bar on narrow ones. Four fixed tabs
@@ -71,7 +102,7 @@ export function AppNav({
 			{items
 				.filter(({ key }) => !(bar && key === 'settings'))
 				.map(({ key, label, Icon }) => {
-					const count = counts[key] ?? 0
+					const count = key === 'history' ? total(counts) : 0
 					const badge = count > 0 && (
 						<span
 							aria-hidden
@@ -90,7 +121,11 @@ export function AppNav({
 						<Link
 							key={key}
 							to={paths[key]}
-							aria-label={count ? t('nav.count', { label, count }) : undefined}
+							aria-label={
+								count
+									? t('nav.count', { label, activity: activityText(counts, t) })
+									: undefined
+							}
 							aria-current={key === active ? 'page' : undefined}
 							className={cn(
 								'relative isolate flex items-center text-muted-foreground transition-colors aria-[current=page]:text-foreground',

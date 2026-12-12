@@ -18,6 +18,10 @@ export function usePairWaiting(): [PairWaiting | null, () => void] {
 
 const loadQuestions = (c: WaftClient) => c.questions()
 
+/** Receives stopped on keep both or replace, to show and not to answer. */
+export const useConflicts = () =>
+	useLive('questions', loadQuestions).data?.conflicts
+
 /** The oldest unanswered question of each kind, and a way to answer it. */
 export function usePrompts() {
 	const client = useClient()

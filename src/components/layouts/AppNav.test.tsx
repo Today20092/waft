@@ -2,6 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AppNav, NavCounts } from './AppNav'
+import { ScreenShell } from './ScreenShell'
 
 afterEach(cleanup)
 
@@ -25,19 +26,21 @@ describe('AppNav', () => {
 		])
 	})
 
-	it('counts sends waiting on the History tab, in its name too', () => {
+	it('counts transfers on the History tab, in its name too', () => {
 		render(
-			<NavCounts.Provider value={{ history: 3 }}>
+			<NavCounts.Provider value={{ history: 3, attention: 1 }}>
 				<AppNav active="send" variant="bar" />
 			</NavCounts.Provider>,
 			{ wrapper: MemoryRouter }
 		)
-		const history = screen.getByRole('link', { name: 'History, 3 waiting' })
-		expect(history.textContent).toBe('3History')
+		const history = screen.getByRole('link', {
+			name: 'History, 3 in progress, 1 needs attention',
+		})
+		expect(history.textContent).toBe('4History')
 		expect(screen.getAllByRole('link')).toHaveLength(4)
 	})
 
-	it('shows no count when nothing waits', () => {
+	it('shows no count when nothing is under way', () => {
 		render(
 			<NavCounts.Provider value={{ history: 0 }}>
 				<AppNav active="history" />
@@ -45,5 +48,28 @@ describe('AppNav', () => {
 			{ wrapper: MemoryRouter }
 		)
 		expect(screen.getByRole('link', { name: 'History' })).toBeTruthy()
+	})
+
+	it('keeps the way to History on screens without the tab bar', () => {
+		const shell = (counts: object) => (
+			<NavCounts.Provider value={counts}>
+				<ScreenShell title="Me" back nav="contacts">
+					{null}
+				</ScreenShell>
+			</NavCounts.Provider>
+		)
+		const { rerender } = render(shell({ history: 2 }), {
+			wrapper: MemoryRouter,
+		})
+		// The sidebar's, and the header's for narrow screens.
+		const found = screen.getAllByRole('link', {
+			name: 'History, 2 in progress',
+		})
+		expect(found.map((a) => a.getAttribute('href'))).toEqual([
+			'/history',
+			'/history',
+		])
+		rerender(shell({}))
+		expect(screen.getAllByRole('link', { name: /History/ })).toHaveLength(1)
 	})
 })

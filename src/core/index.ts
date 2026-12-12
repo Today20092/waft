@@ -6,7 +6,7 @@ export {
 	WaftError,
 } from './client'
 export { usePermissions } from './permissions'
-export { usePairWaiting, usePrompts } from './prompts'
+export { useConflicts, usePairWaiting, usePrompts } from './prompts'
 export {
 	CoreProvider,
 	useClient,
@@ -27,6 +27,7 @@ export {
 	applyProgress,
 	applySnapshot,
 	recipientKey,
+	type Transfers,
 	TransfersProvider,
 	type TransferView,
 	useTransfer,

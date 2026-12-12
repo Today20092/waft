@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import { waitingSends } from '@/hooks/useActivity'
+import { waitingSends } from '@/lib/activity'
 import { WaitingToSend } from './WaitingToSend'
 
 const platform = vi.hoisted(() => ({ mobile: false }))

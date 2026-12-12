@@ -1,4 +1,11 @@
-import { useEffect, useState } from 'react'
+import {
+	type ReactNode,
+	type Ref,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
@@ -9,7 +16,10 @@ import {
 	toneText,
 } from '@/components/sections/HistoryList'
 import { HoldingForOthers } from '@/components/sections/HoldingForOthers'
-import { RecipientProgress } from '@/components/sections/RecipientProgress'
+import {
+	RunningDetails,
+	RunningTransfers,
+} from '@/components/sections/RunningTransfers'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { WaitingToSend } from '@/components/sections/WaitingToSend'
 import { useSenderContext } from '@/components/sender/SenderProvider'
@@ -31,13 +41,18 @@ import {
 	type Recipient,
 	recipientKey,
 	type TransferOutcome,
+	type TransferView,
 	useClient,
 	useContacts,
 	useHistory,
 	useOutbox,
 	useTransfers,
 } from '@/core'
-import { waitingSends } from '@/hooks/useActivity'
+import {
+	activityText,
+	useActivity,
+	useHistoryActivity,
+} from '@/hooks/useActivity'
 import { useDeliveryCheck } from '@/hooks/useDeliveryCheck'
 import { useKeptDownload } from '@/hooks/useKeptDownload'
 import { isFilesGone } from '@/hooks/useSender'
@@ -47,10 +62,8 @@ import { saveAgain } from '@/lib/browser-save'
 import {
 	asksBeforeStop,
 	itemsTitle,
-	percent,
 	pickId,
 	routeLabel,
-	routeStatus,
 	toFace,
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
@@ -120,6 +133,42 @@ function statusOf(
 		: status
 }
 
+/** Completed rows shown at first, and added by each Show older: History keeps
+ * 500, and every one redraws while a transfer runs. */
+const PAGE = 50
+
+/** One of History's three places, saying so when nothing is in it. */
+function Section({
+	title,
+	empty,
+	headingRef,
+	children,
+}: {
+	title: string
+	empty?: string | false
+	headingRef?: Ref<HTMLHeadingElement>
+	children: ReactNode
+}) {
+	const id = useId()
+	return (
+		<section aria-labelledby={id} className="flex flex-col gap-3">
+			<h2
+				id={id}
+				ref={headingRef}
+				tabIndex={-1}
+				className="px-1 font-semibold text-base outline-none"
+			>
+				{title}
+			</h2>
+			{empty ? (
+				<p className="m-0 px-1 text-muted-foreground text-sm">{empty}</p>
+			) : (
+				children
+			)}
+		</section>
+	)
+}
+
 /** A row sent again from here: how that is going, shown on the row. */
 interface Resent {
 	transfer?: string
@@ -168,16 +217,17 @@ export function HistoryPage() {
 	const client = useClient()
 	const navigate = useNavigate()
 	const outbox = useOutbox().data
-	const waiting = waitingSends(outbox).length
+	const { running, waiting, asking, stuck, attention, completed } =
+		useActivity()
+	const counts = useHistoryActivity()
+	const [shown, setShown] = useState(PAGE)
+	const list = useRef<HTMLDivElement>(null)
+	const attentionHeading = useRef<HTMLHeadingElement>(null)
 	// An Outbox entry a Send again queued: once it leaves, its own History row takes over.
 	const [tracker] = useState(() => new OutboxTracker())
 	tracker.observe(outbox ?? [])
 	const leftOutbox = (id: string | undefined) => tracker.left(id, outbox ?? [])
-	// Receives (and sends started elsewhere) show here until they finish.
 	const transfers = useTransfers()
-	const running = Object.values(transfers)
-		.filter((v) => !v.outcome)
-		.sort((a, b) => b.startedAtMs - a.startedAtMs)
 	const [openId, setOpenId] = useState<string | null>(null)
 	// From a notification: the row it was about.
 	const { state } = useLocation()
@@ -185,8 +235,11 @@ export function HistoryPage() {
 		if (state?.row) setOpenId(state.row)
 	}, [state])
 	const [stopId, setStopId] = useState<string | null>(null)
-	const stopping = running.find((v) => v.id === stopId)
+	const live = [...running, ...asking]
+	const stopping = live.find((v) => v.id === stopId)
 	const cancel = (id: string) => act(() => client.cancelTransfer(id))
+	const stop = (v: TransferView) =>
+		asksBeforeStop(v) ? setStopId(v.id) : cancel(v.id)
 	const [resent, setResent] = useState<Record<string, Resent>>({})
 	const sender = useSenderContext()
 	const delivery = useDeliveryCheck()
@@ -203,6 +256,8 @@ export function HistoryPage() {
 			if (!c.inconclusive) void delivery.check(rec.id, c.to)
 	}
 	const open = records?.find((r) => r.id === openId)
+	// Its record takes over in the open sheet once it ends.
+	const openRunning = open ? undefined : live.find((v) => v.id === openId)
 	const canResend = !!open?.sources.length
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
 	const openText = open && textOf(open)
@@ -235,8 +290,17 @@ export function HistoryPage() {
 		)
 	}
 
+	/** The row leaves Needs attention, and focus with it: keep the place. */
+	const keepPlace = () =>
+		attentionHeading.current?.focus({ preventScroll: true })
+	const handled = (rec: HistoryRecord) => {
+		act(() => client.dismissAttention(rec.id))
+		keepPlace()
+	}
+
 	const sendAgain = (rec: HistoryRecord) => {
 		setOpenId(null)
+		if (rec.needsAttention) keepPlace()
 		const set = (state: Resent) => setResent((r) => ({ ...r, [rec.id]: state }))
 		set({})
 		client.resend(rec.id, null).then(
@@ -262,85 +326,152 @@ export function HistoryPage() {
 	}
 
 	// Not memoised: each row's Send again reads the latest state.
-	const groups = (() => {
-		const byDay = new Map<string, HistoryEntry[]>()
-		for (const rec of records ?? []) {
-			const at = new Date(rec.startedAtMs)
-			const day = at.toLocaleDateString(undefined, { dateStyle: 'medium' })
-			const entry: HistoryEntry = {
-				id: rec.id,
-				direction: rec.direction === 'receive' ? 'in' : 'out',
-				title: itemsTitle(rec.items),
-				who: peerOf(rec, devices, t),
-				when: at.toLocaleTimeString(undefined, { timeStyle: 'short' }),
-				// The route ("On local network") is detail; the sheet shows it.
-				status: statusText(rec, t),
-				tone: toneOf(rec),
-				onClick: () => setOpenId(rec.id),
-			}
-			const name = peerOf({ recipients: rec.sendAgainTo }, devices, t).name
-			const again = resent[rec.id]
-			const next = again?.transfer ? transfers[again.transfer] : undefined
-			const sendAgainAction = {
-				label: t('history.sendAgain'),
-				ariaLabel: t('sendScreen.sendAgainTo', { name }),
-				onClick: () => sendAgain(rec),
-			}
-			if (again?.filesGone) {
-				entry.status = t('sendScreen.filesGone')
-				entry.tone = 'error'
-				entry.action = {
+	const entryOf = (rec: HistoryRecord, dated = false): HistoryEntry => {
+		const entry: HistoryEntry = {
+			id: rec.id,
+			direction: rec.direction === 'receive' ? 'in' : 'out',
+			title: itemsTitle(rec.items),
+			who: peerOf(rec, devices, t),
+			when: new Date(rec.startedAtMs).toLocaleString(undefined, {
+				dateStyle: dated ? 'medium' : undefined,
+				timeStyle: 'short',
+			}),
+			// The route ("On local network") is detail; the sheet shows it.
+			status: statusText(rec, t),
+			tone: toneOf(rec),
+			onClick: () => setOpenId(rec.id),
+		}
+		const name = peerOf({ recipients: rec.sendAgainTo }, devices, t).name
+		const again = resent[rec.id]
+		const next = again?.transfer ? transfers[again.transfer] : undefined
+		const sendAgainAction = {
+			label: t('history.sendAgain'),
+			ariaLabel: t('sendScreen.sendAgainTo', { name }),
+			onClick: () => sendAgain(rec),
+		}
+		if (again?.filesGone) {
+			entry.status = t('sendScreen.filesGone')
+			entry.tone = 'error'
+			entry.actions = [
+				{
 					label: t('sendScreen.pickAgain'),
 					ariaLabel: t('sendScreen.pickAgainFor', { name }),
 					onClick: () => void pickAgain(rec),
-				}
-			} else if (again?.error) {
-				entry.status = again.error
-				entry.tone = 'error'
-				entry.action = sendAgainAction
-			} else if (
-				again &&
-				(again.transfer ? !next?.outcome : !leftOutbox(again.queued))
-			) {
-				// Sent again: the row follows it until it ends, then the new row takes over.
-				// A live transfer decides that; a queued-only send ends when it leaves the Outbox.
-				entry.tone = 'muted'
-				entry.status = again.missing
-					? t('sendScreen.someFilesGone', { count: again.missing })
-					: again.queued && !again.transfer
-						? t('outboxScreen.waitingOnline')
-						: next?.done
-							? `${percent(next.done, next.total)}%`
-							: t('sendScreen.asking')
-			} else {
-				const checks = toCheck(rec)
-				if (checks.some((c) => !c.inconclusive))
-					entry.action = {
+				},
+			]
+		} else if (again?.error) {
+			entry.status = again.error
+			entry.tone = 'error'
+			entry.actions = [sendAgainAction]
+		} else if (
+			again &&
+			(again.transfer ? !next?.outcome : !leftOutbox(again.queued))
+		) {
+			// Sent again: the new attempt shows in progress. Until it ends, this
+			// row offers no second one.
+			// A live transfer decides that; a queued-only send ends when it leaves the Outbox.
+			entry.tone = 'muted'
+			entry.status = again.missing
+				? t('sendScreen.someFilesGone', { count: again.missing })
+				: again.queued || again.transfer
+					? t('history.sentAgain')
+					: t('sendScreen.asking')
+		} else {
+			const checks = toCheck(rec)
+			if (checks.some((c) => !c.inconclusive))
+				entry.actions = [
+					{
 						label: t('deliveryCheck.check'),
 						ariaLabel: t('deliveryCheck.checkWith', {
 							name: peerOf({ recipients: checks.map((c) => c.to) }, devices, t)
 								.name,
 						}),
 						onClick: () => checkAll(rec),
-					}
-				else if (missedBySomeone(rec)) entry.action = sendAgainAction
-				const note = checks.find((c) => c.note)?.note
-				if (note) entry.status = note
-			}
-			const text = rec.direction === 'receive' ? textOf(rec) : null
-			if (text && !entry.action)
-				entry.action = {
+					},
+				]
+			else if (missedBySomeone(rec)) entry.actions = [sendAgainAction]
+			const note = checks.find((c) => c.note)?.note
+			if (note) entry.status = note
+		}
+		const text = rec.direction === 'receive' ? textOf(rec) : null
+		if (text && !entry.actions)
+			entry.actions = [
+				{
 					label: t('history.copyText'),
 					ariaLabel: t('history.copyText'),
 					onClick: () => copy(text),
-				}
-			byDay.set(day, [...(byDay.get(day) ?? []), entry])
-		}
-		return [...byDay].map(([day, entries]) => ({ day, entries }))
-	})()
+				},
+			]
+		return entry
+	}
+	const byDay = new Map<string, HistoryEntry[]>()
+	for (const rec of completed.slice(0, shown)) {
+		const day = new Date(rec.startedAtMs).toLocaleDateString(undefined, {
+			dateStyle: 'medium',
+		})
+		byDay.set(day, [...(byDay.get(day) ?? []), entryOf(rec)])
+	}
+	const groups = [...byDay].map(([day, entries]) => ({ day, entries }))
+	const showOlder = () => {
+		setShown(shown + PAGE)
+		// The button moves down or goes away: go on from the first row it added.
+		requestAnimationFrame(() =>
+			list.current
+				?.querySelectorAll<HTMLElement>('li > button')
+				[shown]?.focus({ preventScroll: true })
+		)
+	}
+
+	/** Who else it went to, when there are several. */
+	const recipientList = (
+		recipients: Recipient[],
+		results: HistoryRecord['results'],
+		textFor: (key: string) => string | undefined
+	) =>
+		recipients.length > 1 && (
+			<DrawerPanel>
+				<ul className="flex flex-col gap-2 text-sm">
+					{recipients.map((to) => {
+						const key = recipientKey(to)
+						const result = results[key]
+						return (
+							result && (
+								<li key={key} className="flex justify-between gap-3">
+									<span className="min-w-0 truncate">
+										{peerOf({ recipients: [to] }, devices, t).name}
+									</span>
+									<span
+										className={cn(
+											'max-w-2/3 shrink-0 text-end',
+											toneText[outcomeTone([result])]
+										)}
+									>
+										{textFor(key)}
+									</span>
+								</li>
+							)
+						)
+					})}
+				</ul>
+			</DrawerPanel>
+		)
+
+	const rows = {
+		whoOf: (v: TransferView) => peerOf(v, devices, t),
+		// A send from this session has its own screen, with more to do there.
+		onOpen: (v: TransferView) =>
+			sender.attempts?.some((a) => a.transfer === v.id)
+				? navigate('/')
+				: setOpenId(v.id),
+		onCancel: stop,
+	}
 
 	return (
 		<ScreenShell title={t('history.title')} nav="history">
+			{/* Says when something starts, ends or goes wrong while this is open. */}
+			<p role="status" className="sr-only">
+				{activityText(counts, t)}
+			</p>
 			{error && (
 				<StatusNotice tone="error" title={t('history.loadFailed')}>
 					{error}
@@ -349,55 +480,57 @@ export function HistoryPage() {
 			<p role="status" className="sr-only">
 				{delivery.said}
 			</p>
-			{running.length > 0 && (
-				<section className="flex flex-col gap-3">
-					<h2 className="px-1 font-medium text-muted-foreground text-xs">
-						{t('history.inProgress')}
-					</h2>
-					{running.map((v) => (
-						<div
-							key={v.id}
-							className="flex items-center gap-2 rounded-3xl bg-muted/60 p-3"
-						>
-							<div className="min-w-0 flex-1">
-								<RecipientProgress
-									recipients={[
-										{
-											id: v.id,
-											contact: peerOf(v, devices, t),
-											value: percent(v.done, v.total),
-											status: v.items.length
-												? itemsTitle(v.items)
-												: t('receiver.connectingToSender'),
-											// Its own line: the row is narrow, and the name would cut it off.
-											hint: routeStatus(v),
-										},
-									]}
-								/>
-							</div>
-							<Button
-								size="sm"
-								variant="ghost"
-								onClick={() =>
-									asksBeforeStop(v) ? setStopId(v.id) : cancel(v.id)
-								}
-							>
-								{t('sendScreen.cancel')}
-							</Button>
-						</div>
-					))}
-				</section>
-			)}
-			{/* The Outbox has no tab (ADR 0014): its sends wait here, below what's
-			    running; on desktops, what this one holds for others follows. */}
-			<WaitingToSend />
-			<HoldingForOthers />
-			{records && groups.length === 0 && running.length === 0 && !waiting ? (
+			{records && !records.length && !counts.history && !counts.attention ? (
 				<StatusNotice tone="info" title={t('history.empty.title')}>
 					{t('history.empty.description')}
 				</StatusNotice>
 			) : (
-				<HistoryList groups={groups} />
+				<div className="flex flex-col gap-8">
+					<Section
+						title={t('history.inProgress')}
+						empty={!counts.history && t('history.inProgressEmpty')}
+					>
+						<RunningTransfers transfers={running} {...rows} />
+						{/* The Outbox has no tab (ADR 0014): its sends wait here, below what's
+						    running; on desktops, what this one holds for others follows. */}
+						<WaitingToSend sends={waiting} />
+						<HoldingForOthers />
+					</Section>
+					<Section
+						title={t('history.attention')}
+						headingRef={attentionHeading}
+						empty={!counts.attention && t('history.attentionEmpty')}
+					>
+						<RunningTransfers
+							transfers={asking}
+							{...rows}
+							hintOf={() => t('history.conflict')}
+						/>
+						<WaitingToSend sends={stuck} titled={false} />
+						{attention.length > 0 && (
+							<HistoryList
+								groups={[{ entries: attention.map((r) => entryOf(r, true)) }]}
+							/>
+						)}
+					</Section>
+					<Section
+						title={t('history.completed')}
+						empty={records && !completed.length && t('history.completedEmpty')}
+					>
+						<div ref={list}>
+							<HistoryList groups={groups} />
+						</div>
+						{completed.length > shown && (
+							<Button
+								variant="secondary"
+								className="self-center rounded-full"
+								onClick={showOlder}
+							>
+								{t('history.showOlder')}
+							</Button>
+						)}
+					</Section>
+				</div>
 			)}
 
 			<ConfirmSheet
@@ -409,8 +542,29 @@ export function HistoryPage() {
 				dismiss={t('history.keepGoing')}
 				onConfirm={() => stopping && cancel(stopping.id)}
 			/>
-			<Drawer open={!!open} onOpenChange={(o) => !o && setOpenId(null)}>
+			<Drawer
+				open={!!open || !!openRunning}
+				onOpenChange={(o) => !o && setOpenId(null)}
+			>
 				<DrawerPopup showBar>
+					{openRunning && (
+						<RunningDetails
+							transfer={openRunning}
+							who={(recipients) =>
+								peerOf({ ...openRunning, recipients }, devices, t)
+							}
+							results={recipientList(
+								openRunning.recipients,
+								openRunning.results,
+								(key) => deliveryText(openRunning.results[key])
+							)}
+							onCancel={() => {
+								setOpenId(null)
+								stop(openRunning)
+							}}
+							onClose={() => setOpenId(null)}
+						/>
+					)}
 					{open && (
 						<>
 							<DrawerHeader>
@@ -431,32 +585,8 @@ export function HistoryPage() {
 									<CopyButton text={openText} label={t('history.copyText')} />
 								</DrawerPanel>
 							)}
-							{resultsOf(open).length > 1 && (
-								<DrawerPanel>
-									<ul className="flex flex-col gap-2 text-sm">
-										{open.recipients.map((to) => {
-											const key = recipientKey(to)
-											const result = open.results[key]
-											return (
-												result && (
-													<li key={key} className="flex justify-between gap-3">
-														<span className="min-w-0 truncate">
-															{peerOf({ recipients: [to] }, devices, t).name}
-														</span>
-														<span
-															className={cn(
-																'max-w-2/3 shrink-0 text-end',
-																toneText[outcomeTone([result])]
-															)}
-														>
-															{recipientText(open, key)}
-														</span>
-													</li>
-												)
-											)
-										})}
-									</ul>
-								</DrawerPanel>
+							{recipientList(open.recipients, open.results, (key) =>
+								recipientText(open, key)
 							)}
 							{resultsOf(open).some((r) => r.delivery === 'holderSays') && (
 								<p className="m-0 px-6 pb-4 text-muted-foreground text-sm">
@@ -516,6 +646,15 @@ export function HistoryPage() {
 													? 'receiveScreen.showInFiles'
 													: 'history.showInFolder'
 										)}
+									</Button>
+								)}
+								{open.needsAttention && (
+									<Button
+										size="lg"
+										variant="secondary"
+										onClick={() => handled(open)}
+									>
+										{t('history.handled')}
 									</Button>
 								)}
 								<Button

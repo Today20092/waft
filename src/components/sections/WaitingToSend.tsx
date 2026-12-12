@@ -23,8 +23,8 @@ import {
 	useOutbox,
 	useSettings,
 } from '@/core'
-import { waitingSends } from '@/hooks/useActivity'
 import { useTranslation } from '@/i18n'
+import { waitingSends } from '@/lib/activity'
 import { HOLD_SENDS, markAnswered, wasAnswered } from '@/lib/answered'
 import { toFace } from '@/lib/format'
 import { IS_MOBILE, IS_WEB } from '@/lib/platform'
@@ -44,10 +44,19 @@ export const WAITING_ID = 'waiting'
  * The core delivers them by itself once the contact is reachable; here they
  * can be watched, handed to my desktop, tried again or discarded.
  */
-export function WaitingToSend() {
+export function WaitingToSend({
+	sends: given,
+	titled = true,
+}: {
+	/** The ones to show; every waiting send without it. */
+	sends?: OutboxEntry[]
+	/** Off where the section around it says what these are. */
+	titled?: boolean
+}) {
 	const { t } = useTranslation()
 	const client = useClient()
-	const sends = waitingSends(useOutbox().data)
+	const outbox = useOutbox().data
+	const sends = given ?? waitingSends(outbox)
 	const devices = useContacts().data ?? []
 	const [openId, setOpenId] = useState<string | null>(null)
 	const settings = useSettings().data
@@ -166,17 +175,21 @@ export function WaitingToSend() {
 	if (sends.length === 0) return null
 	return (
 		<section
-			id={WAITING_ID}
-			ref={scrollHere}
-			aria-labelledby="waiting-title"
+			{...(titled && {
+				id: WAITING_ID,
+				ref: scrollHere,
+				'aria-labelledby': 'waiting-title',
+			})}
 			className="flex scroll-mt-4 flex-col gap-3"
 		>
-			<h2
-				id="waiting-title"
-				className="px-1 font-medium text-muted-foreground text-xs"
-			>
-				{t('history.waiting')}
-			</h2>
+			{titled && (
+				<h3
+					id="waiting-title"
+					className="px-1 font-medium text-muted-foreground text-xs"
+				>
+					{t('history.waiting')}
+				</h3>
+			)}
 			{here.length > 0 && (
 				<p className="m-0 px-1 text-muted-foreground text-xs">
 					{t('outboxScreen.waitsHere', { count: here.length })}

@@ -1,6 +1,7 @@
 import { ArrowDownLeftIcon, ArrowUpRightIcon } from '@phosphor-icons/react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
+import { useTranslation } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { type Contact, ContactFace } from './ContactFace'
 
@@ -14,8 +15,8 @@ export interface HistoryEntry {
 	/** Stable key; falls back to title + when. */
 	id?: string
 	onClick?: () => void
-	/** A next step on the row itself, such as Send again. */
-	action?: { label: string; ariaLabel: string; onClick: () => void }
+	/** Next steps on the row itself, such as Send again. */
+	actions?: { label: string; ariaLabel: string; onClick: () => void }[]
 }
 
 export const toneText = {
@@ -25,24 +26,30 @@ export const toneText = {
 	error: 'text-destructive-foreground',
 }
 
-/** Recent transfers by day, led by the face of who it was with. */
+/** Recent transfers, by day when groups name one, led by the face of who it
+ * was with. */
 export function HistoryList({
 	groups,
 }: {
-	groups: { day: string; entries: HistoryEntry[] }[]
+	groups: { day?: string; entries: HistoryEntry[] }[]
 }) {
+	const { t } = useTranslation()
 	return (
 		<div className="flex flex-col gap-5">
 			{groups.map((g) => (
-				<section key={g.day} className="flex flex-col gap-1">
-					<h2 className="font-semibold text-sm">{g.day}</h2>
+				<section key={g.day ?? ''} className="flex flex-col gap-1">
+					{g.day && (
+						<h3 className="px-1 font-medium text-muted-foreground text-xs">
+							{g.day}
+						</h3>
+					)}
 					<ul className="relative -mx-2 flex flex-col">
 						{/* Rows cascade in; a new transfer slides in at the top and pushes the rest down. */}
 						<AnimatePresence mode="popLayout">
 							{g.entries.map((e, i) => {
 								// Under the title when there's an action, or several results
 								// (`outcomeText`), so the row fits a phone.
-								const below = !!e.action || e.status.includes(' · ')
+								const below = !!e.actions?.length || e.status.includes(' · ')
 								const Arrow =
 									e.direction === 'in' ? ArrowDownLeftIcon : ArrowUpRightIcon
 								return (
@@ -56,7 +63,7 @@ export function HistoryList({
 											transition: { delay: Math.min(i, 8) * 0.03 },
 										}}
 										exit={{ opacity: 0, scale: 0.96 }}
-										className="relative flex items-center gap-3 rounded-2xl px-2 py-2 has-[>button:hover]:bg-muted/60"
+										className="relative flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl px-2 py-2 has-[>button:hover]:bg-muted/60"
 									>
 										{e.onClick && (
 											// Transparent overlay so the row stays one tap target without re-nesting its layout.
@@ -78,12 +85,23 @@ export function HistoryList({
 												className="absolute -right-1 -bottom-1 size-4 rounded-full bg-background p-0.5"
 											/>
 										</span>
-										<span className="min-w-0 flex-1">
+										<span
+											className={cn(
+												'min-w-0 flex-1',
+												// Narrow: the actions wrap below instead of squeezing the words.
+												below && 'basis-40'
+											)}
+										>
 											<span className="block truncate font-medium text-sm">
 												{e.title}
 											</span>
 											<span className="block truncate text-muted-foreground text-xs">
-												{e.direction === 'in' ? 'From' : 'To'} {e.who.name}
+												{t(
+													e.direction === 'in' ? 'history.from' : 'history.to',
+													{
+														name: e.who.name,
+													}
+												)}
 												{e.who.device ? ` · ${e.who.device}` : ''} · {e.when}
 											</span>
 											{below && (
@@ -108,16 +126,21 @@ export function HistoryList({
 												{e.status}
 											</span>
 										)}
-										{e.action && (
-											// Above the row's overlay, so it is its own tap target.
-											<Button
-												size="sm"
-												className="relative z-20 shrink-0"
-												aria-label={e.action.ariaLabel}
-												onClick={e.action.onClick}
-											>
-												{e.action.label}
-											</Button>
+										{!!e.actions?.length && (
+											// Above the row's overlay, so each is its own tap target.
+											<span className="relative z-20 ms-auto flex shrink-0 flex-wrap justify-end gap-2">
+												{e.actions.map((a, n) => (
+													<Button
+														key={a.label}
+														size="sm"
+														variant={n ? 'outline' : 'default'}
+														aria-label={a.ariaLabel}
+														onClick={a.onClick}
+													>
+														{a.label}
+													</Button>
+												))}
+											</span>
 										)}
 									</motion.li>
 								)

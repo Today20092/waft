@@ -44,6 +44,8 @@ function fakeCore(first: Holding, outbox: object[] = []) {
 		},
 		getSettings: async () => ({}),
 		listOutbox: async () => outbox,
+		listHistory: async () => [],
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		// Sam shared his laptop with me; I'm not paired with it.
 		listContacts: async () => [
 			{
@@ -154,7 +156,7 @@ describe('The History tab count', () => {
 		)
 		const { result } = renderHook(useHistoryActivity, { wrapper })
 		await act(async () => {})
-		expect(result.current).toBe(3)
+		expect(result.current).toEqual({ history: 3, attention: 0 })
 	})
 
 	it('counts only waiting sends where this device never holds', async () => {
@@ -164,6 +166,6 @@ describe('The History tab count', () => {
 		)
 		const { result } = renderHook(useHistoryActivity, { wrapper })
 		await act(async () => {})
-		expect(result.current).toBe(1)
+		expect(result.current).toEqual({ history: 1, attention: 0 })
 	})
 })
