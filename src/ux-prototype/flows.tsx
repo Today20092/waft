@@ -190,6 +190,7 @@ const heldSend: OutboxEntry = {
 	alongside: null,
 	wake: 'none',
 	filesGone: false,
+	notSaved: false,
 }
 const sendItem = (name: string) => ({
 	name,
@@ -238,6 +239,7 @@ const waitingSample: OutboxEntry[] = [
 	}),
 	waitingSend('invoice', 'Omar', { kind: 'stale' }),
 	waitingSend('trip', 'Lina', { kind: 'stale' }, { filesGone: true }),
+	waitingSend('full', 'Omar', { kind: 'stale' }, { notSaved: true }),
 	waitingSend('beside', 'Omar', { kind: 'queued' }, { alongside: 't1' }),
 ]
 const waitingClient = {

@@ -265,6 +265,12 @@ impl FileSink for TreeSink {
         Box::pin(async { Ok(()) })
     }
 
+    fn written(&self) -> BoxFuture<Result<Box<dyn std::io::Read + Send>>> {
+        let part = self.open.lock().unwrap().as_ref().unwrap().1.clone();
+        let file = std::fs::File::open(part).map_err(CoreError::storage);
+        Box::pin(async move { Ok(Box::new(file?) as _) })
+    }
+
     fn discard(&self, kept: String) -> BoxFuture<Result<()>> {
         let _ = std::fs::remove_file(kept);
         Box::pin(async { Ok(()) })
@@ -525,7 +531,7 @@ impl Device {
                 "{:?}",
                 core.contacts()
                     .iter()
-                    .map(|c| (&c.name, c.online, c.holds))
+                    .map(|c| (&c.name, c.online, c.holds, c.seals))
                     .collect::<Vec<_>>()
             )),
             short(format!(
@@ -4702,6 +4708,70 @@ async fn a_cut_off_download_resumes_when_sent_again() {
     b.core.shutdown().await;
 }
 
+/// Changes one byte in the middle of the file at `path`, keeping its ends.
+/// Returns how long it is.
+fn damage(path: &std::path::Path) -> u64 {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut bytes = std::fs::read(path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(middle as u64)).unwrap();
+    file.write_all(&bytes[middle..=middle]).unwrap();
+    bytes.len() as u64
+}
+
+/// A byte of the kept part changed on disk while the transfer was cut off,
+/// its first and last 64 KiB intact: the resumed file still arrives as sent,
+/// on a desktop and in an Android folder, one copy of it (#590).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_part_never_reaches_the_folder() {
+    for tree in [false, true] {
+        let (mut a, mut b) = paired().await;
+        a.accept_from(&b.id());
+        let item = b.big_file("resume.bin", 64);
+        let sent = if tree {
+            save_to_tree(&a, "content://tree/Waft");
+            cut_off_send(&mut a, &mut b, vec![item.clone()]).await
+        } else {
+            (a.core.inner.cut_download).store(true, std::sync::atomic::Ordering::SeqCst);
+            let to = Recipient::Contact { id: a.id() };
+            let sent = b.core.send_one(vec![item.clone()], to).await.unwrap();
+            let got = a.incoming().await;
+            assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+            b.finished(&sent).await;
+            a = a.restart().await;
+            sent
+        };
+        let part = if tree {
+            a.platform.downloads.path().join("resume.bin.part")
+        } else {
+            let ItemSource::Path { path } = &item.source else {
+                unreachable!()
+            };
+            let hash = iroh_blobs::Hash::new(std::fs::read(path).unwrap());
+            (a.data_dir().join("inbox/data")).join(format!("{}.data", hash.to_hex()))
+        };
+        assert!(
+            damage(&part) > 2 * 64 * 1024 + 2,
+            "a part big enough to hide it"
+        );
+
+        let a_id = a.id();
+        b.until(|core| contact_of(core, &a_id).is_some_and(|c| c.online))
+            .await;
+        let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+        let got = a.incoming().await;
+        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+        assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+        assert!(a.downloaded_matches("resume.bin", &item), "tree {tree}");
+        assert_eq!(saved_names(&a), ["resume.bin"]);
+
+        a.core.shutdown().await;
+        b.core.shutdown().await;
+    }
+}
+
 /// Receives into an Android-like picked folder at `folder` from now on.
 fn save_to_tree(a: &Device, folder: &str) {
     let patch = SettingsPatch {
@@ -4844,6 +4914,65 @@ async fn a_lost_confirmation_is_recovered_by_asking() {
     for device in [a, b, c] {
         device.core.shutdown().await;
     }
+}
+
+/// Nobody has to ask: the sender checks by itself once their device answers
+/// again, and sends nothing a second time (#590).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_confirmation_settles_by_itself() {
+    let (mut a, mut b) = paired().await;
+    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
+        .await;
+    assert_eq!(a.core.history().len(), 1, "nothing was offered again");
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Send again to a device that got it after all: it says so, and saves
+/// nothing twice. Once it is known to have it, the same files are a new send.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_again_what_arrived_unconfirmed_saves_one_copy() {
+    let (mut a, mut b) = paired().await;
+    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(saved_names(&a), ["once.txt"]);
+    assert_eq!(a.core.history().len(), 1, "nothing was received twice");
+
+    let to = Recipient::Contact { id: a.id() };
+    let anew = b.core.resend(&again, Some(vec![to])).await.unwrap();
+    let anew = anew.transfer.unwrap();
+    assert_eq!(b.finished(&anew).await, TransferOutcome::Completed);
+    a.until(|core| core.history().len() == 2).await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A send whose receiver goes away midway waits in the Outbox and goes on by
+/// itself once it is back, as the same delivery and with one copy saved (#590).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_cut_off_midway_carries_on_by_itself() {
+    let (mut a, b) = paired().await;
+    let a_id = a.id();
+    a.accept_from(&b.id());
+    let item = b.big_file("cut.bin", 128);
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send(vec![item.clone()], vec![to]).await.unwrap();
+    let sent = sent.transfer.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    let a = a.restart().await;
+    b.until(|core| !core.history().is_empty()).await;
+    let row = b.core.history()[0].clone();
+    assert_eq!(b.core.history().len(), 1, "the cut try is no failed send");
+    assert_eq!(got_of(&b.core, &row.id, &a_id), Delivery::Delivered);
+    assert_eq!(row.delivery.unwrap().id, sent.0);
+    assert!(b.core.outbox().is_empty());
+    assert!(a.downloaded_matches("cut.bin", &item));
+    assert_eq!(saved_names(&a), ["cut.bin"]);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }
 
 /// The receiver stopped between saving and keeping the end: nothing proves it
@@ -6803,7 +6932,7 @@ async fn a_send_to_a_device_that_just_stopped_is_held() {
     let mut r = Device::start("Romeo").await;
     pair(&mut a, &r).await;
     let r_id = r.id();
-    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online))
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && c.seals))
         .await;
 
     // Romeo is asked, then stops before answering.
@@ -7815,8 +7944,9 @@ async fn a_receipt_after_a_cancel_says_delivered_once() {
     }
 }
 
-/// A try of a queued send that fails midway stays quiet: the Outbox still has
-/// it, so History and the notifications don't call it failed (#591).
+/// A try of a queued send their device can't save stays quiet: the Outbox
+/// still has it, so History and the notifications don't call it failed (#591).
+/// It isn't tried over and over: it waits until the user keeps trying (#590).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queued_sends_failed_try_is_no_final_failure() {
     let (a, mut b) = paired().await;
@@ -7830,10 +7960,12 @@ async fn a_queued_sends_failed_try_is_no_final_failure() {
     a.core.enqueue(b_id, vec![file]).unwrap();
     let got = b.incoming().await;
     assert_ne!(b.finished(&got).await, TransferOutcome::Completed);
-    let back = |core: &Core| core.outbox()[0].state == OutboxState::Queued;
-    a.until(back).await;
+    a.until(|core| core.outbox()[0].state == OutboxState::Stale)
+        .await;
+    assert!(a.core.outbox()[0].not_saved);
     assert!(a.core.history().is_empty(), "{:?}", a.core.history());
     quiet_for(Duration::from_secs(1)).await;
+    assert_eq!(received(&b), 1, "it was tried once");
     let notes = a.platform.notes.lock().unwrap().clone();
     let failed = |n: &Notification| matches!(n, Notification::TransferFailed { .. });
     assert!(!notes.iter().any(failed), "{notes:?}");

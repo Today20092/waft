@@ -86,7 +86,7 @@ impl Target {
         if existing.len > max {
             return None;
         }
-        same_bytes(existing.bytes, hash)
+        same_bytes(existing.bytes, hash, None)
             .await
             .then_some(existing.at)
     }
@@ -385,22 +385,38 @@ where
     Ok((named, here, held))
 }
 
-/// Whether `bytes` hash to `hash`, read off the async threads.
-async fn same_bytes(mut bytes: Box<dyn std::io::Read + Send>, hash: Hash) -> bool {
+/// Whether `bytes` hash to `hash`, read off the async threads. With the key
+/// of a sealed send and the file's place in it, whether they are what `hash`'s
+/// sealed bytes decrypt to.
+pub(super) async fn same_bytes(
+    mut bytes: Box<dyn std::io::Read + Send>,
+    hash: Hash,
+    sealed: Option<(ContentKey, u32)>,
+) -> bool {
     #[cfg(not(target_family = "wasm"))]
     {
         let hashed = tokio::task::spawn_blocking(move || {
             let mut hasher = blake3::Hasher::new();
-            hasher
-                .update_reader(&mut bytes)
-                .map(|h| Hash::from(h.finalize()))
+            let Some((key, index)) = sealed else {
+                return (hasher.update_reader(&mut bytes)).map(|h| Hash::from(h.finalize()));
+            };
+            let mut enc = crate::seal::Encryptor::new(&key, index);
+            let mut plain = vec![0; super::SINK_CHUNK];
+            loop {
+                match bytes.read(&mut plain)? {
+                    0 => break,
+                    n => hasher.update(&enc.update(&plain[..n])),
+                };
+            }
+            hasher.update(&enc.finish());
+            Ok::<_, std::io::Error>(Hash::from(hasher.finalize()))
         });
         matches!(hashed.await, Ok(Ok(h)) if h == hash)
     }
     // The browser can't read back what it saved.
     #[cfg(target_family = "wasm")]
     {
-        let _ = (&mut bytes, hash);
+        let _ = (&mut bytes, hash, sealed);
         false
     }
 }

@@ -515,6 +515,14 @@ impl waft_core::FileSink for ReceivedFolder {
         })
     }
 
+    fn written(&self) -> waft_core::BoxFuture<waft_core::Result<Box<dyn std::io::Read + Send>>> {
+        // The open descriptor only appends, so another one reads.
+        self.blocking(|_, open| {
+            let uri = &open.as_ref().ok_or_else(not_open)?.uri;
+            Ok(Box::new(open_file(uri)?) as _)
+        })
+    }
+
     fn discard(&self, kept: String) -> waft_core::BoxFuture<waft_core::Result<()>> {
         self.blocking(move |tree, _| {
             let args = FinishArgs {

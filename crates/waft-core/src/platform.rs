@@ -211,6 +211,11 @@ pub trait FileSink: Send + Sync {
     fn keep(&self) -> BoxFuture<Result<()>> {
         self.abort()
     }
+    /// Everything the open file holds, from its start: the core checks one
+    /// that carried on whole before it is published. An error starts it afresh.
+    fn written(&self) -> BoxFuture<Result<Box<dyn std::io::Read + Send>>> {
+        Box::pin(async { Err(CoreError::unimplemented("reading a received file back")) })
+    }
     /// Deletes the unpublished part `kept` names, when no file is open on it.
     fn discard(&self, _kept: String) -> BoxFuture<Result<()>> {
         Box::pin(async { Ok(()) })

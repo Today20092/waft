@@ -282,6 +282,10 @@ pub(crate) struct StreamedReceive<'a> {
     chunk: Vec<u8>,
     skip: u64,
     held: u64,
+    /// The hash to check the open file against, read back whole, when an
+    /// earlier try wrote its start (#590).
+    check: Option<Hash>,
+    damaged: bool,
 }
 
 impl<'a> StreamedReceive<'a> {
@@ -308,6 +312,8 @@ impl<'a> StreamedReceive<'a> {
             chunk: Vec::new(),
             skip: 0,
             held: 0,
+            check: None,
+            damaged: false,
         }
     }
 
@@ -349,9 +355,15 @@ impl<'a> StreamedReceive<'a> {
         Ok(Some(resumed))
     }
 
-    /// Opens file `index`, `name`, of `size` blob bytes; the one
-    /// [`Self::reopen`] opened is open already.
-    pub(crate) async fn open(&mut self, index: usize, name: String, size: u64) -> Result<()> {
+    /// Opens file `index`, `name`, of `size` blob bytes that hash to `hash`;
+    /// the one [`Self::reopen`] opened is open already.
+    pub(crate) async fn open(
+        &mut self,
+        index: usize,
+        name: String,
+        size: u64,
+        hash: Hash,
+    ) -> Result<()> {
         let resumed = self.resumed.take().filter(|_| index == self.saved().0);
         let from = resumed.unwrap_or_default();
         match (resumed, self.keeping.as_mut()) {
@@ -366,6 +378,7 @@ impl<'a> StreamedReceive<'a> {
         self.dec = (self.key).map(|k| Decryptor::at(&k, index as u32, from.chunk));
         self.chunk.clear();
         (self.skip, self.held) = (from.skip, from.blob_from);
+        self.check = (self.skip + self.held > 0).then_some(hash);
         if self.key.is_none() && from.blob_from > size {
             return Err(self.mismatch().await);
         }
@@ -415,6 +428,19 @@ impl<'a> StreamedReceive<'a> {
         if !self.chunk.is_empty() {
             let chunk = std::mem::take(&mut self.chunk);
             self.out.write_chunk(chunk).await?;
+        }
+        // The fetch proved only the bytes that came now.
+        if let Some(hash) = self.check.take() {
+            let whole = match self.out.written().await {
+                Ok(bytes) => {
+                    let key = self.key.map(|k| (k, index as u32));
+                    super::target::same_bytes(bytes, hash, key).await
+                }
+                Err(_) => false,
+            };
+            if !whole {
+                return Err(self.mismatch().await);
+            }
         }
         // Forgotten before it's published: once it is, the handle names a
         // finished file, which a sweep or a cancel must never delete.
@@ -471,10 +497,20 @@ impl<'a> StreamedReceive<'a> {
         }
     }
 
-    /// A kept part longer than the file it was for: deleted, so the next try
-    /// starts the file afresh.
-    async fn mismatch(&self) -> CoreError {
+    /// Whether the file just refused was a damaged part, now deleted: fetched
+    /// again, it starts afresh. True once.
+    pub(crate) fn take_damaged(&mut self) -> bool {
+        std::mem::take(&mut self.damaged)
+    }
+
+    /// A kept part that isn't the start of the file it was for, or can't be
+    /// read back to tell: deleted, so the next try starts the file afresh.
+    async fn mismatch(&mut self) -> CoreError {
         let _ = self.out.abort().await;
+        if let Some(k) = self.keeping.as_mut() {
+            k.update(|now| now.part = None);
+        }
+        self.damaged = true;
         CoreError::invalid("a part kept from an earlier receive doesn't match the file")
     }
 }
@@ -544,6 +580,11 @@ mod tests {
             lock(&self.open).take();
             Box::pin(async { Ok(()) })
         }
+        fn written(&self) -> BoxFuture<Result<Box<dyn std::io::Read + Send>>> {
+            let open = lock(&self.open).clone().expect("a file is open");
+            let bytes = std::io::Cursor::new(lock(&self.parts)[&open].clone());
+            Box::pin(async { Ok(Box::new(bytes) as _) })
+        }
         fn discard(&self, kept: String) -> BoxFuture<Result<()>> {
             lock(&self.parts).remove(&kept);
             Box::pin(async { Ok(()) })
@@ -560,7 +601,8 @@ mod tests {
         blob: &[u8],
         upto: usize,
     ) -> Result<()> {
-        rx.open(index, "big.bin".into(), blob.len() as u64).await?;
+        rx.open(index, "big.bin".into(), blob.len() as u64, Hash::new(blob))
+            .await?;
         let from = rx.held.saturating_sub(1) / 1024 * 1024;
         for offset in (from as usize..upto).step_by(1024) {
             let leaf = &blob[offset..(offset + 1024).min(upto)];
@@ -656,6 +698,38 @@ mod tests {
         });
         cut_off(&kept, &out, Some(key), &sealed, 3 * MIB / 2).await;
         assert_eq!(carry_on(&kept, &out, Some(key), &sealed).await, data);
+    }
+
+    /// One byte changed in the middle of a part, its first and last 64 KiB
+    /// intact: the whole file is refused before it is published, and the next
+    /// fetch starts it afresh (#590).
+    #[tokio::test]
+    async fn a_damaged_part_is_refused_and_starts_afresh() {
+        let data: Vec<u8> = (0..2 * MIB + 5).map(|i| (i % 249) as u8).collect();
+        let key = crate::seal::new_key();
+        let mut enc = crate::seal::Encryptor::new(&key, 0);
+        let mut sealed = enc.update(&data);
+        sealed.extend(enc.finish());
+        for (key, blob) in [(None, &data), (Some(key), &sealed)] {
+            let kept = KeptReceives::load(storage());
+            let out = Arc::new(Parts {
+                appends: true,
+                ..Parts::default()
+            });
+            cut_off(&kept, &out, key, blob, 3 * MIB / 2).await;
+            lock(&out.parts).get_mut("big.bin").unwrap()[MIB / 2] ^= 1;
+
+            let mut rx = receive(&kept, &out, key);
+            rx.reopen("big.bin".into()).await.unwrap();
+            feed(&mut rx, 0, blob, blob.len()).await.unwrap_err();
+            assert!(lock(&out.files).is_empty(), "never published");
+            assert!(rx.take_damaged() && !rx.take_damaged());
+            let from = rx.reopen("big.bin".into()).await.unwrap().unwrap();
+            assert_eq!(from, Resumed::default(), "nothing of it is trusted");
+            feed(&mut rx, 0, blob, blob.len()).await.unwrap();
+            rx.finish().await.unwrap();
+            assert_eq!(lock(&out.files)["big.bin"], data);
+        }
     }
 
     #[tokio::test]

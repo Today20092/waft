@@ -378,6 +378,32 @@ async fn list_tags_impl(
     Ok(())
 }
 
+// Waft: the rule upstream's `unreferenced_parts` applies after 0.105: a file goes
+// only if the entry the transaction ends with doesn't use it. Without it, a
+// sweep just before a re-import of the same file deleted the new outboard.
+fn keep_files<I>(tables: &Tables, hash: Hash, state: &EntryState<I>) {
+    let parts: &[BaoFilePart] = match state {
+        EntryState::Complete {
+            data_location,
+            outboard_location,
+        } => match (data_location, outboard_location) {
+            (DataLocation::Owned(_), OutboardLocation::Owned) => {
+                &[BaoFilePart::Data, BaoFilePart::Outboard]
+            }
+            (DataLocation::Owned(_), _) => &[BaoFilePart::Data],
+            (_, OutboardLocation::Owned) => &[BaoFilePart::Outboard],
+            _ => &[],
+        },
+        EntryState::Partial { .. } => &[
+            BaoFilePart::Data,
+            BaoFilePart::Outboard,
+            BaoFilePart::Sizes,
+            BaoFilePart::Bitfield,
+        ],
+    };
+    tables.ftx.keep(hash, parts.iter().copied());
+}
+
 fn handle_update(
     cmd: Update,
     protected: &mut HashSet<Hash>,
@@ -419,6 +445,7 @@ fn handle_update(
         }
         None => state,
     };
+    keep_files(tables, hash, &state);
     tables
         .blobs
         .insert(hash, state)
@@ -465,6 +492,7 @@ fn handle_set(cmd: Set, protected: &mut HashSet<Hash>, tables: &mut Tables) -> A
         }
         EntryState::Partial { size } => (EntryState::Partial { size }, None, None),
     };
+    keep_files(tables, hash, &state);
     let was_partial = tables
         .blobs
         .insert(hash, &state)
@@ -1238,6 +1266,57 @@ mod tests {
         store.shutdown().await?;
         drop(store);
         assert_eq!(recorded_run(&dir.path().join("blobs.db"))?, None);
+        Ok(())
+    }
+
+    // Waft: GC deletes an entry, then an import of the same file sets it again.
+    #[tokio::test]
+    async fn a_reimport_after_a_delete_in_one_batch_keeps_its_files() -> testresult::TestResult<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let paths = Arc::new(PathOptions::new(dir.path()));
+        std::fs::create_dir_all(&paths.data_path)?;
+        let (protect, mut deletes) = delete_set::pair(paths.clone());
+        let db = Database::create(dir.path().join("db"))?;
+        let hash = Hash::new(b"content");
+        let outboard = paths.outboard_path(&hash);
+        let entry = || EntryState::Complete {
+            data_location: DataLocation::External(vec![dir.path().join("file")], 7),
+            outboard_location: OutboardLocation::Owned,
+        };
+        for update in [false, true] {
+            let ftx = deletes.begin_write();
+            let tx = db.begin_write()?;
+            let mut tables = Tables::new(&tx, &ftx)?;
+            // The import moves its outboard into place, then queues its entry,
+            // which the database handles after the delete.
+            protect.protect(hash, [BaoFilePart::Data, BaoFilePart::Outboard]);
+            std::fs::write(&outboard, b"outboard")?;
+            tables.ftx.delete(hash, [BaoFilePart::Outboard]);
+            let mut protected = HashSet::new();
+            if update {
+                let cmd = Update {
+                    hash,
+                    state: entry(),
+                    tx: None,
+                    span: Span::none(),
+                };
+                handle_update(cmd, &mut protected, &mut tables)?;
+            } else {
+                let (tx, _rx) = oneshot::channel();
+                let cmd = Set {
+                    hash,
+                    state: entry(),
+                    tx,
+                    span: Span::none(),
+                };
+                handle_set(cmd, &mut protected, &mut tables)?;
+            }
+            drop(tables);
+            tx.commit()?;
+            ftx.commit();
+            assert!(outboard.exists(), "update {update}: the entry needs it");
+        }
         Ok(())
     }
 

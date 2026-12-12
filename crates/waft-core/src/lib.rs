@@ -282,6 +282,7 @@ impl Core {
         ));
         n0_future::task::spawn(holding::run_holding(weak.clone(), holding::hold_tick()));
         n0_future::task::spawn(notify::run_notifications(weak.clone()));
+        n0_future::task::spawn(transfer::delivery::run_checks(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(localsend::run(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
@@ -374,7 +375,7 @@ impl Core {
     /// per-Recipient state; offline Contacts wait in the Outbox instead. A
     /// `Link` or `Wormhole` Recipient must be the only one.
     pub async fn send(&self, items: Vec<SendItem>, to: Vec<Recipient>) -> Result<Sent> {
-        self.inner.send_or_queue(items, to, None).await
+        self.inner.send_or_queue(items, to, None, None).await
     }
 
     /// One Recipient that is reachable now: the Transfer's id.
@@ -823,7 +824,14 @@ impl Core {
         if items.is_empty() {
             return Err(CoreError::FilesGone);
         }
-        let sent = self.inner.send_or_queue(items, to, None).await?;
+        // Another attempt at the same delivery, so a device that got it after
+        // all says so instead of saving it twice; a new one for who has it.
+        let has_it = |r: &Recipient| {
+            (entry.results.get(&transfer::recipient_key(r))).is_some_and(|r| !r.delivery.missed())
+        };
+        let delivery = (!to.iter().any(has_it)).then_some(entry.delivery).flatten();
+        let delivery = delivery.map(|d| d.id);
+        let sent = self.inner.send_or_queue(items, to, None, delivery).await?;
         platform::lock(&self.inner.alerts.resent).insert(id.clone());
         // Its notification, if any, still offers it.
         let gone = Notification::OfferClosed { id: id.clone() };

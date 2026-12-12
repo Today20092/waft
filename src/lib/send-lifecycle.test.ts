@@ -172,6 +172,19 @@ describe('outboxRow', () => {
 		})
 	})
 
+	it('says their device could not save it, with Keep trying', () => {
+		const row = outboxRow(
+			entry({ kind: 'stale' }, { notSaved: true }),
+			[sara],
+			t
+		)
+		expect(row).toMatchObject({
+			status: "Sara's device couldn't save it. It may be out of space.",
+			tone: 'warning',
+			canKeep: true,
+		})
+	})
+
 	it('offers Keep trying for a send that waited a week', () => {
 		expect(outboxRow(entry({ kind: 'stale' }), [sara], t)).toMatchObject({
 			status: 'Waited a week. Still send?',

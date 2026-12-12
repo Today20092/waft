@@ -541,7 +541,7 @@ mod watch {
                     let paths = due.iter().map(|(path, _)| lossy(path)).collect();
                     let sent = match inner.describe(paths).await {
                         Ok(items) => inner
-                            .send_or_queue(items, to, Some(folder.tag()))
+                            .send_or_queue(items, to, Some(folder.tag()), None)
                             .await
                             .map(drop),
                         Err(e) => Err(e),

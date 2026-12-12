@@ -1130,6 +1130,8 @@ async fn finish_import_impl(ctx: &HashContext, import_data: ImportEntry) -> io::
     //   the entry does not exist at all.
     // convert the import source to a data location and drop the open files
     ctx.protect([BaoFilePart::Data, BaoFilePart::Outboard]);
+    // Waft: until the entry below is written.
+    let _importing = ctx.global.protect.importing(ctx.id);
     let data_location = match source {
         ImportSource::Memory(data) => DataLocation::Inline(data),
         ImportSource::External(path, _file, size) => DataLocation::External(vec![path], size),

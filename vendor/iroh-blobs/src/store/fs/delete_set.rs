@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -8,7 +8,7 @@ use tracing::warn;
 use super::options::PathOptions;
 use crate::Hash;
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum BaoFilePart {
     Outboard,
     Data,
@@ -27,7 +27,11 @@ pub(super) fn pair(options: Arc<PathOptions>) -> (ProtectHandle, DeleteHandle) {
 
 /// Helper to keep track of files to delete after a transaction is committed.
 #[derive(Debug, Default)]
-struct DeleteSet(BTreeSet<(Hash, BaoFilePart)>);
+struct DeleteSet(
+    BTreeSet<(Hash, BaoFilePart)>,
+    // Waft: how many imports are moving each hash's files into place.
+    BTreeMap<Hash, usize>,
+);
 
 impl DeleteSet {
     /// Mark a file as to be deleted after the transaction is committed.
@@ -52,6 +56,11 @@ impl DeleteSet {
     /// Errors will just be logged.
     fn commit(&mut self, options: &PathOptions) {
         for (hash, to_delete) in &self.0 {
+            if self.1.contains_key(hash)
+                && matches!(to_delete, BaoFilePart::Data | BaoFilePart::Outboard)
+            {
+                continue;
+            }
             tracing::debug!("deleting {:?} for {hash}", to_delete);
             let path = match to_delete {
                 BaoFilePart::Data => options.data_path(hash),
@@ -94,6 +103,31 @@ impl ProtectHandle {
     pub(super) fn protect(&self, hash: Hash, parts: impl IntoIterator<Item = BaoFilePart>) {
         let mut guard = self.0.lock().unwrap();
         guard.protect(hash, parts);
+    }
+
+    // Waft: an import moves its files into place before its entry is written,
+    // and a delete that commits in between must not take them.
+    /// Keeps the data and outboard of `hash` from every delete until the
+    /// returned guard is dropped.
+    pub(super) fn importing(&self, hash: Hash) -> Importing {
+        *self.0.lock().unwrap().1.entry(hash).or_default() += 1;
+        Importing(self.clone(), hash)
+    }
+}
+
+/// See [`ProtectHandle::importing`].
+#[derive(Debug)]
+pub(super) struct Importing(ProtectHandle, Hash);
+
+impl Drop for Importing {
+    fn drop(&mut self) {
+        let mut guard = self.0 .0.lock().unwrap();
+        if let Some(count) = guard.1.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                guard.1.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -140,6 +174,12 @@ impl<'a> FileTransaction<'a> {
         guard.delete(hash, parts);
     }
 
+    // Waft: an import can follow a delete of the same hash in one transaction.
+    /// Keep files an entry written after their delete uses again.
+    pub fn keep(&self, hash: Hash, parts: impl IntoIterator<Item = BaoFilePart>) {
+        self.0.ds.lock().unwrap().protect(hash, parts);
+    }
+
     /// Apply the delete set and clear it.
     pub fn commit(self) {
         let mut guard = self.0.ds.lock().unwrap();
@@ -150,5 +190,35 @@ impl<'a> FileTransaction<'a> {
 impl Drop for FileTransaction<'_> {
     fn drop(&mut self) {
         self.0.ds.lock().unwrap().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Waft: GC deletes an entry while the same file is being imported again.
+    #[test]
+    fn a_delete_during_an_import_keeps_the_new_files() -> testresult::TestResult<()> {
+        let dir = tempfile::tempdir()?;
+        let options = Arc::new(PathOptions::new(dir.path()));
+        std::fs::create_dir_all(&options.data_path)?;
+        let (protect, mut deletes) = pair(options.clone());
+        let hash = Hash::new(b"again");
+        let outboard = options.outboard_path(&hash);
+
+        let importing = protect.importing(hash);
+        std::fs::write(&outboard, b"new")?;
+        let ftx = deletes.begin_write();
+        ftx.delete(hash, [BaoFilePart::Data, BaoFilePart::Outboard]);
+        ftx.commit();
+        assert!(outboard.exists(), "the import still needs it");
+
+        drop(importing);
+        let ftx = deletes.begin_write();
+        ftx.delete(hash, [BaoFilePart::Data, BaoFilePart::Outboard]);
+        ftx.commit();
+        assert!(!outboard.exists());
+        Ok(())
     }
 }

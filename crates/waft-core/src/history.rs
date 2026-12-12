@@ -683,7 +683,10 @@ mod tests {
             alongside: None,
             wake: Default::default(),
             files_gone: false,
+            not_saved: false,
             past_roots: Vec::new(),
+            delivery: None,
+            unsure: None,
         }
     }
 

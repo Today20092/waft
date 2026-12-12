@@ -50,7 +50,7 @@ mod result;
 mod status;
 pub(crate) mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
-use carrier::iroh::{RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED};
+use carrier::iroh::{NOT_SAVED, RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED};
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
 pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
@@ -1202,11 +1202,13 @@ impl Inner {
     /// [`Self::send`] to the Recipients reachable now; each offline Contact
     /// gets an Outbox entry instead. Nothing is queued if the send can't start.
     /// `drop_folder`: the Drop folder it comes from, which its offers name.
+    /// `delivery`: the delivery it is another attempt at, if any (ADR 0020).
     pub(crate) async fn send_or_queue(
         self: &Arc<Self>,
         items: Vec<SendItem>,
         to: Vec<Recipient>,
         drop_folder: Option<crate::wire::DropTag>,
+        delivery: Option<String>,
     ) -> Result<crate::Sent> {
         if items.is_empty() {
             return Err(CoreError::invalid("nothing to send"));
@@ -1237,6 +1239,7 @@ impl Inner {
             self.peers_of(&now)?;
             let mut content = self.import(&items).await?;
             content.drop_folder = drop_folder.clone();
+            content.delivery = delivery.clone();
             Some(Arc::new(content))
         };
         // Started first: if it can't start, nothing is queued either.
@@ -1247,7 +1250,7 @@ impl Inner {
             .into_iter()
             .map(|contact| {
                 let folder = drop_folder.as_ref().map(|t| t.id.clone());
-                self.outbox.enqueue(contact, items.clone(), folder)
+                (self.outbox).enqueue_again(contact, items.clone(), folder, delivery.clone())
             })
             .collect::<Result<Vec<_>>>()?;
         // The send's row counts them too, and follows them to their end.
@@ -1344,10 +1347,12 @@ impl Inner {
                         Err(End::Unreachable(error)) if unreachable == IfUnreachable::Queue => {
                             let entry = inner
                                 .outbox
-                                .enqueue(
+                                .enqueue_again(
                                     id.clone(),
                                     items.clone(),
                                     content.drop_folder.as_ref().map(|t| t.id.clone()),
+                                    // The same delivery: what arrived isn't saved twice.
+                                    (content.delivery.clone()).or(Some(task_id.0.clone())),
                                 )
                                 .map_err(|e| {
                                     log::warn!("couldn't queue an unreachable send: {e}");
@@ -1473,6 +1478,12 @@ impl Inner {
                 Some((_, Carrier::Iroh(peer))) => {
                     // A Drop folder belongs to the one device it was set up with.
                     let reach = match &recipient {
+                        // That device may have it all already: no other is offered it.
+                        Recipient::Contact { id }
+                            if self.outbox.only_to(content.delivery.as_deref(), id) =>
+                        {
+                            Vec::new()
+                        }
                         Recipient::Contact { id } if content.drop_folder.is_none() => {
                             (self.contacts.get(id))
                                 .map(|c| self.person_reach(&c))
@@ -2057,6 +2068,9 @@ impl Inner {
                     reason: "failed".into(),
                     items: items.clone(),
                 },
+                // No room, or a folder it can't write: trying again by itself
+                // would only copy it all once more.
+                End::Failed(CoreError::Storage { .. }) => Reply::failed(NOT_SAVED),
                 End::Failed(_) | End::Unreachable(_) | End::Declined | End::Queued(_) => {
                     Reply::failed("failed")
                 }

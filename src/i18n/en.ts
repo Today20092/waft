@@ -354,6 +354,8 @@ export const en = {
 	},
 	'outboxScreen.sendingSoon': 'Sending now',
 	'outboxScreen.stale': 'Waited a week. Still send?',
+	'outboxScreen.notSaved':
+		"{name}'s device couldn't save it. It may be out of space.",
 	'outboxScreen.keepTrying': 'Keep trying',
 	'outboxScreen.discardWaiting':
 		"{name} hasn't got it yet. Discard and it won't be sent.",

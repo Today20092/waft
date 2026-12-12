@@ -294,7 +294,13 @@ impl Planner {
             if self.importing.contains(&entry.id) || look.paused.contains(&entry.id) {
                 continue;
             }
-            let Some(target) = reach.get(&entry.contact) else {
+            // A device that may have it all already is asked first, alone: it
+            // says so, and nothing is saved twice (#590).
+            let target = match &entry.unsure {
+                Some(device) => Some(device).filter(|d| online.contains(d)),
+                None => reach.get(&entry.contact).copied(),
+            };
+            let Some(target) = target else {
                 continue;
             };
             let came_back = !online_before.contains(target) || self.returned.contains(&entry.id);
@@ -303,7 +309,7 @@ impl Planner {
             }
             self.returned.remove(&entry.id);
             self.importing.insert(entry.id.clone());
-            let target = (*target).clone();
+            let target = target.clone();
             actions.push(Action::Import {
                 id: entry.id.clone(),
                 target,
@@ -387,7 +393,10 @@ mod tests {
             alongside: None,
             wake: WakeStage::None,
             files_gone: false,
+            not_saved: false,
             past_roots: Vec::new(),
+            delivery: None,
+            unsure: None,
         }
     }
 
@@ -443,6 +452,33 @@ mod tests {
             !actions.contains(&Action::Wake(c("romeo"))),
             "one wake per window"
         );
+    }
+
+    /// A try that got every byte there but no answer goes back to that device,
+    /// not to another of the person's, which would save a second copy (#590).
+    #[test]
+    fn an_unanswered_try_goes_only_to_the_device_that_may_have_it() {
+        let t0 = Instant::now();
+        let mut p = Planner::new(Duration::from_secs(300), t0);
+        let mut e = entry("e", "romeo", OutboxState::Queued);
+        e.unsure = Some(c("tablet"));
+        let entries = [e];
+        let on = |devices: &[&str]| Look {
+            online: devices.iter().map(|d| c(d)).collect(),
+            reach: vec![(c("romeo"), vec![c("romeo"), c("tablet")])],
+            holdable: Vec::new(),
+            ..look(&entries, false)
+        };
+        let tries = |actions: Vec<Action>| {
+            (actions.into_iter())
+                .filter_map(|a| match a {
+                    Action::Import { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(tries(p.plan(t0, on(&["romeo"]))).is_empty());
+        assert_eq!(tries(p.plan(t0, on(&["romeo", "tablet"]))), [c("tablet")]);
     }
 
     #[test]

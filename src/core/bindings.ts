@@ -1263,6 +1263,11 @@ export type OutboxEntry_Deserialize = {
 	 *  and not tried again until the user keeps it.
 	 */
 	filesGone?: boolean,
+	/**
+	 *  Their device couldn't save it, such as for lack of room (#590): stale,
+	 *  and not tried again until the user keeps it.
+	 */
+	notSaved?: boolean,
 };
 
 export type OutboxEntry_Serialize = {
@@ -1293,6 +1298,11 @@ export type OutboxEntry_Serialize = {
 	 *  and not tried again until the user keeps it.
 	 */
 	filesGone: boolean,
+	/**
+	 *  Their device couldn't save it, such as for lack of room (#590): stale,
+	 *  and not tried again until the user keeps it.
+	 */
+	notSaved: boolean,
 };
 
 export type OutboxId = string;

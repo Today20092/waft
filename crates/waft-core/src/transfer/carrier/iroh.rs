@@ -65,6 +65,9 @@ async fn within<T>(next: impl Future<Output = T>) -> Result<T> {
         .map_err(|_| CoreError::network("the sender stopped sending"))
 }
 
+/// What a receiver reports when it couldn't write what it got (#590). An
+/// older sender reads it as any failure.
+pub(in crate::transfer) const NOT_SAVED: &str = "not saved";
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
 /// A holder tells a recipient downloading a held send that its sender
@@ -191,7 +194,11 @@ impl Inner {
             });
         }
         match answer {
-            Reply::Accepted => self.node.guests.refresh(content.root, peer),
+            Reply::Accepted => {
+                // It asked its person or took it: it doesn't have it already.
+                self.outbox.unsure(id, None);
+                self.node.guests.refresh(content.root, peer);
+            }
             Reply::Refused => return Ok(End::Declined),
             Reply::LinkExpired => return Err(End::Failed(CoreError::LinkExpired)),
             Reply::Declined => {
@@ -213,12 +220,17 @@ impl Inner {
         // Every byte reached them, so a lost last reply says nothing either way.
         let mut all_there = content.total == 0;
         loop {
-            match wire::read_within(&mut recv, wait)
-                .await
-                .map_err(|e| match all_there {
-                    true => CoreError::Unconfirmed,
-                    false => receiver_stopped(e),
-                })? {
+            let reply = wire::read_within(&mut recv, wait).await;
+            match reply.map_err(|e| match all_there {
+                true => {
+                    let device = ContactId(peer.to_string());
+                    self.outbox.unsure(id, Some(device));
+                    End::Failed(CoreError::Unconfirmed)
+                }
+                // Gone partway, without a word: the Outbox tries again, and their device
+                // carries on from the part it has (#590).
+                false => End::Unreachable(receiver_stopped(e)),
+            })? {
                 Reply::Progress { done } => {
                     // Everything arrived: saving a big file, or a name-clash question
                     // nobody answers yet, may outlast ANSWER_WAIT. A receiver that
@@ -656,9 +668,47 @@ impl Inner {
     }
 
     /// Fetches a collection into the store, resuming whatever is already
-    /// local, once the disks have room for the rest. `sender` hears progress
-    /// too, on a receive it offered. Returns the room the save still holds.
+    /// local, once the disks have room for the rest. A file carried on is read
+    /// back whole before it may be saved, and fetched again when it's damaged.
+    /// `sender` hears progress too, on a receive it offered. Returns the room
+    /// the save still holds.
     pub(in crate::transfer) async fn fetch_blobs(
+        &self,
+        fetch: &Fetch<'_>,
+        report: &Reporter,
+        mut sender: Option<&mut SendStream>,
+    ) -> Result<Room> {
+        let carried = self.carried(fetch.root).await?;
+        let room = (self.fetch_once(fetch, report, sender.as_deref_mut())).await?;
+        if carried.is_empty() || self.node.blobs.drop_damaged(carried.clone()).await {
+            return Ok(room);
+        }
+        drop(room);
+        let room = self.fetch_once(fetch, report, sender).await?;
+        match self.node.blobs.drop_damaged(carried).await {
+            true => Ok(room),
+            false => Err(CoreError::storage(UNWRITTEN)),
+        }
+    }
+
+    /// The files of `root` an earlier try stored at least the start of. Small
+    /// ones come with the listing, so they don't count.
+    async fn carried(&self, root: Hash) -> Result<Vec<Hash>> {
+        let store = self.node.blobs.inbox();
+        let seq = store.get_bytes(root).await.map_err(CoreError::storage)?;
+        let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
+        let mut carried = Vec::new();
+        // The first is the list of names.
+        for hash in seq.iter().skip(1) {
+            let has = store.observe(hash).await.map_err(CoreError::storage)?;
+            if has.size() > SMALL_FILE && !has.ranges.is_empty() {
+                carried.push(hash);
+            }
+        }
+        Ok(carried)
+    }
+
+    async fn fetch_once(
         &self,
         fetch: &Fetch<'_>,
         report: &Reporter,
@@ -756,12 +806,32 @@ impl Inner {
     /// the name given with its hash, in one request on the root so a link
     /// share still opens it, holding at most one chunk. Files an earlier try
     /// saved are skipped and the one it cut off carries on from its part. A
-    /// file `here` says is already there isn't fetched. Returns what each
-    /// written file's `close` gave.
+    /// file `here` says is already there isn't fetched. A part that turns out
+    /// damaged is fetched again from its start. Returns what each written
+    /// file's `close` gave.
     pub(in crate::transfer) async fn stream_blobs(
         &self,
         fetch: &Fetch<'_>,
         landing: Landing<'_>,
+        into: &mut StreamedReceive<'_>,
+        report: &Reporter,
+        mut sender: Option<&mut SendStream>,
+    ) -> Result<Vec<Option<String>>> {
+        loop {
+            let ended = self
+                .stream_once(fetch, &landing, into, report, sender.as_deref_mut())
+                .await;
+            // Once: the second round carries nothing on.
+            if ended.is_ok() || !into.take_damaged() {
+                return ended;
+            }
+        }
+    }
+
+    async fn stream_once(
+        &self,
+        fetch: &Fetch<'_>,
+        landing: &Landing<'_>,
         into: &mut StreamedReceive<'_>,
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
@@ -831,7 +901,7 @@ impl Inner {
                 .ok_or_else(|| stopped(()))?;
             let (name, hash) = files.get(index).ok_or_else(|| stopped(()))?;
             let (mut content, size) = within(child.next(*hash).next()).await?.map_err(stopped)?;
-            into.open(index, name.clone(), size).await?;
+            into.open(index, name.clone(), size, *hash).await?;
             let end = loop {
                 match within(content.next()).await? {
                     BlobContentNext::More((more, item)) => {
@@ -916,6 +986,10 @@ fn receiver_stopped<T>(_: T) -> CoreError {
     CoreError::network("the receiving device stopped")
 }
 
+fn not_saved() -> CoreError {
+    CoreError::storage("the receiving device couldn't save it")
+}
+
 /// What the receiver's last reply says of a send of `offered` items.
 pub(in crate::transfer) fn ended(last: Reply, offered: usize) -> Ended {
     match last {
@@ -925,8 +999,9 @@ pub(in crate::transfer) fn ended(last: Reply, offered: usize) -> Ended {
         // Saved whole after all, if under another name.
         Reply::Failed { items, .. } if all_saved(offered, &items) => Ok(End::Done),
         Reply::Failed { items, .. } if items.iter().any(|i| i.saved) => {
-            Err(End::Partial(receiver_stopped(()), items))
+            Err(End::Partial(not_saved(), items))
         }
+        Reply::Failed { reason, .. } if reason == NOT_SAVED => Err(not_saved().into()),
         other => Err(receiver_stopped(other).into()),
     }
 }

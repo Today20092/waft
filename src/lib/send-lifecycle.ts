@@ -146,7 +146,13 @@ export function outboxRow(
 	if (filesGone)
 		return { ...row, status: t('outboxScreen.filesGone'), tone: 'warning' }
 	if (state.kind === 'stale')
-		return { ...row, status: t('outboxScreen.stale'), tone: 'warning' }
+		return {
+			...row,
+			status: entry.notSaved
+				? t('outboxScreen.notSaved', { name })
+				: t('outboxScreen.stale'),
+			tone: 'warning',
+		}
 	if (entry.note) return { ...row, status: entry.note, tone: 'warning' }
 	// Tried, or about to be: not waiting for them to come back.
 	if (

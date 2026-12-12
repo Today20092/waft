@@ -6,19 +6,26 @@
 //! The receiver saves the files, then keeps the end, then replies. Lost before
 //! the end is kept, the delivery stays unknown: never a reason to say it failed.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tokio::sync::broadcast::error::RecvError;
 
 use super::carrier::End;
 use super::carrier::iroh::ended;
-use super::{Carrier, Delivery, Recipient, RecipientResult, TransferId, all, recipient_key};
+use super::{
+    Carrier, Delivery, Recipient, RecipientResult, TransferChange, TransferEvent, TransferId, all,
+    recipient_key,
+};
+use crate::contacts::ContactId;
 use crate::control::Dial;
 use crate::error::{CoreError, Result};
-use crate::history::now_ms;
+use crate::event::CoreEvent;
+use crate::history::{HistoryEntry, now_ms};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::wire::{DELIVERY_PROTOCOL, OfferMsg, Reply, Request};
 use crate::{DeviceKind, Inner};
@@ -237,6 +244,86 @@ impl Inner {
         }
         Ok(DeliveryCheck::Settled)
     }
+}
+
+/// Seconds before each ask: the link settles first, then their device may
+/// still be saving, or the link drop once more.
+const CHECK_WAITS: [u64; 4] = [1, 10, 60, 300];
+
+/// Asks how each unconfirmed send ended, when its Contact comes online and
+/// when one has just ended so (#590). It only asks: nothing is sent again.
+pub(crate) async fn run_checks(inner: Weak<Inner>) {
+    let Some(mut rx) = inner.upgrade().map(|i| i.events.subscribe()) else {
+        return;
+    };
+    let mut online: HashSet<ContactId> = HashSet::new();
+    loop {
+        let event = match rx.recv().await {
+            Ok(event) => Some(event),
+            Err(RecvError::Lagged(_)) => None,
+            Err(RecvError::Closed) => return,
+        };
+        let Some(this) = inner.upgrade() else { return };
+        if this.node.endpoint.is_closed() {
+            return;
+        }
+        let rows = match event {
+            None | Some(CoreEvent::Contacts(_)) => {
+                let now: HashSet<ContactId> = (this.contacts.list().into_iter())
+                    .filter(|c| c.online && !c.blocked)
+                    .map(|c| c.id)
+                    .collect();
+                let back: Vec<ContactId> = now.difference(&online).cloned().collect();
+                online = now;
+                if back.is_empty() {
+                    continue;
+                }
+                unconfirmed(&this.history.list(), &back, now_ms())
+            }
+            Some(CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::Finished { .. },
+            })) => {
+                let row: Vec<_> = this.history.get(&id).into_iter().collect();
+                let online: Vec<ContactId> = online.iter().cloned().collect();
+                unconfirmed(&row, &online, now_ms())
+            }
+            _ => continue,
+        };
+        for (id, to) in rows {
+            let inner = inner.clone();
+            n0_future::task::spawn(async move {
+                for wait in CHECK_WAITS {
+                    n0_future::time::sleep(Duration::from_secs(wait)).await;
+                    let Some(this) = inner.upgrade() else { return };
+                    match this.check_delivery(&id, &to).await {
+                        Ok(DeliveryCheck::Saving) => {}
+                        Ok(_) => return,
+                        Err(e) => log::debug!("couldn't check a delivery: {e}"),
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// The sends in `rows` to one of `contacts` that may have arrived, while their
+/// device may still know.
+fn unconfirmed(
+    rows: &[HistoryEntry],
+    contacts: &[ContactId],
+    now: u64,
+) -> Vec<(TransferId, Recipient)> {
+    (rows.iter())
+        .filter(|row| row.delivery.is_some() && now.saturating_sub(row.finished_at_ms) < KEEP_MS)
+        .flat_map(|row| row.recipients.iter().map(move |to| (row, to)))
+        .filter(|(row, to)| {
+            matches!(to, Recipient::Contact { id } if contacts.contains(id))
+                && (row.results.get(&recipient_key(to)))
+                    .is_some_and(|r| r.delivery == Delivery::Unconfirmed)
+        })
+        .map(|(row, to)| (row.id.clone(), to.clone()))
+        .collect()
 }
 
 #[cfg(test)]
