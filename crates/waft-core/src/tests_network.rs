@@ -531,7 +531,7 @@ impl Device {
                 "{:?}",
                 core.contacts()
                     .iter()
-                    .map(|c| (&c.name, c.online, c.holds))
+                    .map(|c| (&c.name, c.online, c.holds, c.seals))
                     .collect::<Vec<_>>()
             )),
             short(format!(
@@ -4757,6 +4757,9 @@ async fn a_damaged_part_never_reaches_the_folder() {
             "a part big enough to hide it"
         );
 
+        let a_id = a.id();
+        b.until(|core| contact_of(core, &a_id).is_some_and(|c| c.online))
+            .await;
         let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
         let got = a.incoming().await;
         assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
@@ -6929,7 +6932,7 @@ async fn a_send_to_a_device_that_just_stopped_is_held() {
     let mut r = Device::start("Romeo").await;
     pair(&mut a, &r).await;
     let r_id = r.id();
-    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online))
+    a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && c.seals))
         .await;
 
     // Romeo is asked, then stops before answering.
