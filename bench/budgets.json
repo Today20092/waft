@@ -73,26 +73,26 @@
 	},
 	"web.css": {
 		"unit": "bytes",
-		"baseline": 17491,
-		"budget": 18366,
-		"note": "first baseline, measured on main at aa5bb94"
+		"baseline": 18120,
+		"budget": 19932,
+		"note": "Transfer reliability (#583): History's three places and their actions (#592)"
 	},
 	"web.entry.js": {
 		"unit": "bytes",
-		"baseline": 260301,
-		"budget": 273317,
-		"note": "1.0 hardening: the browser-link Receive page (#481), browser safety (#482) and History/Receive safeguards (#490) (CI ui job, 254.2 KB)"
+		"baseline": 269298,
+		"budget": 296228,
+		"note": "Transfer reliability (#583): History's three places and their actions (#592)"
 	},
 	"web.js": {
 		"unit": "bytes",
-		"baseline": 407680,
-		"budget": 428064,
-		"note": "first baseline, measured on main at aa5bb94"
+		"baseline": 428391,
+		"budget": 471231,
+		"note": "Transfer reliability (#583): History's three places and their actions (#592)"
 	},
 	"web.total": {
 		"unit": "bytes",
-		"baseline": 2013408,
-		"budget": 2114079,
-		"note": "first baseline, measured on main at aa5bb94"
+		"baseline": 2111963,
+		"budget": 2323160,
+		"note": "Transfer reliability (#583): History's three places and their actions (#592)"
 	}
 }
