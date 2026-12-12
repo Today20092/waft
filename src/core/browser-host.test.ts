@@ -37,8 +37,8 @@ test('an offer that closed takes its notice away', async () => {
 	host.notify({
 		key: 'incomingOffer',
 		id: 't1',
-		name: 'Sam',
-		count: 1,
+		from: { kind: 'contact', name: 'Sam' },
+		content: { kind: 'file', count: 1, size: 1, names: ['a'] },
 		insteadOf: null,
 		dropFolder: null,
 	})

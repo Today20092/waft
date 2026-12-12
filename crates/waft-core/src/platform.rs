@@ -13,6 +13,7 @@ use specta::Type;
 pub use n0_future::boxed::BoxFuture;
 
 use crate::error::{CoreError, Result};
+use crate::notify::{ContentSummary, TransferPeer};
 use crate::pairing::PairRequestId;
 use crate::transfer::{ItemSource, SendItem, TransferId};
 
@@ -222,12 +223,11 @@ pub struct Existing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "key", rename_all = "camelCase")]
 pub enum Notification {
-    /// `name` is `None` when the sender isn't a contact. `id` lets the
-    /// notification answer the offer (`Core::respond_to_offer`).
+    /// `id` lets the notification answer the offer (`Core::respond_to_offer`).
     IncomingOffer {
         id: TransferId,
-        name: Option<String>,
-        count: u32,
+        from: TransferPeer,
+        content: ContentSummary,
         /// A held send for another of my devices, by name: "Take it here instead?".
         #[serde(rename = "insteadOf")]
         instead_of: Option<String>,
@@ -238,41 +238,40 @@ pub enum Notification {
     },
     /// `id`'s offer was declined; its notification offers Undo
     /// (`Core::undo_decline`) until the sender is told.
-    OfferDeclined {
-        id: TransferId,
-    },
+    OfferDeclined { id: TransferId },
     /// `id`'s offer ended: its notification, if still shown, goes.
-    OfferClosed {
-        id: TransferId,
-    },
+    OfferClosed { id: TransferId },
     /// `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
-    /// for `names`. `name` is the sender's as its offer named it, `None`
+    /// for `names`. `from` is the sender as its offer named it, `None`
     /// when unknown. `OfferClosed` takes it away once answered.
     ReceiveConflict {
         id: TransferId,
-        name: Option<String>,
+        from: Option<TransferPeer>,
+        content: ContentSummary,
         names: Vec<String>,
     },
     /// `PairClosed` takes it away.
-    PairRequest {
-        id: PairRequestId,
-        name: String,
-    },
+    PairRequest { id: PairRequestId, name: String },
     /// `id`'s pair request was answered, expired or withdrawn: its notification goes.
-    PairClosed {
-        id: PairRequestId,
-    },
+    PairClosed { id: PairRequestId },
+    /// `from` is `None` for a link or code, which doesn't say who shared it.
     Received {
-        count: u32,
+        from: Option<TransferPeer>,
+        content: ContentSummary,
         /// Every file was already here, byte for byte, so none was saved again.
         #[serde(rename = "alreadyHere")]
         already_here: bool,
     },
+    /// `to` is `None` for a link or code, and for a send to several: it
+    /// completes once one of them has it, so naming any could be wrong.
     Sent {
-        count: u32,
+        to: Option<TransferPeer>,
+        content: ContentSummary,
     },
     TransferFailed {
         error: CoreError,
+        /// The other side, `None` as in `Received` and `Sent`.
+        peer: Option<TransferPeer>,
         /// A send's id, so the notification can send it again
         /// (`Core::resend`); `None` for a receive.
         resend: Option<TransferId>,

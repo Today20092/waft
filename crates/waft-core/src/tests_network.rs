@@ -796,13 +796,21 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("hello.txt"), b"hello over the lan");
+    let from_b = TransferPeer::from(a.core.contacts().remove(0));
+    let hello = ContentSummary {
+        kind: ContentKind::Document,
+        count: 1,
+        size: 18,
+        names: vec!["hello.txt".into()],
+    };
     a.until(|_| {
         a.platform
             .notes
             .lock()
             .unwrap()
             .contains(&Notification::Received {
-                count: 1,
+                from: Some(from_b.clone()),
+                content: hello.clone(),
                 already_here: false,
             })
     })
@@ -842,7 +850,8 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
             .lock()
             .unwrap()
             .contains(&Notification::Received {
-                count: 1,
+                from: Some(from_b.clone()),
+                content: hello.clone(),
                 already_here: true,
             })
     })
@@ -2272,6 +2281,11 @@ async fn a_browser_folder_is_sent_as_one_item_with_its_paths() {
         (items.len(), items[0].name.as_str(), items[0].size),
         (1, "Trip", 9)
     );
+    // Both ends can say "folder" in a notification.
+    for (device, id) in [(&a, &got), (&b, &sent)] {
+        let folders = device.core.inner.transfers.folders(id);
+        assert!(folders.contains("Trip"), "{folders:?}");
+    }
 
     // A plain item can't name a path.
     let bad = SendItem {

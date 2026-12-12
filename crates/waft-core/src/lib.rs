@@ -52,6 +52,7 @@ pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
 pub use net::CONTROL_ALPN;
+pub use notify::{ContentKind, ContentSummary, RunningSummary, TransferPeer};
 pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeStage};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
@@ -376,6 +377,12 @@ impl Core {
     /// Running Transfers and the most recent finished ones, oldest first.
     pub fn transfers(&self) -> Vec<TransferStatus> {
         self.inner.transfers.statuses()
+    }
+
+    /// The running Transfers together, for the notification that follows
+    /// them; `None` when nothing runs.
+    pub fn running_summary(&self) -> Option<RunningSummary> {
+        notify::running_summary(&self.inner)
     }
 
     /// Every question waiting for the user: offers, pair requests, conflicts.

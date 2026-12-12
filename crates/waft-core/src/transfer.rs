@@ -7,7 +7,7 @@
 //! state machine here turns the reports into per-recipient states, events and
 //! History, and the legs' ends into the outcome, the same for all of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -392,6 +392,9 @@ pub(crate) struct Transfers {
     withdrawn: Mutex<HashMap<TransferId, (bool, n0_future::time::Instant)>>,
     /// What the UI shows of running and recently finished transfers.
     statuses: Mutex<Vec<TransferStatus>>,
+    /// Which items of those transfers are folders, by name; those without any
+    /// are left out. An [`ItemSummary`] can't say: it is what peers send.
+    folders: Mutex<HashMap<TransferId, HashSet<String>>>,
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<String, usize>>,
@@ -493,6 +496,7 @@ impl Transfers {
             outbox_awake: Default::default(),
             withdrawn: Mutex::default(),
             statuses: Mutex::new(Vec::new()),
+            folders: Mutex::default(),
             checking: Mutex::new(HashMap::new()),
             requests: Mutex::default(),
             reserved: Reserved::default(),
@@ -504,6 +508,24 @@ impl Transfers {
             #[cfg(test)]
             free: Mutex::default(),
         }
+    }
+
+    /// Keeps which of `id`'s items are folders, for as long as its status.
+    /// Called before `Started`, so whoever hears that finds them.
+    fn remember_folders(&self, id: &TransferId, folders: HashSet<String>) {
+        if folders.is_empty() {
+            return;
+        }
+        let mut live: HashSet<TransferId> = lock(&self.running).keys().cloned().collect();
+        live.extend(lock(&self.statuses).iter().map(|t| t.id.clone()));
+        let mut all = lock(&self.folders);
+        all.retain(|id, _| live.contains(id));
+        all.insert(id.clone(), folders);
+    }
+
+    /// The names of `id`'s items that are folders.
+    pub(crate) fn folders(&self, id: &TransferId) -> HashSet<String> {
+        lock(&self.folders).get(id).cloned().unwrap_or_default()
     }
 
     fn link_lifetime(&self) -> Duration {
@@ -1122,6 +1144,7 @@ impl Inner {
         let cancel = self.transfers.begin(&id, peers)?;
         self.history.remember_sources(&id, items.clone());
         self.remember_peer_name(&id, &to);
+        (self.transfers).remember_folders(&id, content.folders.clone());
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -1363,8 +1386,8 @@ impl Inner {
         .await
         .map_err(|_| CoreError::network("the sender didn't answer"))?
         .map_err(CoreError::network)?;
-        let (items, total, listing) = self.fetch_listing(&conn, ticket.hash()).await?;
-        let receive = self.begin_receive(Recipient::Link, items)?;
+        let (items, folders, total, listing) = self.fetch_listing(&conn, ticket.hash()).await?;
+        let receive = self.begin_receive(Recipient::Link, items, folders)?;
         let id = receive.id.clone();
         let (inner, task_id) = (self.clone(), id.clone());
         n0_future::task::spawn(async move {
@@ -1418,7 +1441,8 @@ impl Inner {
             top_level(listing.iter().map(|(name, size)| (name.as_str(), *size)))
                 .ok_or_else(|| CoreError::invalid("the sender's sizes don't add up"))?;
         let room = self.check_room(&sink, incoming.room(), incoming.room(), false)?;
-        let receive = self.begin_receive(Recipient::Wormhole, items)?;
+        let folders = folder_names(listing.iter().map(|(name, _)| name.as_str()));
+        let receive = self.begin_receive(Recipient::Wormhole, items, folders)?;
         let id = receive.id.clone();
         let (inner, task_id) = (self.clone(), id.clone());
         n0_future::task::spawn(async move {
@@ -1530,6 +1554,7 @@ impl Inner {
         let (_, total) = top_level(files.iter().map(|(n, s)| (n.as_str(), *s)))?;
         let shown = opened.as_ref().map_or(&files, |o| &o.files);
         let (items, _) = top_level(shown.iter().map(|(n, s)| (n.as_str(), *s)))?;
+        let folders = folder_names(shown.iter().map(|(n, _)| n.as_str()));
         let same = items.len() == offer.items.len()
             && items
                 .iter()
@@ -1570,6 +1595,7 @@ impl Inner {
             sender,
             root,
             items,
+            folders,
             total,
             addr: offer.addr,
             opened,
@@ -1685,6 +1711,7 @@ impl Inner {
             sender,
             root,
             items,
+            folders,
             total,
             addr,
             opened,
@@ -1733,7 +1760,7 @@ impl Inner {
         let same_guard = (same_key.as_deref())
             .filter(|_| held_root.is_none())
             .map(|key| self.held_receives.mark(key));
-        let Ok(receive) = self.begin_receive(from.clone(), items) else {
+        let Ok(receive) = self.begin_receive(from.clone(), items, folders) else {
             log::warn!("offer refused: couldn't start the receive");
             let _ = wire::write(&mut send, &Reply::Refused).await;
             return;
@@ -1900,12 +1927,19 @@ impl Inner {
 
     /// Starts a receive from `from`: registers it, names the sender for History
     /// and emits `Started`. [`Transfers::run_receive`] takes it from there.
-    fn begin_receive(&self, from: Recipient, items: Vec<ItemSummary>) -> Result<Receive> {
+    /// `folders` names the items that are folders.
+    fn begin_receive(
+        &self,
+        from: Recipient,
+        items: Vec<ItemSummary>,
+        folders: HashSet<String>,
+    ) -> Result<Receive> {
         // A local id: an offer's sender names its own transfer with its own.
         let id = TransferId::random();
         let peers = device_id(&from).map(str::to_owned).into_iter().collect();
         let cancel = self.transfers.begin(&id, peers)?;
         self.remember_peer_name(&id, std::slice::from_ref(&from));
+        self.transfers.remember_folders(&id, folders);
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -1944,6 +1978,10 @@ impl Inner {
                 text: None,
             })
             .collect();
+        let folders = (items.iter().filter(|i| i.files.is_some()))
+            .map(|i| i.name.clone())
+            .collect();
+        self.transfers.remember_folders(&id, folders);
         self.history.remember_sources(&id, items);
         self.remember_peer_name(&id, std::slice::from_ref(&to));
         self.transfers.change(
@@ -1970,26 +2008,32 @@ impl Inner {
     /// Tells History who a one-device transfer is with, by name, while the
     /// name is at hand: a Nearby device may be gone by the time it ends.
     fn remember_peer_name(&self, id: &TransferId, with: &[Recipient]) {
-        let name = match with {
-            [Recipient::Contact { id }] => self.contacts.get(id).map(|c| c.name),
-            [Recipient::Nearby { device_id }] => self
+        if let [with] = with
+            && let Some(name) = self.peer_name(with)
+        {
+            self.history.remember_peer_name(id, name);
+        }
+    }
+
+    /// What `with` is called now; `None` when nothing says.
+    pub(crate) fn peer_name(&self, with: &Recipient) -> Option<String> {
+        match with {
+            Recipient::Contact { id } => self.contacts.get(id).map(|c| c.name),
+            Recipient::Nearby { device_id } => self
                 .nearby
                 .list()
                 .into_iter()
                 .find(|d| &d.id == device_id)
                 .map(|d| d.name),
             // The name its maker put in the link: their word, cleaned.
-            [Recipient::Request { link }] => link
+            Recipient::Request { link } => link
                 .rsplit_once("request#")
                 .and_then(|(_, rest)| rest.split('.').nth(2))
                 .and_then(|n| data_encoding::BASE64URL_NOPAD.decode(n.as_bytes()).ok())
                 .and_then(|b| String::from_utf8(b).ok())
                 .map(|n| crate::text::clean_name(&n))
                 .filter(|n| !n.is_empty()),
-            _ => None,
-        };
-        if let Some(name) = name {
-            self.history.remember_peer_name(id, name);
+            Recipient::Link | Recipient::Wormhole => None,
         }
     }
 
@@ -2039,7 +2083,8 @@ impl Inner {
                 known: false,
             });
         let recipient = Recipient::Nearby { device_id: from };
-        let Ok(receive) = self.begin_receive(recipient.clone(), items) else {
+        let folders = folder_names(files.iter().map(|(name, _)| name.as_str()));
+        let Ok(receive) = self.begin_receive(recipient.clone(), items, folders) else {
             let _ = answer.try_send(false);
             return;
         };
@@ -2734,6 +2779,13 @@ fn top_level<'a>(
     Some((items, total))
 }
 
+/// The top-level names in a file list that are folders: a file lies in them.
+fn folder_names<'a>(files: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+    (files.into_iter().filter_map(|name| name.split_once('/')))
+        .map(|(top, _)| top.to_owned())
+        .collect()
+}
+
 /// A receive that has emitted `Started`, for [`Transfers::run_receive`] to finish.
 struct Receive {
     id: TransferId,
@@ -2780,6 +2832,7 @@ struct CheckedOffer {
     sender: Option<OfferSender>,
     root: Hash,
     items: Vec<ItemSummary>,
+    folders: HashSet<String>,
     total: u64,
     addr: EndpointAddr,
     opened: Option<crate::seal::Opened>,
