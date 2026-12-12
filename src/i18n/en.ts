@@ -286,6 +286,12 @@ export const en = {
 		'You can close Waft. {holder} delivers it when {name}’s online.',
 	'handOver.hintMany':
 		'You can close Waft. {holder} delivers to {names} when they’re online.',
+	'handOver.turnOn': 'Let {holder} hold it',
+	'handOver.turnOnLabel': 'Let {holder} hold it, for {name}',
+	'handOver.turnOnHint':
+		'{holder} can keep this and deliver it when {name}’s online. It will hold your later sends too.',
+	'handOver.turnOnHintMany':
+		'{holder} can keep this and deliver to {names} when they’re online. It will hold your later sends too.',
 	'handOver.more': '{count} more',
 	'handOver.copying': 'Copying to {holder}… {percent}%',
 	'handOver.held': 'Held on {holder} · you can close Waft',
@@ -657,6 +663,9 @@ export const en = {
 	'setup.nameHint': 'Friends see this when you pair or send to them.',
 	'setup.permissionsNote':
 		'Waft works without these, but you could miss files or send slower.',
+	'openAtLogin.askTitle': 'Open Waft when you sign in?',
+	'openAtLogin.why':
+		'People can send to you without you opening Waft first. It waits in the background.',
 	'setup.later': 'Not now',
 	'setup.wakeByPush':
 		'Contacts can reach you while Waft is closed: Google delivers an empty signal that wakes it, with no names or files. Turn off Wake by push in Settings.',
@@ -735,6 +744,11 @@ export const en = {
 		one: 'On · {used} / {limit} GB · {count} send',
 		other: 'On · {used} / {limit} GB · {count} sends',
 	},
+	'holding.offerTitle': 'Keep sends for your devices while they’re off?',
+	'holding.offerBody':
+		'This computer holds them, up to {limit} GB, and delivers when they’re back.',
+	'holding.needsOpen': 'Only works while Waft is open.',
+	'holding.turnedOnBy': 'Turned on from {name}',
 	'holding.manage': 'Manage',
 	'holding.manageLabel': 'Manage holding settings',
 	'settingsScreen.openAtLogin': 'Open at login',

@@ -45,6 +45,7 @@ export const commands = {
 	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxEntry_Serialize[]>("list_outbox", undefined, options),
 	cancelOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("cancel_outbox", { id }, options)),
 	handToHolder: (send: HandOver, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("hand_to_holder", { send }, options)),
+	turnOnHolding: (device: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("turn_on_holding", { device }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
@@ -217,6 +218,11 @@ export type Contact_Deserialize = {
 	/**  A desktop that holds sends from its contacts, to anyone. */
 	holdsForContacts?: boolean,
 	/**
+	 *  A desktop that could hold sends, whether it does or not: one of my own
+	 *  can be told to start (`Core::turn_on_holding`).
+	 */
+	canHold?: boolean,
+	/**
 	 *  The contact's Drop folders this device said yes to: their sends
 	 *  arrive unasked (#159). Blocking clears them; forgetting drops them.
 	 */
@@ -267,6 +273,11 @@ export type Contact_Serialize = {
 	holds: boolean,
 	/**  A desktop that holds sends from its contacts, to anyone. */
 	holdsForContacts: boolean,
+	/**
+	 *  A desktop that could hold sends, whether it does or not: one of my own
+	 *  can be told to start (`Core::turn_on_holding`).
+	 */
+	canHold: boolean,
 	/**
 	 *  The contact's Drop folders this device said yes to: their sends
 	 *  arrive unasked (#159). Blocking clears them; forgetting drops them.
@@ -1485,6 +1496,11 @@ export type Settings_Deserialize = {
 	usageCounts?: boolean | null,
 	/**  Desktops only: hold sends for the user's own devices while they're off. */
 	holdForMyDevices?: boolean,
+	/**
+	 *  The other device of the user's that turned `hold_for_my_devices` on, by
+	 *  name; `None` once it's changed here. Never set through a patch.
+	 */
+	holdTurnedOnBy?: string | null,
 	/**  Desktops only: let contacts leave sends here for anyone. */
 	holdForContacts?: boolean,
 	/**
@@ -1542,6 +1558,11 @@ export type Settings_Serialize = {
 	usageCounts: boolean | null,
 	/**  Desktops only: hold sends for the user's own devices while they're off. */
 	holdForMyDevices: boolean,
+	/**
+	 *  The other device of the user's that turned `hold_for_my_devices` on, by
+	 *  name; `None` once it's changed here. Never set through a patch.
+	 */
+	holdTurnedOnBy: string | null,
 	/**  Desktops only: let contacts leave sends here for anyone. */
 	holdForContacts: boolean,
 	/**

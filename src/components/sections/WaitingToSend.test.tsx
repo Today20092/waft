@@ -1,10 +1,18 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { waitingSends } from '@/hooks/useActivity'
 import { WaitingToSend } from './WaitingToSend'
+
+const platform = vi.hoisted(() => ({ mobile: false }))
+vi.mock('@/lib/platform', async (original) => ({
+	...(await original<typeof import('@/lib/platform')>()),
+	get IS_MOBILE() {
+		return platform.mobile
+	},
+}))
 
 const contact = (id: string, more: object = {}) => ({
 	id,
@@ -43,6 +51,7 @@ async function waiting(
 		cancelOutbox: vi.fn(async () => {}),
 		keepOutbox: vi.fn(async () => {}),
 		handToHolder: vi.fn(async () => {}),
+		turnOnHolding: vi.fn(async () => {}),
 	}
 	render(
 		<MemoryRouter initialEntries={[at]}>
@@ -160,6 +169,60 @@ describe("History's Waiting to send", () => {
 		).toBeTruthy()
 		fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
 		expect(client.cancelOutbox).toHaveBeenCalledWith('a')
+	})
+
+	// #571: none of my devices holds, but this desktop could.
+	describe('on a phone with an idle desktop', () => {
+		beforeEach(() => {
+			platform.mobile = true
+		})
+		afterEach(() => {
+			platform.mobile = false
+		})
+		const idle = { ...desk, holds: false, canHold: true, online: true }
+		const sara = contact('Sara', { seals: true })
+		const queued = [entry('a', { kind: 'queued' })]
+		const offer = () =>
+			screen.queryByRole('button', { name: /^Let Desktop hold it/ })
+
+		it('turns holding on there, then hands every waiting send over', async () => {
+			const client = await waiting(
+				[...queued, entry('b', { kind: 'queued' })],
+				[sara, idle]
+			)
+			expect(screen.getByText(/It will hold your later sends too/)).toBeTruthy()
+			await act(async () => fireEvent.click(offer() as HTMLElement))
+			expect(client.turnOnHolding).toHaveBeenCalledWith('Desktop')
+			expect(client.handToHolder.mock.calls).toEqual([
+				[{ kind: 'queued', id: 'a' }],
+				[{ kind: 'queued', id: 'b' }],
+			])
+		})
+
+		it('says why it could not, and hands nothing over', async () => {
+			const client = await waiting(queued, [sara, idle])
+			client.turnOnHolding.mockRejectedValueOnce(new Error('No room there'))
+			await act(async () => fireEvent.click(offer() as HTMLElement))
+			expect(screen.getByRole('alert').textContent).toContain('No room there')
+			expect(client.handToHolder).not.toHaveBeenCalled()
+		})
+
+		it.each<[string, object[]]>([
+			['the desktop is offline', [sara, { ...idle, online: false }]],
+			['the desktop is on an older Waft', [sara, { ...idle, canHold: false }]],
+			['another of my devices holds', [sara, idle, { ...desk, id: 'Laptop' }]],
+			['the desktop is a contact’s', [sara, { ...idle, kind: 'person' }]],
+			['the recipient is on an older Waft', [contact('Sara'), idle]],
+		])('offers nothing when %s', async (_, contacts) => {
+			await waiting(queued, contacts)
+			expect(offer()).toBeNull()
+		})
+
+		it('offers nothing on a computer', async () => {
+			platform.mobile = false
+			await waiting(queued, [sara, idle])
+			expect(offer()).toBeNull()
+		})
 	})
 
 	it('hands a queued send to my desktop from its card', async () => {

@@ -22,6 +22,7 @@ import { DropTarget } from '@/components/sections/DropTarget'
 import { FaceRow } from '@/components/sections/FaceRow'
 import { ReportThis } from '@/components/sections/FeedbackSheet'
 import { HandButton, handHint } from '@/components/sections/HandToHolder'
+import { OpenAtLoginCard } from '@/components/sections/OpenAtLoginCard'
 import {
 	type Recipient as ProgressRow,
 	RecipientProgress,
@@ -73,6 +74,7 @@ import { devicesOfPerson, reachOf } from '@/lib/people'
 import { IS_TAURI, IS_WEB } from '@/lib/platform'
 import {
 	handOverStatus,
+	idleDesktop,
 	myHolder,
 	outboxRow,
 	waitingStatus,
@@ -224,6 +226,7 @@ export function SendPage() {
 	const [linkOpen, setLinkOpen] = useState(false)
 	const [textOpen, setTextOpen] = useState(false)
 	const [stopOpen, setStopOpen] = useState(false)
+	const [turnOnFailed, setTurnOnFailed] = useState('')
 	const [shareTab, setShareTab] = useState<'link' | 'code'>('link')
 	const [faceFirst, setFaceFirst] = useState<string | null>(() =>
 		typeof sendTo === 'string' && !items.length ? sendTo : null
@@ -443,6 +446,8 @@ export function SendPage() {
 				: undefined
 		// "Hand to Office PC" once, for everyone the send still waits for (ADR 0013).
 		const holder = myHolder(allContacts)
+		// None of mine holds yet, but this desktop could (#571).
+		const idle = holder ? undefined : idleDesktop(allContacts)
 		const handable: { send: HandOver; name: string }[] = []
 		const rows: ProgressRow[] = attempts.map((attempt) => {
 			const recipient = attempt.recipient
@@ -486,6 +491,8 @@ export function SendPage() {
 				if (row?.held)
 					return { contact, value: 0, status: row.status, stage: 'held' }
 				if (row?.handTo) handTo({ kind: 'queued', id })
+				if (row?.turnOn)
+					handable.push({ send: { kind: 'queued', id }, name: contact.name })
 				return {
 					contact,
 					value: 0,
@@ -704,9 +711,10 @@ export function SendPage() {
 				)
 			})
 		const hand =
-			holder && handable.length > 0
+			(holder ?? idle) && handable.length > 0
 				? {
-						holder,
+						holder: (holder ?? idle) as Contact,
+						turnOn: !holder,
 						sends: handable.map((h) => h.send),
 						names: handable.map((h) => h.name),
 					}
@@ -742,8 +750,12 @@ export function SendPage() {
 					if (!hand) return next
 					return (
 						<div className="flex flex-col gap-2">
-							<p className="m-0 text-center text-muted-foreground text-xs">
-								{handHint(hand.holder, hand.names, t)}
+							<p
+								role={hand.turnOn && turnOnFailed ? 'alert' : undefined}
+								className="m-0 text-center text-muted-foreground text-xs"
+							>
+								{(hand.turnOn && turnOnFailed) ||
+									handHint(hand.holder, hand.names, t, hand.turnOn)}
 							</p>
 							<div className="flex gap-2 *:flex-1 *:rounded-full">
 								{next}
@@ -751,6 +763,8 @@ export function SendPage() {
 									holder={hand.holder}
 									sends={hand.sends}
 									names={hand.names}
+									turnOn={hand.turnOn}
+									onTurnOnFailed={setTurnOnFailed}
 									size="lg"
 									primary
 								/>
@@ -898,6 +912,7 @@ export function SendPage() {
 				) : (
 					<BrowserRelayNote />
 				)}
+				{!request && !hasFiles && <OpenAtLoginCard />}
 				{request && (
 					<p className="text-muted-foreground text-sm">
 						{t('sendScreen.requestIntro', { name: targets[0]?.name ?? '' })}

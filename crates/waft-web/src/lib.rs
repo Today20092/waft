@@ -495,6 +495,10 @@ impl WaftCore {
                 "hand_to_holder" => {
                     settle(core.hand_to_holder(from_js::<waft_core::HandOver>(arg("send"))?))
                 }
+                "turn_on_holding" => settle(
+                    core.turn_on_holding(&from_js::<ContactId>(arg("device"))?)
+                        .await,
+                ),
                 "list_drop_folders" => settle(Ok(core.drop_folders())),
                 "add_drop_folder" => settle(core.add_drop_folder(
                     &from_js::<ContactId>(arg("contact"))?,

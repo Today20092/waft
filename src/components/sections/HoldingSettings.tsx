@@ -14,6 +14,7 @@ import {
 	useHolding,
 } from '@/core'
 import { type MessageKey, useTranslation } from '@/i18n'
+import { HOLD_SENDS, markAnswered } from '@/lib/answered'
 import { formatFileSize } from '@/lib/format'
 import { ConfirmSheet } from './ConfirmSheet'
 import { StatusNotice } from './StatusNotice'
@@ -121,12 +122,21 @@ export function HoldingSettings({ settings }: { settings: Settings }) {
 				)}
 			</figure>
 
+			{settings.holdTurnedOnBy && (
+				<p className="m-0 px-1 text-muted-foreground text-xs">
+					{t('holding.turnedOnBy', { name: settings.holdTurnedOnBy })}
+				</p>
+			)}
 			<div className="grid gap-3 sm:grid-cols-2">
 				<SwitchCard
 					label={t('holding.myDevices')}
 					hint={t('holding.myDevicesHint')}
 					on={settings.holdForMyDevices}
-					onChange={(on) => patch({ holdForMyDevices: on })}
+					onChange={(on) => {
+						// Chosen here: the offer to turn it on has its answer.
+						markAnswered(HOLD_SENDS)
+						patch({ holdForMyDevices: on })
+					}}
 				/>
 				<SwitchCard
 					label={t('holding.contacts')}

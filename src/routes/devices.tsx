@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react'
-import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, useLocation } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { DevicesMap } from '@/components/sections/DevicesMap'
-import { holdingSummary, toGb } from '@/components/sections/HoldingSettings'
+import { toGb } from '@/components/sections/HoldingSettings'
+import { HoldSends } from '@/components/sections/HoldSends'
 import { StatusNotice } from '@/components/sections/StatusNotice'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
@@ -37,7 +38,6 @@ export function DevicesPage({
 	// A standby copy beside a direct offer is no held send on the map (ADR 0013).
 	const outbox = (useOutbox().data ?? []).filter((e) => !e.alongside)
 	const holding = useHolding()
-	const navigate = useNavigate()
 	const { hash } = useLocation()
 	const [openId, setOpenId] = useState<string | null>(null)
 	const closeDetail = useRef({ close: () => setOpenId(null) })
@@ -146,30 +146,7 @@ export function DevicesPage({
 					}
 				/>
 			)}
-			{settings && holding?.available && (
-				<section
-					aria-labelledby="holding-title"
-					className="flex items-center justify-between gap-3 rounded-3xl bg-muted/60 px-4 py-3.5"
-				>
-					<div className="min-w-0">
-						<h2 id="holding-title" className="m-0 font-normal text-sm">
-							{t('holding.title')}
-						</h2>
-						<p className="m-0 text-muted-foreground text-xs">
-							{holdingSummary(holding, settings, t)}
-						</p>
-					</div>
-					<Button
-						size="sm"
-						variant="outline"
-						className="rounded-full"
-						aria-label={t('holding.manageLabel')}
-						onClick={() => navigate('/settings/holding')}
-					>
-						{t('holding.manage')}
-					</Button>
-				</section>
-			)}
+			<HoldSends />
 		</ScreenShell>
 	)
 }

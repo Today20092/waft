@@ -20,8 +20,16 @@ export function namesOf(
 export function handHint(
 	holder: Contact,
 	names: string[],
-	t: ReturnType<typeof useTranslation>['t']
+	t: ReturnType<typeof useTranslation>['t'],
+	turnOn = false
 ): string {
+	if (turnOn)
+		return names.length === 1
+			? t('handOver.turnOnHint', { holder: holder.name, name: names[0] ?? '' })
+			: t('handOver.turnOnHintMany', {
+					holder: holder.name,
+					names: namesOf(names, t),
+				})
 	return names.length === 1
 		? t('handOver.hint', { holder: holder.name, name: names[0] ?? '' })
 		: t('handOver.hintMany', { holder: holder.name, names: namesOf(names, t) })
@@ -30,6 +38,8 @@ export function handHint(
 /**
  * "Hand to Office PC": gives a send to my own desktop, for each person it
  * still waits for (one copy each, as each is sealed to its person). No pop-up.
+ * With `turnOn` the desktop doesn't hold yet: "Let Office PC hold it" turns
+ * that on there first (#571).
  */
 export function HandButton({
 	holder,
@@ -37,6 +47,8 @@ export function HandButton({
 	names,
 	size = 'sm',
 	primary = false,
+	turnOn = false,
+	onTurnOnFailed,
 }: {
 	holder: Contact
 	sends: HandOver[]
@@ -46,12 +58,22 @@ export function HandButton({
 	size?: 'sm' | 'lg'
 	/** The screen's main action (the Sending screen's footer). */
 	primary?: boolean
+	turnOn?: boolean
+	/** Says why beside the button; the send keeps waiting here. */
+	onTurnOnFailed?: (reason: string) => void
 }) {
 	const { t } = useTranslation()
 	const client = useClient()
 	const [busy, setBusy] = useState(false)
-	const hand = () => {
+	const hand = async () => {
 		setBusy(true)
+		if (turnOn)
+			try {
+				await client.turnOnHolding(holder.id)
+			} catch (error) {
+				onTurnOnFailed?.(errorMessage(error))
+				return setBusy(false)
+			}
 		// One person's failure doesn't stop the others.
 		Promise.allSettled(sends.map((send) => client.handToHolder(send)))
 			.then((results) => {
@@ -71,13 +93,15 @@ export function HandButton({
 			variant={primary ? 'default' : 'outline'}
 			className="rounded-full"
 			disabled={busy}
-			aria-label={t('handOver.label', {
+			aria-label={t(turnOn ? 'handOver.turnOnLabel' : 'handOver.label', {
 				holder: holder.name,
 				name: namesOf(names, t),
 			})}
 			onClick={hand}
 		>
-			{t('handOver.button', { holder: holder.name })}
+			{t(turnOn ? 'handOver.turnOn' : 'handOver.button', {
+				holder: holder.name,
+			})}
 		</Button>
 	)
 }

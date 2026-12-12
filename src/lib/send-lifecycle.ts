@@ -13,6 +13,7 @@ import type {
 import type { t } from '@/i18n'
 import { percent } from '@/lib/format'
 import { reachOf } from '@/lib/people'
+import { IS_MOBILE } from './platform'
 
 type Translate = typeof t
 
@@ -93,6 +94,8 @@ export interface OutboxRow {
 	canKeep: boolean
 	/** My own desktop "Hand to …" gives it to, while it waits here (ADR 0013). */
 	handTo?: Contact
+	/** My own desktop that could hold it but doesn't hold yet (#571). */
+	turnOn?: Contact
 	/** How many of the person's devices it may go to. */
 	reach: number
 }
@@ -123,6 +126,11 @@ export function outboxRow(
 			holder && state.kind === 'queued' && holder.id !== entry.contact
 				? holder
 				: undefined,
+		// A recipient on an older Waft can't open a held send.
+		turnOn:
+			state.kind === 'queued' && device?.seals
+				? idleDesktop(contacts)
+				: undefined,
 		reach,
 	}
 	const handing =
@@ -152,6 +160,23 @@ export function myHolder(contacts: Contact[] | undefined): Contact | undefined {
 		(c) => c.kind === 'myDevice' && c.holds && c.online && !c.blocked
 	)
 	return mine.find((c) => c.route === 'local') ?? mine[0]
+}
+
+/**
+ * On a phone: my own desktop, online now, that could hold sends while none of
+ * my devices does. One tap turns it on (#571); a desktop on an older Waft
+ * can't be asked, so it never says it could.
+ */
+export function idleDesktop(
+	contacts: Contact[] | undefined
+): Contact | undefined {
+	if (!IS_MOBILE) return undefined
+	const mine = (contacts ?? []).filter(
+		(c) => c.kind === 'myDevice' && !c.blocked
+	)
+	if (mine.some((c) => c.holds)) return undefined
+	const idle = mine.filter((c) => c.canHold && c.online)
+	return idle.find((c) => c.route === 'local') ?? idle[0]
 }
 
 /**

@@ -128,6 +128,7 @@ describe('toFace', () => {
 		seals: true,
 		holds: false,
 		holdsForContacts: false,
+		canHold: false,
 		protocol: 1,
 		appVersion: null,
 		blocked: false,

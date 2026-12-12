@@ -243,6 +243,12 @@ fn hand_to_holder(core: CoreState<'_>, send: HandOver) -> Result<()> {
 
 #[tauri::command]
 #[specta::specta]
+async fn turn_on_holding(core: CoreState<'_>, device: ContactId) -> Result<()> {
+    core.turn_on_holding(&device).await
+}
+
+#[tauri::command]
+#[specta::specta]
 fn keep_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.keep_outbox(&id)
 }
@@ -548,6 +554,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             list_outbox,
             cancel_outbox,
             hand_to_holder,
+            turn_on_holding,
             list_history,
             clear_history,
             diagnostics,

@@ -14,6 +14,9 @@ vi.mock('@/lib/platform', async (original) => ({
 	IS_TAURI: false,
 	IS_WEB: true,
 }))
+vi.mock('@/components/sections/OpenAtLoginCard', () => ({
+	OpenAtLoginCard: () => null,
+}))
 vi.mock('@/hooks/useFileDrop', () => ({ useFileDrop: () => false }))
 
 // The name part is base64url "Sam".

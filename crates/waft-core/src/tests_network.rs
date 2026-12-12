@@ -3374,6 +3374,7 @@ fn profile(name: &str) -> wire::Profile {
         holds_mine: false,
         holds_contacts: false,
         holds_now: false,
+        can_hold: false,
         push: None,
         receipts: false,
         protocol: 0,
@@ -10000,6 +10001,88 @@ async fn handing_to_a_holder_skips_the_target_and_refuses_an_older_recipient() {
         "{refused:?}"
     );
     for d in [a, h1, h2, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// My phone tells my idle desktop to hold sends (#571): the desktop starts, and
+/// says which device asked; it takes the waiting send and delivers it with the
+/// phone closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_phone_turns_holding_on_at_my_desktop_and_hands_it_a_send() {
+    let mut a = Device::start_as("Phone", DeviceKind::Phone).await;
+    let h = Device::start("Desk").await;
+    pair(&mut a, &h).await;
+    make_mine(&a, &h).await;
+    let r = Device::start("Romeo").await;
+    pair(&mut a, &r).await;
+    let (a_id, h_id, r_id) = (a.id(), h.id(), r.id());
+    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.can_hold && !c.holds))
+        .await;
+    h.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.can_hold))
+        .await;
+    r.accept_from(&a_id);
+    r.core.shutdown().await;
+    seen_offline(&a, &r_id).await;
+
+    let to = vec![Recipient::Contact { id: r_id }];
+    let sent = a.core.send(vec![a.file("tap.txt", b"one tap")], to);
+    sent.await.unwrap();
+    let id = a.core.outbox()[0].id.clone();
+    a.core.turn_on_holding(&h_id).await.unwrap();
+    let settings = h.core.settings();
+    assert!(settings.hold_for_my_devices && !settings.hold_for_contacts);
+    assert!(!settings.hold_right_away);
+    assert_eq!(settings.hold_turned_on_by.as_deref(), Some("Phone"));
+    a.core.hand_to_holder(HandOver::Queued { id }).unwrap();
+    a.until(|core| matches!(&core.outbox()[0].state, OutboxState::Held { holder, .. } if *holder == h_id))
+        .await;
+    a.core.shutdown().await;
+
+    let mut r = r.restart().await;
+    let got = r.incoming().await;
+    assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(r.downloaded("tap.txt"), b"one tap");
+
+    // Switching it off on the desktop is the desktop's own change.
+    holds(&h, false, false);
+    assert_eq!(h.core.settings().hold_turned_on_by, None);
+    for d in [h, r] {
+        d.core.shutdown().await;
+    }
+}
+
+/// Only My devices may turn holding on (#571), and only where it can be.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_my_devices_turn_holding_on_and_only_at_a_desktop() {
+    let (a, h) = paired().await;
+    let h_id = h.id();
+    let refused = a.core.turn_on_holding(&h_id).await;
+    assert!(
+        matches!(refused, Err(CoreError::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    assert!(!h.core.settings().hold_for_my_devices);
+
+    let mut mine = a;
+    let phone = Device::start_as("Phone", DeviceKind::Phone).await;
+    pair(&mut mine, &phone).await;
+    make_mine(&mine, &phone).await;
+    let failed = mine.core.turn_on_holding(&phone.id()).await;
+    assert!(
+        matches!(&failed, Err(CoreError::InvalidInput { reason }) if reason.contains("can't hold")),
+        "{failed:?}"
+    );
+    assert!(!phone.core.settings().hold_for_my_devices);
+
+    // A desktop from before this says nothing of it, so it's never offered.
+    let older = serde_json::json!({ "name": "Old", "kind": "computer", "photo": null });
+    assert!(
+        !serde_json::from_value::<wire::Profile>(older)
+            .unwrap()
+            .can_hold
+    );
+    for d in [mine, h, phone] {
         d.core.shutdown().await;
     }
 }

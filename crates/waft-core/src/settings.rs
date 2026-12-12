@@ -86,6 +86,9 @@ pub struct Settings {
     pub usage_counts: Option<bool>,
     /// Desktops only: hold sends for the user's own devices while they're off.
     pub hold_for_my_devices: bool,
+    /// The other device of the user's that turned `hold_for_my_devices` on, by
+    /// name; `None` once it's changed here. Never set through a patch.
+    pub hold_turned_on_by: Option<String>,
     /// Desktops only: let contacts leave sends here for anyone.
     pub hold_for_contacts: bool,
     /// Desktops only, with `hold_for_my_devices`: the user's own devices hand
@@ -128,6 +131,7 @@ impl Default for Settings {
             face: None,
             usage_counts: None,
             hold_for_my_devices: false,
+            hold_turned_on_by: None,
             hold_for_contacts: false,
             hold_right_away: false,
             hold_limit_bytes: 10 * GB,
@@ -220,6 +224,7 @@ impl SettingsStore {
             }
             if let Some(v) = patch.hold_for_my_devices {
                 next.hold_for_my_devices = v;
+                next.hold_turned_on_by = None;
             }
             if let Some(v) = patch.hold_for_contacts {
                 next.hold_for_contacts = v;
@@ -302,6 +307,23 @@ impl SettingsStore {
         drop(current);
         self.events.emit(CoreEvent::Settings(next.clone()));
         Ok(next)
+    }
+
+    /// Holds for the user's own devices from now on, as their device named `by`
+    /// asked. Returns whether that is new.
+    pub(crate) fn turn_on_holding(&self, by: &str) -> Result<bool> {
+        let mut current = lock(&self.current);
+        if current.hold_for_my_devices {
+            return Ok(false);
+        }
+        let mut next = current.clone();
+        next.hold_for_my_devices = true;
+        next.hold_turned_on_by = Some(by.to_owned());
+        save_json(self.storage.as_ref(), KEY, &next)?;
+        *current = next.clone();
+        drop(current);
+        self.events.emit(CoreEvent::Settings(next));
+        Ok(true)
     }
 
     /// Records the held-sends folder once its sends are copied there; it takes

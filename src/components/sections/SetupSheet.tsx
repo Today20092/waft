@@ -1,4 +1,9 @@
-import { BellIcon, CheckIcon, WifiHighIcon } from '@phosphor-icons/react'
+import {
+	BellIcon,
+	CheckIcon,
+	PowerIcon,
+	WifiHighIcon,
+} from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,6 +16,7 @@ import {
 	DrawerTitle,
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import type { Access, Permission, Permissions } from '@/core'
 import {
@@ -20,7 +26,9 @@ import {
 	usePermissions,
 	useSettings,
 } from '@/core'
+import { useOpenAtLogin } from '@/hooks/useOpenAtLogin'
 import { useTranslation } from '@/i18n'
+import { markAnswered, OPEN_AT_LOGIN, SETUP, wasAnswered } from '@/lib/answered'
 import { IS_TAURI } from '@/lib/platform'
 
 const ROWS = [
@@ -99,16 +107,6 @@ function AccessAction({
 	)
 }
 
-const DISMISSED_KEY = 'waft.setupDismissed'
-
-function wasDismissed() {
-	try {
-		return localStorage.getItem(DISMISSED_KEY) === '1'
-	} catch {
-		return false
-	}
-}
-
 /**
  * Whether the first-run sheet opens: once, in the app, while a permission has
  * never been asked or the device still has the system's name (a desktop's is
@@ -131,8 +129,8 @@ export const shouldOpen = ({
 
 /**
  * First run in the app: the name others see, and the permissions Waft wants,
- * explained before the system asks for any. Shows once; Me and Settings keep
- * both for later.
+ * explained before the system asks for any, and on a computer whether to open
+ * at login. Shows once; Me and Settings keep them for later.
  */
 export function SetupSheet({
 	onShowingChange,
@@ -148,10 +146,13 @@ export function SetupSheet({
 	const [open, setOpen] = useState(false)
 	// Unset until typed in, so the field follows the name as it loads.
 	const [name, setName] = useState<string>()
+	const login = useOpenAtLogin()
+	// Starts on, whatever the system says now; only finishing applies it.
+	const [openAtLogin, setOpenAtLogin] = useState(true)
 
 	const opens =
 		IS_TAURI &&
-		shouldOpen({ permissions, deviceName, dismissed: wasDismissed() })
+		shouldOpen({ permissions, deviceName, dismissed: wasAnswered(SETUP) })
 	// Latched: answering the last dialog or saving the name doesn't snap the sheet shut.
 	useEffect(() => {
 		if (opens) setOpen(true)
@@ -172,13 +173,18 @@ export function SetupSheet({
 					type: 'error',
 				})
 			)
-		try {
-			localStorage.setItem(DISMISSED_KEY, '1')
-		} catch {
-			// Shows again next launch; nothing is lost.
-		}
+		markAnswered(SETUP)
+		// The sheet asked, so the card for earlier installs never does.
+		markAnswered(OPEN_AT_LOGIN)
 	}
-	const done = !needsAttention(permissions)
+	const finish = () => {
+		if (login.on !== null && login.on !== openAtLogin) login.set(openAtLogin)
+		close()
+	}
+	const done =
+		!needsAttention(permissions) ||
+		nameChanged ||
+		(login.on !== null && openAtLogin)
 	const asks = !!permissions && present(permissions).length > 0
 
 	return (
@@ -194,7 +200,7 @@ export function SetupSheet({
 					<form
 						onSubmit={(e) => {
 							e.preventDefault()
-							close()
+							finish()
 						}}
 					>
 						<label
@@ -229,6 +235,30 @@ export function SetupSheet({
 							</p>
 						</div>
 					)}
+					{login.on !== null && (
+						<label
+							htmlFor="setup-open-at-login"
+							className="flex cursor-pointer items-center gap-3 rounded-3xl bg-muted/60 px-4 py-3.5"
+						>
+							<PowerIcon
+								aria-hidden
+								className="size-6 shrink-0 text-muted-foreground"
+							/>
+							<span className="min-w-0 flex-1">
+								<span className="block font-medium text-sm">
+									{t('settingsScreen.openAtLogin')}
+								</span>
+								<span className="block text-muted-foreground text-xs">
+									{t('openAtLogin.why')}
+								</span>
+							</span>
+							<Switch
+								id="setup-open-at-login"
+								checked={openAtLogin}
+								onCheckedChange={setOpenAtLogin}
+							/>
+						</label>
+					)}
 					{permissions?.pushWake && (
 						<p className="px-1 text-muted-foreground text-xs">
 							{t('setup.wakeByPush')}
@@ -238,10 +268,10 @@ export function SetupSheet({
 				<DrawerFooter className="*:rounded-full">
 					<Button
 						size="lg"
-						variant={done || nameChanged ? 'default' : 'secondary'}
-						onClick={close}
+						variant={done ? 'default' : 'secondary'}
+						onClick={finish}
 					>
-						{t(done || nameChanged ? 'setup.done' : 'setup.later')}
+						{t(done ? 'setup.done' : 'setup.later')}
 					</Button>
 				</DrawerFooter>
 			</DrawerPopup>
