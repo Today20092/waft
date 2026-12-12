@@ -33,7 +33,8 @@ pub fn init() -> TauriPlugin<Wry> {
 pub fn attach(app: AppHandle, core: Arc<Core>, platform: Arc<AppPlatform>) {
     let _ = APP.set(app);
     let _ = PLATFORM.set(platform);
-    let _ = CORE.set(core);
+    let _ = CORE.set(core.clone());
+    core.set_in_view(FOREGROUND.load(Ordering::Relaxed));
 }
 
 fn plugin() -> waft_core::Result<&'static PluginHandle<Wry>> {
@@ -653,10 +654,6 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeLinkOpened(
 /// (tao reports neither visibility nor focus on Android).
 static FOREGROUND: AtomicBool = AtomicBool::new(false);
 
-pub fn is_foreground() -> bool {
-    FOREGROUND.load(Ordering::Relaxed)
-}
-
 /// Called by `WaftPlugin` when the app comes on screen or leaves it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
@@ -665,6 +662,9 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeForeground(
     foreground: jni::sys::jboolean,
 ) {
     FOREGROUND.store(foreground != 0, Ordering::Relaxed);
+    if let Some(core) = CORE.get() {
+        core.set_in_view(foreground != 0);
+    }
     // A background-service start Android refused while away is allowed now.
     // Off this (main) thread: the plugin call waits for it.
     if foreground != 0

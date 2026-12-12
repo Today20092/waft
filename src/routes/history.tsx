@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { ConfirmSheet } from '@/components/sections/ConfirmSheet'
 import { CopyButton } from '@/components/sections/CopyButton'
@@ -178,6 +178,11 @@ export function HistoryPage() {
 		.filter((v) => !v.outcome)
 		.sort((a, b) => b.startedAtMs - a.startedAtMs)
 	const [openId, setOpenId] = useState<string | null>(null)
+	// From a notification: the row it was about.
+	const { state } = useLocation()
+	useEffect(() => {
+		if (state?.row) setOpenId(state.row)
+	}, [state])
 	const [stopId, setStopId] = useState<string | null>(null)
 	const stopping = running.find((v) => v.id === stopId)
 	const cancel = (id: string) => act(() => client.cancelTransfer(id))

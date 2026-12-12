@@ -690,6 +690,20 @@ export const en = {
 	'settingsScreen.autoAcceptHint':
 		'Files from your own devices arrive without asking.',
 	'settingsScreen.notifications': 'Notifications',
+	'settingsScreen.notifyAll': 'All transfers',
+	'settingsScreen.notifyAttention': 'Needs attention',
+	'settingsScreen.notifyOff': 'Off',
+	'settingsScreen.notifyAllHint':
+		'Questions, failures and every transfer that finishes while you’re away from Waft.',
+	'settingsScreen.notifyAttentionHint':
+		'Only questions and failures. What goes well shows in History.',
+	'settingsScreen.notifyOffHint':
+		'Waft asks and tells you only inside the app. Everything still shows in History.',
+	'settingsScreen.notificationsBlocked':
+		'Your browser blocks Waft’s notifications. To get them, allow them for this site in the browser’s settings. Everything still shows here and in History.',
+	'settingsScreen.notifyPrivate': 'Hide names in notifications',
+	'settingsScreen.notifyPrivateHint':
+		'Notifications leave out people, devices, file names and texts, also on the lock screen.',
 	'settingsScreen.sounds': 'Sounds',
 	'settingsScreen.soundsHint':
 		'A soft sound when a send starts, finishes or fails, and when something arrives.',

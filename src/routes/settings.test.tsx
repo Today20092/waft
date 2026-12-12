@@ -12,7 +12,7 @@ import { WhatsNewProvider } from '@/components/sections/WhatsNewSheet'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
-import type { Holding, UpdateInfo } from '@/core/types'
+import type { Holding, Settings, UpdateInfo } from '@/core/types'
 import { HoldingPage } from './holding'
 import { SettingsPage } from './settings'
 
@@ -73,7 +73,8 @@ async function openSettings(
 	update: UpdateInfo | null,
 	installUpdate = vi.fn(async () => null),
 	setOpenAtLogin = vi.fn(async (on: boolean) => on),
-	installUpdatesAutomatically?: boolean
+	installUpdatesAutomatically?: boolean,
+	notify: Partial<Settings> = {}
 ) {
 	const checkForUpdate = vi.fn(async () => update)
 	const patchSettings = vi.fn(async () => ({}))
@@ -87,6 +88,8 @@ async function openSettings(
 			downloadDir: { kind: 'default' },
 			autoAcceptFromMyDevices: false,
 			notifications: true,
+			notifyAttentionOnly: false,
+			notifyPrivate: false,
 			sounds: true,
 			haptics: true,
 			theme: 'system',
@@ -99,9 +102,14 @@ async function openSettings(
 			holdLimitBytes: 10 * 2 ** 30,
 			holdKeepDays: 7,
 			heldDir: null,
+			...notify,
 		}),
+		askPermission: async () => client.permissions(),
 		permissions: async () => ({
-			notifications: 'granted',
+			notifications:
+				(globalThis.Notification?.permission as string) === 'denied'
+					? 'blocked'
+					: 'granted',
 			localNetwork: null,
 			pushWake: platform.android && platform.playServices,
 		}),
@@ -139,6 +147,56 @@ describe('Settings → What’s new', () => {
 		fireEvent.click(screen.getByRole('button', { name: /What's new/ }))
 		await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
 		expect(screen.getByRole('dialog', { name: "What's new" })).not.toBeNull()
+	})
+})
+
+describe('Settings → Notifications', () => {
+	afterEach(() => {
+		cleanup()
+		vi.unstubAllGlobals()
+		platform.desktop = true
+	})
+	const open = (notify: Partial<Settings>) =>
+		openSettings(null, undefined, undefined, undefined, notify)
+	const chosen = () =>
+		['All transfers', 'Needs attention', 'Off'].filter((name) =>
+			screen
+				.getAllByRole('radio', { name })
+				.some((r) => r.getAttribute('aria-checked') === 'true')
+		)
+
+	it('keeps an off from before there were three choices', async () => {
+		await open({ notifications: false })
+		expect(chosen()).toContain('Off')
+		expect(chosen()).not.toContain('All transfers')
+	})
+
+	it('saves each choice and private wording', async () => {
+		const { patchSettings } = await open({})
+		expect(chosen()).toContain('All transfers')
+		fireEvent.click(screen.getByRole('radio', { name: 'Needs attention' }))
+		await settle()
+		expect(patchSettings).toHaveBeenLastCalledWith({
+			notifications: true,
+			notifyAttentionOnly: true,
+		})
+		fireEvent.click(
+			screen.getByRole('switch', { name: 'Hide names in notifications' })
+		)
+		expect(patchSettings).toHaveBeenLastCalledWith({ notifyPrivate: true })
+	})
+
+	it('stays off, and says why, when the browser refuses', async () => {
+		platform.desktop = false
+		vi.stubGlobal('Notification', { permission: 'denied' })
+		const { patchSettings } = await open({ notifications: false })
+		expect(screen.getByText(/Your browser blocks/)).not.toBeNull()
+		fireEvent.click(screen.getByRole('radio', { name: 'All transfers' }))
+		await settle()
+		expect(patchSettings).toHaveBeenLastCalledWith({
+			notifications: false,
+			notifyAttentionOnly: false,
+		})
 	})
 })
 

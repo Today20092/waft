@@ -64,9 +64,9 @@ pub use platform::{
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Delivery, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally, Offer,
-    OfferSender, ReceiveConflict, ReceiveSink, Recipient, RecipientResult, RecipientState,
-    RequestLink, Route, SaveFolderMissing, SendItem, TransferChange, TransferEvent, TransferId,
-    TransferOutcome, TransferStatus,
+    OfferSender, QuestionAnswer, QuestionId, ReceiveConflict, ReceiveSink, Recipient,
+    RecipientResult, RecipientState, RequestLink, Route, SaveFolderMissing, SendItem,
+    TransferChange, TransferEvent, TransferId, TransferOutcome, TransferStatus,
 };
 pub use usage::UsageReport;
 
@@ -124,6 +124,7 @@ pub(crate) struct Inner {
     outbox: outbox::Outbox,
     drop_folders: Arc<drop_folder::DropFolders>,
     usage: usage::Usage,
+    alerts: notify::AlertState,
     /// Holding work running now: sealing and handing off, pulling, delivering.
     hold_work: Arc<std::sync::atomic::AtomicUsize>,
     /// Devices a send can't connect to, though presence still shows them online.
@@ -208,6 +209,7 @@ impl Core {
                 history.clone(),
             ),
             drop_folders,
+            alerts: notify::AlertState::default(),
             hold_work: Arc::default(),
             #[cfg(test)]
             cut_off: std::sync::Mutex::default(),
@@ -447,6 +449,25 @@ impl Core {
     pub fn undo_decline(&self, id: &TransferId) -> Result<()> {
         let _rt = self.rt();
         self.inner.transfers.undo_decline(id)
+    }
+
+    /// Answers a question from its notification. Fails, changing nothing, when
+    /// `id` no longer waits on that very `question`.
+    pub fn answer_question(
+        &self,
+        id: &TransferId,
+        question: &QuestionId,
+        answer: QuestionAnswer,
+    ) -> Result<()> {
+        let _rt = self.rt();
+        self.inner.transfers.answer_question(id, question, answer)
+    }
+
+    /// Whether the user is looking at Waft: on screen and in front. The shell
+    /// says so at each change; until then notifications show. In view the
+    /// screens say it all, so there are no notifications.
+    pub fn set_in_view(&self, in_view: bool) {
+        self.inner.alerts.in_view.send_replace(in_view);
     }
 
     /// Accepts an offer from `questions` into `folder`. For a Drop folder's
@@ -790,7 +811,31 @@ impl Core {
             return Err(CoreError::FilesGone);
         }
         let sent = self.inner.send_or_queue(items, to, None).await?;
+        platform::lock(&self.inner.alerts.resent).insert(id.clone());
+        // Its notification, if any, still offers it.
+        let gone = Notification::OfferClosed { id: id.clone() };
+        self.inner.platform.notify(gone);
         Ok(Sent { missing, ..sent })
+    }
+
+    /// [`Core::resend`] from a send's notification, which may be old: once,
+    /// and only while someone still missed it.
+    pub async fn resend_missed(&self, id: &TransferId) -> Result<Sent> {
+        let entry = (self.inner.history.get(id)).ok_or_else(|| CoreError::not_found("send"))?;
+        let failed = matches!(entry.outcome, TransferOutcome::Failed { .. });
+        if entry.missed.is_empty() && !failed {
+            return Err(CoreError::invalid("nobody missed this send"));
+        }
+        let resent = &self.inner.alerts.resent;
+        // Taken before the send starts, so a second tap meanwhile sends nothing.
+        if !platform::lock(resent).insert(id.clone()) {
+            return Err(CoreError::invalid("already sent again"));
+        }
+        let sent = self.resend(id, None).await;
+        if sent.is_err() {
+            platform::lock(resent).remove(id);
+        }
+        sent
     }
 
     // Usage

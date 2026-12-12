@@ -56,11 +56,24 @@ While a Transfer runs, the service's notification moves from the hidden "Ready t
 
 Play Console: each type needs a declaration under App content → Foreground service permissions, with a short video. Declare `FOREGROUND_SERVICE_CONNECTED_DEVICE` (reachable by the user's own devices and contacts) and `FOREGROUND_SERVICE_DATA_SYNC` (user-started file transfers between devices). `WAKE_LOCK` needs no declaration.
 
-## Offer notifications
+## Transfer notifications
 
-An offer's notification has Accept and Decline (`src-tauri/src/notifications.rs`). Decline holds for 5 s in the core: the same notification (one id per offer) turns into "Declined" with an Undo button, Undo brings the offer back, and when the window ends the sender is told and the notification goes. The shell skips notifications while Waft is in front, so test with Waft in the background: send from a second device, Decline from the shade, Undo, then Accept; the transfer must complete and the sender must never show Declined. **Not yet checked on a phone** (#222), including whether Android brings Waft forward on a button tap, which would hide the "Declined" notification behind the in-app sheet.
+The core decides what to show and when; the shells tell it whether Waft is in view (`Core::set_in_view`) and draw what it asks for (`crates/waft-core/src/notify.rs`, planned in `notify/alerts.rs`; `src-tauri/src/notifications.rs`). Leaving Waft with an offer or file clash unanswered shows one alert for it; coming back or answering it anywhere takes the alert away.
 
-On a locked screen set to hide sensitive content, a core notification shows its title alone (who and what: "Photo received from Laptop"), never the file names in its body. The notification plugin can't set a lock-screen version, so `WaftPlugin.showTitlesWhenLocked` adds one right after the plugin posts (#550). Keep file names and a stranger's own name out of titles. **Not yet checked on a phone.**
+Each button carries its transfer and the question it was shown for, and the core checks both (`Core::answer_question`), so an old Accept or Replace does nothing to a newer question, also after a restart. Decline holds for 5 s in the core: the same notification turns into "Declined" with Undo, and when the window ends the sender is told and it goes.
+
+|                                | Android                                   | Windows, macOS                                                | iOS, Linux            | Browser                  |
+| ------------------------------ | ----------------------------------------- | ------------------------------------------------------------- | --------------------- | ------------------------ |
+| Buttons                        | Yes; each one opens Waft                  | Yes, while the toast is on screen                             | Yes                   | None: a click opens Waft |
+| Tap elsewhere                  | Opens Waft; Details opens the History row | Opens the History row                                         | Opens the History row | Opens the History row    |
+| Alert taken away when answered | Yes                                       | No: the toast can't be withdrawn, so each question shows once | Yes                   | Yes                      |
+| Several from one contact       | One, updated in place                     | A new toast with the total                                    | One, updated in place | One, updated in place    |
+
+Chrome on Android refuses notices from a page, so there only the app itself shows them.
+
+To test, keep Waft in the background: send from a second device, Decline from the shade, Undo, then Accept; the transfer must complete and the sender must never show Declined. **Not yet checked on a phone** (#222, #588), including whether Android brings Waft forward on a button tap, which would hide the "Declined" notification behind the in-app sheet.
+
+On a locked screen set to hide sensitive content, a core notification shows its title alone (who and what: "Photo received from Laptop"), never the file names in its body. The notification plugin can't set a lock-screen version, so `WaftPlugin.showTitlesWhenLocked` adds one right after the plugin posts (#550). Keep file names and a stranger's own name out of titles. Settings → Hide names in notifications goes further: no names, file names or texts anywhere in a notification, locked or not. **Not yet checked on a phone.**
 
 ## Push wake-up
 

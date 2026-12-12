@@ -15,7 +15,7 @@ pub use n0_future::boxed::BoxFuture;
 use crate::error::{CoreError, Result};
 use crate::notify::{ContentSummary, TransferPeer};
 use crate::pairing::PairRequestId;
-use crate::transfer::{ItemSource, RecipientResult, SendItem, TransferId};
+use crate::transfer::{ItemSource, QuestionId, RecipientResult, SendItem, TransferId};
 
 /// What sort of device this is, so others can show a phone apart from a laptop.
 /// Sent in the profile; a kind this version doesn't know reads as `Computer`.
@@ -56,6 +56,13 @@ pub trait Platform: Send + Sync {
 
     /// Shows a system notification. Best effort: failures are the adapter's to log.
     fn notify(&self, notification: Notification);
+
+    /// Whether a notification shown can be taken away again. Where it can't
+    /// (Windows, macOS), each question is shown once, not again each time the
+    /// user leaves the app.
+    fn can_close_notifications(&self) -> bool {
+        true
+    }
 
     /// Asks the OS to keep the app running (Android foreground service, wake lock)
     /// while `active` is true. The core calls it when transfers start and end.
@@ -226,12 +233,14 @@ pub struct Existing {
 
 /// A notification the core asks the platform to show: a message key and its
 /// parameters. Each shell words it with the UI's strings (`notify.*`).
+/// With `Settings::notify_private` every name in it is empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "key", rename_all = "camelCase")]
 pub enum Notification {
-    /// `id` lets the notification answer the offer (`Core::respond_to_offer`).
+    /// `id` and `question` let the notification answer it (`Core::answer_question`).
     IncomingOffer {
         id: TransferId,
+        question: QuestionId,
         from: TransferPeer,
         content: ContentSummary,
         /// A held send for another of my devices, by name: "Take it here instead?".
@@ -243,15 +252,19 @@ pub enum Notification {
         drop_folder: Option<String>,
     },
     /// `id`'s offer was declined; its notification offers Undo
-    /// (`Core::undo_decline`) until the sender is told.
-    OfferDeclined { id: TransferId },
-    /// `id`'s offer ended: its notification, if still shown, goes.
+    /// (`Core::answer_question`) until the sender is told.
+    OfferDeclined {
+        id: TransferId,
+        question: QuestionId,
+    },
+    /// `id`'s notification has nothing left to do: if still shown, it goes.
     OfferClosed { id: TransferId },
-    /// `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
+    /// `id`'s receive waits on keep both or replace (`Core::answer_question`)
     /// for `names`. `from` is the sender as its offer named it, `None`
     /// when unknown. `OfferClosed` takes it away once answered.
     ReceiveConflict {
         id: TransferId,
+        question: QuestionId,
         from: Option<TransferPeer>,
         content: ContentSummary,
         names: Vec<String>,
@@ -261,7 +274,13 @@ pub enum Notification {
     /// `id`'s pair request was answered, expired or withdrawn: its notification goes.
     PairClosed { id: PairRequestId },
     /// `from` is `None` for a link or code, which doesn't say who shared it.
+    /// Several from one contact or device share a notification: `alert` is the
+    /// first one's id, which its notification keeps; `content` sums them up.
     Received {
+        id: TransferId,
+        alert: TransferId,
+        /// It was saved where the shell can show it (its History row's `saved_to`).
+        saved: bool,
         from: Option<TransferPeer>,
         content: ContentSummary,
         /// Every file was already here, byte for byte, so none was saved again.
@@ -269,8 +288,10 @@ pub enum Notification {
         already_here: bool,
     },
     /// `to` is `None` for a link or code, and for a send to several. Every
-    /// recipient's device confirmed it saved it all.
+    /// recipient's device confirmed it saved it all. `alert` as in `Received`.
     Sent {
+        id: TransferId,
+        alert: TransferId,
         to: Option<TransferPeer>,
         content: ContentSummary,
     },
@@ -282,16 +303,18 @@ pub enum Notification {
         content: ContentSummary,
         results: Vec<RecipientResult>,
         /// Someone missed it, so the notification can send it again
-        /// (`Core::resend`).
+        /// (`Core::resend_missed`).
         resend: bool,
     },
     TransferFailed {
-        error: CoreError,
+        id: TransferId,
+        /// `None` under private wording: a reason can name a file.
+        error: Option<CoreError>,
         /// The other side, `None` as in `Received` and `Sent`.
         peer: Option<TransferPeer>,
-        /// A send's id, so the notification can send it again
-        /// (`Core::resend`); `None` for a receive.
-        resend: Option<TransferId>,
+        /// A send, which the notification can send again
+        /// (`Core::resend_missed`); not a receive.
+        resend: bool,
     },
 }
 

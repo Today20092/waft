@@ -1036,16 +1036,18 @@ export type NearbyUnavailable = {
 /**
  *  A notification the core asks the platform to show: a message key and its
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification = Notification_Serialize | Notification_Deserialize;
 
 /**
  *  A notification the core asks the platform to show: a message key and its
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification_Deserialize = 
-/**  `id` lets the notification answer the offer (`Core::respond_to_offer`). */
-{ key: "incomingOffer"; id: TransferId; from: TransferPeer_Deserialize; content: ContentSummary; 
+/**  `id` and `question` let the notification answer it (`Core::answer_question`). */
+{ key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Deserialize; content: ContentSummary; 
 /**  A held send for another of my devices, by name: "Take it here instead?". */
 insteadOf?: string | null; 
 /**
@@ -1055,30 +1057,36 @@ insteadOf?: string | null;
 dropFolder?: string | null } | 
 /**
  *  `id`'s offer was declined; its notification offers Undo
- *  (`Core::undo_decline`) until the sender is told.
+ *  (`Core::answer_question`) until the sender is told.
  */
-{ key: "offerDeclined"; id: TransferId } | 
-/**  `id`'s offer ended: its notification, if still shown, goes. */
+{ key: "offerDeclined"; id: TransferId; question: QuestionId } | 
+/**  `id`'s notification has nothing left to do: if still shown, it goes. */
 { key: "offerClosed"; id: TransferId } | 
 /**
- *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
+ *  `id`'s receive waits on keep both or replace (`Core::answer_question`)
  *  for `names`. `from` is the sender as its offer named it, `None`
  *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; from?: TransferPeer_Deserialize | null; content: ContentSummary; names: string[] } | 
+{ key: "receiveConflict"; id: TransferId; question: QuestionId; from?: TransferPeer_Deserialize | null; content: ContentSummary; names: string[] } | 
 /**  `PairClosed` takes it away. */
 { key: "pairRequest"; id: PairRequestId; name: string } | 
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
 { key: "pairClosed"; id: PairRequestId } | 
-/**  `from` is `None` for a link or code, which doesn't say who shared it. */
-{ key: "received"; from?: TransferPeer_Deserialize | null; content: ContentSummary; 
+/**
+ *  `from` is `None` for a link or code, which doesn't say who shared it.
+ *  Several from one contact or device share a notification: `alert` is the
+ *  first one's id, which its notification keeps; `content` sums them up.
+ */
+{ key: "received"; id: TransferId; alert: TransferId; 
+/**  It was saved where the shell can show it (its History row's `saved_to`). */
+saved: boolean; from?: TransferPeer_Deserialize | null; content: ContentSummary; 
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } | 
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
- *  recipient's device confirmed it saved it all.
+ *  recipient's device confirmed it saved it all. `alert` as in `Received`.
  */
-{ key: "sent"; to?: TransferPeer_Deserialize | null; content: ContentSummary } | 
+{ key: "sent"; id: TransferId; alert: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary } | 
 /**
  *  A send ended in any other way than all delivered or all failed;
  *  `results` says how it stands with each recipient. `to` as in `Sent`.
@@ -1086,24 +1094,27 @@ alreadyHere: boolean } |
 { key: "sendEnded"; id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary; results: RecipientResult_Deserialize[]; 
 /**
  *  Someone missed it, so the notification can send it again
- *  (`Core::resend`).
+ *  (`Core::resend_missed`).
  */
-resend: boolean } | { key: "transferFailed"; error: CoreError; 
+resend: boolean } | { key: "transferFailed"; id: TransferId; 
+/**  `None` under private wording: a reason can name a file. */
+error?: CoreError | null; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer?: TransferPeer_Deserialize | null; 
 /**
- *  A send's id, so the notification can send it again
- *  (`Core::resend`); `None` for a receive.
+ *  A send, which the notification can send again
+ *  (`Core::resend_missed`); not a receive.
  */
-resend?: TransferId | null };
+resend: boolean };
 
 /**
  *  A notification the core asks the platform to show: a message key and its
  *  parameters. Each shell words it with the UI's strings (`notify.*`).
+ *  With `Settings::notify_private` every name in it is empty.
  */
 export type Notification_Serialize = 
-/**  `id` lets the notification answer the offer (`Core::respond_to_offer`). */
-{ key: "incomingOffer"; id: TransferId; from: TransferPeer_Serialize; content: ContentSummary; 
+/**  `id` and `question` let the notification answer it (`Core::answer_question`). */
+{ key: "incomingOffer"; id: TransferId; question: QuestionId; from: TransferPeer_Serialize; content: ContentSummary; 
 /**  A held send for another of my devices, by name: "Take it here instead?". */
 insteadOf: string | null; 
 /**
@@ -1113,30 +1124,36 @@ insteadOf: string | null;
 dropFolder: string | null } | 
 /**
  *  `id`'s offer was declined; its notification offers Undo
- *  (`Core::undo_decline`) until the sender is told.
+ *  (`Core::answer_question`) until the sender is told.
  */
-{ key: "offerDeclined"; id: TransferId } | 
-/**  `id`'s offer ended: its notification, if still shown, goes. */
+{ key: "offerDeclined"; id: TransferId; question: QuestionId } | 
+/**  `id`'s notification has nothing left to do: if still shown, it goes. */
 { key: "offerClosed"; id: TransferId } | 
 /**
- *  `id`'s receive waits on keep both or replace (`Core::resolve_conflict`)
+ *  `id`'s receive waits on keep both or replace (`Core::answer_question`)
  *  for `names`. `from` is the sender as its offer named it, `None`
  *  when unknown. `OfferClosed` takes it away once answered.
  */
-{ key: "receiveConflict"; id: TransferId; from: TransferPeer_Serialize | null; content: ContentSummary; names: string[] } | 
+{ key: "receiveConflict"; id: TransferId; question: QuestionId; from: TransferPeer_Serialize | null; content: ContentSummary; names: string[] } | 
 /**  `PairClosed` takes it away. */
 { key: "pairRequest"; id: PairRequestId; name: string } | 
 /**  `id`'s pair request was answered, expired or withdrawn: its notification goes. */
 { key: "pairClosed"; id: PairRequestId } | 
-/**  `from` is `None` for a link or code, which doesn't say who shared it. */
-{ key: "received"; from: TransferPeer_Serialize | null; content: ContentSummary; 
+/**
+ *  `from` is `None` for a link or code, which doesn't say who shared it.
+ *  Several from one contact or device share a notification: `alert` is the
+ *  first one's id, which its notification keeps; `content` sums them up.
+ */
+{ key: "received"; id: TransferId; alert: TransferId; 
+/**  It was saved where the shell can show it (its History row's `saved_to`). */
+saved: boolean; from: TransferPeer_Serialize | null; content: ContentSummary; 
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } | 
 /**
  *  `to` is `None` for a link or code, and for a send to several. Every
- *  recipient's device confirmed it saved it all.
+ *  recipient's device confirmed it saved it all. `alert` as in `Received`.
  */
-{ key: "sent"; to: TransferPeer_Serialize | null; content: ContentSummary } | 
+{ key: "sent"; id: TransferId; alert: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary } | 
 /**
  *  A send ended in any other way than all delivered or all failed;
  *  `results` says how it stands with each recipient. `to` as in `Sent`.
@@ -1144,16 +1161,18 @@ alreadyHere: boolean } |
 { key: "sendEnded"; id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary; results: RecipientResult_Serialize[]; 
 /**
  *  Someone missed it, so the notification can send it again
- *  (`Core::resend`).
+ *  (`Core::resend_missed`).
  */
-resend: boolean } | { key: "transferFailed"; error: CoreError; 
+resend: boolean } | { key: "transferFailed"; id: TransferId; 
+/**  `None` under private wording: a reason can name a file. */
+error: CoreError | null; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer: TransferPeer_Serialize | null; 
 /**
- *  A send's id, so the notification can send it again
- *  (`Core::resend`); `None` for a receive.
+ *  A send, which the notification can send again
+ *  (`Core::resend_missed`); not a receive.
  */
-resend: TransferId | null };
+resend: boolean };
 
 /**  A link or QR ticket to receive from. */
 export type Offer = {
@@ -1394,6 +1413,13 @@ export type Permissions_Serialize = {
 };
 
 /**
+ *  One asking of one question, made up here and never sent: a notification's
+ *  button answers only the question it was shown for, so a late tap can't
+ *  answer the transfer's next one, nor one asked after a restart.
+ */
+export type QuestionId = string;
+
+/**
  *  Questions waiting for the user, oldest first. Each stays until answered
  *  with its command (`respond_to_offer`, `respond_to_pair_request`,
  *  `resolve_conflict`) or until it closes on its own: a pair request times out
@@ -1586,6 +1612,8 @@ export type SettingsPatch_Deserialize = {
 	theme?: Theme | null,
 	accent?: Accent | null,
 	notifications?: boolean | null,
+	notifyAttentionOnly?: boolean | null,
+	notifyPrivate?: boolean | null,
 	sounds?: boolean | null,
 	haptics?: boolean | null,
 	autoAcceptFromMyDevices?: boolean | null,
@@ -1615,6 +1643,8 @@ export type SettingsPatch_Serialize = {
 	theme: Theme | null,
 	accent: Accent | null,
 	notifications: boolean | null,
+	notifyAttentionOnly: boolean | null,
+	notifyPrivate: boolean | null,
 	sounds: boolean | null,
 	haptics: boolean | null,
 	autoAcceptFromMyDevices: boolean | null,
@@ -1644,6 +1674,16 @@ export type Settings_Deserialize = {
 	theme?: Theme,
 	accent?: Accent,
 	notifications?: boolean,
+	/**
+	 *  With `notifications`: only questions and failures, not transfers that
+	 *  went well ("Needs attention").
+	 */
+	notifyAttentionOnly?: boolean,
+	/**
+	 *  Notifications name no person, device, file or text, also on the lock
+	 *  screen and in Android's progress.
+	 */
+	notifyPrivate?: boolean,
 	/**  Short sounds for a send starting, finishing or failing and an offer arriving. */
 	sounds?: boolean,
 	/**  Phone haptics for a transfer finishing and an offer arriving (Android and iOS only). */
@@ -1708,6 +1748,16 @@ export type Settings_Serialize = {
 	theme: Theme,
 	accent: Accent,
 	notifications: boolean,
+	/**
+	 *  With `notifications`: only questions and failures, not transfers that
+	 *  went well ("Needs attention").
+	 */
+	notifyAttentionOnly: boolean,
+	/**
+	 *  Notifications name no person, device, file or text, also on the lock
+	 *  screen and in Android's progress.
+	 */
+	notifyPrivate: boolean,
 	/**  Short sounds for a send starting, finishing or failing and an offer arriving. */
 	sounds: boolean,
 	/**  Phone haptics for a transfer finishing and an offer arriving (Android and iOS only). */

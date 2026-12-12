@@ -822,6 +822,9 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
             .lock()
             .unwrap()
             .contains(&Notification::Received {
+                id: got.clone(),
+                alert: got.clone(),
+                saved: true,
                 from: Some(from_b.clone()),
                 content: hello.clone(),
                 already_here: false,
@@ -863,6 +866,9 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
             .lock()
             .unwrap()
             .contains(&Notification::Received {
+                id: got.clone(),
+                alert: got.clone(),
+                saved: true,
                 from: Some(from_b.clone()),
                 content: hello.clone(),
                 already_here: true,
@@ -1345,6 +1351,113 @@ async fn a_decline_undone_in_its_window_can_still_be_accepted() {
     b.core.shutdown().await;
 }
 
+/// What a notification's button does: it answers the question it was shown
+/// for, on the transfer it was shown for, and nothing else (#588).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notification_answers_only_the_question_it_showed() {
+    use crate::{QuestionAnswer, QuestionId};
+    let (mut a, b) = paired().await;
+    // Long enough that Undo, not the window's end, is what brings the offer back.
+    *crate::platform::lock(&a.core.inner.transfers.undo_window) = Duration::from_secs(30);
+    std::fs::write(a.downloads_dir().join("two.txt"), b"old").unwrap();
+    for (name, bytes) in [("one.txt", b"1"), ("two.txt", b"2")] {
+        let to = Recipient::Contact { id: a.id() };
+        (b.core.send_one(vec![b.file(name, bytes)], to).await).unwrap();
+    }
+    let (first, second) = (a.offered().await, a.offered().await);
+    let (one, two) = match first.items[0].name.as_str() {
+        "one.txt" => (first, second),
+        _ => (second, first),
+    };
+    let answer = |id, question: &QuestionId, with| a.core.answer_question(id, question, with);
+    // The other transfer's question, one from before a restart, and an answer
+    // that isn't to this kind of question.
+    let gone = QuestionId("from an older run".into());
+    assert!(answer(&one.id, &two.question, QuestionAnswer::Accept).is_err());
+    assert!(answer(&one.id, &gone, QuestionAnswer::Accept).is_err());
+    assert!(answer(&one.id, &one.question, QuestionAnswer::Replace).is_err());
+    assert_eq!(a.core.questions().offers.len(), 2);
+
+    answer(&one.id, &one.question, QuestionAnswer::Decline).unwrap();
+    a.until(|core| core.questions().offers.iter().any(|o| o.declined))
+        .await;
+    // The same button again must not end the undo window early.
+    assert!(
+        a.core
+            .answer_question(&one.id, &one.question, QuestionAnswer::Decline)
+            .is_err()
+    );
+    let undo = QuestionAnswer::Undo;
+    a.core
+        .answer_question(&one.id, &one.question, undo)
+        .unwrap();
+    a.until(|core| core.questions().offers.iter().all(|o| !o.declined))
+        .await;
+
+    // Accepted, the same transfer asks about the file: a new question, which
+    // the old Accept leaves alone.
+    let accept = QuestionAnswer::Accept;
+    a.core
+        .answer_question(&two.id, &two.question, accept)
+        .unwrap();
+    let conflict = a.conflict().await;
+    assert_eq!(conflict.transfer, two.id);
+    assert_ne!(conflict.question, two.question);
+    for (question, with) in [
+        (&two.question, accept),
+        (&two.question, QuestionAnswer::Replace),
+        (&gone, QuestionAnswer::Replace),
+    ] {
+        assert!(a.core.answer_question(&two.id, question, with).is_err());
+    }
+    assert_eq!(a.core.questions().conflicts, vec![conflict.clone()]);
+    assert_eq!(a.downloaded("two.txt"), b"old");
+    let keep = QuestionAnswer::KeepBoth;
+    a.core
+        .answer_question(&two.id, &conflict.question, keep)
+        .unwrap();
+    assert_eq!(a.finished(&two.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("two.txt"), b"old");
+    assert_eq!(a.downloaded("two (1).txt"), b"2");
+    // The first one still waits, untouched by all of it.
+    assert_eq!(a.core.questions().offers, vec![one]);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A failure's "Send again" works once, and not once everyone has it (#588).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_send_again_button_sends_nothing_twice() {
+    let (mut a, mut b) = paired().await;
+    let to = Recipient::Contact { id: a.id() };
+    let send = |name: &str| b.core.send_one(vec![b.file(name, b"x")], to.clone());
+    let missed = send("no.txt").await.unwrap();
+    let offer = a.offered().await;
+    a.core.cancel_transfer(&offer.id).unwrap();
+    b.finished(&missed).await;
+    assert!(!row_of(&b.core, &missed).missed.is_empty());
+
+    let again = b
+        .core
+        .resend_missed(&missed)
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    assert!(b.core.resend_missed(&missed).await.is_err());
+    let gone = Notification::OfferClosed { id: missed };
+    assert!(b.platform.notes.lock().unwrap().contains(&gone));
+    let offer = a.offered().await;
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    // Delivered: nobody is left to send it to.
+    assert!(b.core.resend_missed(&again).await.is_err());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
     let (mut a, mut b) = paired().await;
@@ -1357,6 +1470,9 @@ async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
         .await
         .unwrap();
     let offer = a.offered().await;
+    // Only a notification already up turns into "Declined · Undo".
+    a.until(|_| !a.platform.notes.lock().unwrap().is_empty())
+        .await;
     let declined_at = std::time::Instant::now();
     a.core.respond_to_offer(&offer.id, false).unwrap();
     assert_eq!(told(&mut b, &sent).await, Ok(()));
@@ -1368,8 +1484,11 @@ async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
     let id = offer.id.clone();
     a.until(|_| {
         let notes = a.platform.notes.lock().unwrap();
-        notes.contains(&Notification::OfferDeclined { id: id.clone() })
-            && notes.contains(&Notification::OfferClosed { id: id.clone() })
+        let question = offer.question.clone();
+        notes.contains(&Notification::OfferDeclined {
+            id: id.clone(),
+            question,
+        }) && notes.contains(&Notification::OfferClosed { id: id.clone() })
     })
     .await;
 

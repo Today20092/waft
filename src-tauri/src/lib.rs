@@ -877,7 +877,11 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     let handle = app.handle().clone();
                     let core = core.clone();
+                    let view = window.clone();
                     window.on_window_event(move |event| {
+                        if let tauri::WindowEvent::Focused(focused) = event {
+                            core.set_in_view(*focused && view.is_visible().unwrap_or(false));
+                        }
                         if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
                             paths,
                             ..

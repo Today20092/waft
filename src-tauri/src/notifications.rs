@@ -3,15 +3,9 @@
 use std::sync::{Arc, OnceLock, mpsc};
 
 use tauri::AppHandle;
-#[cfg(desktop)]
-use tauri::Manager;
 use tauri_plugin_notification::{Action, ActionType, NotificationExt};
-use waft_core::{Core, Notification, PairRequestId, TransferId};
+use waft_core::{Core, Notification, PairRequestId, QuestionAnswer, QuestionId, TransferId};
 
-#[cfg(target_os = "android")]
-use crate::android as mobile;
-#[cfg(target_os = "ios")]
-use crate::ios as mobile;
 use crate::notification_text;
 
 /// Shows notifications in order on their own thread: Kotlin and Swift calls
@@ -30,46 +24,78 @@ impl Notifier {
     }
 }
 
-/// Lets an offer's notification answer it: its buttons accept or decline (and
-/// then undo), and a tap opens the window, where the offer's sheet waits. A
-/// receive's name question is answered the same way. A failed send's button
-/// sends it again to whoever missed it. Set up before the core starts, which
-/// fills `core`: desktop shows buttons only once something listens for them.
+/// What a tap on a notification or one of its buttons asks for.
+#[derive(Debug, PartialEq)]
+enum Tap {
+    /// The question it was shown for, which the core checks is still open.
+    Answer(TransferId, QuestionId, QuestionAnswer),
+    /// Sends a failed send again, to whoever missed it.
+    Resend(TransferId),
+    /// Opens what a receive saved, or its folder.
+    Show(TransferId),
+    /// Opens the transfer's History row.
+    Details(TransferId),
+}
+
+/// Lets a notification's buttons do their work, and a tap open the window,
+/// where an open question's sheet waits, or at the finished transfer's History
+/// row. Each is checked against the core's state when it arrives: it may be
+/// late, from before a restart, or come twice. Set up before the core starts,
+/// which fills `core`: desktop shows buttons only once something listens for them.
 pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>) {
     let handle = app.clone();
     let result = app.notification().on_action(move |done| {
-        if done.action_id() == "tap" {
-            return crate::show_main(&handle);
+        // iOS reports a swipe too.
+        if done.action_id() == "dismiss" {
+            return;
         }
-        // A button from before the core started: the window has the answer.
-        let Some(core) = core.get() else {
-            return crate::show_main(&handle);
+        // Android opens the app itself, and says nothing of which was tapped.
+        let shown = done.notification().map(|n| n.id());
+        let finished = |core: &Core| {
+            let mut rows = core.history().into_iter().map(|row| row.id);
+            rows.find(|id| shown == Some(notification_id(&id.0)))
         };
-        if let Some(id) = done.action_id().strip_prefix("resend:") {
-            let (core, handle, id) = (core.clone(), handle.clone(), TransferId(id.to_owned()));
-            tauri::async_runtime::spawn(async move {
-                if let Err(err) = core.resend(&id, None).await {
-                    // Files gone, say: the app's History row says so and offers a fix.
-                    log::info!("send again from a notification: {err}");
+        let tap = tap_of(done.action_id())
+            .or_else(|| core.get().and_then(|c| finished(c)).map(Tap::Details));
+        match (tap, core.get()) {
+            (Some(Tap::Answer(id, question, answer)), Some(core)) => {
+                // Answered in the app first, or the sender gave up: the window says what is left.
+                if let Err(err) = core.answer_question(&id, &question, answer) {
+                    log::info!("an old notification changed nothing: {err}");
                     crate::show_main(&handle);
                 }
-            });
-            return;
-        }
-        let Some((id, button)) = offer_answer(done.action_id()) else {
-            return;
-        };
-        let result = match button {
-            Button::Accept => core.respond_to_offer(&id, true),
-            Button::Decline => core.respond_to_offer(&id, false),
-            Button::Undo => core.undo_decline(&id),
-            Button::KeepBoth => core.resolve_conflict(&id, false),
-            Button::Replace => core.resolve_conflict(&id, true),
-        };
-        // Answered in the app first, or the sender gave up: the window says what is left.
-        if let Err(err) = result {
-            log::info!("offer from a notification: {err}");
-            crate::show_main(&handle);
+            }
+            (Some(Tap::Resend(id)), Some(core)) => {
+                let (core, handle) = (core.clone(), handle.clone());
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = core.resend_missed(&id).await {
+                        // Files gone, say: the app's History row says so and offers a fix.
+                        log::info!("send again from a notification: {err}");
+                        show_details(&handle, &id);
+                    }
+                });
+            }
+            (Some(Tap::Show(id)), Some(core)) => {
+                let row = core.history().into_iter().find(|row| row.id == id);
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let shown = match row.and_then(|row| row.saved_to) {
+                        Some(path) => crate::reveal_in_folder(handle.clone(), path).await,
+                        None => Err(waft_core::CoreError::NotFound {
+                            what: "saved file".into(),
+                        }),
+                    };
+                    if let Err(err) = shown {
+                        log::info!("show from a notification: {err}");
+                        show_details(&handle, &id);
+                    }
+                });
+            }
+            (Some(Tap::Details(id) | Tap::Resend(id) | Tap::Show(id)), _) => {
+                show_details(&handle, &id);
+            }
+            // A plain tap, or a button from before the core started: the window has the answer.
+            (None | Some(Tap::Answer(..)), _) => crate::show_main(&handle),
         }
     });
     if let Err(err) = result {
@@ -77,12 +103,23 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>
     }
 }
 
-/// The buttons of `note`'s notification and the transfer they answer. Each
-/// names it in its own action id: Android's plugin reports a tapped button
-/// without its notification.
+/// Brings the app up at `id`'s History row.
+fn show_details(app: &AppHandle, id: &TransferId) {
+    crate::external::offer_link(Some(app), format!("waft://history#{}", id.0));
+    crate::show_main(app);
+}
+
+/// The buttons of `note`'s notification and the transfer it is filed under.
+/// Each names what it answers in its own action id: Android's plugin reports a
+/// tapped button without its notification. [`tap_of`] reads them back.
 fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
+    let answer = |action: &str, id: &TransferId, question: &QuestionId, title| {
+        Action::builder(format!("{action}:{}:{}", question.0, id.0), title)
+    };
     let button =
         |action: &str, id: &TransferId, title| Action::builder(format!("{action}:{}", id.0), title);
+    let details = |id| button("details", id, notification_text::history_row()).build();
+    let resend = |id| button("resend", id, notification_text::send_again()).build();
     Some(match note {
         // A tap opens the app instead: accepting lets the folder's later sends
         // in unasked, which the offer's sheet explains.
@@ -90,38 +127,52 @@ fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
             drop_folder: Some(_),
             ..
         } => return None,
-        Notification::IncomingOffer { id, instead_of, .. } => {
-            let (accept, decline) = notification_text::offer_actions(instead_of.is_some());
-            let decline = button("decline", id, decline).destructive(true);
-            (
-                id,
-                vec![button("accept", id, accept).build(), decline.build()],
-            )
-        }
-        Notification::OfferDeclined { id } => (
+        Notification::IncomingOffer {
             id,
-            vec![button("undo", id, notification_text::undo()).build()],
-        ),
-        Notification::ReceiveConflict { id, .. } => {
+            question,
+            instead_of,
+            ..
+        } => {
+            let (accept, decline) = notification_text::offer_actions(instead_of.is_some());
+            let accept = answer("accept", id, question, accept);
+            let decline = answer("decline", id, question, decline).destructive(true);
+            (id, vec![accept.build(), decline.build()])
+        }
+        Notification::OfferDeclined { id, question } => {
+            let undo = answer("undo", id, question, notification_text::undo());
+            (id, vec![undo.build()])
+        }
+        Notification::ReceiveConflict { id, question, .. } => {
             let (keep_both, replace) = notification_text::conflict_actions();
+            let keep_both = answer("keepBoth", id, question, keep_both);
             // Writes over files, so not from a locked screen (iOS; on Android
             // every button opens the app, which asks to unlock first). Not
             // also destructive: the plugin's iOS options would drop the unlock.
-            let replace = button("replace", id, replace).requires_authentication(true);
-            (
-                id,
-                vec![button("keepBoth", id, keep_both).build(), replace.build()],
-            )
+            let replace = answer("replace", id, question, replace).requires_authentication(true);
+            (id, vec![keep_both.build(), replace.build()])
+        }
+        Notification::Received {
+            id, alert, saved, ..
+        } => {
+            let mut actions = vec![details(id)];
+            if *saved {
+                let show = button("show", id, notification_text::show_saved());
+                actions.insert(0, show.build());
+            }
+            (alert, actions)
         }
         Notification::TransferFailed {
-            resend: Some(id), ..
+            id, resend: again, ..
         }
         | Notification::SendEnded {
-            id, resend: true, ..
-        } => (
-            id,
-            vec![button("resend", id, notification_text::send_again()).build()],
-        ),
+            id, resend: again, ..
+        } => {
+            let mut actions = vec![details(id)];
+            if *again {
+                actions.insert(0, resend(id));
+            }
+            (id, actions)
+        }
         _ => return None,
     })
 }
@@ -176,13 +227,14 @@ impl ActionSlots {
             self.types.push(None);
             return self.types.len() - 1;
         }
-        // A failed send's slot first: nothing closes those, so they pile up.
-        let resend = |t: &Option<(TransferId, ActionType)>| {
+        // A finished transfer's slot first: nothing closes those, so they pile up.
+        let finished = |t: &Option<(TransferId, ActionType)>| {
             t.as_ref().is_some_and(|(_, t)| {
-                (t.actions().first()).is_some_and(|a| a.id().starts_with("resend:"))
+                (t.actions().first())
+                    .is_some_and(|a| !matches!(tap_of(a.id()), Some(Tap::Answer(..)) | None))
             })
         };
-        if let Some(slot) = self.types.iter().position(resend) {
+        if let Some(slot) = self.types.iter().position(finished) {
             return slot;
         }
         // shortcut: past 16 offers shown at once, the slot taken loses its
@@ -201,8 +253,8 @@ impl ActionSlots {
     }
 }
 
-/// One notification per offer, and so per receive: declining or undoing, or
-/// its name question, replaces it in place. Never 1 to 3, the ids of Waft's
+/// One notification per transfer: declining or undoing its offer, its name
+/// question or its end replaces it in place. Never 1 to 3, the ids of Waft's
 /// own Android notifications, nor `i32::MIN`, which has no positive twin.
 fn notification_id(key: &str) -> i32 {
     match key
@@ -218,27 +270,25 @@ fn pair_notification_id(id: &PairRequestId) -> i32 {
     notification_id(&format!("pair:{}", id.0))
 }
 
-#[derive(Debug, PartialEq)]
-enum Button {
-    Accept,
-    Decline,
-    Undo,
-    KeepBoth,
-    Replace,
-}
-
-/// The offer a button answers, and how.
-fn offer_answer(action_id: &str) -> Option<(TransferId, Button)> {
-    let (action, id) = action_id.split_once(':')?;
-    let button = match action {
-        "accept" => Button::Accept,
-        "decline" => Button::Decline,
-        "undo" => Button::Undo,
-        "keepBoth" => Button::KeepBoth,
-        "replace" => Button::Replace,
+/// What `action_id` asks for. `None` for a plain tap, and for a button an
+/// older version showed, which named no question.
+fn tap_of(action_id: &str) -> Option<Tap> {
+    let (action, rest) = action_id.split_once(':')?;
+    let id = || TransferId(rest.to_owned());
+    let answer = match action {
+        "resend" => return Some(Tap::Resend(id())),
+        "show" => return Some(Tap::Show(id())),
+        "details" => return Some(Tap::Details(id())),
+        "accept" => QuestionAnswer::Accept,
+        "decline" => QuestionAnswer::Decline,
+        "undo" => QuestionAnswer::Undo,
+        "keepBoth" => QuestionAnswer::KeepBoth,
+        "replace" => QuestionAnswer::Replace,
         _ => return None,
     };
-    Some((TransferId(id.to_owned()), button))
+    let (question, id) = rest.split_once(':')?;
+    let (id, question) = (TransferId(id.to_owned()), QuestionId(question.to_owned()));
+    Some(Tap::Answer(id, question, answer))
 }
 
 fn run_jobs(app: AppHandle, jobs: mpsc::Receiver<Notification>) {
@@ -275,7 +325,7 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         // Every Android button opens the app, whose sheet offers Undo; shown
         // here too, it would race the app coming up and stay behind.
         #[cfg(target_os = "android")]
-        Notification::OfferDeclined { id } => {
+        Notification::OfferDeclined { id, .. } => {
             slots.free(id);
             let _ = notifications.remove_active(vec![notification_id(&id.0)]);
             return;
@@ -286,17 +336,6 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         }
         _ => {}
     }
-    // The user is looking at the app; the UI already shows it.
-    #[cfg(mobile)]
-    let focused = mobile::is_foreground();
-    #[cfg(desktop)]
-    let focused = app
-        .get_webview_window("main")
-        .and_then(|w| Some(w.is_visible().ok()? && w.is_focused().ok()?))
-        .unwrap_or(false);
-    if focused {
-        return;
-    }
     let (title, body) = notification_text::text(&note);
     let mut builder = notifications.builder().title(title).body(body);
     #[cfg(target_os = "android")]
@@ -305,11 +344,11 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
     }
     match &note {
         Notification::IncomingOffer { id, .. }
-        | Notification::OfferDeclined { id }
+        | Notification::OfferDeclined { id, .. }
+        | Notification::Received { alert: id, .. }
+        | Notification::Sent { alert: id, .. }
         | Notification::SendEnded { id, .. }
-        | Notification::TransferFailed {
-            resend: Some(id), ..
-        } => {
+        | Notification::TransferFailed { id, .. } => {
             builder = builder.id(notification_id(&id.0));
         }
         // A swipe can't lose it: the receive waits on it.
@@ -329,40 +368,106 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
         eprintln!("waft: notification failed: {err}");
     }
     #[cfg(target_os = "android")]
-    mobile::show_titles_when_locked();
+    crate::android::show_titles_when_locked();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_notification_button_names_its_offer() {
+    /// What each of `note`'s buttons asks for, read back from its id alone.
+    fn taps(note: &Notification) -> Vec<Tap> {
+        let (_, actions) = buttons(note).unwrap();
         // Android reports a button with `notification: null`.
-        let done: tauri_plugin_notification::ActionPerformed =
+        let done = |a: &Action| -> tauri_plugin_notification::ActionPerformed {
             serde_json::from_value(serde_json::json!({
-                "actionId": "accept:t1",
+                "actionId": a.id(),
                 "inputValue": null,
                 "notification": null,
             }))
-            .unwrap();
-        let t1 = TransferId("t1".into());
+            .unwrap()
+        };
+        (actions.iter())
+            .map(|a| tap_of(done(a).action_id()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn every_button_names_its_transfer_and_question() {
+        let t = |id: &str| TransferId(id.into());
+        let q = |id: &str| QuestionId(id.into());
+        let content = || waft_core::ContentSummary {
+            kind: waft_core::ContentKind::File,
+            count: 1,
+            size: 1,
+            names: vec![],
+        };
+        let offer = |id, question, drop_folder| Notification::IncomingOffer {
+            id,
+            question,
+            from: waft_core::TransferPeer::Stranger { name: None },
+            content: content(),
+            instead_of: None,
+            drop_folder,
+        };
+        // Two offers at once: each button reaches its own.
+        for (id, question) in [("t1", "q1"), ("t2", "q2")] {
+            assert_eq!(
+                taps(&offer(t(id), q(question), None)),
+                [QuestionAnswer::Accept, QuestionAnswer::Decline].map(|answer| Tap::Answer(
+                    t(id),
+                    q(question),
+                    answer
+                ))
+            );
+        }
+        assert!(buttons(&offer(t("t1"), q("q1"), Some("Scans".into()))).is_none());
+        let declined = Notification::OfferDeclined {
+            id: t("t1"),
+            question: q("q1"),
+        };
+        let undo = Tap::Answer(t("t1"), q("q1"), QuestionAnswer::Undo);
+        assert_eq!(taps(&declined), [undo]);
+        let conflict = Notification::ReceiveConflict {
+            id: t("t1"),
+            question: q("q3"),
+            from: None,
+            content: content(),
+            names: vec!["a".into()],
+        };
         assert_eq!(
-            offer_answer(done.action_id()),
-            Some((t1.clone(), Button::Accept))
+            taps(&conflict),
+            [QuestionAnswer::KeepBoth, QuestionAnswer::Replace].map(|answer| Tap::Answer(
+                t("t1"),
+                q("q3"),
+                answer
+            ))
         );
-        assert_eq!(
-            offer_answer("decline:t1"),
-            Some((t1.clone(), Button::Decline))
-        );
-        assert_eq!(offer_answer("undo:t1"), Some((t1.clone(), Button::Undo)));
-        assert_eq!(
-            offer_answer("keepBoth:t1"),
-            Some((t1.clone(), Button::KeepBoth))
-        );
-        assert_eq!(offer_answer("replace:t1"), Some((t1, Button::Replace)));
-        assert_eq!(offer_answer("tap"), None);
-        assert_eq!(offer_answer("dismiss:t1"), None);
+        let received = |saved| Notification::Received {
+            id: t("new"),
+            alert: t("first"),
+            saved,
+            from: None,
+            content: content(),
+            already_here: false,
+        };
+        let both = [Tap::Show(t("new")), Tap::Details(t("new"))];
+        assert_eq!(taps(&received(true)), both);
+        assert_eq!(taps(&received(false)), [Tap::Details(t("new"))]);
+        assert_eq!(buttons(&received(true)).unwrap().0, &t("first"));
+        let failed = |resend| Notification::TransferFailed {
+            id: t("t1"),
+            error: None,
+            peer: None,
+            resend,
+        };
+        let again = [Tap::Resend(t("t1")), Tap::Details(t("t1"))];
+        assert_eq!(taps(&failed(true)), again);
+        assert_eq!(taps(&failed(false)), [Tap::Details(t("t1"))]);
+        // An older version's button named no question, so it answers none.
+        for old in ["accept:t1", "replace:t1", "tap", "dismiss:t1"] {
+            assert_eq!(tap_of(old), None);
+        }
     }
 
     #[test]
@@ -382,7 +487,7 @@ mod tests {
         slots.free(&TransferId("a".into()));
         assert_eq!(take(&mut slots, "c"), a);
         assert_eq!(take(&mut slots, "b"), b);
-        // Full: a failed send's slot goes before any offer's.
+        // Full: a finished transfer's slot goes before any offer's.
         for n in 2..ACTION_SLOTS {
             take(&mut slots, &n.to_string());
         }

@@ -15,11 +15,13 @@ function what(form: 'kind' | 'aKind', content: ContentSummary) {
 
 /**
  * The other side. A stranger's own name is never here, only in `label`, so it
- * can't pass for a contact's.
+ * can't pass for a contact's. An empty name is private wording's: it says only
+ * how well they are known.
  */
 function who(peer: TransferPeer, place: 'start' | 'inside') {
-	if (peer.kind !== 'stranger') return peer.name
-	return t(`notify.${peer.name ? 'stranger' : 'nearby'}.${place}`)
+	if (peer.kind !== 'stranger')
+		return peer.name || t(`notify.private.${peer.kind}.${place}`)
+	return t(`notify.${peer.name === null ? 'nearby' : 'stranger'}.${place}`)
 }
 
 /** "Pixel 8 (not in your contacts)", for a stranger that gave a name. */
@@ -63,9 +65,11 @@ export function notificationText(note: Notification) {
 	switch (note.key) {
 		case 'incomingOffer': {
 			const { from, content } = note
-			if (note.insteadOf)
+			if (note.insteadOf !== null)
 				return {
-					title: t('incomingRequest.insteadOf', { device: note.insteadOf }),
+					title: t('incomingRequest.insteadOf', {
+						device: note.insteadOf || t('notify.private.otherDevice'),
+					}),
 					body: joined(
 						t('notify.whatFrom', {
 							what: what('kind', content),
@@ -74,14 +78,14 @@ export function notificationText(note: Notification) {
 						details(from, content)
 					),
 				}
-			if (note.dropFolder)
+			if (note.dropFolder !== null)
 				return {
 					title: t('notify.dropFolder.title', { who: who(from, 'start') }),
 					body: joined(
 						label(from),
 						t('notify.dropFolder.body', {
 							what: what('kind', content),
-							folder: note.dropFolder,
+							folder: note.dropFolder || t('notify.private.folder'),
 						})
 					),
 				}
@@ -108,16 +112,20 @@ export function notificationText(note: Notification) {
 				// The first two; the receive screen shows the rest.
 				body: joined(
 					label(from),
-					t('notify.conflict.body', {
-						names: listed(names.slice(0, 2), names.length),
-					})
+					names.every((name) => !name)
+						? t('notify.private.conflict')
+						: t('notify.conflict.body', {
+								names: listed(names.slice(0, 2), names.length),
+							})
 				),
 			}
 		}
 		case 'pairRequest':
 			return {
 				title: t('notify.pairRequest.title'),
-				body: t('notify.pairRequest.body', { name: note.name }),
+				body: note.name
+					? t('notify.pairRequest.body', { name: note.name })
+					: t('notify.private.pairRequest'),
 			}
 		case 'received': {
 			const { from, content } = note
@@ -174,7 +182,9 @@ export function notificationText(note: Notification) {
 							who: who(peer, 'inside'),
 						})
 					: t(note.resend ? 'outcome.failed' : 'notify.transferFailed.title'),
-				body: joined(label(peer), describeError(note.error)),
+				body: note.error
+					? joined(label(peer), describeError(note.error))
+					: t('notify.private.failed'),
 			}
 		}
 	}

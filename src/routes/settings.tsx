@@ -80,6 +80,17 @@ const DISCOVERABILITY_LABELS = {
 	contactsOnly: 'settingsScreen.discoverabilityContacts',
 	off: 'settingsScreen.discoverabilityOff',
 } as const
+const NOTIFY = ['all', 'attention', 'off'] as const
+const NOTIFY_LABELS = {
+	all: 'settingsScreen.notifyAll',
+	attention: 'settingsScreen.notifyAttention',
+	off: 'settingsScreen.notifyOff',
+} as const
+const NOTIFY_HINTS = {
+	all: 'settingsScreen.notifyAllHint',
+	attention: 'settingsScreen.notifyAttentionHint',
+	off: 'settingsScreen.notifyOffHint',
+} as const
 const THEME_LABELS = {
 	system: 'settingsScreen.themeSystem',
 	light: 'settingsScreen.themeLight',
@@ -482,6 +493,23 @@ export function SettingsPage() {
 		const path = await client.pickFolder().catch(() => null)
 		if (path) patch({ downloadDir: { kind: 'path', path } })
 	}
+	const notify = !settings.notifications
+		? 'off'
+		: settings.notifyAttentionOnly
+			? 'attention'
+			: 'all'
+	const setNotify = async (value: string) => {
+		// The browser shows notifications only after the user allows them.
+		if (IS_WEB && value !== 'off') await askPermission('notifications')
+		const refused =
+			IS_WEB &&
+			'Notification' in window &&
+			Notification.permission !== 'granted'
+		patch({
+			notifications: value !== 'off' && !refused,
+			notifyAttentionOnly: value === 'attention',
+		})
+	}
 	const receiving: Setting[] = [
 		// The browser saves where the Receive screen picks; desktop and Android here too.
 		...(IS_WEB
@@ -546,18 +574,27 @@ export function SettingsPage() {
 			onChange: (on) => patch({ autoAcceptFromMyDevices: on }),
 		},
 		{
-			kind: 'toggle',
+			kind: 'choice',
 			label: t('settingsScreen.notifications'),
-			on: settings.notifications,
-			onChange: async (on) => {
-				// The browser shows notifications only after the user allows them.
-				const refused =
-					on &&
-					IS_WEB &&
-					'Notification' in window &&
-					(await Notification.requestPermission()) !== 'granted'
-				patch({ notifications: on && !refused })
-			},
+			description: t(
+				// The phone apps list a refused permission below, with a way to ask.
+				IS_WEB && permissions?.notifications === 'blocked'
+					? 'settingsScreen.notificationsBlocked'
+					: NOTIFY_HINTS[notify]
+			),
+			value: notify,
+			options: NOTIFY.map((value) => ({
+				value,
+				label: t(NOTIFY_LABELS[value]),
+			})),
+			onChange: (value) => void setNotify(value),
+		},
+		{
+			kind: 'toggle',
+			label: t('settingsScreen.notifyPrivate'),
+			description: t('settingsScreen.notifyPrivateHint'),
+			on: settings.notifyPrivate,
+			onChange: (on) => patch({ notifyPrivate: on }),
 		},
 		{
 			kind: 'toggle',

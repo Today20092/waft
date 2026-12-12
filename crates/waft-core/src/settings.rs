@@ -69,6 +69,12 @@ pub struct Settings {
     pub theme: Theme,
     pub accent: Accent,
     pub notifications: bool,
+    /// With `notifications`: only questions and failures, not transfers that
+    /// went well ("Needs attention").
+    pub notify_attention_only: bool,
+    /// Notifications name no person, device, file or text, also on the lock
+    /// screen and in Android's progress.
+    pub notify_private: bool,
     /// Short sounds for a send starting, finishing or failing and an offer arriving.
     pub sounds: bool,
     /// Phone haptics for a transfer finishing and an offer arriving (Android and iOS only).
@@ -126,6 +132,8 @@ impl Default for Settings {
             theme: Theme::default(),
             accent: Accent::default(),
             notifications: true,
+            notify_attention_only: false,
+            notify_private: false,
             sounds: true,
             haptics: true,
             auto_accept_from_my_devices: true,
@@ -156,6 +164,8 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub accent: Option<Accent>,
     pub notifications: Option<bool>,
+    pub notify_attention_only: Option<bool>,
+    pub notify_private: Option<bool>,
     pub sounds: Option<bool>,
     pub haptics: Option<bool>,
     pub auto_accept_from_my_devices: Option<bool>,
@@ -292,6 +302,12 @@ impl SettingsStore {
         }
         if let Some(v) = patch.notifications {
             next.notifications = v;
+        }
+        if let Some(v) = patch.notify_attention_only {
+            next.notify_attention_only = v;
+        }
+        if let Some(v) = patch.notify_private {
+            next.notify_private = v;
         }
         if let Some(v) = patch.sounds {
             next.sounds = v;

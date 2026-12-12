@@ -20,6 +20,8 @@ const settings: Settings = {
 	theme: 'system',
 	accent: 'periwinkle',
 	notifications: true,
+	notifyAttentionOnly: false,
+	notifyPrivate: false,
 	sounds: true,
 	haptics: true,
 	autoAcceptFromMyDevices: true,
