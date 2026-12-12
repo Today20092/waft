@@ -146,3 +146,12 @@ Someone who mostly sends from their phone never sees their desktop's holding swi
 Consequences:
 
 - Any device in the group can make a desktop of the group use disk space, up to its storage limit. That is the trust My devices already have: they share contacts and blocks (ADR 0017).
+
+## Addendum: late receipts and quiet retries (2026-12-12)
+
+A receipt could arrive after the copy it proves had left the entry, and was lost: the send, back in the queue, went out a second time, or a cancelled row stayed cancelled (#591).
+
+- **A late receipt still counts:** an entry remembers the roots of held copies that ended without proof (`OutboxEntry.past_roots`, saved). The recipient's receipt for one closes the entry as delivered while it is queued, stale or held again; a copy held since is cancelled. While a hand-off or delivery runs, the receipt is told again until that ends. This replaces "the recipient gets the send twice" above for a receipt that arrives before the next delivery.
+- **After a cancel too:** the recipient's own receipt turns the cancelled row into a delivered one, without waiting for the holder's word, and is announced once. Saved cancels remember the roots for 31 days.
+- **Quiet retries:** a queued send's try that fails for any reason leaves no History row and no notification while the entry stays in the Outbox.
+- **What the rows say:** a held send names who has it and says you can close Waft; a queued one, or one still being copied, says it goes only while Waft runs here.

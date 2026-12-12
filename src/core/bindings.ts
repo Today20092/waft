@@ -735,6 +735,11 @@ export type HistoryEntry_Deserialize = {
 	 *  was kept: their `outcome` is all that is known.
 	 */
 	results?: { [key in string]: RecipientResult_Deserialize },
+	/**
+	 *  Recipients the Outbox took over, and the entry each waits in, whose
+	 *  state names the holder.
+	 */
+	queued?: ([Recipient, OutboxId])[],
 };
 
 export type HistoryEntry_Serialize = {
@@ -785,6 +790,11 @@ export type HistoryEntry_Serialize = {
 	 *  was kept: their `outcome` is all that is known.
 	 */
 	results: { [key in string]: RecipientResult_Serialize },
+	/**
+	 *  Recipients the Outbox took over, and the entry each waits in, whose
+	 *  state names the holder.
+	 */
+	queued: ([Recipient, OutboxId])[],
 };
 
 /**  What the holder settings show. */

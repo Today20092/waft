@@ -51,7 +51,7 @@ import {
 	toFace,
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
-import { OutboxTracker } from '@/lib/send-lifecycle'
+import { OutboxTracker, outboxRow } from '@/lib/send-lifecycle'
 import { cn } from '@/lib/utils'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal");
@@ -181,6 +181,15 @@ export function HistoryPage() {
 	const canResend = !!open?.sources.length
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
 	const openText = open && textOf(open)
+
+	/** What one recipient got; while it waits, where, and on whose desktop. */
+	const recipientText = (rec: HistoryRecord, key: string) => {
+		const result = rec.results[key]
+		const id = rec.queued.find(([to]) => recipientKey(to) === key)?.[1]
+		const entry = outbox?.find((e) => e.id === id)
+		if (entry) return outboxRow(entry, devices, t).status
+		return result && deliveryText(result)
+	}
 
 	const copy = (text: string) =>
 		navigator.clipboard.writeText(text).then(
@@ -393,11 +402,11 @@ export function HistoryPage() {
 														</span>
 														<span
 															className={cn(
-																'shrink-0',
+																'max-w-2/3 shrink-0 text-end',
 																toneText[outcomeTone([result])]
 															)}
 														>
-															{deliveryText(result)}
+															{recipientText(open, key)}
 														</span>
 													</li>
 												)
@@ -405,6 +414,11 @@ export function HistoryPage() {
 										})}
 									</ul>
 								</DrawerPanel>
+							)}
+							{resultsOf(open).some((r) => r.delivery === 'holderSays') && (
+								<p className="m-0 px-6 pb-4 text-muted-foreground text-sm">
+									{t('history.holderSays')}
+								</p>
 							)}
 							<DrawerFooter className="*:rounded-full">
 								{canResend && (

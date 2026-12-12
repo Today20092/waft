@@ -160,6 +160,9 @@ export function WaitingToSend() {
 		return undefined
 	}
 
+	// In no one else's hands yet, a copy under way too.
+	const here = sends.filter((s) => !['held', 'stale'].includes(s.state.kind))
+
 	if (sends.length === 0) return null
 	return (
 		<section
@@ -174,6 +177,11 @@ export function WaitingToSend() {
 			>
 				{t('history.waiting')}
 			</h2>
+			{here.length > 0 && (
+				<p className="m-0 px-1 text-muted-foreground text-xs">
+					{t('outboxScreen.waitsHere', { count: here.length })}
+				</p>
+			)}
 			{suggest && (
 				<StatusNotice tone="info" title={t('outboxScreen.suggestTitle')}>
 					<div className="flex flex-col gap-2">
@@ -254,6 +262,11 @@ export function WaitingToSend() {
 											row.status
 										)}
 									</span>
+									{row.custody && (
+										<span className="block text-muted-foreground text-xs">
+											{row.custody}
+										</span>
+									)}
 								</span>
 							</button>
 							{action && <div className="ms-auto shrink-0 pe-1">{action}</div>}
@@ -285,6 +298,7 @@ export function WaitingToSend() {
 										})}
 									</p>
 								)}
+								{openRow.custody && <p>{openRow.custody}</p>}
 								<p>{discardHint(open, openRow)}</p>
 							</div>
 							<DrawerFooter className="*:rounded-full">

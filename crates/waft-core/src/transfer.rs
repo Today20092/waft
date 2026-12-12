@@ -816,6 +816,17 @@ impl Transfers {
         }
     }
 
+    /// `id`'s History row learned more after it ended: its screen shows it too.
+    pub(crate) fn results_changed(&self, id: &TransferId) {
+        let mut statuses = lock(&self.statuses);
+        if let Some(row) = self.history.get(id)
+            && let Some(status) = statuses.iter_mut().find(|t| t.id == *id)
+        {
+            status.results = row.results;
+            self.events.emit(CoreEvent::Transfers(statuses.clone()));
+        }
+    }
+
     fn change(&self, id: &TransferId, change: TransferChange) {
         self.emit(TransferEvent {
             id: id.clone(),
@@ -1225,10 +1236,12 @@ impl Inner {
                             Ok(End::Queued(queued))
                         }
                         // The Outbox keeps it and says so; a row saying it
-                        // failed would be wrong (#466).
-                        Err(End::Unreachable(error)) if unreachable == IfUnreachable::Retry => {
+                        // failed would be wrong (#466, #591).
+                        Err(end @ (End::Unreachable(_) | End::Failed(_) | End::Partial(..)))
+                            if unreachable == IfUnreachable::Retry =>
+                        {
                             inner.history.forget(task_id);
-                            Err(End::Unreachable(error))
+                            Err(end)
                         }
                         Err(End::Unreachable(error)) if unreachable == IfUnreachable::Queue => {
                             let entry = inner

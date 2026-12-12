@@ -45,16 +45,17 @@ const row = (
 	unverified: false,
 	alreadyHere: false,
 	results: {},
+	queued: [],
 	...more,
 })
 
-const contact = (id: string, name: string) => ({
+const contact = (id: string, name: string, online = true) => ({
 	id,
 	name,
 	kind: 'person',
 	blocked: false,
 	pairedAtMs: 0,
-	online: true,
+	online,
 })
 
 /** The Send screen's place: shows what History handed it. */
@@ -129,6 +130,7 @@ describe('History rows', () => {
 
 	it('shows sends waiting to go above past days, without leaving History', async () => {
 		await showing([row('old', { kind: 'completed' })], {
+			listContacts: async () => [contact('ana', 'Ana', false)],
 			listOutbox: async () => [
 				{
 					id: 'o1',
@@ -145,6 +147,7 @@ describe('History rows', () => {
 		expect(waiting.textContent).toMatch(
 			/later\.txt.*Sends when Ana is back online/
 		)
+		expect(waiting.textContent).toMatch(/1 send waits on this device/)
 		expect(
 			waiting.compareDocumentPosition(screen.getByText('old.txt')) &
 				Node.DOCUMENT_POSITION_FOLLOWING
@@ -177,6 +180,28 @@ describe('History rows', () => {
 		expect(
 			screen.getByText('7 of 10 delivered · 2 skipped · 1 failed')
 		).toBeTruthy()
+	})
+
+	it('names the holder a recipient’s copy waits on, and whose word it is (#591)', async () => {
+		const two = row('two', { kind: 'completed' }, null, {
+			recipients: [sam, ana] as Recipient[],
+			results: {
+				'contact:sam': { delivery: 'holderSays', items: null },
+				'contact:ana': { delivery: 'held', items: null },
+			},
+			queued: [[ana, 'o1']],
+		})
+		const state = { kind: 'held', holder: 'pc', holderName: 'Lee’s PC' }
+		const entry = { id: 'o1', contact: 'ana', items: [], state }
+		await showing([two], {
+			listOutbox: async () => [entry],
+		} as unknown as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'two.txt' }))
+		const sheet = await screen.findByRole('dialog')
+		expect(sheet.textContent).toMatch(
+			/Held on Lee’s PC: delivers when Ana is online/
+		)
+		expect(sheet.textContent).toMatch(/hasn’t confirmed it/)
 	})
 
 	it("sends again to the core's default, named on the row", async () => {

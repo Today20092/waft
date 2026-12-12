@@ -228,6 +228,13 @@ const waitingSample: OutboxEntry[] = [
 			copies: [{ holder: 'Laptop', holderName: 'Laptop' }],
 		},
 	},
+	waitingSend('lease', 'Omar', {
+		kind: 'held',
+		holder: 'sam-pc',
+		holderName: 'Sam’s PC',
+		root: '',
+		copies: [],
+	}),
 	waitingSend('invoice', 'Omar', { kind: 'stale' }),
 	waitingSend('trip', 'Lina', { kind: 'stale' }, { filesGone: true }),
 	waitingSend('beside', 'Omar', { kind: 'queued' }, { alongside: 't1' }),
@@ -317,19 +324,25 @@ const outcomesClient = () => {
 			unverified: false,
 			alreadyHere: false,
 			results,
+			queued: results['contact:Mum']
+				? [[{ kind: 'contact', id: 'Mum' }, heldSend.id]]
+				: [],
 		}
 	}
 	const all = (delivery: Delivery) => ({ delivery, items: null })
 	return {
 		...receivingClient(linkReceive()),
 		listTransfers: async () => [],
+		listContacts: async () => heldDevices,
+		listOutbox: async () => [heldSend],
 		listHistory: async () => [
 			send('Invoice', { 'contact:sara': all('delivered') }),
 			send('Menu', {
 				'contact:sara': all('delivered'),
 				'contact:omar': all('queued'),
-				'contact:mum': all('held'),
+				'contact:Mum': all('held'),
 			}),
+			send('Lease', { 'contact:sara': all('holderSays') }),
 			send(
 				'Photos',
 				{
@@ -953,7 +966,8 @@ export const flows: Flow[] = [
 								{
 									contact: mum,
 									value: 0,
-									status: 'Held on Office PC: delivers when Mum is online',
+									status: 'Held on Sam’s PC: delivers when Mum is online',
+									hint: 'You can close Waft. Sam’s PC has it.',
 									stage: 'held',
 								},
 								{

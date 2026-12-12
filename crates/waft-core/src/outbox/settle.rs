@@ -40,6 +40,9 @@ pub(crate) enum Settle {
         delivered: Option<OutboxId>,
         unverified: bool,
     },
+    /// The recipient's receipt for a copy that had ended unproven: this entry,
+    /// queued or held again since, has arrived.
+    Arrived(OutboxId),
     /// `holder`'s copy ended: the entry it keeps closes, or waits here again
     /// with `requeue`'s note, or only leaves that holder.
     Close {
@@ -123,6 +126,16 @@ pub(crate) fn decide(word: &Word, known: Known) -> (bool, Settle) {
             OutboxState::Queued | OutboxState::Delivering { .. } | OutboxState::Copying { .. }
         )
     });
+    if !held
+        && verify
+        && let Some(e) = ours().find(|e| e.past_roots.iter().any(|r| r == root))
+        && matches!(
+            e.state,
+            OutboxState::Queued | OutboxState::Stale | OutboxState::Held { .. }
+        )
+    {
+        return (verify, Settle::Arrived(e.id.clone()));
+    }
     if !held && handing_over {
         return (verify, Settle::Later);
     }
@@ -192,6 +205,7 @@ mod tests {
             alongside: None,
             wake: WakeStage::None,
             files_gone: false,
+            past_roots: Vec::new(),
         }
     }
 
@@ -404,6 +418,38 @@ mod tests {
                 assert_eq!(s, Settle::Later, "{:?}", entries[0].state);
             }
         }
+    }
+
+    #[test]
+    fn a_receipt_for_an_ended_copy_settles_the_entry_that_waits_again() {
+        let receipt = signed();
+        let decide = |state, receipt| {
+            let mut entries = [entry(&to(), state)];
+            entries[0].past_roots = vec![ROOT.into()];
+            decide_for(
+                &entries,
+                &to(),
+                HeldOutcome::Delivered,
+                receipt,
+                None,
+                false,
+            )
+            .1
+        };
+        let other = OutboxState::Held {
+            holder: ContactId(HOLDER.into()),
+            holder_name: String::new(),
+            root: "new".into(),
+            copies: Vec::new(),
+        };
+        for state in [OutboxState::Queued, OutboxState::Stale, other] {
+            let arrived = Settle::Arrived(OutboxId("e".into()));
+            assert_eq!(decide(state, Some(&receipt)), arrived);
+        }
+        // A copy or delivery under way says first how it ended, and a word
+        // without proof closes nothing.
+        assert_eq!(decide(copying(), Some(&receipt)), Settle::Later);
+        assert_eq!(decide(OutboxState::Queued, None), Settle::Later);
     }
 
     #[test]

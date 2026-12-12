@@ -12,7 +12,7 @@ import type {
 } from '@/core'
 import type { t } from '@/i18n'
 import { percent } from '@/lib/format'
-import { reachOf } from '@/lib/people'
+import { devicesOfPerson, reachOf } from '@/lib/people'
 import { IS_MOBILE } from './platform'
 
 type Translate = typeof t
@@ -86,6 +86,9 @@ export interface OutboxRow {
 	progress?: number
 	/** A holder keeps it: settled. */
 	held: boolean
+	/** Who has a held send, so whether Waft can be closed, when `status`
+	 * doesn't say it. */
+	custody?: string
 	/** Its contact is being woken: the status shimmers. */
 	shimmer: boolean
 	/** Its files were moved or deleted: only Discard helps. */
@@ -120,6 +123,7 @@ export function outboxRow(
 		progress:
 			state.kind === 'copying' ? percent(state.done, state.total) : undefined,
 		held: state.kind === 'held',
+		custody: heldCustody(entry, contacts, t),
 		shimmer: entry.wake === 'waking' && state.kind === 'queued',
 		filesGone,
 		canKeep: state.kind === 'stale' && !filesGone,
@@ -144,6 +148,12 @@ export function outboxRow(
 	if (state.kind === 'stale')
 		return { ...row, status: t('outboxScreen.stale'), tone: 'warning' }
 	if (entry.note) return { ...row, status: entry.note, tone: 'warning' }
+	// Tried, or about to be: not waiting for them to come back.
+	if (
+		entry.wake === 'none' &&
+		devicesOfPerson(contacts, entry.contact).some((d) => d.online)
+	)
+		return { ...row, status: t('outboxScreen.retrying', { name }) }
 	return {
 		...row,
 		status: waitingStatus(entry.wake, name, reach, device?.deviceKind, t),
@@ -231,6 +241,25 @@ export function heldStatus(
 	return other
 		? t('outboxScreen.heldTwice', { holder, other, name })
 		: t('outboxScreen.held', { holder, name })
+}
+
+/** "You can close Waft. Sam’s PC has it.": only once a holder has the copy. */
+function heldCustody(
+	{ state, note }: OutboxEntry,
+	contacts: Contact[],
+	t: Translate
+): string | undefined {
+	if (state.kind !== 'held') return undefined
+	const mine = contacts.some(
+		(c) => c.id === state.holder && c.kind === 'myDevice'
+	)
+	// Its status says so already: "Held on Office PC · you can close Waft".
+	if (mine && !note) return undefined
+	const holder = state.holderName
+	const other = state.copies?.[0]?.holderName
+	return other
+		? t('handOver.custodyTwice', { holder, other })
+		: t('handOver.custody', { holder })
 }
 
 /**

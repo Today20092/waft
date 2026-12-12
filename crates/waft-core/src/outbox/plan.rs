@@ -387,6 +387,7 @@ mod tests {
             alongside: None,
             wake: WakeStage::None,
             files_gone: false,
+            past_roots: Vec::new(),
         }
     }
 

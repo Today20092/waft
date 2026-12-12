@@ -504,7 +504,13 @@ export function SendPage() {
 						stage: 'asking',
 					}
 				if (row?.held)
-					return { contact, value: 0, status: row.status, stage: 'held' }
+					return {
+						contact,
+						value: 0,
+						status: row.status,
+						hint: row.custody,
+						stage: 'held',
+					}
 				if (row?.handTo) handTo({ kind: 'queued', id })
 				if (row?.turnOn)
 					handable.push({ send: { kind: 'queued', id }, name: contact.name })
@@ -704,10 +710,8 @@ export function SendPage() {
 			'held',
 		]
 		const done = rows.every((r) => settled.includes(r.stage))
-		// Settled, but still on its way: it isn't "Sent" yet.
-		const waiting = rows.some(
-			(r) => r.stage === 'offline' || r.stage === 'held'
-		)
+		// Settled, but waiting on this device: a held one has left it.
+		const waiting = rows.filter((r) => r.stage === 'offline').length
 		// The first failure, for "Report this" once every row has settled.
 		// A dead request link is no fault to report.
 		const failure = attempts
@@ -824,12 +828,16 @@ export function SendPage() {
 					<BrowserLinkNotes
 						direction="upload"
 						link={request}
-						active={!done || waiting}
+						active={!done || waiting > 0}
 					/>
 				) : (
-					(!done || waiting) && (
+					(!done || waiting > 0) && (
 						<p className="text-center text-muted-foreground text-xs">
-							{t(IS_WEB ? 'browserLink.keepOpen' : 'sendScreen.keepsGoing')}
+							{IS_WEB
+								? t('browserLink.keepOpen')
+								: waiting
+									? t('outboxScreen.waitsHere', { count: waiting })
+									: t('sendScreen.keepsGoing')}
 						</p>
 					)
 				)}
