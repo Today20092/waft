@@ -12,7 +12,7 @@ use crate::nearby::is_localsend;
 use crate::outbox::{OutboxEntry, OutboxId, OutboxState};
 use crate::platform::{SendAction, Storage, load_json, lock, save_json};
 use crate::transfer::delivery::SentDelivery;
-use crate::transfer::retry::{Attempt, Left};
+use crate::transfer::retry::{Attempt, Claimed, Left};
 use crate::transfer::{
     Delivery, Direction, ItemSummary, Recipient, RecipientResult, RecipientState, Retries, Route,
     SendItem, TransferChange, TransferEvent, TransferId, TransferOutcome, recipient_key, result,
@@ -470,7 +470,7 @@ impl History {
         &self,
         id: &TransferId,
         to: Option<&[Recipient]>,
-    ) -> Result<(HistoryEntry, Vec<(Recipient, Option<Left>)>)> {
+    ) -> Result<(HistoryEntry, Claimed)> {
         let mut entries = lock(&self.entries);
         let row = origin_of(&entries, id).ok_or_else(|| CoreError::not_found("history entry"))?;
         let row = &mut entries[row];

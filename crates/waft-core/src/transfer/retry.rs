@@ -53,6 +53,9 @@ pub(crate) struct Left {
     pub root: String,
 }
 
+/// Who an attempt was started for, and the items it is for where not all.
+pub(crate) type Claimed = Vec<(Recipient, Option<Left>)>;
+
 /// One more attempt for one recipient. What it set out from is kept, so its
 /// end, and a later word on that, never loses what had arrived before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
