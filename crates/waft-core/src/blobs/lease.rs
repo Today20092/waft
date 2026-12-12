@@ -16,6 +16,7 @@ use n0_future::StreamExt;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::platform::lock;
+use crate::transfer::kept::KEEP_MOST;
 
 /// Every live lease, per hash.
 #[derive(Clone, Default)]
@@ -306,11 +307,41 @@ impl Partial {
     }
 }
 
-/// Drops partial downloads nobody resumed within a week. `false`: the store
-/// is closed.
+/// Drops partial downloads nobody resumed within a week, and the oldest past
+/// [`KEEP_MOST`]. A receive under way holds its data itself. `false`: the
+/// store is closed.
 pub(super) async fn sweep_partials(blobs: &Blobs) -> bool {
+    let tags = &blobs.tags();
+    let Ok(list) = tags.list_prefix(PARTIAL_TAG).await else {
+        return false;
+    };
+    let names: Vec<_> = list
+        .filter_map(|info| info.ok())
+        .map(|info| String::from_utf8_lossy(info.name.as_ref()).into_owned())
+        .collect()
+        .await;
+    // Unreadable names are ours too (the prefix says so): they go as the oldest.
+    let mut names: Vec<_> = names
+        .into_iter()
+        .map(|name| (started(&name).unwrap_or(0), name))
+        .collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
     let cutoff = now_ms().saturating_sub(PARTIAL_KEEP_MS);
-    drop_partials(blobs, |started, _| started < cutoff).await
+    for (i, (started, name)) in names.iter().enumerate() {
+        if i >= KEEP_MOST || *started < cutoff {
+            let _ = tags.delete(name).await;
+        }
+    }
+    true
+}
+
+/// When the download a partial's tag names began.
+fn started(name: &str) -> Option<u64> {
+    let (a, b) = name.strip_prefix(PARTIAL_TAG)?.split_once('-')?;
+    match (a.parse::<Hash>(), b.parse()) {
+        (Ok(_), Ok(ms)) => Some(ms),
+        _ => b.parse::<Hash>().ok().and(a.parse().ok()),
+    }
 }
 
 /// The partial downloads kept, by content.
@@ -323,33 +354,6 @@ pub(super) async fn partials(blobs: &Blobs) -> Vec<HashAndFormat> {
         .map(|info| info.hash_and_format())
         .collect()
         .await
-}
-
-/// Deletes partial-download tags for which `drop(started_ms, root)` holds.
-async fn drop_partials(blobs: &Blobs, drop: impl Fn(u64, Hash) -> bool) -> bool {
-    let tags = &blobs.tags();
-    let Ok(list) = tags.list_prefix(PARTIAL_TAG).await else {
-        return false;
-    };
-    let names: Vec<_> = list
-        .filter_map(|info| info.ok())
-        .map(|info| String::from_utf8_lossy(info.name.as_ref()).into_owned())
-        .collect()
-        .await;
-    for name in names {
-        let parsed = name
-            .strip_prefix(PARTIAL_TAG)
-            .and_then(|rest| rest.split_once('-'))
-            .and_then(|(a, b)| match (a.parse(), b.parse()) {
-                (Ok(root), Ok(ms)) => Some((ms, root)),
-                _ => Some((a.parse().ok()?, b.parse().ok()?)),
-            });
-        // Unreadable names are ours too (the prefix says so): drop them.
-        if parsed.is_none_or(|(ms, root)| drop(ms, root)) {
-            let _ = tags.delete(&name).await;
-        }
-    }
-    true
 }
 
 #[cfg(test)]
@@ -533,8 +537,18 @@ mod tests {
         let roots: Vec<Hash> = partials(&store).await.iter().map(|c| c.hash).collect();
         assert_eq!(roots.len(), 2);
         assert!(roots.contains(&root) && roots.contains(&other));
-        drop_partials(&store, |_, r| r == other).await;
         fresh.release().await;
-        assert!(partials(&store).await.is_empty());
+        assert_eq!(partials(&store).await.len(), 1);
+        // Cut-off downloads are bounded in number too: the newest stay.
+        for i in 0..KEEP_MOST as u64 + 5 {
+            let root = Hash::new(i.to_le_bytes());
+            let name = format!("{PARTIAL_TAG}{root}-{:020}", now_ms() + 1 + i);
+            tags.set(name, HashAndFormat::hash_seq(root)).await.unwrap();
+        }
+        sweep_partials(&store).await;
+        let left: Vec<Hash> = partials(&store).await.iter().map(|c| c.hash).collect();
+        assert_eq!(left.len(), KEEP_MOST);
+        assert!(!left.contains(&Hash::new(4u64.to_le_bytes())));
+        assert!(left.contains(&Hash::new(5u64.to_le_bytes())));
     }
 }

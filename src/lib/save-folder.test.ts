@@ -34,6 +34,9 @@ function fakeFolder() {
 			return folder.permission
 		},
 		gone: false,
+		/** Writing is refused, and `there` was in the folder before. */
+		full: false,
+		there: [] as string[],
 		keys: () => ({
 			next: async () => {
 				if (folder.gone) throw new DOMException('', 'NotFoundError')
@@ -59,14 +62,19 @@ function fakeFolder() {
 				},
 			}
 		},
-		getFileHandle: async (name: string) => {
-			folder.written.push(name)
+		getFileHandle: async (name: string, options?: { create?: boolean }) => {
+			if (!options?.create && !folder.there.includes(name))
+				throw new DOMException('', 'NotFoundError')
+			if (options?.create) folder.written.push(name)
 			return {
-				createWritable: async () => ({
-					write: async () => {},
-					close: async () => {},
-				}),
+				createWritable: async () => {
+					if (folder.full) throw new DOMException('', 'QuotaExceededError')
+					return { write: async () => {}, close: async () => {} }
+				},
 			}
+		},
+		removeEntry: async (name: string) => {
+			folder.written = folder.written.filter((n) => n !== name)
 		},
 		queryPermission: async () => folder.permission,
 	}
@@ -104,6 +112,21 @@ test('a picked folder is still the destination after a reload', async () => {
 	expect(await page.saveFolderName()).toBe('Photos')
 	await receive(page, 'a.jpg')
 	expect(folder.written).toEqual(['a.jpg'])
+})
+
+test('a file the folder refuses to open for writing leaves no empty one', async () => {
+	const page = await load()
+	await page.chooseSaveFolder()
+	folder.full = true
+	const sink = await page.createBrowserSink()
+	await expect(sink.open('new.jpg')).rejects.toThrow()
+	expect(folder.written).toEqual([])
+
+	// One that was there already is not deleted.
+	folder.there = ['old.jpg']
+	folder.written = ['old.jpg']
+	await expect(sink.open('old.jpg')).rejects.toThrow()
+	expect(folder.written).toEqual(['old.jpg'])
 })
 
 test('a click asks again, and the receive it starts waits for the answer', async () => {

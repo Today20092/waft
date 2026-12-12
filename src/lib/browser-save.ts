@@ -239,7 +239,12 @@ function folderSink(root: FileSystemDirectoryHandle): BrowserSink {
 				return dir.getFileHandle(name, { create: true })
 			})
 			// The browser writes to a temporary copy and swaps it in on close.
-			open = { writable: await handle.createWritable(), dir, name, existed }
+			const writable = await handle.createWritable().catch(async (error) => {
+				// Refused: an empty file left behind would look received.
+				if (!existed) await dir.removeEntry(name).catch(() => {})
+				throw error
+			})
+			open = { writable, dir, name, existed }
 		},
 		write: (chunk) => current().writable.write(chunk),
 		async close() {

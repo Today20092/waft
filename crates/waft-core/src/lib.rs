@@ -152,6 +152,9 @@ pub(crate) struct Inner {
     /// Tests: the next offer's check connection closes before its answer.
     #[cfg(test)]
     close_offer_conn: std::sync::atomic::AtomicBool,
+    /// Tests run this once while an offer's list of files is being read.
+    #[cfg(test)]
+    during_check: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
@@ -218,6 +221,8 @@ impl Core {
             early_dials: Default::default(),
             #[cfg(test)]
             close_offer_conn: Default::default(),
+            #[cfg(test)]
+            during_check: Default::default(),
             reservations: Default::default(),
             history,
             node,
@@ -226,10 +231,13 @@ impl Core {
         });
         inner.held.sweep_orphans().await;
         #[cfg(not(target_family = "wasm"))]
-        if let Some(dir) = inner.download_folder() {
+        {
             // A crash leaves the part files it was writing; a day is past any live receive.
             let day = std::time::Duration::from_secs(24 * 60 * 60);
-            tokio::task::spawn_blocking(move || transfer::sweep_parts(&dir, day));
+            let dirs = inner.save_folders();
+            tokio::task::spawn_blocking(move || {
+                dirs.iter().for_each(|dir| transfer::sweep_parts(dir, day))
+            });
         }
         inner
             .node

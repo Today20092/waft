@@ -340,7 +340,8 @@ pub struct ReceivedFolder {
 }
 
 struct Open {
-    file: std::fs::File,
+    /// `None` once publishing it was tried, which closes it first.
+    file: Option<std::fs::File>,
     uri: String,
     name: String,
 }
@@ -373,18 +374,17 @@ impl ReceivedFolder {
 }
 
 /// Publishes the open file under its name, or deletes it. Returns its final URI.
-fn finish(tree: Option<&str>, open: Open, keep: bool) -> waft_core::Result<String> {
+fn finish(tree: Option<&str>, open: &mut Open, keep: bool) -> waft_core::Result<String> {
     let storage = |e: std::io::Error| CoreError::Storage {
         reason: e.to_string(),
     };
-    let Open { file, uri, name } = open;
-    if keep {
+    if let (Some(file), true) = (&open.file, keep) {
         file.sync_all().map_err(storage)?;
     }
-    drop(file);
+    open.file = None;
     let args = FinishArgs {
-        uri: &uri,
-        name: &name,
+        uri: &open.uri,
+        name: &open.name,
         tree_uri: tree,
         keep,
     };
@@ -439,7 +439,8 @@ impl waft_core::FileSink for ReceivedFolder {
         self.blocking(move |_, open| {
             use std::io::Write;
             let open = open.as_mut().ok_or_else(not_open)?;
-            open.file.write_all(&data).map_err(|e| CoreError::Storage {
+            let file = open.file.as_mut().ok_or_else(not_open)?;
+            file.write_all(&data).map_err(|e| CoreError::Storage {
                 reason: e.to_string(),
             })
         })
@@ -447,14 +448,24 @@ impl waft_core::FileSink for ReceivedFolder {
 
     fn close(&self) -> waft_core::BoxFuture<waft_core::Result<Option<String>>> {
         self.blocking(move |tree, open| {
-            let open = open.take().ok_or_else(not_open)?;
-            finish(tree.as_deref(), open, true).map(Some)
+            // Still open when it isn't published, so `keep` or `abort` finds it.
+            let file = open.as_mut().ok_or_else(not_open)?;
+            let uri = finish(tree.as_deref(), file, true)?;
+            *open = None;
+            Ok(Some(uri))
+        })
+    }
+
+    fn rename(&self, path: String) -> waft_core::BoxFuture<waft_core::Result<()>> {
+        self.blocking(move |_, open| {
+            open.as_mut().ok_or_else(not_open)?.name = path;
+            Ok(())
         })
     }
 
     fn abort(&self) -> waft_core::BoxFuture<waft_core::Result<()>> {
         self.blocking(move |tree, open| match open.take() {
-            Some(open) => finish(tree.as_deref(), open, false).map(|_| ()),
+            Some(mut open) => finish(tree.as_deref(), &mut open, false).map(|_| ()),
             None => Ok(()),
         })
     }
@@ -483,7 +494,7 @@ impl waft_core::FileSink for ReceivedFolder {
             // SAFETY: the plugin hands over a fresh descriptor nobody else closes.
             let file = unsafe { std::fs::File::from_raw_fd(fd) };
             *open = Some(Open {
-                file,
+                file: Some(file),
                 uri: uri.clone(),
                 name: path,
             });
@@ -494,10 +505,12 @@ impl waft_core::FileSink for ReceivedFolder {
     fn keep(&self) -> waft_core::BoxFuture<waft_core::Result<()>> {
         // Left unpublished (pending, or `name.part`) for the next try.
         self.blocking(move |_, open| match open.take() {
-            Some(open) => open.file.sync_all().map_err(|e| CoreError::Storage {
+            Some(Open {
+                file: Some(file), ..
+            }) => file.sync_all().map_err(|e| CoreError::Storage {
                 reason: e.to_string(),
             }),
-            None => Ok(()),
+            _ => Ok(()),
         })
     }
 
@@ -518,8 +531,8 @@ impl Drop for ReceivedFolder {
     /// A cancelled receive drops its target mid-file: delete what was written.
     fn drop(&mut self) {
         let open = self.open.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(open) = open {
-            let _ = finish(self.tree.as_deref(), open, false);
+        if let Some(mut open) = open {
+            let _ = finish(self.tree.as_deref(), &mut open, false);
         }
     }
 }

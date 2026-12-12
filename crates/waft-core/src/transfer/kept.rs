@@ -19,6 +19,8 @@ use crate::seal::{ContentKey, Decryptor};
 
 const KEY: &str = "kept-receives";
 const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// The most cut-off receives kept; past it the oldest go (#594).
+pub(crate) const KEEP_MOST: usize = 32;
 
 /// One cut-off receive.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,12 +115,22 @@ impl KeptReceives {
         self.save(&all);
     }
 
-    /// Takes out the receives untouched for a week, whose parts can go.
+    /// Takes out the receives untouched for a week, and the oldest past
+    /// [`KEEP_MOST`], whose parts can go. One still running stays.
     pub(crate) fn take_old(&self) -> Vec<Kept> {
         let cutoff = now_ms().saturating_sub(KEEP_MS);
+        let live = lock(&self.live);
         let mut all = lock(&self.all);
-        let (old, fresh) = all.drain(..).partition(|k| k.touched < cutoff);
-        *all = fresh;
+        // `put` adds at the end, so the last ones are the newest.
+        let extra = all.len().saturating_sub(KEEP_MOST);
+        let (old, fresh): (Vec<_>, Vec<_>) = all.drain(..).enumerate().partition(|(i, k)| {
+            let running = live
+                .iter()
+                .any(|(root, folder)| k.is(root, folder.as_deref()));
+            !running && (k.touched < cutoff || *i < extra)
+        });
+        let old: Vec<_> = old.into_iter().map(|(_, k)| k).collect();
+        *all = fresh.into_iter().map(|(_, k)| k).collect();
         if !old.is_empty() {
             self.save(&all);
         }
@@ -381,6 +393,16 @@ impl<'a> StreamedReceive<'a> {
         Ok(())
     }
 
+    /// Publishes the open file, file `index`, as `name` instead of the name it
+    /// was opened under, which something took meanwhile.
+    pub(crate) async fn rename(&mut self, index: usize, name: String) -> Result<()> {
+        self.out.rename(name.clone()).await?;
+        if let Some(k) = self.keeping.as_mut() {
+            k.update(|now| now.names[index] = name);
+        }
+        Ok(())
+    }
+
     /// The open file, file `index`, arrived whole, ending at blob byte `done`
     /// of the receive: publishes it. Returns what the sink's `close` gave.
     pub(crate) async fn close(&mut self, index: usize, done: u64) -> Result<Option<String>> {
@@ -396,10 +418,17 @@ impl<'a> StreamedReceive<'a> {
         }
         // Forgotten before it's published: once it is, the handle names a
         // finished file, which a sweep or a cancel must never delete.
-        if let Some(k) = self.keeping.as_mut() {
+        let part = self.keeping.as_mut().and_then(|k| {
+            let part = k.now.part.clone();
             k.update(|now| now.part = None);
-        }
-        let closed = self.out.close().await?;
+            part
+        });
+        let closed = self.out.close().await.inspect_err(|_| {
+            // Not published, so still a part: the next try publishes it.
+            if let Some(k) = self.keeping.as_mut() {
+                k.update(|now| now.part = part);
+            }
+        })?;
         if let Some(k) = self.keeping.as_mut() {
             k.update(|now| {
                 now.saved = index + 1;
@@ -421,7 +450,7 @@ impl<'a> StreamedReceive<'a> {
     /// The receive ended early. What it recorded keeps its part for the next
     /// try, unless it was `cancelled` on purpose; anything else unfinished is
     /// deleted.
-    pub(crate) async fn stop(mut self, cancelled: bool) {
+    pub(crate) async fn stop(&mut self, cancelled: bool) {
         drop(self.keeping.take());
         let kept =
             (self.claim.as_ref()).and_then(|_| self.all.find(self.root, self.folder.as_deref()));
@@ -463,6 +492,8 @@ mod tests {
         parts: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
         files: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
         open: Mutex<Option<String>>,
+        /// The next publish is refused (the folder's grant was revoked).
+        denied: std::sync::atomic::AtomicBool,
     }
 
     impl FileSink for Parts {
@@ -479,6 +510,9 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         fn close(&self) -> BoxFuture<Result<Option<String>>> {
+            if self.denied.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Box::pin(async { Err(CoreError::storage("denied")) });
+            }
             let open = lock(&self.open).take().expect("a file is open");
             let data = lock(&self.parts).remove(&open).unwrap();
             lock(&self.files).insert(open.clone(), data);
@@ -638,6 +672,50 @@ mod tests {
         rx.stop(true).await;
         assert!(lock(&out.parts).is_empty(), "a cancel keeps nothing");
         assert!(kept.find(Hash::new(b"root"), Some("tree")).is_none());
+    }
+
+    /// A whole file that couldn't be published stays a known part: the next
+    /// try publishes it, and a cancel deletes it (#594).
+    #[tokio::test]
+    async fn a_refused_publish_keeps_its_part_on_record() {
+        let data = vec![7u8; 2 * MIB];
+        for cancel in [false, true] {
+            let kept = KeptReceives::load(storage());
+            let out = Arc::new(Parts {
+                appends: true,
+                denied: true.into(),
+                ..Parts::default()
+            });
+            let mut rx = receive(&kept, &out, None);
+            feed(&mut rx, 0, &data, data.len()).await.unwrap_err();
+            rx.stop(cancel).await;
+            drop(rx);
+            assert!(lock(&out.files).is_empty(), "nothing looks saved");
+            if cancel {
+                assert!(lock(&out.parts).is_empty(), "a cancel keeps nothing");
+            } else {
+                let found = kept.find(Hash::new(b"root"), Some("tree")).unwrap();
+                assert_eq!(found.part.as_deref(), Some("big.bin"));
+                assert_eq!(carry_on(&kept, &out, None, &data).await, data);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_newest_cut_off_receives_are_kept() {
+        let kept = KeptReceives::load(storage());
+        let root = |i: usize| Hash::new(i.to_le_bytes());
+        for i in 0..KEEP_MOST + 3 {
+            kept.put(&Kept::new(root(i), None, vec!["a.bin".into()]));
+        }
+        // The very oldest is being received again now.
+        let running = kept.claim(root(0), None).unwrap();
+        let old: Vec<String> = kept.take_old().into_iter().map(|k| k.root).collect();
+        assert_eq!(old, [root(1).to_string(), root(2).to_string()]);
+        assert!(kept.find(root(0), None).is_some());
+        assert!(kept.find(root(3), None).is_some());
+        drop(running);
+        assert_eq!(kept.take_old().len(), 1, "bounded once it ended");
     }
 
     #[tokio::test]
