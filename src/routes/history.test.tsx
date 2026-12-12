@@ -1,5 +1,13 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from '@testing-library/react'
+import {
+	Link,
 	MemoryRouter,
 	Route as Path,
 	Routes,
@@ -46,6 +54,7 @@ const row = (
 	alreadyHere: false,
 	results: {},
 	queued: [],
+	needsAttention: false,
 	...more,
 })
 
@@ -60,7 +69,12 @@ const contact = (id: string, name: string, online = true) => ({
 
 /** The Send screen's place: shows what History handed it. */
 function SendProbe() {
-	return <output>{JSON.stringify(useLocation().state)}</output>
+	return (
+		<>
+			<output>{JSON.stringify(useLocation().state)}</output>
+			<Link to="/history">Back to it</Link>
+		</>
+	)
 }
 
 async function showing(
@@ -77,6 +91,7 @@ async function showing(
 		listNearby: async () => [],
 		listOutbox: async () => [],
 		listTransfers: async () => [],
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		getSettings: async () => ({}),
 		holding: async () => ({ available: false, items: [] }),
 		...shell,
@@ -345,13 +360,13 @@ describe('History rows', () => {
 		await act(async () =>
 			fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
 		)
-		expect(status('two.txt')).toMatch(/Waiting for them to come online/)
+		expect(status('two.txt')).toMatch(/Sent again/)
 		// A list from before it queued: still waiting.
 		emit([])
-		expect(status('two.txt')).toMatch(/Waiting for them to come online/)
+		expect(status('two.txt')).toMatch(/Sent again/)
 		emit([{ id: 'o1', contact: 'ana', items: [], state: { kind: 'queued' } }])
 		emit([])
-		expect(status('two.txt')).not.toMatch(/Waiting for them to come online/)
+		expect(status('two.txt')).not.toMatch(/Sent again/)
 	})
 
 	it('keeps following a live send again after its queued part leaves the Outbox', async () => {
@@ -393,5 +408,203 @@ describe('History rows', () => {
 		emit([])
 		// The live transfer to Sam hasn't ended: no second Send again yet.
 		expect(again()).toBeNull()
+	})
+})
+
+/** A transfer the core is running. */
+const running = (id: string, more: object = {}) => ({
+	id,
+	direction: 'receive',
+	items: [{ name: `${id}.mov`, size: 100 }],
+	recipients: [sam],
+	done: 25,
+	total: 100,
+	states: {},
+	results: {},
+	progress: {},
+	routes: {},
+	route: null,
+	link: null,
+	linkExpiresAtMs: null,
+	wormholeCode: null,
+	outcome: null,
+	...more,
+})
+
+/** A core whose events the test sends. */
+const liveCore = () => {
+	const listeners = new Set<(e: CoreEvent) => void>()
+	return {
+		onEvent: (l: (e: CoreEvent) => void) => {
+			listeners.add(l)
+			return () => void listeners.delete(l)
+		},
+		emit: (kind: string, data: unknown) =>
+			act(() => {
+				for (const l of listeners) l({ kind, data } as CoreEvent)
+			}),
+	}
+}
+
+const place = (name: string) => within(screen.getByRole('region', { name }))
+
+describe('History’s places (#592)', () => {
+	afterEach(cleanup)
+
+	it('shows one notice when nothing was ever sent', async () => {
+		await showing([])
+		expect(screen.getByText('Nothing sent or received yet')).toBeTruthy()
+		expect(screen.queryByRole('region')).toBeNull()
+	})
+
+	it('says so where one of the three is empty', async () => {
+		await showing([row('old', { kind: 'completed' })])
+		expect(
+			place('In progress').getByText('Nothing is being sent or received now.')
+		).toBeTruthy()
+		expect(
+			place('Needs attention').getByText('Nothing needs you.')
+		).toBeTruthy()
+		expect(place('Completed').getByText('old.txt')).toBeTruthy()
+	})
+
+	it('puts a conflict, a stuck send and a failure under Needs attention, and asks nothing again', async () => {
+		await showing(
+			[row('bad', { kind: 'failed' } as never, null, { needsAttention: true })],
+			{
+				listTransfers: async () => [running('asks'), running('moves')],
+				questions: async () => ({
+					offers: [],
+					pairRequests: [],
+					conflicts: [{ transfer: 'asks', names: ['asks.mov'] }],
+				}),
+				listOutbox: async () => [
+					{
+						id: 'o1',
+						contact: 'ana',
+						items: [{ name: 'stuck.txt', size: 1 }],
+						createdAtMs: 0,
+						state: { kind: 'stale' },
+						note: null,
+						wake: 'none',
+					},
+				],
+			} as unknown as Partial<WaftClient>
+		)
+		const needs = place('Needs attention')
+		expect(needs.getByText('asks.mov')).toBeTruthy()
+		expect(
+			needs.getByText(/Waiting for you: keep both or replace/)
+		).toBeTruthy()
+		expect(needs.getByText('stuck.txt')).toBeTruthy()
+		expect(needs.getByRole('button', { name: 'Keep trying' })).toBeTruthy()
+		expect(needs.getByText('bad.txt')).toBeTruthy()
+		expect(place('In progress').getByText('moves.mov')).toBeTruthy()
+		for (const name of ['asks.mov', 'moves.mov', 'stuck.txt', 'bad.txt'])
+			expect(screen.getAllByText(name)).toHaveLength(1)
+		// The prompt belongs to CorePrompts; History never opens one.
+		expect(screen.queryByRole('dialog')).toBeNull()
+		expect(screen.getByRole('status').textContent).toBe(
+			'1 in progress, 3 need attention'
+		)
+	})
+
+	it('moves a row to Completed through the core, and keeps the keyboard’s place', async () => {
+		const { onEvent, emit } = liveCore()
+		const bad = row('bad', { kind: 'failed' } as never, null, {
+			needsAttention: true,
+		})
+		const dismissAttention = vi.fn(async () => {})
+		await showing([bad], { onEvent, dismissAttention } as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'bad.txt' }))
+		fireEvent.click(
+			await screen.findByRole('button', { name: 'Move to Completed' })
+		)
+		expect(dismissAttention).toHaveBeenCalledExactlyOnceWith('bad')
+		emit('history', [{ ...bad, needsAttention: false }])
+		expect(place('Completed').getByText('bad.txt')).toBeTruthy()
+		await vi.waitFor(() =>
+			expect(document.activeElement?.textContent).toBe('Needs attention')
+		)
+	})
+
+	it('opens the right one of two transfers, and follows it to its end', async () => {
+		const { onEvent, emit } = liveCore()
+		const both = [running('one'), running('two')]
+		await showing([], {
+			onEvent,
+			listTransfers: async () => both,
+		} as unknown as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'one.mov, Sam' }))
+		const sheet = () => screen.getByRole('dialog').textContent
+		expect(sheet()).toMatch(/one\.mov.*From Sam · 25%/)
+		// Its record comes first, then the transfers: never shown twice.
+		const ended = row('one', { kind: 'completed' }, null, {
+			direction: 'receive',
+			items: [{ name: 'one.mov', size: 100 }],
+		})
+		emit('history', [ended])
+		expect(sheet()).toMatch(/one\.mov.*Done/)
+		const listed = () =>
+			screen
+				.getAllByText('one.mov')
+				.filter((el) => !el.closest('[role="dialog"]'))
+		expect(listed()).toHaveLength(1)
+		emit('transfers', [{ ...both[0], outcome: { kind: 'completed' } }, both[1]])
+		expect(listed()).toHaveLength(1)
+	})
+
+	it('shows the same places after leaving and coming back', async () => {
+		const gone = row('gone', { kind: 'failed' } as never, null, {
+			needsAttention: true,
+			sources: [
+				{ name: 'gone', size: 1, source: { kind: 'path', path: 'gone' } },
+			] as HistoryEntry['sources'],
+		})
+		const { onEvent, emit } = liveCore()
+		const resend = vi.fn(async () => {
+			throw new WaftError({ kind: 'filesGone' } as never)
+		})
+		await showing([gone], {
+			onEvent,
+			resend,
+			pickFiles: async () => [{ name: 'new.txt', size: 1 }],
+			listTransfers: async () => [running('moves')],
+		} as unknown as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'Send again to Sam' }))
+		await act(async () => {})
+		fireEvent.click(
+			screen.getByRole('button', { name: /Pick the files again/ })
+		)
+		await act(async () => {})
+		// On Send now: the transfer ends while History isn't there to see it.
+		expect(screen.queryByRole('region')).toBeNull()
+		emit('transfers', [running('moves', { outcome: { kind: 'completed' } })])
+		emit('history', [
+			row('moves', { kind: 'completed' }, null, { direction: 'receive' }),
+			gone,
+		])
+		fireEvent.click(screen.getByRole('link', { name: 'Back to it' }))
+		expect(place('Completed').getByText('moves.txt')).toBeTruthy()
+		expect(place('Needs attention').getByText('gone.txt')).toBeTruthy()
+		expect(
+			place('In progress').getByText('Nothing is being sent or received now.')
+		).toBeTruthy()
+	})
+
+	it('shows a long history a part at a time, moving on from the last row', async () => {
+		await showing(
+			Array.from({ length: 120 }, (_, i) => row(`f${i}`, { kind: 'completed' }))
+		)
+		const rows = () => place('Completed').getAllByRole('listitem')
+		expect(rows()).toHaveLength(50)
+		fireEvent.click(screen.getByRole('button', { name: 'Show older' }))
+		expect(rows()).toHaveLength(100)
+		await vi.waitFor(() =>
+			expect(document.activeElement?.getAttribute('aria-label')).toBe('f50.txt')
+		)
+		fireEvent.click(screen.getByRole('button', { name: 'Show older' }))
+		expect(rows()).toHaveLength(120)
+		expect(screen.queryByRole('button', { name: 'Show older' })).toBeNull()
 	})
 })

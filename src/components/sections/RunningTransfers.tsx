@@ -1,0 +1,142 @@
+import type { ReactNode } from 'react'
+import type { Contact } from '@/components/sections/ContactFace'
+import { RecipientProgress } from '@/components/sections/RecipientProgress'
+import { ShareCode, ShareLink } from '@/components/sections/ShareLink'
+import { Button } from '@/components/ui/button'
+import {
+	DrawerDescription,
+	DrawerFooter,
+	DrawerHeader,
+	DrawerPanel,
+	DrawerTitle,
+} from '@/components/ui/drawer'
+import type { Recipient, TransferView } from '@/core'
+import { useShare } from '@/hooks/useShare'
+import { useTranslation } from '@/i18n'
+import { itemsTitle, percent, routeStatus } from '@/lib/format'
+
+/** What a running transfer carries, or that it is still connecting. */
+const useTitle = () => {
+	const { t } = useTranslation()
+	return (v: TransferView) =>
+		v.items.length ? itemsTitle(v.items) : t('receiver.connectingToSender')
+}
+
+/** Transfers under way, each with its progress; a row opens its details. */
+export function RunningTransfers({
+	transfers,
+	whoOf,
+	hintOf = routeStatus,
+	onOpen,
+	onCancel,
+}: {
+	transfers: TransferView[]
+	whoOf: (transfer: TransferView) => Contact
+	/** The line under each one. */
+	hintOf?: (transfer: TransferView) => string | undefined
+	onOpen: (transfer: TransferView) => void
+	onCancel: (transfer: TransferView) => void
+}) {
+	const { t } = useTranslation()
+	const titleOf = useTitle()
+	return transfers.map((v) => (
+		<div
+			key={v.id}
+			className="relative flex flex-wrap items-center gap-2 rounded-3xl bg-muted/60 p-3 has-[>button:hover]:bg-muted"
+		>
+			{/* Over the row, so it stays one tap target; Cancel sits above it. */}
+			<button
+				type="button"
+				onClick={() => onOpen(v)}
+				aria-label={`${titleOf(v)}, ${whoOf(v).name}`}
+				className="absolute inset-0 z-10 rounded-3xl focus-visible:outline-2 focus-visible:outline-ring"
+			/>
+			<div className="min-w-0 grow basis-56">
+				<RecipientProgress
+					recipients={[
+						{
+							id: v.id,
+							contact: whoOf(v),
+							value: percent(v.done, v.total),
+							status: titleOf(v),
+							// Its own line: the row is narrow, and the name would cut it off.
+							hint: hintOf(v),
+						},
+					]}
+				/>
+			</div>
+			<Button
+				size="sm"
+				variant="ghost"
+				className="relative z-20 ms-auto"
+				aria-label={t('history.cancelItem', { title: titleOf(v) })}
+				onClick={() => onCancel(v)}
+			>
+				{t('sendScreen.cancel')}
+			</Button>
+		</div>
+	))
+}
+
+/** The sheet of one running transfer: each recipient, and the link or code
+ * it still waits on. */
+export function RunningDetails({
+	transfer: v,
+	who,
+	results,
+	onCancel,
+	onClose,
+}: {
+	transfer: TransferView
+	who: (to: Recipient[]) => Contact
+	/** One line per recipient, when there are several. */
+	results?: ReactNode
+	onCancel: () => void
+	onClose: () => void
+}) {
+	const { t } = useTranslation()
+	const share = useShare()
+	const title = useTitle()(v)
+	const { link, wormholeCode } = v
+	return (
+		<>
+			<DrawerHeader>
+				<DrawerTitle>{title}</DrawerTitle>
+				<DrawerDescription className="tabular-nums">
+					{[
+						t(v.direction === 'receive' ? 'history.from' : 'history.to', {
+							name: who(v.recipients).name,
+						}),
+						`${percent(v.done, v.total)}%`,
+						routeStatus(v),
+					]
+						.filter(Boolean)
+						.join(' · ')}
+				</DrawerDescription>
+			</DrawerHeader>
+			{(link || wormholeCode) && (
+				<DrawerPanel>
+					{link ? (
+						<ShareLink
+							url={link}
+							onShare={share ? () => share(link) : undefined}
+							expiresAtMs={v.linkExpiresAtMs ?? undefined}
+							note={t('sendScreen.linkNote')}
+						/>
+					) : (
+						wormholeCode && <ShareCode code={wormholeCode} />
+					)}
+				</DrawerPanel>
+			)}
+			{results}
+			<DrawerFooter className="*:rounded-full">
+				<Button size="lg" variant="secondary" onClick={onCancel}>
+					{t('history.stop')}
+				</Button>
+				<Button size="lg" variant="ghost" onClick={onClose}>
+					{t('pairing.verification.close')}
+				</Button>
+			</DrawerFooter>
+		</>
+	)
+}

@@ -19,7 +19,7 @@ export function HoldingForOthers() {
 	return (
 		<section aria-labelledby="holding-title" className="flex flex-col gap-3">
 			<div className="flex items-center justify-between gap-3 px-1">
-				<h2
+				<h3
 					id="holding-title"
 					className="m-0 font-medium text-muted-foreground text-xs"
 				>
@@ -31,7 +31,7 @@ export function HoldingForOthers() {
 							size: formatFileSize(size),
 						})}
 					</span>
-				</h2>
+				</h3>
 				<Button
 					size="xs"
 					variant="ghost"

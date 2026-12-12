@@ -798,6 +798,13 @@ impl Core {
         self.inner.history.clear()
     }
 
+    /// The user has seen what went wrong with this row: it no longer needs
+    /// attention (`HistoryEntry::needs_attention`), and stays in History.
+    pub fn dismiss_attention(&self, id: &TransferId) {
+        let _rt = self.rt();
+        self.inner.history.dismiss(id);
+    }
+
     /// Sends a sent row's items again, as [`Core::send`] does, to `to`; by
     /// default to whoever missed it, or to everyone if nobody did. Items moved
     /// or deleted since are left out and named in `missing`; with none left
@@ -821,6 +828,7 @@ impl Core {
         // Its notification, if any, still offers it.
         let gone = Notification::OfferClosed { id: id.clone() };
         self.inner.platform.notify(gone);
+        self.inner.history.dismiss(id);
         Ok(Sent { missing, ..sent })
     }
 

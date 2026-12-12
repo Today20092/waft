@@ -70,13 +70,28 @@ pub struct HistoryEntry {
     #[serde(default)]
     pub results: BTreeMap<String, RecipientResult>,
     /// Recipients the Outbox took over, and the entry each waits in, whose
-    /// state names the holder.
+    /// state names the holder. Once one has ended, the id of the row that
+    /// recorded its end.
     #[serde(default)]
     pub queued: Vec<(Recipient, OutboxId)>,
     /// What to ask a recipient whose last reply was lost (#589).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(skip)]
     pub delivery: Option<SentDelivery>,
+    /// It ended badly or unconfirmed for someone, and the user has neither
+    /// sent it again nor dismissed it. False on rows from before this was kept.
+    #[serde(default)]
+    pub needs_attention: bool,
+}
+
+/// Whether `to`'s `result` is worth the user's look: something went wrong,
+/// rather than someone having chosen it. An unused link running out is calm.
+fn wants_attention(to: &Recipient, result: &RecipientResult) -> bool {
+    match result.delivery {
+        Delivery::Partial | Delivery::Unconfirmed | Delivery::Failed | Delivery::Removed => true,
+        Delivery::Expired => matches!(to, Recipient::Contact { .. }),
+        _ => false,
+    }
 }
 
 impl HistoryEntry {
@@ -98,6 +113,9 @@ impl HistoryEntry {
             .cloned()
             .collect();
         self.send_again_to = send_again_to(&settled, &self.missed);
+        self.needs_attention &= (self.recipients.iter()).any(|to| {
+            (self.results.get(&recipient_key(to))).is_some_and(|r| wants_attention(to, r))
+        });
     }
 
     /// Outbox entry `id` stands at `result`. True if that changed this row.
@@ -106,7 +124,11 @@ impl HistoryEntry {
         for (to, entry) in &self.queued {
             if entry == id {
                 let was = self.results.insert(recipient_key(to), result.clone());
-                changed |= was.as_ref() != Some(result);
+                if was.as_ref() != Some(result) {
+                    changed = true;
+                    // New trouble, even on a row already dismissed.
+                    self.needs_attention |= wants_attention(to, result);
+                }
             }
         }
         if changed {
@@ -369,8 +391,23 @@ impl History {
         let mut changed = false;
         for e in entries.iter_mut() {
             changed |= e.queued_is(id, &result);
+            // The end's own row, so the two can show as one.
+            for (_, entry) in e.queued.iter_mut().filter(|(_, entry)| entry == id) {
+                *entry = OutboxId(transfer.0.clone());
+                changed = true;
+            }
         }
         if changed {
+            self.changed(entries);
+        }
+    }
+
+    /// The user dealt with this row: sent it again, or dismissed it.
+    pub(crate) fn dismiss(&self, id: &TransferId) {
+        let mut entries = lock(&self.entries);
+        let row = (entries.iter_mut()).find(|e| e.id == *id && e.needs_attention);
+        if let Some(row) = row {
+            row.needs_attention = false;
             self.changed(entries);
         }
     }
@@ -524,6 +561,8 @@ impl History {
                     held_root: details.unverified,
                     already_here: details.already_here,
                     delivery: details.delivery,
+                    // `settle` clears it when nothing went wrong.
+                    needs_attention: true,
                 };
                 entry.settle();
                 // `running` is held until here, so a recipient queued
@@ -720,6 +759,81 @@ mod tests {
         assert_eq!(last().missed, vec![to("late")]);
         let reloaded = History::load(storage, EventBus::new());
         assert_eq!(reloaded.get(&TransferId("a".into())), Some(last()));
+    }
+
+    /// Trouble asks for attention until it is dismissed, which a restart keeps;
+    /// only another recipient's trouble brings the row back (#592).
+    #[test]
+    fn a_row_needs_attention_until_dismissed() {
+        let to = |id: &str| Recipient::Contact {
+            id: crate::ContactId(id.into()),
+        };
+        let (h, storage) = history();
+        let needs = |h: &History, id: &str| h.get(&TransferId(id.into())).unwrap().needs_attention;
+        let failed = || TransferOutcome::Failed {
+            error: CoreError::network("gone"),
+        };
+        let send = |id: &str, outcome| {
+            let mut start = started(id);
+            if let TransferChange::Started {
+                direction,
+                recipients,
+                ..
+            } = &mut start.change
+            {
+                *direction = Direction::Send;
+                *recipients = vec![to("sam")];
+            }
+            h.record(&start);
+            h.record(&finished(id, outcome));
+        };
+        for (id, outcome, expected) in [
+            ("ok", TransferOutcome::Completed, false),
+            ("no", TransferOutcome::Declined, false),
+            ("stopped", TransferOutcome::Cancelled, false),
+            ("late", TransferOutcome::HeldExpired, true),
+            ("gone", TransferOutcome::HeldRemoved, true),
+            ("bad", failed(), true),
+        ] {
+            send(id, outcome);
+            assert_eq!(needs(&h, id), expected, "{id}");
+        }
+        // Nobody used the link: nothing went wrong.
+        h.record(&started("link"));
+        h.record(&finished("link", TransferOutcome::Expired));
+        assert!(!needs(&h, "link"));
+
+        let queued = |who: &str, entry: &str| {
+            let state = RecipientState::Queued {
+                entry: OutboxId(entry.into()),
+            };
+            h.record(&event(
+                "bad",
+                TransferChange::Recipient {
+                    recipient: to(who),
+                    state,
+                },
+            ));
+        };
+        queued("ana", "1");
+        queued("lee", "2");
+        h.dismiss(&TransferId("bad".into()));
+        let h2 = History::load(storage, EventBus::new());
+        assert!(!needs(&h2, "bad"), "kept over a restart");
+        // Ana's copy arrives: no reason to bring the row back.
+        send("t1", TransferOutcome::Completed);
+        h.outbox_ended(&OutboxId("1".into()), &TransferId("t1".into()));
+        assert!(!needs(&h, "bad"));
+        // Lee's fails: that is news.
+        send("t2", failed());
+        h.outbox_ended(&OutboxId("2".into()), &TransferId("t2".into()));
+        assert!(needs(&h, "bad"));
+        // Each names the row that recorded its end.
+        let ends: Vec<_> = (h.get(&TransferId("bad".into())).unwrap().queued)
+            .into_iter()
+            .map(|(_, id)| id.0)
+            .collect();
+        assert_eq!(ends, ["t1", "t2"]);
     }
 
     /// "The holder says" survives a restart, and the recipient's receipt then

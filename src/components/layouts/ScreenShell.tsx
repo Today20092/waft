@@ -2,7 +2,7 @@ import { CaretLeftIcon, GearSixIcon } from '@phosphor-icons/react'
 import { motion } from 'motion/react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppNav, type NavKey } from '@/components/layouts/AppNav'
+import { ActivityLink, AppNav, type NavKey } from '@/components/layouts/AppNav'
 import { Button } from '@/components/ui/button'
 import { spring } from '@/lib/motion'
 
@@ -56,6 +56,7 @@ export function ScreenShell({
 					</motion.h1>
 					<div className="ms-auto flex items-center gap-1">
 						{headerAction}
+						{back && <ActivityLink className="@3xl:hidden" />}
 						{/* Narrow screens have no Settings tab (ADR 0014); the sidebar has one. */}
 						{!back && nav !== 'settings' && (
 							<Button

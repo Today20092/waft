@@ -106,6 +106,7 @@ async function receiveFile(
 				sendAgainTo: [],
 				unverified: false,
 				alreadyHere: false,
+				needsAttention: false,
 				results: {},
 			},
 		],

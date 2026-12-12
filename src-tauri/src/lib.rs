@@ -383,6 +383,12 @@ fn clear_history(core: CoreState<'_>) -> Result<()> {
     core.clear_history()
 }
 
+#[tauri::command]
+#[specta::specta]
+fn dismiss_attention(core: CoreState<'_>, id: TransferId) {
+    core.dismiss_attention(&id)
+}
+
 // Shell: things only the OS can do.
 
 fn shell_error(err: impl ToString) -> CoreError {
@@ -574,6 +580,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             turn_on_holding,
             list_history,
             clear_history,
+            dismiss_attention,
             diagnostics,
             usage_preview,
             respond_to_offer,

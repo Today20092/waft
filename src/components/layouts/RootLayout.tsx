@@ -1,5 +1,5 @@
 import { MotionConfig } from 'motion/react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { NavCounts } from '@/components/layouts/AppNav'
 import { CoreFailed, CoreLoading } from '@/components/sections/CoreBoot'
@@ -58,8 +58,10 @@ function KeepFocusInView() {
 /** Every screen: the core client, live transfers, the app-wide sender, toasts, feedback. */
 /** The tabs' counts, read once for every screen's nav. */
 function NavActivity({ children }: { children: ReactNode }) {
-	const history = useHistoryActivity()
-	return <NavCounts.Provider value={{ history }}>{children}</NavCounts.Provider>
+	const { history, attention } = useHistoryActivity()
+	// Progress events come often; the nav only renders when a count changes.
+	const counts = useMemo(() => ({ history, attention }), [history, attention])
+	return <NavCounts.Provider value={counts}>{children}</NavCounts.Provider>
 }
 
 export function RootLayout() {

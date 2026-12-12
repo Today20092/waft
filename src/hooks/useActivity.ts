@@ -1,14 +1,51 @@
-import { type OutboxEntry, useHolding, useOutbox } from '@/core'
+import { useMemo } from 'react'
+import {
+	useConflicts,
+	useHistory,
+	useHolding,
+	useOutbox,
+	useTransfers,
+} from '@/core'
+import type { t } from '@/i18n'
+import { placeActivity } from '@/lib/activity'
 
-/** Sends waiting in the Outbox. A standby copy beside a direct offer belongs
- * to the Sending screen, so it isn't one (ADR 0013). */
-export const waitingSends = (outbox: OutboxEntry[] | undefined) =>
-	(outbox ?? []).filter((e) => !e.alongside)
-
-/** The count on the History tab: sends waiting to go and, on desktops, the
- * sends this one holds for others. */
-export function useHistoryActivity() {
-	const waiting = waitingSends(useOutbox().data).length
-	const holding = useHolding()
-	return waiting + (holding?.available ? holding.items.length : 0)
+/** Every transfer this device knows of, each in one place. */
+export function useActivity() {
+	const transfers = useTransfers()
+	const outbox = useOutbox().data
+	const records = useHistory().data
+	const conflicts = useConflicts()
+	return useMemo(
+		() => placeActivity({ transfers, outbox, records, conflicts }),
+		[transfers, outbox, records, conflicts]
+	)
 }
+
+export interface ActivityCounts {
+	/** On their way, waiting to go and, on desktops, held for others. */
+	history: number
+	attention: number
+}
+
+/** What the History tab counts. */
+export function useHistoryActivity(): ActivityCounts {
+	const { running, waiting, asking, stuck, attention } = useActivity()
+	const holding = useHolding()
+	const held = holding?.available ? holding.items.length : 0
+	return {
+		history: running.length + waiting.length + held,
+		attention: asking.length + stuck.length + attention.length,
+	}
+}
+
+/** "2 in progress, 1 needs attention"; empty when there is neither. */
+export const activityText = (
+	{ history = 0, attention = 0 }: Partial<ActivityCounts>,
+	translate: typeof t
+) =>
+	[
+		history && translate('nav.inProgress', { count: history }),
+		attention && translate('nav.attention', { count: attention }),
+	]
+		.filter(Boolean)
+		.join(', ')

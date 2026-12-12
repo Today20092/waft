@@ -49,6 +49,7 @@ export const commands = {
 	turnOnHolding: (device: ContactId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("turn_on_holding", { device }, options)),
 	listHistory: (options?: InvokeOptions) => __TAURI_INVOKE<HistoryEntry_Serialize[]>("list_history", undefined, options),
 	clearHistory: (options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("clear_history", undefined, options)),
+	dismissAttention: (id: TransferId, options?: InvokeOptions) => __TAURI_INVOKE<void>("dismiss_attention", { id }, options),
 	diagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnostics>("diagnostics", undefined, options),
 	usagePreview: (options?: InvokeOptions) => __TAURI_INVOKE<UsageReport>("usage_preview", undefined, options),
 	respondToOffer: (id: TransferId, accept: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("respond_to_offer", { id, accept }, options)),
@@ -749,9 +750,15 @@ export type HistoryEntry_Deserialize = {
 	results?: { [key in string]: RecipientResult_Deserialize },
 	/**
 	 *  Recipients the Outbox took over, and the entry each waits in, whose
-	 *  state names the holder.
+	 *  state names the holder. Once one has ended, the id of the row that
+	 *  recorded its end.
 	 */
 	queued?: ([Recipient, OutboxId])[],
+	/**
+	 *  It ended badly or unconfirmed for someone, and the user has neither
+	 *  sent it again nor dismissed it. False on rows from before this was kept.
+	 */
+	needsAttention?: boolean,
 };
 
 export type HistoryEntry_Serialize = {
@@ -804,9 +811,15 @@ export type HistoryEntry_Serialize = {
 	results: { [key in string]: RecipientResult_Serialize },
 	/**
 	 *  Recipients the Outbox took over, and the entry each waits in, whose
-	 *  state names the holder.
+	 *  state names the holder. Once one has ended, the id of the row that
+	 *  recorded its end.
 	 */
 	queued: ([Recipient, OutboxId])[],
+	/**
+	 *  It ended badly or unconfirmed for someone, and the user has neither
+	 *  sent it again nor dismissed it. False on rows from before this was kept.
+	 */
+	needsAttention: boolean,
 };
 
 /**  What the holder settings show. */

@@ -315,6 +315,7 @@ const receivingClient = (transfer: TransferStatus) =>
 		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
 		requestLink: async () => null,
 		holding: async () => ({ available: false, items: [] }),
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 	}) as unknown as WaftClient
 /** Who else a send's heading doesn't count, as Send shows it. */
 const othersLine = (text: string) => (
@@ -353,9 +354,15 @@ const outcomesClient = () => {
 			sendAgainTo: recipients,
 			unverified: false,
 			alreadyHere: false,
+			needsAttention: ['partial', 'unconfirmed'].includes(
+				results['contact:sara']?.delivery ?? ''
+			),
 			results,
 			queued: results['contact:Mum']
-				? [[{ kind: 'contact', id: 'Mum' }, heldSend.id]]
+				? [
+						[{ kind: 'contact', id: 'Mum' }, heldSend.id],
+						[{ kind: 'contact', id: 'omar' }, 'menu'],
+					]
 				: [],
 		}
 	}
@@ -371,7 +378,10 @@ const outcomesClient = () => {
 		...receivingClient(linkReceive()),
 		listTransfers: async () => [],
 		listContacts: async () => heldDevices,
-		listOutbox: async () => [heldSend],
+		listOutbox: async () => [
+			heldSend,
+			waitingSend('menu', 'Omar', { kind: 'queued' }),
+		],
 		listHistory: async () => [
 			receive('Recipe', 'Photos'),
 			receive('Tickets', null),
@@ -403,6 +413,34 @@ const outcomesClient = () => {
 		],
 	} as unknown as WaftClient
 }
+/** Something in each of History's places (#592). */
+const activityClient = () =>
+	({
+		...outcomesClient(),
+		listTransfers: async () => [
+			linkReceive({ route: 'direct' }),
+			linkReceive({
+				id: 'r2',
+				items: [{ name: 'Lease 2026.pdf', size: MB }],
+				recipients: [{ kind: 'contact', id: 'sara' }],
+			}),
+		],
+		questions: async () => ({
+			offers: [],
+			pairRequests: [],
+			conflicts: [{ transfer: 'r2', names: ['Lease 2026.pdf'] }],
+		}),
+		listOutbox: async () => [
+			heldSend,
+			waitingSend('menu', 'Omar', { kind: 'queued' }),
+			waitingSend('invoice', 'Omar', { kind: 'stale' }),
+		],
+		listContacts: async () => [
+			...heldDevices,
+			{ ...device('Sara'), id: 'sara' },
+		],
+		dismissAttention: async () => {},
+	}) as unknown as WaftClient
 /** The real screen over a sample core running `transfer`. */
 const runningScreen = (transfer: TransferStatus, screen: ReactNode) => (
 	<CoreProvider client={receivingClient(transfer)}>
@@ -2483,6 +2521,21 @@ export const flows: Flow[] = [
 				),
 			},
 			{
+				id: 'places',
+				label: 'In progress, needs attention, completed (#592)',
+				screen: (
+					<CoreProvider client={activityClient()}>
+						<TransfersProvider>
+							<SenderProvider>
+								<NavCounts.Provider value={{ history: 3, attention: 4 }}>
+									<HistoryPage />
+								</NavCounts.Provider>
+							</SenderProvider>
+						</TransfersProvider>
+					</CoreProvider>
+				),
+			},
+			{
 				id: 'outcomes',
 				label: 'How each send ended (#584)',
 				screen: (
@@ -2539,11 +2592,13 @@ export const flows: Flow[] = [
 											when: '08:15',
 											status: 'Declined',
 											tone: 'muted',
-											action: {
-												label: 'Send again',
-												ariaLabel: 'Send again to Omar',
-												onClick: () => {},
-											},
+											actions: [
+												{
+													label: 'Send again',
+													ariaLabel: 'Send again to Omar',
+													onClick: () => {},
+												},
+											],
 										},
 										{
 											id: 'scans-sara',
@@ -2553,11 +2608,13 @@ export const flows: Flow[] = [
 											when: '07:50',
 											status: 'These files are gone.',
 											tone: 'error',
-											action: {
-												label: 'Pick again',
-												ariaLabel: 'Pick the files again for Sara',
-												onClick: () => {},
-											},
+											actions: [
+												{
+													label: 'Pick again',
+													ariaLabel: 'Pick the files again for Sara',
+													onClick: () => {},
+												},
+											],
 										},
 									],
 								},
