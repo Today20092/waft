@@ -5,7 +5,7 @@ import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
-import type { CoreEvent, Route, TransferStatus } from '@/core/types'
+import type { CoreEvent, Delivery, Route, TransferStatus } from '@/core/types'
 import { t } from '@/i18n'
 import { waitingStatus } from '@/lib/send-lifecycle'
 import { SendPage } from './send'
@@ -24,12 +24,20 @@ vi.mock('@/hooks/useFileDrop', () => ({ useFileDrop: () => false }))
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 const button = (name: string) => screen.queryByRole('button', { name })
-const text = (words: RegExp) => screen.queryByText(words)
+/** A row's words: the heading often says the same of the whole send. */
+const text = (words: RegExp) =>
+	screen.queryByText(words, { ignore: 'h1, script, style' })
 
 const sam = { kind: 'contact', id: 'sam' } as const
+const ana = { kind: 'contact', id: 'ana' } as const
+
+/** What the core says Sam got. */
+const got = (delivery: Delivery) => ({
+	'contact:sam': { delivery, items: null },
+})
 
 /** Sends one file to Sam on the Send screen; returns the client and the route switch. */
-async function sending(shell: Partial<WaftClient> = {}) {
+async function sending(shell: Partial<WaftClient> = {}, also: string[] = []) {
 	const listeners = new Set<(event: CoreEvent) => void>()
 	const client = {
 		onEvent: (listener: (event: CoreEvent) => void) => {
@@ -75,6 +83,8 @@ async function sending(shell: Partial<WaftClient> = {}) {
 	)
 	await wait(0)
 	fireEvent.click(screen.getByRole('button', { name: /Sam/ }))
+	for (const name of also)
+		fireEvent.click(screen.getByRole('button', { name: new RegExp(name) }))
 	;(shell as { onPick?: () => void }).onPick?.()
 	fireEvent.click(screen.getByRole('button', { name: /^Send to / }))
 	await wait(0)
@@ -87,6 +97,7 @@ async function sending(shell: Partial<WaftClient> = {}) {
 		done: 0,
 		total: 1,
 		states: { 'contact:sam': { kind: 'transferring' } },
+		results: {},
 		progress: {},
 		routes: {},
 		route: null,
@@ -106,12 +117,17 @@ async function sending(shell: Partial<WaftClient> = {}) {
 		publish,
 		route: (route: Route) =>
 			publish({ route, routes: { 'contact:sam': route } }),
-		finish: () => publish({ outcome: { kind: 'completed' } }),
+		finish: () =>
+			publish({
+				results: got('delivered'),
+				outcome: { kind: 'completed' },
+			}),
 		progress: (done: number, total: number) =>
 			publish({ done, total, progress: { 'contact:sam': { done, total } } }),
 		deliver: () =>
 			publish({
 				states: { 'contact:sam': { kind: 'done' } },
+				results: got('delivered'),
 				outcome: { kind: 'completed' },
 			}),
 		/** Any other core event, such as the Outbox changing. */
@@ -435,7 +451,7 @@ describe('the Sending screen', () => {
 		}) as unknown as CoreEvent
 
 	/** The core's record of how a held send ended, under the entry's id. */
-	const heldEnd = (outcome: object) =>
+	const heldEnd = (outcome: object, delivery: Delivery) =>
 		({
 			kind: 'transfers',
 			data: [
@@ -447,6 +463,7 @@ describe('the Sending screen', () => {
 					done: 0,
 					total: 0,
 					states: {},
+					results: got(delivery),
 					progress: {},
 					routes: {},
 					route: 'held',
@@ -461,7 +478,9 @@ describe('the Sending screen', () => {
 	it('keeps an offline contact on screen until a holder delivers it', async () => {
 		const send = await queued()
 		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
-		expect(screen.getByRole('heading', { name: 'Sending' })).toBeTruthy()
+		expect(
+			screen.getByRole('heading', { name: 'Waiting to send' })
+		).toBeTruthy()
 
 		send.emit(
 			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
@@ -472,7 +491,7 @@ describe('the Sending screen', () => {
 
 		// The holder delivered: the core records its end, then the entry goes,
 		// so the row never reads "Cancelled" in between.
-		send.emit(heldEnd({ kind: 'completed' }))
+		send.emit(heldEnd({ kind: 'completed' }, 'delivered'))
 		expect(text(/Cancelled/)).toBeNull()
 		send.emit(outbox(null))
 		expect(text(/Cancelled/)).toBeNull()
@@ -481,21 +500,92 @@ describe('the Sending screen', () => {
 	})
 
 	it.each([
-		['declined', { kind: 'declined' }, /^Declined/],
-		['expired', { kind: 'heldExpired' }, /^Expired: not delivered$/],
+		['declined' as const, { kind: 'declined' }, /^Declined/],
+		['expired' as const, { kind: 'heldExpired' }, /^Expired: not delivered$/],
 		[
-			'removed',
+			'removed' as const,
 			{ kind: 'heldRemoved' },
 			/^Not delivered: the holder removed it$/,
 		],
-	])('shows a held send that ended %s', async (_, outcome, words) => {
+	])('shows a held send that ended %s', async (ended, outcome, words) => {
 		const send = await queued()
 		send.emit(
 			outbox({ kind: 'held', holder: 'pc', holderName: 'Office PC', root: 'r' })
 		)
-		send.emit(heldEnd(outcome))
+		send.emit(heldEnd(outcome, ended))
 		send.emit(outbox(null))
 		expect(text(words)).not.toBeNull()
+	})
+
+	const both = {
+		listContacts: async () =>
+			[
+				['sam', 'Sam'],
+				['ana', 'Ana'],
+			].map(([id, name]) => ({
+				id,
+				name,
+				kind: 'person',
+				blocked: false,
+				pairedAtMs: 0,
+				online: true,
+			})),
+	} as unknown as Partial<WaftClient>
+
+	it('counts who got it, and never flashes Sent on the way (#584)', async () => {
+		const send = await sending(both, ['Ana'])
+		const results = (sam: Delivery, ana: Delivery) => ({
+			'contact:sam': { delivery: sam, items: null },
+			'contact:ana': { delivery: ana, items: null },
+		})
+		const heading = () => screen.getByRole('heading', { level: 1 }).textContent
+		send.publish({
+			recipients: [sam, ana],
+			results: results('pending', 'pending'),
+		})
+		expect(heading()).toBe('Sending')
+		send.publish({ results: results('delivered', 'pending') })
+		expect(heading()).toBe('Sending')
+		// Stopped for Ana after Sam had it.
+		send.publish({
+			results: results('delivered', 'cancelled'),
+			outcome: { kind: 'cancelled' },
+		})
+		expect(heading()).toBe('1 of 2 delivered')
+		expect(screen.getByText('1 cancelled')).toBeTruthy()
+		expect(text(/^Cancelled$/)).not.toBeNull()
+		expect(
+			screen.getByRole('button', { name: 'Send again to Ana' })
+		).toBeTruthy()
+	})
+
+	it('follows a recipient the core moved to the Outbox (#584)', async () => {
+		const send = await sending()
+		send.publish({
+			states: { 'contact:sam': { kind: 'queued', entry: 'o1' } },
+			results: got('queued'),
+			outcome: { kind: 'completed' },
+		})
+		expect(
+			screen.getByRole('heading', { name: 'Waiting to send' })
+		).toBeTruthy()
+		send.emit(outbox({ kind: 'queued' }))
+		expect(text(/^Sends when Sam is back online$/)).not.toBeNull()
+	})
+
+	it('says what it knows when the last reply is lost (#584)', async () => {
+		const send = await sending()
+		send.publish({
+			states: {
+				'contact:sam': { kind: 'failed', error: { kind: 'unconfirmed' } },
+			},
+			results: got('unconfirmed'),
+			outcome: { kind: 'failed', error: { kind: 'unconfirmed' } },
+		})
+		expect(
+			screen.getByRole('heading', { name: 'Delivery unconfirmed' })
+		).toBeTruthy()
+		expect(text(/^Everything was sent, but/)).not.toBeNull()
 	})
 
 	it('waits for a queued send that the Outbox list has not caught up with', async () => {
@@ -819,6 +909,7 @@ describe('a Wormhole code share', () => {
 			done: 0,
 			total: 1,
 			states: {},
+			results: {},
 			progress: {},
 			routes: {},
 			route: null,

@@ -72,6 +72,7 @@ function open(link?: string) {
 							done,
 							total: 10,
 							states: {},
+							results: {},
 							progress: {},
 							routes: {},
 							route: null,

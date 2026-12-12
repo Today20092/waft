@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::DeviceKind;
 use crate::error::{CoreError, Result};
 use crate::text;
-use crate::transfer::{ItemSummary, TransferId};
+use crate::transfer::{ItemEnd, ItemSummary, TransferId};
 
 /// Room for a profile photo (256 KB as a data URL) and its JSON framing.
 const MAX_MESSAGE: usize = 384 * 1024;
@@ -438,6 +438,10 @@ pub(crate) enum Reply {
     Done,
     Failed {
         reason: String,
+        /// A receiver that saved some of the items says how each ended.
+        /// Older senders ignore it and read the whole as failed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        items: Vec<ItemEnd>,
     },
     MyDeviceAnswer {
         confirmed: bool,
@@ -461,6 +465,15 @@ pub(crate) enum Reply {
 /// runs alone in its process, so no other test adds to the count.
 #[cfg(test)]
 pub(crate) static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Reply {
+    pub(crate) fn failed(reason: impl Into<String>) -> Self {
+        Self::Failed {
+            reason: reason.into(),
+            items: Vec::new(),
+        }
+    }
+}
 
 pub(crate) async fn write<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
     #[cfg(test)]

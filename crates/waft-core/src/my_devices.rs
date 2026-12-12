@@ -613,9 +613,7 @@ impl Inner {
             // ADR 0013: the tap on the other device is the consent, so only a member.
             Request::TurnOnHolding if self.group.is_member(&id.0) => {
                 if !self.profile().can_hold {
-                    return Reply::Failed {
-                        reason: "it can't hold sends right now".into(),
-                    };
+                    return Reply::failed("it can't hold sends right now");
                 }
                 match self.settings.turn_on_holding(&contact.name) {
                     Ok(new) => {
@@ -625,9 +623,7 @@ impl Inner {
                         }
                         Reply::Done
                     }
-                    Err(e) => Reply::Failed {
-                        reason: e.to_string(),
-                    },
+                    Err(e) => Reply::failed(e.to_string()),
                 }
             }
             Request::SharedDevices(list) if contact.kind == ContactKind::Person => {

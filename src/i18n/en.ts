@@ -117,9 +117,6 @@ export const en = {
 	'sendScreen.asking': 'Asking…',
 	'sendScreen.connecting': 'Connecting to {name}…',
 	'sendScreen.waitingAccept': 'Waiting for them to accept',
-	'sendScreen.delivered': 'Delivered',
-	'sendScreen.heldRemoved': 'Not delivered: the holder removed it',
-	'sendScreen.declined': 'Declined',
 	'sendScreen.codeDeclined': 'The recipient declined',
 	'sendScreen.sendAgainTo': 'Send again to {name}',
 	'sendScreen.notNearby': 'Not nearby right now',
@@ -255,8 +252,6 @@ export const en = {
 	'history.status.declined': 'Declined',
 	'history.status.cancelled': 'Cancelled',
 	'history.status.expired': 'Link expired',
-	'history.status.delivered': 'Delivered',
-	'history.status.deliveredUnverified': 'Delivered, the holder says',
 	'history.waiting': 'Waiting to send',
 	'history.holding': 'Holding for others',
 	'history.holdingSummary': {

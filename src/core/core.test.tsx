@@ -63,6 +63,7 @@ const status = (id: string): TransferStatus => ({
 	done: 0,
 	total: 20,
 	states: {},
+	results: {},
 	progress: {},
 	routes: {},
 	route: null,

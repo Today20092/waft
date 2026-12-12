@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::{
-    Direction, ItemSummary, Recipient, RecipientState, Route, TransferChange, TransferEvent,
-    TransferId, TransferOutcome,
+    Direction, ItemSummary, Recipient, RecipientResult, RecipientState, Route, TransferChange,
+    TransferEvent, TransferId, TransferOutcome, result,
 };
 
 /// Finished transfers kept for the screens showing them; History has the rest.
@@ -37,6 +37,21 @@ pub struct TransferStatus {
     /// The Wormhole code a code share waits on.
     pub wormhole_code: Option<String>,
     pub outcome: Option<TransferOutcome>,
+    /// What each recipient got so far, keyed like `states`.
+    pub results: BTreeMap<String, RecipientResult>,
+}
+
+impl TransferStatus {
+    /// What the states and the outcome come to.
+    fn settle(&mut self) {
+        let of = |to: &Recipient| {
+            let key = recipient_key(to);
+            let state = self.states.get(&key);
+            let got = result(self.direction, to, state, self.outcome.as_ref());
+            (key, got)
+        };
+        self.results = self.recipients.iter().map(of).collect();
+    }
 }
 
 /// Bytes moved for one recipient.
@@ -66,7 +81,7 @@ pub(super) fn apply(list: &mut Vec<TransferStatus>, TransferEvent { id, change }
         recipients,
     } = change
     {
-        list.push(TransferStatus {
+        let mut status = TransferStatus {
             id: id.clone(),
             direction: *direction,
             items: items.clone(),
@@ -81,7 +96,10 @@ pub(super) fn apply(list: &mut Vec<TransferStatus>, TransferEvent { id, change }
             link_expires_at_ms: None,
             wormhole_code: None,
             outcome: None,
-        });
+            results: BTreeMap::new(),
+        };
+        status.settle();
+        list.push(status);
         return;
     }
     let Some(t) = list.iter_mut().find(|t| t.id == *id) else {
@@ -103,7 +121,13 @@ pub(super) fn apply(list: &mut Vec<TransferStatus>, TransferEvent { id, change }
             t.total = t.progress.values().map(|p| p.total).sum();
         }
         TransferChange::Recipient { recipient, state } => {
+            // One queued from the start wasn't among those asked now.
+            let queued = matches!(state, RecipientState::Queued { .. });
+            if queued && !t.recipients.contains(recipient) {
+                t.recipients.push(recipient.clone());
+            }
             t.states.insert(recipient_key(recipient), state.clone());
+            t.settle();
         }
         TransferChange::Route { recipient, route } => {
             t.routes.insert(recipient_key(recipient), *route);
@@ -116,6 +140,7 @@ pub(super) fn apply(list: &mut Vec<TransferStatus>, TransferEvent { id, change }
         TransferChange::WormholeCodeReady { code } => t.wormhole_code = Some(code.clone()),
         TransferChange::Finished { outcome } => {
             t.outcome = Some(outcome.clone());
+            t.settle();
             // An app left open for weeks would otherwise keep every transfer.
             let finished = list.iter().filter(|t| t.outcome.is_some()).count();
             let mut extra = finished.saturating_sub(KEEP_FINISHED);

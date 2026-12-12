@@ -34,9 +34,9 @@ use crate::net::{self, BlobDial};
 use crate::text::safe_relative_path;
 use crate::transfer::kept::StreamedReceive;
 use crate::transfer::{
-    ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemSummary, LINK_PREFIX, Landing, MAX_LISTING,
-    MAX_META, PROGRESS_EVERY, ReceiveSink, Recipient, Room, SAVE_WAIT, TransferId, UNWRITTEN,
-    folder_names, parse_request, top_level,
+    ANSWER_WAIT, CONNECT_TIMEOUT, Content, Fetch, ItemEnd, ItemSummary, LINK_PREFIX, Landing,
+    MAX_LISTING, MAX_META, PROGRESS_EVERY, ReceiveSink, Recipient, Room, SAVE_WAIT, TransferId,
+    UNWRITTEN, all, folder_names, parse_request, tally_items, top_level,
 };
 use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
@@ -206,17 +206,22 @@ impl Inner {
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.into(), report.clone());
         let mut wait = ANSWER_WAIT;
+        // Every byte reached them, so a lost last reply says nothing either way.
+        let mut all_there = content.total == 0;
         loop {
             match wire::read_within(&mut recv, wait)
                 .await
-                .map_err(receiver_stopped)?
-            {
+                .map_err(|e| match all_there {
+                    true => CoreError::Unconfirmed,
+                    false => receiver_stopped(e),
+                })? {
                 Reply::Progress { done } => {
                     // Everything arrived: saving a big file, or a name-clash question
                     // nobody answers yet, may outlast ANSWER_WAIT. A receiver that
                     // dies still ends the read through the connection's idle timeout.
                     if done >= content.total {
                         wait = SAVE_WAIT;
+                        all_there = true;
                     }
                     report.report(Step::Progress {
                         done,
@@ -225,8 +230,15 @@ impl Inner {
                 }
                 Reply::Done => return Ok(End::Done),
                 // They stopped it on purpose: a "no", which the Outbox doesn't retry.
-                Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
+                Reply::Failed { reason, .. } if reason == RECEIVER_CANCELLED => {
                     return Ok(End::Declined);
+                }
+                // Saved whole after all, if under another name.
+                Reply::Failed { items, .. } if all_saved(content.items.len(), &items) => {
+                    return Ok(End::Done);
+                }
+                Reply::Failed { items, .. } if items.iter().any(|i| i.saved) => {
+                    return Err(End::Partial(receiver_stopped(()), items));
                 }
                 other => return Err(receiver_stopped(other).into()),
             }
@@ -906,6 +918,12 @@ fn receiver_stopped<T>(_: T) -> CoreError {
     CoreError::network("the receiving device stopped")
 }
 
+/// Whether the receiver reports every one of `offered` items saved.
+fn all_saved(offered: usize, reports: &[ItemEnd]) -> bool {
+    let tally = tally_items(offered as u32, &all(offered), reports);
+    tally.delivered == tally.total
+}
+
 /// What a streamed receive may still take: the total the sender offered.
 struct Budget(u64);
 
@@ -1159,7 +1177,7 @@ impl Inner {
             Reply::Refused => return Ok((HeldOutcome::Declined, None)),
             Reply::Done => return Ok((HeldOutcome::Delivered, receipt)),
             // Holders from before this read it as "try later", until it expires.
-            Reply::Failed { reason } if reason == SEALED_OUTDATED => {
+            Reply::Failed { reason, .. } if reason == SEALED_OUTDATED => {
                 return Ok((HeldOutcome::Outdated, None));
             }
             other => return Err(receiver_stopped(other)),
@@ -1180,8 +1198,8 @@ impl Inner {
             let read = tokio::select! {
                 read = wire::read_within(&mut recv, wait) => read,
                 () = &mut cancelled => {
-                    let reason = SENDER_CANCELLED.into();
-                    let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
+                    let reason = SENDER_CANCELLED;
+                    let _ = wire::write(&mut send, &Reply::failed(reason)).await;
                     let _ = send.finish();
                     // Its answer, so the connection stays until it has read ours.
                     let _ = wire::read_within::<Reply>(&mut recv, WITHDRAW_WAIT).await;
@@ -1193,7 +1211,7 @@ impl Inner {
                 Reply::Progress { .. } => {}
                 Reply::Receipt(r) => receipt = Some(r),
                 Reply::Done => return Ok((HeldOutcome::Delivered, receipt)),
-                Reply::Failed { reason } if reason == RECEIVER_CANCELLED => {
+                Reply::Failed { reason, .. } if reason == RECEIVER_CANCELLED => {
                     return Ok((HeldOutcome::Declined, None));
                 }
                 other => return Err(receiver_stopped(other)),

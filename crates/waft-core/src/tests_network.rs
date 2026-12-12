@@ -940,6 +940,74 @@ async fn send_again_reaches_only_the_recipient_who_declined() {
     }
 }
 
+fn row_of(core: &Core, id: &TransferId) -> crate::HistoryEntry {
+    (core.history().into_iter())
+        .find(|h| h.id == *id)
+        .expect("no History row")
+}
+
+/// What `core`'s History says `to` got of `id`.
+fn got_of(core: &Core, id: &TransferId, to: &ContactId) -> Delivery {
+    let key = crate::transfer::recipient_key(&Recipient::Contact { id: to.clone() });
+    row_of(core, id).results[&key].delivery
+}
+
+/// One send to three: B takes it, C says no, D is offline. Nothing calls that
+/// "Sent", and the row follows D's copy out of the Outbox (#584).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_three_keeps_each_result_and_follows_the_queued_one() {
+    let (mut a, mut b) = paired().await;
+    let mut c = Device::start("Charlie").await;
+    pair(&mut a, &c).await;
+    let d = Device::start("Delta").await;
+    pair(&mut a, &d).await;
+    d.accept_from(&a.id());
+    let d_id = d.id();
+    d.core.shutdown().await;
+    seen_offline(&a, &d_id).await;
+    b.accept_from(&a.id());
+
+    let to = [b.id(), c.id(), d_id.clone()].map(|id| Recipient::Contact { id });
+    let sent = (a.core.send(vec![a.file("all.txt", b"all")], to.to_vec()))
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    let offer = c.offered().await;
+    c.core.respond_to_offer(&offer.id, false).unwrap();
+    let got = b.incoming().await;
+    assert_eq!(b.finished(&got).await, TransferOutcome::Completed);
+    a.finished(&sent).await;
+
+    let row = row_of(&a.core, &sent);
+    assert_eq!(row.recipients.len(), 3, "the queued one counts too");
+    assert_eq!(row.missed, vec![to[1].clone()], "D may still get it");
+    assert_eq!(got_of(&a.core, &sent, &b.id()), Delivery::Delivered);
+    assert_eq!(got_of(&a.core, &sent, &c.id()), Delivery::Declined);
+    assert_eq!(got_of(&a.core, &sent, &d_id), Delivery::Queued);
+    let ended = |notes: &[Notification]| {
+        notes.iter().any(|n| {
+            matches!(n, Notification::SendEnded { id, results, resend: true, .. }
+                if *id == sent && results.len() == 3)
+        })
+    };
+    a.until(|_| ended(&a.platform.notes.lock().unwrap())).await;
+    let sent_note = |n: &Notification| matches!(n, Notification::Sent { .. });
+    assert!(!a.platform.notes.lock().unwrap().iter().any(sent_note));
+
+    // A restart keeps it all, and the Outbox entry's end still finds the row.
+    let a = a.restart().await;
+    assert_eq!(got_of(&a.core, &sent, &c.id()), Delivery::Declined);
+    let d = d.restart().await;
+    a.until(|core| got_of(core, &sent, &d_id) == Delivery::Delivered)
+        .await;
+    assert_eq!(got_of(&a.core, &sent, &c.id()), Delivery::Declined);
+
+    for device in [a, b, c, d] {
+        device.core.shutdown().await;
+    }
+}
+
 /// Send again sends the files still there and names the rest; with none
 /// left it says the files are gone, for the UI to offer picking again (#221).
 #[tokio::test(flavor = "multi_thread")]
@@ -4414,6 +4482,44 @@ async fn cut_off_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> T
     sent
 }
 
+/// The receiver saved one of two files: the sender says one of two, not "failed"
+/// and not "sent" (#584).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_that_saves_some_of_its_files_is_delivered_in_part() {
+    let (mut a, mut b) = paired().await;
+    save_to_tree(&a, "content://tree/Waft");
+    a.accept_from(&b.id());
+    let items = vec![b.big_file("one.bin", 2), b.big_file("two.bin", 2)];
+    let sent = cut_off_send(&mut a, &mut b, items).await;
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Partial);
+    let row = row_of(&b.core, &sent);
+    let items = row.results.into_values().next().unwrap().items.unwrap();
+    assert_eq!((items.total, items.delivered, items.failed), (2, 1, 1));
+    assert_eq!(row.missed, vec![Recipient::Contact { id: a.id() }]);
+
+    for device in [a, b] {
+        device.core.shutdown().await;
+    }
+}
+
+/// Every byte arrived and the receiver went before saying it saved them: the
+/// sender can't know, so it claims neither (#584).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_last_reply_leaves_the_delivery_unconfirmed() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    std::fs::write(a.platform.downloads.path().join("same.txt"), b"mine").unwrap();
+    let to = Recipient::Contact { id: a.id() };
+    let file = b.file("same.txt", b"theirs");
+    let sent = b.core.send_one(vec![file], to).await.unwrap();
+    a.conflict().await;
+    let a_id = a.id();
+    a.core.shutdown().await;
+    b.finished(&sent).await;
+    assert_eq!(got_of(&b.core, &sent, &a_id), Delivery::Unconfirmed);
+    b.core.shutdown().await;
+}
+
 fn part_len(a: &Device, name: &str) -> Option<u64> {
     let part = a.platform.downloads.path().join(format!("{name}.part"));
     std::fs::metadata(part).ok().map(|m| m.len())
@@ -4719,6 +4825,7 @@ async fn a_failed_rename_keeps_the_download_under_a_numbered_name() {
         .await;
     let error = saved
         .expect_err("a failed rename reported success")
+        .error
         .to_string();
     assert!(error.contains("photo (1).jpg"), "not reported: {error}");
     assert_eq!(

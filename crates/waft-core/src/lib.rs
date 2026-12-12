@@ -63,9 +63,10 @@ pub use platform::{
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
-    Bytes, Direction, IncomingOffer, ItemSource, ItemSummary, Offer, OfferSender, ReceiveConflict,
-    ReceiveSink, Recipient, RecipientState, RequestLink, Route, SaveFolderMissing, SendItem,
-    TransferChange, TransferEvent, TransferId, TransferOutcome, TransferStatus,
+    Bytes, Delivery, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally, Offer,
+    OfferSender, ReceiveConflict, ReceiveSink, Recipient, RecipientResult, RecipientState,
+    RequestLink, Route, SaveFolderMissing, SendItem, TransferChange, TransferEvent, TransferId,
+    TransferOutcome, TransferStatus,
 };
 pub use usage::UsageReport;
 
@@ -200,7 +201,12 @@ impl Core {
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
-            outbox: outbox::Outbox::load(storage, events.clone(), drop_folders.clone()),
+            outbox: outbox::Outbox::load(
+                storage,
+                events.clone(),
+                drop_folders.clone(),
+                history.clone(),
+            ),
             drop_folders,
             hold_work: Arc::default(),
             #[cfg(test)]
@@ -680,7 +686,7 @@ impl Core {
         match reply {
             // Its new profile is on the way; the next hand-off needn't wait for it.
             wire::Reply::Done => self.inner.contacts.update(device, |c| c.holds = true),
-            wire::Reply::Failed { reason } => Err(CoreError::invalid(format!(
+            wire::Reply::Failed { reason, .. } => Err(CoreError::invalid(format!(
                 "{name} couldn't turn on holding: {reason}"
             ))),
             wire::Reply::Unsupported => Err(CoreError::invalid(format!(

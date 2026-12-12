@@ -21,6 +21,23 @@ use crate::platform::{FileSink, lock};
 use crate::seal::ContentKey;
 use crate::text::safe_relative_path;
 
+/// A save that failed, and the files it had already put in place.
+#[derive(Debug)]
+pub(crate) struct Unsaved {
+    pub error: CoreError,
+    /// Their places in the list given to [`Target::save`].
+    pub saved: Vec<usize>,
+}
+
+impl From<CoreError> for Unsaved {
+    fn from(error: CoreError) -> Self {
+        Self {
+            error,
+            saved: Vec::new(),
+        }
+    }
+}
+
 /// One receive's destination.
 pub(crate) enum Target {
     /// A folder the core writes (desktop). Files move out of the blob store,
@@ -92,7 +109,8 @@ impl Target {
 
     /// Writes stored files under the names [`names`] chose, replacing a file
     /// there only where the user said to ([`Reservation::settle`]). Returns
-    /// what to show: the file when there is one, else the folder.
+    /// what to show: the file when there is one, else the folder. A file that
+    /// can't be saved doesn't stop the others.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn save(
         &self,
@@ -101,20 +119,23 @@ impl Target {
         here: &[Option<String>],
         key: Option<ContentKey>,
         reserved: &Reservation<'_>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<String>, Unsaved> {
         let store = blobs.inbox();
         match self {
             Self::Folder(dir) => save_in_folder(dir, blobs, files, here, key, reserved).await,
             Self::Host { sink, folder } => {
                 let mut saved = Vec::new();
+                let mut failed = None;
+                let mut done = Vec::new();
                 for (index, (name, hash)) in files.into_iter().enumerate() {
                     if let Some(at) = &here[index] {
                         saved.push(Some(at.clone()));
+                        done.push(index);
                         continue;
                     }
-                    sink.open(name.clone()).await?;
-                    let mut pieces = Pieces::new(store, hash, key, index);
-                    let written = async {
+                    let write = async {
+                        sink.open(name.clone()).await?;
+                        let mut pieces = Pieces::new(store, hash, key, index);
                         copy(&mut pieces, &**sink).await?;
                         let free = reserved.settle(self, &name).await?;
                         if free != name {
@@ -122,14 +143,21 @@ impl Target {
                         }
                         sink.close().await
                     };
-                    match written.await {
-                        Ok(at) => saved.push(at),
+                    let written = write.await;
+                    match written {
+                        Ok(at) => {
+                            saved.push(at);
+                            done.push(index);
+                        }
                         // An unfinished file is dropped, never left looking complete.
                         Err(e) => {
                             let _ = sink.abort().await;
-                            return Err(e);
+                            failed.get_or_insert(e);
                         }
                     }
+                }
+                if let Some(error) = failed {
+                    return Err(Unsaved { error, saved: done });
                 }
                 sink.finish().await?;
                 Ok(match saved.as_slice() {
@@ -148,10 +176,8 @@ impl Target {
         _: &[Option<String>],
         _: Option<ContentKey>,
         _: &Reservation<'_>,
-    ) -> Result<Option<String>> {
-        Err(CoreError::unimplemented(
-            "saving a stored receive in the browser",
-        ))
+    ) -> Result<Option<String>, Unsaved> {
+        Err(CoreError::unimplemented("saving a stored receive in the browser").into())
     }
 }
 
@@ -440,7 +466,7 @@ async fn save_in_folder(
     here: &[Option<String>],
     key: Option<ContentKey>,
     reserved: &Reservation<'_>,
-) -> Result<Option<String>> {
+) -> Result<Option<String>, Unsaved> {
     use n0_future::{BufferedStreamExt, StreamExt};
     let dir = std::path::absolute(dir).map_err(CoreError::storage)?;
     let mut saved: Vec<Option<PathBuf>> = here.iter().map(|h| h.as_ref().map(Into::into)).collect();
@@ -482,34 +508,43 @@ async fn save_in_folder(
             std::fs::create_dir_all(parent).map_err(CoreError::storage)?;
         }
     }
+    let mut failed = None;
     for batch in [firsts, copies] {
-        let saves =
-            batch.into_iter().map(|(index, target, from)| {
-                let from: Option<PathBuf> = from.and_then(|i| saved[i].clone());
-                let (name, hash) = &files[index];
-                let save = &save;
-                async move {
-                    Ok::<_, CoreError>((index, save.one(index, name, *hash, target, from).await?))
-                }
-            });
+        let saves = batch.into_iter().map(|(index, target, from)| {
+            let from: Option<PathBuf> = from.and_then(|i| saved[i].clone());
+            let (name, hash) = &files[index];
+            let save = &save;
+            async move { (index, save.one(index, name, *hash, target, from).await) }
+        });
         let mut saves = n0_future::stream::iter(saves).buffered_unordered(SAVES);
         let mut landed = Vec::new();
         while let Some(done) = saves.next().await {
-            landed.push(done?);
+            landed.push(done);
         }
         drop(saves);
         for (index, at) in landed {
-            saved[index] = Some(at);
+            match at {
+                Ok(at) => saved[index] = Some(at),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
         }
     }
     let kept_aside = std::mem::take(&mut *lock(&save.aside));
     drop(save);
     retiring.finish().await;
-    if !kept_aside.is_empty() {
-        return Err(CoreError::storage(format!(
+    let aside = (!kept_aside.is_empty()).then(|| {
+        CoreError::storage(format!(
             "couldn't replace the old file, so saved {}",
             kept_aside.join(", ")
-        )));
+        ))
+    });
+    if let Some(error) = failed.or(aside) {
+        let saved = (saved.iter().enumerate())
+            .filter_map(|(index, at)| at.is_some().then_some(index))
+            .collect();
+        return Err(Unsaved { error, saved });
     }
     // One file: reveal the file itself; several: the folder they went to.
     let saved: Vec<PathBuf> = saved.into_iter().flatten().collect();

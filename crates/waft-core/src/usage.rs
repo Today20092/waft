@@ -213,7 +213,7 @@ fn report(entries: &[HistoryEntry], since_ms: u64, now_ms: u64, new_week: bool) 
                 let why = match &entry.outcome {
                     TransferOutcome::Declined => Some(&mut r.declined),
                     TransferOutcome::Failed {
-                        error: CoreError::Network { .. },
+                        error: CoreError::Network { .. } | CoreError::Unconfirmed,
                     } => Some(&mut r.failed_network),
                     _ => None,
                 };
@@ -293,6 +293,8 @@ mod tests {
             unverified: false,
             held_root: None,
             already_here: false,
+            results: Default::default(),
+            queued: Vec::new(),
         }
     }
 

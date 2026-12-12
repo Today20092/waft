@@ -138,6 +138,21 @@ describe('notificationText', () => {
 			'{what} 8 (not in your contacts) · That device is busy with another transfer. Try again soon.',
 		],
 		[
+			{
+				key: 'sendEnded',
+				id: 't',
+				to: null,
+				content: videos,
+				results: [
+					{ delivery: 'delivered', items: null },
+					{ delivery: 'declined', items: null },
+				],
+				resend: true,
+			},
+			'1 of 2 delivered',
+			'1 declined · 3 videos',
+		],
+		[
 			failed({ kind: 'notFound', what: 'why' }),
 			'Transfer failed',
 			'The why no longer exists.',

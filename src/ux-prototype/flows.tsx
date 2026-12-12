@@ -57,8 +57,11 @@ import {
 import {
 	type Contact as CoreContact,
 	CoreProvider,
+	type Delivery,
+	type HistoryEntry,
 	type Holding,
 	type OutboxEntry,
+	type Recipient,
 	type TransferStatus,
 	TransfersProvider,
 	type WaftClient,
@@ -252,6 +255,7 @@ const linkReceive = (more: Partial<TransferStatus> = {}): TransferStatus => ({
 	done: 60 * MB,
 	total: 200 * MB,
 	states: {},
+	results: {},
 	progress: {},
 	routes: {},
 	route: null,
@@ -275,6 +279,78 @@ const receivingClient = (transfer: TransferStatus) =>
 		requestLink: async () => null,
 		holding: async () => ({ available: false, items: [] }),
 	}) as unknown as WaftClient
+/** Who else a send's heading doesn't count, as Send shows it. */
+const othersLine = (text: string) => (
+	<p role="status" className="-mt-2 text-muted-foreground text-sm">
+		{text}
+	</p>
+)
+/** One send of each kind of end, for the real History screen (#584). */
+const outcomesClient = () => {
+	const send = (
+		id: string,
+		results: HistoryEntry['results'],
+		missed = false
+	): HistoryEntry => {
+		const recipients = Object.keys(results).map(
+			(key): Recipient => ({
+				kind: 'contact',
+				id: key.slice('contact:'.length),
+			})
+		)
+		return {
+			id,
+			direction: 'send',
+			items: [{ name: `${id}.pdf`, size: MB }],
+			recipients,
+			route: null,
+			outcome: { kind: 'completed' },
+			startedAtMs: Date.UTC(2026, 11, 12, 9),
+			finishedAtMs: Date.UTC(2026, 11, 12, 9),
+			sources: [
+				{ name: id, size: MB, files: null, source: { kind: 'path', path: id } },
+			],
+			savedTo: null,
+			peerName: 'Sara',
+			missed: missed ? recipients : [],
+			sendAgainTo: recipients,
+			unverified: false,
+			alreadyHere: false,
+			results,
+		}
+	}
+	const all = (delivery: Delivery) => ({ delivery, items: null })
+	return {
+		...receivingClient(linkReceive()),
+		listTransfers: async () => [],
+		listHistory: async () => [
+			send('Invoice', { 'contact:sara': all('delivered') }),
+			send('Menu', {
+				'contact:sara': all('delivered'),
+				'contact:omar': all('queued'),
+				'contact:mum': all('held'),
+			}),
+			send(
+				'Photos',
+				{
+					'contact:sara': {
+						delivery: 'partial',
+						items: {
+							total: 10,
+							delivered: 7,
+							skipped: 2,
+							failed: 1,
+							unconfirmed: 0,
+						},
+					},
+				},
+				true
+			),
+			send('Report', { 'contact:sara': all('unconfirmed') }, true),
+			send('Plan', { 'contact:sara': all('received') }),
+		],
+	} as unknown as WaftClient
+}
 /** The real screen over a sample core running `transfer`. */
 const runningScreen = (transfer: TransferStatus, screen: ReactNode) => (
 	<CoreProvider client={receivingClient(transfer)}>
@@ -847,7 +923,7 @@ export const flows: Flow[] = [
 				label: 'One offline, one stalled',
 				screen: (
 					<ScreenShell
-						title="Sending"
+						title="1 of 4 delivered"
 						back
 						action={
 							<>
@@ -856,6 +932,7 @@ export const flows: Flow[] = [
 							</>
 						}
 					>
+						{othersLine('1 waiting · 1 kept by a holder · 1 failed')}
 						<RecipientProgress
 							source={source}
 							recipients={[
@@ -946,7 +1023,8 @@ export const flows: Flow[] = [
 				id: 'declined-send-again',
 				label: 'Declined, Send again on the row',
 				screen: (
-					<ScreenShell title="Sent" back action={P('Send more')}>
+					<ScreenShell title="1 of 3 delivered" back action={P('Send more')}>
+						{othersLine('1 declined · 1 failed')}
 						<RecipientProgress
 							source={source}
 							recipients={[
@@ -1013,7 +1091,7 @@ export const flows: Flow[] = [
 				id: 'not-nearby',
 				label: 'Nearby device out of range',
 				screen: (
-					<ScreenShell title="Sent" back action={P('Send more')}>
+					<ScreenShell title="Couldn't send" back action={P('Send more')}>
 						<RecipientProgress
 							source={source}
 							recipients={[
@@ -2331,6 +2409,19 @@ export const flows: Flow[] = [
 				screen: runningScreen(
 					linkReceive({ route: 'direct' }),
 					<HistoryPage />
+				),
+			},
+			{
+				id: 'outcomes',
+				label: 'How each send ended (#584)',
+				screen: (
+					<CoreProvider client={outcomesClient()}>
+						<TransfersProvider>
+							<SenderProvider>
+								<HistoryPage />
+							</SenderProvider>
+						</TransfersProvider>
+					</CoreProvider>
 				),
 			},
 			{

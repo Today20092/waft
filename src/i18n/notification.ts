@@ -6,6 +6,7 @@ import type {
 import { describeError } from '@/core/client'
 import { formatFileSize } from '@/lib/format'
 import { t } from '.'
+import { outcomeParts } from './outcome'
 
 /** "a photo" or "3 photos"; `form` is `kind` where it opens a sentence ("Photo"). */
 function what(form: 'kind' | 'aKind', content: ContentSummary) {
@@ -149,6 +150,21 @@ export function notificationText(note: Notification) {
 				body: details(to, content),
 			}
 		}
+		case 'sendEnded': {
+			const { to, content } = note
+			const [title = '', ...rest] = outcomeParts(note.results)
+			const sent = what('kind', content)
+			return {
+				title,
+				body: joined(
+					...rest,
+					to
+						? t('notify.whatTo', { what: sent, who: who(to, 'inside') })
+						: sent,
+					label(to)
+				),
+			}
+		}
 		case 'transferFailed': {
 			const { peer } = note
 			return {
@@ -157,7 +173,7 @@ export function notificationText(note: Notification) {
 						t(`notify.transferFailed.${note.resend ? 'to' : 'from'}`, {
 							who: who(peer, 'inside'),
 						})
-					: t('notify.transferFailed.title'),
+					: t(note.resend ? 'outcome.failed' : 'notify.transferFailed.title'),
 				body: joined(label(peer), describeError(note.error)),
 			}
 		}

@@ -15,7 +15,7 @@ pub use n0_future::boxed::BoxFuture;
 use crate::error::{CoreError, Result};
 use crate::notify::{ContentSummary, TransferPeer};
 use crate::pairing::PairRequestId;
-use crate::transfer::{ItemSource, SendItem, TransferId};
+use crate::transfer::{ItemSource, RecipientResult, SendItem, TransferId};
 
 /// What sort of device this is, so others can show a phone apart from a laptop.
 /// Sent in the profile; a kind this version doesn't know reads as `Computer`.
@@ -262,11 +262,22 @@ pub enum Notification {
         #[serde(rename = "alreadyHere")]
         already_here: bool,
     },
-    /// `to` is `None` for a link or code, and for a send to several: it
-    /// completes once one of them has it, so naming any could be wrong.
+    /// `to` is `None` for a link or code, and for a send to several. Every
+    /// recipient's device confirmed it saved it all.
     Sent {
         to: Option<TransferPeer>,
         content: ContentSummary,
+    },
+    /// A send ended in any other way than all delivered or all failed;
+    /// `results` says how it stands with each recipient. `to` as in `Sent`.
+    SendEnded {
+        id: TransferId,
+        to: Option<TransferPeer>,
+        content: ContentSummary,
+        results: Vec<RecipientResult>,
+        /// Someone missed it, so the notification can send it again
+        /// (`Core::resend`).
+        resend: bool,
     },
     TransferFailed {
         error: CoreError,

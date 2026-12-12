@@ -44,6 +44,7 @@ const row = (
 	sendAgainTo: [sam],
 	unverified: false,
 	alreadyHere: false,
+	results: {},
 	...more,
 })
 
@@ -147,6 +148,34 @@ describe('History rows', () => {
 		expect(
 			waiting.compareDocumentPosition(screen.getByText('old.txt')) &
 				Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy()
+	})
+
+	it('says what each recipient of a send got (#584)', async () => {
+		const mixed = row('two', { kind: 'completed' }, null, {
+			recipients: [sam, ana] as Recipient[],
+			results: {
+				'contact:sam': { delivery: 'delivered', items: null },
+				'contact:ana': {
+					delivery: 'partial',
+					items: {
+						total: 10,
+						delivered: 7,
+						skipped: 2,
+						failed: 1,
+						unconfirmed: 0,
+					},
+				},
+			},
+		})
+		await showing([mixed])
+		expect(
+			screen.getByText('1 of 2 delivered · 1 delivered in part')
+		).toBeTruthy()
+		fireEvent.click(screen.getByRole('button', { name: 'two.txt' }))
+		expect(await screen.findByText('Delivered')).toBeTruthy()
+		expect(
+			screen.getByText('7 of 10 delivered · 2 skipped · 1 failed')
 		).toBeTruthy()
 	})
 

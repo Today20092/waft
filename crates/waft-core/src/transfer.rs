@@ -45,6 +45,7 @@ mod content;
 pub(crate) mod held_receive;
 pub(crate) mod kept;
 mod offer_policy;
+mod result;
 mod status;
 pub(crate) mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
@@ -55,6 +56,8 @@ pub(crate) use content::Content;
 pub(crate) use content::blob_bytes;
 use kept::StreamedReceive;
 use offer_policy::{From, Gate};
+pub use result::{Delivery, ItemTally, RecipientResult};
+pub(crate) use result::{ItemEnd, result, tally_items};
 pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};
 pub(crate) use target::Reservations;
@@ -247,7 +250,18 @@ pub enum RecipientState {
     Transferring,
     Done,
     Declined,
-    Failed { error: CoreError },
+    /// Some of the items were saved before it failed.
+    Partial {
+        items: ItemTally,
+        error: CoreError,
+    },
+    Failed {
+        error: CoreError,
+    },
+    /// Out of reach before it answered: the Outbox keeps the send in `entry`.
+    Queued {
+        entry: OutboxId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -787,6 +801,13 @@ impl Transfers {
         // Folded and sent under one lock, so snapshots can't go out of order.
         let mut statuses = lock(&self.statuses);
         status::apply(&mut statuses, &event);
+        // Its History row knows whose word an end is: the screen claims no more.
+        if let TransferChange::Finished { .. } = &event.change
+            && let Some(row) = self.history.get(&event.id)
+            && let Some(status) = statuses.iter_mut().find(|t| t.id == event.id)
+        {
+            status.results = row.results;
+        }
         // Progress is too frequent for a whole snapshot; it stays a delta.
         let snapshot = !matches!(event.change, TransferChange::Progress { .. });
         self.events.emit(CoreEvent::Transfer(event));
@@ -840,7 +861,17 @@ impl Transfers {
             End::Done => RecipientState::Done,
             End::Declined => RecipientState::Declined,
             // The outcome says so; the Recipient didn't fail.
-            End::Cancelled | End::Queued => return end,
+            End::Cancelled => return end,
+            End::Queued(entry) => RecipientState::Queued {
+                entry: entry.clone(),
+            },
+            End::Partial(error, ends) => {
+                let offered = self.history.offered(id);
+                RecipientState::Partial {
+                    items: tally_items(offered as u32, &all(offered), ends),
+                    error: error.clone(),
+                }
+            }
             End::Expired => RecipientState::Failed {
                 error: link_expired(),
             },
@@ -1118,6 +1149,16 @@ impl Inner {
                 self.outbox.enqueue(contact, items.clone(), folder)
             })
             .collect::<Result<Vec<_>>>()?;
+        // The send's row counts them too, and follows them to their end.
+        if let Some(id) = &transfer {
+            for entry in &queued {
+                let to = Recipient::Contact {
+                    id: entry.contact.clone(),
+                };
+                let entry = entry.id.clone();
+                (self.transfers).state(id, &to, RecipientState::Queued { entry });
+            }
+        }
         if !queued.is_empty() {
             // A Contact that came online during the import would otherwise
             // wait for the retry tick.
@@ -1173,13 +1214,15 @@ impl Inner {
                             if unreachable == IfUnreachable::Queue
                                 && inner.outbox.alongside_of(task_id, id).is_some() =>
                         {
-                            if let Some(entry) = inner.outbox.alongside_of(task_id, id) {
-                                inner.end_alongside(entry, false);
-                            }
+                            let Some(entry) = inner.outbox.alongside_of(task_id, id) else {
+                                return ended;
+                            };
+                            let queued = entry.id.clone();
+                            inner.end_alongside(entry, false);
                             if to.len() == 1 {
                                 inner.history.forget(task_id);
                             }
-                            Ok(End::Queued)
+                            Ok(End::Queued(queued))
                         }
                         // The Outbox keeps it and says so; a row saying it
                         // failed would be wrong (#466).
@@ -1206,7 +1249,7 @@ impl Inner {
                             if to.len() == 1 {
                                 inner.history.forget(task_id);
                             }
-                            Ok(End::Queued)
+                            Ok(End::Queued(entry.id))
                         }
                         other => other,
                     }
@@ -1661,8 +1704,8 @@ impl Inner {
                 return;
             }
             Gate::Outdated => {
-                let reason = SEALED_OUTDATED.into();
-                let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
+                let reason = SEALED_OUTDATED;
+                let _ = wire::write(&mut send, &Reply::failed(reason)).await;
                 return;
             }
             Gate::Refused => {
@@ -1694,9 +1737,7 @@ impl Inner {
                         write_receipt(&mut send, receipt.as_ref()).await;
                         Reply::Done
                     } else {
-                        Reply::Failed {
-                            reason: "busy".into(),
-                        }
+                        Reply::failed("busy")
                     };
                     let _ = wire::write(&mut send, &reply).await;
                     return;
@@ -1749,9 +1790,7 @@ impl Inner {
                 write_receipt(&mut send, receipt.as_ref()).await;
                 Reply::Done
             } else {
-                Reply::Failed {
-                    reason: "busy".into(),
-                }
+                Reply::failed("busy")
             };
             let _ = wire::write(&mut send, &reply).await;
             return;
@@ -1849,7 +1888,7 @@ impl Inner {
                         let mut recv = recv.lock().await;
                         loop {
                             match wire::read::<Reply>(&mut recv).await {
-                                Ok(Reply::Failed { reason }) if reason == SENDER_CANCELLED => {
+                                Ok(Reply::Failed { reason, .. }) if reason == SENDER_CANCELLED => {
                                     return;
                                 }
                                 Ok(_) => {}
@@ -1889,14 +1928,14 @@ impl Inner {
             let reply = match &end {
                 End::Done => Reply::Done,
                 // Fixed words: the error may name local paths or the user.
-                End::Failed(_) | End::Unreachable(_) | End::Declined | End::Queued => {
-                    Reply::Failed {
-                        reason: "failed".into(),
-                    }
-                }
-                End::Cancelled | End::Expired => Reply::Failed {
-                    reason: RECEIVER_CANCELLED.into(),
+                End::Partial(_, items) => Reply::Failed {
+                    reason: "failed".into(),
+                    items: items.clone(),
                 },
+                End::Failed(_) | End::Unreachable(_) | End::Declined | End::Queued(_) => {
+                    Reply::failed("failed")
+                }
+                End::Cancelled | End::Expired => Reply::failed(RECEIVER_CANCELLED),
             };
             let _ = wire::write(&mut send, &reply).await;
             let _ = send.finish();
@@ -2203,6 +2242,8 @@ impl Inner {
                 // the work so a failure or a cancel can keep or abort it.
                 let mut streamed: Option<StreamedReceive> = None;
                 let slot = &mut streamed;
+                let mut items = Vec::new();
+                let of_each = &mut items;
                 let work = async {
                     let mut files = self.collection_files(root).await?;
                     // Held to the end, so another receive of the same files
@@ -2227,6 +2268,7 @@ impl Inner {
                             name.clone_from(real);
                         }
                     }
+                    *of_each = item_of_each(files.iter().map(|(name, _)| name.as_str()));
                     let target = self.target(&fetch.sink, files.len()).await?;
                     let folder = target.folder();
                     // A sealed send's hashes are of its ciphertext, so never match a file.
@@ -2307,6 +2349,19 @@ impl Inner {
                     // flag, not which branch won.
                     Err(_) if *flag.borrow() => Err(End::Cancelled),
                     ended => ended,
+                };
+                // A folder that stopped taking files keeps those it took whole.
+                let end = match (end, &streamed) {
+                    (
+                        Err(End::Failed(
+                            error @ (CoreError::Storage { .. } | CoreError::Platform { .. }),
+                        )),
+                        Some(into),
+                    ) => {
+                        let saved: Vec<usize> = (0..into.saved().0).collect();
+                        Err(cut_short(error, &items, &saved))
+                    }
+                    (end, _) => end,
                 };
                 let cancelled = end == Err(End::Cancelled);
                 if let (Err(_), Some(mut into)) = (&end, streamed) {
@@ -2423,6 +2478,7 @@ impl Inner {
         key: Option<crate::seal::ContentKey>,
         cancel: watch::Receiver<bool>,
     ) -> Ended<Option<String>> {
+        let items = item_of_each(files.iter().map(|(name, _)| name.as_str()));
         let ask = |taken| self.ask_conflict(id, taken, cancel);
         // Reserved until saved: another receive into this folder numbers past them.
         let (files, here, reserved) =
@@ -2430,7 +2486,9 @@ impl Inner {
         if here.iter().all(Option::is_some) {
             self.history.mark_already_here(id);
         }
-        Ok((target.save(&self.node.blobs, files, &here, key, &reserved)).await?)
+        let saved = target.save(&self.node.blobs, files, &here, key, &reserved);
+        let saved = saved.await;
+        saved.map_err(|unsaved| cut_short(unsaved.error, &items, &unsaved.saved))
     }
 
     /// Fails early when the store's disk can't hold the `needed` bytes still
@@ -2539,7 +2597,9 @@ fn default_sink() -> ReceiveSink {
 /// How a transfer ends, from how each of its legs ended: the only place an
 /// outcome is decided, for sends and receives.
 fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
-    let ends: Vec<_> = ends.iter().filter(|(_, end)| *end != End::Queued).collect();
+    let ends: Vec<_> = (ends.iter())
+        .filter(|(_, end)| !matches!(end, End::Queued(_)))
+        .collect();
     if ends.is_empty() {
         // Every leg went to the Outbox; History forgot the transfer.
         return TransferOutcome::Cancelled;
@@ -2559,7 +2619,9 @@ fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
         TransferOutcome::Cancelled
     } else {
         let error = ends.iter().find_map(|(_, end)| match end {
-            End::Failed(error) | End::Unreachable(error) => Some(error.clone()),
+            End::Failed(error) | End::Partial(error, _) | End::Unreachable(error) => {
+                Some(error.clone())
+            }
             _ => None,
         });
         match error {
@@ -2568,6 +2630,12 @@ fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
             None => TransferOutcome::Declined,
         }
     }
+}
+
+/// Every item of `offered`: Waft takes an offer whole.
+// TODO(waft): pass the accepted ones once an offer can be taken in part (#583).
+fn all(offered: usize) -> Vec<u32> {
+    (0..offered as u32).collect()
 }
 
 /// What a receive the disk refused says; the error itself can name local paths.
@@ -2784,6 +2852,40 @@ fn folder_names<'a>(files: impl IntoIterator<Item = &'a str>) -> HashSet<String>
     (files.into_iter().filter_map(|name| name.split_once('/')))
         .map(|(top, _)| top.to_owned())
         .collect()
+}
+
+/// The item each of `names`' files belongs to, as [`top_level`] lists them.
+fn item_of_each<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
+    let mut items: HashMap<&str, u32> = HashMap::new();
+    (names.into_iter())
+        .map(|name| {
+            let top = name.split('/').next().unwrap_or(name);
+            let next = items.len() as u32;
+            *items.entry(top).or_insert(next)
+        })
+        .collect()
+}
+
+/// How a save that failed on `error` ends: in part, when it had put whole
+/// items in place. `items` is each file's item, `saved` the files in place.
+fn cut_short(error: CoreError, items: &[u32], saved: &[usize]) -> End {
+    let count = items.iter().max().map_or(0, |last| last + 1);
+    let mut left = vec![0usize; count as usize];
+    for (file, item) in items.iter().enumerate() {
+        left[*item as usize] += usize::from(!saved.contains(&file));
+    }
+    if left.iter().all(|files| *files > 0) {
+        return End::Failed(error);
+    }
+    let ends = (0..count).zip(left);
+    End::Partial(
+        error,
+        ends.map(|(item, left)| ItemEnd {
+            item,
+            saved: left == 0,
+        })
+        .collect(),
+    )
 }
 
 /// A receive that has emitted `Started`, for [`Transfers::run_receive`] to finish.
