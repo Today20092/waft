@@ -153,8 +153,8 @@ impl Inner {
                 .map(drop)
         };
         if admitted.is_err() {
-            let reason = "full".into();
-            let _ = wire::write(&mut send, &Reply::Failed { reason }).await;
+            let reason = "full";
+            let _ = wire::write(&mut send, &Reply::failed(reason)).await;
             return;
         }
         // Listed before the pull, so this copy is never copied on.
@@ -202,9 +202,7 @@ impl Inner {
                     let which = Which::For(&msg.root, &msg.for_device);
                     let _ = self.held.end(which, None).await;
                 }
-                Reply::Failed {
-                    reason: "failed".into(),
-                }
+                Reply::failed("failed")
             }
         };
         let _ = wire::write(&mut send, &reply).await;
@@ -286,9 +284,7 @@ impl Inner {
             Reply::Done
         } else {
             // Any other reply keeps the notice; the holder tells again.
-            Reply::Failed {
-                reason: "not held here yet".into(),
-            }
+            Reply::failed("not held here yet")
         };
         let _ = wire::write(&mut send, &reply).await;
     }

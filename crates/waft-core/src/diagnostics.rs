@@ -111,6 +111,8 @@ mod tests {
             unverified: false,
             held_root: None,
             already_here: false,
+            results: Default::default(),
+            queued: Vec::new(),
         }
     }
 

@@ -7,7 +7,7 @@
 
 use tokio::sync::{mpsc, watch};
 
-use super::Route;
+use super::{ItemEnd, Route};
 use crate::error::CoreError;
 
 pub(super) mod iroh;
@@ -93,11 +93,13 @@ pub(super) enum End {
     /// A link share reached its time limit without being used.
     Expired,
     Failed(CoreError),
+    /// Some of the items were saved before it failed; how each one ended.
+    Partial(CoreError, Vec<ItemEnd>),
     /// The device went away before it answered the offer: a direct send to a
     /// Contact waits in the Outbox instead (#173).
     Unreachable(CoreError),
-    /// Moved to the Outbox: this leg no longer counts in the outcome.
-    Queued,
+    /// Moved to the Outbox, to this entry: this leg no longer counts in the outcome.
+    Queued(crate::OutboxId),
 }
 
 impl From<CoreError> for End {

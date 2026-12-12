@@ -1,6 +1,6 @@
 //! History: finished transfers, newest first. Records itself from Transfer events.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -8,10 +8,11 @@ use specta::Type;
 
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
+use crate::outbox::{OutboxEntry, OutboxId, OutboxState};
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
-    Direction, ItemSummary, Recipient, RecipientState, Route, SendItem, TransferChange,
-    TransferEvent, TransferId, TransferOutcome,
+    Delivery, Direction, ItemSummary, Recipient, RecipientResult, RecipientState, Route, SendItem,
+    TransferChange, TransferEvent, TransferId, TransferOutcome, recipient_key, result,
 };
 
 const KEY: &str = "history";
@@ -62,6 +63,52 @@ pub struct HistoryEntry {
     /// was saved again, and `saved_to` is where the files already were.
     #[serde(default)]
     pub already_here: bool,
+    /// What each recipient got, keyed by `recipient_key`; one still waiting
+    /// in the Outbox is followed to its end. Empty on rows from before this
+    /// was kept: their `outcome` is all that is known.
+    #[serde(default)]
+    pub results: BTreeMap<String, RecipientResult>,
+    /// Recipients the Outbox took over, and the entry each waits in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(skip)]
+    pub queued: Vec<(Recipient, OutboxId)>,
+}
+
+impl HistoryEntry {
+    /// Whose result says it missed them, and Send again's default, after
+    /// `results` changed.
+    fn settle(&mut self) {
+        let is = |to: &&Recipient, test: fn(Delivery) -> bool| {
+            (self.results.get(&recipient_key(to))).is_some_and(|r| test(r.delivery))
+        };
+        let on_its_way = |d| matches!(d, Delivery::Pending | Delivery::Queued | Delivery::Held);
+        if self.direction == Direction::Send {
+            self.missed = (self.recipients.iter())
+                .filter(|to| is(to, Delivery::missed))
+                .cloned()
+                .collect();
+        }
+        let settled: Vec<_> = (self.recipients.iter())
+            .filter(|to| !is(to, on_its_way))
+            .cloned()
+            .collect();
+        self.send_again_to = send_again_to(&settled, &self.missed);
+    }
+
+    /// Outbox entry `id` stands at `result`. True if that changed this row.
+    fn queued_is(&mut self, id: &OutboxId, result: &RecipientResult) -> bool {
+        let mut changed = false;
+        for (to, entry) in &self.queued {
+            if entry == id {
+                let was = self.results.insert(recipient_key(to), result.clone());
+                changed |= was.as_ref() != Some(result);
+            }
+        }
+        if changed {
+            self.settle();
+        }
+        changed
+    }
 }
 
 /// The one copy of Send again's default.
@@ -96,8 +143,8 @@ struct Running {
     paths: HashMap<Recipient, (Route, u64)>,
     /// Bytes carried on each route.
     carried: Vec<(Route, u64)>,
-    /// Recipients whose leg ended, and whether they got it.
-    ended: HashMap<Recipient, bool>,
+    /// Each recipient's last state.
+    states: HashMap<Recipient, RecipientState>,
     started_at_ms: u64,
 }
 
@@ -126,7 +173,9 @@ impl History {
         let mut entries: Vec<HistoryEntry> = load_json(storage.as_ref(), KEY);
         for e in &mut entries {
             // Rows from before Send again's default was reported.
-            e.send_again_to = send_again_to(&e.recipients, &e.missed);
+            if e.results.is_empty() {
+                e.send_again_to = send_again_to(&e.recipients, &e.missed);
+            }
             // Rows from before a held send's expiry was typed.
             if e.outcome == TransferOutcome::Expired && e.route == Some(Route::Held) {
                 e.outcome = TransferOutcome::HeldExpired;
@@ -193,10 +242,74 @@ impl History {
         };
         row.unverified = false;
         row.held_root = None;
+        for r in row.results.values_mut() {
+            *r = Delivery::Delivered.into();
+        }
+        // The row's id is its Outbox entry's: the send it came from knows too.
+        let entry = OutboxId(row.id.0.clone());
+        for e in entries.iter_mut() {
+            e.queued_is(&entry, &Delivery::Delivered.into());
+        }
+        self.changed(entries);
+    }
+
+    /// Saves and shows the rows as they are now.
+    fn changed(&self, entries: std::sync::MutexGuard<'_, Vec<HistoryEntry>>) {
+        // shortcut: a failed write keeps the change in memory only; it is lost on
+        // restart. Surface it once the core has a diagnostics event.
         let _ = save_json(self.storage.as_ref(), KEY, &*entries);
         let snapshot = entries.clone();
         drop(entries);
         self.events.emit(CoreEvent::History(snapshot));
+    }
+
+    /// How many items a running transfer offered.
+    pub(crate) fn offered(&self, id: &TransferId) -> usize {
+        lock(&self.running).get(id).map_or(0, |r| r.items.len())
+    }
+
+    /// The Outbox is now `outbox`: rows whose recipients wait there say
+    /// whether each is queued or held. One that left with no end recorded was
+    /// discarded.
+    pub(crate) fn outbox_changed(&self, outbox: &[OutboxEntry]) {
+        let mut entries = lock(&self.entries);
+        let mut changed = false;
+        for e in entries.iter_mut() {
+            for (to, id) in e.queued.clone() {
+                let was = e.results.get(&recipient_key(&to)).map(|r| r.delivery);
+                if !matches!(was, Some(Delivery::Queued | Delivery::Held)) {
+                    continue;
+                }
+                let now = match outbox.iter().find(|entry| entry.id == id) {
+                    None => Delivery::Cancelled,
+                    Some(entry) => match entry.state {
+                        OutboxState::Held { .. } => Delivery::Held,
+                        _ => Delivery::Queued,
+                    },
+                };
+                changed |= e.queued_is(&id, &now.into());
+            }
+        }
+        if changed {
+            self.changed(entries);
+        }
+    }
+
+    /// Outbox entry `id` was delivered, or given up on, by `transfer`: the
+    /// row of the send it came from gets the same result.
+    pub(crate) fn outbox_ended(&self, id: &OutboxId, transfer: &TransferId) {
+        let mut entries = lock(&self.entries);
+        let ended = entries.iter().find(|e| e.id == *transfer);
+        let Some(result) = ended.and_then(|e| e.results.values().next().cloned()) else {
+            return;
+        };
+        let mut changed = false;
+        for e in entries.iter_mut() {
+            changed |= e.queued_is(id, &result);
+        }
+        if changed {
+            self.changed(entries);
+        }
     }
 
     /// Every file of this receive was already here (see [`HistoryEntry::already_here`]).
@@ -258,7 +371,7 @@ impl History {
                         route: None,
                         paths: HashMap::new(),
                         carried: Vec::new(),
-                        ended: HashMap::new(),
+                        states: HashMap::new(),
                         started_at_ms: now_ms(),
                     },
                 );
@@ -290,31 +403,40 @@ impl History {
                 let Some(mut r) = running.remove(&event.id) else {
                     return;
                 };
-                drop(running);
                 let route = r.main_route();
                 let details = lock(&self.details).remove(&event.id).unwrap_or_default();
-                // A leg with no end was cancelled, or queued in the Outbox,
-                // which delivers it: only a cancelled send missed those.
-                let cancelled = !matches!(outcome, TransferOutcome::Completed);
                 for (named, by) in &details.taken {
                     for to in &mut r.recipients {
                         if to == named {
                             *to = by.clone();
                         }
                     }
-                    if let Some(got) = r.ended.remove(named) {
-                        r.ended.insert(by.clone(), got);
+                    if let Some(state) = r.states.remove(named) {
+                        r.states.insert(by.clone(), state);
                     }
                 }
-                let missed = match r.direction {
-                    Direction::Receive => Vec::new(),
-                    Direction::Send => (r.recipients.iter())
-                        .filter(|to| r.ended.get(*to).map_or(cancelled, |got| !got))
-                        .cloned()
-                        .collect(),
+                let word = match (details.already_here, &details.unverified) {
+                    (true, _) => Some(Delivery::AlreadyHere),
+                    (_, Some(_)) => Some(Delivery::HolderSays),
+                    _ => None,
                 };
-                self.push(HistoryEntry {
-                    send_again_to: send_again_to(&r.recipients, &missed),
+                let results = (r.recipients.iter())
+                    .map(|to| {
+                        let got = result(r.direction, to, r.states.get(to), Some(outcome));
+                        let got = match word {
+                            Some(word) if got.delivery == Delivery::Delivered => word.into(),
+                            _ => got,
+                        };
+                        (recipient_key(to), got)
+                    })
+                    .collect();
+                let queued = (r.states.into_iter())
+                    .filter_map(|(to, state)| match state {
+                        RecipientState::Queued { entry } => Some((to, entry)),
+                        _ => None,
+                    })
+                    .collect();
+                let mut entry = HistoryEntry {
                     id: event.id.clone(),
                     direction: r.direction,
                     items: r.items,
@@ -326,39 +448,65 @@ impl History {
                     sources: details.sources,
                     saved_to: details.saved_to,
                     peer_name: details.peer_name,
-                    missed,
+                    missed: Vec::new(),
+                    send_again_to: Vec::new(),
+                    results,
+                    queued,
                     unverified: details.unverified.is_some(),
                     held_root: details.unverified,
                     already_here: details.already_here,
-                });
+                };
+                entry.settle();
+                // `running` is held until here, so a recipient queued
+                // meanwhile finds the transfer running or its row.
+                self.push(entry);
             }
             TransferChange::Recipient { recipient, state } => {
-                let got = match state {
-                    RecipientState::Done => true,
-                    RecipientState::Declined | RecipientState::Failed { .. } => false,
-                    _ => return,
-                };
                 if let Some(r) = running.get_mut(&event.id) {
-                    r.ended.insert(recipient.clone(), got);
+                    let queued = matches!(state, RecipientState::Queued { .. });
+                    if queued && !r.recipients.contains(recipient) {
+                        r.recipients.push(recipient.clone());
+                    }
+                    r.states.insert(recipient.clone(), state.clone());
+                } else if let RecipientState::Queued { entry } = state {
+                    self.add_queued(&event.id, recipient, entry);
                 }
             }
             TransferChange::LinkReady { .. } | TransferChange::WormholeCodeReady { .. } => {}
         }
     }
 
+    /// A recipient queued beside a send that has already ended.
+    fn add_queued(&self, id: &TransferId, to: &Recipient, entry: &OutboxId) {
+        let mut entries = lock(&self.entries);
+        let Some(row) = entries.iter_mut().find(|e| e.id == *id) else {
+            return;
+        };
+        if !row.recipients.contains(to) {
+            row.recipients.push(to.clone());
+        }
+        row.queued.push((to.clone(), entry.clone()));
+        row.results
+            .insert(recipient_key(to), Delivery::Queued.into());
+        row.settle();
+        self.changed(entries);
+    }
+
     /// Adds a row on top, replacing an earlier row of the same transfer (a
-    /// cancelled send that turned out delivered).
+    /// cancelled send that turned out delivered). A row under an Outbox
+    /// entry's id is that entry's end, which the send it came from shows too.
     fn push(&self, entry: HistoryEntry) {
         let mut entries = lock(&self.entries);
         entries.retain(|e| e.id != entry.id);
+        if let Some(result) = entry.results.values().next() {
+            let ended = OutboxId(entry.id.0.clone());
+            for e in entries.iter_mut() {
+                e.queued_is(&ended, result);
+            }
+        }
         entries.insert(0, entry);
         entries.truncate(MAX_ENTRIES);
-        // shortcut: a failed write keeps the entry in memory only; it is lost on
-        // restart. Surface it once the core has a diagnostics event.
-        let _ = save_json(self.storage.as_ref(), KEY, &*entries);
-        let snapshot = entries.clone();
-        drop(entries);
-        self.events.emit(CoreEvent::History(snapshot));
+        self.changed(entries);
     }
 }
 
@@ -412,6 +560,96 @@ mod tests {
 
     fn finished(id: &str, outcome: TransferOutcome) -> TransferEvent {
         event(id, TransferChange::Finished { outcome })
+    }
+
+    fn entry(id: &str, state: OutboxState) -> OutboxEntry {
+        OutboxEntry {
+            id: OutboxId(id.into()),
+            contact: crate::ContactId("c".into()),
+            items: vec![],
+            state,
+            created_at_ms: 0,
+            waiting_since_ms: 0,
+            note: None,
+            drop_folder: None,
+            alongside: None,
+            wake: Default::default(),
+            files_gone: false,
+        }
+    }
+
+    /// A row follows its queued recipient to held, then to a final end that a
+    /// later Outbox list never takes back (#584).
+    #[test]
+    fn a_queued_recipients_result_follows_its_outbox_entry() {
+        let to = |id: &str| Recipient::Contact {
+            id: crate::ContactId(id.into()),
+        };
+        let (h, storage) = history();
+        h.record(&event(
+            "a",
+            TransferChange::Started {
+                direction: Direction::Send,
+                items: vec![],
+                recipients: vec![to("now")],
+            },
+        ));
+        let state = |id: &str, state| {
+            let recipient = to(id);
+            h.record(&event("a", TransferChange::Recipient { recipient, state }));
+        };
+        let queued = |id: &str| RecipientState::Queued {
+            entry: OutboxId(id.into()),
+        };
+        state("now", RecipientState::Done);
+        state("early", queued("1"));
+        h.record(&finished("a", TransferOutcome::Completed));
+        state("late", queued("2"));
+        let is = |h: &History, expected: [Delivery; 3]| {
+            let row = h.list().remove(0);
+            let got =
+                ["now", "early", "late"].map(|id| row.results[&recipient_key(&to(id))].delivery);
+            assert_eq!(got, expected);
+        };
+        use Delivery::{Cancelled, Delivered, Held, Queued};
+        is(&h, [Delivered, Queued, Queued]);
+        assert_eq!(
+            h.list()[0].send_again_to,
+            vec![to("now")],
+            "the rest may still arrive"
+        );
+
+        let held = || OutboxState::Held {
+            holder: crate::ContactId("pc".into()),
+            holder_name: "PC".into(),
+            root: String::new(),
+            copies: vec![],
+        };
+        let lists = [entry("1", held()), entry("2", OutboxState::Queued)];
+        h.outbox_changed(&lists);
+        is(&h, [Delivered, Held, Queued]);
+        // The holder delivered "1", recorded under its entry's id.
+        h.record(&started("1"));
+        h.record(&finished("1", TransferOutcome::Completed));
+        let last = || h.get(&TransferId("a".into())).unwrap();
+        assert_eq!(
+            last().results[&recipient_key(&to("early"))].delivery,
+            Delivered
+        );
+        h.outbox_changed(&lists);
+        assert_eq!(
+            last().results[&recipient_key(&to("early"))].delivery,
+            Delivered
+        );
+        // "2" was discarded.
+        h.outbox_changed(&[]);
+        assert_eq!(
+            last().results[&recipient_key(&to("late"))].delivery,
+            Cancelled
+        );
+        assert_eq!(last().missed, vec![to("late")]);
+        let reloaded = History::load(storage, EventBus::new());
+        assert_eq!(reloaded.get(&TransferId("a".into())), Some(last()));
     }
 
     fn route(id: &str, route: Route) -> TransferEvent {

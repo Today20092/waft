@@ -45,6 +45,10 @@ pub enum CoreError {
     /// its maker closed Waft. They need to make a new one.
     #[error("the link no longer works")]
     LinkExpired,
+    /// Everything was sent, but the receiver's last reply never came: it may
+    /// have saved the files or not.
+    #[error("the delivery wasn't confirmed")]
+    Unconfirmed,
 }
 
 impl CoreError {

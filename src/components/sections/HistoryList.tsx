@@ -18,7 +18,7 @@ export interface HistoryEntry {
 	action?: { label: string; ariaLabel: string; onClick: () => void }
 }
 
-const toneText = {
+export const toneText = {
 	muted: 'text-muted-foreground',
 	success: 'text-success-foreground',
 	warning: 'text-warning-foreground',
@@ -40,6 +40,9 @@ export function HistoryList({
 						{/* Rows cascade in; a new transfer slides in at the top and pushes the rest down. */}
 						<AnimatePresence mode="popLayout">
 							{g.entries.map((e, i) => {
+								// Under the title when there's an action, or several results
+								// (`outcomeText`), so the row fits a phone.
+								const below = !!e.action || e.status.includes(' · ')
 								const Arrow =
 									e.direction === 'in' ? ArrowDownLeftIcon : ArrowUpRightIcon
 								return (
@@ -83,8 +86,7 @@ export function HistoryList({
 												{e.direction === 'in' ? 'From' : 'To'} {e.who.name}
 												{e.who.device ? ` · ${e.who.device}` : ''} · {e.when}
 											</span>
-											{/* With an action, the status moves under the title, so the row fits a phone. */}
-											{e.action && (
+											{below && (
 												<span
 													className={cn(
 														'block text-xs',
@@ -95,10 +97,11 @@ export function HistoryList({
 												</span>
 											)}
 										</span>
-										{!e.action && (
+										{!below && (
 											<span
 												className={cn(
-													'shrink-0 text-xs',
+													// The longest single result wraps here; a word never does.
+													'max-w-2/5 shrink-0 text-right text-xs',
 													toneText[e.tone ?? 'muted']
 												)}
 											>

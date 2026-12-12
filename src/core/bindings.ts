@@ -372,7 +372,12 @@ export type CoreError =
  *  The request link a send used no longer works (#140): it expired, or
  *  its maker closed Waft. They need to make a new one.
  */
-{ kind: "linkExpired" };
+{ kind: "linkExpired" } | 
+/**
+ *  Everything was sent, but the receiver's last reply never came: it may
+ *  have saved the files or not.
+ */
+{ kind: "unconfirmed" };
 
 /**
  *  Everything the core tells the UI. List-shaped modules send their whole new
@@ -476,6 +481,37 @@ export type CoreUpdate_Deserialize = CoreEvent_Deserialize;
 
 /**  Carries every core event to the UI. */
 export type CoreUpdate_Serialize = CoreEvent_Serialize;
+
+/**
+ *  How one recipient's delivery stands, named for the strongest evidence
+ *  there is. In the order a summary lists them.
+ */
+export type Delivery = 
+/**  The recipient's device confirmed it saved everything it took. */
+"delivered" | 
+/**  Some of the accepted items were saved, and some were not. */
+"partial" | 
+/**
+ *  Their device has it, verified, but its app doesn't say where it was
+ *  saved (LocalSend, Magic Wormhole).
+ */
+"received" | 
+/**  A holder says it delivered it; the recipient signed no receipt (#321). */
+"holderSays" | 
+/**  Someone downloaded from the link: no word on who, or whether they kept it. */
+"served" | 
+/**  Receives: every file was here already, so none was saved again. */
+"alreadyHere" | 
+/**  An attempt is under way. */
+"pending" | 
+/**  Waiting in the Outbox. */
+"queued" | 
+/**  Kept by a holder until the recipient is online. */
+"held" | 
+/**  Everything was sent, but the last reply never came: it may have arrived. */
+"unconfirmed" | "declined" | "failed" | "expired" | 
+/**  The holder dropped it before it was delivered. */
+"removed" | "cancelled";
 
 /**
  *  What sort of device this is, so others can show a phone apart from a laptop.
@@ -693,6 +729,12 @@ export type HistoryEntry_Deserialize = {
 	 *  was saved again, and `saved_to` is where the files already were.
 	 */
 	alreadyHere?: boolean,
+	/**
+	 *  What each recipient got, keyed by `recipient_key`; one still waiting
+	 *  in the Outbox is followed to its end. Empty on rows from before this
+	 *  was kept: their `outcome` is all that is known.
+	 */
+	results?: { [key in string]: RecipientResult_Deserialize },
 };
 
 export type HistoryEntry_Serialize = {
@@ -737,6 +779,12 @@ export type HistoryEntry_Serialize = {
 	 *  was saved again, and `saved_to` is where the files already were.
 	 */
 	alreadyHere: boolean,
+	/**
+	 *  What each recipient got, keyed by `recipient_key`; one still waiting
+	 *  in the Outbox is followed to its end. Empty on rows from before this
+	 *  was kept: their `outcome` is all that is known.
+	 */
+	results: { [key in string]: RecipientResult_Serialize },
 };
 
 /**  What the holder settings show. */
@@ -903,6 +951,17 @@ export type ItemSummary_Serialize = {
 	text?: string,
 };
 
+/**  How the items offered to one recipient ended. Counts items, never recipients. */
+export type ItemTally = {
+	total: number,
+	delivered: number,
+	/**  Left out on purpose when the offer was accepted. */
+	skipped: number,
+	failed: number,
+	/**  Accepted, with no usable word on how it ended. */
+	unconfirmed: number,
+};
+
 /**  How a transfer connected, in the words a report uses. */
 export type Method = "direct" | "relay" | "localSend" | "wormhole";
 
@@ -1006,10 +1065,20 @@ dropFolder?: string | null } |
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } | 
 /**
- *  `to` is `None` for a link or code, and for a send to several: it
- *  completes once one of them has it, so naming any could be wrong.
+ *  `to` is `None` for a link or code, and for a send to several. Every
+ *  recipient's device confirmed it saved it all.
  */
-{ key: "sent"; to?: TransferPeer_Deserialize | null; content: ContentSummary } | { key: "transferFailed"; error: CoreError; 
+{ key: "sent"; to?: TransferPeer_Deserialize | null; content: ContentSummary } | 
+/**
+ *  A send ended in any other way than all delivered or all failed;
+ *  `results` says how it stands with each recipient. `to` as in `Sent`.
+ */
+{ key: "sendEnded"; id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary; results: RecipientResult_Deserialize[]; 
+/**
+ *  Someone missed it, so the notification can send it again
+ *  (`Core::resend`).
+ */
+resend: boolean } | { key: "transferFailed"; error: CoreError; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer?: TransferPeer_Deserialize | null; 
 /**
@@ -1054,10 +1123,20 @@ dropFolder: string | null } |
 /**  Every file was already here, byte for byte, so none was saved again. */
 alreadyHere: boolean } | 
 /**
- *  `to` is `None` for a link or code, and for a send to several: it
- *  completes once one of them has it, so naming any could be wrong.
+ *  `to` is `None` for a link or code, and for a send to several. Every
+ *  recipient's device confirmed it saved it all.
  */
-{ key: "sent"; to: TransferPeer_Serialize | null; content: ContentSummary } | { key: "transferFailed"; error: CoreError; 
+{ key: "sent"; to: TransferPeer_Serialize | null; content: ContentSummary } | 
+/**
+ *  A send ended in any other way than all delivered or all failed;
+ *  `results` says how it stands with each recipient. `to` as in `Sent`.
+ */
+{ key: "sendEnded"; id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary; results: RecipientResult_Serialize[]; 
+/**
+ *  Someone missed it, so the notification can send it again
+ *  (`Core::resend`).
+ */
+resend: boolean } | { key: "transferFailed"; error: CoreError; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer: TransferPeer_Serialize | null; 
 /**
@@ -1380,7 +1459,28 @@ export type Recipient =
  */
 { kind: "request"; link: string };
 
-export type RecipientState = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | { kind: "failed"; error: CoreError };
+/**  One recipient's result. */
+export type RecipientResult = RecipientResult_Serialize | RecipientResult_Deserialize;
+
+/**  One recipient's result. */
+export type RecipientResult_Deserialize = {
+	delivery: Delivery,
+	/**  Per item, when the recipient said how each ended and they differ. */
+	items?: ItemTally | null,
+};
+
+/**  One recipient's result. */
+export type RecipientResult_Serialize = {
+	delivery: Delivery,
+	/**  Per item, when the recipient said how each ended and they differ. */
+	items: ItemTally | null,
+};
+
+export type RecipientState = { kind: "waiting" } | { kind: "connecting" } | { kind: "transferring" } | { kind: "done" } | { kind: "declined" } | 
+/**  Some of the items were saved before it failed. */
+{ kind: "partial"; items: ItemTally; error: CoreError } | { kind: "failed"; error: CoreError } | 
+/**  Out of reach before it answered: the Outbox keeps the send in `entry`. */
+{ kind: "queued"; entry: OutboxId };
 
 /**
  *  A link that lets anyone who has it send files to this device without
@@ -1788,6 +1888,8 @@ export type TransferStatus_Deserialize = {
 	/**  The Wormhole code a code share waits on. */
 	wormholeCode?: string | null,
 	outcome?: TransferOutcome | null,
+	/**  What each recipient got so far, keyed like `states`. */
+	results: { [key in string]: RecipientResult_Deserialize },
 };
 
 /**  One Transfer as its events left it. */
@@ -1811,6 +1913,8 @@ export type TransferStatus_Serialize = {
 	/**  The Wormhole code a code share waits on. */
 	wormholeCode: string | null,
 	outcome: TransferOutcome | null,
+	/**  What each recipient got so far, keyed like `states`. */
+	results: { [key in string]: RecipientResult_Serialize },
 };
 
 /**  The update changed: found, downloaded, failed or installed. */

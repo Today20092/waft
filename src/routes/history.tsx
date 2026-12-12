@@ -6,6 +6,7 @@ import { CopyButton } from '@/components/sections/CopyButton'
 import {
 	type HistoryEntry,
 	HistoryList,
+	toneText,
 } from '@/components/sections/HistoryList'
 import { HoldingForOthers } from '@/components/sections/HoldingForOthers'
 import { RecipientProgress } from '@/components/sections/RecipientProgress'
@@ -28,6 +29,7 @@ import {
 	errorMessage,
 	type HistoryEntry as HistoryRecord,
 	type Recipient,
+	recipientKey,
 	type TransferOutcome,
 	useClient,
 	useContacts,
@@ -38,6 +40,7 @@ import {
 import { waitingSends } from '@/hooks/useActivity'
 import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
+import { deliveryText, outcomeText, outcomeTone } from '@/i18n/outcome'
 import {
 	asksBeforeStop,
 	itemsTitle,
@@ -49,6 +52,7 @@ import {
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
 import { OutboxTracker } from '@/lib/send-lifecycle'
+import { cn } from '@/lib/utils'
 
 // Desktop shows a file in its folder; Android opens it (it has no "reveal");
 // the iOS app opens the Files app at it.
@@ -71,19 +75,31 @@ const statusKeys = {
 	expired: 'history.status.expired',
 	declined: 'history.status.declined',
 	heldExpired: 'history.status.heldExpired',
-	heldRemoved: 'sendScreen.heldRemoved',
+	heldRemoved: 'outcome.removed',
 } as const
 
-/** A send a holder delivered reads "Delivered" (ADR 0013); without the
- * recipient's receipt, it is the holder's word (#321). A receive of files
- * already here says so, not that it saved them again (#400). */
-function statusKey(rec: HistoryRecord) {
-	if (rec.alreadyHere) return 'notify.alreadyHere'
+/** What each recipient of a send got. Receives, and sends from before the core
+ * kept this, have only their outcome. */
+const resultsOf = (rec: HistoryRecord) =>
+	rec.direction === 'send' ? Object.values(rec.results) : []
+
+/** A receive of files already here says so, not that it saved them again
+ * (#400). An old row a holder delivered claims the holder's word (#321). */
+function statusText(
+	rec: HistoryRecord,
+	t: ReturnType<typeof useTranslation>['t']
+) {
+	const results = resultsOf(rec)
+	if (results.length) return outcomeText(results)
+	if (rec.alreadyHere) return t('notify.alreadyHere')
 	if (rec.route === 'held' && rec.outcome.kind === 'completed')
-		return rec.unverified
-			? 'history.status.deliveredUnverified'
-			: 'history.status.delivered'
-	return statusKeys[rec.outcome.kind]
+		return t(rec.unverified ? 'outcome.holderSays' : 'outcome.delivered')
+	return t(statusKeys[rec.outcome.kind])
+}
+
+function toneOf(rec: HistoryRecord): HistoryEntry['tone'] {
+	const results = resultsOf(rec)
+	return results.length ? outcomeTone(results) : tones[rec.outcome.kind]
 }
 
 /** Outcome, plus the route that carried most of it when one is known. */
@@ -91,7 +107,7 @@ function statusOf(
 	rec: HistoryRecord,
 	t: ReturnType<typeof useTranslation>['t']
 ) {
-	const status = t(statusKey(rec))
+	const status = statusText(rec, t)
 	return rec.route && rec.route !== 'held'
 		? `${status} · ${routeLabel(rec.route)}`
 		: status
@@ -223,8 +239,8 @@ export function HistoryPage() {
 				who: peerOf(rec, devices, t),
 				when: at.toLocaleTimeString(undefined, { timeStyle: 'short' }),
 				// The route ("On local network") is detail; the sheet shows it.
-				status: t(statusKey(rec)),
-				tone: tones[rec.outcome.kind],
+				status: statusText(rec, t),
+				tone: toneOf(rec),
 				onClick: () => setOpenId(rec.id),
 			}
 			const name = peerOf({ recipients: rec.sendAgainTo }, devices, t).name
@@ -361,6 +377,33 @@ export function HistoryPage() {
 										{openText}
 									</p>
 									<CopyButton text={openText} label={t('history.copyText')} />
+								</DrawerPanel>
+							)}
+							{resultsOf(open).length > 1 && (
+								<DrawerPanel>
+									<ul className="flex flex-col gap-2 text-sm">
+										{open.recipients.map((to) => {
+											const key = recipientKey(to)
+											const result = open.results[key]
+											return (
+												result && (
+													<li key={key} className="flex justify-between gap-3">
+														<span className="min-w-0 truncate">
+															{peerOf({ recipients: [to] }, devices, t).name}
+														</span>
+														<span
+															className={cn(
+																'shrink-0',
+																toneText[outcomeTone([result])]
+															)}
+														>
+															{deliveryText(result)}
+														</span>
+													</li>
+												)
+											)
+										})}
+									</ul>
 								</DrawerPanel>
 							)}
 							<DrawerFooter className="*:rounded-full">

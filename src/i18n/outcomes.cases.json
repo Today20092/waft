@@ -1,0 +1,381 @@
+[
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			}
+		],
+		"parts": ["Sent"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "partial",
+				"items": null
+			}
+		],
+		"parts": ["Delivered in part"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "received",
+				"items": null
+			}
+		],
+		"parts": ["Received by device"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "holderSays",
+				"items": null
+			}
+		],
+		"parts": ["Delivered, the holder says"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "served",
+				"items": null
+			}
+		],
+		"parts": ["Download served"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "pending",
+				"items": null
+			}
+		],
+		"parts": ["Sending"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "queued",
+				"items": null
+			}
+		],
+		"parts": ["Waiting to send"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "held",
+				"items": null
+			}
+		],
+		"parts": ["Kept by a holder"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "unconfirmed",
+				"items": null
+			}
+		],
+		"parts": ["Delivery unconfirmed"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "declined",
+				"items": null
+			}
+		],
+		"parts": ["Declined"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "failed",
+				"items": null
+			}
+		],
+		"parts": ["Couldn't send"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "expired",
+				"items": null
+			}
+		],
+		"parts": ["Expired: not delivered"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "removed",
+				"items": null
+			}
+		],
+		"parts": ["Not delivered: the holder removed it"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "cancelled",
+				"items": null
+			}
+		],
+		"parts": ["Cancelled"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "delivered",
+				"items": null
+			}
+		],
+		"parts": ["Sent"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "declined",
+				"items": null
+			},
+			{
+				"delivery": "declined",
+				"items": null
+			}
+		],
+		"parts": ["Declined"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "failed",
+				"items": null
+			},
+			{
+				"delivery": "failed",
+				"items": null
+			},
+			{
+				"delivery": "failed",
+				"items": null
+			}
+		],
+		"parts": ["Couldn't send"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "declined",
+				"items": null
+			}
+		],
+		"parts": ["1 of 2 delivered", "1 declined"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "cancelled",
+				"items": null
+			}
+		],
+		"parts": ["1 of 2 delivered", "1 cancelled"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "cancelled",
+				"items": null
+			},
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "failed",
+				"items": null
+			},
+			{
+				"delivery": "declined",
+				"items": null
+			},
+			{
+				"delivery": "queued",
+				"items": null
+			},
+			{
+				"delivery": "queued",
+				"items": null
+			},
+			{
+				"delivery": "held",
+				"items": null
+			}
+		],
+		"parts": [
+			"1 of 7 delivered",
+			"2 waiting",
+			"1 kept by a holder",
+			"1 declined",
+			"1 failed",
+			"1 cancelled"
+		]
+	},
+	{
+		"results": [
+			{
+				"delivery": "declined",
+				"items": null
+			},
+			{
+				"delivery": "failed",
+				"items": null
+			}
+		],
+		"parts": ["0 of 2 delivered", "1 declined", "1 failed"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "unconfirmed",
+				"items": null
+			},
+			{
+				"delivery": "expired",
+				"items": null
+			},
+			{
+				"delivery": "removed",
+				"items": null
+			}
+		],
+		"parts": [
+			"1 of 4 delivered",
+			"1 unconfirmed",
+			"1 expired",
+			"1 removed by the holder"
+		]
+	},
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "received",
+				"items": null
+			},
+			{
+				"delivery": "holderSays",
+				"items": null
+			},
+			{
+				"delivery": "partial",
+				"items": null
+			}
+		],
+		"parts": [
+			"1 of 4 delivered",
+			"1 delivered in part",
+			"1 received by device",
+			"1 delivered, the holder says"
+		]
+	},
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "pending",
+				"items": null
+			}
+		],
+		"parts": ["Sending"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "delivered",
+				"items": null
+			},
+			{
+				"delivery": "declined",
+				"items": null
+			},
+			{
+				"delivery": "pending",
+				"items": null
+			}
+		],
+		"parts": ["Sending"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "partial",
+				"items": {
+					"total": 10,
+					"delivered": 7,
+					"skipped": 2,
+					"failed": 1,
+					"unconfirmed": 0
+				}
+			}
+		],
+		"parts": ["7 of 10 delivered", "2 skipped", "1 failed"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "unconfirmed",
+				"items": {
+					"total": 3,
+					"delivered": 0,
+					"skipped": 0,
+					"failed": 0,
+					"unconfirmed": 3
+				}
+			}
+		],
+		"parts": ["0 of 3 delivered", "3 unconfirmed"]
+	},
+	{
+		"results": [
+			{
+				"delivery": "partial",
+				"items": {
+					"total": 10,
+					"delivered": 7,
+					"skipped": 2,
+					"failed": 1,
+					"unconfirmed": 0
+				}
+			},
+			{
+				"delivery": "delivered",
+				"items": null
+			}
+		],
+		"parts": ["1 of 2 delivered", "1 delivered in part"]
+	}
+]

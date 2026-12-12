@@ -115,6 +115,9 @@ fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
         }
         Notification::TransferFailed {
             resend: Some(id), ..
+        }
+        | Notification::SendEnded {
+            id, resend: true, ..
         } => (
             id,
             vec![button("resend", id, notification_text::send_again()).build()],
@@ -303,6 +306,7 @@ fn show(app: &AppHandle, slots: &mut ActionSlots, note: Notification) {
     match &note {
         Notification::IncomingOffer { id, .. }
         | Notification::OfferDeclined { id }
+        | Notification::SendEnded { id, .. }
         | Notification::TransferFailed {
             resend: Some(id), ..
         } => {

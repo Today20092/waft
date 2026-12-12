@@ -46,9 +46,11 @@ import { toastManager } from '@/components/ui/toast'
 import {
 	type Contact,
 	type CoreError,
+	type Delivery,
 	describeError,
 	type HandOver,
 	type Recipient,
+	type RecipientResult,
 	type SendItem,
 	useContacts,
 	useNearby,
@@ -59,6 +61,7 @@ import { useFileDrop } from '@/hooks/useFileDrop'
 import type { SendAttempt } from '@/hooks/useSender'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
+import { deliveryText, outcomeParts, outcomeTone } from '@/i18n/outcome'
 import {
 	asksBeforeStop,
 	fileAt,
@@ -84,6 +87,18 @@ const UNDO_SECONDS = 5
 
 const isLinkExpired = (error: CoreError | string | undefined) =>
 	typeof error === 'object' && error.kind === 'linkExpired'
+
+/** A row, and what its recipient got once the core says. */
+type Row = ProgressRow & { result?: RecipientResult }
+
+/** What a row with no result of its own counts as: it never started, or its
+ * Outbox entry holds the answer. */
+const settledAs: Partial<Record<NonNullable<Row['stage']>, Delivery>> = {
+	failed: 'failed',
+	declined: 'cancelled',
+	offline: 'queued',
+	held: 'held',
+}
 
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i
 const VIDEO = /\.(mp4|mov|mkv|avi|webm|m4v)$/i
@@ -449,7 +464,7 @@ export function SendPage() {
 		// None of mine holds yet, but this desktop could (#571).
 		const idle = holder ? undefined : idleDesktop(allContacts)
 		const handable: { send: HandOver; name: string }[] = []
-		const rows: ProgressRow[] = attempts.map((attempt) => {
+		const rows = attempts.map((attempt): Row => {
 			const recipient = attempt.recipient
 			const d =
 				recipient.kind === 'contact'
@@ -531,55 +546,44 @@ export function SendPage() {
 			const state = transfer.states[key]
 			const moved = transfer.progress[key]
 			const value = moved ? percent(moved.done, moved.total) : 0
-			const outcome = transfer.outcome
-			if (state?.kind === 'declined' || outcome?.kind === 'declined')
-				return {
-					contact,
-					value: 0,
-					status: t('sendScreen.declined'),
-					tone: 'error',
-					stage: 'declined',
-				}
-			if (outcome?.kind === 'failed' || state?.kind === 'failed') {
-				const error =
-					state?.kind === 'failed'
-						? state.error
-						: outcome?.kind === 'failed'
-							? outcome.error
-							: undefined
-				return {
-					contact,
-					value,
-					// A dead request link needs a new one, not another try.
-					status:
-						error?.kind === 'linkExpired'
-							? describeError(error)
-							: t('sendScreen.peerFailed'),
-					tone: 'error',
-					stage: 'failed',
+			const result = transfer.results[key]
+			if (result && result.delivery !== 'pending') {
+				const row = { contact, result, status: deliveryText(result) }
+				if (outcomeTone([result]) === 'success')
+					return { ...row, value: 100, tone: 'success', stage: 'done' }
+				switch (result.delivery) {
+					case 'queued':
+					case 'held':
+						return { ...row, value: 0, stage: 'offline' }
+					case 'declined':
+						return { ...row, value: 0, tone: 'error', stage: 'declined' }
+					case 'cancelled':
+						return { ...row, value: 0, stage: 'declined' }
+					case 'unconfirmed':
+						return {
+							...row,
+							value,
+							hint: t('error.unconfirmed'),
+							tone: 'warning',
+							stage: 'failed',
+						}
+					case 'failed': {
+						const error = errorOf(attempt)
+						return {
+							...row,
+							value,
+							// A dead request link needs a new one, not another try.
+							status: isLinkExpired(error)
+								? describeError(error)
+								: t('sendScreen.peerFailed'),
+							tone: 'error',
+							stage: 'failed',
+						}
+					}
+					default:
+						return { ...row, value, tone: 'error', stage: 'failed' }
 				}
 			}
-			// A held send's end has an outcome but no state of its own.
-			if (outcome?.kind === 'heldExpired' || outcome?.kind === 'heldRemoved')
-				return {
-					contact,
-					value: 0,
-					status: t(
-						outcome.kind === 'heldExpired'
-							? 'history.status.heldExpired'
-							: 'sendScreen.heldRemoved'
-					),
-					tone: 'error',
-					stage: 'failed',
-				}
-			if (state?.kind === 'done' || (!state && outcome?.kind === 'completed'))
-				return {
-					contact,
-					value: 100,
-					status: t('sendScreen.delivered'),
-					tone: 'success',
-					stage: 'done',
-				}
 			if (state?.kind === 'transferring') {
 				const route = routeStatus(transfer)
 				// shortcut: assumes files arrive in send order, which iroh does; LocalSend may not, so its rows could name the wrong one.
@@ -631,6 +635,17 @@ export function SendPage() {
 				stage: beside?.state.kind === 'held' ? 'held' : 'asking',
 			}
 		})
+		// Counted over everyone, the ones in the Outbox too. A standby copy
+		// settles a row whose offer still waits.
+		const [title = t('outcome.pending'), ...others] = outcomeParts(
+			rows.map(
+				(r) =>
+					r.result ?? {
+						delivery: settledAs[r.stage ?? 'asking'] ?? 'pending',
+						items: null,
+					}
+			)
+		)
 		// A row that ended declined or failed can be sent again, to that person only.
 		const shown = rows.map((keyless, i): ProgressRow => {
 			const attempt = attempts[i]
@@ -727,7 +742,7 @@ export function SendPage() {
 			})
 		return (
 			<ScreenShell
-				title={t(done && !waiting ? 'sendScreen.sent' : 'sendScreen.sending')}
+				title={title}
 				action={(() => {
 					const next = done ? (
 						<Button
@@ -783,6 +798,11 @@ export function SendPage() {
 					dismiss={t('sendScreen.keepSending')}
 					onConfirm={() => void sender.cancel()}
 				/>
+				{others.length > 0 && (
+					<p role="status" className="-mt-2 text-muted-foreground text-sm">
+						{others.join(' · ')}
+					</p>
+				)}
 				<RecipientProgress
 					recipients={shown}
 					source={{
@@ -821,9 +841,10 @@ export function SendPage() {
 	if (shared) {
 		const { transfer } = shared
 		const outcome = transfer.outcome
-		// Any outcome ends the screen; only these two mean it went well.
+		// Any outcome ends the screen; its result says how it went.
 		const done = outcome !== undefined
-		const ok = outcome?.kind === 'completed' || outcome?.kind === 'expired'
+		const results = done ? Object.values(transfer.results) : []
+		const ok = done && outcomeTone(results) === 'success'
 		const pct = percent(transfer.done, transfer.total)
 		return (
 			<ScreenShell
@@ -843,13 +864,9 @@ export function SendPage() {
 						{
 							contact: { name: shared.who },
 							value: ok ? 100 : pct,
-							status: t(
-								ok
-									? 'sendScreen.delivered'
-									: done
-										? 'sendScreen.failed'
-										: 'sendScreen.sending'
-							),
+							status: done
+								? outcomeParts(results).join(' · ')
+								: t('sendScreen.sending'),
 							tone: ok ? 'success' : done ? 'error' : 'default',
 						},
 					]}

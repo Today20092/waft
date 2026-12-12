@@ -26,6 +26,7 @@ function running(route: Route) {
 				done: 0,
 				total: 100 * 1024 * 1024,
 				states: {},
+				results: {},
 				progress: {},
 				routes: { link: route },
 				route,

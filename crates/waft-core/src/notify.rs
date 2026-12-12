@@ -12,10 +12,12 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::Inner;
 use crate::event::CoreEvent;
+use crate::history::HistoryEntry;
 use crate::pairing::PairRequestId;
 use crate::platform::Notification;
 use crate::transfer::{
-    Direction, Recipient, TransferChange, TransferEvent, TransferId, TransferOutcome,
+    Delivery, Direction, Recipient, RecipientResult, TransferChange, TransferEvent, TransferId,
+    TransferOutcome,
 };
 
 /// Every running Transfer together, for the notification that follows them.
@@ -185,44 +187,23 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                                         .is_some_and(|e| e.already_here),
                                 })
                             }
-                            (Direction::Send, TransferOutcome::Completed) => {
-                                Some(Notification::Sent { to: peer, content })
-                            }
-                            (direction, TransferOutcome::Failed { error }) => {
+                            (Direction::Receive, TransferOutcome::Failed { error }) => {
                                 Some(Notification::TransferFailed {
                                     error,
                                     peer,
-                                    resend: (direction == Direction::Send).then_some(id),
+                                    resend: None,
                                 })
                             }
-                            // Worded as before the "no" was typed: a failure the
-                            // user can send again.
-                            (Direction::Send, TransferOutcome::Declined) => {
-                                Some(Notification::TransferFailed {
-                                    error: crate::error::CoreError::invalid(
-                                        "the recipient declined",
-                                    ),
-                                    peer,
-                                    resend: Some(id),
-                                })
-                            }
-                            // Worded as before the end was typed.
-                            (_, TransferOutcome::HeldRemoved) => {
-                                Some(Notification::TransferFailed {
-                                    error: crate::error::CoreError::invalid(
-                                        "Not delivered: the holder removed it",
-                                    ),
-                                    peer,
-                                    resend: Some(id),
-                                })
-                            }
-                            (
+                            (Direction::Receive, _)
+                            | (
                                 _,
                                 TransferOutcome::Cancelled
                                 | TransferOutcome::Expired
-                                | TransferOutcome::HeldExpired
-                                | TransferOutcome::Declined,
+                                | TransferOutcome::HeldExpired,
                             ) => None,
+                            (Direction::Send, outcome) => {
+                                send_ended(this.history.get(&id), id, peer, content, outcome)
+                            }
                         }
                     })
                 }
@@ -245,6 +226,42 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
             this.platform.notify(note);
         }
     }
+}
+
+/// What a send's end is announced as, from each recipient's result in its
+/// History row.
+fn send_ended(
+    row: Option<HistoryEntry>,
+    id: TransferId,
+    to: Option<TransferPeer>,
+    content: ContentSummary,
+    outcome: TransferOutcome,
+) -> Option<Notification> {
+    let results: Vec<_> = row?.results.into_values().collect();
+    // Someone offline joins a send after it started: then it names nobody.
+    let to = to.filter(|_| results.len() == 1);
+    let all = |delivery| {
+        results
+            .iter()
+            .all(|r| *r == RecipientResult::from(delivery))
+    };
+    Some(match outcome {
+        TransferOutcome::Failed { error } if all(Delivery::Failed) => {
+            Notification::TransferFailed {
+                error,
+                peer: to,
+                resend: Some(id),
+            }
+        }
+        _ if all(Delivery::Delivered) => Notification::Sent { to, content },
+        _ => Notification::SendEnded {
+            id,
+            to,
+            content,
+            resend: results.iter().any(|r| r.delivery.missed()),
+            results,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -309,7 +326,9 @@ mod tests {
             change: TransferChange::Started {
                 direction,
                 items: vec![item.clone(), item],
-                recipients: vec![],
+                recipients: vec![Recipient::Contact {
+                    id: ContactId("peer".into()),
+                }],
             },
         })
     }
@@ -422,6 +441,9 @@ mod tests {
                 },
             ),
         ] {
+            if let CoreEvent::Transfer(event) = &event {
+                core.inner.history.record(event);
+            }
             core.inner.events.emit(event);
         }
         let bravo = crate::PairRequestId("Bravo".into());

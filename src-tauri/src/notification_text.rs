@@ -1,12 +1,13 @@
 //! Words a core [`Notification`] for the desktop and Android shells, with the
 //! same strings the UI uses (`src/i18n`).
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use serde_json::Value;
 use waft_core::{
-    ContentKind, ContentSummary, CoreError, Direction, Holding, Notification, RunningSummary,
-    TransferPeer,
+    ContentKind, ContentSummary, CoreError, Delivery, Direction, Holding, Notification,
+    RecipientResult, RunningSummary, TransferPeer,
 };
 
 /// English: the fallback, and so far the only language.
@@ -218,6 +219,53 @@ fn details(peer: Option<&TransferPeer>, content: &ContentSummary) -> String {
     joined([label(peer), names, Some(file_size(content.size))])
 }
 
+/// How a send stands, the headline first: `["2 of 3 delivered", "1 declined"]`.
+/// `outcomeParts` in `src/i18n/outcome.ts` does the same; `outcomes.cases.json`
+/// tests both.
+fn outcome_parts(results: &[RecipientResult]) -> Vec<String> {
+    let name = |d: Delivery| serde_json::to_value(d).unwrap_or_default();
+    let word = |d| t(&format!("outcome.{}", name(d).as_str().unwrap_or_default()));
+    let part = |key: &str, count: usize| {
+        t(&format!("outcome.count.{key}")).replace("{count}", &count.to_string())
+    };
+    let part_of = |count: usize, total: usize| {
+        part("delivered", count).replace("{total}", &total.to_string())
+    };
+    if let [only] = results
+        && let Some(items) = only.items
+    {
+        let rest = [
+            ("skipped", items.skipped),
+            ("failed", items.failed),
+            ("unconfirmed", items.unconfirmed),
+        ];
+        let rest = rest.iter().filter(|(_, count)| *count > 0);
+        return std::iter::once(part_of(items.delivered as usize, items.total as usize))
+            .chain(rest.map(|(key, count)| part(key, *count as usize)))
+            .collect();
+    }
+    let mut counts: BTreeMap<Delivery, usize> = BTreeMap::new();
+    for r in results {
+        *counts.entry(r.delivery).or_default() += 1;
+    }
+    if counts.contains_key(&Delivery::Pending) {
+        return vec![word(Delivery::Pending)];
+    }
+    if counts.len() == 1 {
+        let all = results[0].delivery;
+        return vec![match all {
+            Delivery::Delivered => t("outcome.sent"),
+            _ => word(all),
+        }];
+    }
+    let delivered = counts.remove(&Delivery::Delivered).unwrap_or_default();
+    std::iter::once(part_of(delivered, results.len()))
+        .chain(
+            (counts.iter()).map(|(d, count)| part(name(*d).as_str().unwrap_or_default(), *count)),
+        )
+        .collect()
+}
+
 /// The title and body to show. File names and a stranger's name are only ever
 /// in the body: a locked Android screen shows the title alone.
 pub fn text(note: &Notification) -> (String, String) {
@@ -330,6 +378,23 @@ pub fn text(note: &Notification) -> (String, String) {
             };
             (title, details(to.as_ref(), content))
         }
+        Notification::SendEnded {
+            to,
+            content,
+            results,
+            ..
+        } => {
+            let mut parts = outcome_parts(results);
+            let rest = parts.split_off(1.min(parts.len()));
+            let what = what("kind", content);
+            let sent = match to {
+                Some(to) => what_who(&t("notify.whatTo"), &what, &who(to, "inside")),
+                None => what,
+            };
+            let rest = rest.into_iter().map(Some);
+            let body = rest.chain([Some(sent), label(to.as_ref())]);
+            (parts.concat(), joined(body))
+        }
         Notification::TransferFailed {
             error,
             peer,
@@ -353,6 +418,7 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::WrongCode => ("wrongCode", none),
                 CoreError::FilesGone => ("filesGone", none),
                 CoreError::LinkExpired => ("linkExpired", none),
+                CoreError::Unconfirmed => ("unconfirmed", none),
             };
             // The same sentence as the app's toasts (`describeError`).
             let body = t(&format!("error.{key}"));
@@ -368,6 +434,7 @@ pub fn text(note: &Notification) -> (String, String) {
                     "notify.transferFailed.from"
                 })
                 .replace("{who}", &who(peer, "inside")),
+                None if resend.is_some() => t("outcome.failed"),
                 None => t("notify.transferFailed.title"),
             };
             (
@@ -381,7 +448,7 @@ pub fn text(note: &Notification) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use waft_core::{
-        ContentKind, ContentSummary, CoreError, Direction, HeldFor, HeldSend, Holding,
+        ContentKind, ContentSummary, CoreError, Delivery, Direction, HeldFor, HeldSend, Holding,
         Notification, PairRequestId, RunningSummary, TransferId, TransferPeer,
     };
 
@@ -389,6 +456,51 @@ mod tests {
         conflict_actions, offer_actions, progress_title, quit_busy_text, text, tray_actions,
         tray_status, what,
     };
+
+    /// The same cases as `src/i18n/outcome.test.ts`.
+    #[test]
+    fn a_sends_end_is_worded_as_the_app_words_it() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            results: Vec<waft_core::RecipientResult>,
+            parts: Vec<String>,
+        }
+        let cases = include_str!("../../src/i18n/outcomes.cases.json");
+        let cases: Vec<Case> = serde_json::from_str(cases).unwrap();
+        for case in cases {
+            assert_eq!(super::outcome_parts(&case.results), case.parts);
+        }
+        let sara = || TransferPeer::Contact {
+            name: "Sara".into(),
+        };
+        let ended = |to, results| Notification::SendEnded {
+            id: TransferId("t".into()),
+            to,
+            content: ContentSummary {
+                kind: ContentKind::Video,
+                count: 3,
+                size: 1,
+                names: vec![],
+            },
+            results,
+            resend: true,
+        };
+        let declined = || Delivery::Declined.into();
+        assert_eq!(
+            text(&ended(Some(sara()), vec![declined()])),
+            ("Declined".into(), "3 videos to Sara".into())
+        );
+        assert_eq!(
+            text(&ended(None, vec![declined(), Delivery::Delivered.into()])),
+            ("1 of 2 delivered".into(), "1 declined · 3 videos".into())
+        );
+        let failed = Notification::TransferFailed {
+            error: CoreError::FilesGone,
+            peer: None,
+            resend: Some(TransferId("t".into())),
+        };
+        assert_eq!(text(&failed).0, "Couldn't send");
+    }
 
     #[test]
     fn quit_asks_in_words() {

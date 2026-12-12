@@ -69,6 +69,7 @@ async function openRequest() {
 				done: 0,
 				total: 1,
 				states: { request: { kind: 'transferring' } },
+				results: {},
 				progress: {},
 				routes: {},
 				route: null,
@@ -108,6 +109,7 @@ describe('Send to a request link in a browser', () => {
 
 		publish({
 			states: { request: { kind: 'done' } },
+			results: { request: { delivery: 'delivered', items: null } },
 			outcome: { kind: 'completed' },
 		})
 		expect(screen.queryByText(/Keep this tab open/)).toBeNull()

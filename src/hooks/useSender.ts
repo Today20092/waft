@@ -11,6 +11,7 @@ import {
 	useClient,
 	useCoreEvents,
 	useOutbox,
+	useTransfers,
 	WaftError,
 } from '@/core'
 import { useTranslation } from '@/i18n'
@@ -72,6 +73,23 @@ export function useSender(onExternal?: () => void) {
 			return next?.some((a, i) => a !== current?.[i]) ? next : current
 		})
 	}, [outbox, attempts])
+
+	// Out of reach after all: the core moved that recipient to the Outbox, so
+	// the row follows its entry, not the transfer it left (#584).
+	const transfers = useTransfers()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a send's attempts can arrive after the core already queued one
+	useEffect(() => {
+		setAttempts((current) => {
+			const next = current?.map((a) => {
+				const states = a.transfer ? transfers[a.transfer]?.states : undefined
+				const state = states?.[recipientKey(a.recipient)]
+				return state?.kind === 'queued' && !a.outbox
+					? { ...a, transfer: undefined, outbox: state.entry }
+					: a
+			})
+			return next?.some((a, i) => a !== current?.[i]) ? next : current
+		})
+	}, [transfers, attempts])
 
 	const pick = useCallback(
 		async (kind: 'files' | 'media' | 'folder', add: boolean) => {

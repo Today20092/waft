@@ -75,6 +75,7 @@ async function receiveFile(
 				done: 5,
 				total: 5,
 				states: {},
+				results: {},
 				progress: {},
 				routes: {},
 				route: null,
@@ -104,6 +105,7 @@ async function receiveFile(
 				sendAgainTo: [],
 				unverified: false,
 				alreadyHere: false,
+				results: {},
 			},
 		],
 	})
@@ -187,6 +189,7 @@ describe('while receiving', () => {
 		done: 60 * 1024 * 1024,
 		total: 200 * 1024 * 1024,
 		states: {},
+		results: {},
 		progress: {},
 		routes: {},
 		route: null,

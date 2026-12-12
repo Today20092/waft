@@ -60,6 +60,8 @@
 
 **Declined Drop folder**: a Drop folder whose receiver said no (`Reply::Declined`, sent only for an explicit no, never for a refusal like too many offers waiting). The sender pauses it (`DropFolder.declined`): nothing goes, and its Outbox entries wait, until Try again (`resume_drop_folder`) sends what was saved meanwhile and asks again.
 
+**Delivery**: what one recipient of a send got, named for the strongest proof there is (`Delivery`, `crates/waft-core/src/transfer/result.rs`): _delivered_ (their device confirmed the save), _received_ (their device has it but doesn't say it saved it: LocalSend, Wormhole), _holder says_ (a holder's word), _served_ (downloaded from a link), _partial_ (some items), _unconfirmed_ (all bytes went, the last reply was lost), or why it didn't arrive. None says a person opened anything. The core decides it once; Send, History and notifications only count and word it.
+
 **History**: finished Transfers, newest first. The core records it from Transfer events; the UI lists and clears it.
 
 **Link/QR share**: a send to `Recipient::Link`: anyone with the URL (or its QR code) can receive, including in a browser. The URL arrives in a `linkReady` event.
