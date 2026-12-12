@@ -7,7 +7,7 @@
 //! one after each change; merging keeps the newer entry, and a removal wins a
 //! tie, as the group list does (ADR 0011).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use iroh::EndpointId;
@@ -32,13 +32,13 @@ const BATCH_BYTES: usize = 300 * 1024;
 const NO_GROUP_PHOTO: u64 = u64::MAX;
 
 /// What one device tells the others in its group.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Synced {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_face: Option<Shared>,
     /// What some of the group's devices wear, by device id.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub faces: BTreeMap<String, Look>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<(String, Look)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<Entry>,
     /// What the sender has, sent on connect in place of everything (#414).
@@ -49,7 +49,7 @@ pub(crate) struct Synced {
 /// Each entry's version and each face's, without the photos. A member that
 /// reads it answers [`Reply::Digested`] and sends back only what is newer; an
 /// older one answers `Done`, so it gets everything as before.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Digest {
     /// When the one photo of the whole group last changed, which versions from
     /// before faces per device need. This one takes no such photo, so it says

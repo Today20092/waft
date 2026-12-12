@@ -5,7 +5,6 @@
 //! group can wear one shared face instead: that is one more look, and it stands
 //! for every device whose own face is older, also after sharing is turned off.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -60,24 +59,37 @@ pub(crate) struct Shared {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Faces {
-    each: BTreeMap<String, Look>,
+    /// By device id, in order.
+    each: Vec<(String, Look)>,
     shared: Shared,
 }
 
 /// When each face last changed, without the pictures.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FacesDigest {
-    each: BTreeMap<String, u64>,
+    each: Vec<(String, u64)>,
     shared_ms: u64,
 }
 
 impl Faces {
+    fn own(&self, id: &str) -> Option<&Look> {
+        self.each.iter().find(|(i, _)| i == id).map(|(_, l)| l)
+    }
+
+    fn set(&mut self, id: &str, look: Look) {
+        let at = self.each.partition_point(|(i, _)| i.as_str() < id);
+        match self.each.get_mut(at) {
+            Some((i, l)) if i == id => *l = look,
+            _ => self.each.insert(at, (id.into(), look)),
+        }
+    }
+
     /// What device `id` wears; `None` until it, or a shared face, is known.
     pub(crate) fn of(&self, id: &str) -> Option<&Look> {
         if self.shared.on {
             return Some(&self.shared.look);
         }
-        let own = self.each.get(id)?;
+        let own = self.own(id)?;
         Some(if self.shared.look.at_ms > own.at_ms {
             &self.shared.look
         } else {
@@ -87,7 +99,7 @@ impl Faces {
 
     /// A time after everything known here, so this change wins.
     fn next_ms(&self, now: u64) -> u64 {
-        let last = (self.each.values().map(|l| l.at_ms)).fold(self.shared.look.at_ms, u64::max);
+        let last = (self.each.iter().map(|(_, l)| l.at_ms)).fold(self.shared.look.at_ms, u64::max);
         now.max(last.saturating_add(1))
     }
 
@@ -101,7 +113,7 @@ impl Faces {
         if self.shared.on {
             self.shared.look = look;
         } else {
-            self.each.insert(id.into(), look);
+            self.set(id, look);
         }
     }
 
@@ -129,9 +141,12 @@ impl Faces {
     /// be 256 KB, and a message holds 384 KB.
     fn newer(&self, theirs: &FacesDigest) -> Vec<Synced> {
         let each = (self.each.iter())
-            .filter(|(id, l)| (theirs.each.get(*id)).is_none_or(|at| l.at_ms > peer_ms(*at)))
-            .map(|(id, l)| Synced {
-                faces: BTreeMap::from([(id.clone(), l.clone())]),
+            .filter(|(id, l)| {
+                let theirs = theirs.each.iter().find(|(i, _)| i == id);
+                theirs.is_none_or(|(_, at)| l.at_ms > peer_ms(*at))
+            })
+            .map(|face| Synced {
+                faces: vec![face.clone()],
                 ..Synced::default()
             });
         let shared = (self.shared.look.at_ms > peer_ms(theirs.shared_ms)).then(|| Synced {
@@ -142,15 +157,15 @@ impl Faces {
     }
 
     /// Takes a member's newer faces.
-    fn merge(&mut self, faces: BTreeMap<String, Look>, shared: Option<Shared>) {
+    fn merge(&mut self, faces: Vec<(String, Look)>, shared: Option<Shared>) {
         for (id, look) in faces.into_iter().take(MAX_DEVICES) {
-            let room = self.each.len() < MAX_DEVICES || self.each.contains_key(&id);
+            let room = self.each.len() < MAX_DEVICES || self.own(&id).is_some();
             if let Some(look) = look.clean()
                 && room
                 && net::parse_id(&id).is_ok()
-                && self.each.get(&id).is_none_or(|mine| look > *mine)
+                && self.own(&id).is_none_or(|mine| look > *mine)
             {
-                self.each.insert(id, look);
+                self.set(&id, look);
             }
         }
         if let Some(Shared { look, on }) = shared
@@ -254,10 +269,10 @@ impl Inner {
         let saved = self.faces.edit(|f| change(f, now_ms()));
         self.follow_faces();
         saved?;
-        let news = self.faces.get().newer(&before);
+        let faces = self.faces.get();
         for c in self.contacts.list() {
             if c.kind == ContactKind::MyDevice && c.protocol >= FACES_PROTOCOL {
-                for synced in news.clone() {
+                for synced in faces.newer(&before) {
                     self.send_to(&c.id, Request::Synced(synced));
                 }
             }
@@ -297,8 +312,8 @@ impl Inner {
                 return;
             }
             f.each
-                .retain(|id, _| group.iter().all(|e| &e.id != id || e.member));
-            if !f.each.contains_key(&me) {
+                .retain(|(id, _)| group.iter().all(|e| &e.id != id || e.member));
+            if f.own(&me).is_none() {
                 // New to the group, or to faces per device: it wears this now.
                 let worn = self.settings.get();
                 let at_ms = f.shared.look.at_ms.saturating_add(1).max(now_ms());
@@ -307,7 +322,7 @@ impl Inner {
                     photo: worn.photo,
                     face: worn.face,
                 };
-                f.each.insert(me.clone(), look);
+                f.set(&me, look);
             }
         });
         if let Err(e) = saved {
@@ -417,8 +432,8 @@ mod tests {
         // Any device's pick is everyone's, also one that joins now.
         f.wear(&laptop, pic("cccc"), None, 40);
         let joined = key();
-        f.each.insert(
-            joined.clone(),
+        f.set(
+            &joined,
             Look {
                 at_ms: 50,
                 ..Look::default()
@@ -444,7 +459,7 @@ mod tests {
     fn a_change_wins_over_what_it_replaces_even_with_a_slow_clock() {
         let (mut f, phone, laptop) = two();
         f.wear(&phone, pic("cccc"), None, 1);
-        assert_eq!(f.each[&phone].at_ms, 21);
+        assert_eq!(f.own(&phone).unwrap().at_ms, 21);
         f.share(true, &laptop, 1);
         f.share(false, &laptop, 1);
         assert_eq!(worn(&f, &phone), pic("bbbb"));
@@ -462,7 +477,7 @@ mod tests {
         sent_to(&mut a, &b0);
         sent_to(&mut b, &a0);
         assert_eq!(a, b);
-        assert_eq!(a.each[&phone].photo, pic("dddd"));
+        assert_eq!(a.own(&phone).unwrap().photo, pic("dddd"));
         assert!(a.newer(&b.digest()).is_empty(), "nothing left to say");
         // In one millisecond, both still pick the same one.
         let (mut a, mut b) = (Faces::default(), Faces::default());
@@ -484,7 +499,7 @@ mod tests {
         };
         let (bad_photo, big_face, good) = (key(), key(), key());
         f.merge(
-            BTreeMap::from([
+            Vec::from([
                 (bad_photo, look("https://example.com/a.png", "{}")),
                 (
                     big_face,
@@ -495,9 +510,12 @@ mod tests {
             ]),
             None,
         );
-        assert_eq!(f.each.keys().collect::<Vec<_>>(), [&good]);
+        assert_eq!(
+            f.digest().each.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            [&good]
+        );
         assert!(
-            f.each[&good].at_ms < u64::MAX,
+            f.own(&good).unwrap().at_ms < u64::MAX,
             "a far future stamp is capped"
         );
     }

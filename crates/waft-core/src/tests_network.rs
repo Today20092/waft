@@ -5246,7 +5246,7 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
         .unwrap();
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     let look = serde_json::json!({ "at_ms": u64::MAX, "photo": FOX });
-    let said = serde_json::json!({ "Synced": { "faces": { a_id.0.clone(): look } } });
+    let said = serde_json::json!({ "Synced": { "faces": [[a_id.0.clone(), look]] } });
     wire::write(&mut send, &said).await.unwrap();
     let reply = wire::read::<wire::Reply>(&mut recv).await;
     assert!(matches!(reply, Ok(wire::Reply::Refused)), "{reply:?}");
