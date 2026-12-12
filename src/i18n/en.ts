@@ -190,6 +190,22 @@ export const en = {
 	'receiveScreen.failed': "Couldn't receive",
 	'receiveScreen.tryAgain': 'Try again',
 	'receiveScreen.saveAgain': 'Save again',
+	'receiveScreen.savedTo': 'Saved to “{name}”.',
+	'receiveScreen.downloadRequested':
+		'Waft asked your browser to download this. If nothing appeared, press Save again.',
+	'receiveScreen.keptUntil':
+		'You can save again until {time}, or until you press Done or close this tab.',
+	'receiveScreen.notKept':
+		"Waft asked your browser to download this and no longer keeps a copy. If it isn't in your downloads, ask the sender to send it again.",
+	// After “Couldn't save: ”.
+	'saveError.full':
+		'this browser is out of space. Free some up, then try again.',
+	'saveError.folderFull':
+		'there is no space left for “{name}”. Free some up, then try again.',
+	'saveError.folder':
+		"Waft can't write to “{name}” now. Choose the folder again on Receive, or use Downloads, then ask for the files again.",
+	'saveError.dialogClosed': 'the save window was closed.',
+	'saveError.other': 'the browser refused to write the file.',
 	'receiveScreen.linkTitle': 'Someone sent you files',
 	'receiveScreen.linkBody':
 		'Receive them while the sender keeps Waft open. The link stops working once they close it.',
@@ -265,6 +281,10 @@ export const en = {
 	'history.status.heldExpired': 'Expired: not delivered',
 	'history.holderSays':
 		'The desktop that held it says it was delivered. The device it was for hasn’t confirmed it.',
+	'history.savedTo': 'Saved to “{name}”',
+	'history.downloadRequested': 'Download requested',
+	'history.keptUntil':
+		"If the download didn't appear, you can save it again until {time} or until you close this tab.",
 	'history.sendAgain': 'Send again',
 	'history.copyText': 'Copy text',
 	'history.showInFolder': 'Show in folder',

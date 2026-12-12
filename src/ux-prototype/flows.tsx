@@ -66,6 +66,7 @@ import {
 	TransfersProvider,
 	type WaftClient,
 } from '@/core'
+import type { CoreEvent } from '@/core/types'
 import { olderVersion, PROTOCOL_VERSION, toFace } from '@/lib/format'
 import type { ReleaseNotes } from '@/lib/release-notes'
 import { DEFAULT_RECIPE, type Recipe } from '@/lib/waftling/recipe'
@@ -272,6 +273,35 @@ const linkReceive = (more: Partial<TransferStatus> = {}): TransferStatus => ({
 	outcome: null,
 	...more,
 })
+/** A link receive that ends once the screen follows it, as `savedTo` says. */
+const receivedClient = (savedTo: string | null) => {
+	const running = linkReceive()
+	const status: TransferStatus = {
+		...running,
+		done: running.total,
+		outcome: { kind: 'completed' },
+	}
+	return {
+		...receivingClient(running),
+		onEvent: (listener: (event: CoreEvent) => void) => {
+			const timer = setTimeout(
+				() => listener({ kind: 'transfers', data: [status] }),
+				100
+			)
+			return () => clearTimeout(timer)
+		},
+		listHistory: async () => [{ id: running.id, savedTo }],
+	} as unknown as WaftClient
+}
+const receivedScreen = (savedTo: string | null) => (
+	<CoreProvider client={receivedClient(savedTo)}>
+		<TransfersProvider>
+			<SenderProvider>
+				<ReceivePage />
+			</SenderProvider>
+		</TransfersProvider>
+	</CoreProvider>
+)
 const receivingClient = (transfer: TransferStatus) =>
 	({
 		onEvent: () => () => {},
@@ -330,12 +360,21 @@ const outcomesClient = () => {
 		}
 	}
 	const all = (delivery: Delivery) => ({ delivery, items: null })
+	// What a browser received: saved into its folder, or only handed on (#586).
+	const receive = (id: string, savedTo: string | null): HistoryEntry => ({
+		...send(id, { 'contact:sara': all(savedTo ? 'delivered' : 'received') }),
+		direction: 'receive',
+		sources: [],
+		savedTo,
+	})
 	return {
 		...receivingClient(linkReceive()),
 		listTransfers: async () => [],
 		listContacts: async () => heldDevices,
 		listOutbox: async () => [heldSend],
 		listHistory: async () => [
+			receive('Recipe', 'Photos'),
+			receive('Tickets', null),
 			send('Invoice', { 'contact:sara': all('delivered') }),
 			send('Menu', {
 				'contact:sara': all('delivered'),
@@ -1715,6 +1754,16 @@ export const flows: Flow[] = [
 					linkReceive({ items: [], done: 0, total: 0 }),
 					<ReceivePage />
 				),
+			},
+			{
+				id: 'saved-to-folder',
+				label: 'Browser: saved to a folder',
+				screen: receivedScreen('Photos'),
+			},
+			{
+				id: 'download-requested',
+				label: 'Browser: download requested, copy gone',
+				screen: receivedScreen(null),
 			},
 			{
 				id: 'request',

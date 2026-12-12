@@ -83,7 +83,9 @@ test('cancelling the save dialog aborts instead of downloading anyway', async ()
 	try {
 		const { createBrowserSink } = await import('./browser-save')
 		const sink = await createBrowserSink()
-		await expect(sink.open('a.txt')).rejects.toThrow('cancelled')
+		await expect(sink.open('a.txt')).rejects.toThrow(
+			'the save window was closed'
+		)
 	} finally {
 		vi.unstubAllGlobals()
 		Reflect.deleteProperty(navigator, 'userActivation')

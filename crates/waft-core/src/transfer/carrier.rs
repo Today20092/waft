@@ -40,6 +40,8 @@ pub(super) enum Step {
     Served,
     /// A receive's items were saved here (`None`: nowhere to reveal).
     Saved(Option<String>),
+    /// Done will mean their device has the files; nothing confirms a save.
+    ReceivedOnly,
     /// A send to a person was answered on this device of theirs (#309).
     Taken {
         by: crate::ContactId,

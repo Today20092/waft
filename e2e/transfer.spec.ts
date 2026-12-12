@@ -63,33 +63,42 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 		.getByRole('button', { name: 'Accept' })
 		.click({ timeout: 60_000 })
 
+	// Sends `buffer` as proof.bin from the joiner; the host accepts it.
+	const send = async (buffer: Buffer) => {
+		const chooser = joiner.waitForEvent('filechooser')
+		await joiner.getByRole('button', { name: 'Files' }).click()
+		await (await chooser).setFiles({
+			name: 'proof.bin',
+			mimeType: 'application/octet-stream',
+			buffer,
+		})
+		await joiner
+			.getByRole('button', { name: /Web browser/ })
+			.first()
+			.click({ timeout: 60_000 })
+		await joiner.getByRole('button', { name: /^Send to / }).click()
+		const offer = host.getByRole('dialog', { name: /wants to send you files/ })
+		await expect(offer).toContainText('proof.bin', { timeout: 60_000 })
+		await offer.getByRole('button', { name: 'Accept' }).click()
+	}
+	// The browser only asked for a download, so nobody claims it was saved.
+	const arrived = () =>
+		expect(joiner.getByRole('main')).toContainText('Received by device', {
+			timeout: 60_000,
+		})
+
 	const file = randomBytes(64 * 1024)
 	// Navigate inside the app: a reload would restart the joiner's core mid-pairing.
 	await joiner.keyboard.press('Escape')
 	await joiner.getByRole('link', { name: 'Send' }).click()
-	const chooser = joiner.waitForEvent('filechooser')
-	await joiner.getByRole('button', { name: 'Files' }).click()
-	await (await chooser).setFiles({
-		name: 'proof.bin',
-		mimeType: 'application/octet-stream',
-		buffer: file,
-	})
-	await joiner
-		.getByRole('button', { name: /Web browser/ })
-		.first()
-		.click({ timeout: 60_000 })
 	const cues = [
 		paired,
 		sound(joiner, 'send'),
 		sound(host, 'incoming'),
 		sound(joiner, 'done'),
 	]
-	await joiner.getByRole('button', { name: /^Send to / }).click()
-
-	const offer = host.getByRole('dialog', { name: /wants to send you files/ })
-	await expect(offer).toContainText('proof.bin', { timeout: 60_000 })
 	const download = host.waitForEvent('download', { timeout: 90_000 })
-	await offer.getByRole('button', { name: 'Accept' }).click()
+	await send(file)
 	const received = await download
 	expect(received.suggestedFilename()).toBe('proof.bin')
 	const bytes = await readFile(await received.path())
@@ -98,10 +107,42 @@ test('two browsers pair and send a file; the bytes arrive intact', async ({
 		'the received bytes differ from the sent file'
 	).toBe(true)
 	// The sender's screen says how it ended; a failure prints what it showed instead.
-	await expect(joiner.getByRole('main')).toContainText('Delivered', {
-		timeout: 30_000,
-	})
+	await arrived()
 	await Promise.all(cues)
+
+	// The browser now blocks downloads nobody clicked for. Two files of one name
+	// arrive; Save again gets each one's own bytes (#586).
+	await host.evaluate(() => {
+		const click = HTMLAnchorElement.prototype.click
+		HTMLAnchorElement.prototype.click = function () {
+			const pressed = document.activeElement?.textContent === 'Save again'
+			if (!this.download || pressed) click.call(this)
+		}
+	})
+	const blocked = [randomBytes(1024), randomBytes(2048)]
+	for (const buffer of blocked) {
+		await joiner.getByRole('button', { name: 'Send more' }).click()
+		await send(buffer)
+		await arrived()
+	}
+	await host.keyboard.press('Escape')
+	await host.getByRole('link', { name: 'History' }).click()
+	const rows = host.getByRole('button', { name: /proof\.bin/ })
+	await expect(rows).toHaveCount(3)
+	for (const [row, buffer] of [
+		[1, blocked[0]],
+		[0, blocked[1]],
+	] as const) {
+		await rows.nth(row).click()
+		const sheet = host.getByRole('dialog')
+		await expect(sheet).toContainText('Download requested')
+		const again = host.waitForEvent('download', { timeout: 10_000 })
+		await sheet.getByRole('button', { name: 'Save again' }).click()
+		const saved = await readFile(await (await again).path())
+		expect(saved.equals(buffer), `row ${row} saved other bytes`).toBe(true)
+		await host.screenshot({ path: test.info().outputPath(`row-${row}.png`) })
+		await sheet.getByRole('button', { name: 'Close' }).click()
+	}
 })
 
 test('a browser link says served, and works until sharing stops (#585)', async ({

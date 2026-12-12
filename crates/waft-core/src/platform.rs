@@ -179,6 +179,12 @@ pub trait FileSink: Send + Sync {
     }
     /// Called once after the last file (closes a zip, for example).
     fn finish(&self) -> BoxFuture<Result<()>>;
+    /// Where finished receive `id` is, when the files' `close` can't say: the
+    /// page's folder or the file picked there. `None` when nothing confirms a
+    /// save, as for a download the page only asked its browser for.
+    fn landed(&self, _id: &TransferId) -> BoxFuture<Option<String>> {
+        Box::pin(async { None })
+    }
 
     /// Whether a cut-off file can wait unpublished for a later receive to
     /// carry on ([`resume`](Self::resume), [`keep`](Self::keep)). When it
