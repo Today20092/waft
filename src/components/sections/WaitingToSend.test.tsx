@@ -213,6 +213,7 @@ describe("History's Waiting to send", () => {
 			['another of my devices holds', [sara, idle, { ...desk, id: 'Laptop' }]],
 			['the desktop is a contact’s', [sara, { ...idle, kind: 'person' }]],
 			['the recipient is on an older Waft', [contact('Sara'), idle]],
+			['it is for that desktop', [{ ...idle, id: 'Sara', seals: true }]],
 		])('offers nothing when %s', async (_, contacts) => {
 			await waiting(queued, contacts)
 			expect(offer()).toBeNull()

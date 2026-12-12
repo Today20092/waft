@@ -113,6 +113,7 @@ export function outboxRow(
 		entry.contact
 	)
 	const holder = myHolder(contacts)
+	const idle = idleDesktop(contacts)
 	const filesGone = state.kind === 'stale' && !!entry.filesGone
 	const row = {
 		tone: 'muted' as const,
@@ -128,8 +129,8 @@ export function outboxRow(
 				: undefined,
 		// A recipient on an older Waft can't open a held send.
 		turnOn:
-			state.kind === 'queued' && device?.seals
-				? idleDesktop(contacts)
+			state.kind === 'queued' && device?.seals && idle?.id !== entry.contact
+				? idle
 				: undefined,
 		reach,
 	}
