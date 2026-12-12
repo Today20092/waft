@@ -18,6 +18,10 @@ import { TypeTile } from './SelectionCard'
 export type Stage =
 	| 'asking'
 	| 'moving'
+	/** All of it is there; the saving, or word of it, is still to come. */
+	| 'finishing'
+	/** Asked to stop: how it ended isn't known yet. */
+	| 'stopping'
 	| 'done'
 	| 'failed'
 	| 'declined'
@@ -155,12 +159,14 @@ export function RecipientProgress({
 								)}
 							</motion.div>
 							{r.hint && (
-								<p className="text-muted-foreground text-xs">{r.hint}</p>
+								<p className="wrap-break-word text-muted-foreground text-xs">
+									{r.hint}
+								</p>
 							)}
 							<Announce
-								// Without a stage (Receive, History), each quarter of the way is news.
+								// Without a stage (a link or code in use), each quarter of the way is news.
 								beat={r.stage ?? Math.floor(r.value / 25)}
-								text={`${r.contact.name}: ${r.stage ? r.status : `${r.value}%`}`}
+								text={`${r.contact.name}: ${r.stage ? [r.status, r.hint].filter(Boolean).join('. ') : `${r.value}%`}`}
 							/>
 						</div>
 						{r.action ? (
@@ -252,7 +258,10 @@ function RouteLine({
 }) {
 	const reduce = useReducedMotion()
 	const drawn =
-		stage === 'moving' || stage === 'done' || stage === 'held'
+		stage === 'moving' ||
+		stage === 'finishing' ||
+		stage === 'done' ||
+		stage === 'held'
 			? stage === 'held'
 				? branch(STOP - 9)
 				: branch(GUTTER - 6)

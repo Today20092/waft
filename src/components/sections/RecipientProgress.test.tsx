@@ -24,6 +24,24 @@ it('keeps the status line in place while only the speed changes', () => {
 	expect(screen.getByText('1.5 MB/s · about 40 s left')).toBe(before)
 })
 
+it('announces each new stage, and no percentage in between', () => {
+	const { container, rerender } = render(
+		<RecipientProgress recipients={[row('Sending', { value: 1 })]} />
+	)
+	const said = () => container.querySelector('[aria-live]')?.textContent
+	const show = (...args: Parameters<typeof row>) =>
+		rerender(<RecipientProgress recipients={[row(...args)]} />)
+	for (const value of [20, 40, 60, 80, 99]) show(`${value} MB/s`, { value })
+	expect(said()).toBe('My Desktop: Sending')
+	show('Waiting for confirmation', { stage: 'finishing', value: 100 })
+	expect(said()).toBe('My Desktop: Waiting for confirmation')
+	show('Cancellation requested', { stage: 'stopping' })
+	expect(said()).toBe('My Desktop: Cancellation requested')
+	// History names the file in the row and the stage under it.
+	show('a.mov', { stage: 'done', hint: 'Saving…' })
+	expect(said()).toBe('My Desktop: a.mov. Saving…')
+})
+
 it('brings in a new status line when the next file starts', () => {
 	const { rerender } = render(
 		<RecipientProgress

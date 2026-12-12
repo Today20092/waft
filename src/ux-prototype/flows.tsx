@@ -272,6 +272,7 @@ const linkReceive = (more: Partial<TransferStatus> = {}): TransferStatus => ({
 	link: null,
 	linkExpiresAtMs: null,
 	wormholeCode: null,
+	cancelling: false,
 	outcome: null,
 	...more,
 })
@@ -292,6 +293,7 @@ const receivedClient = (savedTo: string | null) => {
 			)
 			return () => clearTimeout(timer)
 		},
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		listHistory: async () => [{ id: running.id, savedTo }],
 	} as unknown as WaftClient
 }
@@ -310,6 +312,7 @@ const receivingClient = (transfer: TransferStatus) =>
 		onExternalItems: () => () => {},
 		takeExternalItems: async () => [],
 		listTransfers: async () => [transfer],
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		listHistory: async () => [],
 		listContacts: async () => [],
 		listNearby: async () => [],
@@ -317,7 +320,6 @@ const receivingClient = (transfer: TransferStatus) =>
 		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
 		requestLink: async () => null,
 		holding: async () => ({ available: false, items: [] }),
-		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 	}) as unknown as WaftClient
 /** Who else a send's heading doesn't count, as Send shows it. */
 const othersLine = (text: string) => (
@@ -384,6 +386,7 @@ const outcomesClient = () => {
 			heldSend,
 			waitingSend('menu', 'Omar', { kind: 'queued' }),
 		],
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		listHistory: async () => [
 			receive('Recipe', 'Photos'),
 			receive('Tickets', null),
@@ -405,6 +408,7 @@ const outcomesClient = () => {
 							skipped: 2,
 							failed: 1,
 							unconfirmed: 0,
+							cancelled: 0,
 						},
 					},
 				},
@@ -1007,6 +1011,108 @@ export const flows: Flow[] = [
 						<p className="text-center text-muted-foreground text-xs">
 							You can leave this screen. Sending keeps going.
 						</p>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'confirming',
+				label: 'All sent, waiting for them to confirm (#587)',
+				screen: (
+					<ScreenShell title="Sending" back action={S('Cancel', 'ghost')}>
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: myPhone,
+									value: 100,
+									status: 'Waiting for confirmation',
+									stage: 'finishing',
+								},
+								{
+									contact: sara,
+									value: 0,
+									status: 'Connecting to Sara…',
+									stage: 'asking',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'cancelling',
+				label: 'Cancel pressed, the end not known yet (#587)',
+				screen: (
+					<ScreenShell
+						title="Sending"
+						back
+						action={
+							<Button
+								size="lg"
+								variant="ghost"
+								aria-disabled
+								className="aria-disabled:opacity-64"
+							>
+								Cancel
+							</Button>
+						}
+					>
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: myPhone,
+									value: 100,
+									status: 'Delivered',
+									tone: 'success',
+									stage: 'done',
+								},
+								{
+									contact: sara,
+									value: 62,
+									status: 'Cancellation requested',
+									stage: 'stopping',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'cancelled-in-part',
+				label: 'Cancelled after some was saved (#587)',
+				screen: (
+					<ScreenShell title="1 of 3 delivered" back action={P('Send more')}>
+						{othersLine('1 delivered in part · 1 unconfirmed')}
+						<RecipientProgress
+							source={source}
+							recipients={[
+								{
+									contact: myPhone,
+									value: 100,
+									status: 'Delivered',
+									tone: 'success',
+									stage: 'done',
+								},
+								{
+									contact: sara,
+									value: 62,
+									status: '2 of 4 delivered · 2 cancelled',
+									tone: 'error',
+									stage: 'failed',
+									action: rowAction('Send again', 'Send again to Sara'),
+								},
+								{
+									contact: omar,
+									value: 80,
+									status: 'Delivery unconfirmed',
+									hint: "Their device didn't confirm whether it saved this.",
+									tone: 'warning',
+									stage: 'failed',
+									action: rowAction('Check', 'Check delivery with Omar'),
+								},
+							]}
+						/>
 					</ScreenShell>
 				),
 			},
@@ -1921,7 +2027,32 @@ export const flows: Flow[] = [
 								{
 									contact: sara,
 									value: 64,
-									status: 'kids-beach.mov · 31 MB/s · ~20 s',
+									status: '31 MB/s · about 20 s left',
+									hint: 'kids-beach.mov',
+								},
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'saving',
+				label: 'All here, being saved (#587)',
+				screen: (
+					<ScreenShell
+						title="Receiving"
+						back
+						nav="receive"
+						action={S('Cancel', 'ghost')}
+					>
+						<RecipientProgress
+							recipients={[
+								{
+									contact: sara,
+									value: 100,
+									status: 'Saving…',
+									hint: 'kids-beach.mov',
+									stage: 'finishing',
 								},
 							]}
 						/>

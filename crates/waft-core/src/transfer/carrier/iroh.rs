@@ -24,7 +24,7 @@ use n0_future::task::AbortOnDropHandle;
 use n0_future::time::{Instant, timeout};
 use tokio::sync::watch;
 
-use super::{End, Ended, Race, Reporter, Step, cancelled};
+use super::{End, Ended, Race, Reporter, Step, cancelled, until_cancelled};
 use crate::ContactId;
 use crate::Inner;
 use crate::control::Dial;
@@ -41,8 +41,15 @@ use crate::transfer::{
 use crate::wire::{self, HeldOutcome, HoldMsg, OfferMsg, Reply, Request};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
 
-/// How long a send to a person waits for its other offers to be withdrawn.
+/// How long a send to a person waits for its other offers to be withdrawn,
+/// and how long a cancel is left to the receiver before its files are cut off.
 const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
+/// How long a cancelled send waits in all for what its receiver had saved.
+const CANCEL_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(15)
+};
 
 /// A file this small arrives whole as its last chunk, which a listing reads.
 const SMALL_FILE: u64 = 1024;
@@ -77,21 +84,71 @@ pub(in crate::transfer) const SENDER_CANCELLED: &str = "cancelled by the sender"
 /// named their recipients (#377): a version mismatch, not a person's "no".
 pub(in crate::transfer) const SEALED_OUTDATED: &str = "sealed by an older version";
 
+/// Reads a receiver's replies, and on past a cancel: told to stop, it answers
+/// with what it had saved by then, and that is how the send ended (#587). Its
+/// data stays served meanwhile, or the receiver would see a broken download
+/// before it read why (#526).
+struct Replies<F: FnOnce()> {
+    recv: iroh::endpoint::RecvStream,
+    /// Stops serving when dropped.
+    serving: Option<Defer<F>>,
+    /// When the receiver was told to stop.
+    told: Option<Instant>,
+}
+
+impl<F: FnOnce()> Replies<F> {
+    /// The next reply, due within `wait`. Once `cancelled`, the receiver is
+    /// told on `send`, and all its replies are due within [`CANCEL_WAIT`].
+    async fn next(
+        &mut self,
+        send: &mut SendStream,
+        wait: Duration,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<Reply> {
+        // Kept across the cancel: a message half read would be lost.
+        let mut read = std::pin::pin!(wire::read_within(&mut self.recv, wait));
+        let told = match self.told {
+            Some(told) => told,
+            None => {
+                tokio::select! {
+                    reply = &mut read => return reply,
+                    () = cancelled => {}
+                }
+                let _ = wire::write(send, &Reply::failed(SENDER_CANCELLED)).await;
+                let _ = send.finish();
+                *self.told.insert(Instant::now())
+            }
+        };
+        let left = |wait: Duration| wait.saturating_sub(told.elapsed());
+        if let Ok(reply) = timeout(left(WITHDRAW_WAIT), &mut read).await {
+            return reply;
+        }
+        // A version that doesn't listen, or a lost link: cut it off.
+        drop(self.serving.take());
+        timeout(left(CANCEL_WAIT), read)
+            .await
+            .unwrap_or_else(|_| Err(receiver_stopped(())))
+    }
+}
+
 impl Inner {
     /// Offers `content` to a device over `waft/control/1`, then follows the
-    /// receiver's progress reports until it is done.
+    /// receiver's progress reports until it is done, or, once cancelled, until
+    /// the receiver says what it kept.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::transfer) async fn send_iroh(
         &self,
         id: &TransferId,
         content: &Content,
         recipient: &Recipient,
         peer: EndpointId,
+        cancel: &watch::Receiver<bool>,
         report: &Reporter,
         race: Option<&Race>,
     ) -> Ended {
         let guests = self.node.guests.clone();
         guests.invite(content.root, peer);
-        let _revoke = Defer(Some(move || guests.revoke(content.root, peer)));
+        let serving = Defer(Some(move || guests.revoke(content.root, peer)));
         // Another of the person's devices answered: this one says nothing more.
         let decided = || race.is_some_and(|r| r.winner().is_some());
         if !decided() {
@@ -147,7 +204,9 @@ impl Inner {
             Some(_) => End::Unreachable(error),
             None => End::Failed(error),
         };
-        let (conn, mut send, mut recv) = match sent.await {
+        // Nobody was asked yet: a cancel just stops.
+        let sent = until_cancelled(cancel.clone(), async { Ok(sent.await) });
+        let (conn, mut send, recv) = match sent.await? {
             Ok(Some(sent)) => sent,
             Ok(None) => return Err(End::Cancelled),
             Err(e) => match crate::platform::lock(&tried).take() {
@@ -159,7 +218,16 @@ impl Inner {
         if !decided() {
             report.report(Step::Waiting);
         }
-        let answer = wire::read_within(&mut recv, ANSWER_WAIT);
+        let mut replies = Replies {
+            recv,
+            serving: Some(serving),
+            told: None,
+        };
+        let cancel = || {
+            let mut cancel = cancel.clone();
+            async move { cancelled(&mut cancel).await }
+        };
+        let answer = replies.next(&mut send, ANSWER_WAIT, cancel());
         let answer = match race {
             None => Some(answer.await),
             Some(race) => tokio::select! {
@@ -220,8 +288,10 @@ impl Inner {
         // Every byte reached them, so a lost last reply says nothing either way.
         let mut all_there = content.total == 0;
         loop {
-            let reply = wire::read_within(&mut recv, wait).await;
-            match reply.map_err(|e| match all_there {
+            let reply = replies.next(&mut send, wait, cancel()).await;
+            // Cancelled without an answer, it may have saved some of them too.
+            let unknown = all_there || replies.told.is_some();
+            match reply.map_err(|e| match unknown {
                 true => {
                     let device = ContactId(peer.to_string());
                     self.outbox.unsure(id, Some(device));
@@ -259,6 +329,7 @@ impl Inner {
         content: &Content,
         recipient: &Recipient,
         devices: Vec<ContactId>,
+        cancel: &watch::Receiver<bool>,
         report: &Reporter,
     ) -> Ended {
         let race = Race::default();
@@ -269,7 +340,7 @@ impl Inner {
         let mut legs = n0_future::FuturesUnordered::new();
         let mut ended: Option<Ended> = None;
         loop {
-            if race.winner().is_none() {
+            if race.winner().is_none() && !*cancel.borrow() {
                 for (i, device) in devices.iter().enumerate() {
                     // The device named is offered as a one-device send is.
                     let online = i == 0
@@ -286,7 +357,7 @@ impl Inner {
                     let race = &race;
                     legs.push(async move {
                         let end = self
-                            .send_iroh(id, content, recipient, peer, report, Some(race))
+                            .send_iroh(id, content, recipient, peer, cancel, report, Some(race))
                             .await;
                         (peer, end)
                     });
@@ -836,7 +907,12 @@ impl Inner {
         report: &Reporter,
         mut sender: Option<&mut SendStream>,
     ) -> Result<Vec<Option<String>>> {
-        let Landing { files, here, .. } = landing;
+        let Landing {
+            files,
+            here,
+            landed,
+            ..
+        } = landing;
         let conn = self.fetch_conn(fetch).await?;
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.clone().into(), report.clone());
@@ -923,18 +999,23 @@ impl Inner {
                     BlobContentNext::Done(end) => break end,
                 }
             };
+            into.flush(index).await?;
+            let publishing = landed.publishing().await;
             let free = landing.reserved.settle(landing.target, name).await?;
             if free != *name {
                 into.rename(index, free).await?;
             }
             saved.push(into.close(index, done).await?);
+            landed.add(index);
+            drop(publishing);
             next = match end.next() {
                 EndBlobNext::MoreChildren(child) => ConnectedNext::StartChild(child),
                 EndBlobNext::Closing(closing) => break closing,
             };
         };
-        within(closing.next()).await?.map_err(stopped)?;
-        tell(report, sender, fetch.total, fetch.total).await?;
+        // Every file is in place: a sender gone by now doesn't undo that.
+        let _ = within(closing.next()).await;
+        let _ = tell(report, sender, fetch.total, fetch.total).await;
         Ok(saved)
     }
 }
@@ -994,13 +1075,18 @@ fn not_saved() -> CoreError {
 pub(in crate::transfer) fn ended(last: Reply, offered: usize) -> Ended {
     match last {
         Reply::Done => Ok(End::Done),
-        // They stopped it on purpose: a "no", which the Outbox doesn't retry.
-        Reply::Failed { reason, .. } if reason == RECEIVER_CANCELLED => Ok(End::Declined),
         // Saved whole after all, if under another name.
         Reply::Failed { items, .. } if all_saved(offered, &items) => Ok(End::Done),
-        Reply::Failed { items, .. } if items.iter().any(|i| i.saved) => {
-            Err(End::Partial(not_saved(), items))
+        Reply::Failed { items, reason } if items.iter().any(|i| i.saved) => {
+            let error = match reason.as_str() {
+                RECEIVER_CANCELLED | SENDER_CANCELLED => CoreError::Cancelled,
+                _ => not_saved(),
+            };
+            Err(End::Partial(error, items))
         }
+        // They stopped it on purpose: a "no", which the Outbox doesn't retry.
+        Reply::Failed { reason, .. } if reason == RECEIVER_CANCELLED => Ok(End::Declined),
+        Reply::Failed { reason, .. } if reason == SENDER_CANCELLED => Err(End::Cancelled),
         Reply::Failed { reason, .. } if reason == NOT_SAVED => Err(not_saved().into()),
         other => Err(receiver_stopped(other).into()),
     }
@@ -1219,7 +1305,13 @@ impl Inner {
         let peer = conn.remote_id();
         let guests = self.node.guests.clone();
         guests.invite(root, peer);
-        let _revoke = Defer(Some(move || guests.revoke(root, peer)));
+        let serving = Defer(Some(move || guests.revoke(root, peer)));
+        // A cancel ends the record that keeps the data: kept here until the
+        // recipient heard of it.
+        let content = HashAndFormat::hash_seq(root);
+        let _data = (self.node.blobs.serving().tags().temp_tag(content))
+            .await
+            .map_err(CoreError::storage)?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(receiver_stopped)?;
         let offer = Request::Offer(OfferMsg {
             transfer: TransferId::random(),
@@ -1283,19 +1375,14 @@ impl Inner {
             }
         };
         tokio::pin!(cancelled);
+        let mut replies = Replies {
+            recv,
+            serving: Some(serving),
+            told: None,
+        };
         loop {
-            let read = tokio::select! {
-                read = wire::read_within(&mut recv, wait) => read,
-                () = &mut cancelled => {
-                    let reason = SENDER_CANCELLED;
-                    let _ = wire::write(&mut send, &Reply::failed(reason)).await;
-                    let _ = send.finish();
-                    // Its answer, so the connection stays until it has read ours.
-                    let _ = wire::read_within::<Reply>(&mut recv, WITHDRAW_WAIT).await;
-                    return Err(CoreError::network("cancelled by its sender"));
-                }
-            };
-            match read.map_err(receiver_stopped)? {
+            let reply = replies.next(&mut send, wait, &mut cancelled).await;
+            match reply.map_err(receiver_stopped)? {
                 Reply::Progress { done } if done >= size => wait = SAVE_WAIT,
                 Reply::Progress { .. } => {}
                 Reply::Receipt(r) => receipt = Some(r),

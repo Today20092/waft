@@ -57,13 +57,19 @@ import { useDeliveryCheck } from '@/hooks/useDeliveryCheck'
 import { useKeptDownload } from '@/hooks/useKeptDownload'
 import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
-import { deliveryText, outcomeText, outcomeTone } from '@/i18n/outcome'
+import {
+	deliveryText,
+	outcomeText,
+	outcomeTone,
+	partlySaved,
+} from '@/i18n/outcome'
 import { saveAgain } from '@/lib/browser-save'
 import {
 	asksBeforeStop,
 	itemsTitle,
 	pickId,
 	routeLabel,
+	runningStage,
 	toFace,
 } from '@/lib/format'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
@@ -107,6 +113,8 @@ function statusText(
 ) {
 	const results = resultsOf(rec)
 	if (results.length) return outcomeText(results)
+	const some = rec.outcome.kind !== 'completed' && partlySaved(rec.results)
+	if (some) return some
 	// A browser's receive: saved where it says, or only handed to its downloads.
 	if (IS_WEB && rec.savedTo) return t('history.savedTo', { name: rec.savedTo })
 	if (Object.values(rec.results).some((r) => r.delivery === 'received'))
@@ -504,7 +512,9 @@ export function HistoryPage() {
 						<RunningTransfers
 							transfers={asking}
 							{...rows}
-							hintOf={() => t('history.conflict')}
+							hintOf={(v) =>
+								v.cancelling ? runningStage(v).status : t('history.conflict')
+							}
 						/>
 						<WaitingToSend sends={stuck} titled={false} />
 						{attention.length > 0 && (

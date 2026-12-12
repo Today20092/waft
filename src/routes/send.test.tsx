@@ -105,6 +105,7 @@ async function sending(shell: Partial<WaftClient> = {}, also: string[] = []) {
 		link: null,
 		linkExpiresAtMs: null,
 		wormholeCode: null,
+		cancelling: false,
 		outcome: null,
 	}
 	const publish = (change: Partial<TransferStatus>) =>
@@ -437,6 +438,55 @@ describe('the Sending screen', () => {
 		expect(text(/^2 of 2 · Sending$/)).not.toBeNull()
 	})
 
+	it('names no file for LocalSend, which sends several at once', async () => {
+		const deviceId = 'localsend:pixel'
+		const send = await sending(
+			{
+				takeExternalItems: two,
+				listNearby: async () => [
+					{ id: deviceId, name: 'Pixel', app: 'localSend' },
+				],
+			} as unknown as Partial<WaftClient>,
+			['Pixel']
+		)
+		const key = `nearby:${deviceId}`
+		send.publish({
+			recipients: [{ kind: 'nearby', deviceId }],
+			states: { [key]: { kind: 'transferring' } },
+			progress: { [key]: { done: 15, total: 40 } },
+		})
+		expect(text(/^Sending$/)).not.toBeNull()
+		expect(text(/of 2/)).toBeNull()
+	})
+
+	it('names each stage, through to the wait for their confirmation', async () => {
+		let started = (_: object) => {}
+		const send = await sending({
+			send: () => new Promise((resolve) => (started = resolve)),
+		} as unknown as Partial<WaftClient>)
+		expect(text(/^Preparing…$/)).not.toBeNull()
+		await act(async () => started({ transfer: 't1', queued: [] }))
+		send.publish({ states: {} })
+		expect(text(/^Connecting to Sam…$/)).not.toBeNull()
+		send.publish({ states: { 'contact:sam': { kind: 'waiting' } } })
+		expect(text(/^Waiting for them to accept$/)).not.toBeNull()
+		send.publish({ states: { 'contact:sam': { kind: 'transferring' } } })
+		send.route('relay')
+		await wait(5_000)
+		send.progress(30, 40)
+		expect(text(/slower/)).not.toBeNull()
+		send.progress(40, 40)
+		// However long they take to say so, it isn't done, and can be cancelled.
+		await wait(60_000)
+		expect(text(/^Waiting for confirmation$/)).not.toBeNull()
+		expect(button('Cancel')).not.toBeNull()
+		expect(button('Send more')).toBeNull()
+		// Nothing moves any more, so there is nothing to speed up.
+		expect(text(/slower/)).toBeNull()
+		send.deliver()
+		expect(text(/^Delivered$/)).not.toBeNull()
+	})
+
 	const entry = { id: 'o1', contact: 'sam', items: [], createdAtMs: 0 }
 	const queued = () =>
 		sending({
@@ -471,6 +521,7 @@ describe('the Sending screen', () => {
 					link: null,
 					linkExpiresAtMs: null,
 					wormholeCode: null,
+					cancelling: false,
 					outcome,
 				},
 			],
@@ -594,7 +645,7 @@ describe('the Sending screen', () => {
 		expect(
 			screen.getByRole('heading', { name: 'Delivery unconfirmed' })
 		).toBeTruthy()
-		expect(text(/^Everything was sent, but/)).not.toBeNull()
+		expect(text(/^Their device didn't confirm/)).not.toBeNull()
 		expect(screen.queryByRole('button', { name: /^Send again/ })).toBeNull()
 		fireEvent.click(
 			screen.getByRole('button', { name: 'Check delivery with Sam' })
@@ -764,6 +815,93 @@ describe('the Sending screen', () => {
 		send.publish({ states: { 'contact:sam': { kind: 'connecting' } } })
 		expect(text(/^Connecting to Sam…$/)).not.toBeNull()
 		expect(text(/Waiting for them to accept/)).toBeNull()
+	})
+
+	it('shows a cancel as requested until the core says how it ended', async () => {
+		const cancelTransfer = vi.fn(async () => null)
+		const send = await sending({ cancelTransfer } as Partial<WaftClient>)
+		const cancel = screen.getByRole('button', { name: 'Cancel' })
+		fireEvent.click(cancel)
+		await wait(0)
+		send.publish({ cancelling: true })
+		expect(text(/^Cancellation requested$/)).not.toBeNull()
+		expect(text(/^Cancelled$/)).toBeNull()
+		// Asked once, and the button keeps keyboard focus while it waits.
+		fireEvent.click(cancel)
+		await wait(0)
+		expect(cancelTransfer).toHaveBeenCalledOnce()
+		expect(cancel.getAttribute('aria-disabled')).toBe('true')
+		expect(cancel.hasAttribute('disabled')).toBe(false)
+		// Nobody got it: back to the files, still picked.
+		send.publish({
+			cancelling: false,
+			results: got('cancelled'),
+			outcome: { kind: 'cancelled' },
+		})
+		await wait(0)
+		expect(screen.getByRole('button', { name: /^Send to / })).toBeTruthy()
+	})
+
+	it('says delivered when the save beat the cancel', async () => {
+		const send = await sending({
+			cancelTransfer: async () => null,
+		} as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		send.publish({ cancelling: true })
+		send.publish({
+			cancelling: false,
+			results: got('delivered'),
+			outcome: { kind: 'completed' },
+		})
+		await wait(0)
+		expect(text(/^Delivered$/)).not.toBeNull()
+		expect(button('Send more')).not.toBeNull()
+	})
+
+	it('keeps a cancelled send on screen when someone has part of it', async () => {
+		const send = await sending(
+			{ ...both, cancelTransfer: async () => null } as Partial<WaftClient>,
+			['Ana']
+		)
+		send.publish({ recipients: [sam, ana] })
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		send.publish({
+			results: {
+				'contact:sam': {
+					delivery: 'partial',
+					items: {
+						total: 3,
+						delivered: 2,
+						skipped: 0,
+						failed: 0,
+						unconfirmed: 0,
+						cancelled: 1,
+					},
+				},
+				'contact:ana': { delivery: 'cancelled', items: null },
+			},
+			outcome: { kind: 'cancelled' },
+		})
+		await wait(0)
+		expect(text(/^2 of 3 delivered · 1 cancelled$/)).not.toBeNull()
+		expect(text(/^Cancelled$/)).not.toBeNull()
+	})
+
+	it('cancels a send still being prepared once it has started', async () => {
+		const cancelTransfer = vi.fn(async () => null)
+		let started = (_: object) => {}
+		await sending({
+			send: () => new Promise((resolve) => (started = resolve)),
+			cancelTransfer,
+		} as unknown as Partial<WaftClient>)
+		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+		await wait(0)
+		expect(text(/^Cancellation requested$/)).not.toBeNull()
+		expect(cancelTransfer).not.toHaveBeenCalled()
+		await act(async () => started({ transfer: 't1', queued: [] }))
+		expect(cancelTransfer).toHaveBeenCalledWith('t1')
 	})
 
 	it('cancels the sends under way and the offline ones in the Outbox', async () => {
@@ -939,6 +1077,7 @@ describe('a Wormhole code share', () => {
 			link: null,
 			linkExpiresAtMs: null,
 			wormholeCode: '7-guitar-revenge',
+			cancelling: false,
 			outcome: { kind: 'declined' },
 		}
 		act(() => {
@@ -1013,6 +1152,7 @@ describe('a link share', () => {
 					link: 'https://usewaft.app/receive#x',
 					linkExpiresAtMs: Date.now() + 60_000,
 					wormholeCode: null,
+					cancelling: false,
 					outcome: null,
 					...change,
 				}

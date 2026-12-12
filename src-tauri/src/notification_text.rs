@@ -269,6 +269,7 @@ fn outcome_parts(results: &[RecipientResult]) -> Vec<String> {
             ("skipped", items.skipped),
             ("failed", items.failed),
             ("unconfirmed", items.unconfirmed),
+            ("cancelled", items.cancelled),
         ];
         let rest = rest.iter().filter(|(_, count)| *count > 0);
         return std::iter::once(part_of(items.delivered as usize, items.total as usize))
@@ -475,6 +476,7 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::FilesGone => ("filesGone", none),
                 CoreError::LinkExpired => ("linkExpired", none),
                 CoreError::Unconfirmed => ("unconfirmed", none),
+                CoreError::Cancelled => ("cancelled", none),
             };
             // The same sentence as the app's toasts (`describeError`).
             let body = t(&format!("error.{key}"));

@@ -86,12 +86,12 @@ async function showing(
 		onEvent: () => () => {},
 		onExternalItems: () => () => {},
 		takeExternalItems: async () => [],
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		listHistory: async () => rows,
 		listContacts: async () => [contact('sam', 'Sam'), contact('ana', 'Ana')],
 		listNearby: async () => [],
 		listOutbox: async () => [],
 		listTransfers: async () => [],
-		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		getSettings: async () => ({}),
 		holding: async () => ({ available: false, items: [] }),
 		...shell,
@@ -194,6 +194,7 @@ describe('History rows', () => {
 						skipped: 2,
 						failed: 1,
 						unconfirmed: 0,
+						cancelled: 0,
 					},
 				},
 			},
@@ -494,7 +495,7 @@ describe('History’s places (#592)', () => {
 		const needs = place('Needs attention')
 		expect(needs.getByText('asks.mov')).toBeTruthy()
 		expect(
-			needs.getByText(/Waiting for you: keep both or replace/)
+			needs.getByText('Waiting for you: keep both or replace?')
 		).toBeTruthy()
 		expect(needs.getByText('stuck.txt')).toBeTruthy()
 		expect(needs.getByRole('button', { name: 'Keep trying' })).toBeTruthy()

@@ -34,7 +34,6 @@ export type {
 	ReceiveConflict,
 	ReceiveSink,
 	Recipient,
-	RecipientResult,
 	RecipientState,
 	Route,
 	Theme,
@@ -61,6 +60,7 @@ import type {
 	PairRequest_Serialize,
 	Permissions_Serialize,
 	Questions_Serialize,
+	RecipientResult_Serialize,
 	SendItem_Serialize,
 	Settings_Serialize,
 	SettingsPatch_Deserialize,
@@ -85,4 +85,5 @@ export type Questions = Questions_Serialize
 export type SendItem = SendItem_Serialize
 export type Settings = Settings_Serialize
 export type SettingsPatch = SettingsPatch_Deserialize
+export type RecipientResult = RecipientResult_Serialize
 export type TransferStatus = TransferStatus_Serialize

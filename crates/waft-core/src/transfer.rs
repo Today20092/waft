@@ -51,7 +51,9 @@ mod status;
 pub(crate) mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 use carrier::iroh::{NOT_SAVED, RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED};
-use carrier::{Carrier, End, Ended, Reporter, Step, cancelled, until_cancelled};
+#[cfg(not(target_family = "wasm"))]
+use carrier::until_cancelled;
+use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
 pub(crate) use content::Content;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use content::blob_bytes;
@@ -410,6 +412,9 @@ pub enum TransferChange {
     WormholeCodeReady {
         code: String,
     },
+    /// Somebody asked to stop it. How it ended comes with `Finished`: a save
+    /// that was done by then still counts.
+    Cancelling,
     Finished {
         outcome: TransferOutcome,
     },
@@ -681,7 +686,10 @@ impl Transfers {
             .ok_or_else(|| CoreError::not_found("transfer"))?;
         // Dropped, not answered "no": a cancel ends cancelled, not declined.
         drop(entry.answer.take());
-        entry.cancel.send_replace(true);
+        if !entry.cancel.send_replace(true) {
+            drop(running);
+            self.change(id, TransferChange::Cancelling);
+        }
         Ok(())
     }
 
@@ -956,7 +964,7 @@ impl Transfers {
             End::Partial(error, ends) => {
                 let offered = self.history.offered(id);
                 RecipientState::Partial {
-                    items: tally_items(offered as u32, &all(offered), ends),
+                    items: tally(error, offered, ends),
                     error: error.clone(),
                 }
             }
@@ -976,6 +984,7 @@ impl Transfers {
         &self,
         id: &TransferId,
         to: &[Recipient],
+        cancel: &watch::Receiver<bool>,
         work: impl Fn(Recipient, Reporter) -> F,
     ) where
         F: Future<Output = Ended>,
@@ -987,7 +996,12 @@ impl Transfers {
             (recipient.clone(), end)
         });
         let ends = n0_future::join_all(legs).await;
-        let outcome = outcome(&ends);
+        let outcome = match outcome(&ends) {
+            // Each recipient's result says what is known of it; nothing sends
+            // a cancelled one again by itself.
+            TransferOutcome::Failed { .. } if *cancel.borrow() => TransferOutcome::Cancelled,
+            outcome => outcome,
+        };
         self.change(id, TransferChange::Finished { outcome });
     }
 
@@ -1315,7 +1329,7 @@ impl Inner {
                 let content = &content;
                 async move {
                     let ended = inner
-                        .deliver(task_id, content, recipient.clone(), cancel, report)
+                        .deliver(task_id, content, recipient.clone(), &cancel, report)
                         .await;
                     let Recipient::Contact { id } = &recipient else {
                         return ended;
@@ -1339,7 +1353,7 @@ impl Inner {
                         // The Outbox keeps it and says so; a row saying it
                         // failed would be wrong (#466, #591).
                         Err(end @ (End::Unreachable(_) | End::Failed(_) | End::Partial(..)))
-                            if unreachable == IfUnreachable::Retry =>
+                            if unreachable == IfUnreachable::Retry && !*cancel.borrow() =>
                         {
                             inner.history.forget(task_id);
                             Err(end)
@@ -1371,7 +1385,9 @@ impl Inner {
                     }
                 }
             };
-            inner.transfers.run_legs(task_id, to, deliver).await;
+            (inner.transfers)
+                .run_legs(task_id, to, &cancel, deliver)
+                .await;
         });
         Ok(id)
     }
@@ -1457,7 +1473,7 @@ impl Inner {
         id: &TransferId,
         content: &Content,
         recipient: Recipient,
-        cancel: watch::Receiver<bool>,
+        cancel: &watch::Receiver<bool>,
         report: Reporter,
     ) -> Ended {
         let report = &report;
@@ -1470,7 +1486,7 @@ impl Inner {
         if recipient == Recipient::Link {
             // A link share stops itself on cancel and reports whether it was used.
             let lifetime = self.transfers.link_lifetime();
-            return self.share_link(content, lifetime, cancel, report).await;
+            return (self.share_link(content, lifetime, cancel.clone(), report)).await;
         }
         let work = async {
             match self.carrier(&recipient)? {
@@ -1492,21 +1508,31 @@ impl Inner {
                         _ => Vec::new(),
                     };
                     if reach.len() > 1 {
-                        self.send_fork(id, content, &recipient, reach, report).await
+                        self.send_fork(id, content, &recipient, reach, cancel, report)
+                            .await
                     } else {
-                        self.send_iroh(id, content, &recipient, peer, report, None)
+                        self.send_iroh(id, content, &recipient, peer, cancel, report, None)
                             .await
                     }
                 }
                 #[cfg(not(target_family = "wasm"))]
                 Some((_, Carrier::LocalSend(peer))) => {
-                    self.send_localsend(content, peer, report).await
+                    self.send_localsend(content, peer, cancel, report).await
                 }
                 #[cfg(not(target_family = "wasm"))]
-                Some((_, Carrier::Wormhole)) => self.send_wormhole(content, report).await,
+                Some((_, Carrier::Wormhole)) => {
+                    let sent = self.send_wormhole(content, report);
+                    let ended = until_cancelled(cancel.clone(), sent).await;
+                    report.unless_all_sent(ended)
+                }
             }
         };
-        match until_cancelled(cancel, work).await {
+        match work.await {
+            // It didn't fail, and nobody said no: it was stopped here.
+            Ok(End::Declined) | Err(End::Unreachable(_)) if *cancel.borrow() => Err(End::Cancelled),
+            Err(End::Failed(error)) if *cancel.borrow() && error != CoreError::Unconfirmed => {
+                Err(End::Cancelled)
+            }
             // A file edited mid-send fails every receiver: say which.
             Err(End::Failed(error)) => Err(End::Failed(match content.changed() {
                 Some(name) => CoreError::invalid(format!(
@@ -2006,6 +2032,7 @@ impl Inner {
             };
             let drop_folder = drop_folder_place || asked_drop;
             let sink = self.sender_sink(contact.as_ref(), sink, drop_folder).await;
+            let mut stopped_by = RECEIVER_CANCELLED;
             let end = match wire::write(&mut send, &Reply::Accepted).await {
                 Ok(()) => {
                     let fetch = Fetch {
@@ -2018,12 +2045,12 @@ impl Inner {
                         opened,
                         sink,
                     };
-                    // A holder whose sender cancelled says so: stop, as a direct
-                    // send's cancel does. Anything else leaves the receive going.
+                    // A sender that cancels says so, whenever that is. Anything
+                    // else leaves the receive going.
                     let stopped = async {
                         let mut recv = recv.lock().await;
                         loop {
-                            match wire::read::<Reply>(&mut recv).await {
+                            match wire::read_within::<Reply>(&mut recv, SAVE_WAIT).await {
                                 Ok(Reply::Failed { reason, .. }) if reason == SENDER_CANCELLED => {
                                     return;
                                 }
@@ -2038,10 +2065,11 @@ impl Inner {
                         end = &mut blobs => end,
                         () = stopped => {
                             // Through the receive's own cancel, so a streamed
-                            // sink is aborted and its part let go.
+                            // sink is aborted and its part let go. What it had
+                            // saved by then stays, and the sender hears so.
                             let _ = self.transfers.cancel(id);
-                            blobs.await;
-                            End::Cancelled
+                            stopped_by = SENDER_CANCELLED;
+                            blobs.await
                         }
                     }
                 }
@@ -2064,8 +2092,11 @@ impl Inner {
             let reply = match &end {
                 End::Done => Reply::Done,
                 // Fixed words: the error may name local paths or the user.
-                End::Partial(_, items) => Reply::Failed {
-                    reason: "failed".into(),
+                End::Partial(error, items) => Reply::Failed {
+                    reason: match error {
+                        CoreError::Cancelled => stopped_by.into(),
+                        _ => "failed".into(),
+                    },
                     items: items.clone(),
                 },
                 // No room, or a folder it can't write: trying again by itself
@@ -2074,7 +2105,7 @@ impl Inner {
                 End::Failed(_) | End::Unreachable(_) | End::Declined | End::Queued(_) => {
                     Reply::failed("failed")
                 }
-                End::Cancelled | End::Expired => Reply::failed(RECEIVER_CANCELLED),
+                End::Cancelled | End::Expired => Reply::failed(stopped_by),
             };
             #[cfg(test)]
             if *lock(&self.crash_after) == Some(CrashAfter::Save) {
@@ -2340,6 +2371,9 @@ impl Inner {
     ) -> Ended {
         report.report(Step::Transferring);
         let progress = |done| report.report(Step::Progress { done, total });
+        let mut items = Vec::new();
+        let of_each = &mut items;
+        let landed = &target::Landed::default();
         let work = async {
             let store = self.node.blobs.inbox();
             let mut collection = Collection::default();
@@ -2371,15 +2405,22 @@ impl Inner {
             progress(total);
             let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
             let files = self.collection_files(root).await?;
+            *of_each = item_of_each(files.iter().map(|(name, _)| name.as_str()));
             let target = self.target(&sink, files.len()).await?;
+            let cancel = cancel.clone();
             let saved = self
-                .save(id, &target, files, Some(total), None, cancel.clone())
+                .save(id, &target, files, Some(total), None, cancel, landed)
                 .await?;
             drop(lease);
             report.report(Step::Saved(saved));
             Ok(End::Done)
         };
-        until_cancelled(cancel.clone(), work).await
+        match landed.until_cancelled(cancel.clone(), work).await {
+            Err(_) if *cancel.borrow() && !landed.whole() => {
+                Err(stopped_short(&items, &landed.files()))
+            }
+            ended => ended,
+        }
     }
 
     /// A receive's leg over iroh-blobs. A folder the core writes fetches the
@@ -2405,6 +2446,7 @@ impl Inner {
                 let slot = &mut streamed;
                 let mut items = Vec::new();
                 let of_each = &mut items;
+                let landed = &target::Landed::default();
                 let work = async {
                     let mut files = self.collection_files(root).await?;
                     // Held to the end, so another receive of the same files
@@ -2471,7 +2513,15 @@ impl Inner {
                                 files: &files,
                                 here: &here,
                                 reserved: &reserved,
+                                landed,
                             };
+                            landed.expect(files.len());
+                            let first = into.saved().0;
+                            for (index, at) in here.iter().enumerate() {
+                                if index < first || at.is_some() {
+                                    landed.add(index);
+                                }
+                            }
                             let closed = self
                                 .stream_blobs(&fetch, landing, into, &report, sender)
                                 .await?;
@@ -2500,7 +2550,7 @@ impl Inner {
                             // Held through the save, which may write the files anew.
                             let _room = self.fetch_blobs(&fetch, &report, sender).await?;
                             let saved = self
-                                .save(id, &target, files, same_within, key, flag.clone())
+                                .save(id, &target, files, same_within, key, flag.clone(), landed)
                                 .await?;
                             partial.release().await;
                             saved
@@ -2510,26 +2560,28 @@ impl Inner {
                     report.report(Step::Saved(saved));
                     Ok(End::Done)
                 };
-                let end = match until_cancelled(flag.clone(), work).await {
+                let end = landed.until_cancelled(flag.clone(), work).await;
+                // A page hands over nothing before its last file; a folder
+                // keeps those it took whole.
+                let kept = match &streamed {
+                    Some(into) if !into.keeps_files() => Vec::new(),
+                    _ => landed.files(),
+                };
+                let end = match end {
                     // A failure can come from the same cancel first, so ask the
                     // flag, not which branch won.
-                    Err(_) if *flag.borrow() => Err(End::Cancelled),
-                    ended => ended,
-                };
-                // A folder that stopped taking files keeps those it took whole.
-                let end = match (end, &streamed) {
-                    (
-                        Err(End::Failed(
-                            error @ (CoreError::Storage { .. } | CoreError::Platform { .. }),
-                        )),
-                        Some(into),
-                    ) => {
-                        let saved: Vec<usize> = (0..into.saved().0).collect();
-                        Err(cut_short(error, &items, &saved))
+                    Err(_) if *flag.borrow() && !landed.whole() => {
+                        Err(stopped_short(&items, &kept))
                     }
-                    (end, _) => end,
+                    Err(End::Failed(
+                        error @ (CoreError::Storage { .. } | CoreError::Platform { .. }),
+                    )) if streamed.is_some() => Err(cut_short(error, &items, &kept)),
+                    end => end,
                 };
-                let cancelled = end == Err(End::Cancelled);
+                let cancelled = matches!(
+                    end,
+                    Err(End::Cancelled | End::Partial(CoreError::Cancelled, _))
+                );
                 if let (Err(_), Some(mut into)) = (&end, streamed) {
                     into.stop(cancelled).await;
                     drop(into);
@@ -2635,6 +2687,7 @@ impl Inner {
 
     /// Writes stored `files` into `target`, asking about names already
     /// there; returns where they landed.
+    #[allow(clippy::too_many_arguments)]
     async fn save(
         &self,
         id: &TransferId,
@@ -2643,6 +2696,7 @@ impl Inner {
         same_within: Option<u64>,
         key: Option<crate::seal::ContentKey>,
         cancel: watch::Receiver<bool>,
+        landed: &target::Landed,
     ) -> Ended<Option<String>> {
         let items = item_of_each(files.iter().map(|(name, _)| name.as_str()));
         let ask = |taken| self.ask_conflict(id, taken, cancel);
@@ -2652,7 +2706,7 @@ impl Inner {
         if here.iter().all(Option::is_some) {
             self.history.mark_already_here(id);
         }
-        let saved = target.save(&self.node.blobs, files, &here, key, &reserved);
+        let saved = target.save(&self.node.blobs, files, &here, key, &reserved, landed);
         let saved = saved.await;
         saved.map_err(|unsaved| cut_short(unsaved.error, &items, &unsaved.saved))
     }
@@ -2778,7 +2832,8 @@ fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
     let served_link = ends
         .iter()
         .any(|(to, end)| *to == Recipient::Link && *end == End::Done);
-    let cancelled = ends.iter().any(|(_, end)| *end == End::Cancelled);
+    let cancelled = (ends.iter())
+        .any(|(_, end)| matches!(end, End::Cancelled | End::Partial(CoreError::Cancelled, _)));
     let done = ends.iter().any(|(_, end)| *end == End::Done);
     if served_link || (!cancelled && done) {
         TransferOutcome::Completed
@@ -2797,6 +2852,15 @@ fn outcome(ends: &[(Recipient, End)]) -> TransferOutcome {
             None => TransferOutcome::Declined,
         }
     }
+}
+
+/// How the items of a send or receive that ended in part on `error` did.
+fn tally(error: &CoreError, offered: usize, ends: &[ItemEnd]) -> ItemTally {
+    let mut items = tally_items(offered as u32, &all(offered), ends);
+    if *error == CoreError::Cancelled {
+        items.cancelled = std::mem::take(&mut items.failed);
+    }
+    items
 }
 
 /// Every item of `offered`: Waft takes an offer whole.
@@ -3055,6 +3119,15 @@ fn cut_short(error: CoreError, items: &[u32], saved: &[usize]) -> End {
     )
 }
 
+/// How a transfer that was cancelled before its last file was in place ends:
+/// the items whole by then are kept, and said to be.
+fn stopped_short(items: &[u32], saved: &[usize]) -> End {
+    match cut_short(CoreError::Cancelled, items, saved) {
+        End::Failed(_) => End::Cancelled,
+        part => part,
+    }
+}
+
 /// A receive that has emitted `Started`, for [`Transfers::run_receive`] to finish.
 struct Receive {
     id: TransferId,
@@ -3137,6 +3210,7 @@ struct Landing<'a> {
     /// The files already there, which aren't fetched.
     here: &'a [Option<String>],
     reserved: &'a target::Reservation<'a>,
+    landed: &'a target::Landed,
 }
 
 /// What a link share's recipient reports when its time limit ends it.
@@ -3425,15 +3499,20 @@ mod tests {
         let (yes, no) = (nearby("yes"), nearby("no"));
         let to = [yes.clone(), no.clone()];
         transfers
-            .run_legs(&id, &to, |to, report| async move {
-                report.report(Step::Connecting);
-                if to != nearby("yes") {
-                    return Ok(End::Declined);
-                }
-                report.report(Step::Transferring);
-                report.report(Step::Progress { done: 3, total: 3 });
-                Ok(End::Done)
-            })
+            .run_legs(
+                &id,
+                &to,
+                &watch::channel(false).1,
+                |to, report| async move {
+                    report.report(Step::Connecting);
+                    if to != nearby("yes") {
+                        return Ok(End::Declined);
+                    }
+                    report.report(Step::Transferring);
+                    report.report(Step::Progress { done: 3, total: 3 });
+                    Ok(End::Done)
+                },
+            )
             .await;
         let changes = changes(&mut rx);
         use RecipientState::*;
@@ -3452,7 +3531,7 @@ mod tests {
         let (transfers, mut rx, id) = offline();
         let cancel = transfers.begin(&id, vec![]).unwrap();
         let (to, report_started) = ([nearby("a")], tokio::sync::Notify::new());
-        let send = transfers.run_legs(&id, &to, |_, report| {
+        let send = transfers.run_legs(&id, &to, &cancel, |_, report| {
             let (cancel, started) = (cancel.clone(), &report_started);
             async move {
                 report.report(Step::Transferring);
@@ -3478,15 +3557,20 @@ mod tests {
     async fn an_unused_link_share_expires_and_a_used_one_completes() {
         let (transfers, mut rx, id) = offline();
         transfers
-            .run_legs(&id, &[Recipient::Link], |_, report| async move {
-                let url = "https://usewaft.app/receive#x".to_owned();
-                report.report(Step::LinkReady {
-                    url,
-                    expires_at_ms: 1,
-                });
-                report.report(Step::Waiting);
-                Ok(End::Expired)
-            })
+            .run_legs(
+                &id,
+                &[Recipient::Link],
+                &watch::channel(false).1,
+                |_, report| async move {
+                    let url = "https://usewaft.app/receive#x".to_owned();
+                    report.report(Step::LinkReady {
+                        url,
+                        expires_at_ms: 1,
+                    });
+                    report.report(Step::Waiting);
+                    Ok(End::Expired)
+                },
+            )
             .await;
         let changes = changes(&mut rx);
         assert!(matches!(changes[0], TransferChange::LinkReady { .. }));
@@ -3510,7 +3594,7 @@ mod tests {
         let gone = CoreError::network("the receiving device stopped");
         let to = [nearby("a"), nearby("b")];
         transfers
-            .run_legs(&id, &to, |to, _| {
+            .run_legs(&id, &to, &watch::channel(false).1, |to, _| {
                 let gone = gone.clone();
                 async move {
                     if to == nearby("a") {

@@ -342,6 +342,14 @@ impl<'a> StreamedReceive<'a> {
         (self.keeping.as_ref()).map_or((0, 0), |k| (k.now.saved, k.now.saved_bytes))
     }
 
+    /// Whether a file it closed stays, whatever becomes of the rest. A page
+    /// may be filling one zip, or a folder: it can't say, so it says no.
+    // shortcut: a receive cancelled in a browser's picked folder says
+    // "cancelled" though its first files are there; let the sink say which.
+    pub(crate) fn keeps_files(&self) -> bool {
+        self.out.can_resume()
+    }
+
     /// Reopens the file an earlier try cut off, `name`: what its part holds
     /// decides where the fetch carries on. `None` when nothing records.
     pub(crate) async fn reopen(&mut self, name: String) -> Result<Option<Resumed>> {
@@ -416,9 +424,9 @@ impl<'a> StreamedReceive<'a> {
         Ok(())
     }
 
-    /// The open file, file `index`, arrived whole, ending at blob byte `done`
-    /// of the receive: publishes it. Returns what the sink's `close` gave.
-    pub(crate) async fn close(&mut self, index: usize, done: u64) -> Result<Option<String>> {
+    /// The open file arrived whole: writes the last of it, for [`Self::close`]
+    /// to publish.
+    pub(crate) async fn flush(&mut self, index: usize) -> Result<()> {
         if let Some(dec) = self.dec.take() {
             skip_into(&mut self.chunk, &dec.finish()?, &mut self.skip);
         }
@@ -442,6 +450,12 @@ impl<'a> StreamedReceive<'a> {
                 return Err(self.mismatch().await);
             }
         }
+        Ok(())
+    }
+
+    /// Publishes the open file, file `index`, which ends at blob byte `done`
+    /// of the receive. Returns what the sink's `close` gave.
+    pub(crate) async fn close(&mut self, index: usize, done: u64) -> Result<Option<String>> {
         // Forgotten before it's published: once it is, the handle names a
         // finished file, which a sweep or a cancel must never delete.
         let part = self.keeping.as_mut().and_then(|k| {
@@ -610,6 +624,7 @@ mod tests {
             rx.write(data).await?;
         }
         if upto == blob.len() {
+            rx.flush(index).await?;
             rx.close(index, blob.len() as u64).await?;
         }
         Ok(())

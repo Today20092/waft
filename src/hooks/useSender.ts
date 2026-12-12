@@ -225,6 +225,7 @@ export function useSender(onExternal?: () => void) {
 							recipientKey(a.recipient) === key ? next : a
 						) ?? null
 				)
+			setStopping(false)
 			const before = attempts?.find((a) => recipientKey(a.recipient) === key)
 			set({ recipient })
 			try {
@@ -284,7 +285,7 @@ export function useSender(onExternal?: () => void) {
 			// recipients, not that copy.
 			const held = (id: OutboxId) =>
 				outbox?.find((e) => e.id === id)?.state.kind === 'held'
-			await Promise.allSettled(
+			return Promise.allSettled(
 				// An offline contact's send is its Outbox entry: cancelling that also
 				// stops its copy to a holder, or its delivery running now.
 				which.flatMap((a) =>
@@ -300,6 +301,47 @@ export function useSender(onExternal?: () => void) {
 		},
 		[client, outbox]
 	)
+
+	// Cancel was pressed, and the rows stay until the core says how each one
+	// ended: a save that was done by then still counts (#587).
+	const [stopping, setStopping] = useState(false)
+	const asked = useRef(new Set<string>())
+	useEffect(() => {
+		if (!stopping) return asked.current.clear()
+		if (!attempts) return setStopping(false)
+		const outcome = (a: SendAttempt) =>
+			a.transfer ? transfers[a.transfer]?.outcome : undefined
+		const held = (a: SendAttempt) =>
+			outbox?.find((e) => e.id === a.outbox)?.state.kind === 'held'
+		const over = (a: SendAttempt) =>
+			!!a.error ||
+			!!outcome(a) ||
+			held(a) ||
+			(a.gone && !transfers[a.transfer ?? ''])
+		if (attempts.every(over)) {
+			setStopping(false)
+			// Every row says cancelled: back to the selection, to change or send again.
+			const cancelled = (a: SendAttempt) => {
+				const result =
+					transfers[a.transfer ?? '']?.results[recipientKey(a.recipient)]
+				return !a.error && (!result || result.delivery === 'cancelled')
+			}
+			if (!attempts.every(cancelled)) return
+			toastManager.add({ title: t('outcome.cancelled'), type: 'info' })
+			return setAttempts(null)
+		}
+		// One still being prepared has nothing to cancel yet: it is when it starts.
+		const fresh = attempts.filter((a) => {
+			const id = a.outbox ?? a.transfer
+			return id && !over(a) && !asked.current.has(id)
+		})
+		if (!fresh.length) return
+		for (const a of fresh) asked.current.add(a.outbox ?? a.transfer ?? '')
+		void cancel(fresh).then((answers) => {
+			// Refused: Cancel can be pressed again.
+			if (answers.some((a) => a.status === 'rejected')) setStopping(false)
+		})
+	}, [stopping, attempts, transfers, outbox, cancel, t])
 
 	/** Back to an empty Send screen. */
 	const reset = useCallback(() => {
@@ -348,10 +390,10 @@ export function useSender(onExternal?: () => void) {
 			setLink(null)
 			setCode(null)
 		},
-		cancel: async () => {
-			if (attempts) await cancel(attempts)
-			setAttempts(null)
-		},
+		/** Stops every send under way. */
+		cancel: () => setStopping(true),
+		/** Cancel was pressed, and how it ended isn't known yet. */
+		stopping,
 		reset,
 		keyOf: recipientKey,
 	}

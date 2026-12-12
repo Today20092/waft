@@ -39,6 +39,7 @@ async function receiveFile(
 			return () => listeners.delete(listener)
 		},
 		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+		questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 		listHistory: async () => [],
 		listTransfers: async () => [],
 		receive: async () => 't1',
@@ -82,6 +83,7 @@ async function receiveFile(
 				link: null,
 				linkExpiresAtMs: null,
 				wormholeCode: null,
+				cancelling: false,
 				outcome,
 			},
 		],
@@ -160,6 +162,7 @@ describe('Receive idle', () => {
 		const client = {
 			onEvent: () => () => {},
 			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+			questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 			listHistory: async () => [],
 			listTransfers: async () => [],
 			requestLink: async () => null,
@@ -198,6 +201,7 @@ describe('while receiving', () => {
 		link: null,
 		linkExpiresAtMs: null,
 		wormholeCode: null,
+		cancelling: false,
 		outcome: null,
 		...more,
 	})
@@ -205,9 +209,18 @@ describe('while receiving', () => {
 	/** Opens Receive while the core already runs `transfer`, as after a tab switch. */
 	async function opened(transfer: TransferStatus) {
 		const cancelTransfer = vi.fn(async () => null)
+		const listeners = new Set<(event: CoreEvent) => void>()
+		const emit = (event: CoreEvent) =>
+			act(() => {
+				for (const listener of listeners) listener(event)
+			})
 		const client = {
-			onEvent: () => () => {},
+			onEvent: (listener: (event: CoreEvent) => void) => {
+				listeners.add(listener)
+				return () => listeners.delete(listener)
+			},
 			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+			questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
 			listHistory: async () => [],
 			listTransfers: async () => [transfer],
 			requestLink: async () => null,
@@ -225,13 +238,18 @@ describe('while receiving', () => {
 			</CoreProvider>
 		)
 		await settle()
-		return { cancelTransfer }
+		return {
+			cancelTransfer,
+			emit,
+			publish: (more: Partial<TransferStatus>) =>
+				emit({ kind: 'transfers', data: [{ ...transfer, ...more }] }),
+		}
 	}
 
 	it('shows a link receive still running after coming back to the tab', async () => {
 		await opened(running())
 		expect(screen.getByText('Receiving')).not.toBeNull()
-		expect(screen.getByText(/a\.mov/)).not.toBeNull()
+		expect(screen.getAllByText(/a\.mov/)).not.toHaveLength(0)
 	})
 
 	it('says connecting until the sender says what is coming', async () => {
@@ -249,6 +267,66 @@ describe('while receiving', () => {
 		await settle()
 		expect(cancelTransfer).toHaveBeenCalledWith('t1')
 	})
+
+	const row = (words: RegExp) =>
+		screen.queryByText(words, { selector: ':not([aria-live])' })
+
+	it('says saving, or that a choice waits, once everything is here', async () => {
+		const { publish, emit } = await opened(running())
+		publish({ done: 200 * 1024 * 1024 })
+		expect(row(/^Saving…$/)).not.toBeNull()
+		const questions = (conflicts: { transfer: string; names: string[] }[]) =>
+			emit({
+				kind: 'questions',
+				data: { offers: [], pairRequests: [], conflicts },
+			})
+		questions([{ transfer: 't1', names: ['a.mov'] }])
+		expect(row(/Waiting for you to choose about the names/)).not.toBeNull()
+		questions([])
+		expect(row(/Saving…/)).not.toBeNull()
+	})
+
+	const part = {
+		link: {
+			delivery: 'partial' as const,
+			items: {
+				total: 3,
+				delivered: 2,
+				skipped: 0,
+				failed: 0,
+				unconfirmed: 0,
+				cancelled: 1,
+			},
+		},
+	}
+	it.each([
+		['nothing was saved', 'cancelled', {}, 'Receive', undefined],
+		['the save finished first', 'completed', {}, 'Received', undefined],
+		[
+			'some were saved',
+			'cancelled',
+			part,
+			'Stopped',
+			'2 of 3 saved · 1 cancelled',
+		],
+	] as const)(
+		'shows a cancel as requested until it ends: %s',
+		async (_, kind, results, title, kept) => {
+			const { publish, cancelTransfer } = await opened(running({ done: 1 }))
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+			await settle()
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+			expect(cancelTransfer).toHaveBeenCalledOnce()
+			expect(row(/Cancellation requested/)).not.toBeNull()
+			expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+				'Receiving'
+			)
+			publish({ outcome: { kind }, results })
+			await settle()
+			expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title)
+			if (kept) expect(screen.getByText(kept)).not.toBeNull()
+		}
+	)
 
 	it('leaves a receive from a contact to its own sheet', async () => {
 		await opened(running({ recipients: [{ kind: 'contact', id: 'sam' }] }))
