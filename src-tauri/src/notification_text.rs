@@ -4,7 +4,10 @@
 use std::sync::OnceLock;
 
 use serde_json::Value;
-use waft_core::{CoreError, Holding, Notification};
+use waft_core::{
+    ContentKind, ContentSummary, CoreError, Direction, Holding, Notification, RunningSummary,
+    TransferPeer,
+};
 
 /// English: the fallback, and so far the only language.
 const EN: &str = include_str!("../../src/i18n/notify.en.json");
@@ -58,17 +61,33 @@ pub fn undo() -> String {
     t("notify.undo")
 }
 
-/// The title of the notification shown while transfers run: `sending` is
-/// `None` when both ways run, `name` the one peer when there is one. Its body
-/// is [`progress_body`].
+/// The title of the notification shown while transfers run. Its body is
+/// [`progress_body`].
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub fn progress_title(sending: Option<bool>, name: Option<&str>) -> String {
-    match (sending, name) {
-        (None, _) => t("notify.sendingAndReceiving"),
-        (Some(true), Some(name)) => t("notify.sendingTo").replace("{name}", name),
-        (Some(false), Some(name)) => t("notify.receivingFrom").replace("{name}", name),
-        (Some(true), None) => t("notify.sending"),
-        (Some(false), None) => t("notify.receiving"),
+pub fn progress_title(running: &RunningSummary) -> String {
+    let sending = match running.direction {
+        None => return t("notify.sendingAndReceiving"),
+        Some(direction) => direction == Direction::Send,
+    };
+    match (&running.content, &running.peer) {
+        (None, _) if sending => t("notify.sending"),
+        (None, _) => t("notify.receiving"),
+        (Some(content), None) => {
+            let key = if sending {
+                "notify.sendingWhat"
+            } else {
+                "notify.receivingWhat"
+            };
+            t(key).replace("{what}", &what("aKind", content))
+        }
+        (Some(content), Some(peer)) => {
+            let key = if sending {
+                "notify.sendingWhatTo"
+            } else {
+                "notify.receivingWhatFrom"
+            };
+            what_who(&t(key), &what("aKind", content), &who(peer, "inside"))
+        }
     }
 }
 
@@ -135,35 +154,111 @@ fn file_size(bytes: u64) -> String {
     }
 }
 
-/// The title and body to show. Each message has at most one placeholder, so a
-/// peer's name is never read as another one.
+/// "a photo" or "3 photos"; `form` is `kind` where it opens a sentence ("Photo").
+fn what(form: &str, content: &ContentSummary) -> String {
+    let kind = match content.kind {
+        ContentKind::Photo => "photo",
+        ContentKind::Video => "video",
+        ContentKind::Audio => "audio",
+        ContentKind::Document => "document",
+        ContentKind::Folder => "folder",
+        ContentKind::Archive => "archive",
+        ContentKind::Text => "text",
+        ContentKind::Link => "link",
+        ContentKind::File => "file",
+        ContentKind::Mixed => "mixed",
+    };
+    plural(&format!("notify.{form}.{kind}"), content.count as usize)
+}
+
+/// The other side, at the `start` of a sentence or `inside` it. A stranger's
+/// own name is never here, only in [`label`], so it can't pass for a contact's.
+fn who(peer: &TransferPeer, place: &str) -> String {
+    match peer {
+        TransferPeer::MyDevice { name } | TransferPeer::Contact { name } => name.clone(),
+        TransferPeer::Stranger { name: Some(_) } => t(&format!("notify.stranger.{place}")),
+        TransferPeer::Stranger { name: None } => t(&format!("notify.nearby.{place}")),
+    }
+}
+
+/// "Pixel 8 (not in your contacts)", for a stranger that gave a name.
+fn label(peer: Option<&TransferPeer>) -> Option<String> {
+    match peer {
+        Some(TransferPeer::Stranger { name: Some(name) }) => {
+            Some(t("notify.strangerName").replace("{name}", name))
+        }
+        _ => None,
+    }
+}
+
+/// Fills a message's `{what}`, which is always Waft's own words, then its
+/// `{who}`, so a peer's name is never read as a placeholder.
+fn what_who(message: &str, what: &str, who: &str) -> String {
+    message.replace("{what}", what).replace("{who}", who)
+}
+
+/// "a.jpg, b.jpg and 2 more".
+fn listed(names: &[String], count: usize) -> String {
+    let listed = names.join(", ");
+    match count.saturating_sub(names.len()) {
+        0 => listed,
+        more => format!("{listed} {}", plural("receiver.conflictsMore", more)),
+    }
+}
+
+/// The parts that say something, with a dot between.
+fn joined(parts: impl IntoIterator<Item = Option<String>>) -> String {
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    parts.join(" · ")
+}
+
+/// "Pixel 8 (not in your contacts) · IMG_2041.jpg · 3.2 MB".
+fn details(peer: Option<&TransferPeer>, content: &ContentSummary) -> String {
+    let names = (!content.names.is_empty()).then(|| listed(&content.names, content.count as usize));
+    joined([label(peer), names, Some(file_size(content.size))])
+}
+
+/// The title and body to show. File names and a stranger's name are only ever
+/// in the body: a locked Android screen shows the title alone.
 pub fn text(note: &Notification) -> (String, String) {
-    let items = |count: u32| plural("notify.items", count as usize);
     match note {
         Notification::IncomingOffer {
-            name,
-            count,
+            from,
+            content,
             instead_of,
             drop_folder,
             ..
-        } => {
-            let name = name.clone().unwrap_or_else(|| t("notify.nearbyDevice"));
-            match (instead_of, drop_folder) {
-                (Some(device), _) => (
+        } => match (instead_of, drop_folder) {
+            (Some(device), _) => {
+                let sent = what_who(
+                    &t("notify.whatFrom"),
+                    &what("kind", content),
+                    &who(from, "inside"),
+                );
+                (
                     t("incomingRequest.insteadOf").replace("{device}", device),
-                    items(*count),
-                ),
-                // Accepting lets the folder's later sends in unasked, so it says so.
-                (None, Some(folder)) => (
-                    t("notify.dropFolder.title").replace("{name}", &name),
-                    t("notify.dropFolder.body").replace("{folder}", folder),
-                ),
-                (None, None) => (
-                    t("notify.incomingOffer.title").replace("{name}", &name),
-                    items(*count),
-                ),
+                    joined([Some(sent), Some(details(Some(from), content))]),
+                )
             }
-        }
+            // Accepting lets the folder's later sends in unasked, so it says so.
+            (None, Some(folder)) => {
+                let body = t("notify.dropFolder.body")
+                    .replace("{what}", &what("kind", content))
+                    .replace("{folder}", folder);
+                (
+                    t("notify.dropFolder.title").replace("{who}", &who(from, "start")),
+                    joined([label(Some(from)), Some(body)]),
+                )
+            }
+            (None, None) => (
+                what_who(
+                    &t("notify.incomingOffer.title"),
+                    &what("aKind", content),
+                    &who(from, "start"),
+                ),
+                details(Some(from), content),
+            ),
+        },
         Notification::OfferDeclined { .. } => (
             t("notify.offerDeclined.title"),
             t("notify.offerDeclined.body"),
@@ -172,38 +267,74 @@ pub fn text(note: &Notification) -> (String, String) {
         Notification::OfferClosed { .. } | Notification::PairClosed { .. } => {
             (String::new(), String::new())
         }
-        Notification::ReceiveConflict { name, names, .. } => {
-            let title = match name {
-                Some(name) => t("notify.conflict.title").replace("{name}", name),
-                None => t("receiveScreen.conflictTitle"),
+        Notification::ReceiveConflict {
+            from,
+            content,
+            names,
+            ..
+        } => {
+            let what = what("aKind", content);
+            let title = match from {
+                Some(from) => what_who(
+                    &plural("notify.conflict.title", names.len()),
+                    &what,
+                    &who(from, "start"),
+                ),
+                None => {
+                    plural("notify.conflict.titleUnknown", names.len()).replace("{what}", &what)
+                }
             };
             // The first two; the receive screen shows the rest.
-            let mut listed = names.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
-            if names.len() > 2 {
-                listed = format!(
-                    "{listed} {}",
-                    plural("receiver.conflictsMore", names.len() - 2)
-                );
-            }
-            (title, t("notify.conflict.body").replace("{names}", &listed))
+            let listed = listed(&names[..names.len().min(2)], names.len());
+            let body = t("notify.conflict.body").replace("{names}", &listed);
+            (title, joined([label(from.as_ref()), Some(body)]))
         }
         Notification::PairRequest { name, .. } => (
             t("notify.pairRequest.title"),
             t("notify.pairRequest.body").replace("{name}", name),
         ),
         Notification::Received {
-            count,
+            from,
+            content,
             already_here,
         } => {
-            let title = if *already_here {
-                t("notify.alreadyHere")
-            } else {
-                t("notify.received.title")
+            let title = match (already_here, from) {
+                (false, Some(from)) => what_who(
+                    &t("notify.received.titleFrom"),
+                    &what("kind", content),
+                    &who(from, "inside"),
+                ),
+                (false, None) => {
+                    t("notify.received.title").replace("{what}", &what("kind", content))
+                }
+                (true, from) => {
+                    let what = what("aKind", content);
+                    let message = t("notify.alreadyHere");
+                    match from {
+                        Some(from) => what_who(
+                            &message.replace("{what}", &t("notify.whatFrom")),
+                            &what,
+                            &who(from, "inside"),
+                        ),
+                        None => message.replace("{what}", &what),
+                    }
+                }
             };
-            (title, items(*count))
+            (title, details(from.as_ref(), content))
         }
-        Notification::Sent { count } => (t("notify.sent.title"), items(*count)),
-        Notification::TransferFailed { error, .. } => {
+        Notification::Sent { to, content } => {
+            let what = what("kind", content);
+            let title = match to {
+                Some(to) => what_who(&t("notify.sent.titleTo"), &what, &who(to, "inside")),
+                None => t("notify.sent.title").replace("{what}", &what),
+            };
+            (title, details(to.as_ref(), content))
+        }
+        Notification::TransferFailed {
+            error,
+            peer,
+            resend,
+        } => {
             let none = (None, "");
             let (key, (var, value)) = match error {
                 CoreError::NotFound { what } => ("notFound", (Some("{what}"), what.as_str())),
@@ -229,7 +360,20 @@ pub fn text(note: &Notification) -> (String, String) {
                 Some(var) => body.replace(var, value),
                 None => body,
             };
-            (t("notify.transferFailed.title"), capitalize(&body))
+            let title = match peer {
+                // Only a send can go again.
+                Some(peer) => t(if resend.is_some() {
+                    "notify.transferFailed.to"
+                } else {
+                    "notify.transferFailed.from"
+                })
+                .replace("{who}", &who(peer, "inside")),
+                None => t("notify.transferFailed.title"),
+            };
+            (
+                title,
+                joined([label(peer.as_ref()), Some(capitalize(&body))]),
+            )
         }
     }
 }
@@ -237,10 +381,14 @@ pub fn text(note: &Notification) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use waft_core::{
-        CoreError, HeldFor, HeldSend, Holding, Notification, PairRequestId, TransferId,
+        ContentKind, ContentSummary, CoreError, Direction, HeldFor, HeldSend, Holding,
+        Notification, PairRequestId, RunningSummary, TransferId, TransferPeer,
     };
 
-    use super::{conflict_actions, offer_actions, quit_busy_text, text, tray_actions, tray_status};
+    use super::{
+        conflict_actions, offer_actions, progress_title, quit_busy_text, text, tray_actions,
+        tray_status, what,
+    };
 
     #[test]
     fn quit_asks_in_words() {
@@ -297,19 +445,6 @@ mod tests {
         );
         assert_eq!(conflict_actions(), ("Keep both".into(), "Replace".into()));
         assert_eq!(super::undo(), "Undo");
-        assert_eq!(
-            super::progress_title(Some(true), Some("Desk")),
-            "Sending to Desk"
-        );
-        assert_eq!(
-            super::progress_title(Some(false), Some("{name}")),
-            "Receiving from {name}"
-        );
-        assert_eq!(super::progress_title(Some(false), None), "Receiving");
-        assert_eq!(
-            super::progress_title(None, Some("Desk")),
-            "Sending and receiving"
-        );
         assert_eq!(super::progress_body(0, 1536), "0 B of 1.5 KB");
         assert_eq!(
             super::progress_body(61_865_984, 300_000_000),
@@ -317,39 +452,11 @@ mod tests {
         );
         let failed = |error| Notification::TransferFailed {
             error,
+            peer: None,
             resend: None,
         };
         let reason = || "why".to_owned();
-        let offer = |name: Option<&str>, instead_of: Option<&str>, folder: Option<&str>| {
-            Notification::IncomingOffer {
-                id: TransferId("t".into()),
-                name: name.map(Into::into),
-                count: 1,
-                instead_of: instead_of.map(Into::into),
-                drop_folder: folder.map(Into::into),
-            }
-        };
         for (note, title, body) in [
-            (
-                offer(Some("Sam"), None, None),
-                "Sam wants to send you files",
-                "1 item",
-            ),
-            (
-                offer(None, None, None),
-                "A nearby device wants to send you files",
-                "1 item",
-            ),
-            (
-                offer(Some("Sam"), Some("{name}'s phone"), None),
-                "A send for {name}'s phone is waiting. Take it here instead?",
-                "1 item",
-            ),
-            (
-                offer(None, None, Some("{name}")),
-                "A nearby device wants to keep sending you files",
-                "From {name}. Open Waft to choose: accepting lets its later files arrive without asking.",
-            ),
             (
                 Notification::OfferDeclined {
                     id: TransferId("t".into()),
@@ -366,47 +473,6 @@ mod tests {
                 "Pair request",
                 "{name} {count} wants to pair with this device",
             ),
-            (
-                Notification::ReceiveConflict {
-                    id: TransferId("t".into()),
-                    name: Some("Sam".into()),
-                    names: vec![
-                        "a.jpg".into(),
-                        "b.jpg".into(),
-                        "c.jpg".into(),
-                        "d.jpg".into(),
-                    ],
-                },
-                "Sam is sending files with the same names as yours",
-                "a.jpg, b.jpg and 2 more. The receive waits until you choose.",
-            ),
-            (
-                // A file's name is text, never a template.
-                Notification::ReceiveConflict {
-                    id: TransferId("t".into()),
-                    name: None,
-                    names: vec!["{names}.txt".into()],
-                },
-                "Some files already exist",
-                "{names}.txt. The receive waits until you choose.",
-            ),
-            (
-                Notification::Received {
-                    count: 0,
-                    already_here: false,
-                },
-                "Received",
-                "0 items",
-            ),
-            (
-                Notification::Received {
-                    count: 2,
-                    already_here: true,
-                },
-                "Already on this device",
-                "2 items",
-            ),
-            (Notification::Sent { count: 1 }, "Sent", "1 item"),
             (
                 failed(CoreError::NotFound { what: reason() }),
                 "Transfer failed",
@@ -439,6 +505,275 @@ mod tests {
             ),
         ] {
             assert_eq!(text(&note), (title.to_owned(), body.to_owned()), "{note:?}");
+        }
+    }
+
+    fn content(kind: ContentKind, count: u32, size: u64, names: &[&str]) -> ContentSummary {
+        ContentSummary {
+            kind,
+            count,
+            size,
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+        }
+    }
+
+    fn photo() -> ContentSummary {
+        content(ContentKind::Photo, 1, 3_355_443, &["IMG_2041.jpg"])
+    }
+
+    fn videos() -> ContentSummary {
+        content(ContentKind::Video, 3, 1_288_490_189, &["a.mp4", "b.mp4"])
+    }
+
+    fn mixed() -> ContentSummary {
+        content(ContentKind::Mixed, 3, 12_582_912, &[])
+    }
+
+    fn laptop() -> TransferPeer {
+        TransferPeer::MyDevice {
+            name: "Laptop".into(),
+        }
+    }
+
+    fn sara() -> TransferPeer {
+        TransferPeer::Contact {
+            name: "Sara".into(),
+        }
+    }
+
+    /// A stranger; its name is text, never a template.
+    fn stranger(name: Option<&str>) -> TransferPeer {
+        TransferPeer::Stranger {
+            name: name.map(Into::into),
+        }
+    }
+
+    fn check<const N: usize>(cases: [(Notification, &str, &str); N]) {
+        for (note, title, body) in cases {
+            assert_eq!(text(&note), (title.to_owned(), body.to_owned()), "{note:?}");
+        }
+    }
+
+    #[test]
+    fn every_kind_has_its_singular_and_plural() {
+        for (kind, one, a, two) in [
+            (ContentKind::Photo, "Photo", "a photo", "2 photos"),
+            (ContentKind::Video, "Video", "a video", "2 videos"),
+            (
+                ContentKind::Audio,
+                "Audio file",
+                "an audio file",
+                "2 audio files",
+            ),
+            (
+                ContentKind::Document,
+                "Document",
+                "a document",
+                "2 documents",
+            ),
+            (ContentKind::Folder, "Folder", "a folder", "2 folders"),
+            (
+                ContentKind::Archive,
+                "Zip file",
+                "a zip file",
+                "2 zip files",
+            ),
+            (ContentKind::Text, "Text", "a text", "2 texts"),
+            (ContentKind::Link, "Link", "a link", "2 links"),
+            (ContentKind::File, "File", "a file", "2 files"),
+            (ContentKind::Mixed, "Item", "an item", "2 items"),
+        ] {
+            let of = |count| content(kind, count, 0, &[]);
+            assert_eq!(what("kind", &of(1)), one);
+            assert_eq!(what("aKind", &of(1)), a);
+            assert_eq!(what("kind", &of(2)), two);
+            assert_eq!(what("aKind", &of(2)), two);
+        }
+    }
+
+    #[test]
+    fn offers_say_who_and_what() {
+        let offer = |from, content, instead_of: Option<&str>, folder: Option<&str>| {
+            Notification::IncomingOffer {
+                id: TransferId("t".into()),
+                from,
+                content,
+                instead_of: instead_of.map(Into::into),
+                drop_folder: folder.map(Into::into),
+            }
+        };
+        check([
+            (
+                offer(laptop(), mixed(), None, None),
+                "Laptop wants to send you 3 items",
+                "12 MB",
+            ),
+            (
+                offer(sara(), photo(), None, None),
+                "Sara wants to send you a photo",
+                "IMG_2041.jpg · 3.2 MB",
+            ),
+            (
+                offer(stranger(Some("{what} 8")), videos(), None, None),
+                "Someone not in your contacts wants to send you 3 videos",
+                "{what} 8 (not in your contacts) · a.mp4, b.mp4 and 1 more · 1.2 GB",
+            ),
+            (
+                offer(stranger(None), photo(), None, None),
+                "Someone nearby wants to send you a photo",
+                "IMG_2041.jpg · 3.2 MB",
+            ),
+            (
+                offer(sara(), photo(), Some("{who}'s phone"), None),
+                "A send for {who}'s phone is waiting. Take it here instead?",
+                "Photo from Sara · IMG_2041.jpg · 3.2 MB",
+            ),
+            (
+                offer(stranger(Some("Pixel 8")), videos(), None, Some("{what}")),
+                "Someone not in your contacts wants to keep sending you files",
+                "Pixel 8 (not in your contacts) · 3 videos from {what}. Open Waft to choose: accepting lets its later files arrive without asking.",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn received_and_sent_say_who_and_what() {
+        let received = |from, content, already_here| Notification::Received {
+            from,
+            content,
+            already_here,
+        };
+        let sent = |to, content| Notification::Sent { to, content };
+        check([
+            (
+                received(Some(laptop()), photo(), false),
+                "Photo received from Laptop",
+                "IMG_2041.jpg · 3.2 MB",
+            ),
+            (
+                received(Some(sara()), videos(), false),
+                "3 videos received from Sara",
+                "a.mp4, b.mp4 and 1 more · 1.2 GB",
+            ),
+            (
+                received(Some(stranger(Some("Pixel 8"))), mixed(), false),
+                "3 items received from someone not in your contacts",
+                "Pixel 8 (not in your contacts) · 12 MB",
+            ),
+            (
+                received(Some(stranger(None)), mixed(), false),
+                "3 items received from someone nearby",
+                "12 MB",
+            ),
+            (
+                received(None, photo(), false),
+                "Photo received",
+                "IMG_2041.jpg · 3.2 MB",
+            ),
+            (
+                received(Some(laptop()), photo(), true),
+                "Already on this device: a photo from Laptop",
+                "IMG_2041.jpg · 3.2 MB",
+            ),
+            (
+                received(None, videos(), true),
+                "Already on this device: 3 videos",
+                "a.mp4, b.mp4 and 1 more · 1.2 GB",
+            ),
+            (
+                sent(Some(sara()), videos()),
+                "3 videos sent to Sara",
+                "a.mp4, b.mp4 and 1 more · 1.2 GB",
+            ),
+            (
+                sent(Some(stranger(Some("Pixel 8"))), mixed()),
+                "3 items sent to someone not in your contacts",
+                "Pixel 8 (not in your contacts) · 12 MB",
+            ),
+            (sent(None, mixed()), "3 items sent", "12 MB"),
+        ]);
+    }
+
+    #[test]
+    fn conflicts_and_failures_say_who() {
+        let conflict = |from, content, names: &[&str]| Notification::ReceiveConflict {
+            id: TransferId("t".into()),
+            from,
+            content,
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+        };
+        let failed = |peer, resend: Option<&str>| Notification::TransferFailed {
+            error: CoreError::Busy,
+            peer,
+            resend: resend.map(|id| TransferId(id.into())),
+        };
+        let busy = "That device is busy with another transfer. Try again soon.";
+        check([
+            (
+                conflict(Some(sara()), videos(), &["a", "b", "c", "d"]),
+                "Sara is sending you 3 videos, and some names are already taken",
+                "a, b and 2 more. The receive waits until you choose.",
+            ),
+            (
+                conflict(Some(stranger(Some("Pixel 8"))), photo(), &["a"]),
+                "Someone not in your contacts is sending you a photo, and that name is already taken",
+                "Pixel 8 (not in your contacts) · a. The receive waits until you choose.",
+            ),
+            (
+                conflict(None, photo(), &["{names}.txt"]),
+                "You're receiving a photo, and that name is already taken",
+                "{names}.txt. The receive waits until you choose.",
+            ),
+            (
+                failed(Some(sara()), Some("t")),
+                "Transfer to Sara failed",
+                busy,
+            ),
+            (
+                failed(Some(laptop()), None),
+                "Transfer from Laptop failed",
+                busy,
+            ),
+            (
+                failed(Some(stranger(Some("Pixel 8"))), None),
+                "Transfer from someone not in your contacts failed",
+                &format!("Pixel 8 (not in your contacts) · {busy}"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn progress_says_who_and_what() {
+        let title = |direction, content, peer| {
+            progress_title(&RunningSummary {
+                direction,
+                peer,
+                content,
+                done: 0,
+                total: 0,
+            })
+        };
+        let (send, receive) = (Some(Direction::Send), Some(Direction::Receive));
+        for (title, expected) in [
+            (
+                title(send, Some(photo()), Some(sara())),
+                "Sending a photo to Sara",
+            ),
+            (
+                title(receive, Some(videos()), Some(laptop())),
+                "Receiving 3 videos from Laptop",
+            ),
+            (
+                title(receive, Some(mixed()), Some(stranger(Some("Pixel 8")))),
+                "Receiving 3 items from someone not in your contacts",
+            ),
+            (title(send, Some(mixed()), None), "Sending 3 items"),
+            (title(receive, Some(photo()), None), "Receiving a photo"),
+            (title(send, None, None), "Sending"),
+            (title(receive, None, None), "Receiving"),
+            (title(None, None, None), "Sending and receiving"),
+        ] {
+            assert_eq!(title, expected);
         }
     }
 }

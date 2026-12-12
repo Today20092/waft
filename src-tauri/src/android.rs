@@ -95,7 +95,6 @@ struct ProgressArgs {
 pub fn show_progress(core: &Core, progress: bool) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    use waft_core::{Direction, Recipient};
 
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     {
@@ -105,36 +104,26 @@ pub fn show_progress(core: &Core, progress: bool) {
         }
         *last = Some(Instant::now());
     }
-    let running: Vec<_> = core
-        .transfers()
-        .into_iter()
-        .filter(|t| t.outcome.is_none())
-        .collect();
-    let Some(first) = running.first() else { return };
-    let sending = first.direction == Direction::Send;
-    let sending = running
-        .iter()
-        .all(|t| (t.direction == Direction::Send) == sending)
-        .then_some(sending);
-    // A peer's name only when one transfer goes to or comes from one contact.
-    let name = match (running.as_slice(), first.recipients.as_slice()) {
-        ([_], [Recipient::Contact { id }]) => core
-            .contacts()
-            .into_iter()
-            .find(|c| c.id == *id)
-            .map(|c| c.name),
-        _ => None,
+    let Some(running) = core.running_summary() else {
+        return;
     };
-    let done: u64 = running.iter().map(|t| t.done).sum();
-    let total: u64 = running.iter().map(|t| t.total).sum();
     let args = ProgressArgs {
-        title: crate::notification_text::progress_title(sending, name.as_deref()),
-        body: crate::notification_text::progress_body(done, total),
-        done,
-        total,
+        title: crate::notification_text::progress_title(&running),
+        body: crate::notification_text::progress_body(running.done, running.total),
+        done: running.done,
+        total: running.total,
     };
     if let Err(err) = call::<serde_json::Value>("setTransferProgress", args) {
         eprintln!("waft: transfer progress: {err}");
+    }
+}
+
+/// Lets a locked screen show the titles of the notifications on display, which
+/// say who and what, where it would say only that their contents are hidden.
+/// The file names in their bodies stay hidden.
+pub fn show_titles_when_locked() {
+    if let Err(err) = call::<serde_json::Value>("showTitlesWhenLocked", ()) {
+        eprintln!("waft: lock screen titles: {err}");
     }
 }
 

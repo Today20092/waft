@@ -1,70 +1,142 @@
 import { describe, expect, it } from 'vitest'
-import type { CoreError, Notification } from '@/core/bindings'
+import type {
+	ContentSummary,
+	CoreError,
+	Notification,
+	TransferPeer,
+} from '@/core/bindings'
 import { notificationText } from './notification'
 
 const failed = (error: CoreError): Notification => ({
 	key: 'transferFailed',
 	error,
+	peer: null,
+	resend: null,
+})
+
+const laptop: TransferPeer = { kind: 'myDevice', name: 'Laptop' }
+const sara: TransferPeer = { kind: 'contact', name: 'Sara' }
+// A peer's name is text, never a template.
+const stranger: TransferPeer = { kind: 'stranger', name: '{what} 8' }
+const nobody: TransferPeer = { kind: 'stranger', name: null }
+const photo: ContentSummary = {
+	kind: 'photo',
+	count: 1,
+	size: 3_355_443,
+	names: ['IMG_2041.jpg'],
+}
+const videos: ContentSummary = {
+	kind: 'video',
+	count: 3,
+	size: 1_288_490_189,
+	names: ['a.mp4', 'b.mp4'],
+}
+const mixed: ContentSummary = {
+	kind: 'mixed',
+	count: 3,
+	size: 12_582_912,
+	names: [],
+}
+const offer = (
+	from: TransferPeer,
+	content: ContentSummary,
+	rest: { insteadOf?: string; dropFolder?: string } = {}
+): Notification => ({
+	key: 'incomingOffer',
+	id: 't',
+	from,
+	content,
+	insteadOf: null,
+	dropFolder: null,
+	...rest,
 })
 
 describe('notificationText', () => {
 	it.each<[Notification, string, string]>([
+		[offer(laptop, mixed), 'Laptop wants to send you 3 items', '12 MB'],
 		[
-			{ key: 'incomingOffer', id: 't', name: 'Sam', count: 1 },
-			'Sam wants to send you files',
-			'1 item',
+			offer(sara, photo),
+			'Sara wants to send you a photo',
+			'IMG_2041.jpg · 3.2 MB',
 		],
 		[
-			{ key: 'incomingOffer', id: 't', name: null, count: 3 },
-			'A nearby device wants to send you files',
-			'3 items',
+			offer(stranger, videos),
+			'Someone not in your contacts wants to send you 3 videos',
+			'{what} 8 (not in your contacts) · a.mp4, b.mp4 and 1 more · 1.2 GB',
 		],
+		[offer(nobody, mixed), 'Someone nearby wants to send you 3 items', '12 MB'],
 		[
-			{
-				key: 'incomingOffer',
-				id: 't',
-				name: 'Sam',
-				count: 1,
-				insteadOf: 'Phone',
-			},
+			offer(sara, photo, { insteadOf: 'Phone' }),
 			'A send for Phone is waiting. Take it here instead?',
-			'1 item',
+			'Photo from Sara · IMG_2041.jpg · 3.2 MB',
 		],
 		[
-			{
-				key: 'incomingOffer',
-				id: 't',
-				name: 'Sam',
-				count: 1,
-				dropFolder: 'Scans',
-			},
-			'Sam wants to keep sending you files',
-			'From Scans. Open Waft to choose: accepting lets its later files arrive without asking.',
+			offer(sara, videos, { dropFolder: 'Scans' }),
+			'Sara wants to keep sending you files',
+			'3 videos from Scans. Open Waft to choose: accepting lets its later files arrive without asking.',
 		],
-		// A peer's name is text, never a template.
 		[
 			{ key: 'pairRequest', id: 'p', name: '{name} {count}' },
 			'Pair request',
 			'{name} {count} wants to pair with this device',
 		],
 		[
-			{ key: 'receiveConflict', id: 't', name: 'Sam', names: ['a', 'b', 'c'] },
-			'Sam is sending files with the same names as yours',
-			'a, b and 1 more. The receive waits until you choose.',
+			{
+				key: 'receiveConflict',
+				id: 't',
+				from: stranger,
+				content: videos,
+				names: ['a', 'b', 'c'],
+			},
+			'Someone not in your contacts is sending you 3 videos, and some names are already taken',
+			'{what} 8 (not in your contacts) · a, b and 1 more. The receive waits until you choose.',
 		],
-		// A file's name is text, never a template.
 		[
-			{ key: 'receiveConflict', id: 't', name: null, names: ['{names}'] },
-			'Some files already exist',
+			{
+				key: 'receiveConflict',
+				id: 't',
+				from: null,
+				content: photo,
+				names: ['{names}'],
+			},
+			"You're receiving a photo, and that name is already taken",
 			'{names}. The receive waits until you choose.',
 		],
-		[{ key: 'received', count: 0, alreadyHere: false }, 'Received', '0 items'],
 		[
-			{ key: 'received', count: 2, alreadyHere: true },
-			'Already on this device',
-			'2 items',
+			{ key: 'received', from: laptop, content: photo, alreadyHere: false },
+			'Photo received from Laptop',
+			'IMG_2041.jpg · 3.2 MB',
 		],
-		[{ key: 'sent', count: 1 }, 'Sent', '1 item'],
+		[
+			{ key: 'received', from: null, content: mixed, alreadyHere: false },
+			'3 items received',
+			'12 MB',
+		],
+		[
+			{ key: 'received', from: laptop, content: photo, alreadyHere: true },
+			'Already on this device: a photo from Laptop',
+			'IMG_2041.jpg · 3.2 MB',
+		],
+		[
+			{ key: 'sent', to: sara, content: videos },
+			'3 videos sent to Sara',
+			'a.mp4, b.mp4 and 1 more · 1.2 GB',
+		],
+		[
+			{ key: 'sent', to: null, content: photo },
+			'Photo sent',
+			'IMG_2041.jpg · 3.2 MB',
+		],
+		[
+			{
+				key: 'transferFailed',
+				error: { kind: 'busy' },
+				peer: stranger,
+				resend: 't',
+			},
+			'Transfer to someone not in your contacts failed',
+			'{what} 8 (not in your contacts) · That device is busy with another transfer. Try again soon.',
+		],
 		[
 			failed({ kind: 'notFound', what: 'why' }),
 			'Transfer failed',
