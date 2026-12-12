@@ -67,12 +67,11 @@ iPhone and iPad are planned.
 ### From the command line
 
 ```sh
-winget install Waft.Waft                   # Windows
-choco install waft                         # Windows, Chocolatey
+choco install waft                         # Windows
 brew install --cask today20092/tap/waft    # macOS
 ```
 
-winget and Chocolatey list stable releases only, so they start with Waft 0.8.0. The Homebrew tap has the newest build now.
+Chocolatey reviews each version before listing it, so it can be a few releases behind; Waft then updates itself. A winget package is [waiting for approval](https://github.com/microsoft/winget-pkgs/pull/497140).
 
 ### Updates
 
