@@ -4950,7 +4950,7 @@ async fn sending_again_what_arrived_unconfirmed_saves_one_copy() {
 /// itself once it is back, as the same delivery and with one copy saved (#590).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_cut_off_midway_carries_on_by_itself() {
-    let (mut a, mut b) = paired().await;
+    let (mut a, b) = paired().await;
     let a_id = a.id();
     a.accept_from(&b.id());
     let item = b.big_file("cut.bin", 128);

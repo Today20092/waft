@@ -409,8 +409,8 @@ impl Outbox {
         lock(&self.entries).clone()
     }
 
-    /// Queues `items` for `contact`, from the Drop folder `drop_folder` if
-    /// any. The caller checks the contact exists.
+    /// [`Self::enqueue_again`], as a new delivery.
+    #[cfg(test)]
     pub(crate) fn enqueue(
         &self,
         contact: ContactId,
@@ -420,7 +420,9 @@ impl Outbox {
         self.enqueue_again(contact, items, drop_folder, None)
     }
 
-    /// [`Self::enqueue`], as another attempt at `delivery`.
+    /// Queues `items` for `contact`, from the Drop folder `drop_folder` if
+    /// any, as another attempt at `delivery` if that is under way. The caller
+    /// checks the contact exists.
     pub(crate) fn enqueue_again(
         &self,
         contact: ContactId,
