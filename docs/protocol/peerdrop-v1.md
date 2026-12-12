@@ -30,13 +30,52 @@ PeerDrop is a **transfer** protocol, not a sync or social platform. The followin
 
 ---
 
-## 2. Conformance Profiles
+## 2. Conformance
 
-Implementations may adopt one of three profiles:
+### 2.1 Baseline
 
-1. **Send-Only Client** _(minimal)_: Dials a receiver, sends `Offer`, streams accepted items on data streams, handles `Decline`/`Cancel`/`Complete`. Needs no incoming listener, no mDNS responder, and no persistent storage.
-2. **Pull-Only Client** _(e.g. browser receiver)_: Dials a sender's pull URI, sends `Fetch`, replies `Accept`, reads data streams and verifies digests. Needs no incoming listener.
-3. **Full Peer**: Implements both push and pull, responds to LAN discovery (`Probe`), enforces default LAN/WAN consent policies, and supports issuing/verifying Capability Tokens. Optional extensions (`pake-pair`, `short-code`) layer cleanly on top.
+Every implementation MUST support the baseline. Two peers that share a transport binding and implement only the baseline can always exchange files.
+
+| Area      | Baseline requirement                                                                   |
+| --------- | -------------------------------------------------------------------------------------- |
+| Transport | An encrypted stream transport that authenticates both peers (§3)                       |
+| Framing   | Control message framing, size limits and unknown-field rules (§3.1)                    |
+| Version   | The `protocol` check (§2.3)                                                            |
+| Greeting  | Acceptors answer `hello`; initiators send it only when they need it (§2.3)             |
+| Transfer  | `offer`, `accept` (including selective accept), `decline`, `cancel`, `complete` (§3.2) |
+| Items     | `file` and `dir` metadata and path rules (§3.2, §3.5)                                  |
+| Data      | Data streams from `offset = 0`, each ending in a whole-file BLAKE3 digest (§3.3)       |
+
+A peer that only sends implements the sender's side of each row, and a peer that only receives implements the receiver's side.
+
+### 2.2 Optional Features
+
+Each optional feature has a capability string. A peer advertises in `capabilities` only what it implements, and the other peer uses a feature only after seeing its string.
+
+| Capability     | Adds                                                  | If the other peer does not advertise it                                                         |
+| -------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `"resume"`     | The file sender can continue a file from `offset > 0` | The receiver requests every file from `offset = 0`                                              |
+| `"fetch"`      | The acceptor answers `fetch` (pull)                   | The initiator does not send `fetch`. It tells the user that the share cannot be opened          |
+| `"token"`      | The acceptor checks capability tokens (§3.4)          | The initiator omits `auth`. The acceptor's policy for unknown peers applies (§3.5)              |
+| `"text"`       | The receiver takes inline `text` items                | The sender MAY still offer one. The receiver leaves it out of `accept`, so it counts as skipped |
+| `"pake-pair"`  | Pairing (§5.1)                                        | Pairing is not offered                                                                          |
+| `"short-code"` | Short codes (§5.2)                                    | The user needs a URI or QR code                                                                 |
+
+LAN discovery (`probe` and the binding's advertisement) is also optional. A peer without it is reached through a URI.
+
+### 2.3 Version and Capability Negotiation
+
+- **Version:** The transport binding selects the major version before any message is sent (in the iroh binding, the ALPN). `protocol` repeats it: `1` for this version, `0` while this document is a draft. A peer that receives any other value MUST answer `decline` with `"unsupported"`, or close the connection if the message has no `decline` reply.
+- **With a greeting:** The initiator sends `hello` first and waits for the acceptor's `hello`. The two `capabilities` lists then apply until the connection closes.
+- **Without a greeting:** An initiator MAY send `offer` as its first message to save a round trip. Only the baseline then applies, with one exception: the `text` rule in §2.2. The initiator MUST NOT send `auth` or `fetch`, and the receiver MUST NOT request `offset > 0`.
+- **A feature that was not negotiated:** A peer MUST NOT send a message type or field that belongs to a capability the other peer has not advertised. A peer that receives an unknown message type MUST close the connection.
+- **Unknown item kinds:** A receiver MUST leave items with an unknown `kind` out of `accept`. If no item is left, it answers `decline` with `"unsupported"`.
+
+### 2.4 Common Profiles
+
+1. **Send-only client** (script, editor plugin): dials a receiver and sends `offer`. Needs no listener, no discovery and no persistent storage. Sends `hello` first if it holds a token.
+2. **Pull-only client** (browser receiver): dials a sender's pull URI, sends `hello`, then `fetch`, and receives the files. Needs no listener.
+3. **Full peer**: accepts connections, sends and receives, and implements `resume`, `fetch`, `token`, `text` and LAN discovery.
 
 ---
 
@@ -87,7 +126,14 @@ If discoverable, the receiver responds and closes the stream:
 	"app": "Waft",
 	"device_name": "Alex's Laptop",
 	"device_kind": "desktop",
-	"capabilities": ["text", "resume", "fetch", "pake-pair", "short-code"]
+	"capabilities": [
+		"text",
+		"resume",
+		"fetch",
+		"token",
+		"pake-pair",
+		"short-code"
+	]
 }
 ```
 
@@ -99,9 +145,9 @@ If private or refusing discovery, the receiver responds with:
 
 `device_kind` is one of `"desktop"`, `"phone"`, `"tablet"`, `"web"`, `"cli"`, `"service"`, or `"other"`. Unknown values MUST map to `"other"`.
 
-#### Optional Session Greeting (`hello` → `hello`)
+#### Session Greeting (`hello` → `hello`)
 
-Full peers MAY exchange `hello` on a control stream before `offer` or `fetch` to negotiate capabilities; send-only clients MAY skip `hello` and send `offer` directly as the first message to save a round trip.
+Opens a session that needs optional features or a token (§2.3). The initiator sends:
 
 ```json
 {
@@ -113,6 +159,20 @@ Full peers MAY exchange `hello` on a control stream before `offer` or `fetch` to
 	"capabilities": ["text", "resume"]
 }
 ```
+
+The acceptor replies:
+
+```json
+{
+	"type": "hello",
+	"protocol": 1,
+	"capabilities": ["text", "resume", "fetch", "token"],
+	"challenge": "5f1c...64-hex-chars..."
+}
+```
+
+- `challenge`: 32 new cryptographically random bytes as 64 lowercase hex characters. REQUIRED when the acceptor advertises `"token"`. §3.4 says how it is used.
+- The acceptor's `hello` reaches peers that have proved nothing yet. It MUST NOT include `app`, `device_name` or `device_kind` unless the acceptor would also answer that peer's `probe` with `profile`.
 
 #### Push Transfer (`offer` → `accept` | `decline`)
 
@@ -161,9 +221,9 @@ Field rules:
 
 - `transfer_id`: Unique opaque string per transfer (1–64 ASCII alphanumeric, `-`, or `_` chars; UUIDv7 or random hex recommended).
 - `sender`: Optional display metadata for UI prompts. **Never trusted as cryptographic identity**; implementations MUST sanitize control characters and cap length (e.g. 64 graphemes).
-- `auth`: Optional capability token proof (§3.5).
+- `auth`: Optional capability token proof (§3.4). Valid only after `hello`.
 - `items`: Non-empty array (max `10,000` items). Each item has a unique `id` within the transfer (1–64 ASCII chars):
-  - `kind: "file"`: `path` is a relative POSIX path separated by `/` (§3.6). `size` is an optional `u64` (`null`/omitted for live streams or unknown-length pipes). `blake3` is an optional 64-char lowercase hex BLAKE3 digest of the full file (`null`/omitted when streaming single-pass with a data-stream trailer).
+  - `kind: "file"`: `path` is a relative POSIX path separated by `/` (§3.5). `size` is an optional `u64` (`null`/omitted for live streams or unknown-length pipes). `blake3` is an optional 64-char lowercase hex BLAKE3 digest of the full file, for senders that already know it. Every data stream ends in the same digest (§3.3), so senders that stream in one pass omit it or send `null`.
   - `kind: "dir"`: Declares an empty directory so directory structure survives transfer. Non-empty directories are implied by file `path`s.
   - `kind: "text"`: Inline UTF-8 text payload (up to 64 KiB). No data stream is opened for inline text items; accepting the offer delivers them immediately.
 
@@ -186,9 +246,13 @@ Field rules:
 ```
 
 - **Selective accept:** Only item IDs listed in `accept.items` are transferred; omitted items are skipped cleanly.
-- **Byte-offset resume:** If `offset > 0`, the receiver MUST include `prefix_blake3` — the BLAKE3 hash of the first `min(offset, 65536)` bytes plus the last `min(offset, 65536)` bytes of the receiver's partial file (concatenated as `BLAKE3(head || tail)` where `head = file[0..min(offset, 65536)]` and `tail = file[offset - min(offset, 65536)..offset]`).
-  - The sender verifies `prefix_blake3` against its source file before seeking to `offset`.
-  - If the prefix hash does **not** match (the source file changed), the sender MUST stream from `offset = 0` instead (signaled in the data stream header's `offset` field) so the receiver overwrites its stale partial file cleanly.
+- **Byte-offset resume** (only if the file sender advertised `"resume"`): The receiver asks to continue a partial file by sending `offset > 0` and `prefix_blake3`, the BLAKE3 digest of **all** of the first `offset` bytes (byte `0` up to, but not including, byte `offset`).
+  - The receiver MUST compute `prefix_blake3` by reading the partial file back from storage. A digest saved earlier does not show damage that happened since.
+  - The receiver MUST NOT offer a partial file that came from a different `peer_id`. The digest would tell this sender about another peer's file.
+  - `offset` MUST NOT be greater than `size`. It MAY equal `size` when every byte arrived but the final check did not.
+  - The sender hashes the first `offset` bytes of its source and compares. If the digests match, it streams from `offset`. If they differ, it MUST stream from `offset = 0`, and the receiver discards its partial file.
+  - Hashing a large prefix takes time on both sides. A peer MUST NOT treat this silence as a failure while the transport still reports the connection as alive.
+- **Files of unknown length:** An item without `size` cannot resume. The receiver MUST omit `offset` (or send `0`), and the sender MUST stream from `0`.
 
 **Or receiver replies `decline`:**
 
@@ -200,13 +264,15 @@ Field rules:
 }
 ```
 
+`transfer_id` is omitted when declining a `fetch` or a `hello`, which have none.
+
 Standard `reason` codes: `"user_declined"`, `"unauthorized"`, `"token_invalid"`, `"token_expired"`, `"busy"`, `"too_large"`, `"unsupported"`, `"internal"`.
 
 #### Pull Transfer (`fetch` → `offer` → `accept` → Data Streams → `complete`)
 
 Used when the **receiver** initiates the connection — such as opening a share URI in a browser tab or CLI without running a listener:
 
-1. Receiver connects outbound and sends:
+1. Receiver connects outbound, exchanges `hello` and checks that the sender advertised `"fetch"`. It then sends:
 
    ```json
    {
@@ -218,7 +284,7 @@ Used when the **receiver** initiates the connection — such as opening a share 
      }
    }
    ```
-2. Sender verifies `auth` (or open share session) and replies with a normal `offer` (or `decline` with `"token_invalid"` / `"token_expired"`).
+2. Sender verifies `auth` against a **pull** token (§3.4), or matches an open share session, and replies with a normal `offer` (or `decline` with `"token_invalid"` / `"token_expired"`).
 3. Receiver replies with `accept` (optionally choosing specific items or resume offsets).
 4. Sender opens unidirectional data streams on the **same connection** and streams the accepted items, followed by `complete` from the receiver.
 
@@ -266,48 +332,97 @@ Binary header at the start of every data stream:
 +-----------------+------------+--------------------+------------------+
 | iid_len: u16    | item_id ...| offset: u64 (BE)   | body_len: u64    |
 +-----------------+------------+--------------------+------------------+
-| raw file bytes ...                                | [trailer: 32 B]  |
+| raw file bytes ...                                | trailer: 32 B    |
 +---------------------------------------------------+------------------+
 ```
 
 Field definitions:
 
 - `magic`: ASCII `"PDD1"` (`0x50 0x44 0x44 0x31`, PeerDrop Data v1).
-- `flags`: Bitmask (`u8`):
-  - `0x01` (`HAS_TRAILER_BLAKE3`): A 32-byte raw BLAKE3 digest immediately follows the raw file bytes before stream `FIN`.
-  - Bits `1..7`: Reserved (`0` in v1; receivers MUST ignore unknown non-critical flags or reject if incompatible).
+- `flags`: Reserved (`u8`). Senders MUST send `0`. Receivers MUST reject any other value.
 - `tid_len` + `transfer_id`: UTF-8 bytes matching the accepted `transfer_id`.
 - `iid_len` + `item_id`: UTF-8 bytes matching an accepted file item's `id`.
 - `offset`: Big-endian `u64` byte offset where this stream begins (`0` for a fresh file or when resuming was rejected due to a changed source file; otherwise matches `accept.items[i].offset`).
-- `body_len`: Big-endian `u64` exact byte length of the raw file slice being sent (`file_size - offset`), OR `0xFFFF_FFFF_FFFF_FFFF` (`u64::MAX`) when streaming an unknown-length source (e.g. `stdin` pipe).
+- `body_len`: Big-endian `u64` exact byte length of the raw file slice being sent (`size - offset`; REQUIRED when the offer gave `size`), OR `0xFFFF_FFFF_FFFF_FFFF` (`u64::MAX`) when streaming an unknown-length source (e.g. `stdin` pipe).
 - **Raw file bytes:** Streamed immediately after the header with zero chunk framing overhead.
-- **Optional 32-byte BLAKE3 trailer (`flags & 0x01`):**
-  - Computed over **the exact raw file bytes carried in this stream** (`[offset .. offset + body_len]`).
-  - For a fresh transfer (`offset == 0`), this equals the full-file BLAKE3 digest.
-  - Because the digest covers the streamed bytes in one pass, browsers (`File.stream()`) and pipes never need to read a file twice, and resumed transfers never need to re-hash `[0 .. offset]` on the sender.
-  - When `body_len == u64::MAX` and `HAS_TRAILER_BLAKE3` is set, the receiver holds a rolling 32-byte tail buffer until stream `FIN`, treating the final 32 bytes as the trailer digest.
-  - If `offer` supplied a non-null upfront `blake3` and `offset == 0`, the receiver verifies the full received file against it (and against the trailer if also present).
+- **Trailer:** The raw 32-byte BLAKE3 digest of the **whole file**, from byte `0` to the last byte, sent right after the file bytes and before stream `FIN`. It covers the whole file even when `offset > 0`.
+  - The sender feeds one hasher with the bytes it reads, in order. For a resumed file, the hasher that checked `prefix_blake3` continues with the bytes being sent. No part of the file is read twice, so pipes and browser `File.stream()` sources work.
+  - When `body_len == u64::MAX`, the receiver holds back the last 32 bytes it has read until stream `FIN`. Those bytes are the trailer.
 
-### 3.4 Capability Tokens (v1 Core Auth)
+**Receiver verification:**
 
-Capability tokens let a receiver grant revocable, scoped access to CLIs, scripts, embedded apps, or browser sessions with zero interactive pairing ceremony.
+1. The receiver computes the BLAKE3 digest of the whole reconstructed file. For a resumed file, it continues the hasher that produced `prefix_blake3`.
+2. The digest MUST equal the trailer, and also the offer's `blake3` when one was given. The stream MUST end with `FIN` directly after the trailer, and a known `body_len` MUST match the bytes received.
+3. Only then may the receiver give the file its final name or report `"ok"`. Until then, the file keeps a temporary name.
+4. On a digest mismatch, the receiver MUST delete the partial file and report `"hash_mismatch"`. A later attempt starts from `offset = 0`.
+5. A receiver that cannot hold the file back, such as a browser piping into a download, MUST make the download fail on a mismatch instead of letting it finish.
 
-- **Secret format:** 32 cryptographically random bytes encoded as unpadded base64url with prefix `pdt_` (47 characters total).
-- **Token ID (`token_id`):** First 8 bytes of `BLAKE3("peerdrop/token-id/v1\0" || token_secret_bytes)`, encoded as 16 lowercase hex characters. Allows the receiver to look up the matching token record in O(1) without storing raw tokens in plaintext if it prefers.
-- **Wire proof (`mac`):** Never transmit the raw token secret inside JSON. Instead compute a transcript-bound keyed BLAKE3 MAC:
+A stream that is reset, or that ends early, is not a mismatch. The receiver MAY keep those bytes as a partial file for a later resume if the item has a `size`. A sender whose source file can no longer be read, or no longer has the offered `size`, MUST reset the stream.
 
-  ```text
-  mac = BLAKE3_keyed(
-    key = token_secret_bytes,
-    msg = "peerdrop/auth/v1\0" || receiver_peer_id || "\0" || sender_peer_id
-  )
-  ```
+### 3.4 Capability Tokens (`"token"`)
 
-  Encoded as 64 lowercase hex characters. Binding both authenticated transport peer IDs prevents replay across peers or connections.
-- **Receiver-side scopes (local policy, never trusted from the sender):**
-  - `policy`: `"ask"` (still prompts the user, even over WAN) or `"auto_accept"` (accepts without prompting into a configured folder).
-  - Optional `target_dir`, `expires_at`, `max_uses` (e.g. `1` for one-shot links), and human `label`.
-  - Deleting the token locally revokes it immediately.
+A capability token gives CLIs, scripts, embedded apps or browser sessions limited access that can be revoked, with no pairing step. The **issuer** creates the token and accepts connections. The **holder** connects and proves that it has the token.
+
+**One token, one grant.** The issuer fixes the grant when it creates the token:
+
+| Grant  | Operation it allows | Target                                          |
+| ------ | ------------------- | ----------------------------------------------- |
+| `push` | `offer`             | One destination folder, or the issuer's default |
+| `pull` | `fetch`             | One share                                       |
+
+- A token MUST NOT carry both grants. A token that lets someone send into a folder never lets them read from it.
+- The grant and its target MUST NOT change after the token is issued. A different target needs a new token.
+- The issuer reads the grant, target and limits from its own record, never from the holder's message. If a `push` path resolves outside the target folder, the issuer MUST refuse that item (§3.5).
+
+**Secret and ID:**
+
+- **Secret:** 32 cryptographically random bytes, written as unpadded base64url with the prefix `pdt_` (47 characters).
+- **`token_id`:** The first 8 bytes of `BLAKE3("peerdrop/token-id/v1\0" || token_secret_bytes)`, as 16 lowercase hex characters. It lets the issuer find the record. It proves nothing on its own.
+- The issuer needs the secret to check a proof, so it MUST store it as it would store a password or private key.
+
+**Proof (`mac`).** The secret is never sent. The holder proves that it has it for this session only:
+
+```text
+mac = BLAKE3_keyed(
+  key = token_secret_bytes,
+  msg = "peerdrop/auth/v1\0"
+        || lp(challenge)          32 raw bytes from the issuer's hello
+        || lp(issuer_peer_id)     UTF-8, as authenticated by the transport
+        || lp(holder_peer_id)     UTF-8, as authenticated by the transport
+        || lp(operation)          "offer" or "fetch"
+)
+
+lp(x) = length of x in bytes as u16 big-endian || x
+```
+
+The result is written as 64 lowercase hex characters. The key is unique to one token, so the proof also covers that token's grant and target.
+
+**Challenge rules:**
+
+- The issuer creates a new `challenge` for every `hello` it answers, and keeps it only for that control stream.
+- One challenge is good for one proof. The issuer MUST discard it when the first message with `auth` arrives, whether or not the proof is correct.
+- A holder that needs another proof sends `hello` again on the same control stream and uses the new challenge.
+- The challenge is an ordinary message field, so it works the same way on every transport binding.
+
+**Checking a proof.** The issuer MUST take these steps in order:
+
+1. If this control stream has no unused challenge, decline with `"token_invalid"`.
+2. Discard the challenge. Find the record for `token_id`. If there is none, decline with `"token_invalid"`.
+3. Compute `mac` using the received message's own type as `operation`, and compare in constant time. If it differs, decline with `"token_invalid"`.
+4. If the grant does not allow this operation, decline with `"token_invalid"`.
+5. If the token has expired, decline with `"token_expired"`.
+6. Apply the token's policy.
+
+Unknown, revoked and wrong-operation tokens all get the same answer, so a peer cannot learn which tokens exist.
+
+**Limits the issuer can set:**
+
+- `policy`: `"ask"` (still prompts the user, even over the internet) or `"auto_accept"` (accepts without a prompt). It applies to both grants.
+- Optional `expires_at`, `max_uses` (for example `1` for a one-time link) and a `label` for people.
+- **Revoking:** The issuer deletes the record. Every later proof fails. The issuer SHOULD also cancel transfers that the token started and that are still running.
+- **Expiry** is checked when a proof arrives. A transfer that was already accepted MAY finish. Continuing it on a new connection needs a new proof, so it fails after expiry.
+
+When a use counts towards `max_uses` is still open (§7).
 
 ### 3.5 Security, Path Sanitization, and Abuse Protection
 
@@ -364,15 +479,15 @@ peerdrop://v1/<endpoint_id>?m=<push|pull>&r=<relay_url>&a=<ip:port>#<token>
 - `m` (mode): `"push"` (default — caller connects and sends `offer`) or `"pull"` (caller connects and sends `fetch`).
 - `r` (optional, repeatable): Percent-encoded iroh relay URL hint.
 - `a` (optional, repeatable): Direct `ip:port` socket address hint (IPv6 bracketed and percent-encoded).
-- `#<token>` (optional URI fragment): Capability token (`pdt_...`). Placing the secret in the fragment prevents it from leaking in HTTP proxy logs or `Referer` headers if wrapped in web links.
+- `#<token>` (optional URI fragment): Capability token (`pdt_...`). Its grant MUST match `m`: a `push` token with `m=push`, a `pull` token with `m=pull`. Placing the secret in the fragment prevents it from leaking in HTTP proxy logs or `Referer` headers if wrapped in web links.
 - **App-level web wrappers:** Apps MAY wrap a `peerdrop://` payload inside their own HTTPS URL (for example `https://example.app/receive#<encoded>`) so people without an installed app land in a web client; web domains are never part of the PeerDrop specification itself.
 
 ### 4.4 First-Class Browser Operation (WASM)
 
 Browsers cannot bind raw UDP sockets, run mDNS, or accept direct inbound QUIC connections. Under the iroh v1 binding, browsers are first-class peers in **both** directions via iroh's WASM relay transport (WebSocket / WebTransport):
 
-- **Browser sending (push):** User scans or pastes a device's `peerdrop://v1/<id>?m=push#<token>` URI. Browser dials outbound over iroh WASM, sends `offer` (with `blake3: null`), waits for `accept`, and streams each `File.stream()` chunk-by-chunk into a QUIC uni-stream with `HAS_TRAILER_BLAKE3` set. Peak RAM stays constant regardless of file size.
-- **Browser receiving (pull):** Sender creates an ephemeral `peerdrop://v1/<id>?m=pull#<token>` URI (or wraps it in a web URL). Browser dials outbound, sends `fetch`, receives `offer`, sends `accept`, and pipes incoming uni-streams directly into a browser download stream (Service Worker / File System Access API), checking the 32-byte BLAKE3 trailer on completion.
+- **Browser sending (push):** User scans or pastes a device's `peerdrop://v1/<id>?m=push#<token>` URI. Browser dials outbound over iroh WASM, exchanges `hello`, sends `offer` with its token proof, waits for `accept`, and streams each `File.stream()` chunk-by-chunk into a QUIC uni-stream, followed by the BLAKE3 trailer. Peak RAM stays constant regardless of file size.
+- **Browser receiving (pull):** Sender creates an ephemeral `peerdrop://v1/<id>?m=pull#<token>` URI (or wraps it in a web URL). Browser dials outbound, exchanges `hello`, sends `fetch` with its token proof, receives `offer`, sends `accept`, and pipes incoming uni-streams directly into a browser download stream (Service Worker / File System Access API), checking the BLAKE3 trailer before it lets the download finish (§3.3).
 
 ### 4.5 Notes on Alternative Layer 2 Transport Bindings
 
@@ -388,7 +503,7 @@ _(Peers must still share a Layer 2 transport — or connect through a dual-trans
 
 ## 5. Optional v1 Extensions
 
-Minimal Send-Only and Pull-Only clients do NOT need to implement extensions. Full peers advertise support in `hello.capabilities` / `profile.capabilities`.
+Send-only and pull-only clients do NOT need to implement extensions. Full peers advertise support in `hello.capabilities` / `profile.capabilities`.
 
 ### 5.1 Interactive PAKE Pairing (`"pake-pair"`)
 
@@ -417,8 +532,21 @@ Allows two peers across the internet to connect using a short human-readable cod
 Before freezing `/peerdrop/1`, the standalone protocol kit (incubated in this repo first and structured to graduate to its own neutral repository) will ship deterministic golden fixtures and cross-implementation conformance tests covering:
 
 1. **Control framing:** Exact byte encodings of `probe`, `profile`, `hello`, `offer` (file + dir + inline text), `accept` (selective + resume offset), `decline`, `fetch`, `cancel`, and `complete`, plus unknown-field ignoring.
-2. **Data stream framing:** Exact `"PDD1"` binary headers for fresh fixed-length, resumed offset, unknown-length (`u64::MAX`), and `HAS_TRAILER_BLAKE3` streams, with known BLAKE3 digests.
-3. **Capability token MACs:** Fixed `(token_secret, receiver_id, sender_id)` vectors verifying `token_id` and transcript-bound `mac`.
+2. **Data streams and resume:** Exact `"PDD1"` headers and trailers for fresh, resumed and unknown-length (`u64::MAX`) streams, with known BLAKE3 digests. A partial file larger than 128 KiB with one damaged byte in the middle restarts from `0`. A wrong trailer never produces a saved file. A non-zero `flags` byte is rejected.
+3. **Capability tokens:** Fixed `(token_secret, challenge, issuer_id, holder_id, operation)` vectors for `token_id` and `mac`. Rejected cases: a proof replayed on a new session, a second proof on one challenge, a proof sent without `hello`, an `offer` proof used for `fetch`, swapped peer IDs, a `push` token used for `fetch`, a path outside the target folder, and a revoked or expired token.
 4. **URI parsing:** Valid and invalid `peerdrop://v1/...` URIs, fragment token extraction, and percent-encoded hints.
 5. **Path sanitization & abuse guards:** Traversal (`../`), absolute paths, Windows drive prefixes, NUL bytes, case collisions, oversized control frames, and WAN unsolicited-offer refusal.
 6. **End-to-end interop:** Reference `peerdrop` Rust crate + tiny `peerdrop` CLI transferring bidirectionally with `waft-core` (native and browser WASM).
+7. **Negotiation:** Each row of the §2.2 table, with one peer that lacks the capability. An `offer` with no `hello` succeeds between two baseline peers.
+
+---
+
+## 7. Open Before v1 Freezes
+
+Implementers should expect these parts to change:
+
+- **Delivery identity:** `transfer_id` does not yet separate a delivery from its retries, and a sender cannot ask for the result after it loses `complete`.
+- **Results:** The `complete` statuses do not yet cover cancelled items or full storage, or say what proves each result.
+- **Cancel during save:** The result is not defined when `cancel` arrives while a file is being saved.
+- **`max_uses`:** The rules for when a use is reserved, spent or given back are not defined, including for two deliveries at once and for a resumed delivery.
+- **Storage limits:** The rules for limits while bytes arrive are not defined, including for files of unknown length.
