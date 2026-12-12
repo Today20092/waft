@@ -4913,6 +4913,65 @@ async fn a_lost_confirmation_is_recovered_by_asking() {
     }
 }
 
+/// Nobody has to ask: the sender checks by itself once their device answers
+/// again, and sends nothing a second time (#590).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_confirmation_settles_by_itself() {
+    let (mut a, mut b) = paired().await;
+    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
+        .await;
+    assert_eq!(a.core.history().len(), 1, "nothing was offered again");
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Send again to a device that got it after all: it says so, and saves
+/// nothing twice. Once it is known to have it, the same files are a new send.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_again_what_arrived_unconfirmed_saves_one_copy() {
+    let (mut a, mut b) = paired().await;
+    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
+    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(saved_names(&a), ["once.txt"]);
+    assert_eq!(a.core.history().len(), 1, "nothing was received twice");
+
+    let to = Recipient::Contact { id: a.id() };
+    let anew = b.core.resend(&again, Some(vec![to])).await.unwrap();
+    let anew = anew.transfer.unwrap();
+    assert_eq!(b.finished(&anew).await, TransferOutcome::Completed);
+    a.until(|core| core.history().len() == 2).await;
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A send whose receiver goes away midway waits in the Outbox and goes on by
+/// itself once it is back, as the same delivery and with one copy saved (#590).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_cut_off_midway_carries_on_by_itself() {
+    let (mut a, mut b) = paired().await;
+    let a_id = a.id();
+    a.accept_from(&b.id());
+    let item = b.big_file("cut.bin", 128);
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send(vec![item.clone()], vec![to]).await.unwrap();
+    let sent = sent.transfer.unwrap();
+    let got = a.incoming().await;
+    a.progress(&got).await;
+    let a = a.restart().await;
+    b.until(|core| !core.history().is_empty()).await;
+    let row = b.core.history()[0].clone();
+    assert_eq!(b.core.history().len(), 1, "the cut try is no failed send");
+    assert_eq!(got_of(&b.core, &row.id, &a_id), Delivery::Delivered);
+    assert_eq!(row.delivery.unwrap().id, sent.0);
+    assert!(b.core.outbox().is_empty());
+    assert!(a.downloaded_matches("cut.bin", &item));
+    assert_eq!(saved_names(&a), ["cut.bin"]);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// The receiver stopped between saving and keeping the end: nothing proves it
 /// arrived, so it stays unconfirmed and nothing is sent again by itself.
 #[tokio::test(flavor = "multi_thread")]
@@ -7882,8 +7941,9 @@ async fn a_receipt_after_a_cancel_says_delivered_once() {
     }
 }
 
-/// A try of a queued send that fails midway stays quiet: the Outbox still has
-/// it, so History and the notifications don't call it failed (#591).
+/// A try of a queued send their device can't save stays quiet: the Outbox
+/// still has it, so History and the notifications don't call it failed (#591).
+/// It isn't tried over and over: it waits until the user keeps trying (#590).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queued_sends_failed_try_is_no_final_failure() {
     let (a, mut b) = paired().await;
@@ -7897,10 +7957,12 @@ async fn a_queued_sends_failed_try_is_no_final_failure() {
     a.core.enqueue(b_id, vec![file]).unwrap();
     let got = b.incoming().await;
     assert_ne!(b.finished(&got).await, TransferOutcome::Completed);
-    let back = |core: &Core| core.outbox()[0].state == OutboxState::Queued;
-    a.until(back).await;
+    a.until(|core| core.outbox()[0].state == OutboxState::Stale)
+        .await;
+    assert!(a.core.outbox()[0].not_saved);
     assert!(a.core.history().is_empty(), "{:?}", a.core.history());
     quiet_for(Duration::from_secs(1)).await;
+    assert_eq!(received(&b), 1, "it was tried once");
     let notes = a.platform.notes.lock().unwrap().clone();
     let failed = |n: &Notification| matches!(n, Notification::TransferFailed { .. });
     assert!(!notes.iter().any(failed), "{notes:?}");

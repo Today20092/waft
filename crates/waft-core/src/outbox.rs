@@ -196,11 +196,31 @@ pub struct OutboxEntry {
     /// and not tried again until the user keeps it.
     #[serde(default)]
     pub files_gone: bool,
+    /// Their device couldn't save it, such as for lack of room (#590): stale,
+    /// and not tried again until the user keeps it.
+    #[serde(default)]
+    pub not_saved: bool,
     /// Roots of held copies that ended without proof of delivery: the
     /// recipient's receipt for one, arriving late, still closes the entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(skip)]
     pub past_roots: Vec<String>,
+    /// The delivery its tries are attempts at, when a send before it began
+    /// that one (ADR 0020); else its own id names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub delivery: Option<String>,
+    /// The device that got every byte of the last try but never said how it
+    /// ended: only it is tried until it says, and no holder gets a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(skip)]
+    pub unsure: Option<ContactId>,
+}
+
+impl OutboxEntry {
+    fn delivery(&self) -> &str {
+        self.delivery.as_deref().unwrap_or(&self.id.0)
+    }
 }
 
 /// A cancel for a holder's copy, saved until the holder confirms it, so a
@@ -241,7 +261,10 @@ fn new_entry(
         alongside: None,
         wake: WakeStage::None,
         files_gone: false,
+        not_saved: false,
         past_roots: Vec::new(),
+        delivery: None,
+        unsure: None,
     })
 }
 
@@ -394,7 +417,21 @@ impl Outbox {
         items: Vec<SendItem>,
         drop_folder: Option<String>,
     ) -> Result<OutboxEntry> {
-        let entry = new_entry(contact, items, drop_folder)?;
+        self.enqueue_again(contact, items, drop_folder, None)
+    }
+
+    /// [`Self::enqueue`], as another attempt at `delivery`.
+    pub(crate) fn enqueue_again(
+        &self,
+        contact: ContactId,
+        items: Vec<SendItem>,
+        drop_folder: Option<String>,
+        delivery: Option<String>,
+    ) -> Result<OutboxEntry> {
+        let entry = OutboxEntry {
+            delivery,
+            ..new_entry(contact, items, drop_folder)?
+        };
         self.change(|entries| {
             entries.push(entry.clone());
             Ok(())
@@ -415,6 +452,8 @@ impl Outbox {
     ) -> Result<Option<OutboxEntry>> {
         let entry = OutboxEntry {
             state: copying,
+            // The same delivery, should it go direct after all.
+            delivery: Some(transfer.0.clone()),
             alongside: Some(transfer),
             ..new_entry(contact, items, None)?
         };
@@ -545,6 +584,27 @@ impl Outbox {
         *count = count.saturating_add(1);
     }
 
+    /// Whether `device` may have all of `delivery` already, or (`None`) is
+    /// known not to.
+    pub(crate) fn unsure(&self, delivery: Option<&str>, device: Option<ContactId>) {
+        let of = |e: &OutboxEntry| Some(e.delivery()) == delivery && e.unsure != device;
+        if !lock(&self.entries).iter().any(of) {
+            return;
+        }
+        let _ = self.change(|entries| {
+            for e in entries.iter_mut().filter(|e| of(e)) {
+                e.unsure = device.clone();
+            }
+            Ok(())
+        });
+    }
+
+    pub(crate) fn unsure_of(&self, delivery: Option<&str>) -> Option<ContactId> {
+        (lock(&self.entries).iter())
+            .find(|e| Some(e.delivery()) == delivery)
+            .and_then(|e| e.unsure.clone())
+    }
+
     /// Whether `id`'s contact can't be reached from here although it may show
     /// online: a holder may then take it (#162).
     pub(crate) fn unreachable(&self, id: &OutboxId) -> bool {
@@ -561,6 +621,7 @@ impl Outbox {
             .into_iter()
             .filter(|e| {
                 e.state == OutboxState::Queued
+                    && e.unsure.is_none()
                     && contacts.iter().any(|c| {
                         c.id == e.contact
                             && c.seals
@@ -718,6 +779,7 @@ impl Outbox {
                 // "Files gone" or the like no longer holds once kept.
                 entry.note = None;
                 entry.files_gone = false;
+                entry.not_saved = false;
             }
             Ok(())
         })
@@ -756,12 +818,19 @@ impl Outbox {
 
     /// A delivery finished: drop the entry when done, declined or cancelled
     /// (by the user, from History), else queue it again and count a failed
-    /// connection as a miss; any other failure starts the count again.
+    /// connection as a miss; any other failure starts the count again. One
+    /// their device couldn't save waits for the user instead (#590).
     fn finished(&self, transfer: &TransferId, outcome: &TransferOutcome) {
         // The outcome says it, so a missed event can't turn a "no" into a retry.
         let dropped = matches!(
             outcome,
             TransferOutcome::Declined | TransferOutcome::Cancelled
+        );
+        let not_saved = matches!(
+            outcome,
+            TransferOutcome::Failed {
+                error: CoreError::Storage { .. }
+            }
         );
         let mut requeued = None;
         let _ = self.change(|entries| {
@@ -773,7 +842,11 @@ impl Outbox {
                 }
                 entries.retain(|e| !delivering(e));
             } else if let Some(e) = entries.iter_mut().find(|e| delivering(e)) {
-                e.state = OutboxState::Queued;
+                e.not_saved = not_saved;
+                e.state = match not_saved {
+                    true => OutboxState::Stale,
+                    false => OutboxState::Queued,
+                };
                 requeued = Some(e.id.clone());
             }
             Ok(())
@@ -785,7 +858,7 @@ impl Outbox {
         if matches!(
             outcome,
             TransferOutcome::Failed {
-                error: CoreError::Network { .. } | CoreError::Unconfirmed
+                error: CoreError::Network { .. }
             }
         ) {
             self.missed(&id);
@@ -1244,7 +1317,7 @@ impl Inner {
         };
         content.drop_folder =
             (entry.drop_folder.as_deref()).and_then(|id| self.drop_folders.tag(id));
-        content.delivery = Some(entry.id.0.clone());
+        content.delivery = Some(entry.delivery().to_owned());
         let content = Arc::new(content);
         lock(cache).entry(entry.id.clone()).or_default().plain = Some(content.clone());
         Ok(content)

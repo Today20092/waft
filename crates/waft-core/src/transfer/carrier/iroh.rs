@@ -65,6 +65,9 @@ async fn within<T>(next: impl Future<Output = T>) -> Result<T> {
         .map_err(|_| CoreError::network("the sender stopped sending"))
 }
 
+/// What a receiver reports when it couldn't write what it got (#590). An
+/// older sender reads it as any failure.
+pub(in crate::transfer) const NOT_SAVED: &str = "not saved";
 /// What a receiver reports when its person cancelled the receive.
 pub(in crate::transfer) const RECEIVER_CANCELLED: &str = "cancelled";
 /// A holder tells a recipient downloading a held send that its sender
@@ -191,7 +194,11 @@ impl Inner {
             });
         }
         match answer {
-            Reply::Accepted => self.node.guests.refresh(content.root, peer),
+            Reply::Accepted => {
+                // It asked its person or took it: it doesn't have it already.
+                self.outbox.unsure(content.delivery.as_deref(), None);
+                self.node.guests.refresh(content.root, peer);
+            }
             Reply::Refused => return Ok(End::Declined),
             Reply::LinkExpired => return Err(End::Failed(CoreError::LinkExpired)),
             Reply::Declined => {
@@ -213,12 +220,18 @@ impl Inner {
         // Every byte reached them, so a lost last reply says nothing either way.
         let mut all_there = content.total == 0;
         loop {
-            match wire::read_within(&mut recv, wait)
-                .await
-                .map_err(|e| match all_there {
-                    true => CoreError::Unconfirmed,
-                    false => receiver_stopped(e),
-                })? {
+            let reply = wire::read_within(&mut recv, wait).await;
+            match reply.map_err(|e| match all_there {
+                true => {
+                    let device = ContactId(peer.to_string());
+                    self.outbox
+                        .unsure(content.delivery.as_deref(), Some(device));
+                    End::Failed(CoreError::Unconfirmed)
+                }
+                // Gone partway, without a word: the Outbox tries again, and their device
+                // carries on from the part it has (#590).
+                false => End::Unreachable(receiver_stopped(e)),
+            })? {
                 Reply::Progress { done } => {
                     // Everything arrived: saving a big file, or a name-clash question
                     // nobody answers yet, may outlast ANSWER_WAIT. A receiver that
@@ -974,6 +987,10 @@ fn receiver_stopped<T>(_: T) -> CoreError {
     CoreError::network("the receiving device stopped")
 }
 
+fn not_saved() -> CoreError {
+    CoreError::storage("the receiving device couldn't save it")
+}
+
 /// What the receiver's last reply says of a send of `offered` items.
 pub(in crate::transfer) fn ended(last: Reply, offered: usize) -> Ended {
     match last {
@@ -983,8 +1000,9 @@ pub(in crate::transfer) fn ended(last: Reply, offered: usize) -> Ended {
         // Saved whole after all, if under another name.
         Reply::Failed { items, .. } if all_saved(offered, &items) => Ok(End::Done),
         Reply::Failed { items, .. } if items.iter().any(|i| i.saved) => {
-            Err(End::Partial(receiver_stopped(()), items))
+            Err(End::Partial(not_saved(), items))
         }
+        Reply::Failed { reason, .. } if reason == NOT_SAVED => Err(not_saved().into()),
         other => Err(receiver_stopped(other).into()),
     }
 }
