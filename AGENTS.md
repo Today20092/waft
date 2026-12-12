@@ -22,7 +22,7 @@ Before you start, look for open PRs and remote branches in the same area and bui
 
 A claim is a hidden `<!-- waft:claim {...} -->` comment on the issue, plus the `agent:claimed` label and you as assignee. Every reader folds the comments in order, so all threads agree on one winner.
 
-`pnpm worktrees` lists each worktree with its branch, PR state, uncommitted files and `node_modules`. `pnpm worktrees prune` previews removing clean worktrees whose PR merged at the commit they have checked out, and gone branches whose PR merged at their tip; `--apply` does it. Run it when you finish a task. `pnpm worktrees maintain --apply` also fast-forwards the shared checkout's `main`, unless it has uncommitted changes, a git lock or another branch, and leaves worktrees used in the last day; `scripts/worktrees/schedule.ps1` installs a daily Windows task that runs it.
+`pnpm worktrees` lists each worktree with its branch, PR state, uncommitted files and `node_modules`. `pnpm worktrees prune` previews removing clean worktrees whose PR merged at the commit they have checked out, and gone branches whose PR merged at their tip; `--apply` does it. Run it when you finish a task. `pnpm worktrees maintain --apply` also fast-forwards the shared checkout's `main`, unless it has uncommitted changes, a git lock or another branch, and leaves worktrees used in the last day. The owner's T3 Code workflow `waft-maintain` runs it every night at 04:30.
 
 ## Module map
 

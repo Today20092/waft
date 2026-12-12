@@ -96,6 +96,6 @@ GitHub can delete head branches on merge by itself (Settings → General → "Au
 
 ## 6. Builds and disk space on the owner's PC
 
-`pnpm worktrees prune --apply` clears finished worktrees, and a daily task can do it (`AGENTS.md`, "Agent threads").
+`pnpm worktrees prune --apply` clears finished worktrees, and a nightly workflow does it (`AGENTS.md`, "Agent threads").
 
 Cargo never deletes old builds. A daily Windows task, `Waft prune cargo target`, runs `C:/Users/User/.cache/waft-tools/prune-target.py`, which deletes build units untouched for 24 h. To free space sooner, pass a shorter age: `python C:/Users/User/.cache/waft-tools/prune-target.py 6`. It deletes nothing while any `cargo` or `rustc` runs, since an up-to-date dependency a running build needs looks idle.
