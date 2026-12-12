@@ -605,6 +605,21 @@ impl Outbox {
         });
     }
 
+    /// `device` was forgotten or blocked: no send waits for its word.
+    pub(crate) fn forget_unsure(&self, device: &ContactId) {
+        let of = |e: &OutboxEntry| e.unsure.as_ref() == Some(device);
+        if !lock(&self.entries).iter().any(of) {
+            return;
+        }
+        let _ = self.change(|entries| {
+            for e in entries.iter_mut().filter(|e| of(e)) {
+                e.unsure = None;
+            }
+            Ok(())
+        });
+        self.wake.notify_one();
+    }
+
     /// Whether `device` alone is to be offered `delivery`.
     pub(crate) fn only_to(&self, delivery: Option<&str>, device: &ContactId) -> bool {
         (lock(&self.entries).iter())
@@ -786,6 +801,8 @@ impl Outbox {
                 .find(|e| &e.id == id)
                 .ok_or_else(|| CoreError::not_found("outbox entry"))?;
             entry.waiting_since_ms = now_ms();
+            // The device that may have it never came back: try any of theirs.
+            entry.unsure = None;
             if entry.state == OutboxState::Stale {
                 entry.state = OutboxState::Queued;
                 // "Files gone" or the like no longer holds once kept.
@@ -2818,6 +2835,12 @@ mod tests {
         assert_eq!(outbox.get(&julia.id).unwrap().unsure, None);
         assert!(outbox.only_to(Some("d"), &c("tablet")));
         assert!(!outbox.only_to(Some("d"), &c("julia")));
+        // That tablet is forgotten, or the person keeps trying: any of their
+        // devices may take it (#595).
+        outbox.forget_unsure(&c("phone"));
+        assert!(outbox.only_to(Some("d"), &c("tablet")));
+        outbox.forget_unsure(&c("tablet"));
+        assert_eq!(outbox.get(&romeo.id).unwrap().unsure, None);
     }
 
     #[test]

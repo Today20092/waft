@@ -4726,6 +4726,38 @@ async fn a_cancel_keeps_the_files_already_saved() {
     b.core.shutdown().await;
 }
 
+/// A receiver that cancels a queued send partway ends it: the Outbox lets go,
+/// so History has to say what arrived (#595).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_send_their_cancel_stopped_partway_is_in_history() {
+    let (mut a, b) = paired().await;
+    let (a_id, b_id) = (a.id(), b.id());
+    // `a` goes away: it blocks `b` for a moment.
+    a.core.set_contact_blocked(&b_id, true).unwrap();
+    b.until(|core| contact_of(core, &a_id).is_some_and(|c| !c.online))
+        .await;
+    let items = vec![b.big_file("one.bin", 1), b.big_file("two.bin", 8)];
+    let to = Recipient::Contact { id: a_id };
+    b.core.send(items, vec![to]).await.unwrap();
+    assert_eq!(b.core.outbox().len(), 1);
+    save_to_tree(&a, "content://tree/Waft");
+    stop_writes_after(&a, 2 * MIB as u64, true);
+    a.accept_from(&b_id);
+    a.core.set_contact_blocked(&b_id, false).unwrap();
+    let got = a.incoming().await;
+    a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+        .await;
+    a.core.cancel_transfer(&got).unwrap();
+    b.until(|core| core.outbox().is_empty() && !core.history().is_empty())
+        .await;
+    let result = b.core.history()[0].results.values().next().cloned();
+    let result = result.unwrap();
+    assert_eq!(result.delivery, Delivery::Partial);
+    assert_eq!(result.items.unwrap().delivered, 1);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// Before anything is saved, as at the name question, a cancel stops it on
 /// both sides, and both say cancelled (#587). However late it comes: the
 /// receive listens for it to the end, not only for its first seconds (#526).
@@ -5088,6 +5120,30 @@ async fn a_lost_confirmation_is_recovered_by_asking() {
     for device in [a, b, c] {
         device.core.shutdown().await;
     }
+}
+
+/// Editing a file after its bytes went out doesn't turn "may have arrived"
+/// into "failed, send it again", which would save a second copy (#595).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_after_sending_keeps_a_lost_reply_unconfirmed() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
+    let (there, go) = hold_close(&a);
+    let item = b.big_file("once.bin", 1);
+    let crate::ItemSource::Path { path } = &item.source else {
+        unreachable!()
+    };
+    let path = path.clone();
+    let (sent, _) = send_to_tree(&mut a, &b, vec![item]).await;
+    there.await.unwrap();
+    std::fs::write(path, b"edited since").unwrap();
+    go.send(()).unwrap();
+    b.finished(&sent).await;
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }
 
 /// Nobody has to ask: the sender checks by itself once their device answers

@@ -125,7 +125,6 @@ export const en = {
 		"That device is offline. It'll send when it's back.",
 	'sendScreen.sending': 'Sending',
 	'sendScreen.fileOf': '{n} of {count} · {status}',
-	'sendScreen.sent': 'Sent',
 	'sendScreen.sendMore': 'Send more',
 	'sendScreen.cancel': 'Cancel',
 	'sendScreen.asking': 'Asking…',
@@ -328,7 +327,6 @@ export const en = {
 	'history.showInFolder': 'Show in folder',
 
 	// Outbox
-	'outboxScreen.waitingOnline': 'Waiting for them to come online',
 	'outboxScreen.waking': 'Waking {name}’s {device}…',
 	'outboxScreen.wakingAny': 'Waking {name}’s devices…',
 	'outboxScreen.noAnswer':

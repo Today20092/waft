@@ -1080,7 +1080,7 @@ fn receiver_stopped<T>(_: T) -> CoreError {
     CoreError::network("the receiving device stopped")
 }
 
-fn not_saved() -> CoreError {
+pub(in crate::transfer) fn not_saved() -> CoreError {
     CoreError::storage("the receiving device couldn't save it")
 }
 

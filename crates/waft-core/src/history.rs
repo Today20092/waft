@@ -207,8 +207,9 @@ impl HistoryEntry {
 
     /// `end`, another send's row, records how an attempt at this one ended, or
     /// learned more about it. `taken`: each Recipient named, and the device of
-    /// theirs that answered.
-    fn fold(&mut self, end: &HistoryEntry, taken: &[(Recipient, Recipient)]) -> bool {
+    /// theirs that answered; `None` for later word on an attempt that had
+    /// ended, which isn't the one running now.
+    fn fold(&mut self, end: &HistoryEntry, taken: Option<&[(Recipient, Recipient)]>) -> bool {
         let of = |d: &Option<SentDelivery>| d.as_ref().map(|d| d.id.clone());
         if self.id == end.id || end.delivery.is_none() || of(&self.delivery) != of(&end.delivery) {
             return false;
@@ -225,8 +226,10 @@ impl HistoryEntry {
                 (self.retries.attempts.get(&recipient_key(to)))
                     .is_some_and(|a| a.ended.as_ref() == Some(&ended))
             });
-            let to = (taken.iter().find(|(_, b)| b == by)).map_or(by, |(named, _)| named);
-            let running = || Some(to).filter(|to| self.retries.running.contains(to));
+            let running = || {
+                let to = (taken?.iter().find(|(_, b)| b == by)).map_or(by, |(named, _)| named);
+                Some(to).filter(|to| self.retries.running.contains(to))
+            };
             let Some(to) = known.or_else(running).cloned() else {
                 continue;
             };
@@ -493,9 +496,8 @@ impl History {
     /// one is under way for any of them.
     pub(crate) fn claim(&self, id: &TransferId, to: &[Recipient]) -> Result<()> {
         let mut entries = lock(&self.entries);
-        let Some(row) = entries.iter_mut().find(|e| e.id == *id) else {
-            return Err(CoreError::not_found("history entry"));
-        };
+        let row = origin_of(&entries, id).ok_or_else(|| CoreError::not_found("history entry"))?;
+        let row = &mut entries[row];
         if to.iter().any(|to| row.retries.running.contains(to)) {
             return Err(CoreError::invalid("it is already being sent again"));
         }
@@ -512,8 +514,8 @@ impl History {
     /// An attempt for each of `to` couldn't start: they can be tried again.
     pub(crate) fn release(&self, id: &TransferId, to: &[Recipient]) {
         let mut entries = lock(&self.entries);
-        if let Some(row) = entries.iter_mut().find(|e| e.id == *id) {
-            to.iter().for_each(|to| row.release(to));
+        if let Some(row) = origin_of(&entries, id) {
+            to.iter().for_each(|to| entries[row].release(to));
             self.changed(entries);
         }
     }
@@ -565,7 +567,7 @@ impl History {
         row.settle();
         let row = row.clone();
         entries.iter_mut().for_each(|e| {
-            e.fold(&row, &[]);
+            e.fold(&row, None);
         });
         self.changed(entries);
         Some(())
@@ -639,7 +641,7 @@ impl History {
         for e in entries.iter_mut() {
             e.queued_is(&entry, &got.into());
             if let Some(row) = &row {
-                e.fold(row, &[]);
+                e.fold(row, None);
             }
         }
         self.changed(entries);
@@ -707,7 +709,7 @@ impl History {
         let taken = [(named, by.clone())];
         let mut changed = false;
         for e in entries.iter_mut() {
-            changed |= e.fold(&ended, &taken);
+            changed |= e.fold(&ended, Some(&taken));
             changed |= e.queued_is(id, result);
             // The end's own row, so the two can show as one.
             for (_, entry) in e.queued.iter_mut().filter(|(_, entry)| entry == id) {
@@ -938,7 +940,7 @@ impl History {
         let mut entries = lock(&self.entries);
         entries.retain(|e| e.id != entry.id);
         for e in entries.iter_mut() {
-            if e.fold(&entry, taken) {
+            if e.fold(&entry, Some(taken)) {
                 // The row it was another attempt at asks for attention instead.
                 entry.needs_attention = false;
             }
@@ -1237,6 +1239,45 @@ mod tests {
         assert!(row.retries.running.is_empty() && row.retries.to.is_empty());
         assert!(!row.needs_attention);
         assert_eq!(h.origin(&TransferId("t".into())).unwrap().id, id);
+    }
+
+    /// Late word on an attempt that had ended unconfirmed leaves the one
+    /// running now alone (#595).
+    #[test]
+    fn late_word_on_an_old_attempt_never_ends_the_new_one() {
+        let (h, _) = history();
+        let unconfirmed = || RecipientState::Failed {
+            error: CoreError::Unconfirmed,
+        };
+        let id = |id: &str| TransferId(id.into());
+        sent(&h, "s", "s", &[("sam", unconfirmed())]);
+        let to = h.get(&id("s")).unwrap().recipients;
+        h.claim(&id("s"), &to).unwrap();
+        sent(&h, "t", "s", &[("sam", unconfirmed())]);
+        h.claim(&id("s"), &to).unwrap();
+        h.confirm(&id("t"), &to[0], Delivery::Failed.into(), None);
+        assert_eq!(h.get(&id("s")).unwrap().retries.running, to);
+        sent(&h, "u", "s", &[("sam", RecipientState::Done)]);
+        let row = h.get(&id("s")).unwrap();
+        assert_eq!(row.results[&recipient_key(&to[0])], got_whole());
+    }
+
+    /// Send again from a retry's own row counts for the send it retried (#595).
+    #[test]
+    fn sending_a_retry_again_settles_the_first_send() {
+        let (h, _) = history();
+        let id = |id: &str| TransferId(id.into());
+        sent(&h, "s", "s", &[("sam", failed())]);
+        let to = h.claim_failed(&id("s"), None).unwrap().0.recipients;
+        sent(&h, "t", "s", &[("sam", RecipientState::Declined)]);
+        h.claim(&id("t"), &to).unwrap();
+        assert!(h.claim(&id("s"), &to).is_err(), "one at a time");
+        h.release(&id("t"), &to);
+        h.claim(&id("t"), &to).unwrap();
+        sent(&h, "u", "s", &[("sam", RecipientState::Done)]);
+        let row = h.get(&id("s")).unwrap();
+        assert_eq!(row.results[&recipient_key(&to[0])], got_whole());
+        assert_eq!(row.outcome, TransferOutcome::Completed);
     }
 
     fn got_whole() -> RecipientResult {

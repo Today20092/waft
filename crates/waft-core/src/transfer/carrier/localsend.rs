@@ -7,7 +7,7 @@ use super::{End, Ended, Reporter, Step, cancelled};
 use crate::Inner;
 use crate::localsend::{OutFile, Peer};
 use crate::platform::lock;
-use crate::transfer::{Content, Route, item_of_each, stopped_short};
+use crate::transfer::{Content, Route, cut_short, item_of_each, stopped_short};
 
 impl Inner {
     /// Sends `content` to a LocalSend device.
@@ -50,7 +50,12 @@ impl Inner {
         let mut cancel = cancel.clone();
         tokio::select! {
             biased;
-            delivered = upload => Ok(if delivered? { End::Done } else { End::Declined }),
+            delivered = upload => match delivered {
+                Ok(true) => Ok(End::Done),
+                Ok(false) => Ok(End::Declined),
+                // What it had taken by then is said to be there.
+                Err(error) => Err(cut_short(error, &items, &lock(&taken))),
+            },
             // Dropping the upload tells the device.
             () = cancelled(&mut cancel) => {
                 report.unless_all_sent(Err(stopped_short(&items, &lock(&taken))))
