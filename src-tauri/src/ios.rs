@@ -28,7 +28,8 @@ pub fn init() -> TauriPlugin<Wry> {
 /// (`pick_folder`) the Outbox no longer needs.
 pub fn attach(core: Arc<Core>) {
     let keep = waiting_paths(&core.outbox());
-    let _ = CORE.set(core);
+    let _ = CORE.set(core.clone());
+    core.set_in_view(FOREGROUND.load(Ordering::Relaxed));
     // Off the setup thread: the plugin's commands wait while setup runs.
     std::thread::spawn(move || {
         if let Err(err) = call::<serde_json::Value>("clearPicked", Keep { keep }) {
@@ -148,14 +149,13 @@ pub fn pick_folder() -> waft_core::Result<Option<String>> {
 /// notifications.
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
 
-pub fn is_foreground() -> bool {
-    FOREGROUND.load(Ordering::Relaxed)
-}
-
 /// Called by `WaftPlugin` when the app comes on screen or leaves it.
 #[unsafe(no_mangle)]
 pub extern "C" fn waft_ios_foreground(active: bool) {
     FOREGROUND.store(active, Ordering::Relaxed);
+    if let Some(core) = CORE.get() {
+        core.set_in_view(active);
+    }
     // Back on screen: redial contacts now, as Android does.
     if active && let Some(core) = CORE.get().cloned() {
         tauri::async_runtime::spawn(async move { core.network_changed().await });

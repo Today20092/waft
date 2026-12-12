@@ -6,12 +6,14 @@ import type {
 	TransferPeer,
 } from '@/core/bindings'
 import { notificationText } from './notification'
+import privateCases from './notify.private.cases.json'
 
 const failed = (error: CoreError): Notification => ({
 	key: 'transferFailed',
+	id: 't',
 	error,
 	peer: null,
-	resend: null,
+	resend: false,
 })
 
 const laptop: TransferPeer = { kind: 'myDevice', name: 'Laptop' }
@@ -44,6 +46,7 @@ const offer = (
 ): Notification => ({
 	key: 'incomingOffer',
 	id: 't',
+	question: 'q',
 	from,
 	content,
 	insteadOf: null,
@@ -52,6 +55,14 @@ const offer = (
 })
 
 describe('notificationText', () => {
+	// The same cases as src-tauri/src/notification_text.rs.
+	it.each(privateCases as unknown as [Notification, string, string][])(
+		'names nobody under private wording: %j',
+		(note, title, body) => {
+			expect(notificationText(note)).toEqual({ title, body })
+		}
+	)
+
 	it.each<[Notification, string, string]>([
 		[offer(laptop, mixed), 'Laptop wants to send you 3 items', '12 MB'],
 		[
@@ -84,6 +95,7 @@ describe('notificationText', () => {
 			{
 				key: 'receiveConflict',
 				id: 't',
+				question: 'q',
 				from: stranger,
 				content: videos,
 				names: ['a', 'b', 'c'],
@@ -95,6 +107,7 @@ describe('notificationText', () => {
 			{
 				key: 'receiveConflict',
 				id: 't',
+				question: 'q',
 				from: null,
 				content: photo,
 				names: ['{names}'],
@@ -103,36 +116,61 @@ describe('notificationText', () => {
 			'{names}. The receive waits until you choose.',
 		],
 		[
-			{ key: 'received', from: laptop, content: photo, alreadyHere: false },
+			{
+				key: 'received',
+				id: 't',
+				alert: 't',
+				saved: true,
+				from: laptop,
+				content: photo,
+				alreadyHere: false,
+			},
 			'Photo received from Laptop',
 			'IMG_2041.jpg · 3.2 MB',
 		],
 		[
-			{ key: 'received', from: null, content: mixed, alreadyHere: false },
+			{
+				key: 'received',
+				id: 't',
+				alert: 't',
+				saved: true,
+				from: null,
+				content: mixed,
+				alreadyHere: false,
+			},
 			'3 items received',
 			'12 MB',
 		],
 		[
-			{ key: 'received', from: laptop, content: photo, alreadyHere: true },
+			{
+				key: 'received',
+				id: 't',
+				alert: 't',
+				saved: true,
+				from: laptop,
+				content: photo,
+				alreadyHere: true,
+			},
 			'Already on this device: a photo from Laptop',
 			'IMG_2041.jpg · 3.2 MB',
 		],
 		[
-			{ key: 'sent', to: sara, content: videos },
+			{ key: 'sent', id: 't', alert: 't', to: sara, content: videos },
 			'3 videos sent to Sara',
 			'a.mp4, b.mp4 and 1 more · 1.2 GB',
 		],
 		[
-			{ key: 'sent', to: null, content: photo },
+			{ key: 'sent', id: 't', alert: 't', to: null, content: photo },
 			'Photo sent',
 			'IMG_2041.jpg · 3.2 MB',
 		],
 		[
 			{
 				key: 'transferFailed',
+				id: 't',
 				error: { kind: 'busy' },
 				peer: stranger,
-				resend: 't',
+				resend: true,
 			},
 			'Transfer to someone not in your contacts failed',
 			'{what} 8 (not in your contacts) · That device is busy with another transfer. Try again soon.',
@@ -183,7 +221,9 @@ describe('notificationText', () => {
 	})
 
 	it('shows nothing for a declined or closed offer', () => {
-		expect(notificationText({ key: 'offerDeclined', id: 't' })).toBeNull()
+		expect(
+			notificationText({ key: 'offerDeclined', id: 't', question: 'q' })
+		).toBeNull()
 		expect(notificationText({ key: 'offerClosed', id: 't' })).toBeNull()
 	})
 })

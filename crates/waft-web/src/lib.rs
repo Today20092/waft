@@ -377,6 +377,12 @@ impl WaftCore {
         Ok(WaftCore { core })
     }
 
+    /// Whether the page is on screen and in front: notifications show only
+    /// while it isn't.
+    pub fn set_in_view(&self, in_view: bool) {
+        self.core.set_in_view(in_view);
+    }
+
     /// Calls `listener` with every `CoreEvent`.
     pub fn subscribe(&self, listener: Function) {
         let mut rx = self.core.subscribe();

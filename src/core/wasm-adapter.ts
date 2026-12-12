@@ -9,6 +9,7 @@ import type { CoreEvent, Permissions } from './types'
 type WasmCore = {
 	call(command: string, args: Record<string, unknown>): Promise<unknown>
 	subscribe(listener: (event: CoreEvent) => void): void
+	set_in_view(inView: boolean): void
 }
 
 type WasmModule = {
@@ -97,6 +98,8 @@ export function createWasmClient(
 async function startWasmClient(
 	onFolderUnavailable?: (name: string) => void
 ): Promise<WaftClient> {
+	// A notification clicked in this page; the launch link is captured apart.
+	const links = new Set<(url: string) => void>()
 	// The module downloads and compiles while IndexedDB opens and the secrets decrypt.
 	const [wasm, host] = await Promise.all([
 		(async () => {
@@ -108,11 +111,21 @@ async function startWasmClient(
 			await module.default()
 			return module
 		})(),
-		createBrowserHost(onFolderUnavailable),
+		createBrowserHost(onFolderUnavailable, (url) => {
+			for (const listener of links) listener(url)
+		}),
 	])
 	const core = await wasm.WaftCore.start(host).catch((error: unknown) => {
 		throw asWaftError(error)
 	})
+	const tellInView = () =>
+		core.set_in_view(
+			document.visibilityState === 'visible' && document.hasFocus()
+		)
+	window.addEventListener('focus', tellInView)
+	window.addEventListener('blur', tellInView)
+	document.addEventListener('visibilitychange', tellInView)
+	tellInView()
 	const listeners = new Set<(event: CoreEvent) => void>()
 	core.subscribe((event) => {
 		// Kept apart like Tauri's: one throwing listener doesn't stop the rest.
@@ -168,7 +181,10 @@ async function startWasmClient(
 		},
 		// Drops reach the page directly (useFileDrop); nothing is shared in.
 		onExternalItems: () => () => {},
-		onExternalLink: () => () => {},
+		onExternalLink(listener) {
+			links.add(listener)
+			return () => links.delete(listener)
+		},
 		onUpdate: () => () => {},
 		// A browser can't host an offline network.
 		onHotspotStopped: () => () => {},

@@ -30,6 +30,18 @@ impl TransferPeer {
     }
 }
 
+impl TransferPeer {
+    /// Without the name, still saying how well this device knows them.
+    pub(super) fn hide(&mut self) {
+        match self {
+            Self::MyDevice { name }
+            | Self::Contact { name }
+            | Self::Stranger { name: Some(name) } => name.clear(),
+            Self::Stranger { name: None } => {}
+        }
+    }
+}
+
 impl From<Contact> for TransferPeer {
     fn from(Contact { name, kind, .. }: Contact) -> Self {
         match kind {
@@ -78,6 +90,15 @@ impl ContentSummary {
             size: 0,
             names: Vec::new(),
         }
+    }
+
+    /// Adds another transfer's; the first one's names stand for them all.
+    pub(super) fn add(&mut self, more: &Self) {
+        if self.kind != more.kind {
+            self.kind = ContentKind::Mixed;
+        }
+        self.count = self.count.saturating_add(more.count);
+        self.size = self.size.saturating_add(more.size);
     }
 }
 

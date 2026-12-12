@@ -120,17 +120,30 @@ function createWakeLock() {
 	}
 }
 
-/** Which open notice `note` shows or closes: one per offer (and its receive) and per pair request. */
-function noticeTag(note: CoreNotification): string | null {
+/** Which open notice `note` shows, replaces or closes: one per transfer (or
+ * batch of finished ones) and per pair request. */
+function noticeTag(note: CoreNotification): string {
 	switch (note.key) {
-		case 'incomingOffer':
-		case 'offerDeclined':
-		case 'offerClosed':
-		case 'receiveConflict':
-			return `offer:${note.id}`
 		case 'pairRequest':
 		case 'pairClosed':
 			return `pair:${note.id}`
+		case 'received':
+		case 'sent':
+			return `transfer:${note.alert}`
+		default:
+			return `transfer:${note.id}`
+	}
+}
+
+/** The finished transfer whose History row a click on `note` opens. A
+ * question needs none: its sheet waits on every screen. */
+function finishedTransfer(note: CoreNotification): string | null {
+	switch (note.key) {
+		case 'received':
+		case 'sent':
+		case 'sendEnded':
+		case 'transferFailed':
+			return note.id
 		default:
 			return null
 	}
@@ -186,9 +199,11 @@ export function createLeaveGuard(
 }
 
 /** The host for the running page. `onFolderUnavailable` hears when a receive
- * saves to Downloads because the remembered folder can't be used. */
+ * saves to Downloads because the remembered folder can't be used; `openLink`
+ * opens a `waft://` link in the page. */
 export async function createBrowserHost(
-	onFolderUnavailable?: (name: string) => void
+	onFolderUnavailable?: (name: string) => void,
+	openLink?: (url: string) => void
 ): Promise<BrowserHost> {
 	const { store: secrets, secrets: loaded } = await secretStore()
 	const shown = new Map<string, Notification>()
@@ -203,27 +218,33 @@ export async function createBrowserHost(
 			})
 		},
 		notify(note) {
-			// An offer, conflict or pair request that ended takes its notice away.
 			const tag = noticeTag(note)
 			if (note.key === 'offerClosed' || note.key === 'pairClosed') {
-				if (tag) shown.get(tag)?.close()
+				shown.get(tag)?.close()
 				return
 			}
-			// The page on screen already shows it; a system notice would repeat it.
-			if (document.visibilityState === 'visible' && document.hasFocus()) return
-			if ('Notification' in window && Notification.permission === 'granted') {
-				const text = notificationText(note)
-				if (!text) return
-				const { title, body } = text
-				const notice = new Notification(title, { body, icon: '/icon-192.png' })
-				// A click brings the tab forward, where the offer's sheet waits.
-				notice.onclick = () => window.focus()
-				if (tag) {
-					shown.set(tag, notice)
-					notice.onclose = () => {
-						if (shown.get(tag) === notice) shown.delete(tag)
-					}
-				}
+			// Refused, or no such API: the page says it all the same.
+			if (!('Notification' in window) || Notification.permission !== 'granted')
+				return
+			const text = notificationText(note)
+			if (!text) return
+			const { title, body } = text
+			let notice: Notification
+			try {
+				// The same tag replaces a notice in place.
+				notice = new Notification(title, { body, icon: '/icon-192.png', tag })
+			} catch {
+				// Chrome on Android has the API but lets only a service worker use it.
+				return
+			}
+			const finished = finishedTransfer(note)
+			notice.onclick = () => {
+				window.focus()
+				if (finished) openLink?.(`waft://history#${finished}`)
+			}
+			shown.set(tag, notice)
+			notice.onclose = () => {
+				if (shown.get(tag) === notice) shown.delete(tag)
 			}
 		},
 		// The core says when any transfer runs: the screen stays on and closing asks first.

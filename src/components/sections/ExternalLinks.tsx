@@ -36,6 +36,9 @@ export function ExternalLinks() {
 			if (url.includes('pair#')) setInvite(url)
 			// The desktop tray's "Holding…" line.
 			else if (url === 'waft://history') navigate('/history')
+			// A finished transfer's notification: its row opens.
+			else if (url.startsWith('waft://history#'))
+				navigate('/history', { state: { row: url.split('#')[1] } })
 			// A request link: send files to whoever made it.
 			// The browser stays on /request (its own route), so a reload isn't the site's home page.
 			else if (url.includes('request#'))

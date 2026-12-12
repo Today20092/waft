@@ -1,9 +1,13 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { ExternalLinks } from './ExternalLinks'
+
+const HistoryProbe = () => (
+	<p>{`History page: ${useLocation().state?.row ?? 'no row'}`}</p>
+)
 
 function mount(launchLink: string | null) {
 	const client = {
@@ -45,13 +49,16 @@ describe('a waft:// link that launched the app', () => {
 					<ExternalLinks />
 					<Routes>
 						<Route path="/" element={null} />
-						<Route path="/history" element={<p>History page</p>} />
+						<Route path="/history" element={<HistoryProbe />} />
 					</Routes>
 				</CoreProvider>
 			</MemoryRouter>
 		)
 		await act(async () => follow?.('waft://history'))
-		expect(screen.getByText('History page')).toBeTruthy()
+		expect(screen.getByText('History page: no row')).toBeTruthy()
+		// A finished transfer's notification names its row.
+		await act(async () => follow?.('waft://history#t1'))
+		expect(screen.getByText('History page: t1')).toBeTruthy()
 	})
 
 	it('asks nothing without a launch link', async () => {

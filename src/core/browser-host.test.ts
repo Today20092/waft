@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import type { Notification as CoreNotification } from './bindings'
 import { createBrowserHost, createLeaveGuard } from './browser-host'
 
 // Every IndexedDB request resolves with its `result` at once.
@@ -11,7 +12,8 @@ afterEach(() => {
 	vi.restoreAllMocks()
 })
 
-test('an offer that closed takes its notice away', async () => {
+/** A host in a page whose browser shows notices with `Notice`. */
+async function hostWith(Notice: unknown, openLink?: (url: string) => void) {
 	// A secret store that already has its key and no secrets.
 	const store = {
 		get: () => ({ result: 'key' }),
@@ -20,33 +22,108 @@ test('an offer that closed takes its notice away', async () => {
 	}
 	const db = { transaction: () => ({ objectStore: () => store }) }
 	vi.stubGlobal('indexedDB', { open: () => ({ result: db }) })
-	const shown: { close: () => void }[] = []
-	vi.stubGlobal(
-		'Notification',
-		class {
-			static permission = 'granted'
-			close = vi.fn()
-			constructor() {
-				shown.push(this)
-			}
-		}
-	)
-	vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+	vi.stubGlobal('Notification', Notice)
+	return createBrowserHost(undefined, openLink)
+}
 
-	const host = await createBrowserHost()
-	host.notify({
+type Shown = {
+	title: string
+	tag: string
+	close: () => void
+	onclick?: () => void
+}
+
+function noticeRecorder() {
+	const shown: Shown[] = []
+	class Notice {
+		static permission = 'granted'
+		tag: string
+		close = vi.fn()
+		constructor(
+			public title: string,
+			options: { tag: string }
+		) {
+			this.tag = options.tag
+			shown.push(this)
+		}
+	}
+	return { shown, Notice }
+}
+
+const content = { kind: 'file', count: 1, size: 1, names: ['a'] } as const
+const offer = (id: string) =>
+	({
 		key: 'incomingOffer',
-		id: 't1',
+		id,
+		question: `q-${id}`,
 		from: { kind: 'contact', name: 'Sam' },
-		content: { kind: 'file', count: 1, size: 1, names: ['a'] },
+		content: { ...content, names: ['a'] },
 		insteadOf: null,
 		dropFolder: null,
-	})
-	expect(shown).toHaveLength(1)
+	}) satisfies CoreNotification
+const received = (id: string, alert: string) =>
+	({
+		key: 'received',
+		id,
+		alert,
+		saved: true,
+		from: { kind: 'contact', name: 'Sam' },
+		content: { ...content, names: ['a'] },
+		alreadyHere: false,
+	}) satisfies CoreNotification
+
+test('an offer that closed takes its own notice away, and no other', async () => {
+	const { shown, Notice } = noticeRecorder()
+	const host = await hostWith(Notice)
+	host.notify(offer('t1'))
+	host.notify(offer('t2'))
+	expect(shown).toHaveLength(2)
 	host.notify({ key: 'offerClosed', id: 'other' })
 	expect(shown[0].close).not.toHaveBeenCalled()
 	host.notify({ key: 'offerClosed', id: 't1' })
 	expect(shown[0].close).toHaveBeenCalledOnce()
+	expect(shown[1].close).not.toHaveBeenCalled()
+})
+
+test('a click brings the page forward at the finished transfer', async () => {
+	const { shown, Notice } = noticeRecorder()
+	const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
+	const openLink = vi.fn()
+	const host = await hostWith(Notice, openLink)
+	host.notify(offer('t1'))
+	shown[0].onclick?.()
+	expect(focus).toHaveBeenCalledOnce()
+	// The offer's sheet waits on whatever screen is open.
+	expect(openLink).not.toHaveBeenCalled()
+	// A batch keeps one notice, and opens its newest row.
+	host.notify(received('t2', 't2'))
+	host.notify(received('t3', 't2'))
+	expect(shown[2].tag).toBe(shown[1].tag)
+	shown[2].onclick?.()
+	expect(openLink).toHaveBeenCalledExactlyOnceWith('waft://history#t3')
+})
+
+test('refused or unusable notifications leave the app running', async () => {
+	class Refused {
+		static permission = 'denied'
+		constructor() {
+			throw new Error('not allowed')
+		}
+	}
+	const refused = await hostWith(Refused)
+	expect(() => refused.notify(offer('t1'))).not.toThrow()
+	// Chrome on Android: allowed, yet the constructor always throws.
+	class Illegal {
+		static permission = 'granted'
+		constructor() {
+			throw new TypeError('Illegal constructor')
+		}
+	}
+	const illegal = await hostWith(Illegal)
+	expect(() => illegal.notify(offer('t1'))).not.toThrow()
+	vi.stubGlobal('Notification', undefined)
+	Reflect.deleteProperty(window, 'Notification')
+	expect(() => illegal.notify(offer('t1'))).not.toThrow()
 })
 
 test('private browsing that blocks IndexedDB still starts, with keys in memory', async () => {

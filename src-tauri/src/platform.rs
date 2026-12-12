@@ -193,6 +193,11 @@ impl Platform for AppPlatform {
         self.notifier.show(notification);
     }
 
+    /// The notification plugin can't take a shown one away there.
+    fn can_close_notifications(&self) -> bool {
+        !cfg!(any(windows, target_os = "macos"))
+    }
+
     fn keep_alive(&self, active: bool) {
         self.background.set_transfer(active);
         // Not on the core's task, which holds its transfers' lock: the plugin

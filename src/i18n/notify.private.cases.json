@@ -1,0 +1,169 @@
+[
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "contact",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"A contact wants to send you 2 photos",
+		"2.0 KB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "stranger",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			},
+			"insteadOf": null,
+			"dropFolder": null
+		},
+		"Someone not in your contacts wants to send you 2 photos",
+		"2.0 KB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "myDevice",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			},
+			"insteadOf": "",
+			"dropFolder": null
+		},
+		"A send for another of your devices is waiting. Take it here instead?",
+		"2 photos from one of your devices · 2.0 KB"
+	],
+	[
+		{
+			"key": "incomingOffer",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "contact",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			},
+			"insteadOf": null,
+			"dropFolder": ""
+		},
+		"A contact wants to keep sending you files",
+		"2 photos from a folder of theirs. Open Waft to choose: accepting lets its later files arrive without asking."
+	],
+	[
+		{
+			"key": "receiveConflict",
+			"id": "t",
+			"question": "q",
+			"from": {
+				"kind": "contact",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			},
+			"names": ["", ""]
+		},
+		"A contact is sending you 2 photos, and some names are already taken",
+		"The receive waits until you choose."
+	],
+	[
+		{
+			"key": "pairRequest",
+			"id": "p",
+			"name": ""
+		},
+		"Pair request",
+		"A device wants to pair with this device"
+	],
+	[
+		{
+			"key": "received",
+			"id": "t",
+			"alert": "t",
+			"saved": true,
+			"from": {
+				"kind": "myDevice",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			},
+			"alreadyHere": false
+		},
+		"2 photos received from one of your devices",
+		"2.0 KB"
+	],
+	[
+		{
+			"key": "sent",
+			"id": "t",
+			"alert": "t",
+			"to": {
+				"kind": "contact",
+				"name": ""
+			},
+			"content": {
+				"kind": "photo",
+				"count": 2,
+				"size": 2048,
+				"names": []
+			}
+		},
+		"2 photos sent to a contact",
+		"2.0 KB"
+	],
+	[
+		{
+			"key": "transferFailed",
+			"id": "t",
+			"error": null,
+			"peer": {
+				"kind": "contact",
+				"name": ""
+			},
+			"resend": true
+		},
+		"Transfer to a contact failed",
+		"Open Waft to see why."
+	]
+]

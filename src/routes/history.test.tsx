@@ -63,7 +63,11 @@ function SendProbe() {
 	return <output>{JSON.stringify(useLocation().state)}</output>
 }
 
-async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
+async function showing(
+	rows: HistoryEntry[],
+	shell: Partial<WaftClient> = {},
+	state?: unknown
+) {
 	const client = {
 		onEvent: () => () => {},
 		onExternalItems: () => () => {},
@@ -78,7 +82,7 @@ async function showing(rows: HistoryEntry[], shell: Partial<WaftClient> = {}) {
 		...shell,
 	} as unknown as WaftClient
 	render(
-		<MemoryRouter initialEntries={['/history']}>
+		<MemoryRouter initialEntries={[{ pathname: '/history', state }]}>
 			<CoreProvider client={client}>
 				<TransfersProvider>
 					<SenderProvider>
@@ -99,6 +103,14 @@ const status = (title: string) =>
 
 describe('History rows', () => {
 	afterEach(cleanup)
+
+	it('opens the row a notification was about', async () => {
+		const rows = ['one', 'two'].map((id) => row(id, { kind: 'completed' }))
+		await showing(rows, {}, { row: 'two' })
+		const sheet = screen.getByRole('dialog')
+		expect(sheet.textContent).toContain('two.txt')
+		expect(sheet.textContent).not.toContain('one.txt')
+	})
 
 	it('reads how each send ended from its typed outcome', async () => {
 		await showing([

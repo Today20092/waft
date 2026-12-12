@@ -284,6 +284,30 @@ pub enum TransferOutcome {
     },
 }
 
+/// One asking of one question, made up here and never sent: a notification's
+/// button answers only the question it was shown for, so a late tap can't
+/// answer the transfer's next one, nor one asked after a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct QuestionId(pub String);
+
+impl QuestionId {
+    fn random() -> Self {
+        Self(TransferId::random().0)
+    }
+}
+
+/// A notification button's answer (`Core::answer_question`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionAnswer {
+    Accept,
+    Decline,
+    /// Takes back a decline in its undo window.
+    Undo,
+    KeepBoth,
+    Replace,
+}
+
 /// A device wants to send; answer with `respond_to_offer`. The transfer has
 /// already emitted `Started`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -307,6 +331,9 @@ pub struct IncomingOffer {
     /// (`Core::undo_decline` takes it back until then).
     #[serde(default)]
     pub declined: bool,
+    /// For this device's notifications; the UI answers by transfer.
+    #[serde(skip)]
+    pub question: QuestionId,
 }
 
 /// The sender as shown to the person asked. A contact is shown by the name and
@@ -325,6 +352,9 @@ pub struct OfferSender {
 pub struct ReceiveConflict {
     pub transfer: TransferId,
     pub names: Vec<String>,
+    /// For this device's notifications; the UI answers by transfer.
+    #[serde(skip)]
+    pub question: QuestionId,
 }
 
 /// Name and size of one item, as shown in progress and History.
@@ -387,6 +417,8 @@ struct Running {
     cancel: watch::Sender<bool>,
     /// Device ids, as recipients name them.
     peers: Vec<String>,
+    /// The last question asked; what it waits on is below.
+    question: QuestionId,
     answer: Option<oneshot::Sender<Option<ReceiveSink>>>,
     /// Set while a decline waits out its undo window.
     undo: Option<oneshot::Sender<()>>,
@@ -404,6 +436,9 @@ pub(crate) struct Transfers {
     /// Held offers their holder withdrew, whether another delivered the send,
     /// and when; kept for [`WITHDRAWN_KEEP`].
     withdrawn: Mutex<HashMap<TransferId, (bool, n0_future::time::Instant)>>,
+    /// Sends the Outbox started: one that fails is tried again by itself, so
+    /// nobody is alerted.
+    pub(crate) retried: Mutex<HashSet<TransferId>>,
     /// What the UI shows of running and recently finished transfers.
     statuses: Mutex<Vec<TransferStatus>>,
     /// Which items of those transfers are folders, by name; those without any
@@ -509,6 +544,7 @@ impl Transfers {
             running: Mutex::new(HashMap::new()),
             outbox_awake: Default::default(),
             withdrawn: Mutex::default(),
+            retried: Mutex::default(),
             statuses: Mutex::new(Vec::new()),
             folders: Mutex::default(),
             checking: Mutex::new(HashMap::new()),
@@ -626,6 +662,7 @@ impl Transfers {
             Running {
                 cancel,
                 peers,
+                question: QuestionId::default(),
                 answer: None,
                 undo: None,
                 conflict: None,
@@ -681,6 +718,33 @@ impl Transfers {
             .ok_or_else(|| CoreError::not_found("conflict"))?;
         let _ = waiting.send(replace);
         Ok(())
+    }
+
+    /// Answers `question` from its notification, if `id` still waits on that
+    /// very question and the answer fits how it stands now.
+    pub(crate) fn answer_question(
+        &self,
+        id: &TransferId,
+        question: &QuestionId,
+        answer: QuestionAnswer,
+    ) -> Result<()> {
+        use QuestionAnswer::*;
+        let mut running = lock(&self.running);
+        let asked = running.get_mut(id).filter(|r| r.question == *question);
+        let answered = asked.and_then(|r| match answer {
+            // Declined already: only Undo fits.
+            Accept | Decline if r.undo.is_some() => None,
+            Accept | Decline => {
+                let accept = answer == Accept;
+                (r.answer.take()).map(|a| a.send(accept.then(default_sink)).is_ok())
+            }
+            Undo => r.undo.take().map(|u| u.send(()).is_ok()),
+            KeepBoth | Replace => (r.conflict.take()).map(|c| c.send(answer == Replace).is_ok()),
+        });
+        match answered {
+            Some(true) => Ok(()),
+            _ => Err(CoreError::not_found("question")),
+        }
     }
 
     /// Accepts (into the default place) or declines a pending incoming offer.
@@ -753,9 +817,14 @@ impl Transfers {
         })
     }
 
-    fn wait_answer(&self, id: &TransferId) -> oneshot::Receiver<Option<ReceiveSink>> {
+    fn wait_answer(
+        &self,
+        id: &TransferId,
+        question: &QuestionId,
+    ) -> oneshot::Receiver<Option<ReceiveSink>> {
         let (tx, rx) = oneshot::channel();
         if let Some(r) = lock(&self.running).get_mut(id) {
+            r.question = question.clone();
             r.answer = Some(tx);
         }
         rx
@@ -769,9 +838,10 @@ impl Transfers {
         rx
     }
 
-    fn wait_conflict(&self, id: &TransferId) -> oneshot::Receiver<bool> {
+    fn wait_conflict(&self, id: &TransferId, question: &QuestionId) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
         if let Some(r) = lock(&self.running).get_mut(id) {
+            r.question = question.clone();
             r.conflict = Some(tx);
         }
         rx
@@ -954,6 +1024,7 @@ impl Transfers {
                     instead_of,
                     drop_folder,
                     declined: false,
+                    question: QuestionId::random(),
                 };
                 self.ask(offer, slot, gone, &mut cancel).await
             }
@@ -983,7 +1054,7 @@ impl Transfers {
         gone: impl Future,
         cancel: &mut watch::Receiver<bool>,
     ) -> std::result::Result<ReceiveSink, bool> {
-        let mut answer = self.wait_answer(&offer.id);
+        let mut answer = self.wait_answer(&offer.id, &offer.question);
         // Now counted as waiting for an answer.
         drop(slot);
         let id = offer.id.clone();
@@ -1016,8 +1087,9 @@ impl Transfers {
             }
             // Declined: the sender keeps waiting until the window ends. Accept
             // or Decline again inside it answer at once.
-            answer = self.wait_answer(&id);
+            // Undo first: a second tap on Decline must find the offer declined.
             let undo = self.wait_undo(&id);
+            answer = self.wait_answer(&id, &offer.question);
             show(true);
             tokio::select! {
                 a = &mut answer => break a.map_err(|_| false).and_then(|a| a.ok_or(true)),
@@ -1194,6 +1266,9 @@ impl Inner {
         let peers = self.peers_of(&to)?;
         let id = TransferId::random();
         let cancel = self.transfers.begin(&id, peers)?;
+        if unreachable == IfUnreachable::Retry {
+            lock(&self.transfers.retried).insert(id.clone());
+        }
         self.history.remember_sources(&id, items.clone());
         self.remember_peer_name(&id, &to);
         (self.transfers).remember_folders(&id, content.folders.clone());
@@ -2570,11 +2645,12 @@ impl Inner {
         taken: Vec<String>,
         mut cancel: watch::Receiver<bool>,
     ) -> Ended<bool> {
-        let answer = self.transfers.wait_conflict(id);
         let conflict = ReceiveConflict {
             transfer: id.clone(),
             names: taken,
+            question: QuestionId::random(),
         };
+        let answer = self.transfers.wait_conflict(id, &conflict.question);
         self.events.questions_change(|q| q.conflicts.push(conflict));
         let replace = tokio::select! {
             // Dropped unanswered: the transfer stopped.
