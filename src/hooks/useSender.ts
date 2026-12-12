@@ -339,6 +339,8 @@ export function useSender(onExternal?: () => void) {
 		sendAgain,
 		shareLink,
 		shareCode,
+		/** Stops the link share but keeps it, so its result still shows. */
+		endLink: () => cancel(link ? [link] : []),
 		/** Stops the link and code shares. */
 		stopLink: async () => {
 			stops.current++

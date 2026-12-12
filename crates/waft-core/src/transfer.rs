@@ -2987,7 +2987,7 @@ struct Landing<'a> {
 
 /// What a link share's recipient reports when its time limit ends it.
 fn link_expired() -> CoreError {
-    CoreError::invalid("the link expired")
+    CoreError::LinkExpired
 }
 
 fn not_a_link() -> CoreError {

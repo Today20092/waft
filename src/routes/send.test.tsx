@@ -939,6 +939,111 @@ describe('a Wormhole code share', () => {
 	})
 })
 
+describe('a link share', () => {
+	afterEach(() => {
+		cleanup()
+		vi.restoreAllMocks()
+	})
+
+	async function sharing() {
+		const listeners = new Set<(event: CoreEvent) => void>()
+		const cancelTransfer = vi.fn(async (_id: string) => null)
+		let sends = 0
+		const client = {
+			onEvent: (listener: (event: CoreEvent) => void) => {
+				listeners.add(listener)
+				return () => listeners.delete(listener)
+			},
+			onExternalItems: () => () => {},
+			listTransfers: async () => [],
+			takeExternalItems: async () => [
+				{
+					items: [
+						{ name: 'a.txt', size: 1, source: { kind: 'path', path: 'a.txt' } },
+					],
+					to: null,
+				},
+			],
+			listContacts: async () => [],
+			listNearby: async () => [],
+			listOutbox: async () => [],
+			send: async () => ({ transfer: `link${++sends}`, queued: [] }),
+			cancelTransfer,
+			firewallBlocksWaft: async () => 'no' as const,
+		} as unknown as WaftClient
+		render(
+			<MemoryRouter>
+				<CoreProvider client={client}>
+					<TransfersProvider>
+						<SenderProvider>
+							<SendPage />
+						</SenderProvider>
+					</TransfersProvider>
+				</CoreProvider>
+			</MemoryRouter>
+		)
+		await act(async () => {})
+		fireEvent.click(screen.getByRole('button', { name: 'Share a link' }))
+		await act(async () => {})
+		const publish = (change: Partial<TransferStatus>) =>
+			act(() => {
+				const status: TransferStatus = {
+					id: 'link1',
+					direction: 'send',
+					items: [{ name: 'a.txt', size: 1 }],
+					recipients: [{ kind: 'link' }],
+					done: 0,
+					total: 1,
+					states: {},
+					results: { link: { delivery: 'pending', items: null } },
+					progress: {},
+					routes: {},
+					route: null,
+					link: 'https://usewaft.app/receive#x',
+					linkExpiresAtMs: Date.now() + 60_000,
+					wormholeCode: null,
+					outcome: null,
+					...change,
+				}
+				for (const listener of listeners)
+					listener({ kind: 'transfers', data: [status] })
+			})
+		return { publish, cancelTransfer, sent: () => sends }
+	}
+	const served = { link: { delivery: 'served' as const, items: null } }
+
+	it('says served with no progress, keeps the link, and the result after stopping', async () => {
+		const { publish, cancelTransfer } = await sharing()
+		publish({ states: { link: { kind: 'transferring' } } })
+		expect(screen.queryByText('Download served')).toBeNull()
+
+		publish({ results: served })
+		expect(screen.getByText('Download served')).toBeTruthy()
+		expect(screen.getByText('https://usewaft.app/receive#x')).toBeTruthy()
+
+		fireEvent.click(screen.getByRole('button', { name: 'Stop sharing' }))
+		await act(async () => {})
+		expect(cancelTransfer).toHaveBeenCalledWith('link1')
+		publish({ results: served, outcome: { kind: 'completed' } })
+		expect(screen.getByText('Download served')).toBeTruthy()
+		expect(screen.queryByText('https://usewaft.app/receive#x')).toBeNull()
+		expect(screen.getByRole('button', { name: 'Send more' })).toBeTruthy()
+	})
+
+	it('offers a new link when nobody used it in time', async () => {
+		const { publish, sent } = await sharing()
+		publish({
+			results: { link: { delivery: 'expired', items: null } },
+			outcome: { kind: 'expired' },
+		})
+		expect(screen.getByText('This link has expired')).toBeTruthy()
+		expect(screen.queryByText('Download served')).toBeNull()
+		fireEvent.click(screen.getByRole('button', { name: 'Create new link' }))
+		await act(async () => {})
+		expect(sent()).toBe(2)
+	})
+})
+
 describe('changing what to send', () => {
 	afterEach(() => {
 		cleanup()
