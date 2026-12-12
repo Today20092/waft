@@ -203,6 +203,9 @@ impl Inner {
             }
             other => return Err(receiver_stopped(other).into()),
         }
+        if self.only_receives(&ContactId(peer.to_string())) {
+            report.report(Step::ReceivedOnly);
+        }
         report.report(Step::Transferring);
         let _route = self.follow_route(conn.into(), report.clone());
         let mut wait = ANSWER_WAIT;

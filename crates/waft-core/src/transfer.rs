@@ -801,6 +801,10 @@ impl Transfers {
         // Folded and sent under one lock, so snapshots can't go out of order.
         let mut statuses = lock(&self.statuses);
         status::apply(&mut statuses, &event);
+        if let Some(status) = statuses.iter_mut().find(|t| t.id == event.id) {
+            self.history
+                .claim_received_only(&event.id, &mut status.results);
+        }
         // Its History row knows whose word an end is: the screen claims no more.
         if let TransferChange::Finished { .. } = &event.change
             && let Some(row) = self.history.get(&event.id)
@@ -1058,6 +1062,7 @@ impl Transfers {
             #[cfg(not(target_family = "wasm"))]
             Step::WormholeCode(code) => self.change(id, TransferChange::WormholeCodeReady { code }),
             Step::Saved(saved) => self.history.remember_saved(id, saved),
+            Step::ReceivedOnly => self.history.mark_received_only(id, recipient),
             Step::Taken { by, name } => {
                 (self.history).taken(id, recipient, Recipient::Contact { id: by }, name)
             }
@@ -1959,6 +1964,14 @@ impl Inner {
             .await;
     }
 
+    /// Whether `contact` is a browser: its "done", or its receipt, says it
+    /// has the files, and maybe only that it asked for a download (#586).
+    /// shortcut: one that wrote to a chosen folder reads the same, until the
+    /// last reply can carry that (#589).
+    pub(crate) fn only_receives(&self, contact: &ContactId) -> bool {
+        (self.contacts.get(contact)).is_some_and(|c| c.device_kind == crate::DeviceKind::Browser)
+    }
+
     /// This device's receipt for the held send at `root` (#321).
     fn held_receipt(&self, root: &str, for_device: &str) -> Option<wire::Receipt> {
         let me = self.node.endpoint.secret_key();
@@ -2036,6 +2049,9 @@ impl Inner {
         self.transfers.remember_folders(&id, folders);
         self.history.remember_sources(&id, items);
         self.remember_peer_name(&id, std::slice::from_ref(&to));
+        if matches!(&to, Recipient::Contact { id } if self.only_receives(id)) {
+            self.history.mark_received_only(&id, to.clone());
+        }
         self.transfers.change(
             &id,
             TransferChange::Started {
@@ -2331,12 +2347,17 @@ impl Inner {
                             if here.iter().all(Option::is_some) {
                                 self.history.mark_already_here(id);
                             }
+                            let landed = out.landed(id).await;
+                            if landed.is_none() && matches!(fetch.sink, ReceiveSink::Browser) {
+                                report.report(Step::ReceivedOnly);
+                            }
                             // One file: reveal the file itself; several: their folder.
-                            match (closed.as_slice(), here.as_slice()) {
+                            let at = match (closed.as_slice(), here.as_slice()) {
                                 (_, [Some(at)]) => Some(at.clone()),
                                 ([one], _) if files.len() == 1 => one.clone(),
                                 _ => folder,
-                            }
+                            };
+                            at.or(landed)
                         }
                         None => {
                             // A small receive isn't worth resuming: the listing's temp

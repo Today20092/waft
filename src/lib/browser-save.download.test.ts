@@ -35,7 +35,7 @@ afterEach(() => {
 	Reflect.deleteProperty(navigator, 'storage')
 })
 
-async function receive(files: Record<string, string>) {
+async function receive(files: Record<string, string>, id = 't1') {
 	const save = await import('./browser-save')
 	const sink = await save.createBrowserSink(
 		undefined,
@@ -47,37 +47,111 @@ async function receive(files: Record<string, string>) {
 		await sink.close()
 	}
 	await sink.finish()
+	expect(sink.landed(id), 'a requested download proves no save').toBeUndefined()
 	return save
 }
+const revoked = () => vi.mocked(URL.revokeObjectURL).mock.calls.flat()
 
-test('a finished download stays saveable instead of being revoked at once', async () => {
-	const save = await receive({ 'a.txt': 'hello' })
-	expect(clicks).toEqual([{ href: 'blob:1', download: 'a.txt' }])
-	// The old code revoked on the next task.
-	await new Promise((resolve) => setTimeout(resolve, 10))
-	expect(URL.revokeObjectURL).not.toHaveBeenCalled()
-	expect(await read(made[0])).toBe('hello')
+test('Save again gives each receive its own file, also after a later one', async () => {
+	const save = await receive({ 'a.txt': 'one' }, 'A')
+	await receive({ 'a.txt': 'two', 'c.txt': 'three' }, 'B')
+	save.saveAgain('A')
+	save.saveAgain('B')
+	expect(clicks).toEqual([
+		{ href: 'blob:1', download: 'a.txt' },
+		{ href: 'blob:2', download: 'Waft files.zip' },
+		{ href: 'blob:1', download: 'a.txt' },
+		{ href: 'blob:2', download: 'Waft files.zip' },
+	])
+	expect(await read(made[0])).toBe('one')
+	expect(await read(made[1])).toContain('two')
 
-	// The browser blocked it, or the person lost it: once more, no new receive.
-	expect(save.canSaveAgain()).toBe(true)
-	save.saveAgain()
-	expect(clicks).toHaveLength(2)
-	expect(clicks[1]?.href).toBe('blob:1')
-
-	save.forgetDownload()
-	expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
-	expect(save.canSaveAgain()).toBe(false)
+	// Done with A: B can still be saved.
+	save.forgetDownload('A')
+	save.saveAgain('A')
+	expect(clicks).toHaveLength(4)
+	save.saveAgain('B')
+	expect(clicks.at(-1)?.href).toBe('blob:2')
 })
 
-test('the next download lets the previous one go', async () => {
-	const save = await receive({ 'a.txt': 'one' })
-	const sink = await save.createBrowserSink(undefined, 1)
-	await sink.open('b.txt')
-	await sink.write(bytes('two'))
-	await sink.close()
-	await sink.finish()
-	expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
-	expect(clicks.at(-1)).toEqual({ href: 'blob:2', download: 'b.txt' })
+test('a dismissed download is not cut short, and goes soon after', async () => {
+	vi.useFakeTimers()
+	const save = await receive({ 'a.txt': 'hello' })
+	const heard = vi.fn()
+	save.onKeptDownloads(heard)
+	save.forgetDownload('t1')
+	expect(heard).toHaveBeenCalledOnce()
+	expect(save.keptUntil('t1')).toBeUndefined()
+	vi.advanceTimersByTime(59_000)
+	expect(revoked()).toEqual([])
+	vi.advanceTimersByTime(2_000)
+	expect(revoked()).toEqual(['blob:1'])
+})
+
+test('a download is kept half an hour after it was last asked for', async () => {
+	vi.useFakeTimers()
+	const save = await receive({ 'a.txt': 'hello' })
+	vi.advanceTimersByTime(29 * 60_000)
+	save.saveAgain('t1')
+	vi.advanceTimersByTime(29 * 60_000)
+	expect(save.keptUntil('t1')).toBe(Date.now() + 60_000)
+	vi.advanceTimersByTime(61_000)
+	expect(save.keptUntil('t1')).toBeUndefined()
+	expect(revoked()).toEqual(['blob:1'])
+})
+
+test('only the newest five are kept', async () => {
+	const save = await receive({ 'a.txt': '1' }, '1')
+	for (const id of ['2', '3', '4', '5', '6']) await receive({ 'a.txt': id }, id)
+	const kept = ['1', '2', '6'].map((id) => save.keptUntil(id) !== undefined)
+	expect(kept).toEqual([false, true, true])
+})
+
+test('closing the page lets everything go at once', async () => {
+	const save = await receive({ 'a.txt': '1' }, 'A')
+	await receive({ 'b.txt': '2' }, 'B')
+	save.forgetDownload('A')
+	window.dispatchEvent(new Event('pagehide'))
+	expect(save.keptUntil('B')).toBeUndefined()
+	expect(revoked()).toEqual(expect.arrayContaining(['blob:1', 'blob:2']))
+})
+
+test('the file picked in the save window counts as saved only once it closes', async () => {
+	let close = async () => {}
+	const picker = vi.fn(async () => ({
+		name: 'mine.txt',
+		createWritable: async () => ({
+			write: async () => {},
+			close: () => close(),
+			abort: async () => {},
+		}),
+	}))
+	vi.stubGlobal('showSaveFilePicker', picker)
+	Object.defineProperty(navigator, 'userActivation', {
+		value: { isActive: true },
+		configurable: true,
+	})
+	try {
+		const save = await import('./browser-save')
+		const sink = await save.createBrowserSink(undefined, 1)
+		await sink.open('a.txt')
+		await sink.close()
+		await sink.finish()
+		expect(sink.landed('t1')).toBe('mine.txt')
+		expect(save.keptUntil('t1')).toBeUndefined()
+		expect(clicks).toEqual([])
+
+		close = () => Promise.reject(new DOMException('', 'QuotaExceededError'))
+		const full = await save.createBrowserSink(undefined, 1)
+		await full.open('a.txt')
+		await expect(full.close()).rejects.toThrow(/out of space/)
+
+		picker.mockRejectedValueOnce(new DOMException('', 'AbortError'))
+		const cancelled = await save.createBrowserSink(undefined, 1)
+		await expect(cancelled.open('a.txt')).rejects.toThrow(/window was closed/)
+	} finally {
+		Reflect.deleteProperty(navigator, 'userActivation')
+	}
 })
 
 test('many chunks in memory make one flat Blob with every byte', async () => {
@@ -132,7 +206,9 @@ test('with OPFS, chunks go to a temporary file, deleted once the download is let
 	const save = await receive({ 'a.txt': 'from disk' })
 	expect(entries.size).toBe(1)
 	expect(await read(made[0])).toBe('from disk')
-	save.forgetDownload()
+	save.forgetDownload('t1')
+	expect(entries.size, 'the browser may still read it').toBe(1)
+	window.dispatchEvent(new Event('pagehide'))
 	await vi.waitFor(() => expect(entries.size).toBe(0))
 })
 
@@ -155,4 +231,21 @@ test('startup clears temporary files a closed tab left behind', async () => {
 	const save = await import('./browser-save')
 	await save.clearStaleTempFiles()
 	expect(entries.has('old')).toBe(false)
+})
+
+test("another open tab's temporary files stay", async () => {
+	const entries = fakeOpfs()
+	entries.set('waft-other.1', [bytes('theirs')])
+	entries.set('waft-closed.1', [bytes('stale')])
+	Object.defineProperty(navigator, 'locks', {
+		value: { query: async () => ({ held: [{ name: 'waft-other' }] }) },
+		configurable: true,
+	})
+	try {
+		const save = await import('./browser-save')
+		await save.clearStaleTempFiles()
+		expect([...entries.keys()]).toEqual(['waft-other.1'])
+	} finally {
+		Reflect.deleteProperty(navigator, 'locks')
+	}
 })

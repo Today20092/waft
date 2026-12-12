@@ -36,11 +36,11 @@ import {
 	useSettings,
 	useTransfers,
 } from '@/core'
+import { useKeptDownload } from '@/hooks/useKeptDownload'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import {
 	CAN_PICK_FOLDER,
-	canSaveAgain,
 	chooseSaveFolder,
 	forgetDownload,
 	forgetSaveFolder,
@@ -109,7 +109,9 @@ export function ReceivePage() {
 	}, [])
 	const transfer = id ? transfers[id] : undefined
 	const { data: history } = useHistory()
-	const savedTo = history?.find((record) => record.id === id)?.savedTo
+	const record = history?.find((record) => record.id === id)
+	const savedTo = record?.savedTo
+	const keptUntil = useKeptDownload(id)
 	// A link names no device, so there is no sender to show here; offers from a
 	// contact or a Nearby device show who sent them in the accept sheet.
 	const sender: Contact = { name: t('receiveScreen.sender') }
@@ -173,7 +175,7 @@ export function ReceivePage() {
 		setTicket('')
 		setOpened(undefined)
 		// Done with it: the download's copy in the browser can go.
-		if (IS_WEB) forgetDownload()
+		if (IS_WEB && id) forgetDownload(id)
 	}
 	// Same link again: nobody has to find and open it a second time.
 	const retry = () => {
@@ -439,8 +441,8 @@ export function ReceivePage() {
 							</Button>
 						)}
 						{/* A browser may block a download that starts long after the tap (#482). */}
-						{IS_WEB && !stopped && canSaveAgain() && (
-							<Button size="lg" onClick={saveAgain}>
+						{IS_WEB && keptUntil && (
+							<Button size="lg" onClick={() => saveAgain(id)}>
 								{t('receiveScreen.saveAgain')}
 							</Button>
 						)}
@@ -472,6 +474,20 @@ export function ReceivePage() {
 				<p className="text-center text-sm">
 					{itemsTitle(transfer.items)} · {formatFileSize(transfer.total)}
 				</p>
+				{IS_WEB && !stopped && (keptUntil || record) && (
+					<div className="mx-auto flex max-w-sm flex-col gap-2 text-center text-muted-foreground text-sm">
+						{savedTo ? (
+							<p>{t('receiveScreen.savedTo', { name: savedTo })}</p>
+						) : keptUntil ? (
+							<>
+								<p>{t('receiveScreen.downloadRequested')}</p>
+								<p>{t('receiveScreen.keptUntil', { time: keptUntil })}</p>
+							</>
+						) : (
+							<p>{t('receiveScreen.notKept')}</p>
+						)}
+					</div>
+				)}
 				{failed && (
 					<>
 						<StatusNotice tone="error" title={describeError(failed)} />

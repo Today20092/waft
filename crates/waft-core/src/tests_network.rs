@@ -92,6 +92,10 @@ struct Sunk {
     aborted: bool,
     finished: bool,
     taken: Vec<String>,
+    /// The folder the page saved into; `None` for a download it asked for.
+    folder: Option<String>,
+    /// The browser refuses to finish a file.
+    refuses: bool,
 }
 
 struct TestSink(Arc<Mutex<Sunk>>);
@@ -120,7 +124,11 @@ impl FileSink for TestSink {
     }
 
     fn close(&self) -> BoxFuture<Result<Option<String>>> {
-        self.0.lock().unwrap().open = None;
+        let mut sunk = self.0.lock().unwrap();
+        if sunk.refuses {
+            return Box::pin(async { Err(CoreError::storage("refused")) });
+        }
+        sunk.open = None;
         Box::pin(async { Ok(None) })
     }
 
@@ -136,6 +144,11 @@ impl FileSink for TestSink {
     fn finish(&self) -> BoxFuture<Result<()>> {
         self.0.lock().unwrap().finished = true;
         Box::pin(async { Ok(()) })
+    }
+
+    fn landed(&self, _id: &TransferId) -> BoxFuture<Option<String>> {
+        let folder = self.0.lock().unwrap().folder.clone();
+        Box::pin(async { folder })
     }
 }
 
@@ -950,6 +963,51 @@ fn row_of(core: &Core, id: &TransferId) -> crate::HistoryEntry {
 fn got_of(core: &Core, id: &TransferId, to: &ContactId) -> Delivery {
     let key = crate::transfer::recipient_key(&Recipient::Contact { id: to.clone() });
     row_of(core, id).results[&key].delivery
+}
+
+/// A browser that only asked for a download never reads as a confirmed save,
+/// on either device, and a refused write is no arrival at all (#586).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_download_is_received_not_saved() {
+    let (mut a, mut b) = paired_as(DeviceKind::Browser).await;
+    let to_b = Recipient::Contact { id: b.id() };
+    let rounds = [
+        (None, false, Delivery::Received, Delivery::Received),
+        // Saved into the page's folder: only the browser itself knows yet.
+        (
+            Some("Photos"),
+            false,
+            Delivery::Delivered,
+            Delivery::Received,
+        ),
+        (None, true, Delivery::Failed, Delivery::Failed),
+    ];
+    for (n, (folder, refuses, here, there)) in rounds.into_iter().enumerate() {
+        {
+            let mut sunk = b.platform.sunk.lock().unwrap();
+            sunk.folder = folder.map(Into::into);
+            sunk.refuses = refuses;
+        }
+        // Two files: nothing but the sink can say where they went.
+        let files = ["x", "y"].map(|f| a.file(&format!("{f}{n}.txt"), f.as_bytes()));
+        let sent = (a.core.send(files.to_vec(), vec![to_b.clone()]).await)
+            .unwrap()
+            .transfer
+            .unwrap();
+        let offer = b.offered().await;
+        (b.core.inner.transfers)
+            .respond_into(&offer.id, ReceiveSink::Browser)
+            .unwrap();
+        b.finished(&offer.id).await;
+        a.finished(&sent).await;
+
+        assert_eq!(got_of(&b.core, &offer.id, &a.id()), here, "round {n}");
+        assert_eq!(row_of(&b.core, &offer.id).saved_to.as_deref(), folder);
+        assert_eq!(got_of(&a.core, &sent, &b.id()), there, "round {n}");
+    }
+    for device in [a, b] {
+        device.core.shutdown().await;
+    }
 }
 
 /// One send to three: B takes it, C says no, D is offline. Nothing calls that
@@ -7572,6 +7630,28 @@ async fn an_older_recipients_held_send_closes_on_the_holders_word_marked_unverif
 /// arriving later, makes the row say delivered (#443).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_older_holders_word_closes_a_held_send_until_the_recipients_receipt_verifies_it() {
+    older_holders_word_then_receipt(DeviceKind::Computer, Delivery::Delivered).await;
+}
+
+/// A browser signs the same receipt after only asking for a download (#586).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browsers_receipt_never_says_saved() {
+    older_holders_word_then_receipt(DeviceKind::Browser, Delivery::Received).await;
+
+    // The same when its receipt is the first word of the held send's end.
+    let (a, b) = paired_as(DeviceKind::Browser).await;
+    let to = Recipient::Contact { id: b.id() };
+    let end = TransferOutcome::Completed;
+    let file = vec![a.file("held.txt", b"held")];
+    (a.core.inner).record_held_end(OutboxId("e".into()), file, to, true, end);
+    let got = got_of(&a.core, &TransferId("e".into()), &b.id());
+    assert_eq!(got, Delivery::Received);
+    for d in [a, b] {
+        d.core.shutdown().await;
+    }
+}
+
+async fn older_holders_word_then_receipt(kind: DeviceKind, proven: Delivery) {
     let (mut a, h) = paired().await;
     (h.core.inner.older).store(true, std::sync::atomic::Ordering::SeqCst);
     holds(&h, true, false);
@@ -7579,7 +7659,7 @@ async fn an_older_holders_word_closes_a_held_send_until_the_recipients_receipt_v
     let h_id = h.id();
     a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds && !c.receipts))
         .await;
-    let mut r = Device::start("Romeo").await;
+    let mut r = Device::start_as("Romeo", kind).await;
     pair(&mut a, &r).await;
     let (a_id, r_id) = (a.id(), r.id());
     a.until(|core| contact_of(core, &r_id).is_some_and(|c| c.online && c.receipts))
@@ -7602,6 +7682,8 @@ async fn an_older_holders_word_closes_a_held_send_until_the_recipients_receipt_v
     mute.store(false, std::sync::atomic::Ordering::SeqCst);
     r.core.inner.held.wake.notify_one();
     a.until(|core| !core.history()[0].unverified).await;
+    let got = got_of(&a.core, &a.core.history()[0].id, &r_id);
+    assert_eq!(got, proven);
     // The Send screen, still open on it, says the same.
     let id = a.core.history()[0].id.clone();
     let shown = |core: &Core| {

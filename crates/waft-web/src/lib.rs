@@ -226,21 +226,34 @@ impl FileSink for BrowserSink {
 
     fn open(&self, path: String) -> BoxFuture<waft_core::Result<()>> {
         let sink = self.js();
-        Box::pin(async move { call_js(&sink, "open", &[path.into()]).await.map(|_| ()) })
+        Box::pin(async move {
+            call_js(&sink, "open", &[path.into()])
+                .await
+                .map(|_| ())
+                .map_err(unsaved)
+        })
     }
 
     fn write_chunk(&self, data: Vec<u8>) -> BoxFuture<waft_core::Result<()>> {
         let sink = self.js();
         Box::pin(async move {
             let bytes = js_sys::Uint8Array::from(data.as_slice());
-            call_js(&sink, "write", &[bytes.into()]).await.map(|_| ())
+            call_js(&sink, "write", &[bytes.into()])
+                .await
+                .map(|_| ())
+                .map_err(unsaved)
         })
     }
 
     fn close(&self) -> BoxFuture<waft_core::Result<Option<String>>> {
         let sink = self.js();
-        // The page has nothing to show a file by.
-        Box::pin(async move { call_js(&sink, "close", &[]).await.map(|_| None) })
+        // `landed` says where the whole receive went.
+        Box::pin(async move {
+            call_js(&sink, "close", &[])
+                .await
+                .map(|_| None)
+                .map_err(unsaved)
+        })
     }
 
     fn abort(&self) -> BoxFuture<waft_core::Result<()>> {
@@ -250,7 +263,25 @@ impl FileSink for BrowserSink {
 
     fn finish(&self) -> BoxFuture<waft_core::Result<()>> {
         let sink = self.js();
-        Box::pin(async move { call_js(&sink, "finish", &[]).await.map(|_| ()) })
+        Box::pin(async move {
+            call_js(&sink, "finish", &[])
+                .await
+                .map(|_| ())
+                .map_err(unsaved)
+        })
+    }
+
+    fn landed(&self, id: &TransferId) -> BoxFuture<Option<String>> {
+        let (sink, id) = (self.js(), JsValue::from_str(&id.0));
+        Box::pin(async move { call_js(&sink, "landed", &[id]).await.ok()?.as_string() })
+    }
+}
+
+/// A page that couldn't write the files: the UI words it as a failed save.
+fn unsaved(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Platform { reason } => CoreError::Storage { reason },
+        other => other,
     }
 }
 

@@ -16,12 +16,13 @@ vi.mock('@/lib/platform', async (original) => ({
 	IS_ANDROID: false,
 	IS_IOS: false,
 }))
-const download = vi.hoisted(() => ({ kept: false, saveAgain: vi.fn() }))
+const download = vi.hoisted(() => ({ kept: '', saveAgain: vi.fn() }))
 vi.mock('@/lib/browser-save', async (original) => ({
 	...(await original<typeof import('@/lib/browser-save')>()),
 	CAN_PICK_FOLDER: false,
 	saveFolderName: async () => undefined,
-	canSaveAgain: () => download.kept,
+	keptUntil: (id: string) =>
+		id === download.kept ? Date.UTC(2026, 11, 12, 12) : undefined,
 	saveAgain: download.saveAgain,
 }))
 
@@ -29,7 +30,7 @@ const LINK = 'https://usewaft.app/receive#abc'
 const settle = () => act(async () => {})
 const anchor = (name: string) => screen.queryByRole('link', { name })
 
-function open(link?: string) {
+function open(link?: string, history: unknown[] = []) {
 	const listeners = new Set<(event: CoreEvent) => void>()
 	const receive = vi.fn(async () => 't1')
 	const client = {
@@ -38,7 +39,7 @@ function open(link?: string) {
 			return () => listeners.delete(listener)
 		},
 		getSettings: async () => ({ downloadDir: { kind: 'default' } }),
-		listHistory: async () => [],
+		listHistory: async () => history,
 		listTransfers: async () => [],
 		receive,
 		cancelTransfer: async () => {},
@@ -146,7 +147,7 @@ describe('Receive in a browser', () => {
 	})
 
 	it('offers to save a finished download again, for a browser that blocked it', async () => {
-		download.kept = true
+		download.kept = 't1'
 		try {
 			const { emit } = open(LINK)
 			await settle()
@@ -154,11 +155,30 @@ describe('Receive in a browser', () => {
 			await settle()
 			emit(10, { kind: 'completed' })
 			fireEvent.click(screen.getByRole('button', { name: 'Save again' }))
-			expect(download.saveAgain).toHaveBeenCalledOnce()
+			expect(download.saveAgain).toHaveBeenCalledExactlyOnceWith('t1')
+			expect(screen.getByText(/asked your browser/)).toBeTruthy()
+			expect(screen.getByText(/You can save again until/)).toBeTruthy()
 		} finally {
-			download.kept = false
+			download.kept = ''
 		}
 	})
+
+	it.each([
+		['Photos', /Saved to “Photos”/],
+		[null, /no longer keeps a copy/],
+	])(
+		'says where a receive went without a kept copy: %s',
+		async (savedTo, says) => {
+			const { emit } = open(LINK, [{ id: 't1', savedTo }])
+			await settle()
+			fireEvent.click(screen.getByRole('button', { name: 'Receive' }))
+			await settle()
+			emit(10, { kind: 'completed' })
+			await settle()
+			expect(screen.getByText(says)).toBeTruthy()
+			expect(screen.queryByRole('button', { name: 'Save again' })).toBeNull()
+		}
+	)
 
 	it('says why a download failed, without a full ring, and tries the same link again', async () => {
 		const { emit, receive } = open(LINK)

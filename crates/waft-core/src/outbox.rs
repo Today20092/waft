@@ -982,7 +982,11 @@ impl Inner {
         let (verify, settled) = settle::decide(&word, known);
         if verify {
             // It may have closed on an older holder's word already.
-            if let Some(row) = self.history.verify(root) {
+            let got = match to.as_ref().is_some_and(|c| self.only_receives(&c.id)) {
+                true => crate::Delivery::Received,
+                false => crate::Delivery::Delivered,
+            };
+            if let Some(row) = self.history.verify(root, got) {
                 self.transfers.results_changed(&row);
             }
         }

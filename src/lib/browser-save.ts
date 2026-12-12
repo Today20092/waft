@@ -10,6 +10,7 @@
 // (not in the JS heap), then hands the finished file or ZIP64 to the browser
 // (ADR 0006).
 
+import { t } from '@/i18n'
 import { request } from './idb'
 
 type DirectoryPicker = (options?: {
@@ -34,6 +35,12 @@ export type BrowserSink = {
 	abort(): Promise<void>
 	/** All files are written: downloads start now in the fallback. */
 	finish(): Promise<void>
+	/**
+	 * Called once after `finish`: where receive `id` is, when the browser
+	 * confirmed writing it. A download it was only asked for gives undefined,
+	 * and is kept under `id` for {@link saveAgain}.
+	 */
+	landed(id: string): string | undefined
 }
 
 type Access = { mode: 'readwrite' }
@@ -69,7 +76,7 @@ async function pickSaveFile(name: string) {
 			suggestedName: name,
 			startIn: 'downloads',
 		})
-		return await handle.createWritable()
+		return { name: handle.name, writable: await handle.createWritable() }
 	} catch (error) {
 		if (error instanceof DOMException && error.name === 'AbortError')
 			throw error
@@ -226,13 +233,22 @@ function folderSink(root: FileSystemDirectoryHandle): BrowserSink {
 			() => true,
 			() => false
 		)
+	// Names the core was told are taken: it opens one only to replace the file.
+	const taken = new Set<string>()
 	return {
 		async exists(path) {
 			const parent = await parentOf(root, path, false)
-			return parent ? there(parent.dir, parent.name) : false
+			const found = !!parent && (await there(parent.dir, parent.name))
+			if (found) taken.add(path)
+			return found
 		},
 		async open(path) {
-			const { dir, name } = (await parentOf(root, path, true))!
+			const { dir, name: wanted } = (await parentOf(root, path, true))!
+			let name = wanted
+			// Another receive took the name since the core asked: keep both.
+			if (!taken.has(path))
+				for (let n = 1; await there(dir, name); n++)
+					name = wanted.replace(/^(.+?)(\.[^.]*)?$/, `$1 (${n})$2`)
 			let existed = true
 			const handle = await dir.getFileHandle(name).catch(() => {
 				existed = false
@@ -259,53 +275,122 @@ function folderSink(root: FileSystemDirectoryHandle): BrowserSink {
 			if (!file.existed) await file.dir.removeEntry(file.name).catch(() => {})
 		},
 		finish: async () => {},
+		landed: () => root.name,
 	}
 }
 
 // ---------- the finished download, kept for "Save again" ----------
 
-/** The last receive's download: its URL stays valid until the next one or the page closes (#482). */
-let saved: { url: string; name: string; temp: string[] } | undefined
+type Download = {
+	url: string
+	name: string
+	size: number
+	/** Temporary files behind it. */
+	temp: string[]
+	/** When the browser was last asked for it, and when it is let go. */
+	askedAt: number
+	until: number
+	expiry?: ReturnType<typeof setTimeout>
+}
 
-function click(url: string, name: string) {
-	const a = document.createElement('a')
-	a.href = url
-	a.download = name
-	a.click()
+/** How long, how many and how much a page keeps; the newest always stays. */
+const KEEP_MS = 30 * 60_000
+const KEEP_MOST = 5
+const KEEP_BYTES = 2 * 1024 ** 3
+
+/** Downloads that can be saved again, by transfer, oldest first (#482, #586). */
+const kept = new Map<string, Download>()
+/** Let go, but the browser may still be reading them. */
+const leaving = new Set<Download>()
+const listeners = new Set<() => void>()
+const changed = () => {
+	for (const listener of listeners) listener()
+}
+
+/** Calls `listener` when a download is kept, asked for again or let go. */
+export function onKeptDownloads(listener: () => void): () => void {
+	listeners.add(listener)
+	return () => listeners.delete(listener)
+}
+
+/** When transfer `id`'s download is let go; undefined when it can't be saved again. */
+export function keptUntil(id: string): number | undefined {
+	return kept.get(id)?.until
 }
 
 /**
- * Hands `blob` to the browser's downloads. Revoking its URL at once can cut
- * the download short (Safari, Firefox), and a browser may block a click that
- * comes long after the user's tap, so it stays for {@link saveAgain}.
+ * Asks the browser to download it, now or once more. It may block a click that
+ * comes long after the user's tap, and never says so.
  */
-function download(blob: Blob, name: string, temp: string[] = []) {
-	forgetDownload()
-	saved = { url: URL.createObjectURL(blob), name, temp }
-	click(saved.url, name)
+function ask(file: Download) {
+	const a = document.createElement('a')
+	a.href = file.url
+	a.download = file.name
+	a.click()
+	file.askedAt = Date.now()
+	file.until = file.askedAt + KEEP_MS
 }
 
-/** Whether the last receive went to downloads and can be saved again. */
-export function canSaveAgain(): boolean {
-	return saved !== undefined
+function keep(id: string, file: Download) {
+	clearTimeout(file.expiry)
+	kept.set(id, file)
+	file.expiry = setTimeout(
+		() => forgetDownload(id),
+		Math.max(0, file.until - Date.now())
+	)
+	const bytes = () => [...kept.values()].reduce((sum, d) => sum + d.size, 0)
+	for (const oldest of [...kept.keys()]) {
+		if (oldest === id) continue
+		if (kept.size <= KEEP_MOST && bytes() <= KEEP_BYTES) break
+		forgetDownload(oldest)
+	}
+	changed()
 }
 
-/** Downloads the last received file or zip again, without receiving it again. */
-export function saveAgain() {
-	if (saved) click(saved.url, saved.name)
+/** Downloads transfer `id`'s file or zip again, without receiving it again. */
+export function saveAgain(id: string) {
+	const file = kept.get(id)
+	if (!file) return
+	ask(file)
+	keep(id, file)
 }
 
-/** Lets the last download go: its URL and any temporary file behind it. */
-export function forgetDownload() {
-	if (!saved) return
-	URL.revokeObjectURL(saved.url)
-	for (const name of saved.temp) tempInUse.delete(name)
-	saved = undefined
+/** Deletes what is behind a download: its URL and temporary files. */
+function release(file: Download) {
+	leaving.delete(file)
+	URL.revokeObjectURL(file.url)
+	for (const name of file.temp) tempInUse.delete(name)
 	void clearStaleTempFiles()
 }
 
+/**
+ * Transfer `id` can't be saved again from now on. A download the browser may
+ * still be copying isn't cut short (Safari and Firefox stop one whose URL
+ * goes): its data goes a minute after it was asked for, longer for a big file.
+ */
+export function forgetDownload(id: string) {
+	const file = kept.get(id)
+	if (!file) return
+	kept.delete(id)
+	clearTimeout(file.expiry)
+	leaving.add(file)
+	// shortcut: no browser says when a download ends; this allows 20 MB a second.
+	const copying = 60_000 + file.size / 20_000
+	setTimeout(
+		() => leaving.has(file) && release(file),
+		Math.max(0, file.askedAt + copying - Date.now())
+	)
+	changed()
+}
+
+/** The page closes: nothing can be saved again from it. */
+function forgetAll() {
+	for (const id of [...kept.keys()]) forgetDownload(id)
+	for (const file of [...leaving]) release(file)
+}
+
 if (typeof window !== 'undefined')
-	window.addEventListener('pagehide', forgetDownload)
+	window.addEventListener('pagehide', forgetAll)
 
 // ---------- temporary files in the origin's private storage (OPFS) ----------
 
@@ -313,6 +398,25 @@ const TEMP_DIR = 'waft-incoming'
 /** Temporary files a receive is writing, or a download still reads. */
 const tempInUse = new Set<string>()
 let tempCount = 0
+/**
+ * Starts the name of every temporary file of this page, which holds a lock of
+ * that name while it lives, so other tabs leave its files alone.
+ */
+const PAGE = `waft-${Date.now()}-${Math.random().toString(36).slice(2)}`
+let pageLock: Promise<void> | undefined
+
+function holdPageLock() {
+	pageLock ??= new Promise((held) => {
+		if (!navigator.locks) return held()
+		navigator.locks
+			.request(PAGE, () => {
+				held()
+				return new Promise(() => {})
+			})
+			.catch(() => held())
+	})
+	return pageLock
+}
 
 type TempWritable = {
 	write(chunk: Uint8Array<ArrayBuffer>): Promise<void>
@@ -345,9 +449,15 @@ export async function clearStaleTempFiles(): Promise<void> {
 	const dir = await tempDir()
 	if (!dir) return
 	try {
-		const stale: string[] = []
-		for await (const name of dir.keys())
-			if (!tempInUse.has(name)) stale.push(name)
+		const names: string[] = []
+		for await (const name of dir.keys()) names.push(name)
+		// Asked after listing, so a page that started meanwhile is seen.
+		const open = (await navigator.locks?.query())?.held ?? []
+		const stale = names.filter(
+			(name) =>
+				!tempInUse.has(name) &&
+				!open.some((l) => l.name !== PAGE && name.startsWith(`${l.name}.`))
+		)
 		await Promise.all(
 			stale.map((name) => dir.removeEntry(name).catch(() => {}))
 		)
@@ -360,7 +470,10 @@ export async function clearStaleTempFiles(): Promise<void> {
 async function openTempFile() {
 	const dir = await tempDir()
 	if (!dir) return undefined
-	const name = `${Date.now()}-${++tempCount}`
+	const name = `${PAGE}.${++tempCount}`
+	await holdPageLock()
+	// Before it exists: a clearing under way would take it for a stale one.
+	tempInUse.add(name)
 	try {
 		const handle = await dir.getFileHandle(name, { create: true })
 		const writable = (await (
@@ -368,7 +481,6 @@ async function openTempFile() {
 				createWritable(): Promise<TempWritable>
 			}
 		).createWritable()) as TempWritable
-		tempInUse.add(name)
 		return {
 			name,
 			writable,
@@ -379,6 +491,7 @@ async function openTempFile() {
 			},
 		}
 	} catch {
+		tempInUse.delete(name)
 		return undefined
 	}
 }
@@ -412,6 +525,9 @@ function downloadSink(files: number): BrowserSink {
 	}
 	// A lone file may stream into the save dialog's file instead.
 	let streamed: FileSystemWritableFileStream | undefined
+	/** That file's name, once it is picked. */
+	let picked: string | undefined
+	let asked: Download | undefined
 	let first = files === 1
 	let sinceYield = 0
 	const fold = (file: NonNullable<typeof open>) => {
@@ -423,8 +539,12 @@ function downloadSink(files: number): BrowserSink {
 		async open(path) {
 			if (first) {
 				first = false
-				streamed = await pickSaveFile(path.split('/').pop() ?? path)
-				if (streamed) return
+				const file = await pickSaveFile(path.split('/').pop() ?? path)
+				if (file) {
+					streamed = file.writable
+					picked = file.name
+					return
+				}
 			}
 			const temp = await openTempFile()
 			if (temp) temps.push(temp)
@@ -482,11 +602,57 @@ function downloadSink(files: number): BrowserSink {
 		},
 		async finish() {
 			const [only] = done
-			const names = temps.map((temp) => temp.name)
-			if (done.length === 1 && only)
-				download(only.data, only.path.split('/').pop() ?? only.path, names)
-			else if (done.length) download(zip(done), 'Waft files.zip', names)
+			if (!only) return
+			const blob = done.length === 1 ? only.data : zip(done)
+			asked = {
+				url: URL.createObjectURL(blob),
+				name:
+					done.length === 1
+						? (only.path.split('/').pop() ?? only.path)
+						: 'Waft files.zip',
+				size: blob.size,
+				temp: temps.map((temp) => temp.name),
+				askedAt: 0,
+				until: 0,
+			}
+			ask(asked)
 		},
+		landed(id) {
+			if (asked) keep(id, asked)
+			return picked
+		},
+	}
+}
+
+/** Why a file couldn't be written, and what to do about it. */
+function saveError(error: unknown, folder?: string) {
+	const name = (error as { name?: unknown } | null)?.name
+	if (name === 'QuotaExceededError')
+		return t(folder ? 'saveError.folderFull' : 'saveError.full', {
+			name: folder ?? '',
+		})
+	if (name === 'AbortError' && !folder) return t('saveError.dialogClosed')
+	if (folder) return t('saveError.folder', { name: folder })
+	return error instanceof Error && error.message
+		? error.message
+		: t('saveError.other')
+}
+
+/** `sink`, with the browser's errors said in words that help. */
+function explained(sink: BrowserSink, folder?: string): BrowserSink {
+	const tell =
+		<A extends unknown[]>(run: (...args: A) => Promise<void>) =>
+		(...args: A) =>
+			run(...args).catch((error) => {
+				console.warn("Couldn't save a received file", error)
+				throw new Error(saveError(error, folder))
+			})
+	return {
+		...sink,
+		open: tell(sink.open),
+		write: tell(sink.write),
+		close: tell(sink.close),
+		finish: tell(sink.finish),
 	}
 }
 
@@ -502,9 +668,10 @@ export async function createBrowserSink(
 	// A small receive can finish while the permission prompt is still open.
 	await permissionPrompt
 	const root = await remembered()
-	if (root && (await usable(root, false))) return folderSink(root)
+	if (root && (await usable(root, false)))
+		return explained(folderSink(root), root.name)
 	if (root && !clickAsked) onFallback?.(root.name)
-	return downloadSink(files)
+	return explained(downloadSink(files))
 }
 
 // ---------- a store-only zip, enough to bundle a receive into one download ----------

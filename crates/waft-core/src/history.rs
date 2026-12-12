@@ -129,6 +129,8 @@ struct Details {
     /// The held send's root, when only its holder vouches for it.
     unverified: Option<String>,
     already_here: bool,
+    /// Who can say only that their device has the files, not that it saved them.
+    received_only: Vec<Recipient>,
     /// Sends to people: each Recipient named, and the device that took it.
     taken: Vec<(Recipient, Recipient)>,
 }
@@ -225,6 +227,34 @@ impl History {
         lock(&self.details).entry(id.clone()).or_default().saved_to = saved_to;
     }
 
+    /// `to` has the files once it is done, but nothing confirms a save: its
+    /// browser was asked for a download (#586).
+    pub(crate) fn mark_received_only(&self, id: &TransferId, to: Recipient) {
+        let mut details = lock(&self.details);
+        details
+            .entry(id.clone())
+            .or_default()
+            .received_only
+            .push(to);
+    }
+
+    /// Lowers `results` of running transfer `id` to what
+    /// [`mark_received_only`](Self::mark_received_only) allows.
+    pub(crate) fn claim_received_only(
+        &self,
+        id: &TransferId,
+        results: &mut BTreeMap<String, RecipientResult>,
+    ) {
+        let details = lock(&self.details);
+        for to in details.get(id).into_iter().flat_map(|d| &d.received_only) {
+            if let Some(got) = results.get_mut(&recipient_key(to))
+                && got.delivery == Delivery::Delivered
+            {
+                *got = Delivery::Received.into();
+            }
+        }
+    }
+
     /// A held send's delivery rests on its holder's word only (#321).
     pub(crate) fn mark_unverified(&self, id: &TransferId, root: &str) {
         lock(&self.details)
@@ -235,19 +265,19 @@ impl History {
 
     /// The recipient's own receipt for the held send at `root` arrived: a row
     /// that rested on its holder's word now says delivered (#443). Returns it.
-    pub(crate) fn verify(&self, root: &str) -> Option<TransferId> {
+    pub(crate) fn verify(&self, root: &str, got: Delivery) -> Option<TransferId> {
         let mut entries = lock(&self.entries);
         let row = (entries.iter_mut()).find(|e| e.held_root.as_deref() == Some(root))?;
         let id = row.id.clone();
         row.unverified = false;
         row.held_root = None;
         for r in row.results.values_mut() {
-            *r = Delivery::Delivered.into();
+            *r = got.into();
         }
         // The row's id is its Outbox entry's: the send it came from knows too.
         let entry = OutboxId(id.0.clone());
         for e in entries.iter_mut() {
-            e.queued_is(&entry, &Delivery::Delivered.into());
+            e.queued_is(&entry, &got.into());
         }
         self.changed(entries);
         Some(id)
@@ -404,9 +434,9 @@ impl History {
                     return;
                 };
                 let route = r.main_route();
-                let details = lock(&self.details).remove(&event.id).unwrap_or_default();
+                let mut details = lock(&self.details).remove(&event.id).unwrap_or_default();
                 for (named, by) in &details.taken {
-                    for to in &mut r.recipients {
+                    for to in r.recipients.iter_mut().chain(&mut details.received_only) {
                         if to == named {
                             *to = by.clone();
                         }
@@ -425,6 +455,11 @@ impl History {
                         let got = result(r.direction, to, r.states.get(to), Some(outcome));
                         let got = match word {
                             Some(word) if got.delivery == Delivery::Delivered => word.into(),
+                            None if got.delivery == Delivery::Delivered
+                                && details.received_only.contains(to) =>
+                            {
+                                Delivery::Received.into()
+                            }
                             _ => got,
                         };
                         (recipient_key(to), got)
@@ -681,8 +716,11 @@ mod tests {
             }
         };
         both(&h, Delivery::HolderSays);
-        assert_eq!(h.verify("root"), Some(TransferId("held".into())));
-        assert_eq!(h.verify("root"), None, "once");
+        assert_eq!(
+            h.verify("root", Delivery::Delivered),
+            Some(TransferId("held".into()))
+        );
+        assert_eq!(h.verify("root", Delivery::Delivered), None, "once");
         both(
             &History::load(storage, EventBus::new()),
             Delivery::Delivered,

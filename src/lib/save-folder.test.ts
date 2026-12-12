@@ -231,3 +231,37 @@ test('a folder the user was just asked about is not warned about twice', async (
 	await page.createBrowserSink(unavailable)
 	expect(unavailable).not.toHaveBeenCalled()
 })
+
+test('a save into the folder says where it went; a lost folder says what to do', async () => {
+	const page = await load()
+	await page.chooseSaveFolder()
+	const sink = await page.createBrowserSink()
+	await sink.open('a.jpg')
+	await sink.close()
+	await sink.finish()
+	expect(sink.landed('t1')).toBe('Photos')
+	expect(page.keptUntil('t1')).toBeUndefined()
+
+	const lost = await page.createBrowserSink()
+	const refuse = async () => {
+		throw new DOMException('', 'NotAllowedError')
+	}
+	folder.getFileHandle = refuse
+	await expect(lost.open('b.jpg')).rejects.toThrow(/Photos.*Choose the folder/)
+})
+
+test('a name another receive took since the core asked is kept beside it', async () => {
+	const page = await load()
+	await page.chooseSaveFolder()
+	const sink = await page.createBrowserSink()
+	expect(await sink.exists('a.b.jpg')).toBe(false)
+	folder.there = ['a.b.jpg', 'a.b (1).jpg']
+	await sink.open('a.b.jpg')
+	expect(folder.written).toEqual(['a.b (2).jpg'])
+
+	// Replacing a file the core asked about still replaces it.
+	const replacing = await page.createBrowserSink()
+	expect(await replacing.exists('a.b.jpg')).toBe(true)
+	await replacing.open('a.b.jpg')
+	expect(folder.written, 'no new file beside it').toHaveLength(1)
+})

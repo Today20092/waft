@@ -38,9 +38,11 @@ import {
 	useTransfers,
 } from '@/core'
 import { waitingSends } from '@/hooks/useActivity'
+import { useKeptDownload } from '@/hooks/useKeptDownload'
 import { isFilesGone } from '@/hooks/useSender'
 import { useTranslation } from '@/i18n'
 import { deliveryText, outcomeText, outcomeTone } from '@/i18n/outcome'
+import { saveAgain } from '@/lib/browser-save'
 import {
 	asksBeforeStop,
 	itemsTitle,
@@ -91,6 +93,10 @@ function statusText(
 ) {
 	const results = resultsOf(rec)
 	if (results.length) return outcomeText(results)
+	// A browser's receive: saved where it says, or only handed to its downloads.
+	if (IS_WEB && rec.savedTo) return t('history.savedTo', { name: rec.savedTo })
+	if (Object.values(rec.results).some((r) => r.delivery === 'received'))
+		return t('history.downloadRequested')
 	if (rec.alreadyHere) return t('notify.alreadyHere')
 	if (rec.route === 'held' && rec.outcome.kind === 'completed')
 		return t(rec.unverified ? 'outcome.holderSays' : 'outcome.delivered')
@@ -181,6 +187,7 @@ export function HistoryPage() {
 	const canResend = !!open?.sources.length
 	const revealPath = CAN_REVEAL ? open?.savedTo : null
 	const openText = open && textOf(open)
+	const keptUntil = useKeptDownload(open?.id)
 
 	/** What one recipient got; while it waits, where, and on whose desktop. */
 	const recipientText = (rec: HistoryRecord, key: string) => {
@@ -420,7 +427,19 @@ export function HistoryPage() {
 									{t('history.holderSays')}
 								</p>
 							)}
+							{keptUntil && (
+								<DrawerPanel>
+									<p className="text-muted-foreground text-sm">
+										{t('history.keptUntil', { time: keptUntil })}
+									</p>
+								</DrawerPanel>
+							)}
 							<DrawerFooter className="*:rounded-full">
+								{keptUntil && (
+									<Button size="lg" onClick={() => saveAgain(open.id)}>
+										{t('receiveScreen.saveAgain')}
+									</Button>
+								)}
 								{canResend && (
 									<Button size="lg" onClick={() => sendAgain(open)}>
 										{t('history.sendAgain')}
