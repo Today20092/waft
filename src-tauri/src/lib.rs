@@ -32,8 +32,8 @@ use waft_core::{
     Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, DeliveryCheck, Diagnostics,
     Discoverability, DropFolder, FileStorage, HandOver, HistoryEntry, Holding, InviteLink,
     MyDevice, NearbyDevice, NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId,
-    PendingDropFile, Questions, ReceiveSink, Recipient, RequestLink, SendItem, Sent, Settings,
-    SettingsPatch, TransferId, TransferStatus, UsageReport,
+    PendingDropFile, Questions, ReceiveSink, Recipient, RequestLink, Retried, SendItem, Sent,
+    Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -351,6 +351,16 @@ async fn resend(core: CoreState<'_>, id: TransferId, to: Option<Vec<Recipient>>)
 
 #[tauri::command]
 #[specta::specta]
+async fn retry_failed(
+    core: CoreState<'_>,
+    id: TransferId,
+    to: Option<Vec<Recipient>>,
+) -> Result<Vec<Retried>> {
+    core.retry_failed(&id, to).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn check_delivery(
     core: CoreState<'_>,
     id: TransferId,
@@ -599,6 +609,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             unsend_drop_file,
             accept_offer_into,
             resend,
+            retry_failed,
             check_delivery,
             pick_files,
             pick_folder,

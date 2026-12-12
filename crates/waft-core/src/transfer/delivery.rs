@@ -17,6 +17,8 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::carrier::End;
 use super::carrier::iroh::ended;
+use super::result::failed_items;
+use super::retry::Left;
 use super::{
     Carrier, Delivery, Recipient, RecipientResult, TransferChange, TransferEvent, TransferId,
     recipient_key,
@@ -35,7 +37,7 @@ const KEY: &str = "deliveries";
 const KEEP: usize = 500;
 const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Ends that name more items than this aren't kept: the delivery stays unknown.
-const MAX_ITEMS: usize = 1000;
+pub(super) const MAX_ITEMS: usize = 1000;
 
 /// One delivery as its receiver knows it: from whom, under which id, and the
 /// root of what was offered. Another sender or other content never matches.
@@ -201,12 +203,13 @@ impl Inner {
         id: &TransferId,
         to: &Recipient,
     ) -> Result<DeliveryCheck> {
-        let row = (self.history.get(id)).ok_or_else(|| CoreError::not_found("history entry"))?;
-        let unconfirmed = (row.results.get(&recipient_key(to)))
-            .is_some_and(|r| r.delivery == Delivery::Unconfirmed);
-        if !unconfirmed {
-            return Ok(DeliveryCheck::Settled);
+        if self.history.get(id).is_none() {
+            return Err(CoreError::not_found("history entry"));
         }
+        let Some((row, to)) = self.history.unconfirmed(id, to) else {
+            return Ok(DeliveryCheck::Settled);
+        };
+        let (id, to) = (&row.id, &to);
         let contact = match to {
             Recipient::Contact { id } => self.contacts.get(id),
             _ => None,
@@ -223,6 +226,7 @@ impl Inner {
             root: sent.root,
         };
         let offered = row.items.len();
+        let mut left = None;
         let result: RecipientResult = match self.call(peer, Dial::Standard, &ask).await? {
             Reply::Unrecorded { saving: true } => return Ok(DeliveryCheck::Saving),
             Reply::Unrecorded { saving: false } => return Ok(DeliveryCheck::Unknown),
@@ -232,13 +236,23 @@ impl Inner {
                 Ok(End::Done) if browser => Delivery::Received.into(),
                 Ok(End::Done) => Delivery::Delivered.into(),
                 Ok(_) => Delivery::Declined.into(),
-                Err(End::Partial(error, ends)) => super::tally(&error, offered, &ends).into(),
+                Err(End::Partial(error, ends)) => {
+                    // The content is gone by now, and its failed items' root with it.
+                    left = (error != CoreError::Cancelled)
+                        .then(|| failed_items(offered as u32, &ends))
+                        .filter(|items| !items.is_empty())
+                        .map(|items| Left {
+                            items,
+                            root: String::new(),
+                        });
+                    super::tally(&error, offered, &ends).into()
+                }
                 Err(End::Cancelled) => Delivery::Cancelled.into(),
                 Err(_) => Delivery::Failed.into(),
             },
             _ => return Err(CoreError::network("the device gave no answer")),
         };
-        if self.history.confirm(id, to, result).is_some() {
+        if self.history.confirm(id, to, result, left).is_some() {
             self.transfers.results_changed(id);
         }
         Ok(DeliveryCheck::Settled)

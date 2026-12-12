@@ -59,14 +59,14 @@ pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 pub use platform::FileStorage;
 pub use platform::{
     BoxFuture, DeviceKind, Existing, FileSink, ItemData, MemoryStorage, Notification, Platform,
-    Storage,
+    SendAction, Storage,
 };
 pub use settings::{Accent, Discoverability, DownloadDir, Settings, SettingsPatch, Theme};
 pub use transfer::{
     Bytes, Delivery, DeliveryCheck, Direction, IncomingOffer, ItemSource, ItemSummary, ItemTally,
     Offer, OfferSender, QuestionAnswer, QuestionId, ReceiveConflict, ReceiveSink, Recipient,
-    RecipientResult, RecipientState, RequestLink, Route, SaveFolderMissing, SendItem,
-    TransferChange, TransferEvent, TransferId, TransferOutcome, TransferStatus,
+    RecipientResult, RecipientState, RequestLink, Retried, Retries, Route, SaveFolderMissing,
+    SendItem, TransferChange, TransferEvent, TransferId, TransferOutcome, TransferStatus,
 };
 pub use usage::UsageReport;
 
@@ -809,7 +809,9 @@ impl Core {
     /// Sends a sent row's items again, as [`Core::send`] does, to `to`; by
     /// default to whoever missed it, or to everyone if nobody did. Items moved
     /// or deleted since are left out and named in `missing`; with none left
-    /// it fails with `filesGone`.
+    /// it fails with `filesGone`. Whoever has it may then have it twice, as may
+    /// one whose app can't say what it has ([`Core::retry_failed`] can't do
+    /// that). Fails while another attempt at it runs for one of them.
     pub async fn resend(&self, id: &TransferId, to: Option<Vec<Recipient>>) -> Result<Sent> {
         let entry = self
             .inner
@@ -829,24 +831,68 @@ impl Core {
         let has_it = |r: &Recipient| {
             (entry.results.get(&transfer::recipient_key(r))).is_some_and(|r| !r.delivery.missed())
         };
-        let delivery = (!to.iter().any(has_it)).then_some(entry.delivery).flatten();
-        let delivery = delivery.map(|d| d.id);
-        let sent = self.inner.send_or_queue(items, to, None, delivery).await?;
+        let again = !to.iter().any(has_it) && missing.is_empty();
+        let delivery = entry.delivery.filter(|_| again).map(|d| d.id);
+        // A link or a code is a new one each time; nobody in particular waits for it.
+        let anyone = |r: &Recipient| matches!(r, Recipient::Link | Recipient::Wormhole);
+        let claimed = delivery.is_some() && !to.iter().any(anyone);
+        if claimed {
+            self.inner.history.claim(id, &to)?;
+        }
+        let sent = (self.inner.send_or_queue(items, to.clone(), None, delivery)).await;
+        if claimed && sent.is_err() {
+            self.inner.history.release(id, &to);
+        }
+        let sent = sent?;
         platform::lock(&self.inner.alerts.resent).insert(id.clone());
         // Its notification, if any, still offers it.
         let gone = Notification::OfferClosed { id: id.clone() };
         self.inner.platform.notify(gone);
-        self.inner.history.dismiss(id);
+        if !claimed {
+            self.inner.history.dismiss(id);
+        }
         Ok(Sent { missing, ..sent })
     }
 
-    /// [`Core::resend`] from a send's notification, which may be old: once,
-    /// and only while someone still missed it.
-    pub async fn resend_missed(&self, id: &TransferId) -> Result<Sent> {
-        let entry = (self.inner.history.get(id)).ok_or_else(|| CoreError::not_found("send"))?;
-        let failed = matches!(entry.outcome, TransferOutcome::Failed { .. });
-        if entry.missed.is_empty() && !failed {
-            return Err(CoreError::invalid("nobody missed this send"));
+    /// Tries a send again for `to`, or for everyone it failed for, of those it
+    /// may go to (`HistoryEntry::retries`): never one that has it, may have
+    /// it, said no or was cancelled. Only the failed items go where their
+    /// device named them. Empty when there is nobody to try, as on a second
+    /// tap. Fails with `filesGone` or `filesChanged`, sending nothing, when
+    /// the files aren't what they were.
+    pub async fn retry_failed(
+        &self,
+        id: &TransferId,
+        to: Option<Vec<Recipient>>,
+    ) -> Result<Vec<Retried>> {
+        self.inner.retry_failed(id, to).await
+    }
+
+    /// Does what a send's notification offers (`SendAction`), which may be
+    /// old: each thing once, and only while it still holds. An error when the
+    /// person has to look: nothing to do, or no answer.
+    pub async fn act_on_send(&self, id: &TransferId) -> Result<()> {
+        let entry = (self.inner.history.origin(id)).ok_or_else(|| CoreError::not_found("send"))?;
+        let id = &entry.id;
+        match entry.action() {
+            Some(SendAction::RetryFailed) => {
+                let retried: Vec<Retried> = self.retry_failed(id, None).await?;
+                return match retried.is_empty() {
+                    true => Err(CoreError::invalid("already sent again")),
+                    false => Ok(()),
+                };
+            }
+            Some(SendAction::Check) => {
+                let mut settled = Ok(());
+                for to in &entry.recipients {
+                    if self.check_delivery(id, to).await? != DeliveryCheck::Settled {
+                        settled = Err(CoreError::Unconfirmed);
+                    }
+                }
+                return settled;
+            }
+            Some(SendAction::SendAgain) => {}
+            None => return Err(CoreError::invalid("nobody missed this send")),
         }
         let resent = &self.inner.alerts.resent;
         // Taken before the send starts, so a second tap meanwhile sends nothing.
@@ -857,7 +903,7 @@ impl Core {
         if sent.is_err() {
             platform::lock(resent).remove(id);
         }
-        sent
+        sent.map(drop)
     }
 
     /// Asks `to`'s device how a send whose last reply was lost ended there

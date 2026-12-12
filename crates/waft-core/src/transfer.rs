@@ -47,6 +47,7 @@ pub(crate) mod held_receive;
 pub(crate) mod kept;
 mod offer_policy;
 mod result;
+pub(crate) mod retry;
 mod status;
 pub(crate) mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
@@ -63,6 +64,7 @@ use kept::StreamedReceive;
 use offer_policy::{From, Gate};
 pub use result::{Delivery, ItemTally, RecipientResult};
 pub(crate) use result::{ItemEnd, result, tally_items};
+pub use retry::{Retried, Retries};
 pub(crate) use status::recipient_key;
 pub use status::{Bytes, TransferStatus};
 pub(crate) use target::Reservations;
@@ -887,11 +889,9 @@ impl Transfers {
                 .claim_received_only(&event.id, &mut status.results);
         }
         // Its History row knows whose word an end is: the screen claims no more.
-        if let TransferChange::Finished { .. } = &event.change
-            && let Some(row) = self.history.get(&event.id)
-            && let Some(status) = statuses.iter_mut().find(|t| t.id == event.id)
-        {
-            status.results = row.results;
+        // The send it was another attempt at has a new result too.
+        if let TransferChange::Finished { .. } = &event.change {
+            self.show_results(&mut statuses, &event.id);
         }
         // Progress is too frequent for a whole snapshot; it stays a delta.
         let snapshot = !matches!(event.change, TransferChange::Progress { .. });
@@ -904,12 +904,24 @@ impl Transfers {
     /// `id`'s History row learned more after it ended: its screen shows it too.
     pub(crate) fn results_changed(&self, id: &TransferId) {
         let mut statuses = lock(&self.statuses);
-        if let Some(row) = self.history.get(id)
-            && let Some(status) = statuses.iter_mut().find(|t| t.id == *id)
-        {
-            status.results = row.results;
+        if self.show_results(&mut statuses, id) {
             self.events.emit(CoreEvent::Transfers(statuses.clone()));
         }
+    }
+
+    /// Gives `id`, and the send it is another attempt at, the results of their
+    /// History rows. False if neither shows.
+    fn show_results(&self, statuses: &mut [TransferStatus], id: &TransferId) -> bool {
+        let mut shown = false;
+        for row in [self.history.get(id), self.history.origin(id)] {
+            if let Some(row) = row
+                && let Some(status) = statuses.iter_mut().find(|t| t.id == row.id)
+            {
+                status.results = row.results;
+                shown = true;
+            }
+        }
+        shown
     }
 
     fn change(&self, id: &TransferId, change: TransferChange) {
@@ -1236,9 +1248,24 @@ impl Inner {
         }
         // On the whole list: a Link or code beside an offline Contact is refused too.
         alone_if_link_or_code(&unique)?;
+        let (now, offline) = self.split_offline(unique);
+        let content = if now.is_empty() {
+            None
+        } else {
+            self.peers_of(&now)?;
+            let mut content = self.import(&items).await?;
+            content.drop_folder = drop_folder.clone();
+            content.delivery = delivery.clone();
+            Some(content)
+        };
+        self.start(content, items, now, offline, drop_folder, delivery)
+    }
+
+    /// Splits `to` into who is sent to now and the Contacts that are offline.
+    fn split_offline(&self, to: Vec<Recipient>) -> (Vec<Recipient>, Vec<ContactId>) {
         let mut offline: Vec<ContactId> = Vec::new();
         let mut now = Vec::new();
-        for recipient in unique {
+        for recipient in to {
             match &recipient {
                 // A blocked or unknown Contact fails its own leg, in `peers_of`.
                 Recipient::Contact { id } if self.usable_contact(id).is_ok_and(|c| !c.online) => {
@@ -1247,18 +1274,25 @@ impl Inner {
                 _ => now.push(recipient),
             }
         }
-        let content = if now.is_empty() {
-            None
-        } else {
-            self.peers_of(&now)?;
-            let mut content = self.import(&items).await?;
-            content.drop_folder = drop_folder.clone();
-            content.delivery = delivery.clone();
-            Some(Arc::new(content))
-        };
+        (now, offline)
+    }
+
+    /// Sends `content`, imported from `items`, to the Recipients in `now`, and
+    /// queues `items` for those `offline`.
+    fn start(
+        self: &Arc<Self>,
+        content: Option<Content>,
+        items: Vec<SendItem>,
+        now: Vec<Recipient>,
+        offline: Vec<ContactId>,
+        drop_folder: Option<crate::wire::DropTag>,
+        delivery: Option<String>,
+    ) -> Result<crate::Sent> {
         // Started first: if it can't start, nothing is queued either.
         let transfer = content
-            .map(|content| self.send_imported(content, items.clone(), now, IfUnreachable::Queue))
+            .map(|content| {
+                self.send_imported(Arc::new(content), items.clone(), now, IfUnreachable::Queue)
+            })
             .transpose()?;
         let queued = offline
             .into_iter()
@@ -2192,6 +2226,7 @@ impl Inner {
     pub(crate) fn record_held_end(
         &self,
         entry: OutboxId,
+        delivery: String,
         items: Vec<SendItem>,
         to: Recipient,
         held: bool,
@@ -2211,6 +2246,12 @@ impl Inner {
             .collect();
         self.transfers.remember_folders(&id, folders);
         self.history.remember_sources(&id, items);
+        // What it sent was sealed: the plain root isn't known any more.
+        let delivery = SentDelivery {
+            id: delivery,
+            root: String::new(),
+        };
+        self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, std::slice::from_ref(&to));
         if matches!(&to, Recipient::Contact { id } if self.only_receives(id)) {
             self.history.mark_received_only(&id, to.clone());

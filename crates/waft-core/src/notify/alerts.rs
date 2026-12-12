@@ -130,12 +130,11 @@ impl Batches {
 /// `note` without what "Needs attention" leaves out: transfers that went well,
 /// or are still on their way.
 pub(super) fn needs_attention(note: &Notification) -> bool {
-    !matches!(
-        note,
-        Notification::Received { .. }
-            | Notification::Sent { .. }
-            | Notification::SendEnded { resend: false, .. }
-    )
+    match note {
+        Notification::Received { .. } | Notification::Sent { .. } => false,
+        Notification::SendEnded { results, .. } => results.iter().any(|r| r.delivery.missed()),
+        _ => true,
+    }
 }
 
 /// `note` naming no person, device, file or text.
@@ -369,7 +368,7 @@ mod tests {
                 to: Some(contact()),
                 content: files(1),
                 results: vec![],
-                resend: true,
+                action: None,
             },
             Notification::TransferFailed {
                 id: t,

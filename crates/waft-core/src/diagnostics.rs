@@ -112,6 +112,7 @@ mod tests {
             held_root: None,
             already_here: false,
             needs_attention: false,
+            retries: Default::default(),
             results: Default::default(),
             queued: Vec::new(),
             delivery: None,

@@ -41,6 +41,10 @@ pub enum CoreError {
     /// Every file of a send to send again was moved or deleted: pick them again.
     #[error("the files were moved or deleted")]
     FilesGone,
+    /// What a send to try again would send is no longer what it was (#593):
+    /// pick the files again.
+    #[error("the files changed since they were sent")]
+    FilesChanged,
     /// The request link a send used no longer works (#140): it expired, or
     /// its maker closed Waft. They need to make a new one.
     #[error("the link no longer works")]

@@ -307,9 +307,8 @@ pub enum Notification {
         to: Option<TransferPeer>,
         content: ContentSummary,
         results: Vec<RecipientResult>,
-        /// Someone missed it, so the notification can send it again
-        /// (`Core::resend_missed`).
-        resend: bool,
+        /// What the notification can do about it (`Core::act_on_send`).
+        action: Option<SendAction>,
     },
     TransferFailed {
         id: TransferId,
@@ -318,9 +317,22 @@ pub enum Notification {
         /// The other side, `None` as in `Received` and `Sent`.
         peer: Option<TransferPeer>,
         /// A send, which the notification can send again
-        /// (`Core::resend_missed`); not a receive.
+        /// (`Core::act_on_send`); not a receive.
         resend: bool,
     },
+}
+
+/// What one tap does about a send that ended badly for someone, without a
+/// word about second copies or a choice between people.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SendAction {
+    /// `Core::retry_failed`, for everyone it goes to.
+    RetryFailed,
+    /// `Core::check_delivery`, for everyone it may have reached.
+    Check,
+    /// `Core::resend`, to the only one it was for.
+    SendAgain,
 }
 
 /// Small key-value persistence for the core's own state (settings, contacts,

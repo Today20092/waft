@@ -52,9 +52,13 @@ pub fn conflict_actions() -> (String, String) {
     (t("receiveScreen.keepBoth"), t("receiveScreen.replace"))
 }
 
-/// The label of a failed send's button.
-pub fn send_again() -> String {
-    t("notify.sendAgain")
+/// The label of the button that does something about a send.
+pub fn send_action(action: waft_core::SendAction) -> String {
+    t(match action {
+        waft_core::SendAction::RetryFailed => "notify.retryFailed",
+        waft_core::SendAction::Check => "notify.checkDelivery",
+        waft_core::SendAction::SendAgain => "notify.sendAgain",
+    })
 }
 
 /// The label of a declined offer's Undo button.
@@ -474,6 +478,7 @@ pub fn text(note: &Notification) -> (String, String) {
                 CoreError::Busy => ("busy", none),
                 CoreError::WrongCode => ("wrongCode", none),
                 CoreError::FilesGone => ("filesGone", none),
+                CoreError::FilesChanged => ("filesChanged", none),
                 CoreError::LinkExpired => ("linkExpired", none),
                 CoreError::Unconfirmed => ("unconfirmed", none),
                 CoreError::Cancelled => ("cancelled", none),
@@ -530,7 +535,7 @@ mod tests {
                 names: vec![],
             },
             results,
-            resend: true,
+            action: None,
         };
         let declined = || Delivery::Declined.into();
         assert_eq!(

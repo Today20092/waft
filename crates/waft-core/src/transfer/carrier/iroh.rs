@@ -314,7 +314,20 @@ impl Inner {
                         total: content.total,
                     })
                 }
-                last => return ended(last, content.items.len()),
+                last => {
+                    let ended = ended(last, content.items.len());
+                    let device = self.contacts.get(&ContactId(peer.to_string()));
+                    // An older version can't tell that it has one of them already.
+                    let knows = device.is_none_or(|c| c.protocol >= wire::DELIVERY_PROTOCOL);
+                    if let Err(End::Partial(error, ends)) = &ended
+                        && *error != CoreError::Cancelled
+                        && knows
+                        && let Some(left) = self.left_of(content, ends).await
+                    {
+                        self.history.remember_left(id, recipient.clone(), left);
+                    }
+                    return ended;
+                }
             }
         }
     }

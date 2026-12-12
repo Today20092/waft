@@ -185,7 +185,7 @@ describe('notificationText', () => {
 					{ delivery: 'delivered', items: null },
 					{ delivery: 'declined', items: null },
 				],
-				resend: true,
+				action: null,
 			},
 			'1 of 2 delivered',
 			'1 declined · 3 videos',

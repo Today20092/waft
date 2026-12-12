@@ -4,7 +4,9 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use tauri::AppHandle;
 use tauri_plugin_notification::{Action, ActionType, NotificationExt};
-use waft_core::{Core, Notification, PairRequestId, QuestionAnswer, QuestionId, TransferId};
+use waft_core::{
+    Core, Notification, PairRequestId, QuestionAnswer, QuestionId, SendAction, TransferId,
+};
 
 use crate::notification_text;
 
@@ -29,7 +31,7 @@ impl Notifier {
 enum Tap {
     /// The question it was shown for, which the core checks is still open.
     Answer(TransferId, QuestionId, QuestionAnswer),
-    /// Sends a failed send again, to whoever missed it.
+    /// Does what a send's notification offered: retry, check or send again.
     Resend(TransferId),
     /// Opens what a receive saved, or its folder.
     Show(TransferId),
@@ -68,9 +70,9 @@ pub fn answer_from_notifications(app: &AppHandle, core: Arc<OnceLock<Arc<Core>>>
             (Some(Tap::Resend(id)), Some(core)) => {
                 let (core, handle) = (core.clone(), handle.clone());
                 tauri::async_runtime::spawn(async move {
-                    if let Err(err) = core.resend_missed(&id).await {
-                        // Files gone, say: the app's History row says so and offers a fix.
-                        log::info!("send again from a notification: {err}");
+                    if let Err(err) = core.act_on_send(&id).await {
+                        // Files gone, or no answer: the app's History row says so and offers a fix.
+                        log::info!("acting on a send from its notification: {err}");
                         show_details(&handle, &id);
                     }
                 });
@@ -119,7 +121,7 @@ fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
     let button =
         |action: &str, id: &TransferId, title| Action::builder(format!("{action}:{}", id.0), title);
     let details = |id| button("details", id, notification_text::history_row()).build();
-    let resend = |id| button("resend", id, notification_text::send_again()).build();
+    let act = |id, action| button("resend", id, notification_text::send_action(action)).build();
     Some(match note {
         // A tap opens the app instead: accepting lets the folder's later sends
         // in unasked, which the offer's sheet explains.
@@ -161,15 +163,17 @@ fn buttons(note: &Notification) -> Option<(&TransferId, Vec<Action>)> {
             }
             (alert, actions)
         }
-        Notification::TransferFailed {
-            id, resend: again, ..
-        }
-        | Notification::SendEnded {
-            id, resend: again, ..
-        } => {
+        Notification::TransferFailed { id, resend, .. } => {
             let mut actions = vec![details(id)];
-            if *again {
-                actions.insert(0, resend(id));
+            if *resend {
+                actions.insert(0, act(id, SendAction::SendAgain));
+            }
+            (id, actions)
+        }
+        Notification::SendEnded { id, action, .. } => {
+            let mut actions = vec![details(id)];
+            if let Some(action) = action {
+                actions.insert(0, act(id, *action));
             }
             (id, actions)
         }
@@ -464,6 +468,23 @@ mod tests {
         let again = [Tap::Resend(t("t1")), Tap::Details(t("t1"))];
         assert_eq!(taps(&failed(true)), again);
         assert_eq!(taps(&failed(false)), [Tap::Details(t("t1"))]);
+        let ended = |action| Notification::SendEnded {
+            id: t("t1"),
+            to: None,
+            content: content(),
+            results: vec![],
+            action,
+        };
+        assert_eq!(taps(&ended(None)), [Tap::Details(t("t1"))]);
+        for (action, label) in [
+            (SendAction::RetryFailed, "Retry failed"),
+            (SendAction::Check, "Check delivery"),
+            (SendAction::SendAgain, "Send again"),
+        ] {
+            let note = ended(Some(action));
+            assert_eq!(taps(&note), again);
+            assert_eq!(buttons(&note).unwrap().1[0].title(), label);
+        }
         // An older version's button named no question, so it answers none.
         for old in ["accept:t1", "replace:t1", "tap", "dismiss:t1"] {
             assert_eq!(tap_of(old), None);

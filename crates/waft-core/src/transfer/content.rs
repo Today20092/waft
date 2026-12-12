@@ -10,8 +10,8 @@ use iroh_blobs::format::collection::Collection;
 use std::collections::HashSet;
 
 use super::{
-    BROWSER_SEND_MAX, ItemSource, ItemSummary, MAX_TEXT, SendItem, folder_names, numbered,
-    top_level,
+    BROWSER_SEND_MAX, ItemSource, ItemSummary, MAX_TEXT, SendItem, folder_names, item_of_each,
+    numbered, top_level,
 };
 use crate::Inner;
 use crate::blobs::Lease;
@@ -326,6 +326,34 @@ pub(crate) fn blob_bytes(
     })
 }
 
+/// The `sources` that make up `items` of what they were sent as, each under
+/// the name it had there.
+pub(super) fn picked(sources: &[SendItem], items: &[u32]) -> Result<Vec<SendItem>> {
+    let mut seen = HashSet::new();
+    let names = (sources.iter())
+        .map(|s| Ok(unique(&mut seen, clean(&s.name)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let of_each = item_of_each(names.iter().map(String::as_str));
+    Ok((sources.iter().zip(&names).zip(of_each))
+        .filter(|(_, item)| items.contains(item))
+        .map(|((source, name), _)| SendItem {
+            name: name.clone(),
+            ..source.clone()
+        })
+        .collect())
+}
+
+/// `name`, or that name numbered if it was `seen` before.
+fn unique(seen: &mut HashSet<String>, name: String) -> String {
+    let mut unique = name.clone();
+    let mut n = 2;
+    while !seen.insert(unique.clone()) {
+        unique = numbered(&name, n);
+        n += 1;
+    }
+    unique
+}
+
 /// An item's name made safe to write: `/`-separated plain parts.
 fn clean(name: &str) -> Result<String> {
     let name = name.trim();
@@ -354,13 +382,7 @@ impl Import<'_> {
     /// Two items with one name (two picked "a.jpg"s, a provider folder with
     /// twins) would overwrite each other on arrival: later ones are numbered.
     fn unique(&mut self, name: String) -> String {
-        let mut unique = name.clone();
-        let mut n = 2;
-        while !self.seen.insert(unique.clone()) {
-            unique = numbered(&name, n);
-            n += 1;
-        }
-        unique
+        unique(&mut self.seen, name)
     }
 
     /// Adds one opened item under `name`; returns its size.

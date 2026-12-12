@@ -1084,7 +1084,7 @@ async fn a_send_to_three_keeps_each_result_and_follows_the_queued_one() {
     assert_eq!(got_of(&a.core, &sent, &d_id), Delivery::Queued);
     let ended = |notes: &[Notification]| {
         notes.iter().any(|n| {
-            matches!(n, Notification::SendEnded { id, results, resend: true, .. }
+            matches!(n, Notification::SendEnded { id, results, action: None, .. }
                 if *id == sent && results.len() == 3)
         })
     };
@@ -1471,21 +1471,16 @@ async fn an_old_send_again_button_sends_nothing_twice() {
     b.finished(&missed).await;
     assert!(!row_of(&b.core, &missed).missed.is_empty());
 
-    let again = b
-        .core
-        .resend_missed(&missed)
-        .await
-        .unwrap()
-        .transfer
-        .unwrap();
-    assert!(b.core.resend_missed(&missed).await.is_err());
-    let gone = Notification::OfferClosed { id: missed };
+    b.core.act_on_send(&missed).await.unwrap();
+    assert!(b.core.act_on_send(&missed).await.is_err());
+    let gone = Notification::OfferClosed { id: missed.clone() };
     assert!(b.platform.notes.lock().unwrap().contains(&gone));
     let offer = a.offered().await;
     a.core.respond_to_offer(&offer.id, true).unwrap();
-    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    b.until(|core| got_of(core, &missed, &a.id()) == Delivery::Delivered)
+        .await;
     // Delivered: nobody is left to send it to.
-    assert!(b.core.resend_missed(&again).await.is_err());
+    assert!(b.core.act_on_send(&missed).await.is_err());
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -5116,6 +5111,7 @@ async fn sending_again_what_arrived_unconfirmed_saves_one_copy() {
     let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
     assert_eq!(saved_names(&a), ["once.txt"]);
     assert_eq!(a.core.history().len(), 1, "nothing was received twice");
 
@@ -5150,6 +5146,225 @@ async fn a_send_cut_off_midway_carries_on_by_itself() {
     assert!(b.core.outbox().is_empty());
     assert!(a.downloaded_matches("cut.bin", &item));
     assert_eq!(saved_names(&a), ["cut.bin"]);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// `b`'s one-file send to `a`, which can't write it: failed, for certain.
+async fn failed_send(a: &mut Device, b: &mut Device, item: SendItem) -> TransferId {
+    a.accept_from(&b.id());
+    save_to_tree(a, "content://tree/Waft");
+    stop_writes_after(a, MIB as u64, false);
+    let to = Recipient::Contact { id: a.id() };
+    let sent = b.core.send_one(vec![item], to.clone()).await.unwrap();
+    let got = a.incoming().await;
+    a.finished(&got).await;
+    b.finished(&sent).await;
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Failed);
+    assert_eq!(row_of(&b.core, &sent).retries.to, vec![to]);
+    sent
+}
+
+/// One send to three: it arrived, failed and lost its confirmation. Retry
+/// failed goes to the second only, once however often it is asked for, and
+/// the send's own row says how it ended (#593).
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_failed_goes_once_to_the_one_it_failed_for() {
+    let (mut a, mut ok) = paired().await;
+    let mut bad = Device::start("Bad").await;
+    let mut lost = Device::start("Lost").await;
+    pair(&mut a, &bad).await;
+    pair(&mut a, &lost).await;
+    for device in [&ok, &bad, &lost] {
+        device.accept_from(&a.id());
+    }
+    save_to_tree(&bad, "content://tree/Waft");
+    stop_writes_after(&bad, MIB as u64, false);
+    // Saved, but nobody can say so any more.
+    *crate::platform::lock(&lost.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Save);
+
+    let item = a.big_file("all.bin", 2);
+    let to = [ok.id(), bad.id(), lost.id()].map(|id| Recipient::Contact { id });
+    let sent = (a.core.send(vec![item.clone()], to.to_vec()))
+        .await
+        .unwrap();
+    let sent = sent.transfer.unwrap();
+    for device in [&mut ok, &mut bad, &mut lost] {
+        let got = device.incoming().await;
+        device.finished(&got).await;
+    }
+    a.finished(&sent).await;
+    let results = |core: &Core| [&ok, &bad, &lost].map(|d| got_of(core, &sent, &d.id()));
+    use Delivery::{Delivered, Failed, Unconfirmed};
+    assert_eq!(results(&a.core), [Delivered, Failed, Unconfirmed]);
+    let row = row_of(&a.core, &sent);
+    assert_eq!(row.retries.to, vec![to[1].clone()]);
+
+    // Two taps, the notification's button and Send again, all at once.
+    let everyone = Some(to.to_vec());
+    let (one, two, note, again) = tokio::join!(
+        a.core.retry_failed(&sent, None),
+        a.core.retry_failed(&sent, everyone),
+        a.core.act_on_send(&sent),
+        a.core.resend(&sent, Some(vec![to[1].clone()])),
+    );
+    let started = one.unwrap().len() + two.unwrap().len();
+    assert_eq!(started + usize::from(again.is_ok()), 1);
+    // The retry was taken: what was left to do was to check the third.
+    assert!(note.is_err());
+    a.until(|core| got_of(core, &sent, &bad.id()) == Delivered)
+        .await;
+    assert_eq!(results(&a.core), [Delivered, Delivered, Unconfirmed]);
+
+    let row = row_of(&a.core, &sent);
+    assert!(row.retries.to.is_empty() && row.retries.running.is_empty());
+    assert_eq!(row.retries.rows.len(), 1, "one attempt: {:?}", row.retries);
+    assert!(row.needs_attention, "the third still may not have it");
+    assert!(a.core.retry_failed(&sent, None).await.unwrap().is_empty());
+    for (device, receives) in [(&ok, 1), (&bad, 2), (&lost, 1)] {
+        device.until(|core| core.history().len() == receives).await;
+        assert_eq!(saved_names(device), ["all.bin"]);
+        assert!(device.downloaded_matches("all.bin", &item));
+    }
+
+    for device in [a, ok, bad, lost] {
+        device.core.shutdown().await;
+    }
+}
+
+/// Ten items: seven arrived, two were left out on purpose and one failed.
+/// After a restart only that one goes again, and the counts add up (#593).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_sends_only_the_item_that_failed() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    save_to_tree(&a, "content://tree/Waft");
+    let mut items: Vec<_> = (0..9)
+        .map(|n| b.file(&format!("{n}.txt"), format!("file {n}").as_bytes()))
+        .collect();
+    let last = b.big_file("last.bin", 8);
+    items.push(last.clone());
+    let sent = cut_off_send(&mut a, &mut b, items).await;
+    let tally = |core: &Core| {
+        let row = row_of(core, &sent);
+        let items = row.results.into_values().next().unwrap().items.unwrap();
+        (items.total, items.delivered, items.skipped, items.failed)
+    };
+    assert_eq!(tally(&b.core), (10, 9, 0, 1));
+    // No version can leave items out yet (#583): as if two had been.
+    for name in ["0.txt", "1.txt"] {
+        std::fs::remove_file(a.downloads_dir().join(name)).unwrap();
+    }
+    b.core.inner.history.edit(&sent, |row| {
+        let result = row.results.values_mut().next().unwrap();
+        let items = result.items.as_mut().unwrap();
+        (items.delivered, items.skipped) = (7, 2);
+    });
+    // What arrived is theirs to change: a second copy would show.
+    std::fs::write(a.downloads_dir().join("2.txt"), b"edited").unwrap();
+
+    let mut b = b.restart().await;
+    b.until(|core| contact_of(core, &a.id()).is_some_and(|c| c.online))
+        .await;
+    assert_eq!(tally(&b.core), (10, 7, 2, 1));
+    let to = Recipient::Contact { id: a.id() };
+    let row = row_of(&b.core, &sent);
+    assert_eq!(row.retries.to, vec![to.clone()]);
+    assert_eq!(row.action(), Some(SendAction::RetryFailed));
+
+    // Its confirmation is lost: one item to check, none to send again.
+    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
+    let retried = b.core.retry_failed(&sent, None).await.unwrap();
+    let retry = retried[0].transfer.clone().unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    b.finished(&retry).await;
+    let offered = &row_of(&a.core, &got).items;
+    assert_eq!(offered.len(), 1);
+    assert_eq!(
+        (&*offered[0].name, offered[0].size),
+        ("last.bin", last.size)
+    );
+    assert!(row_of(&b.core, &sent).retries.to.is_empty());
+    assert!(b.core.retry_failed(&sent, None).await.unwrap().is_empty());
+    *crate::platform::lock(&a.core.inner.crash_after) = None;
+    b.core.check_delivery(&sent, &to).await.unwrap();
+
+    let b = b.restart().await;
+    b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
+        .await;
+    assert_eq!(tally(&b.core), (10, 8, 2, 0));
+    let row = row_of(&b.core, &sent);
+    assert_eq!(row.outcome, TransferOutcome::Completed);
+    assert!(!row.needs_attention);
+    let names: Vec<_> = (2..9).map(|n| format!("{n}.txt")).collect();
+    assert_eq!(saved_names(&a), [names, vec!["last.bin".into()]].concat());
+    assert_eq!(a.downloaded("2.txt"), b"edited");
+    assert_eq!(a.downloaded("8.txt"), b"file 8");
+    assert!(a.downloaded_matches("last.bin", &last));
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// A file moved or changed since can't be what they missed: nothing goes, and
+/// the same people can still be tried (#593).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_never_sends_other_files() {
+    let (mut a, mut b) = paired().await;
+    let item = b.big_file("plan.bin", 2);
+    let sent = failed_send(&mut a, &mut b, item.clone()).await;
+    let ItemSource::Path { path } = &item.source else {
+        unreachable!()
+    };
+    let was = std::fs::read(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let error = b.core.retry_failed(&sent, None).await.unwrap_err();
+    assert_eq!(error, CoreError::FilesGone);
+    std::fs::write(path, vec![7; was.len()]).unwrap();
+    let error = b.core.retry_failed(&sent, None).await.unwrap_err();
+    assert_eq!(error, CoreError::FilesChanged);
+    let row = row_of(&b.core, &sent);
+    assert!(row.needs_attention && row.retries.running.is_empty());
+    assert_eq!(row.retries.to, vec![Recipient::Contact { id: a.id() }]);
+    assert_eq!(a.core.history().len(), 1, "nothing was offered");
+
+    std::fs::write(path, was).unwrap();
+    assert_eq!(b.core.retry_failed(&sent, None).await.unwrap().len(), 1);
+    b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
+        .await;
+    assert!(a.downloaded_matches("plan.bin", &item));
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Retried while they are offline, it waits in the Outbox, over a restart and
+/// without a second one starting, and still ends in the send's own row (#593).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_for_an_offline_contact_waits_and_is_not_started_twice() {
+    let (mut a, mut b) = paired().await;
+    let item = b.big_file("later.bin", 2);
+    let sent = failed_send(&mut a, &mut b, item.clone()).await;
+    let a_id = a.id();
+    a.core.shutdown().await;
+    seen_offline(&b, &a_id).await;
+
+    let retried = b.core.retry_failed(&sent, None).await.unwrap();
+    assert!(retried[0].entry.is_some(), "{retried:?}");
+    let b = b.restart().await;
+    let row = row_of(&b.core, &sent);
+    assert_eq!(row.retries.running, row.recipients);
+    assert!(!row.needs_attention, "it is being dealt with");
+    assert!(b.core.retry_failed(&sent, None).await.unwrap().is_empty());
+    assert!(b.core.resend(&sent, None).await.is_err());
+    assert_eq!(b.core.outbox().len(), 1);
+
+    let a = a.restart().await;
+    b.until(|core| got_of(core, &sent, &a_id) == Delivery::Delivered)
+        .await;
+    assert!(row_of(&b.core, &sent).retries.running.is_empty());
+    assert_eq!(saved_names(&a), ["later.bin"]);
+    assert!(a.downloaded_matches("later.bin", &item));
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
@@ -8236,7 +8451,8 @@ async fn a_browsers_receipt_never_says_saved() {
     let to = Recipient::Contact { id: b.id() };
     let end = TransferOutcome::Completed;
     let file = vec![a.file("held.txt", b"held")];
-    (a.core.inner).record_held_end(OutboxId("e".into()), file, to, true, end);
+    let entry = OutboxId("e".into());
+    (a.core.inner).record_held_end(entry, "e".into(), file, to, true, end);
     let got = got_of(&a.core, &TransferId("e".into()), &b.id());
     assert_eq!(got, Delivery::Received);
     for d in [a, b] {
@@ -8346,6 +8562,7 @@ async fn a_cancel_the_holder_missed_is_told_again_later() {
     let id = TransferId(entry.id.0.clone());
     a.core.inner.record_held_end(
         entry.id.clone(),
+        entry.id.0.clone(),
         entry.items.clone(),
         to,
         true,

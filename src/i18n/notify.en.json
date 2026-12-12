@@ -49,6 +49,8 @@
 	"notify.accept": "Accept",
 	"notify.decline": "Decline",
 	"notify.sendAgain": "Send again",
+	"notify.retryFailed": "Retry failed",
+	"notify.checkDelivery": "Check delivery",
 	"notify.undo": "Undo",
 	"notify.open": "Open",
 	"notify.showInFolder": "Show in folder",
@@ -145,5 +147,6 @@
 	"error.busy": "That device is busy with another transfer. Try again soon.",
 	"error.wrongCode": "That code is wrong. Codes work once, so ask for a new one.",
 	"error.filesGone": "These files are gone. Pick them again?",
+	"error.filesChanged": "These files changed since you sent them. Pick them again?",
 	"error.linkExpired": "This link no longer works. Ask for a new one."
 }
