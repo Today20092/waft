@@ -33,6 +33,8 @@ pub(crate) struct Content {
     pub(crate) sealed: Option<crate::seal::Sealed>,
     /// The Drop folder it comes from, named in the offer (#159).
     pub(crate) drop_folder: Option<crate::wire::DropTag>,
+    /// The delivery its sends are attempts at; `None` starts a new one (#589).
+    pub(crate) delivery: Option<String>,
 }
 
 /// A file sent from where it lies, and how it looked when imported.
@@ -191,6 +193,7 @@ impl Inner {
             referenced,
             sealed: None,
             drop_folder: None,
+            delivery: None,
         })
     }
 
@@ -238,6 +241,7 @@ impl Inner {
             referenced: Vec::new(),
             sealed: Some(sealed),
             drop_folder: content.drop_folder.clone(),
+            delivery: None,
         })
     }
 }

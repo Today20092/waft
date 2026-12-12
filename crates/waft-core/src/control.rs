@@ -13,6 +13,7 @@ use n0_future::time::timeout;
 use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::net::CONTROL_ALPN;
+use crate::transfer::delivery::DeliveryKey;
 use crate::wire::{self, HeldOutcome, Reply, Request};
 
 /// How an outbound call reaches a peer with no live presence link.
@@ -177,6 +178,13 @@ async fn handle(inner: Arc<Inner>, conn: Connection, mut send: SendStream, mut r
             inner.on_pair(conn, invite, commit, send, recv).await;
         }
         Request::Offer(offer) => inner.on_offer(conn, offer, send, recv).await,
+        Request::Delivery { id, root } => {
+            let reply = DeliveryKey::new(conn.remote_id(), &id, &root)
+                .map_or(Reply::Unrecorded { saving: false }, |key| {
+                    inner.deliveries.status(&key)
+                });
+            let _ = wire::write(&mut send, &reply).await;
+        }
         request @ (Request::MyDeviceAsk
         | Request::MyDeviceDecline
         | Request::MyDevices(_)
