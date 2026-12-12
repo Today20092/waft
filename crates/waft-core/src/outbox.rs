@@ -218,7 +218,7 @@ pub struct OutboxEntry {
 }
 
 impl OutboxEntry {
-    fn delivery(&self) -> &str {
+    pub(crate) fn delivery(&self) -> &str {
         self.delivery.as_deref().unwrap_or(&self.id.0)
     }
 }
@@ -455,7 +455,7 @@ impl Outbox {
         let entry = OutboxEntry {
             state: copying,
             // The same delivery, should it go direct after all.
-            delivery: Some(transfer.0.clone()),
+            delivery: Some((self.history.delivery(&transfer)).unwrap_or(transfer.0.clone())),
             alongside: Some(transfer),
             ..new_entry(contact, items, None)?
         };
@@ -850,7 +850,7 @@ impl Outbox {
                 |e: &OutboxEntry| matches!(&e.state, OutboxState::Delivering { transfer: t } if t == transfer);
             if *outcome == TransferOutcome::Completed || dropped {
                 for e in entries.iter().filter(|e| delivering(e)) {
-                    self.history.outbox_ended(&e.id, transfer);
+                    self.history.outbox_ended(e, transfer);
                 }
                 entries.retain(|e| !delivering(e));
             } else if let Some(e) = entries.iter_mut().find(|e| delivering(e)) {
@@ -1079,7 +1079,15 @@ impl Inner {
             let to = Recipient::Contact {
                 id: entry.contact.clone(),
             };
-            self.record_held_end(entry.id.clone(), entry.items.clone(), to, true, outcome);
+            let delivery = entry.delivery().to_owned();
+            self.record_held_end(
+                entry.id.clone(),
+                delivery,
+                entry.items.clone(),
+                to,
+                true,
+                outcome,
+            );
         };
         let (holder, last, requeue, outcome, unverified) = match settled {
             settle::Settle::Later => return false,
@@ -1174,6 +1182,7 @@ impl Inner {
                 }));
             });
         }
+        let delivery = entry.delivery().to_owned();
         match entry.state {
             // The running transfer's own end gives History its row. Asked
             // again, when `by_user` did above, does nothing more.
@@ -1199,7 +1208,7 @@ impl Inner {
                 }
                 if by_user {
                     let outcome = TransferOutcome::Cancelled;
-                    self.record_held_end(entry.id, entry.items, to, true, outcome);
+                    self.record_held_end(entry.id, delivery, entry.items, to, true, outcome);
                 }
                 return Ok(());
             }
@@ -1208,7 +1217,7 @@ impl Inner {
         }
         if by_user {
             let outcome = TransferOutcome::Cancelled;
-            self.record_held_end(entry.id, entry.items, to, false, outcome);
+            self.record_held_end(entry.id, delivery, entry.items, to, false, outcome);
         }
         Ok(())
     }
@@ -1232,7 +1241,8 @@ impl Inner {
             self.history.mark_unverified(&id, root);
         }
         let outcome = TransferOutcome::Completed;
-        self.record_held_end(entry.clone(), row.sources, to, true, outcome);
+        let delivery = row.delivery.map_or_else(|| entry.0.clone(), |d| d.id);
+        self.record_held_end(entry.clone(), delivery, row.sources, to, true, outcome);
     }
 
     /// A holder of a send from here copied it to another own holder (#322):

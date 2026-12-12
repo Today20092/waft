@@ -21,6 +21,7 @@ A receiver saves the files and then replies. If the connection drops between the
 ## Consequences
 
 - The screens offer Check delivery before Send again. Send again appears once the check couldn't settle it.
+- **Retry failed** (#593) is another attempt under the same delivery id, for only the recipients it certainly failed for, and for only their failed items where their device named them. The core decides who (`Retries::to` in `transfer/retry`), so Send, History and notifications agree. It claims each recipient in the send's History row, so there is one attempt at a time, and folds the end into that row. The wire doesn't change: an attempt at some of the items is an ordinary offer whose root is those items' own, so older apps need nothing new. Where only everything can go again, the screens say that a second copy is possible before a fresh send.
 - A receiver that was reinstalled, or that dropped an old record, says it has no record. It can't tell "never arrived" from "forgotten", so the text doesn't either.
 - The kept end says what was saved at the time. It doesn't say that the files are still there or that anyone opened them.
 - PeerDrop (ADR 0019) has one `transfer_id` and no question like this yet; #597 carries this contract over.

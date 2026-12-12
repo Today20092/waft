@@ -43,6 +43,7 @@ async function openRequest() {
 		listContacts: async () => [],
 		listNearby: async () => [],
 		listOutbox: async () => [],
+		listHistory: async () => [],
 		send: async () => ({ transfer: 't1', queued: [] }),
 	} as unknown as WaftClient
 	render(

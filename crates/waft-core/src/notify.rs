@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use crate::Inner;
 use crate::event::CoreEvent;
 use crate::history::HistoryEntry;
-use crate::platform::{Notification, lock};
+use crate::platform::{Notification, SendAction, lock};
 use crate::transfer::{
     Delivery, Direction, IncomingOffer, QuestionId, Recipient, RecipientResult, RecipientState,
     TransferChange, TransferEvent, TransferId, TransferOutcome,
@@ -233,7 +233,7 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                         to: None,
                         content,
                         results: vec![Delivery::Served.into()],
-                        resend: false,
+                        action: None,
                     }),
                 TransferChange::Finished { outcome } => {
                     let retried = lock(&this.transfers.retried).remove(&id);
@@ -244,10 +244,11 @@ pub(crate) async fn run_notifications(inner: Weak<Inner>) {
                             return None;
                         }
                         let row = this.history.get(&id);
+                        let action = (this.history.origin(&id)).and_then(|row| row.action());
                         let peer = sender.or(peer);
                         match direction {
                             Direction::Receive => receive_ended(row, id, peer, content, outcome),
-                            Direction::Send => send_ended(row, id, peer, content, outcome),
+                            Direction::Send => send_ended(row, action, id, peer, content, outcome),
                         }
                     })
                 }
@@ -320,6 +321,7 @@ fn receive_ended(
 /// History row.
 fn send_ended(
     row: Option<HistoryEntry>,
+    action: Option<SendAction>,
     id: TransferId,
     to: Option<TransferPeer>,
     content: ContentSummary,
@@ -354,14 +356,12 @@ fn send_ended(
             to,
             content,
         },
-        // TODO(waft): #589 Check delivery for an unconfirmed one.
-        // TODO(waft): #593 Retry failed for a partial one.
         _ => Notification::SendEnded {
             id,
             to,
             content,
-            resend: results.iter().any(|r| r.delivery.missed()),
             results,
+            action,
         },
     })
 }
@@ -639,7 +639,7 @@ mod tests {
             to: None,
             content: two_documents(),
             results: vec![Delivery::Served.into()],
-            resend: false,
+            action: None,
         };
         assert_shown(&platform, &[used, incoming("after")]).await;
     }

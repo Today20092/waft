@@ -584,6 +584,13 @@ impl WaftCore {
                     )
                     .await,
                 ),
+                "retry_failed" => settle(
+                    core.retry_failed(
+                        &from_js::<TransferId>(arg("id"))?,
+                        from_js::<Option<Vec<Recipient>>>(arg("to"))?,
+                    )
+                    .await,
+                ),
                 "check_delivery" => settle(
                     core.check_delivery(
                         &from_js::<TransferId>(arg("id"))?,

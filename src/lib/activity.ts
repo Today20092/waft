@@ -57,15 +57,21 @@ export function placeActivity({
 			)
 	)
 	const waits = new Set(outbox?.map((e) => e.id))
-	// Rows recording how a queued recipient ended: the send they came from says it.
-	const ends = new Set(records.flatMap((r) => r.queued.map(([, id]) => id)))
+	// Rows recording how a queued recipient, or another attempt, ended: the
+	// send they came from says it.
+	const ends = new Set(
+		records.flatMap((r) => [...r.queued.map(([, id]) => id), ...r.retries.rows])
+	)
 	const rows = records.flatMap((r) => {
 		if (ends.has(r.id)) return []
 		const away = new Set(
-			r.queued.filter(([, id]) => waits.has(id)).map(([to]) => recipientKey(to))
+			[
+				...r.queued.filter(([, id]) => waits.has(id)).map(([to]) => to),
+				...r.retries.running,
+			].map(recipientKey)
 		)
 		if (!away.size) return [r]
-		// Whoever still waits is in progress; the row is about the rest.
+		// Whoever still waits, or is being tried again, is in progress; the row is about the rest.
 		const recipients = r.recipients.filter((to) => !away.has(recipientKey(to)))
 		const results = Object.fromEntries(
 			Object.entries(r.results).filter(([key]) => !away.has(key))

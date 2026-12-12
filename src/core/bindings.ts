@@ -68,6 +68,7 @@ export const commands = {
 	unsendDropFile: (folder: string, path: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("unsend_drop_file", { folder, path }, options)),
 	acceptOfferInto: (id: TransferId, folder: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("accept_offer_into", { id, folder }, options)),
 	resend: (id: TransferId, to: Recipient[] | null, options?: InvokeOptions) => typedError<Sent_Serialize, CoreError>(__TAURI_INVOKE("resend", { id, to }, options)),
+	retryFailed: (id: TransferId, to: Recipient[] | null, options?: InvokeOptions) => typedError<Retried_Serialize[], CoreError>(__TAURI_INVOKE("retry_failed", { id, to }, options)),
 	checkDelivery: (id: TransferId, to: Recipient, options?: InvokeOptions) => typedError<DeliveryCheck, CoreError>(__TAURI_INVOKE("check_delivery", { id, to }, options)),
 	/**
 	 *  Opens the system file picker (`media`: photos and videos) and describes the
@@ -370,6 +371,11 @@ export type CoreError =
 { kind: "wrongCode" } | 
 /**  Every file of a send to send again was moved or deleted: pick them again. */
 { kind: "filesGone" } | 
+/**
+ *  What a send to try again would send is no longer what it was (#593):
+ *  pick the files again.
+ */
+{ kind: "filesChanged" } | 
 /**
  *  The request link a send used no longer works (#140): it expired, or
  *  its maker closed Waft. They need to make a new one.
@@ -761,6 +767,8 @@ export type HistoryEntry_Deserialize = {
 	 *  sent it again nor dismissed it. False on rows from before this was kept.
 	 */
 	needsAttention?: boolean,
+	/**  Who Retry failed goes to, and the further attempts so far (#593). */
+	retries?: Retries,
 };
 
 export type HistoryEntry_Serialize = {
@@ -822,6 +830,8 @@ export type HistoryEntry_Serialize = {
 	 *  sent it again nor dismissed it. False on rows from before this was kept.
 	 */
 	needsAttention: boolean,
+	/**  Who Retry failed goes to, and the further attempts so far (#593). */
+	retries: Retries,
 };
 
 /**  What the holder settings show. */
@@ -1137,18 +1147,15 @@ alreadyHere: boolean } |
  *  `results` says how it stands with each recipient. `to` as in `Sent`.
  */
 { key: "sendEnded"; id: TransferId; to?: TransferPeer_Deserialize | null; content: ContentSummary; results: RecipientResult_Deserialize[]; 
-/**
- *  Someone missed it, so the notification can send it again
- *  (`Core::resend_missed`).
- */
-resend: boolean } | { key: "transferFailed"; id: TransferId; 
+/**  What the notification can do about it (`Core::act_on_send`). */
+action?: SendAction | null } | { key: "transferFailed"; id: TransferId; 
 /**  `None` under private wording: a reason can name a file. */
 error?: CoreError | null; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer?: TransferPeer_Deserialize | null; 
 /**
  *  A send, which the notification can send again
- *  (`Core::resend_missed`); not a receive.
+ *  (`Core::act_on_send`); not a receive.
  */
 resend: boolean };
 
@@ -1204,18 +1211,15 @@ alreadyHere: boolean } |
  *  `results` says how it stands with each recipient. `to` as in `Sent`.
  */
 { key: "sendEnded"; id: TransferId; to: TransferPeer_Serialize | null; content: ContentSummary; results: RecipientResult_Serialize[]; 
-/**
- *  Someone missed it, so the notification can send it again
- *  (`Core::resend_missed`).
- */
-resend: boolean } | { key: "transferFailed"; id: TransferId; 
+/**  What the notification can do about it (`Core::act_on_send`). */
+action: SendAction | null } | { key: "transferFailed"; id: TransferId; 
 /**  `None` under private wording: a reason can name a file. */
 error: CoreError | null; 
 /**  The other side, `None` as in `Received` and `Sent`. */
 peer: TransferPeer_Serialize | null; 
 /**
  *  A send, which the notification can send again
- *  (`Core::resend_missed`); not a receive.
+ *  (`Core::act_on_send`); not a receive.
  */
 resend: boolean };
 
@@ -1590,6 +1594,40 @@ export type RequestLink = {
 	expiresAtMs: number,
 };
 
+/**  One recipient's new attempt. */
+export type Retried = Retried_Serialize | Retried_Deserialize;
+
+/**  One recipient's new attempt. */
+export type Retried_Deserialize = {
+	to: Recipient,
+	/**  `None` for an offline Contact. */
+	transfer?: TransferId | null,
+	/**  The Outbox entry it waits in, for an offline Contact. */
+	entry?: OutboxId | null,
+};
+
+/**  One recipient's new attempt. */
+export type Retried_Serialize = {
+	to: Recipient,
+	/**  `None` for an offline Contact. */
+	transfer: TransferId | null,
+	/**  The Outbox entry it waits in, for an offline Contact. */
+	entry: OutboxId | null,
+};
+
+/**  Where a send's further attempts stand, in its History row. */
+export type Retries = {
+	/**  Who Retry failed goes to: it failed for them, and no attempt runs. */
+	to: Recipient[],
+	/**
+	 *  Who another attempt is under way for, running or in the Outbox. Their
+	 *  result stays as it was until that ends.
+	 */
+	running: Recipient[],
+	/**  The rows of attempts that ended: their results are in this row. */
+	rows: TransferId[],
+};
+
 /**  How bytes travel. */
 export type Route = 
 /**  Same local network. */
@@ -1610,6 +1648,18 @@ export type SaveFolderMissing = {
 	/**  The contact's name, to say whose folder it was. */
 	name: string,
 };
+
+/**
+ *  What one tap does about a send that ended badly for someone, without a
+ *  word about second copies or a choice between people.
+ */
+export type SendAction = 
+/**  `Core::retry_failed`, for everyone it goes to. */
+"retryFailed" | 
+/**  `Core::check_delivery`, for everyone it may have reached. */
+"check" | 
+/**  `Core::resend`, to the only one it was for. */
+"sendAgain";
 
 /**  One file or folder to send. */
 export type SendItem = SendItem_Serialize | SendItem_Deserialize;

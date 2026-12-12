@@ -5,7 +5,13 @@ import { SenderProvider } from '@/components/sender/SenderProvider'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
 import { TransfersProvider } from '@/core/transfers'
-import type { CoreEvent, Delivery, Route, TransferStatus } from '@/core/types'
+import type {
+	CoreEvent,
+	Delivery,
+	HistoryEntry,
+	Route,
+	TransferStatus,
+} from '@/core/types'
 import { t } from '@/i18n'
 import { waitingStatus } from '@/lib/send-lifecycle'
 import { SendPage } from './send'
@@ -67,6 +73,7 @@ async function sending(shell: Partial<WaftClient> = {}, also: string[] = []) {
 		],
 		listNearby: async () => [],
 		listOutbox: async () => [],
+		listHistory: async () => [],
 		send: async () => ({ transfer: 't1', queued: [] }),
 		firewallBlocksWaft: async () => 'no' as const,
 		...shell,
@@ -295,6 +302,7 @@ describe('a share aimed at one of my devices (Direct Share)', () => {
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],
+			listHistory: async () => [],
 			send,
 			firewallBlocksWaft: async () => 'no' as const,
 		} as unknown as WaftClient
@@ -383,6 +391,7 @@ describe('a person with two devices (#129)', () => {
 			],
 			listNearby: async () => [],
 			listOutbox: async () => [],
+			listHistory: async () => [],
 			send,
 			firewallBlocksWaft: async () => 'no' as const,
 		} as unknown as WaftClient
@@ -432,6 +441,8 @@ describe('the Sending screen', () => {
 		const send = await sending({
 			takeExternalItems: two,
 		} as unknown as Partial<WaftClient>)
+		const file = { name: 'a.txt', size: 1 }
+		send.publish({ items: [file, file] })
 		send.progress(5, 40)
 		expect(text(/^1 of 2 · Sending$/)).not.toBeNull()
 		send.progress(15, 40)
@@ -614,6 +625,69 @@ describe('the Sending screen', () => {
 		expect(
 			screen.getByRole('button', { name: 'Send again to Ana' })
 		).toBeTruthy()
+	})
+
+	it('retries who it failed for, and keeps who has it (#593)', async () => {
+		const result = (delivery: Delivery) => ({ delivery, items: null })
+		const record = (change: Partial<HistoryEntry['retries']>, now: Delivery) =>
+			[
+				{
+					id: 't1',
+					direction: 'send',
+					recipients: [sam, ana],
+					sources: [{ name: 'a.txt', size: 1 }],
+					missed: [ana],
+					queued: [],
+					results: {
+						'contact:sam': result('delivered'),
+						'contact:ana': result(now),
+					},
+					retries: { to: [], running: [], rows: [], ...change },
+				},
+			] as unknown as HistoryEntry[]
+		const retryFailed = vi.fn(async () => [
+			{ to: ana, transfer: 't2', entry: null },
+		])
+		const send = await sending({ ...both, retryFailed } as never, ['Ana'])
+		const ended = {
+			recipients: [sam, ana],
+			results: {
+				'contact:sam': result('delivered'),
+				'contact:ana': result('failed'),
+			},
+			outcome: { kind: 'completed' },
+		} as Partial<TransferStatus>
+		send.publish(ended)
+		send.emit({ kind: 'history', data: record({ to: [ana] }, 'failed') })
+		expect(screen.queryByRole('button', { name: /^Send again/ })).toBeNull()
+		const retry = screen.getByRole('button', { name: 'Retry failed for Ana' })
+		fireEvent.click(retry)
+		await act(async () => {})
+		expect(retryFailed).toHaveBeenCalledExactlyOnceWith('t1', [ana])
+		expect(screen.queryByRole('button', { name: /^Retry failed/ })).toBeNull()
+		// It arrives, and the row of the whole send says so.
+		send.emit({
+			kind: 'history',
+			data: record({ running: [], rows: ['t2'] }, 'delivered'),
+		})
+		send.emit({
+			kind: 'transfers',
+			data: [
+				{ ...ended, id: 't1', direction: 'send', states: {}, progress: {} },
+				{
+					id: 't2',
+					direction: 'send',
+					items: [{ name: 'a.txt', size: 1 }],
+					recipients: [ana],
+					states: {},
+					progress: {},
+					routes: {},
+					results: { 'contact:ana': result('delivered') },
+					outcome: { kind: 'completed' },
+				},
+			],
+		} as never)
+		expect(screen.getByRole('heading', { name: 'Sent' })).toBeTruthy()
 	})
 
 	it('follows a recipient the core moved to the Outbox (#584)', async () => {
@@ -1043,6 +1117,7 @@ describe('a Wormhole code share', () => {
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],
+			listHistory: async () => [],
 			send: async () => ({ transfer: 'w1', queued: [] }),
 			firewallBlocksWaft: async () => 'no' as const,
 		} as unknown as WaftClient
@@ -1117,6 +1192,7 @@ describe('a link share', () => {
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],
+			listHistory: async () => [],
 			send: async () => ({ transfer: `link${++sends}`, queued: [] }),
 			cancelTransfer,
 			firewallBlocksWaft: async () => 'no' as const,
@@ -1221,6 +1297,7 @@ describe('changing what to send', () => {
 			listContacts: async () => [],
 			listNearby: async () => [],
 			listOutbox: async () => [],
+			listHistory: async () => [],
 			firewallBlocksWaft: async () => 'no' as const,
 			...shell,
 		} as unknown as WaftClient

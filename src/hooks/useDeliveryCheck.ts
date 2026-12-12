@@ -6,6 +6,7 @@ import {
 	useClient,
 } from '@/core'
 import { useTranslation } from '@/i18n'
+import { mayHaveArrived } from '@/lib/recovery'
 
 interface Check {
 	busy?: boolean
@@ -30,9 +31,7 @@ export function useDeliveryCheck() {
 		/** How the check of one recipient stands; undefined once there is
 		 * nothing to ask about. */
 		of: (id: string, to: Recipient, result: RecipientResult | undefined) =>
-			result?.delivery === 'unconfirmed'
-				? (checks[keyOf(id, to)] ?? {})
-				: undefined,
+			mayHaveArrived(result) ? (checks[keyOf(id, to)] ?? {}) : undefined,
 		check: async (id: string, to: Recipient) => {
 			const key = keyOf(id, to)
 			if (checks[key]?.busy) return

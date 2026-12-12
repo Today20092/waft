@@ -54,6 +54,7 @@ const row = (
 	alreadyHere: false,
 	results: {},
 	queued: [],
+	retries: { to: [], running: [], rows: [] },
 	needsAttention: false,
 	...more,
 })
@@ -283,7 +284,142 @@ describe('History rows', () => {
 		})
 		await showing([missedByAna], { resend } as Partial<WaftClient>)
 		fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
-		expect(resend).toHaveBeenCalledWith('two', null)
+		expect(resend).toHaveBeenCalledWith('two', [ana])
+	})
+
+	const people = ['sam', 'ana', 'leo', 'kim', 'noa'].map(
+		(id): Recipient => ({ kind: 'contact', id })
+	)
+	/** One of each end: only Ana and Leo are Retry failed's. */
+	const mixed = (more: Partial<HistoryEntry> = {}) =>
+		row('mix', { kind: 'completed' }, null, {
+			recipients: people,
+			results: Object.fromEntries(
+				['delivered', 'failed', 'failed', 'unconfirmed', 'declined'].map(
+					(delivery, i) => [
+						`contact:${['sam', 'ana', 'leo', 'kim', 'noa'][i]}`,
+						{ delivery, items: null },
+					]
+				)
+			) as HistoryEntry['results'],
+			missed: people.slice(1),
+			sendAgainTo: people.slice(1),
+			retries: { to: people.slice(1, 3), running: [], rows: [] },
+			sources: [
+				{ name: 'mix.txt', size: 1, source: { kind: 'path', path: 'mix.txt' } },
+			] as HistoryEntry['sources'],
+			...more,
+		})
+	const named = {
+		listContacts: async () =>
+			['Sam', 'Ana', 'Leo', 'Kim', 'Noa'].map((n) =>
+				contact(n.toLowerCase(), n)
+			),
+	}
+
+	it('retries only those it failed for, and keeps the rest one by one (#593)', async () => {
+		const retryFailed = vi.fn(async () => [])
+		const resend = vi.fn(async () => ({
+			transfer: 't2',
+			queued: [],
+			missing: [],
+		}))
+		await showing([mixed()], { ...named, retryFailed, resend } as never)
+		// No Send again for several at once: it would go to those who said no.
+		expect(screen.queryByRole('button', { name: /^Send again/ })).toBeNull()
+		expect(
+			screen.getByRole('button', { name: 'Check delivery with Kim' })
+		).toBeTruthy()
+		const retry = screen.getByRole('button', {
+			name: 'Retry failed for 2 devices',
+		})
+		fireEvent.click(retry)
+		// The second tap finds no button while the first is being asked.
+		expect(
+			screen.queryByRole('button', { name: 'Retry failed for 2 devices' })
+		).toBeNull()
+		await act(async () => {})
+		expect(retryFailed).toHaveBeenCalledExactlyOnceWith('mix', [ana, people[2]])
+
+		fireEvent.click(screen.getByRole('button', { name: /mix\.txt/ }))
+		const sheet = within(await screen.findByRole('dialog'))
+		const offered = sheet
+			.getAllByRole('listitem')
+			.map((li) => li.querySelector('button')?.getAttribute('aria-label'))
+		expect(offered).toEqual([
+			undefined,
+			'Retry failed for Ana',
+			'Retry failed for Leo',
+			'Check delivery with Kim',
+			'Send again to Noa',
+		])
+		fireEvent.click(sheet.getByRole('button', { name: 'Send again to Noa' }))
+		expect(resend).toHaveBeenCalledWith('mix', [people[4]])
+		await act(async () => {})
+	})
+
+	it('picks changed files again for only those it failed for (#593)', async () => {
+		const retryFailed = vi.fn(async () => {
+			throw new WaftError({ kind: 'filesChanged' })
+		})
+		const pickFiles = vi.fn(async () => [{ name: 'new.txt', size: 1 }])
+		await showing([mixed()], { ...named, retryFailed, pickFiles } as never)
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Retry failed for 2 devices' })
+		)
+		await act(async () => {})
+		expect(status('mix.txt')).toMatch(/files changed/)
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Pick the files again for 2 devices' })
+		)
+		await act(async () => {})
+		expect(screen.getByRole('status').textContent).toBe(
+			'{"sendTo":["ana","leo"]}'
+		)
+	})
+
+	it('warns of second copies when only all of it can go again (#593)', async () => {
+		const resend = vi.fn(async () => ({
+			transfer: 't2',
+			queued: [],
+			missing: [],
+		}))
+		const part = mixed({
+			recipients: [ana],
+			results: {
+				'contact:ana': {
+					delivery: 'partial',
+					items: {
+						total: 10,
+						delivered: 7,
+						skipped: 2,
+						failed: 1,
+						unconfirmed: 0,
+						cancelled: 0,
+					},
+				},
+			},
+			missed: [ana],
+			retries: { to: [], running: [], rows: [] },
+		})
+		await showing([part], { resend } as never)
+		fireEvent.click(screen.getByRole('button', { name: 'Send again to Ana' }))
+		const sheet = await screen.findByRole('dialog')
+		expect(sheet.textContent).toMatch(/Ana may already have .* second copies/)
+		expect(resend).not.toHaveBeenCalled()
+		fireEvent.click(within(sheet).getByRole('button', { name: 'Send again' }))
+		expect(resend).toHaveBeenCalledWith('mix', [ana])
+		await act(async () => {})
+	})
+
+	it("opens the send's row from an attempt's notification (#593)", async () => {
+		const sent = mixed({ retries: { to: [], running: [], rows: ['t2'] } })
+		const attempt = row('t2', { kind: 'completed' }, null, {
+			results: { 'contact:ana': { delivery: 'delivered', items: null } },
+		})
+		await showing([attempt, sent], named as never, { row: 't2' })
+		const sheet = await screen.findByRole('dialog')
+		expect(sheet.textContent).toMatch(/mix\.txt/)
 	})
 
 	it('picks the files again and opens Send with the same people chosen', async () => {
