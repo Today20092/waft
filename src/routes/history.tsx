@@ -120,7 +120,7 @@ function statusText(
 	if (IS_WEB && rec.savedTo) return t('history.savedTo', { name: rec.savedTo })
 	if (Object.values(rec.results).some((r) => r.delivery === 'received'))
 		return t('history.downloadRequested')
-	if (rec.alreadyHere) return t('notify.alreadyHere')
+	if (rec.alreadyHere) return t('outcome.alreadyHere')
 	if (rec.route === 'held' && rec.outcome.kind === 'completed')
 		return t(rec.unverified ? 'outcome.holderSays' : 'outcome.delivered')
 	return t(statusKeys[rec.outcome.kind])

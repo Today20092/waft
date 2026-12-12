@@ -151,7 +151,7 @@ describe('History rows', () => {
 		// An older recipient signed no receipt: the holder's word (#321).
 		expect(status('held-word.txt')).toMatch(/Delivered, the holder says/)
 		// Every file was already there, byte for byte (#400).
-		expect(status('same.txt')).toMatch(/Already on this device/)
+		expect(status('same.txt')).toMatch(/Already on this device$/)
 		// Each status is its own row's.
 		expect(status('held-yes.txt')).not.toMatch(/Failed|Declined|Expired/)
 	})
