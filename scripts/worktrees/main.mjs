@@ -1,9 +1,9 @@
 // `pnpm worktrees [status|prune|maintain] [--apply]`: see AGENTS.md, "Agent threads".
+// Only Node built-ins: it runs nightly in the shared checkout, whose node_modules can be old.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import * as z from 'zod'
 import { fastForward } from './fast-forward.mjs'
 import { branchVerdicts, latestPrs, worktreeVerdict } from './plan.mjs'
 
@@ -12,7 +12,7 @@ const USAGE = `Usage: pnpm worktrees [status|prune|maintain] [--apply]
   prune             preview removing clean worktrees and gone branches whose PR merged
   prune --apply     remove them
   maintain          preview fast-forwarding the shared checkout's main, then pruning what sat idle for a day
-  maintain --apply  do both; a daily task runs this (scripts/worktrees/schedule.ps1)`
+  maintain --apply  do both; a nightly T3 Code workflow runs this`
 
 const run = (cmd, args, cwd) =>
 	execFileSync(cmd, args, {
@@ -75,34 +75,23 @@ function branches() {
 	})
 }
 
-const PullRequests = z.array(
-	z.object({
-		number: z.number(),
-		state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
-		headRefName: z.string(),
-		headRefOid: z.string(),
-	})
-)
-
 const apply = values.apply === true
 run('git', ['fetch', '--prune', '--quiet', 'origin'])
 const list = worktrees()
 // First, so the checkout moves even when GitHub's API is out of reach.
 if (command === 'maintain') console.log(fastForward(list[0].path, apply))
 const prs = latestPrs(
-	PullRequests.parse(
-		JSON.parse(
-			run('gh', [
-				'pr',
-				'list',
-				'--state',
-				'all',
-				'--limit',
-				'500',
-				'--json',
-				'number,state,headRefName,headRefOid',
-			])
-		)
+	JSON.parse(
+		run('gh', [
+			'pr',
+			'list',
+			'--state',
+			'all',
+			'--limit',
+			'500',
+			'--json',
+			'number,state,headRefName,headRefOid',
+		])
 	)
 )
 const current = run('git', ['rev-parse', '--show-toplevel']).trim()
