@@ -40,8 +40,15 @@ async function waiting(
 	contacts: object[] = [],
 	at = '/history'
 ) {
+	const listeners: ((event: object) => void)[] = []
 	const client = {
-		onEvent: () => () => {},
+		onEvent: (listener: (event: object) => void) => {
+			listeners.push(listener)
+			return () => {}
+		},
+		setContacts: (data: object[]) => {
+			for (const tell of listeners) tell({ kind: 'contacts', data })
+		},
 		listOutbox: async () => entries,
 		listContacts: async () =>
 			contacts.some((c) => (c as { id: string }).id === 'Sara')
@@ -205,6 +212,24 @@ describe("History's Waiting to send", () => {
 			await act(async () => fireEvent.click(offer() as HTMLElement))
 			expect(screen.getByRole('alert').textContent).toContain('No room there')
 			expect(client.handToHolder).not.toHaveBeenCalled()
+
+			// Trying again clears the old reason.
+			await act(async () => fireEvent.click(offer() as HTMLElement))
+			expect(screen.queryByRole('alert')).toBeNull()
+			expect(client.handToHolder).toHaveBeenCalledTimes(1)
+		})
+
+		it('takes the reason away with the offer', async () => {
+			const client = await waiting(queued, [sara, idle])
+			client.turnOnHolding.mockRejectedValueOnce(new Error('No room there'))
+			await act(async () => fireEvent.click(offer() as HTMLElement))
+			await act(async () =>
+				client.setContacts([sara, { ...idle, online: false }])
+			)
+			expect(offer()).toBeNull()
+			await act(async () => client.setContacts([sara, idle]))
+			expect(offer()).not.toBeNull()
+			expect(screen.queryByRole('alert')).toBeNull()
 		})
 
 		it.each<[string, object[]]>([

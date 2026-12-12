@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { toastManager } from '@/components/ui/toast'
 import { type Contact, errorMessage, type HandOver, useClient } from '@/core'
@@ -59,14 +59,18 @@ export function HandButton({
 	/** The screen's main action (the Sending screen's footer). */
 	primary?: boolean
 	turnOn?: boolean
-	/** Says why beside the button; the send keeps waiting here. */
+	/** Says why beside the button, or '' once that no longer holds; the send
+	 * keeps waiting here. */
 	onTurnOnFailed?: (reason: string) => void
 }) {
 	const { t } = useTranslation()
 	const client = useClient()
 	const [busy, setBusy] = useState(false)
+	// The reason goes away with the offer.
+	useEffect(() => () => onTurnOnFailed?.(''), [onTurnOnFailed])
 	const hand = async () => {
 		setBusy(true)
+		onTurnOnFailed?.('')
 		if (turnOn)
 			try {
 				await client.turnOnHolding(holder.id)

@@ -710,10 +710,11 @@ export function SendPage() {
 					transfer.routes[key] === 'relay'
 				)
 			})
+		const keeper = holder ?? idle
 		const hand =
-			(holder ?? idle) && handable.length > 0
+			keeper && handable.length > 0
 				? {
-						holder: (holder ?? idle) as Contact,
+						holder: keeper,
 						turnOn: !holder,
 						sends: handable.map((h) => h.send),
 						names: handable.map((h) => h.name),
