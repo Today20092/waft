@@ -225,7 +225,14 @@ impl State {
         token: Option<String>,
     ) -> Result<Journal> {
         let record = match self.record(key)? {
-            Some(known) => Record { token, ..known },
+            Some(mut known) => {
+                // How the last attempt failed says nothing about this one. If
+                // it crashes after a save, the item is unknown, not failed.
+                for kept in &mut known.items {
+                    kept.result.take_if(|result| !result.arrived());
+                }
+                Record { token, ..known }
+            }
             None => {
                 self.prune()?;
                 Record {
@@ -468,6 +475,22 @@ mod tests {
             "the sender may ask"
         );
         assert_eq!(state.status("q", "d").unwrap().0, DeliveryState::Unknown);
+    }
+
+    #[test]
+    fn a_new_attempt_forgets_how_the_last_one_failed() {
+        let state = Arc::new(State::new(Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = [file("1", "a"), file("2", "b")];
+        let mut first = state.journal(&key, "p", "d", &items, None).unwrap();
+        first.note(&ItemResult::new("1", Status::Saved)).unwrap();
+        let lost = ItemResult::failed("2", crate::wire::FailReason::NotReceived);
+        first.note(&lost).unwrap();
+        // The second attempt crashes: nobody knows whether it saved "2".
+        drop(state.journal(&key, "p", "d", &items, None).unwrap());
+        let (_, known) = state.status("p", "d").unwrap();
+        let known: Vec<_> = known.unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(known, ["1"]);
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! A PeerDrop peer on its own iroh endpoint (spec §4): for programs that
 //! don't have one already.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
@@ -15,7 +15,7 @@ use crate::client::Session;
 use crate::control::Error;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
-use crate::serve::{Host, serve};
+use crate::serve::{Host, serve_known};
 use crate::state::lock;
 use crate::token::Secret;
 
@@ -121,20 +121,20 @@ impl Node {
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
-        let open: Arc<Mutex<HashMap<EndpointId, usize>>> = Arc::default();
+        let slots: Arc<Slots> = Arc::default();
         while let Some(incoming) = self.endpoint.accept().await {
-            let (host, open, me) = (host.clone(), open.clone(), self.id());
+            let (host, slots, me) = (host.clone(), slots.clone(), self.id());
             tokio::spawn(async move {
                 let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await
                 else {
                     return;
                 };
-                let Some(_slot) = Slot::take(&open, &conn) else {
+                let Some(slot) = slots.take(&conn) else {
                     conn.close(1u32.into(), b"busy");
                     return;
                 };
                 // A peer that breaks the rules only loses its connection.
-                let _ = serve(conn, &me, &*host).await;
+                let _ = serve_known(conn, &me, &*host, &slot.known).await;
             });
         }
     }
@@ -145,43 +145,59 @@ impl Node {
     }
 }
 
-/// A connection counted against the caps (§3.5).
-struct Slot {
-    open: Arc<Mutex<HashMap<EndpointId, usize>>>,
-    peer: EndpointId,
+/// The connections being served, held to the caps (§3.5).
+#[derive(Default)]
+struct Slots(Mutex<Vec<Served>>);
+
+struct Served {
+    conn: Connection,
+    since: Instant,
+    /// Whether the host let it do something. The others are strangers.
+    known: Arc<AtomicBool>,
 }
 
-impl Slot {
-    fn take(open: &Arc<Mutex<HashMap<EndpointId, usize>>>, conn: &Connection) -> Option<Self> {
+impl Slots {
+    /// A place for `conn`, or `None`. When every place is taken, the stranger
+    /// that has been here longest leaves: idle ones must not lock others out.
+    fn take(self: &Arc<Self>, conn: &Connection) -> Option<Slot> {
+        let mut served = lock(&self.0);
         let peer = conn.remote_id();
-        let mut counts = lock(open);
-        let all: usize = counts.values().sum();
-        let theirs = counts.entry(peer).or_default();
-        if all >= CONNECTIONS || *theirs >= PER_PEER {
+        if served.iter().filter(|s| s.conn.remote_id() == peer).count() >= PER_PEER {
             return None;
         }
-        *theirs += 1;
-        Some(Self {
-            open: open.clone(),
-            peer,
+        if served.len() >= CONNECTIONS {
+            let stranger = |s: &&Served| !s.known.load(Ordering::Relaxed);
+            let oldest = served.iter().filter(stranger).min_by_key(|s| s.since)?;
+            let id = oldest.conn.stable_id();
+            oldest.conn.close(1u32.into(), b"busy");
+            served.retain(|s| s.conn.stable_id() != id);
+        }
+        let known = Arc::new(AtomicBool::new(false));
+        served.push(Served {
+            conn: conn.clone(),
+            since: Instant::now(),
+            known: known.clone(),
+        });
+        Some(Slot {
+            slots: self.clone(),
+            id: conn.stable_id(),
+            known,
         })
     }
 }
 
+struct Slot {
+    slots: Arc<Slots>,
+    id: usize,
+    known: Arc<AtomicBool>,
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut counts = lock(&self.open);
-        if let Some(theirs) = counts.get_mut(&self.peer) {
-            *theirs -= 1;
-            if *theirs == 0 {
-                counts.remove(&self.peer);
-            }
-        }
+        lock(&self.slots.0).retain(|s| s.conn.stable_id() != self.id);
     }
 }
 
-/// One stream may fill a far link: the default window caps it near 25 MiB/s
-/// at 50 ms.
 /// The most that may be on its way in one stream. noq ends the connection once
 /// a stream holds more than 1024 parts with holes between them, and a burst of
 /// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB

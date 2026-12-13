@@ -53,7 +53,7 @@ pub struct ServeArgs {
 }
 
 pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
-    let Some(_claim) = home.claim_serving()? else {
+    let Some(_claim) = home.claim_serving().await? else {
         let message = "another `peerdrop serve` runs here already, and answers for every token";
         return Err(Reply::fail(Exit::Failed, "already_serving", message));
     };
@@ -72,7 +72,9 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         None => None,
     };
     let link = node.link(peerdrop::link::Mode::Push, None).await;
-    if let Some(port) = link.addrs.first().map(std::net::SocketAddr::port) {
+    // Not an address from the link: a router may show another port there.
+    let sockets = node.endpoint().bound_sockets();
+    if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
         home.keep_port(port)?;
     }
     home.set_serving(&Serving {
@@ -91,7 +93,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
             budget: Some(Arc::new(Budget::default())),
         },
         tell,
-        folders: Mutex::default(),
+        running: Arc::default(),
     });
     say(
         "ready",
@@ -108,7 +110,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         }
     };
     tokio::pin!(until);
-    let serving = node.serve(host);
+    let serving = node.serve(host.clone());
     tokio::pin!(serving);
     let last = loop {
         tokio::select! {
@@ -122,6 +124,13 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
             Some((event, reply)) = heard.recv() => {
                 say(event, &reply);
                 if args.once && matches!(event, "received" | "shared") {
+                    // The last message must reach the sender first.
+                    let over = async {
+                        while host.busy() {
+                            tokio::time::sleep(POLL).await;
+                        }
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(10), over).await;
                     let exit = reply.exit;
                     break Reply::new(exit, json!({}));
                 }
@@ -129,6 +138,14 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
+    // A file that is being saved now must also be remembered, or its sender
+    // would send a second copy.
+    let saving = async {
+        while host.saving() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(20), saving).await;
     Ok(last.with("event", "stopped"))
 }
 
@@ -148,11 +165,25 @@ struct CliHost {
     name: String,
     options: FolderOptions,
     tell: mpsc::UnboundedSender<(&'static str, Reply)>,
-    /// Where running deliveries save, by peer and delivery.
-    folders: Mutex<HashMap<(String, String), FolderDelivery>>,
+    /// The deliveries whose connection is still there, by peer and delivery.
+    running: Arc<Mutex<HashMap<(String, String), Running>>>,
+}
+
+struct Running {
+    conn: iroh::endpoint::Connection,
+    /// Where it saves, until it has ended.
+    folder: Option<FolderDelivery>,
 }
 
 impl CliHost {
+    fn busy(&self) -> bool {
+        !lock(&self.running).is_empty()
+    }
+
+    fn saving(&self) -> bool {
+        lock(&self.running).values().any(|r| r.folder.is_some())
+    }
+
     fn tell(&self, event: &'static str, reply: Reply) {
         let _ = self.tell.send((event, reply));
     }
@@ -197,8 +228,7 @@ impl Host for CliHost {
             }
         };
         let delivery = folder.delivery(&offer.peer, &offer.delivery_id);
-        let key = (offer.peer.clone(), offer.delivery_id.clone());
-        lock(&self.folders).insert(key, delivery.clone());
+        let running = self.running.clone();
         let unasked = offer
             .token
             .as_ref()
@@ -210,7 +240,13 @@ impl Host for CliHost {
             }
             let canceller = Canceller::default();
             let cancel = canceller.token();
-            watch(home, offer.delivery_id, canceller, offer.conn);
+            let key = (offer.peer, offer.delivery_id);
+            let now = Running {
+                conn: offer.conn.clone(),
+                folder: Some(delivery.clone()),
+            };
+            lock(&running).insert(key.clone(), now);
+            tokio::spawn(watch(home, running, key, offer.conn, canceller));
             Ok(Accepted {
                 items: None,
                 destination: Box::new(delivery),
@@ -223,7 +259,10 @@ impl Host for CliHost {
     fn received(&self, report: ReceiveReport) {
         let key = (report.peer.clone(), report.delivery_id.clone());
         let mut reply = received_reply(&report);
-        if let Some(delivery) = lock(&self.folders).remove(&key) {
+        let folder = lock(&self.running)
+            .get_mut(&key)
+            .and_then(|r| r.folder.take());
+        if let Some(delivery) = folder {
             reply = reply.with("saved", saved(&delivery));
         }
         let reply = reply
@@ -318,18 +357,41 @@ async fn ask(
     tokio::time::timeout(ANSWER, answer).await.unwrap_or(late)
 }
 
-/// Lets `peerdrop cancel <id>` stop this transfer while its connection lives.
-fn watch(home: Home, id: String, canceller: Canceller, conn: iroh::endpoint::Connection) {
-    tokio::spawn(async move {
-        let _ = home.take_word("cancel", &id);
-        while conn.close_reason().is_none() {
-            tokio::time::sleep(POLL).await;
-            if home.take_word("cancel", &id).unwrap_or(false) {
-                canceller.cancel();
-                return;
-            }
+/// Keeps a delivery in `all` while its connection lives, and lets
+/// `peerdrop cancel <id>` stop it.
+async fn watch(
+    home: Home,
+    all: Arc<Mutex<HashMap<(String, String), Running>>>,
+    key: (String, String),
+    conn: iroh::endpoint::Connection,
+    canceller: Canceller,
+) {
+    let _ = home.take_word("cancel", &key.1);
+    let over = conn.closed();
+    tokio::pin!(over);
+    loop {
+        tokio::select! {
+            _ = &mut over => break,
+            () = tokio::time::sleep(POLL) => {}
         }
-    });
+        if home.take_word("cancel", &key.1).unwrap_or(false) {
+            canceller.cancel();
+        }
+    }
+    // What it saved last may still have to be noted.
+    let start = std::time::Instant::now();
+    let mine = |r: &Running| r.conn.stable_id() == conn.stable_id();
+    while start.elapsed() < Duration::from_secs(30)
+        && lock(&all)
+            .get(&key)
+            .is_some_and(|r| mine(r) && r.folder.is_some())
+    {
+        tokio::time::sleep(POLL).await;
+    }
+    let mut all = lock(&all);
+    if all.get(&key).is_some_and(mine) {
+        all.remove(&key);
+    }
 }
 
 /// Answers a waiting offer.

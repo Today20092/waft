@@ -2,6 +2,7 @@
 //! checks proofs, and runs whichever transfer the other peer starts.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
@@ -22,6 +23,8 @@ use crate::wire::{
 /// How long an attempt waits for an earlier one at the same delivery, whose
 /// dead connection may take iroh's 30 s to notice.
 pub(crate) const TURN: Duration = Duration::from_secs(40);
+/// The most messages on one control stream outside a transfer.
+const MESSAGES: usize = 64;
 /// A person's time to answer an offer (§3.1).
 pub(crate) const PROMPT: Duration = Duration::from_secs(5 * 60);
 
@@ -115,6 +118,17 @@ pub trait Host: Send + Sync + 'static {
 /// Serves one connection on [`ALPN`](crate::ALPN) to its end. `me` is this
 /// endpoint's own id.
 pub async fn serve(conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
+    serve_known(conn, me, host, &AtomicBool::new(false)).await
+}
+
+/// [`serve`], which sets `known` once the host took an offer or a share from
+/// this peer. Until then it is a stranger, who may have to make room.
+pub(crate) async fn serve_known(
+    conn: Connection,
+    me: &str,
+    host: &dyn Host,
+    known: &AtomicBool,
+) -> Result<(), Error> {
     let peer = conn.remote_id().to_string();
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
     let mut serving = Serving {
@@ -125,6 +139,7 @@ pub async fn serve(conn: Connection, me: &str, host: &dyn Host) -> Result<(), Er
         host,
         theirs: None,
         challenge: None,
+        known,
     };
     let served = serving.run().await;
     if let Err(Error::Unexpected | Error::Protocol(_)) = &served {
@@ -148,6 +163,7 @@ struct Serving<'a> {
     theirs: Option<Vec<String>>,
     /// Good for one proof (§3.4).
     challenge: Option<[u8; 32]>,
+    known: &'a AtomicBool,
 }
 
 /// What became of an offer or a fetch: run to its end, or declined.
@@ -155,7 +171,8 @@ type Handled = Result<Result<(), DeclineReason>, Error>;
 
 impl Serving<'_> {
     async fn run(&mut self) -> Result<(), Error> {
-        loop {
+        // Nobody needs more, and each one can cost a disk write or a question.
+        for _ in 0..MESSAGES {
             let message = match self.control.reply(MAX_LIST_MESSAGE).await {
                 Ok(message) => message,
                 // It said all it had to, or fell silent.
@@ -203,6 +220,7 @@ impl Serving<'_> {
                 _ => return Err(Error::Unexpected),
             }
         }
+        Ok(())
     }
 
     fn can(&self, capability: &str) -> bool {
@@ -339,6 +357,7 @@ impl Serving<'_> {
         if let Some(reserved) = &mut reserved {
             reserved.spend()?;
         }
+        self.known.store(true, Ordering::Relaxed);
         let canceller = Canceller::default();
         let resume = self.can(capability::RESUME);
         let outcome = {
@@ -408,6 +427,7 @@ impl Serving<'_> {
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
         };
+        self.known.store(true, Ordering::Relaxed);
         let items: Vec<Item> = outgoing.iter().map(|o| o.item.clone()).collect();
         let token_id = token.as_ref().map(Token::id);
         let has_text = items.iter().any(|i| i.kind == ItemKind::Text);

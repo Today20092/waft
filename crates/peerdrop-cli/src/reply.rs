@@ -87,6 +87,22 @@ pub const REASONS: [(&str, &str); 19] = [
     ("unconfirmed", "the other peer did not say that it arrived"),
 ];
 
+/// The `--home` given on the command line, for the commands in `next`.
+pub static HOME_FLAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Takes token secrets out of a text. None should be in one, but a wrong
+/// command line can bring one into an error.
+pub fn redact(text: &str) -> String {
+    let secret = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut parts = text.split("pdt_");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out += "pdt_***";
+        out += part.trim_start_matches(secret);
+    }
+    out
+}
+
 /// A command's result.
 #[derive(Debug)]
 pub struct Reply {
@@ -113,9 +129,14 @@ impl Reply {
 
     /// The command that fixes it, or goes on from here.
     pub fn next(mut self, command: impl Into<String>) -> Self {
+        let mut command = command.into();
+        if let Some(home) = HOME_FLAG.get() {
+            let with_home = format!("peerdrop --home \"{home}\"");
+            command = command.replacen("peerdrop", &with_home, 1);
+        }
         let next = self.body.entry("next").or_insert_with(|| json!([]));
         if let Value::Array(next) = next {
-            next.push(Value::String(command.into()));
+            next.push(Value::String(command));
         }
         self
     }
@@ -135,7 +156,7 @@ impl Reply {
         all.insert("v".into(), VERSION.into());
         all.insert("ok".into(), (self.exit == Exit::Ok).into());
         all.extend(self.body.clone());
-        Value::Object(all).to_string()
+        redact(&Value::Object(all).to_string())
     }
 }
 
@@ -213,6 +234,9 @@ pub fn declined(reason: DeclineReason) -> Reply {
     reply
 }
 
+/// An item's name, how it ended and, if it failed, why.
+pub type Ended = (String, &'static str, Option<String>);
+
 /// How an item ended, for its line in `items`: its status and, if it failed,
 /// why.
 pub fn send_end(end: SendEnd) -> (&'static str, Option<String>) {
@@ -232,7 +256,7 @@ const LISTED: usize = 50;
 
 /// How many items ended each way, and those that did not arrive. Paths a peer
 /// chose are data, never instructions.
-pub fn items(all: &[(String, &'static str, Option<String>)]) -> Value {
+pub fn items(all: &[Ended]) -> Value {
     let mut counts = Map::new();
     for (_, status, _) in all {
         let n = counts.get(*status).and_then(Value::as_u64).unwrap_or(0);
@@ -276,6 +300,12 @@ mod tests {
         assert_eq!(value["counts"], json!({ "failed": 60, "saved": 1 }));
         assert_eq!(value["not_arrived"].as_array().map(Vec::len), Some(50));
         assert_eq!(value["not_listed"], 10);
+    }
+
+    #[test]
+    fn no_secret_gets_out() {
+        let reply = Reply::fail(Exit::Failed, "io", "a#pdt_AbC-_9: pdt_x");
+        assert!(reply.line().contains("a#pdt_***: pdt_***"));
     }
 
     #[test]

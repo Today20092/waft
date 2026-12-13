@@ -422,10 +422,27 @@ impl Message {
         }
     }
 
+    /// Whether the ids outside an offer keep the rule of §3.1;
+    /// [`Offer::check`] sees to its own.
+    fn ids_valid(&self) -> bool {
+        match self {
+            Self::Accept { transfer_id, .. }
+            | Self::Complete { transfer_id, .. }
+            | Self::Cancel { transfer_id, .. } => valid_id(transfer_id),
+            Self::Decline { transfer_id, .. } => transfer_id.as_deref().is_none_or(valid_id),
+            Self::Fetch { delivery_id, .. } => delivery_id.as_deref().is_none_or(valid_id),
+            Self::DeliveryCheck { delivery_id } | Self::DeliveryStatus { delivery_id, .. } => {
+                valid_id(delivery_id)
+            }
+            _ => true,
+        }
+    }
+
     pub fn parse(json: &[u8]) -> Result<Self, WireError> {
         match serde_json::from_slice::<Self>(json) {
-            Ok(message) if json.len() <= message.limit() => Ok(message),
-            Ok(_) => Err(WireError::TooLong(json.len())),
+            Ok(message) if json.len() > message.limit() => Err(WireError::TooLong(json.len())),
+            Ok(message) if message.ids_valid() => Ok(message),
+            Ok(_) => Err(WireError::Malformed),
             Err(_) => Err(unknown_type(json)),
         }
     }

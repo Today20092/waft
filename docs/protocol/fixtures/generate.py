@@ -124,6 +124,8 @@ malformed = [
     ("an item id of 65 characters", compact(one(id="a" * 65))),
     ("an empty transfer id", compact(edited(transfer_id=""))),
     ("a transfer id that climbs", compact(edited(transfer_id="../x"))),
+    ("a delivery_check whose id climbs", compact({"type": "delivery_check", "delivery_id": "../x"})),
+    ("a fetch whose delivery id is empty", compact({"type": "fetch", "protocol": 0, "auth": auth, "delivery_id": ""})),
     ("an integer over 2^53 - 1", compact(one(size=2**53))),
     ("a negative size", compact(one(size=-1))),
     ("a file without a path", compact(one(path=None))),

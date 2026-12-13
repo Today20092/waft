@@ -187,12 +187,21 @@ impl Delivery {
 
     /// Makes the folders `parts` names, refusing any that is a link out.
     fn folders(&self, parts: &[String]) -> io::Result<PathBuf> {
+        let partials = || io::Error::other("the folder of unfinished files");
+        if parts
+            .first()
+            .is_some_and(|p| p.eq_ignore_ascii_case(PARTIALS))
+        {
+            return Err(partials());
+        }
         let mut at = self.root.clone();
         for part in parts {
+            let above = at.clone();
             at.push(part);
             match fs::create_dir(&at) {
                 Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-                _ => {}
+                Ok(()) => sync_folder(&above)?,
+                Err(_) => {}
             }
             // Also true for a Windows junction.
             let found = fs::symlink_metadata(&at)?;
@@ -200,7 +209,13 @@ impl Delivery {
                 return Err(io::Error::other("not a folder of this receive"));
             }
         }
-        if at.canonicalize()?.starts_with(&self.root) {
+        let real = at.canonicalize()?;
+        // Under another name too, such as Windows' short one.
+        let kept = self.root.join(PARTIALS).canonicalize();
+        if kept.is_ok_and(|kept| real.starts_with(kept)) {
+            return Err(partials());
+        }
+        if real.starts_with(&self.root) {
             Ok(at)
         } else {
             Err(io::Error::other("outside the folder"))
@@ -227,6 +242,7 @@ impl Delivery {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
                 Ok(()) => {
+                    sync_folder(&folder)?;
                     lock(&self.saved).insert(item.id.clone(), to);
                     return Ok(());
                 }
@@ -236,9 +252,8 @@ impl Delivery {
     }
 
     fn save_text(&self, item: &Item) -> io::Result<()> {
-        fs::create_dir_all(&self.partials)?;
         let temporary = self.partial(item);
-        let mut file = File::create(&temporary)?;
+        let mut file = self.open_partial(&temporary, 0)?;
         file.write_all(item.text.as_deref().unwrap_or_default().as_bytes())?;
         file.sync_all()?;
         drop(file);
@@ -247,11 +262,43 @@ impl Delivery {
         Ok(())
     }
 
+    /// The unfinished file at `path`, cut to `offset` and ready to go on.
+    fn open_partial(&self, path: &Path, offset: u64) -> io::Result<File> {
+        let _folders = lock(&FOLDERS);
+        fs::create_dir_all(&self.partials)?;
+        if offset == 0 {
+            // Never cut in place: after a crash between its two steps,
+            // `rename_new` leaves the saved file under this name too.
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            return File::create_new(path);
+        }
+        let mut file = File::options().write(true).open(path)?;
+        file.set_len(offset)?;
+        file.seek(SeekFrom::Start(offset))?;
+        Ok(file)
+    }
+
     /// Removes the partial folders once they are empty.
     fn tidy(&self) {
+        let _folders = lock(&FOLDERS);
         let _ = fs::remove_dir(&self.partials);
         let _ = fs::remove_dir(self.root.join(PARTIALS));
     }
+}
+
+/// Held while partial folders come and go: another file's `tidy` must not
+/// take the folder a new partial was about to use.
+static FOLDERS: Mutex<()> = Mutex::new(());
+
+/// Makes a new name in `folder` last through a power cut.
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        File::open(folder)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Moves `from` to `to` unless something is there.
@@ -331,18 +378,8 @@ impl Destination for FolderDelivery {
         let (delivery, item) = (self.0.clone(), item.clone());
         Box::pin(blocking(move || {
             let path = delivery.partial(&item);
-            let open = || {
-                fs::create_dir_all(&delivery.partials)?;
-                let mut file = File::options()
-                    .create(true)
-                    .truncate(false)
-                    .write(true)
-                    .open(&path)?;
-                file.set_len(offset)?;
-                file.seek(SeekFrom::Start(offset))?;
-                Ok(file)
-            };
-            let file = open().map_err(|e: io::Error| reason(&e))?;
+            let file = delivery.open_partial(&path, offset);
+            let file = file.map_err(|e| reason(&e))?;
             let writer: Box<dyn ItemWriter> = Box::new(Writer {
                 file: Arc::new(file),
                 known: item.size.is_some(),
@@ -432,8 +469,9 @@ impl ItemWriter for Writer {
     fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
         Box::pin(blocking(move || {
             let finish = || {
-                if let Some(ms) = self.item.modified_ms {
-                    let at = SystemTime::UNIX_EPOCH + Duration::from_millis(ms);
+                // A time this system cannot hold is left out.
+                let ms = self.item.modified_ms.map(Duration::from_millis);
+                if let Some(at) = ms.and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(ms)) {
                     let _ = self.file.set_modified(at);
                 }
                 // "Saved" lets the sender delete its copy: it must be on disk.
@@ -579,6 +617,63 @@ mod tests {
                 ItemResult::failed(&item.id, reason)
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_peer_cannot_name_the_folder_of_unfinished_files() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        for path in [".peerdrop-partial/x/doc.txt", ".PeerDrop-Partial/doc.txt"] {
+            let saved = save(&to, &file("1", path, Some(1)), b"x").await;
+            assert_eq!(saved.status, Status::Failed, "{path}");
+        }
+        let mut inside = file("2", ".peerdrop-partial/mine", None);
+        inside.kind = ItemKind::Dir;
+        assert_eq!(to.dir(&inside).await.status, Status::Failed);
+        assert!(!dir.path().join(PARTIALS).join("mine").exists());
+    }
+
+    #[tokio::test]
+    async fn a_time_no_system_holds_is_left_out() {
+        let (_dir, folder) = folder(1 << 20, None);
+        let mut item = file("1", "a", Some(1));
+        item.modified_ms = Some(crate::wire::MAX_INTEGER);
+        let saved = save(&folder.delivery("p", "d"), &item, b"x").await;
+        assert_eq!(saved.status, Status::Saved);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn many_small_files_at_once_all_arrive() {
+        let (_dir, folder) = folder(1 << 30, None);
+        let mut running = Vec::new();
+        for n in 0..8 {
+            let to = folder.delivery("p", &format!("d{}", n % 2));
+            running.push(tokio::spawn(async move {
+                for k in 0..150 {
+                    let name = format!("{n}-{k}");
+                    let saved = save(&to, &file(&name, &name, Some(1)), b"x").await;
+                    assert_eq!(saved.status, Status::Saved, "{name}");
+                }
+            }));
+        }
+        for one in running {
+            one.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_crash_after_the_save_leaves_the_saved_file_alone() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let item = file("1", "a", Some(3));
+        assert_eq!(save(&to, &item, b"one").await.status, Status::Saved);
+        // As if the partial name had not been removed yet.
+        let partial = to.0.partial(&item);
+        fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        fs::hard_link(dir.path().join("a"), &partial).unwrap();
+        let mut writer = to.open(&item, 0).await.unwrap();
+        writer.write(Bytes::from_static(b"t")).await.unwrap();
+        assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"one");
     }
 
     #[tokio::test]

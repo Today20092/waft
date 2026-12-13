@@ -223,6 +223,76 @@ fn a_send_whose_receiver_dies_goes_on_later() {
 }
 
 #[test]
+fn an_item_the_receiver_never_noted_is_not_called_arrived() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    for name in ["one", "two"] {
+        std::fs::write(b.path(name), name).unwrap();
+    }
+    link(&a, &b, &["--into", "inbox"]);
+    let send = [
+        "send",
+        "one",
+        "two",
+        "--to",
+        "peer.link",
+        "--local",
+        "--id",
+        "x",
+    ];
+    assert_eq!(b.run(&send).0, 0);
+    drop(serve);
+    // As if the receiver had died before it noted the second file, and the
+    // sender before it heard the answer.
+    let state = a.path("home/state");
+    for entry in std::fs::read_dir(&state).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        if let Ok(mut record) = serde_json::from_str::<Value>(&text)
+            && record["items"].is_array()
+        {
+            record["items"][1].as_object_mut().unwrap().remove("result");
+            std::fs::write(entry.path(), record.to_string()).unwrap();
+        }
+    }
+    let record = b.path("home/transfers/t-x.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+    std::fs::write(b.path("home/say/sent-x"), "").unwrap();
+    let _serve = a.serve(&[]);
+    let (code, reply) = b.run(&["check", "x"]);
+    assert_eq!((code, &reply["state"]), (4, &"partial".into()), "{reply}");
+    assert_eq!(reply["items"]["not_arrived"][0]["status"], "unknown");
+    // A retry would make a second copy, so a person decides first.
+    let (code, reply) = b.run(&["retry", "x"]);
+    assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
+    assert_eq!(reply["next"][0], "peerdrop retry x --accept-copy");
+    assert_eq!(names(&a.path("inbox")), ["one", "two"]);
+    let (code, reply) = b.run(&["retry", "x", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["one", "two", "two (2)"]);
+    assert_eq!(b.run(&["check", "x"]).0, 0);
+}
+
+#[test]
+fn the_time_given_is_kept_and_the_transfer_goes_on_later() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    std::fs::write(b.path("big"), noise(80_000_000)).unwrap();
+    let start = std::time::Instant::now();
+    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "t"];
+    let (code, reply) = b.run(&[&send[..], &["--timeout", "1s"]].concat());
+    // A fast machine may finish in time.
+    if code != 0 {
+        assert_eq!((code, &reply["reason"]), (6, &"timeout".into()), "{reply}");
+        assert!(start.elapsed() < Duration::from_secs(25));
+    }
+    let (code, reply) = b.run(&["retry", "t"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+}
+
+#[test]
 fn some_items_fail_and_the_result_names_them() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&["--max-bytes", "1000"]);
@@ -353,6 +423,21 @@ fn a_revoked_token_and_a_wrong_command_say_what_to_do() {
             .to_string()
             .contains(secret.split("#").nth(1).unwrap())
     );
+    for args in [
+        &["fetch", &secret][..],
+        &["send", "a.txt", "--to", &format!(" {secret}")],
+    ] {
+        let output = b.command(args).output().unwrap();
+        let all = [output.stdout, output.stderr].concat();
+        let all = String::from_utf8(all).unwrap();
+        assert!(!all.contains(secret.split('#').nth(1).unwrap()), "{all}");
+    }
+    // The commands in `next` find the same home.
+    let home = b.path("other home");
+    let home = home.to_str().unwrap();
+    let (_, reply) = b.run(&["--home", home, "check", "nothing"]);
+    let next = format!("peerdrop --home \"{home}\" list");
+    assert_eq!(reply["next"][0], next);
     let (code, reply) = b.run(&["sned"]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
     assert_eq!(b.run(&["check", "nothing"]).1["reason"], "not_found");

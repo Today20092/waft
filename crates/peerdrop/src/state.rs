@@ -112,7 +112,11 @@ impl Storage for Files {
             file.write_all(value.as_bytes())?;
             // On disk before the rename, or a power cut can leave it empty.
             file.sync_all()?;
-            std::fs::rename(&temporary, &path)
+            std::fs::rename(&temporary, &path)?;
+            // And the new name too.
+            #[cfg(unix)]
+            std::fs::File::open(&self.0)?.sync_all()?;
+            Ok(())
         };
         write().map_err(|e: std::io::Error| {
             let _ = std::fs::remove_file(&temporary);

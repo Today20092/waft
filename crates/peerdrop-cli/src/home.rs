@@ -34,7 +34,10 @@ pub struct Record {
     /// The identity it was sent with: the receiver ties the delivery to it.
     pub key: String,
     pub created_ms: u64,
-    /// What to send, and how it looked at first. Empty if it came from stdin.
+    /// Whether it came from stdin, which cannot be read twice.
+    #[serde(default)]
+    pub once: bool,
+    /// What to send, and how it looked at first.
     #[serde(default)]
     pub files: Vec<Stamp>,
     #[serde(default)]
@@ -61,6 +64,7 @@ pub enum Kind {
 /// A file as it was when it was first sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
+    pub id: String,
     pub path: String,
     pub size: Option<u64>,
     pub modified_ms: Option<u64>,
@@ -172,9 +176,16 @@ impl Home {
     }
 
     /// Holds the right to serve; `None` if another process has it.
-    pub fn claim_serving(&self) -> Result<Option<File>> {
+    pub async fn claim_serving(&self) -> Result<Option<File>> {
         let file = File::create(self.0.join("serve.lock"))?;
-        Ok(file.try_lock().is_ok().then_some(file))
+        // Another command may be looking for a moment; see `serving`.
+        for _ in 0..10 {
+            if file.try_lock().is_ok() {
+                return Ok(Some(file));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        Ok(None)
     }
 
     pub fn set_serving(&self, serving: &Serving) -> Result<()> {
@@ -183,7 +194,9 @@ impl Home {
 
     /// Where the running `serve` is, if one runs.
     pub fn serving(&self) -> Result<Option<Serving>> {
-        if self.claim_serving()?.is_some() {
+        // Shared, so that two commands that look at once do not see each other.
+        let lock = File::create(self.0.join("serve.lock"))?;
+        if lock.try_lock_shared().is_ok() {
             return Ok(None);
         }
         Ok(read(&self.0.join("serving.json"))?)
@@ -302,6 +315,7 @@ pub async fn start(key: [u8; 32], local: bool, port: Option<u16>) -> Result<Node
 /// Reads a link: from a file, from stdin (`-`), or given as it is if it holds
 /// no secret. Others can read a command line, so a secret there is refused.
 pub fn read_link(from: &str) -> Result<Link> {
+    let from = from.trim();
     let damaged =
         |e: peerdrop::link::BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
     if from.starts_with("peerdrop:") {

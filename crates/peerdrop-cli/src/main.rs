@@ -58,10 +58,14 @@ enum Command {
         /// The `id` that `send` or `fetch` printed
         id: String,
     },
-    /// Go on with a transfer that did not finish. It never makes a second copy
+    /// Go on with a transfer that did not finish. What arrived is not sent again
     Retry {
         /// The `id` that `send` or `fetch` printed
         id: String,
+        /// Send even if the receiver no longer knows what arrived. It may then
+        /// save a second copy, so ask the user first
+        #[arg(long)]
+        accept_copy: bool,
         #[command(flatten)]
         trying: Trying,
     },
@@ -125,8 +129,8 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            let _ = error.print();
-            let message = error.to_string();
+            let message = reply::redact(&error.to_string());
+            eprint!("{message}");
             let message = message.lines().next().unwrap_or("").replace("error: ", "");
             return end(&Reply::fail(Exit::Usage, "usage", message).next("peerdrop describe"));
         }
@@ -147,12 +151,22 @@ async fn run(cli: Cli) -> Result<Reply> {
         Command::Skill { into } => return skill(into.clone()),
         _ => {}
     }
+    if let Some(home) = &cli.home
+        && std::env::var_os("PEERDROP_HOME").as_deref() != Some(home.as_os_str())
+    {
+        let home = std::path::absolute(home)?.display().to_string();
+        let _ = reply::HOME_FLAG.set(home);
+    }
     let home = Home::open(cli.home)?;
     match cli.command {
         Command::Send(args) => transfer::send(&home, args).await,
         Command::Fetch(args) => transfer::fetch(&home, args).await,
         Command::Check { id } => transfer::check(&home, &id).await,
-        Command::Retry { id, trying } => transfer::retry(&home, &id, &trying).await,
+        Command::Retry {
+            id,
+            accept_copy,
+            trying,
+        } => transfer::retry(&home, &id, accept_copy, &trying).await,
         Command::Cancel { id } => transfer::cancel(&home, &id).await,
         Command::List { limit } => transfer::list(&home, limit),
         Command::Serve(args) => serve::serve(&home, args).await,

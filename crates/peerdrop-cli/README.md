@@ -21,7 +21,7 @@ The link is a secret that allows one thing: to send into that folder, once. Brin
 peerdrop send ./report.pdf --to inbox.link
 ```
 
-`"state":"arrived"` means the receiver has checked and saved the file. After anything else, run what `next` says: it goes on where the transfer stopped, and never makes a second copy.
+`"state":"arrived"` means the receiver has checked and saved the file. After anything else, run what `next` says: it goes on where the transfer stopped, and asks before it risks a second copy.
 
 - To share a file instead: `peerdrop token create --share ./album --link-file album.link`, and `peerdrop fetch --from album.link --into ./album` on the other side.
 - Every command, option, reason and exit code: `peerdrop describe`.

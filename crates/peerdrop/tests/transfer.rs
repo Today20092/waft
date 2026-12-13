@@ -491,3 +491,26 @@ async fn a_peer_that_breaks_the_protocol_is_cut_off() {
         assert_eq!(raw.hear().await, None);
     }
 }
+
+#[tokio::test]
+async fn idle_strangers_make_room_for_the_next_peer() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let mut idle = Vec::new();
+    for _ in 0..8 {
+        let stranger = node(None).await;
+        for _ in 0..8 {
+            let mut raw = Raw::dial(&stranger, &link).await;
+            raw.greet(&[]).await;
+            idle.push((stranger.clone(), raw));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    std::fs::write(&path, "x").unwrap();
+    assert!(
+        send(&node(None).await, &link, &[&path], "d")
+            .await
+            .arrived()
+    );
+}
