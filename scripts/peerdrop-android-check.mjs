@@ -77,7 +77,8 @@ async function main() {
 	let next = 0
 	socket.addEventListener('message', ({ data }) => {
 		const { id, result } = JSON.parse(data)
-		waiting.get(id)?.(result)
+		const done = waiting.get(id)
+		if (typeof done === 'function') done(result)
 	})
 	const call = async (name, args = {}) => {
 		const invoke = `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(name)}, ${JSON.stringify(args)})`

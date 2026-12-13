@@ -118,10 +118,15 @@ impl Node {
         };
         let router = Router::builder(self.endpoint.clone())
             .accept(CONTROL_ALPN, control)
-            .accept(iroh_blobs::ALPN, blobs)
-            .accept(peerdrop::ALPN, apps)
-            .spawn();
-        *lock(&self.router) = Some(router);
+            .accept(iroh_blobs::ALPN, blobs);
+        // No app can reach a page: it has no local network and gives out no
+        // App access. Leaving this half out keeps the page's download small.
+        let router = if cfg!(target_family = "wasm") {
+            router
+        } else {
+            router.accept(peerdrop::ALPN, apps)
+        };
+        *lock(&self.router) = Some(router.spawn());
     }
 
     pub(crate) fn device_id(&self) -> String {

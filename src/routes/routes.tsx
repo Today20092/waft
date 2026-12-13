@@ -1,7 +1,6 @@
 import { createBrowserRouter, Navigate, useNavigate } from 'react-router-dom'
 import { RootLayout } from '@/components/layouts/RootLayout'
 import { WAITING_ID } from '@/components/sections/WaitingToSend'
-import { AppsPage } from './apps'
 import { ContactsPage } from './contacts'
 import { DevicesPage } from './devices'
 import { HistoryPage } from './history'
@@ -54,7 +53,13 @@ export const router = createBrowserRouter([
 				element: <Navigate to={`/history#${WAITING_ID}`} replace />,
 			},
 			{ path: 'settings/holding', Component: HoldingPage },
-			{ path: 'settings/apps', Component: AppsPage },
+			// Rarely opened, and never in a browser: loaded when opened.
+			{
+				path: 'settings/apps',
+				lazy: async () => ({
+					Component: (await import('./apps')).AppsPage,
+				}),
+			},
 			{ path: 'settings/*', Component: SettingsPage },
 		],
 	},
