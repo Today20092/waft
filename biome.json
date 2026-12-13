@@ -12,6 +12,8 @@
 			"!src/core/bindings.ts",
 			"!src/assets/emoji.json",
 			"!docs/brand",
+			"!docs/protocol/fixtures",
+			"!crates/peerdrop-cli/skill",
 			"!src-tauri/icons",
 			"!src-tauri/gen",
 			"!README.md",

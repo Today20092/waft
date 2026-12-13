@@ -52,7 +52,7 @@ A peer that only sends implements the sender's side of each row, and a peer that
 
 ### 2.2 Optional Features
 
-Each optional feature has a capability string. A peer advertises in `capabilities` only what it implements, and the other peer uses a feature only after seeing its string.
+Each optional feature has a capability string. A peer advertises in `capabilities` only what it implements, and the other peer uses a feature only after seeing its string. Either peer lists all that it implements, whichever role it has on this connection. A `challenge` belongs to the acceptor's `hello` alone.
 
 | Capability     | Adds                                                                            | If the other peer does not advertise it                                                         |
 | -------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -68,8 +68,8 @@ LAN discovery (`probe` and the binding's advertisement) is also optional. A peer
 
 ### 2.3 Version and Capability Negotiation
 
-- **Version:** The transport binding selects the major version before any message is sent (in the iroh binding, the ALPN). `protocol` repeats it: `1` for this version, `0` while this document is a draft. A peer that receives any other value MUST answer `decline` with `"unsupported"`, or close the connection if the message has no `decline` reply.
-- **With a greeting:** The initiator sends `hello` first and waits for the acceptor's `hello`. The two `capabilities` lists then apply until the connection closes.
+- **Version:** The transport binding selects the major version before any message is sent (in the iroh binding, the ALPN). `protocol` repeats it: `1` for this version, `0` while this document is a draft. The examples below show the final `1`; until the freeze, send `0`. A peer that receives any other value MUST answer `decline` with `"unsupported"`, or close the connection if the message has no `decline` reply.
+- **With a greeting:** The initiator sends `hello` first and waits for the acceptor's `hello`. The two `capabilities` lists then apply until the connection closes. An acceptor closes the connection on a `fetch` or `delivery_check` that comes before any `hello`. An `offer` with `auth` before `hello` is `"token_invalid"` (§3.4).
 - **Without a greeting:** An initiator MAY send `offer` as its first message to save a round trip. Only the baseline then applies, with one exception: the `text` rule in §2.2. The initiator MUST NOT send `auth` or `fetch`, and the receiver MUST NOT request `offset > 0`.
 - **A feature that was not negotiated:** A peer MUST NOT send a message type or field that belongs to a capability the other peer has not advertised. A peer that receives an unknown message type MUST close the connection.
 - **Unknown item kinds:** A receiver MUST leave items with an unknown `kind` out of `accept`. If no item is left, it answers `decline` with `"unsupported"`.
@@ -104,9 +104,15 @@ Every message on the control stream is framed as:
 
 **Mandatory limits and forward compatibility:**
 
-- `MAX_CONTROL_MESSAGE`: **65,536 bytes** (64 KiB) for all v1 core messages, except an inline `text` item where a single `Offer` MAY be up to **262,144 bytes** (256 KiB). `accept`, `complete` and `delivery_status` MAY be up to **2,097,152 bytes** (2 MiB), because each entry can be longer than the offered item it answers. A peer allows that size only while it waits for one of these replies. Receivers MUST reject frames exceeding the limit before allocating the full buffer (e.g. read in 16 KiB steps).
+- `MAX_CONTROL_MESSAGE`: **65,536 bytes** (64 KiB) for every message without a list of items. `offer`, `accept`, `complete` and `delivery_status` MAY be up to **2,097,152 bytes** (2 MiB), because 10,000 items do not fit in less. Items with long paths can pass that limit sooner: the sender MUST then split them over several deliveries. A peer allows the larger size only while it waits for one of these messages. Receivers MUST reject frames exceeding the limit before allocating the full buffer (e.g. read in 16 KiB steps).
 - **Timeouts:** Initiator MUST send the first control message promptly after opening the stream (recommended: 15–30 s). Waiting for human accept/decline uses a longer prompt timeout (recommended: 5 minutes).
 - **Unknown fields:** Parsers MUST ignore unrecognized JSON object fields.
+- **Integers:** Every integer in a control message MUST be from `0` to `9,007,199,254,740,991` (2^53 - 1), so that every JSON parser reads it exactly. The binary data-stream header (§3.3) keeps the full `u64` range.
+- **Ids:** `transfer_id`, `delivery_id`, an item's `id` and a share's ids are 1 to 64 ASCII letters, digits, `-` or `_`.
+- **Malformed messages:** A frame over the limit, a payload that is not valid JSON, a missing required field, an unknown `type`, an id or integer outside its rule, an empty `items`, more than 10,000 items, two items with one `id`, or a `text` over 64 KiB: the receiver MUST close the connection. The same goes for an `accept` that names an item twice or one that was not offered, that has an `offset` over the item's `size`, or an `offset` above `0` without `prefix_blake3`. `items` MAY be empty in one place: a `delivery_status` that remembers no result. It sends no `decline`, because it cannot trust what it read. Two things are not malformed: a path that breaks §3.5, where only that item is left out, and an `auth` whose `token_id` or `mac` has the wrong form, which is `"token_invalid"`.
+- **Order on a control stream:** One control stream carries at most one accepted transfer. After a `decline` the initiator MAY send another `hello`, `offer`, `fetch` or `delivery_check` on the same stream. After an accepted transfer ends, a new one needs a new connection.
+- **Ending the control stream:** An initiator MUST keep its sending side open until it has the last answer it waits for: the `complete` of an offer, or the end of a fetch. A peer that finds the stream ended during a transfer treats the connection as lost.
+- **Who closes:** The file sender closes the connection once it has `complete`, with the transport's code `0`. No close code carries a meaning: the messages say it all.
 - **Unknown capabilities:** Peers MUST ignore capability strings they do not recognize.
 - **String encoding:** All JSON keys use `snake_case`. Every control message is a JSON object with a `"type"` discriminator field.
 
@@ -228,7 +234,7 @@ Field rules:
 - `delivery_id`: Optional. Names what the attempts are for, in the same format. Every retry keeps it (§3.7). If it is omitted, it equals `transfer_id`, so a client that never retries can leave it out.
 - `sender`: Optional display metadata for UI prompts. **Never trusted as cryptographic identity**; implementations MUST sanitize control characters and cap length (e.g. 64 graphemes).
 - `auth`: Optional capability token proof (§3.4). Valid only after `hello`.
-- `items`: Non-empty array (max `10,000` items). Each item has a unique `id` within the delivery (1–64 ASCII chars), and keeps it in every retry:
+- `items`: Non-empty array (max `10,000` items). Each item has a unique `id` within the delivery (§3.1), and keeps it in every retry:
   - `kind: "file"`: `path` is a relative POSIX path separated by `/` (§3.5). `size` is an optional `u64` (`null`/omitted for live streams or unknown-length pipes). `blake3` is an optional 64-char lowercase hex BLAKE3 digest of the full file, for senders that already know it. Every data stream ends in the same digest (§3.3), so senders that stream in one pass omit it or send `null`.
   - `kind: "dir"`: Declares an empty directory so directory structure survives transfer. Non-empty directories are implied by file `path`s.
   - `kind: "text"`: Inline UTF-8 text payload (up to 64 KiB). No data stream is opened for inline text items; accepting the offer delivers them immediately.
@@ -251,10 +257,10 @@ Field rules:
 }
 ```
 
-- **Selective accept:** Only item IDs listed in `accept.items` are transferred. An omitted item is `skipped`, unless an earlier attempt already saved it (§3.7). `complete` gives the result of both.
+- **Selective accept:** Only item IDs listed in `accept.items` are transferred. A receiver leaves out each item whose path it refuses (§3.5). If it can take no item at all, it declines with `"unsupported"`, or answers `complete` if an earlier attempt saved some of them (§3.7). An empty `accept` does not exist. An omitted item is `skipped`, unless an earlier attempt already saved it (§3.7). `complete` gives the result of both.
 - **Byte-offset resume** (only if the file sender advertised `"resume"`): The receiver asks to continue a partial file by sending `offset > 0` and `prefix_blake3`, the BLAKE3 digest of **all** of the first `offset` bytes (byte `0` up to, but not including, byte `offset`).
   - The receiver MUST compute `prefix_blake3` by reading the partial file back from storage. A digest saved earlier does not show damage that happened since.
-  - The receiver MUST NOT offer a partial file that came from a different `peer_id`. The digest would tell this sender about another peer's file.
+  - A partial file belongs to one `peer_id`, `delivery_id` and item `id`. The receiver MUST NOT offer one that came from a different `peer_id`: the digest would tell this sender about another peer's file.
   - `offset` MUST NOT be greater than `size`. It MAY equal `size` when every byte arrived but the final check did not.
   - The sender hashes the first `offset` bytes of its source and compares. If the digests match, it streams from `offset`. If they differ, it MUST stream from `offset = 0`, and the receiver discards its partial file.
   - Hashing a large prefix takes time on both sides. A peer MUST NOT treat this silence as a failure while the transport still reports the connection as alive.
@@ -272,7 +278,7 @@ Field rules:
 
 `transfer_id` is omitted when declining a `fetch` or a `hello`, which have none.
 
-Standard `reason` codes: `"user_declined"`, `"unauthorized"`, `"token_invalid"`, `"token_expired"`, `"token_used_up"` (§3.4), `"delivery_conflict"` (§3.7), `"busy"` (try again later), `"too_large"` (over a limit the receiver set), `"storage_full"` (not enough room), `"unsupported"`, `"internal"`.
+Standard `reason` codes: `"user_declined"`, `"unauthorized"`, `"token_invalid"`, `"token_expired"`, `"token_used_up"` (§3.4), `"delivery_conflict"` (§3.7), `"busy"` (try again later), `"too_large"` (over a limit the receiver set), `"storage_full"` (not enough room), `"unsupported"`, `"internal"`. A reason that a peer does not know reads as `"internal"`.
 
 #### Pull Transfer (`fetch` → `offer` → `accept` → Data Streams → `complete`)
 
@@ -332,15 +338,15 @@ After `accept`, the receiver MUST send `complete`, whatever happened to the item
 
 #### Item Results
 
-| `status`      | Meaning                                                                                             |
-| ------------- | --------------------------------------------------------------------------------------------------- |
-| `"saved"`     | The item has its final name at its destination. A file passed every check in §3.3 first             |
-| `"received"`  | Every byte arrived and passed the checks, but the receiver cannot see the save (a browser download) |
-| `"skipped"`   | The receiver left the item out on purpose                                                           |
-| `"cancelled"` | A cancel stopped the item before it was saved                                                       |
-| `"failed"`    | The item was not saved. `reason` says why                                                           |
+| `status`      | Meaning                                                                                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"saved"`     | The item has its final name at its destination. A file passed every check in §3.3 first, and its bytes were flushed to storage where the system can do that |
+| `"received"`  | Every byte arrived and passed the checks, but the receiver cannot see the save (a browser download)                                                         |
+| `"skipped"`   | The receiver left the item out on purpose                                                                                                                   |
+| `"cancelled"` | A cancel stopped the item before it was saved                                                                                                               |
+| `"failed"`    | The item was not saved. `reason` says why                                                                                                                   |
 
-An inline `text` item is `"saved"` once the receiving app has stored it or shown it.
+An inline `text` item is `"saved"` once the receiving app has stored it or shown it. Where it stores one is the app's choice.
 
 | `reason`          | Meaning                                                                             | The sender tries again by itself |
 | ----------------- | ----------------------------------------------------------------------------------- | -------------------------------- |
@@ -351,6 +357,7 @@ An inline `text` item is `"saved"` once the receiving app has stored it or shown
 | `"not_saved"`     | The receiver could not save it for another reason, such as a folder it cannot write | No. A person decides             |
 
 - A peer MUST treat an unknown `status` as `"failed"`, and an unknown `reason` as `"not_saved"`.
+- In a pull, the fetching peer is the one that can connect, so it is the one that tries again, under the same limits.
 - A receiver MUST NOT put a local path, a saved file name or a raw system error in any message. The codes above are all it says.
 
 **What a sender may claim.** A sender MUST base what it shows on this proof, item by item:
@@ -413,9 +420,9 @@ Field definitions:
 4. On a digest mismatch, the receiver MUST delete the partial file and report `"hash_mismatch"`. A later attempt starts from `offset = 0`.
 5. A receiver that cannot hold the file back, such as a browser piping into a download, MUST make the download fail on a mismatch instead of letting it finish.
 
-A stream that is reset, or that ends early, is not a mismatch. Its result is `"not_received"`. The receiver MAY keep those bytes as a partial file for a later resume if the item has a `size` and the transfer was not cancelled (§3.2). A sender whose source file can no longer be read, or no longer has the offered `size`, MUST reset the stream.
+A stream that is reset, or that ends early, is not a mismatch. Its result is `"not_received"`, also when the whole connection is lost. The receiver MAY keep those bytes as a partial file for a later resume if the item has a `size` and the transfer was not cancelled (§3.2). A sender whose source file can no longer be read, or no longer has the offered `size`, MUST reset the stream.
 
-**One stream per file:** The sender opens exactly one data stream for each accepted file, even if it then has to reset it. A reset can overtake the header, so the receiver may not learn which file it was for. Once as many streams have ended as files were accepted, each file that still has no result is `"not_received"`.
+**One stream per file:** The sender opens exactly one data stream for each accepted file, even if it then has to reset it. A reset can overtake the header, so the receiver may not learn which file it was for. Once as many streams have ended as files were accepted, each file that still has no result is `"not_received"`. Every stream counts, also one for an unknown item or a second one for the same item; the receiver drops its bytes.
 
 ### 3.4 Capability Tokens (`"token"`)
 
@@ -503,10 +510,11 @@ Unknown, revoked and wrong-operation tokens all get the same answer, so a peer c
 1. **Default WAN vs. LAN policy:**
    - **LAN (local subnet / mDNS-verified peer):** Receivers in `everyone` discoverability mode accept `probe` and `offer` from unknown peers and prompt the user. Receivers in `contacts_only` or `off` refuse unknown peers.
    - **Internet (WAN / relayed / non-LAN):** Receivers MUST refuse unsolicited `offer` messages from unknown peers by default (`decline` with `"unauthorized"`, or silently close) unless the sender holds a valid **Capability Token**, is an already **paired peer** (§5.1), or targets an explicitly open receive session.
-2. **Path sanitization:** Receivers MUST reject or sanitize any `item.path` that:
+2. **Path sanitization:** A receiver MUST NOT write to an `item.path` as it stands if one of these is true. For the first three it leaves the item out of `accept`. For the last two it MAY save the item under another name instead; the result is then still `"saved"`, as no message names a saved file. The path:
    - Is empty, exceeds 1,024 UTF-8 bytes, or contains NUL or ASCII control characters (`0x00..=0x1F`, `0x7F`)
    - Starts with `/` or `\`, contains `\` as a path separator, or contains a drive prefix (e.g. `C:`)
-   - Contains `.` or `..` path segments
+   - Contains an empty, `.` or `..` path segment
+   - Is a name the receiver's system cannot hold or reads as something else, such as `CON`, `a.txt:x` or a name ending in a dot or space on Windows
    - Collides case-insensitively with another item in the same transfer or an existing destination file (follow the host's conflict policy, e.g. prompt keep-both / replace, never silently overwrite).
 3. **Resource caps:** Enforce per-peer connection rate limits, `MAX_CONTROL_MESSAGE`, max `10,000` items per offer, and the storage limits in §3.6.
 
@@ -519,7 +527,7 @@ These rules bind the receiver. They hold for what a peer **sends**, not only for
 3. **Known size:** The receiver MUST NOT write past the offered `size`. A `body_len` other than `size - offset` fails the item with `"not_received"` before any byte is written.
 4. **Unknown size:** The receiver MUST apply a limit while the bytes arrive: its own limit if it has one, and the room that is left in the budget. It takes room from the budget in steps as the file grows. The 32-byte trailer does not count. A file exactly at the limit is accepted. One byte more is not.
 5. **When a limit is reached or a write fails:** The receiver stops reading that data stream and fails the item with `"storage_full"`, `"too_large"` or `"not_saved"`. Saved items and files that were already there stay as they are. Items that still fit MAY continue. The transfer ends with `complete` as usual.
-6. **Partial files:** A partial file MUST NOT look like a finished one. The receiver deletes it if it cannot resume, which includes every file of unknown size. It MUST limit how many it keeps and for how long (recommended: the newest 32 transfers, for 7 days), also after a crash.
+6. **Partial files:** A partial file MUST NOT look like a finished one. The receiver deletes it if it cannot resume, which includes every file of unknown size and every file that failed with `"storage_full"`, `"too_large"` or `"not_saved"`. It MUST limit how many it keeps and for how long (recommended: the newest 32 transfers, for 7 days), also after a crash.
 7. **Free space the system cannot report** is not a reason to decline. Rule 5 covers the failed write.
 
 ### 3.7 Deliveries, Retries and "Did It Arrive?"
@@ -528,10 +536,12 @@ A connection can drop after the receiver saved the files and before `complete` a
 
 **What identifies a delivery.** On the receiver, it is the sender's `peer_id` and the `delivery_id` together. The `peer_id` comes from the transport, so no peer can ask about or continue another peer's delivery. A sender that wants to retry or ask later MUST keep its key. `delivery_id` is not an optional feature: a sender MAY always send it, and a receiver without `"delivery"` ignores it, except to count token uses (§3.4).
 
+**A delivery stays with its target.** Its record also says where it was offered to: the target of the token, or no token. An attempt that reaches another target with the same `delivery_id` is declined with `"delivery_conflict"`. Otherwise the answer "saved" would speak of a folder that never got the files. A newer token for the same target continues the delivery.
+
 **The items stay the same.** The first offer fixes the items of a delivery. A retry offers all of them, or only some, such as those that failed. An offered item matches when its `id`, `kind`, `path`, `size`, `modified_ms` and `text` equal those of the first offer, and `blake3` too if both offers gave it.
 
 - If a source file changed, the sender MUST use a new `delivery_id`.
-- If the receiver remembers the delivery and any offered item does not match, it MUST decline with `"delivery_conflict"`. It never reports a changed item as delivered. Without `blake3`, a receiver cannot notice new bytes behind the same path, size and time, so this depends on the sender's rule above.
+- If the receiver remembers the delivery and any offered item does not match, it MUST decline with `"delivery_conflict"`. An `id` that the first offer did not have does not match either. It never reports a changed item as delivered. Without `blake3`, a receiver cannot notice new bytes behind the same path, size and time, so this depends on the sender's rule above.
 
 **What the receiver remembers.** A peer that advertises `"delivery"` MUST keep the result of every item of a delivery it accepted:
 
@@ -541,13 +551,14 @@ A connection can drop after the receiver saved the files and before `complete` a
 - It MUST NOT keep file names, paths or text. A digest of the fields above is enough to match items.
 - It MAY forget old deliveries (recommended: keep 500, for 30 days) and decide not to remember very large ones.
 
-**One attempt at a time.** From the moment an `offer` or `fetch` arrives, the acceptor handles one attempt per delivery, whether it remembers the delivery or not. A second attempt waits until the first has ended, or is declined with `"busy"`. So an item is never saved twice at the same time, and an attempt that ends never gives back a use that another attempt relies on.
+**One attempt at a time.** From the moment an `offer` or `fetch` arrives, the acceptor handles one attempt per delivery, whether it remembers the delivery or not. A second attempt waits until the first has ended, or is declined with `"busy"`. After a crash, the first may be a dead connection that the transport has not given up yet (30 s in iroh), so a receiver that waits SHOULD wait longer than that, and a sender SHOULD treat `"busy"` as a reason to try again. So an item is never saved twice at the same time, and an attempt that ends never gives back a use that another attempt relies on.
 
 **A retry of a delivery the receiver remembers:**
 
 1. The attempt passes the same checks as any other offer, including its token.
 2. If every offered item is already `"saved"` or `"received"`, the receiver answers the `offer` with `complete` straight away. It asks nobody and saves nothing.
-3. Otherwise it handles the remaining items as a normal offer. `accept` leaves out those that already arrived, and `complete` reports them with their remembered result.
+3. If nothing is left that it can take, because it refuses the other items, it also answers with `complete`: those are `"skipped"`.
+4. Otherwise it handles the remaining items as a normal offer. `accept` leaves out those that already arrived, and `complete` reports them with their remembered result.
 
 A sender that reuses a `delivery_id` MUST therefore accept `complete` as the answer to `offer`.
 
@@ -578,15 +589,17 @@ A sender that reuses a `delivery_id` MUST therefore accept `complete` as the ans
 | `"active"`  | An attempt is still running. The sender asks again later. `items` is omitted |
 | `"unknown"` | The receiver has no record. `items` is omitted                               |
 
+A `state` that the sender does not know reads as `"unknown"`.
+
 - Asking only reads. It never starts a transfer, asks a person or changes a record, and it needs no token.
-- `"unknown"` does not mean "never arrived": the receiver may have forgotten. The same holds for an item that `"ended"` leaves out. The sender keeps showing unconfirmed.
-- A delivery that the asking peer did not send is `"unknown"`, so the answer reveals nothing about other peers.
+- `"unknown"` does not mean "never arrived": the receiver may have forgotten. The same holds for an item that `"ended"` leaves out: the receiver crashed before it could note it. The sender keeps showing unconfirmed.
+- A delivery that the asking peer did not send is `"unknown"`, so the answer reveals nothing about other peers. So is one that the asked peer sent itself.
 
 **When a sender tries again:**
 
-- If any item is unconfirmed, it asks first, and it asks or retries only with the same `peer_id`. If the answer is `"unknown"`, or the receiver lacks `"delivery"`, a person decides, after a warning about a possible second copy.
+- If any item is unconfirmed, it asks first, and it asks or retries only with the same `peer_id`. If the answer is `"unknown"`, or leaves that item out, or the receiver lacks `"delivery"`, a person decides, after a warning about a possible second copy.
 - If the connection was lost and no item is unconfirmed, it MAY retry by itself, with growing waits and one attempt at a time.
-- It MUST NOT retry items by itself that were skipped or cancelled, or after the offer was declined with `"user_declined"`. After either side cancelled, it MUST NOT retry any item of that delivery by itself.
+- It MUST NOT retry items by itself that were skipped or cancelled, or after the offer was declined with `"user_declined"`. After either side cancelled, it MUST NOT retry any item of that delivery by itself. A person may start any of these again, under the same `delivery_id`.
 
 **Pull transfers.** The receiver may be a browser that nobody can connect to, so the sender often cannot ask. The receiver closes the gap instead: it connects again and sends `fetch` with the `delivery_id`. The sender checks that this delivery belongs to the same `peer_id` and the same token or share, and offers it again. A receiver that already has everything answers `complete`. If the sender does not know the delivery, or its items have changed, it starts a new delivery with a new ID, which needs a use of its own (§3.4). A receiver that asked for one `delivery_id` and is offered another MUST NOT accept it without asking the person, because it may already have these files.
 
@@ -598,7 +611,7 @@ The **iroh v1 binding** is the primary transport binding for PeerDrop (used by W
 
 ### 4.1 Transport Mapping
 
-- **Peer identity (`peer_id`):** Lowercase string encoding of `iroh::EndpointId` (32-byte Ed25519 public key).
+- **Peer identity (`peer_id`):** The `iroh::EndpointId` (32-byte Ed25519 public key) as 64 lowercase hex characters, in links, proofs and everywhere else but the mDNS label (§4.2).
 - **ALPN:**
   - Prototyping / draft implementations: `b"/peerdrop/0"`
   - Frozen v1.0 release: `b"/peerdrop/1"`
@@ -608,15 +621,17 @@ The **iroh v1 binding** is the primary transport binding for PeerDrop (used by W
   - File sender opens QUIC unidirectional streams (`conn.open_uni()`) for Layer 1 data streams on the **same QUIC connection** — regardless of whether the transfer started via `offer` (push) or `fetch` (pull).
 - **No `iroh-blobs` required:** Implementations depend only on `iroh` (not `iroh-blobs`).
 
+- **Flow control:** A receiver SHOULD offer at most 2 MiB of window for one stream. Current QUIC stacks (noq and quinn) end the whole connection once a stream holds more than 1,024 parts with holes between them, and a burst of packet loss in a larger window reaches that. The transfer then breaks on a connection that works. A binding that only sets the window of the whole connection MAY leave it as it is.
+
 ### 4.2 Privacy-Preserving LAN Discovery (mDNS)
 
 Full peers operating in discoverable LAN mode advertise and browse using DNS-SD / mDNS (compatible with `iroh-mdns-address-lookup`, Apple Bonjour, Android `NsdManager`, and Linux Avahi):
 
 - **Service type:** `_peerdrop._udp.local.`
+- **Instance label:** The iroh `EndpointId`, in the spelling `iroh-mdns-address-lookup` uses: RFC 4648 base32, lowercase, no padding (52 characters). The `A`/`AAAA` and `SRV` records give its addresses and port.
 - **TXT records (minimal, privacy-preserving):**
-  - `v=1` — PeerDrop major version (`0` during draft)
-  - `id=<endpoint_id>` — iroh `EndpointId`
-  - `rev=<opaque_8char_token>` — random or hashed token that changes whenever the device's display name or capabilities change (lets browsers skip redundant `Probe` calls)
+  - `user-data=v=<version> rev=<token>` — one record, its two parts split by a space. `v` is the PeerDrop major version (`0` during draft). `rev` is an opaque token of at most 8 characters that changes whenever the device's display name or capabilities change, which lets browsers skip a `probe`. Readers MUST ignore parts they do not know.
+  - `relay=<url>` (optional) — the relay the peer is reachable at
 - **No PII in multicast:** Display names, user names, and photos MUST NOT be placed in cleartext mDNS TXT records. Peers fetch display metadata over an encrypted QUIC `probe` only when the target allows discovery.
 - **Deduplication with app-specific protocols:** An app that also speaks its own protocol (such as Waft's `waft/control/1`) MAY advertise both services using the same `EndpointId`; peers that speak the app-specific protocol deduplicate by `EndpointId` and upgrade automatically.
 
@@ -632,8 +647,10 @@ peerdrop://v1/<endpoint_id>?m=<push|pull>&r=<relay_url>&a=<ip:port>#<token>
 - `<endpoint_id>`: Target peer's iroh `EndpointId`.
 - `m` (mode): `"push"` (default — caller connects and sends `offer`) or `"pull"` (caller connects and sends `fetch`).
 - `r` (optional, repeatable): Percent-encoded iroh relay URL hint.
+- Readers MUST ignore query parameters they do not know, and refuse a link whose binding version they do not speak.
 - `a` (optional, repeatable): Direct `ip:port` socket address hint (IPv6 bracketed and percent-encoded).
-- `#<token>` (optional URI fragment): Capability token (`pdt_...`). Its grant MUST match `m`: a `push` token with `m=push`, a `pull` token with `m=pull`. Placing the secret in the fragment prevents it from leaking in HTTP proxy logs or `Referer` headers if wrapped in web links.
+- A link with neither `r` nor `a` is valid: the reader looks the peer up on the local network, or through the discovery its iroh endpoint has.
+- `#<token>` (optional URI fragment): Capability token (`pdt_...`). Its grant MUST match `m`: a `push` token with `m=push`, a `pull` token with `m=pull`. The holder cannot see the grant; the issuer answers a wrong one with `"token_invalid"`. Placing the secret in the fragment prevents it from leaking in HTTP proxy logs or `Referer` headers if wrapped in web links.
 - **App-level web wrappers:** Apps MAY wrap a `peerdrop://` payload inside their own HTTPS URL (for example `https://example.app/receive#<encoded>`) so people without an installed app land in a web client; web domains are never part of the PeerDrop specification itself.
 
 ### 4.4 First-Class Browser Operation (WASM)
@@ -701,7 +718,7 @@ Before freezing `/peerdrop/1`, the standalone protocol kit (incubated in this re
 
 ## 7. Before v1 Freezes
 
-No rule is known to be missing, but none has been built yet. Implementers should still expect changes until these are done:
+The Rust reference (`crates/peerdrop`) builds every rule here. Implementers should still expect changes until these are done:
 
 - The fixtures in §6 pass.
 - Waft sends and receives over this protocol.
