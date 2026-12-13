@@ -443,9 +443,15 @@ impl ProtocolHandler for Handler {
             inner,
             ended: Mutex::default(),
         };
-        if let Err(e) = self.server.serve(conn, &me, &serving).await {
-            log::debug!("a PeerDrop connection ended: {e}");
-        }
+        let server = self.server.clone();
+        // A task, because a browser's futures can't move between threads and the
+        // router asks for one that can. It ends with this call.
+        let task = n0_future::task::spawn(async move {
+            if let Err(e) = server.serve(conn, &me, &serving).await {
+                log::debug!("a PeerDrop connection ended: {e}");
+            }
+        });
+        let _ = n0_future::task::AbortOnDropHandle::new(task).await;
         Ok(())
     }
 }
@@ -842,6 +848,7 @@ impl Inner {
     }
 
     /// Where a delivery of `files` items goes.
+    #[cfg_attr(target_family = "wasm", allow(unused_variables))]
     async fn place(
         &self,
         sink: &ReceiveSink,

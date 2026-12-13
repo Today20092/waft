@@ -25,7 +25,7 @@ export default defineConfig({
 		// One retry in CI: the test crosses n0's public relay, which can blip.
 		{
 			name: 'transfer',
-			testMatch: 'transfer.spec.ts',
+			testMatch: ['transfer.spec.ts', 'peerdrop.spec.ts'],
 			retries: process.env.CI ? 1 : 0,
 		},
 	],

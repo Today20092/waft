@@ -492,13 +492,12 @@ impl Body<'_> {
     /// Writes everything but the trailer, and returns the digest once it
     /// matches.
     async fn read(mut self, stream: &mut RecvStream, first: Bytes) -> Result<blake3::Hash, Cut> {
-        let mut next = Some(first);
-        while let Some(chunk) = next {
-            self.take(chunk).await?;
-            next = stream
-                .read_chunk(256 * 1024)
-                .await
-                .map_err(|_| Cut::Short)?;
+        self.take(&first).await?;
+        // `read_chunk` gives one packet at a time, and a write can cost a call
+        // into Java or JavaScript. This gives all that has arrived.
+        let mut buf = vec![0; 256 * 1024];
+        while let Some(len) = stream.read(&mut buf).await.map_err(|_| Cut::Short)? {
+            self.take(&buf[..len]).await?;
         }
         let whole = self.expected.is_none_or(|len| len == self.written);
         if self.tail.len() != TRAILER || !whole {
@@ -512,14 +511,8 @@ impl Body<'_> {
     }
 
     /// Passes on all but the last 32 bytes seen so far.
-    async fn take(&mut self, mut chunk: Bytes) -> Result<(), Cut> {
-        if chunk.len() >= TRAILER {
-            let held = self.tail.split().freeze();
-            self.write(held).await?;
-            self.tail = BytesMut::from(&chunk.split_off(chunk.len() - TRAILER)[..]);
-            return self.write(chunk).await;
-        }
-        self.tail.extend_from_slice(&chunk);
+    async fn take(&mut self, chunk: &[u8]) -> Result<(), Cut> {
+        self.tail.extend_from_slice(chunk);
         let over = self.tail.len().saturating_sub(TRAILER);
         let held = self.tail.split_to(over).freeze();
         self.write(held).await
