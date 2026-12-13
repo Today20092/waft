@@ -43,9 +43,9 @@
 	},
 	"desktop.deb": {
 		"unit": "bytes",
-		"baseline": 14445875,
-		"budget": 15168169,
-		"note": "steady growth from 0.11 feature work (#435-#464, BBR in #459), no single cause; measured in main CI at 66bdd8c"
+		"baseline": 15460762,
+		"budget": 16233800,
+		"note": "PeerDrop (#597): a second transfer protocol in the core, on top of growth in 0.12-0.14; measured 15098.4 KB in main CI at 042912e4"
 	},
 	"desktop.dmg": {
 		"unit": "bytes",
@@ -55,9 +55,9 @@
 	},
 	"desktop.exe": {
 		"unit": "bytes",
-		"baseline": 9840333,
-		"budget": 10332350,
-		"note": "0.11 hardening (#497-#510): core, desktop and updater fixes, no new dependency; measured 9609.7 KB on CI"
+		"baseline": 10493235,
+		"budget": 11017897,
+		"note": "PeerDrop (#597): a second transfer protocol in the core, on top of growth in 0.12-0.14; measured 10247.3 KB in main CI at 042912e4"
 	},
 	"wasm.br": {
 		"unit": "bytes",
