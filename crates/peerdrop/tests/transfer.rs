@@ -4,13 +4,21 @@
 
 mod common;
 
+use bytes::Bytes;
 use common::*;
+use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
+use peerdrop::token::Grant;
 use peerdrop::wire::capability;
-use peerdrop::wire::{DataHeader, DeclineReason, FailReason, ItemResult, Message, Status};
-use peerdrop::{
-    Answer, Canceller, Event, Events, Node, SendEnd, SendOptions, from_paths, from_reader,
+use peerdrop::wire::{
+    DataHeader, DeclineReason, FailReason, Item, ItemResult, Message, Offer, Status,
 };
+use peerdrop::{
+    Answer, Canceller, Destination, Event, Events, FetchOptions, FolderOptions, ItemWriter, Node,
+    SendEnd, SendOptions, SourceReader, from_paths, from_reader,
+};
+use tokio::sync::watch;
 
 #[tokio::test]
 async fn a_folder_arrives_whole_and_the_sender_hears_it() {
@@ -365,6 +373,172 @@ async fn cancelling_stops_what_is_not_saved_and_keeps_what_is() {
         assert_eq!(receiver.names(), ["small"]);
         until("no partial stays", || partials(&inbox).is_empty()).await;
     }
+}
+
+/// Saves nothing, and takes its last step only when it is let.
+struct Slow {
+    reached: watch::Sender<bool>,
+    go: watch::Receiver<bool>,
+    /// Why the files it took cannot be handed over together at the end.
+    fails: Option<FailReason>,
+}
+
+impl Destination for Slow {
+    fn prepare(&self, _: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        Box::pin(async { None })
+    }
+
+    fn open(&self, item: &Item, _: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        let writer = SlowWriter {
+            id: item.id.clone(),
+            reached: self.reached.clone(),
+            go: self.go.clone(),
+        };
+        Box::pin(async { Ok(Box::new(writer) as Box<dyn ItemWriter>) })
+    }
+
+    fn dir(&self, _: &Item) -> BoxFuture<ItemResult> {
+        unreachable!()
+    }
+
+    fn text(&self, _: &Item) -> BoxFuture<ItemResult> {
+        unreachable!()
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        let end = self.fails.map_or(Ok(()), Err);
+        Box::pin(async move { end })
+    }
+}
+
+struct SlowWriter {
+    id: String,
+    reached: watch::Sender<bool>,
+    go: watch::Receiver<bool>,
+}
+
+impl ItemWriter for SlowWriter {
+    fn write(&mut self, _: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn commit(mut self: Box<Self>) -> BoxFuture<ItemResult> {
+        Box::pin(async move {
+            self.reached.send_replace(true);
+            self.go.wait_for(|go| *go).await.unwrap();
+            ItemResult::new(&self.id, Status::Saved)
+        })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_last_step_lets_it_finish() {
+    let sharer = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "x").unwrap();
+    *sharer.host.share.lock().unwrap() = vec![dir.path().join("a")];
+    let token = sharer.token(Grant::Pull("a".into()), None);
+    let link = sharer.link(Mode::Pull, Some(&token)).await;
+    let (reached, mut arrived) = watch::channel(false);
+    let (go, let_go) = watch::channel(false);
+    let canceller = Canceller::default();
+    let options = FetchOptions {
+        cancel: canceller.token(),
+        ..FetchOptions::default()
+    };
+    let me = node(None).await;
+    let session = dial(&me, &link).await;
+    let state = std::sync::Arc::new(State::new(Memory::default()));
+    let fetching = tokio::spawn(async move {
+        let slow = Slow {
+            reached,
+            go: let_go,
+            fails: None,
+        };
+        let choose =
+            async move |_: &Offer, items| Ok((items, Box::new(slow) as Box<dyn Destination>));
+        let token = link.token.as_ref();
+        session.fetch(&state, token, options, choose).await
+    });
+    arrived.wait_for(|there| *there).await.unwrap();
+    canceller.cancel();
+    // One thread: every task that the cancel wakes runs before this goes on.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    go.send_replace(true);
+    let report = fetching.await.unwrap().unwrap();
+    assert!(report.arrived(), "{report:?}");
+}
+
+#[tokio::test]
+async fn files_that_fail_together_at_the_end_are_sent_again() {
+    let sharer = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "x").unwrap();
+    *sharer.host.share.lock().unwrap() = vec![dir.path().join("a")];
+    let token = sharer.token(Grant::Pull("a".into()), None);
+    let link = sharer.link(Mode::Pull, Some(&token)).await;
+    let me = node(None).await;
+    let state = std::sync::Arc::new(State::new(Memory::default()));
+    let mut delivery_id = None;
+    for fails in [Some(FailReason::StorageFull), None] {
+        let slow = Slow {
+            reached: watch::channel(false).0,
+            go: watch::channel(true).1,
+            fails,
+        };
+        let choose =
+            async move |_: &Offer, items| Ok((items, Box::new(slow) as Box<dyn Destination>));
+        let options = FetchOptions {
+            delivery_id: delivery_id.take(),
+            ..FetchOptions::default()
+        };
+        let session = dial(&me, &link).await;
+        let token = link.token.as_ref();
+        let report = session.fetch(&state, token, options, choose).await;
+        let report = report.unwrap();
+        let end = fails.map_or(ItemResult::new("1", Status::Saved), |why| {
+            ItemResult::failed("1", why)
+        });
+        assert_eq!(report.items[0].result.status, end.status, "{report:?}");
+        assert_eq!(report.items[0].result.reason, end.reason);
+        delivery_id = Some(report.delivery_id);
+    }
+}
+
+#[tokio::test]
+async fn a_host_hears_that_an_offer_it_took_had_no_room() {
+    let options = FolderOptions {
+        max_bytes: Some(1),
+        ..FolderOptions::default()
+    };
+    let receiver = Receiver::with(true, options).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    std::fs::write(&path, "hello").unwrap();
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let report = send(&sender, &link, &[&path], "d1").await;
+    assert_eq!(report.declined, Some(DeclineReason::TooLarge));
+    let refused = receiver.host.refused.lock().unwrap();
+    assert_eq!(*refused, [DeclineReason::TooLarge]);
 }
 
 #[tokio::test]

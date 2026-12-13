@@ -2,7 +2,7 @@
 //! another, with no server in between.
 //!
 //! The wire rules ([`wire`], [`path`], [`link`], [`token`]) are pure and know
-//! nothing of a transport. [`Session`] and [`serve`] speak them over an iroh
+//! nothing of a transport. [`Session`] and [`Server`] speak them over an iroh
 //! connection. [`Folder`] saves what arrives, and [`Node`] is the shortest way
 //! to a working peer.
 //!
@@ -37,7 +37,7 @@ pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 pub use node::{Node, NodeOptions};
 pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
 pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
-pub use serve::{Accepted, Host, Incoming, is_nearby, serve};
+pub use serve::{Accepted, Host, Incoming, Server, is_nearby};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{Paths, from_paths, from_reader, from_text};
 

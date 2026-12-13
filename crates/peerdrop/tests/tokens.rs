@@ -4,18 +4,14 @@
 
 mod common;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use common::*;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Token};
-use peerdrop::wire::{Auth, DeclineReason, Hello, Item, Message, Offer, PROTOCOL, capability};
-use peerdrop::{
-    Destination, Error, FetchOptions, Folder, FolderOptions, Node, ReceiveReport, SendEnd,
-    SendOptions, from_reader,
-};
+use peerdrop::wire::{Auth, DeclineReason, Hello, Message, PROTOCOL, capability};
+use peerdrop::{Error, FetchOptions, Node, SendEnd, SendOptions, from_reader};
 
 /// A proof made by hand for the greeting `hello`.
 fn prove(token: &Token, hello: &Hello, link: &Link, me: &Node, operation: Operation) -> Auth {
@@ -25,25 +21,6 @@ fn prove(token: &Token, hello: &Hello, link: &Link, me: &Node, operation: Operat
     token
         .secret
         .prove(&challenge, &link.peer, &me.id(), operation)
-}
-
-async fn fetch(
-    node: &Node,
-    link: &Link,
-    state: &Arc<State>,
-    to: &Path,
-    options: FetchOptions,
-) -> Result<ReceiveReport, Error> {
-    let folder = Folder::open(to, FolderOptions::default()).unwrap();
-    let peer = link.peer.clone();
-    let session = dial(node, link).await;
-    let choose = async move |offer: &Offer, items: Vec<Item>| {
-        let to: Box<dyn Destination> = Box::new(folder.delivery(&peer, offer.delivery()));
-        Ok((items, to))
-    };
-    session
-        .fetch(state, link.token.as_ref(), options, choose)
-        .await
 }
 
 #[tokio::test]

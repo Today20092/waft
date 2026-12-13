@@ -16,8 +16,9 @@ use peerdrop::wire::{
     Profile,
 };
 use peerdrop::{
-    Accepted, Canceller, Events, Folder, FolderOptions, Host, Incoming, Node, NodeOptions,
-    Outgoing, ReceiveReport, SendOptions, SendReport, Session, from_paths,
+    Accepted, Canceller, Destination, Error, Events, FetchOptions, Folder, FolderOptions, Host,
+    Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session,
+    from_paths,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -46,6 +47,7 @@ pub struct TestHost {
     pub share: Mutex<Vec<PathBuf>>,
     pub text: Mutex<Option<String>>,
     pub shared: Mutex<Vec<SendReport>>,
+    pub refused: Mutex<Vec<DeclineReason>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -85,6 +87,10 @@ impl Host for TestHost {
                 events: Events::default(),
             })
         })
+    }
+
+    fn refused(&self, reason: DeclineReason) {
+        self.refused.lock().unwrap().push(reason);
     }
 
     fn received(&self, report: ReceiveReport) {
@@ -141,6 +147,7 @@ impl Receiver {
             share: Mutex::new(share),
             text: Mutex::default(),
             shared: Mutex::default(),
+            refused: Mutex::default(),
             reports: tx,
         });
         let node = node(Some(key)).await;
@@ -187,15 +194,35 @@ impl Receiver {
 
     /// Every finished file in the inbox, by relative path.
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
-        let mut files = Vec::new();
-        collect(&self.host.inbox, &self.host.inbox, &mut files);
-        files.sort();
-        files
+        files_in(&self.host.inbox)
+    }
+
+    /// The folder everything of this device is in.
+    pub fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// As if the deliveries were so old that they were dropped.
+    pub fn forget_deliveries(&self) {
+        let state = std::fs::read_dir(self.home.path().join("state")).unwrap();
+        for entry in state.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("got-") {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
     }
 
     pub fn names(&self) -> Vec<String> {
         self.files().into_iter().map(|(name, _)| name).collect()
     }
+}
+
+/// Every finished file in a folder, by relative path.
+pub fn files_in(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    collect(folder, folder, &mut files);
+    files.sort();
+    files
 }
 
 fn collect(root: &Path, at: &Path, files: &mut Vec<(String, Vec<u8>)>) {
@@ -255,6 +282,25 @@ pub async fn send(node: &Node, link: &Link, paths: &[&Path], delivery: &str) -> 
         .send(items, link.token.as_ref(), options)
         .await
         .unwrap()
+}
+
+pub async fn fetch(
+    node: &Node,
+    link: &Link,
+    state: &Arc<State>,
+    to: &Path,
+    options: FetchOptions,
+) -> Result<ReceiveReport, Error> {
+    let folder = Folder::open(to, FolderOptions::default()).unwrap();
+    let peer = link.peer.clone();
+    let session = dial(node, link).await;
+    let choose = async move |offer: &Offer, items: Vec<Item>| {
+        let to: Box<dyn Destination> = Box::new(folder.delivery(&peer, offer.delivery()));
+        Ok((items, to))
+    };
+    session
+        .fetch(state, link.token.as_ref(), options, choose)
+        .await
 }
 
 /// Bytes that differ everywhere, so a shifted part is noticed.

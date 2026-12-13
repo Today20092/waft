@@ -380,8 +380,8 @@ The boundary is each item: a cancel stops what is not saved yet, and never remov
 3. The receiver decides the result, whichever side cancelled. If it had sent `accept`, it answers with `complete`: saved items are `"saved"`, the rest `"cancelled"`. If every item was saved first, the delivery arrived, and both sides say so.
 4. The receiver deletes the partial files of cancelled items.
 5. After `accept`, a sender MUST NOT report "cancelled" until `complete` arrives. It waits up to 15 seconds and keeps the connection open meanwhile. With no answer, items it sent in full are unconfirmed, and the others are cancelled.
-6. Before the sender has seen `accept`, its cancel takes effect at once. If `accept` or `complete` still arrives before it closes the connection, rule 5 applies instead. If the receiver had not sent `accept` either, it drops the offer and sends nothing. One gap remains: if `accept` itself was lost on the way, the receiver may have saved something.
-7. A `cancel` that arrives after `complete` was sent changes no result, but the receiver still deletes the partial files. Streams have no order between them, so a data stream's reset can arrive before the `cancel` that caused it. A sender that sent `cancel` therefore reads `"not_received"` as `"cancelled"`.
+6. Before the sender has seen `accept`, its cancel takes effect at once. It keeps the connection until the receiver ends its side, or for 1 second, so that the `cancel` is not lost. If `accept` or `complete` still arrives before it closes the connection, rule 5 applies instead. If the receiver had not sent `accept` either, it drops the offer and sends nothing. One gap remains: if `accept` itself was lost on the way, the receiver may have saved something.
+7. A `cancel` that arrives after `complete` was sent changes no result, but the receiver still deletes the partial files. Streams have no order between them, so a data stream's reset can arrive before the `cancel` that caused it. A sender that sent `cancel` therefore reads `"not_received"` as `"cancelled"`. The receiver reads a `cancel` that has arrived even if the sender has closed the connection since. If the `cancel` itself was lost, the partial files stay until the limits of §3.6 remove them.
 
 ### 3.3 Data Stream Framing
 
@@ -485,7 +485,7 @@ Unknown, revoked and wrong-operation tokens all get the same answer, so a peer c
 
 - `policy`: `"ask"` (still prompts the user, even over the internet) or `"auto_accept"` (accepts without a prompt). It applies to both grants.
 - Optional `expires_at`, `max_uses` (for example `1` for a one-time link) and a `label` for people.
-- **Revoking:** The issuer deletes the record. Every later proof fails. The issuer SHOULD also cancel transfers that the token started and that are still running.
+- **Revoking:** The issuer deletes the record. Every later proof fails. The issuer SHOULD also cancel transfers that the token started and that are still running. An attempt that still waits, for a person or for another attempt, is declined with `"token_invalid"`, whatever the person answers later.
 - **Expiry** is checked when a proof arrives. A transfer that was already accepted MAY finish. Continuing it on a new connection needs a new proof, so it fails after expiry.
 
 **Counting uses (`max_uses`).** A use belongs to one delivery: the token, the holder's `peer_id` and the `delivery_id` together (§3.7). It does not belong to a connection or an attempt.
@@ -499,7 +499,7 @@ Unknown, revoked and wrong-operation tokens all get the same answer, so a peer c
 - **Reserving is atomic.** Reserved and spent uses together MUST NOT exceed `max_uses`. When two deliveries race for the last use, one gets it.
 - **No free use:** The issuer declines with `"token_used_up"` when every use is spent, and with `"busy"` when one is only reserved and may come back.
 - **A spent use is never given back,** even if the delivery then fails. The holder continues the same delivery on the use it already has. A `pull` issuer cannot know what a holder kept, so a use that waited for `complete` would let a one-time link be downloaded without end.
-- **Inline text in a `pull` share** is readable in the `offer` itself. The use is then spent just before the issuer sends that `offer`. The `offer` can be lost, and the holder then does not know its `delivery_id`. So when a `fetch` without a `delivery_id` comes from a `peer_id` whose last `offer` on this token was never answered, the issuer offers that delivery again on the same use.
+- **Inline text in a `pull` share** is readable in the `offer` itself. The use is then spent just before the issuer sends that `offer`. The `offer` can be lost, and the holder then does not know its `delivery_id`. So when a `fetch` without a `delivery_id` comes from a `peer_id` whose last `offer` on this token was never answered, the issuer offers that delivery again on the same use. A `decline` is an answer: the holder has read the text, so the use stays spent.
 - **Continuing:** An attempt at a delivery that has a spent use needs no other use. It still needs a new proof, so it fails once the token has expired or been revoked. Its items MUST match the delivery's (§3.7). Otherwise the issuer declines an `offer` with `"delivery_conflict"`, and treats a `fetch` as a new delivery.
 - **Saved once:** A `push` issuer keeps each item's result with the spent use, even if it does not advertise `"delivery"`. It answers a repeat as §3.7 says and never saves a `"saved"` or `"received"` item again. Without this, one use could fill the disk.
 - **Restarts:** The issuer MUST store a spent use, with what it needs to match every item, before it sends `accept` or any content. It keeps that for as long as the token exists. A reserved use need not survive a restart.
@@ -510,6 +510,7 @@ Unknown, revoked and wrong-operation tokens all get the same answer, so a peer c
 1. **Default WAN vs. LAN policy:**
    - **LAN (local subnet / mDNS-verified peer):** Receivers in `everyone` discoverability mode accept `probe` and `offer` from unknown peers and prompt the user. Receivers in `contacts_only` or `off` refuse unknown peers.
    - **Internet (WAN / relayed / non-LAN):** Receivers MUST refuse unsolicited `offer` messages from unknown peers by default (`decline` with `"unauthorized"`, or silently close) unless the sender holds a valid **Capability Token**, is an already **paired peer** (§5.1), or targets an explicitly open receive session.
+   - **Telling them apart:** A peer is on the LAN if one path of the connection goes straight to a private, link-local or loopback address. A relay never counts, nor does a VPN's shared range such as `100.64.0.0/10`. A connection opens on the first path that answers, which can be the VPN's, and finds the others later. So a receiver SHOULD wait for a local path (recommended: up to 6 s) before it refuses a `probe`, or an `offer` without `auth`, as one from the internet.
 2. **Path sanitization:** A receiver MUST NOT write to an `item.path` as it stands if one of these is true. For the first three it leaves the item out of `accept`. For the last two it MAY save the item under another name instead; the result is then still `"saved"`, as no message names a saved file. The path:
    - Is empty, exceeds 1,024 UTF-8 bytes, or contains NUL or ASCII control characters (`0x00..=0x1F`, `0x7F`)
    - Starts with `/` or `\`, contains `\` as a path separator, or contains a drive prefix (e.g. `C:`)
@@ -536,7 +537,7 @@ A connection can drop after the receiver saved the files and before `complete` a
 
 **What identifies a delivery.** On the receiver, it is the sender's `peer_id` and the `delivery_id` together. The `peer_id` comes from the transport, so no peer can ask about or continue another peer's delivery. A sender that wants to retry or ask later MUST keep its key. `delivery_id` is not an optional feature: a sender MAY always send it, and a receiver without `"delivery"` ignores it, except to count token uses (§3.4).
 
-**A delivery stays with its target.** Its record also says where it was offered to: the target of the token, or no token. An attempt that reaches another target with the same `delivery_id` is declined with `"delivery_conflict"`. Otherwise the answer "saved" would speak of a folder that never got the files. A newer token for the same target continues the delivery.
+**A delivery stays with its target.** Its record also says where it was offered to: the target of the token, or no token. An attempt that reaches another target with the same `delivery_id` is declined with `"delivery_conflict"`. Otherwise the answer "saved" would speak of a folder that never got the files. A newer token for the same target continues the delivery. No token is a target of its own, even where those files end in the same folder.
 
 **The items stay the same.** The first offer fixes the items of a delivery. A retry offers all of them, or only some, such as those that failed. An offered item matches when its `id`, `kind`, `path`, `size`, `modified_ms` and `text` equal those of the first offer, and `blake3` too if both offers gave it.
 
@@ -628,7 +629,7 @@ The **iroh v1 binding** is the primary transport binding for PeerDrop (used by W
 Full peers operating in discoverable LAN mode advertise and browse using DNS-SD / mDNS (compatible with `iroh-mdns-address-lookup`, Apple Bonjour, Android `NsdManager`, and Linux Avahi):
 
 - **Service type:** `_peerdrop._udp.local.`
-- **Instance label:** The iroh `EndpointId`, in the spelling `iroh-mdns-address-lookup` uses: RFC 4648 base32, lowercase, no padding (52 characters). The `A`/`AAAA` and `SRV` records give its addresses and port.
+- **Instance label:** The iroh `EndpointId`, in the spelling `iroh-mdns-address-lookup` uses: RFC 4648 base32, lowercase, no padding (52 characters). The `A`/`AAAA` and `SRV` records give its addresses and port. A peer that has a local address among them SHOULD be dialled only at those, so that it sees a local path at once (§3.5).
 - **TXT records (minimal, privacy-preserving):**
   - `user-data=v=<version> rev=<token>` — one record, its two parts split by a space. `v` is the PeerDrop major version (`0` during draft). `rev` is an opaque token of at most 8 characters that changes whenever the device's display name or capabilities change, which lets browsers skip a `probe`. Readers MUST ignore parts they do not know.
   - `relay=<url>` (optional) — the relay the peer is reachable at

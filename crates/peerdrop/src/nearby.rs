@@ -1,14 +1,15 @@
 //! Finding peers on the local network (spec §4.2). What is advertised names
 //! nobody: a name comes only from a `probe` the peer chooses to answer.
 
-use iroh::Endpoint;
 use iroh::address_lookup::{AddressLookup, EndpointData, UserData};
+use iroh::{Endpoint, EndpointAddr};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
 use n0_future::boxed::BoxStream;
 
 use crate::control::Error;
 use crate::link::{Link, Mode};
+use crate::serve::is_local;
 use crate::token::random;
 use crate::wire::PROTOCOL;
 
@@ -53,7 +54,7 @@ impl Nearby {
         let events = self.mdns.subscribe().await;
         Box::pin(events.filter_map(|event| match event {
             DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                let addr = endpoint_info.into_endpoint_addr();
+                let addr = on_this_network(endpoint_info.into_endpoint_addr());
                 Some(Sighting::Seen(Link {
                     peer: addr.id.to_string(),
                     mode: Mode::Push,
@@ -70,9 +71,41 @@ impl Nearby {
     }
 }
 
+/// `addr` as a peer found by mDNS should be dialled: at its local addresses
+/// only, if it has any. A VPN's may answer first, and the peer then takes this
+/// one for a stranger from the internet (§3.5).
+#[must_use]
+pub fn on_this_network(mut addr: EndpointAddr) -> EndpointAddr {
+    if addr.addrs.iter().any(is_local) {
+        addr.addrs.retain(is_local);
+    }
+    addr
+}
+
 /// The TXT text of §4.2: the protocol version, and a word that changes with
 /// this peer's name or features.
 fn details() -> String {
     let rev = data_encoding::HEXLOWER.encode(&random::<4>());
     format!("v={PROTOCOL} rev={rev}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peer_here_is_dialled_here_and_not_over_its_vpn() {
+        let id = iroh::SecretKey::generate().public();
+        let dialled = |ips: &[&str]| {
+            let mut addr = EndpointAddr::new(id);
+            for ip in ips {
+                addr = addr.with_ip_addr(ip.parse().unwrap());
+            }
+            let addr = on_this_network(addr);
+            addr.ip_addrs().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let vpn = "100.71.29.14:1";
+        assert_eq!(dialled(&[vpn, "192.168.8.2:1"]), ["192.168.8.2:1"]);
+        assert_eq!(dialled(&[vpn]), [vpn], "all it has");
+    }
 }
