@@ -22,6 +22,7 @@
   <a href="https://usewaft.app">Website</a> ·
   <a href="https://usewaft.app/receive">Open in your browser</a> ·
   <a href="https://github.com/Today20092/waft/issues">Report a problem</a> ·
+  <a href="#for-developers-and-ai-agents">Developers and AI agents</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
 
@@ -47,7 +48,7 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 ### Private, and open to other apps
 
 - Encrypted end to end. No account, no tracking, no ads. Anonymous daily counts only if you allow them ([what's counted](https://usewaft.app/how-it-works)).
-- Sends to [LocalSend](https://localsend.org) devices in Nearby, and sends and receives with [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
+- Sends and receives with [LocalSend](https://localsend.org) devices nearby, and with [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
 
 ## Download
 
@@ -98,6 +99,13 @@ Every device has its own key. Waft connects devices directly, even across differ
 - **If they're offline,** the send is sealed to their devices first ([ADR 0012](docs/adr/0012-sealed-sends.md)), so the desktop that holds it can deliver it but never open it ([ADR 0013](docs/adr/0013-holder-hand-off.md)).
 
 The website shows [who can see what](https://usewaft.app/how-it-works) along the way, and [`docs/adr/`](docs/adr/) records the design decisions behind it.
+
+## For developers and AI agents
+
+Want a script, an app or an AI agent to exchange files with Waft? Start with [Connect an app, script or agent to Waft](docs/protocol/README.md).
+
+- **Today:** use [Magic Wormhole](https://magic-wormhole.readthedocs.io) from any terminal, or [LocalSend](https://github.com/localsend/protocol) on the same network.
+- **Planned:** PeerDrop, an open protocol for any app to send files straight to another, with no server or account. The [draft](docs/protocol/peerdrop-v1.md) is public and free to use, but Waft does not speak it yet. [#597](https://github.com/Today20092/waft/issues/597) tracks the work.
 
 ## Build from source
 
