@@ -734,6 +734,9 @@ pub(crate) mod mdns {
         version: RwLock<Option<UserData>>,
         /// Whether `current` advertises, so a setting that keeps it doesn't rebuild.
         advertising: RwLock<Option<bool>>,
+        /// Tests: never starts, as on phones with no network in common.
+        #[cfg(test)]
+        pub(crate) deaf: std::sync::atomic::AtomicBool,
         /// Fires when `current` is replaced, so subscribers resubscribe.
         pub(crate) swapped: Notify,
     }
@@ -758,6 +761,10 @@ pub(crate) mod mdns {
         pub(crate) fn set(&self, endpoint: &Endpoint, advertise: bool) -> Result<bool> {
             let mut advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
             if self.current().is_some() && *advertising == Some(advertise) {
+                return Ok(false);
+            }
+            #[cfg(test)]
+            if self.deaf.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
             let next = MdnsAddressLookup::builder()

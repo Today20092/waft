@@ -904,7 +904,7 @@ impl Inner {
         // shortcut: a device listed this way leaves Nearby only when mDNS
         // expires it or the app restarts; track last-seen if that shows.
         #[cfg(not(target_family = "wasm"))]
-        if ok && probe && contact.is_none() && !self.nearby.lists(peer) {
+        if ok && probe && contact.is_none() && !self.nearby.lists_on_network(peer) {
             let id = peer.to_string();
             if self.nearby.start_lookup(&id) {
                 let inner = self.clone();
