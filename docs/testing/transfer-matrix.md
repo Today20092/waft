@@ -168,6 +168,20 @@ headless Edge on the PC, driven over the DevTools protocol. Browser transfers ar
 Not changed on this machine: network, firewall, router. A LAN-versus-relay choice was only
 possible where the transport decides it (the browser).
 
+### Waft ↔ PeerDrop programs (#597, 2026-12-13)
+
+The far end is the `peerdrop` command, or the Python implementation written from the spec. Every file was compared byte for byte.
+
+| Path                         | Waft     | What was run                                                                                                                                                 | Result              |
+| ---------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- |
+| One PC                       | Windows  | `node scripts/peerdrop-app-check.mjs`: App access through the UI, both directions by link and Nearby, 300 MB, asking, refusing, removing access mid-transfer | pass (29 of 29)     |
+| Internet, direct             | Windows  | 50 MB to, and a 30 MB folder from, a GitHub runner in another network; a program without a token was refused                                                 | pass                |
+| Internet, n0's relay         | Chromium | `e2e/peerdrop.spec.ts`: 2 MB each way                                                                                                                        | pass, about 40 KB/s |
+| Relay on the same PC         | Chromium | the same test with 300 MB: to a program in 40 s, from one in 36 s; the core held 22 MB and 5 MB of memory                                                    | pass, about 8 MB/s  |
+| Two computers on one network | any      | needs a second computer                                                                                                                                      | **not run**         |
+| Local network and internet   | Android  | needs a phone                                                                                                                                                | **not run**         |
+| Local network and internet   | iOS      | needs an iPhone                                                                                                                                              | **not run**         |
+
 ## Findings
 
 No Core bug turned up. The new tests passed on the first real run (one test-harness mistake of
@@ -185,6 +199,7 @@ are observations, not failures):
    would take about 14 minutes). Unknown whether that is n0's relay rate limit, the wasm build, or
    the Core's flow control. Worth measuring with a larger file against a self-hosted relay before
    promising browser sends of big files. #19 only addresses memory, not speed.
+   Measured for PeerDrop on 2026-12-13: the same build moves 8 MB/s over a relay without a rate limit, so the public relay is the limit there.
 3. **Android rows and a real network change** need a device. Two app windows on Windows can be
    driven since #595.
 4. **An invite made before the relay connects has no address** (found by `e2e/transfer.spec.ts`,

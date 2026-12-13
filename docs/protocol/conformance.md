@@ -98,3 +98,5 @@ Install the program (see [its README](../../crates/peerdrop-cli/README.md)), the
 4. Stop either side in the middle of a large file, start it again, and go on with `peerdrop retry ID`. The reply has `resumed_bytes`.
 
 Test once on one machine with `--local`, once between two machines on one network, and once over the internet. Those are three results: one does not stand for another.
+
+Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>` (the real desktop app against the command and the Python implementation) and by `e2e/peerdrop.spec.ts` (the browser against the command).

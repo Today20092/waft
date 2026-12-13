@@ -48,6 +48,7 @@ Waft moves files straight from one device to another. Nothing is stored on a ser
 ### Private, and open to other apps
 
 - Encrypted end to end. No account, no tracking, no ads. Anonymous daily counts only if you allow them ([what's counted](https://usewaft.app/how-it-works)).
+- Lets a script, app or AI agent send into one folder you choose, until you remove its access (Settings > App access).
 - Sends and receives with [LocalSend](https://localsend.org) devices nearby, and with [Magic Wormhole](https://magic-wormhole.readthedocs.io) codes.
 
 ## Download
@@ -104,8 +105,8 @@ The website shows [who can see what](https://usewaft.app/how-it-works) along the
 
 Want a script, an app or an AI agent to exchange files with Waft? Start with [Connect an app, script or agent to Waft](docs/protocol/README.md).
 
-- **Today:** use [Magic Wormhole](https://magic-wormhole.readthedocs.io) from any terminal, or [LocalSend](https://github.com/localsend/protocol) on the same network.
-- **Planned:** PeerDrop, an open protocol for any app to send files straight to another, with no server or account. The [draft](docs/protocol/peerdrop-v1.md) is public and free to use, but Waft does not speak it yet. [#597](https://github.com/Today20092/waft/issues/597) tracks the work.
+- **PeerDrop**, from Waft 0.15.0: an open protocol for any program to send files straight to another, with no server or account. Use the [`peerdrop` command](crates/peerdrop-cli), the [Rust library](crates/peerdrop), or [the spec](docs/protocol/peerdrop-v1.md), which is free to use.
+- **With any version:** [Magic Wormhole](https://magic-wormhole.readthedocs.io) from any terminal, or [LocalSend](https://github.com/localsend/protocol) on the same network.
 
 ## Build from source
 
