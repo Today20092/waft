@@ -49,9 +49,9 @@
 	},
 	"desktop.dmg": {
 		"unit": "bytes",
-		"baseline": 24325939,
-		"budget": 25542236,
-		"note": "v0.10.0: gradual growth from about 20 core fixes since rc.5, no new dependency"
+		"baseline": 25959629,
+		"budget": 28555592,
+		"note": "0.14 transfer reliability (#583) on top of growth since v0.10.0; measured 25351.2 KB in main CI at c2de4a47"
 	},
 	"desktop.exe": {
 		"unit": "bytes",
