@@ -1078,6 +1078,15 @@ impl Inner {
         body: serde_json::Map<String, serde_json::Value>,
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
         let peer = conn.remote_id();
+        // Only the session opened for this handover can carry its offer.
+        // An ordinary probe from the same device can race the Wi-Fi join.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(id) = body.get("peerLink") {
+            return self
+                .peer_links
+                .arrived(conn, session?, id.as_str()?)
+                .then(serde_json::Map::new);
+        }
         let said = crate::waft_profile::profile(body);
         let (contact, sent) = self.answer_hello(peer, said.as_ref());
         let sent = sent?;
@@ -1107,7 +1116,7 @@ impl Inner {
     #[cfg(not(target_family = "wasm"))]
     fn look_back(self: &Arc<Self>, back: iroh::EndpointAddr) {
         let id = back.id.to_string();
-        if self.nearby.lists(back.id) || !self.nearby.start_lookup(&id) {
+        if self.nearby.waft_addr(back.id).is_some() || !self.nearby.start_lookup(&id) {
             return;
         }
         let inner = self.clone();

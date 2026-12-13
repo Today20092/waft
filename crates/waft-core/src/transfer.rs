@@ -738,6 +738,14 @@ impl Transfers {
         }
     }
 
+    /// Whether a transfer with `peer` runs, or its offer is being checked.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn runs_with(&self, peer: &str) -> bool {
+        let running = lock(&self.running);
+        running.values().any(|r| r.peers.iter().any(|p| p == peer))
+            || lock(&self.checking).contains_key(peer)
+    }
+
     pub(crate) fn resolve_conflict(&self, id: &TransferId, replace: bool) -> Result<()> {
         let waiting = lock(&self.running)
             .get_mut(id)
@@ -1657,6 +1665,19 @@ impl Inner {
                                 .unwrap_or_default()
                         }
                         _ => Vec::new(),
+                    };
+                    // Held until the send ends; then the Wi-Fi goes down.
+                    #[cfg(not(target_family = "wasm"))]
+                    let _link = match &recipient {
+                        Recipient::Nearby { device_id }
+                            if self.nearby.bluetooth_only(device_id).is_some() =>
+                        {
+                            report.report(Step::Connecting);
+                            let link = self.host_for(device_id);
+                            let link = async { link.await.map_err(End::Unreachable) };
+                            Some(until_cancelled(cancel.clone(), link).await?)
+                        }
+                        _ => None,
                     };
                     if reach.len() > 1 {
                         self.send_fork(id, content, &recipient, reach, cancel, report)

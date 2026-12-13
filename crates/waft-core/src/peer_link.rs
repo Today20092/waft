@@ -1,0 +1,690 @@
+//! Peer link (ADR 0025): two phones with no network in common find each other
+//! over Bluetooth, and the sending one hosts a Wi-Fi network for the transfer.
+//!
+//! [`PeerLink`] is the seam: the phone's radios, with no decisions in them.
+//! This module makes the decisions: who is asked and answered, what crosses
+//! Bluetooth (`handover`), and when the Wi-Fi comes up and goes down. Over it,
+//! offers and files go through iroh as on any network.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use iroh::endpoint::Connection;
+use iroh::{EndpointAddr, EndpointId, TransportAddr};
+use n0_future::time::{Instant, timeout};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
+
+use crate::error::{CoreError, Result};
+use crate::net;
+use crate::platform::{BoxFuture, lock, random_bytes};
+use crate::settings::Discoverability;
+use crate::{ContactId, Inner, NearbyApp, NearbyDevice};
+
+mod handover;
+#[cfg(test)]
+mod loopback;
+#[cfg(test)]
+pub(crate) mod memory;
+
+use handover::{Answer, Card, Handover, Intent, Opening, Responder};
+
+/// A phone's Bluetooth and Wi-Fi, as a Peer link uses them. The adapter only
+/// moves messages and switches radios; ADR 0025 has the Bluetooth format.
+/// Nothing here may block.
+pub trait PeerLink: Send + Sync {
+    /// Called once, before anything else: where to report what is heard.
+    fn start(&self, events: mpsc::Sender<PeerLinkEvent>);
+
+    /// `Some`: show this device over Bluetooth, carrying this hint, and look
+    /// for others. `None`: do neither, and answer nobody.
+    fn set_visible(&self, hint: Option<[u8; 8]>);
+
+    /// Sends `request` to a device a `Seen` named, and returns its one answer.
+    /// Dropping the future hangs up.
+    fn call(&self, peer: String, request: Vec<u8>) -> BoxFuture<Result<Vec<u8>>>;
+
+    /// Starts a Wi-Fi network without internet on this device.
+    fn host(&self) -> BoxFuture<Result<HostedWifi>>;
+
+    /// Stops that network, or a start still under way. Harmless when none is.
+    fn stop_hosting(&self);
+
+    /// Joins `wifi`, and routes the app's sockets over it. The system may ask
+    /// its person first.
+    fn join(&self, wifi: WifiNetwork) -> BoxFuture<Result<()>>;
+
+    /// Leaves the joined network, or a join still under way, so the device
+    /// goes back to the one it had. Harmless when there is none.
+    fn leave(&self);
+}
+
+/// What the radios heard.
+pub enum PeerLinkEvent {
+    /// A Waft device is advertising. `peer` is what [`PeerLink::call`] takes;
+    /// it may change while the device stays the same. Report a device again
+    /// every few seconds while it is heard.
+    Seen { peer: String, hint: Option<[u8; 8]> },
+    /// Another device called this one. Dropping `answer` hangs up, and it is
+    /// closed when the caller does.
+    Called {
+        peer: String,
+        request: Vec<u8>,
+        answer: oneshot::Sender<Vec<u8>>,
+    },
+}
+
+/// How to join a hosted Wi-Fi network. No `Debug`: the password stays out of
+/// logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiNetwork {
+    pub ssid: String,
+    /// `None` for an open network.
+    pub password: Option<String>,
+    pub wpa3_only: bool,
+}
+
+/// A network this device hosts, and its own address there.
+pub struct HostedWifi {
+    pub wifi: WifiNetwork,
+    pub address: Ipv4Addr,
+}
+
+/// How long a quiet device stays listed.
+pub(crate) const FORGET_AFTER: Duration = Duration::from_secs(30);
+/// How long a device that wasn't listed (it refused, didn't answer, or is a
+/// Contact) is left alone.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+const MAX_REMEMBERED: usize = 256;
+/// Devices asked at once: Bluetooth is slow.
+const MAX_PROBES: usize = 2;
+/// How long a call takes when nobody has to be asked.
+const CALL_WAIT: Duration = Duration::from_secs(15);
+const HOST_WAIT: Duration = Duration::from_secs(30);
+/// How long a join may take, its person's answer included.
+const JOIN_WAIT: Duration = Duration::from_secs(90);
+/// How long the two take to connect once both are on the network.
+const DIAL_WAIT: Duration = Duration::from_secs(30);
+/// How long an opened session waits for its handover.
+const SESSION_WAIT: Duration = Duration::from_secs(30);
+const MAX_SESSIONS: usize = 8;
+/// How long the host keeps its network up after closing the connection, so
+/// the close reaches the other device and it leaves at once.
+const LINGER: Duration = Duration::from_millis(500);
+/// How long a joined device stays with no transfer running.
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
+
+/// This device's side of every Peer link.
+pub(crate) struct PeerLinks {
+    link: Option<Arc<dyn PeerLink>>,
+    /// Held by the one Wi-Fi link there can be at a time, hosted or joined.
+    wifi: Arc<tokio::sync::Mutex<()>>,
+    /// The device a hosted network is for.
+    guest: Mutex<Option<Guest>>,
+    sessions: Mutex<HashMap<[u8; 32], (Instant, Responder)>>,
+    /// Devices asked lately, and when.
+    asked: Mutex<HashMap<Sighting, Instant>>,
+    /// Places to ask in.
+    probes: Arc<tokio::sync::Semaphore>,
+}
+
+struct Guest {
+    peer: EndpointId,
+    /// Told once it dials in, on `conn`.
+    arrived: Option<oneshot::Sender<()>>,
+    handover: String,
+    conn: Option<(Connection, peerdrop::v2::Persistent)>,
+}
+
+/// One device as Bluetooth shows it. Anyone can copy both parts, so they only
+/// say whether to ask again, never who it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Sighting {
+    pub(crate) peer: String,
+    pub(crate) hint: Option<[u8; 8]>,
+}
+
+impl PeerLinks {
+    pub(crate) fn new(link: Option<Arc<dyn PeerLink>>) -> Self {
+        Self {
+            link,
+            wifi: Arc::default(),
+            guest: Mutex::default(),
+            sessions: Mutex::default(),
+            asked: Mutex::default(),
+            probes: Arc::new(tokio::sync::Semaphore::new(MAX_PROBES)),
+        }
+    }
+
+    /// Starts the radios' reports; `None` without radios.
+    pub(crate) fn start(&self) -> Option<mpsc::Receiver<PeerLinkEvent>> {
+        let (tx, rx) = mpsc::channel(32);
+        self.link.as_ref()?.start(tx);
+        Some(rx)
+    }
+
+    /// Shows this device with a new hint, so those who know it ask again, or
+    /// hides it.
+    pub(crate) fn set_visible(&self, visible: bool) {
+        if let Some(link) = &self.link {
+            link.set_visible(visible.then(random_bytes));
+        }
+        lock(&self.asked).clear();
+    }
+
+    /// Ends any link at once: the app is closing.
+    pub(crate) fn shutdown(&self) {
+        if let Some(link) = &self.link {
+            link.set_visible(None);
+            link.stop_hosting();
+            link.leave();
+        }
+    }
+
+    /// `conn` came in: perhaps from the device this one hosts for.
+    pub(crate) fn arrived(
+        &self,
+        conn: &Connection,
+        session: peerdrop::v2::Persistent,
+        handover: &str,
+    ) -> bool {
+        if let Some(guest) = lock(&self.guest).as_mut()
+            && guest.peer == conn.remote_id()
+            && guest.handover == handover
+            && let Some(arrived) = guest.arrived.take()
+        {
+            guest.conn = Some((conn.clone(), session));
+            return arrived.send(()).is_ok();
+        }
+        false
+    }
+
+    /// The connection from `peer` over the network hosted for it.
+    pub(crate) fn connection(
+        &self,
+        peer: EndpointId,
+    ) -> Option<(Connection, peerdrop::v2::Persistent)> {
+        let guest = lock(&self.guest);
+        guest.as_ref().filter(|g| g.peer == peer)?.conn.clone()
+    }
+
+    /// Whether to ask the device behind `seen` now; if so it counts as asked.
+    fn should_ask(&self, seen: &Sighting, now: Instant) -> bool {
+        let mut asked = lock(&self.asked);
+        asked.retain(|_, at| now.duration_since(*at) < ASK_AGAIN);
+        if asked.contains_key(seen) {
+            return false;
+        }
+        if asked.len() >= MAX_REMEMBERED {
+            // shortcut: forget everyone rather than the oldest, as Nearby does;
+            // only after 256 devices in half a minute.
+            asked.clear();
+        }
+        asked.insert(seen.clone(), now);
+        true
+    }
+
+    fn keep_session(&self, id: [u8; 32], session: Responder, now: Instant) {
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|_, (at, _)| now.duration_since(*at) < SESSION_WAIT);
+        if sessions.len() >= MAX_SESSIONS {
+            let oldest = sessions.iter().min_by_key(|(_, (at, _))| *at);
+            if let Some(oldest) = oldest.map(|(id, _)| *id) {
+                sessions.remove(&oldest);
+            }
+        }
+        sessions.insert(id, (now, session));
+    }
+
+    /// The session a handover names. Gone once taken, so a replay finds none.
+    fn take_session(&self, message: &[u8], now: Instant) -> Option<Responder> {
+        let id = handover::session_of(message)?;
+        let (at, session) = lock(&self.sessions).remove(&id)?;
+        (now.duration_since(at) < SESSION_WAIT).then_some(session)
+    }
+}
+
+/// Follows what the radios report until the core or the radios go.
+pub(crate) async fn run(inner: Weak<Inner>, mut events: mpsc::Receiver<PeerLinkEvent>) {
+    let mut tick = n0_future::time::interval(FORGET_AFTER / 6);
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            _ = tick.tick() => {
+                let Some(this) = inner.upgrade() else { return };
+                this.nearby.forget_quiet_bluetooth(Instant::now());
+                continue;
+            }
+        };
+        let (Some(this), Some(event)) = (inner.upgrade(), event) else {
+            return;
+        };
+        match event {
+            PeerLinkEvent::Seen { peer, hint } => this.seen(Sighting { peer, hint }),
+            PeerLinkEvent::Called {
+                peer,
+                request,
+                answer,
+            } => {
+                n0_future::task::spawn(this.called(peer, request, answer));
+            }
+        }
+    }
+}
+
+/// A network this device hosts for one send. Dropping it ends the link.
+pub(crate) struct Hosting {
+    inner: Arc<Inner>,
+    link: Arc<dyn PeerLink>,
+    wifi: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for Hosting {
+    fn drop(&mut self) {
+        let (inner, link, wifi) = (self.inner.clone(), self.link.clone(), self.wifi.take());
+        let guest = lock(&inner.peer_links.guest).take();
+        // Without a runtime the app is closing, and nothing can wait.
+        if tokio::runtime::Handle::try_current().is_err() {
+            return link.stop_hosting();
+        }
+        n0_future::task::spawn(async move {
+            if let Some((conn, _)) = guest.as_ref().and_then(|g| g.conn.as_ref()) {
+                conn.close(0u32.into(), b"done");
+                n0_future::time::sleep(LINGER).await;
+            }
+            link.stop_hosting();
+            // mDNS found it on that network, and is slow to notice the end.
+            if let Some(guest) = guest {
+                inner.nearby.left_network(&guest.peer.to_string());
+            }
+            inner.node.network_changed().await;
+            drop(wifi);
+        });
+    }
+}
+
+/// A network this device joined, or is joining. Dropping it leaves it.
+struct Joining {
+    inner: Arc<Inner>,
+    host: EndpointId,
+    link: Arc<dyn PeerLink>,
+    wifi: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for Joining {
+    fn drop(&mut self) {
+        self.link.leave();
+        self.inner.nearby.left_network(&self.host.to_string());
+        let (inner, wifi) = (self.inner.clone(), self.wifi.take());
+        if tokio::runtime::Handle::try_current().is_ok() {
+            n0_future::task::spawn(async move {
+                inner.node.network_changed().await;
+                drop(wifi);
+            });
+        }
+    }
+}
+
+fn no_answer() -> CoreError {
+    CoreError::network("the nearby device didn't answer over Bluetooth")
+}
+
+async fn call(
+    link: &Arc<dyn PeerLink>,
+    peer: &str,
+    request: Vec<u8>,
+    wait: Duration,
+) -> Result<Vec<u8>> {
+    let answer = timeout(wait, link.call(peer.to_owned(), request))
+        .await
+        .map_err(|_| no_answer())??;
+    if answer.len() > handover::MAX_MESSAGE {
+        return Err(no_answer());
+    }
+    Ok(answer)
+}
+
+impl Inner {
+    /// Whether strangers may see this device.
+    fn open_to_all(&self) -> bool {
+        self.settings.get().discoverability == Discoverability::Everyone
+    }
+
+    /// Bluetooth heard a device: refreshes a listed one, asks any other.
+    fn seen(self: &Arc<Self>, seen: Sighting) {
+        let now = Instant::now();
+        if !self.open_to_all() || self.nearby.heard_bluetooth(&seen, now) {
+            return;
+        }
+        // Busy asking others: it is asked when it is heard again.
+        let Ok(place) = self.peer_links.probes.clone().try_acquire_owned() else {
+            return;
+        };
+        if !self.peer_links.should_ask(&seen, now) {
+            return;
+        }
+        let this = self.clone();
+        n0_future::task::spawn(async move {
+            let _place = place;
+            if let Err(e) = this.probe(seen).await {
+                log::debug!("a device heard over Bluetooth isn't listed: {e}");
+            }
+        });
+    }
+
+    /// Asks a device who it is, and lists it if it says.
+    async fn probe(&self, seen: Sighting) -> Result<()> {
+        let Some(link) = &self.peer_links.link else {
+            return Ok(());
+        };
+        let opening = Opening::new(Intent::Probe);
+        let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
+        if let Some((device, card)) = opening.opened(&answer)? {
+            self.list_bluetooth(device.peer, card, seen);
+        }
+        Ok(())
+    }
+
+    /// Lists a device that proved its key, unless it is a Contact or this very
+    /// device, or this one hides by now.
+    fn list_bluetooth(&self, peer: EndpointId, card: Card, seen: Sighting) {
+        let id = peer.to_string();
+        // TODO(waft): find Contacts over Bluetooth too (#576).
+        let contact = self.contacts.get(&ContactId(id.clone())).is_some();
+        if contact || peer == self.node.endpoint.id() || !self.open_to_all() {
+            return;
+        }
+        let device = NearbyDevice {
+            id,
+            name: card.name,
+            photo: None,
+            device_kind: card.kind,
+            app: NearbyApp::Waft,
+            app_name: None,
+        };
+        self.nearby.saw_bluetooth(device, seen, Instant::now());
+    }
+
+    /// Brings up Wi-Fi for a send to the Nearby device `device_id`, which only
+    /// Bluetooth reaches. The send goes over it until the link is dropped.
+    pub(crate) async fn host_for(self: &Arc<Self>, device_id: &str) -> Result<Hosting> {
+        let link = self.peer_links.link.as_ref().ok_or_else(no_answer)?;
+        let expected = net::parse_id(device_id)?;
+        // Another send may be using the radios; this one is next.
+        let wifi = self.peer_links.wifi.clone().lock_owned().await;
+        // Made first, so that a cancel while the network starts stops it.
+        let hosting = Hosting {
+            inner: self.clone(),
+            link: link.clone(),
+            wifi: Some(wifi),
+        };
+        let hosted = timeout(HOST_WAIT, link.host())
+            .await
+            .map_err(|_| CoreError::network("this device's Wi-Fi network didn't start"))??;
+        self.node.network_changed().await;
+
+        // Looked up again: its Bluetooth address may have changed meanwhile.
+        let seen = (self.nearby.bluetooth_only(device_id)).ok_or_else(no_answer)?;
+        let refused = || CoreError::network("the nearby device doesn't take files from others now");
+        let opening = Opening::new(Intent::Handover);
+        let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
+        let (mut session, _) = opening.opened(&answer)?.ok_or_else(refused)?;
+        if session.peer != expected {
+            return Err(CoreError::network("another device answered over Bluetooth"));
+        }
+        let message = session.hand_over(
+            self.node.endpoint.secret_key(),
+            &Handover {
+                wifi: hosted.wifi,
+                addr: self.addr_at(hosted.address),
+                name: self.device_name(),
+                kind: self.platform.device_kind(),
+            },
+        )?;
+        let (tx, mut arrived) = oneshot::channel();
+        *lock(&self.peer_links.guest) = Some(Guest {
+            peer: expected,
+            handover: data_encoding::HEXLOWER
+                .encode(&handover::session_of(&message).ok_or_else(no_answer)?),
+            arrived: Some(tx),
+            conn: None,
+        });
+        // Its answer can be lost while its radios switch. Its connection
+        // proves its key, so that settles it too.
+        let answer = tokio::select! {
+            biased;
+            _ = &mut arrived => return Ok(hosting),
+            answer = call(link, &seen.peer, message, JOIN_WAIT + CALL_WAIT) => answer?,
+        };
+        match session.answer(&answer)?.ok_or_else(refused)? {
+            Answer::Joined => {}
+            Answer::Busy => {
+                return Err(CoreError::network("the nearby device is busy; try again"));
+            }
+            Answer::NotJoined | Answer::Unknown => {
+                return Err(CoreError::network(
+                    "the nearby device didn't join this device's Wi-Fi network",
+                ));
+            }
+        }
+        match timeout(DIAL_WAIT, arrived).await {
+            Ok(Ok(())) => Ok(hosting),
+            _ => Err(CoreError::network(
+                "the nearby device joined this device's Wi-Fi network, but couldn't connect",
+            )),
+        }
+    }
+
+    /// This device's address on the network it hosts at `ip`.
+    fn addr_at(&self, ip: Ipv4Addr) -> EndpointAddr {
+        let sockets = self.node.endpoint.bound_sockets();
+        let port = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port());
+        EndpointAddr::from_parts(
+            self.node.endpoint.id(),
+            port.map(|port| TransportAddr::Ip((IpAddr::V4(ip), port).into())),
+        )
+    }
+
+    /// Another device called over Bluetooth.
+    async fn called(
+        self: Arc<Self>,
+        peer: String,
+        request: Vec<u8>,
+        mut answer: oneshot::Sender<Vec<u8>>,
+    ) {
+        let refuse = |answer: oneshot::Sender<_>| {
+            let _ = answer.send(handover::REFUSAL.to_vec());
+        };
+        if !self.open_to_all() || request.len() > handover::MAX_MESSAGE {
+            return refuse(answer);
+        }
+        let me = self.node.endpoint.secret_key();
+        if handover::is_open(&request) {
+            // As on the LAN, only a Contact gets a picture (ADR 0017).
+            let card = Card {
+                name: self.device_name(),
+                kind: self.platform.device_kind(),
+                photo: None,
+            };
+            let Ok((message, session)) = Responder::open(me, &request, card) else {
+                return refuse(answer);
+            };
+            if let Some((id, session)) = session {
+                self.peer_links.keep_session(id, session, Instant::now());
+            }
+            let _ = answer.send(message);
+            return;
+        }
+        let taken = (self.peer_links.take_session(&request, Instant::now()))
+            .and_then(|session| session.accept(me.public(), &request).ok());
+        let Some((from, handover, answering)) = taken else {
+            return refuse(answer);
+        };
+        let addr = on_hosted_network(handover.addr);
+        if addr.id != from || addr.addrs.is_empty() || self.contacts.is_blocked(from) {
+            return refuse(answer);
+        }
+        let say = |answer: oneshot::Sender<_>, what| {
+            if let Ok(message) = answering.answer(what) {
+                let _ = answer.send(message);
+            }
+        };
+        let wifi = self.peer_links.wifi.clone().try_lock_owned();
+        let (Some(link), Ok(wifi)) = (&self.peer_links.link, wifi) else {
+            return say(answer, Answer::Busy);
+        };
+        let joining = Joining {
+            inner: self.clone(),
+            host: from,
+            link: link.clone(),
+            wifi: Some(wifi),
+        };
+        let joined = tokio::select! {
+            joined = timeout(JOIN_WAIT, link.join(handover.wifi)) => matches!(joined, Ok(Ok(()))),
+            // The sender gave up.
+            () = answer.closed() => return,
+        };
+        if !joined {
+            drop(joining);
+            return say(answer, Answer::NotJoined);
+        }
+        self.node.network_changed().await;
+        say(answer, Answer::Joined);
+        // Only a listed device's offer is asked about.
+        if !self
+            .nearby
+            .keep_bluetooth(&from.to_string(), Instant::now())
+        {
+            let card = Card {
+                name: handover::clean_name(&handover.name),
+                kind: handover.kind,
+                photo: None,
+            };
+            self.list_bluetooth(from, card, Sighting { peer, hint: None });
+        }
+        let dial = async {
+            let (conn, session) = self.waft_session(addr, false).await.ok()??;
+            let id = handover::session_of(&request)?;
+            let mut body = serde_json::Map::new();
+            body.insert(
+                "peerLink".into(),
+                data_encoding::HEXLOWER.encode(&id).into(),
+            );
+            session
+                .extension(crate::waft_profile::X_WAFT_PROFILE, body)
+                .await
+                .ok()??;
+            Some((conn, session))
+        };
+        let Ok(Some((conn, _session))) = timeout(DIAL_WAIT, dial).await else {
+            log::warn!("joined a nearby device's Wi-Fi network, but couldn't connect to it");
+            return;
+        };
+        tokio::select! {
+            _ = conn.closed() => {}
+            () = self.idle_with(from) => conn.close(0u32.into(), b"idle"),
+        }
+    }
+
+    /// Waits until no transfer with `peer` has run for [`IDLE`].
+    async fn idle_with(&self, peer: EndpointId) {
+        let peer = peer.to_string();
+        let mut since = Instant::now();
+        while since.elapsed() < IDLE {
+            n0_future::time::sleep(IDLE / 12).await;
+            if self.transfers.runs_with(&peer) {
+                since = Instant::now();
+            }
+        }
+    }
+}
+
+/// `addr` with only what a hosted network can have: a stranger's handover
+/// can't make this device dial the internet or a relay.
+fn on_hosted_network(mut addr: EndpointAddr) -> EndpointAddr {
+    addr.addrs
+        .retain(|a| matches!(a, TransportAddr::Ip(ip) if net::is_local(ip.ip())));
+    addr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::SecretKey;
+
+    fn session() -> ([u8; 32], Responder) {
+        let card = Card {
+            name: "Bravo".into(),
+            kind: crate::DeviceKind::Phone,
+            photo: None,
+        };
+        let open = Opening::new(Intent::Handover).message();
+        let (_, session) = Responder::open(&SecretKey::generate(), &open, card).unwrap();
+        session.unwrap()
+    }
+
+    fn naming(id: &[u8; 32]) -> Vec<u8> {
+        [[1, 3].as_slice(), id].concat()
+    }
+
+    #[test]
+    fn a_session_takes_one_handover_in_time_and_they_are_few() {
+        let links = PeerLinks::new(None);
+        let now = Instant::now();
+        let (id, one) = session();
+        links.keep_session(id, one, now);
+        assert!(links.take_session(&naming(&id), now).is_some());
+        assert!(links.take_session(&naming(&id), now).is_none(), "a replay");
+
+        let (id, late) = session();
+        links.keep_session(id, late, now);
+        let later = now + SESSION_WAIT;
+        assert!(links.take_session(&naming(&id), later).is_none());
+
+        for i in 0..MAX_SESSIONS as u64 * 2 {
+            let (id, one) = session();
+            links.keep_session(id, one, now + Duration::from_millis(i));
+        }
+        assert_eq!(lock(&links.sessions).len(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn a_device_that_was_asked_is_left_alone_for_a_while() {
+        let links = PeerLinks::new(None);
+        let now = Instant::now();
+        let seen = |peer: &str, hint| Sighting {
+            peer: peer.into(),
+            hint,
+        };
+        assert!(links.should_ask(&seen("a", None), now));
+        assert!(!links.should_ask(&seen("a", None), now));
+        assert!(
+            links.should_ask(&seen("a", Some([1; 8])), now),
+            "it changed"
+        );
+        assert!(links.should_ask(&seen("a", None), now + ASK_AGAIN));
+        for i in 0..MAX_REMEMBERED * 2 {
+            links.should_ask(&seen(&i.to_string(), None), now);
+        }
+        assert!(lock(&links.asked).len() <= MAX_REMEMBERED);
+    }
+
+    #[test]
+    fn a_handover_only_leads_to_the_hosted_network() {
+        let id = SecretKey::generate().public();
+        let hosted = TransportAddr::Ip("192.168.49.1:1".parse().unwrap());
+        let addr = EndpointAddr::from_parts(
+            id,
+            [
+                TransportAddr::Ip("8.8.8.8:1".parse().unwrap()),
+                TransportAddr::Relay("https://r.example".parse().unwrap()),
+                hosted.clone(),
+            ],
+        );
+        let kept: Vec<_> = on_hosted_network(addr).addrs.into_iter().collect();
+        assert_eq!(kept, [hosted]);
+    }
+}

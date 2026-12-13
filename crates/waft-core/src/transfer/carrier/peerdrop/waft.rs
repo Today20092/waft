@@ -294,6 +294,14 @@ impl Inner {
             let error = CoreError::network("couldn't connect to the device");
             return Err(End::Unreachable(error));
         }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some((conn, session)) = self.peer_links.connection(peer) {
+            return Ok(Some(Link {
+                session,
+                conn,
+                own: false,
+            }));
+        }
         if let Some(presence) = self.contacts.presence(peer) {
             let own = false;
             return Ok(Some(Link {

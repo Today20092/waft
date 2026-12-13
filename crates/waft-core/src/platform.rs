@@ -137,6 +137,13 @@ pub trait Platform: Send + Sync {
     fn can_wake(&self) -> bool {
         false
     }
+
+    /// This device's radios for a Peer link (ADR 0022); `None` where an app
+    /// can't find devices over Bluetooth and bring up Wi-Fi to them.
+    #[cfg(not(target_family = "wasm"))]
+    fn peer_link(&self) -> Option<std::sync::Arc<dyn crate::PeerLink>> {
+        None
+    }
 }
 
 /// An item opened for sending.
