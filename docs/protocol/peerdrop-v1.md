@@ -104,9 +104,13 @@ Every message on the control stream is framed as:
 
 **Mandatory limits and forward compatibility:**
 
-- `MAX_CONTROL_MESSAGE`: **65,536 bytes** (64 KiB) for all v1 core messages, except an inline `text` item where a single `Offer` MAY be up to **262,144 bytes** (256 KiB). `accept`, `complete` and `delivery_status` MAY be up to **2,097,152 bytes** (2 MiB), because each entry can be longer than the offered item it answers. A peer allows that size only while it waits for one of these replies. Receivers MUST reject frames exceeding the limit before allocating the full buffer (e.g. read in 16 KiB steps).
+- `MAX_CONTROL_MESSAGE`: **65,536 bytes** (64 KiB) for every message without a list of items. `offer`, `accept`, `complete` and `delivery_status` MAY be up to **2,097,152 bytes** (2 MiB), because 10,000 items do not fit in less. Items with long paths can pass that limit sooner: the sender MUST then split them over several deliveries. A peer allows the larger size only while it waits for one of these messages. Receivers MUST reject frames exceeding the limit before allocating the full buffer (e.g. read in 16 KiB steps).
 - **Timeouts:** Initiator MUST send the first control message promptly after opening the stream (recommended: 15–30 s). Waiting for human accept/decline uses a longer prompt timeout (recommended: 5 minutes).
 - **Unknown fields:** Parsers MUST ignore unrecognized JSON object fields.
+- **Integers:** Every integer in a control message MUST be from `0` to `9,007,199,254,740,991` (2^53 - 1), so that every JSON parser reads it exactly. The binary data-stream header (§3.3) keeps the full `u64` range.
+- **Ids:** `transfer_id`, `delivery_id`, an item's `id` and a share's ids are 1 to 64 ASCII letters, digits, `-` or `_`.
+- **Malformed messages:** A frame over the limit, a payload that is not valid JSON, a missing required field, an unknown `type`, an id or integer outside its rule, an empty `items`, more than 10,000 items, or two items with one `id`: the receiver MUST close the connection. It sends no `decline`, because it cannot trust what it read. A path that breaks §3.5 is not malformed: only that item is left out.
+- **Order on a control stream:** One control stream carries at most one accepted transfer. After a `decline` the initiator MAY send another `hello`, `offer`, `fetch` or `delivery_check` on the same stream. After an accepted transfer ends, a new one needs a new connection.
 - **Unknown capabilities:** Peers MUST ignore capability strings they do not recognize.
 - **String encoding:** All JSON keys use `snake_case`. Every control message is a JSON object with a `"type"` discriminator field.
 
@@ -228,7 +232,7 @@ Field rules:
 - `delivery_id`: Optional. Names what the attempts are for, in the same format. Every retry keeps it (§3.7). If it is omitted, it equals `transfer_id`, so a client that never retries can leave it out.
 - `sender`: Optional display metadata for UI prompts. **Never trusted as cryptographic identity**; implementations MUST sanitize control characters and cap length (e.g. 64 graphemes).
 - `auth`: Optional capability token proof (§3.4). Valid only after `hello`.
-- `items`: Non-empty array (max `10,000` items). Each item has a unique `id` within the delivery (1–64 ASCII chars), and keeps it in every retry:
+- `items`: Non-empty array (max `10,000` items). Each item has a unique `id` within the delivery (§3.1), and keeps it in every retry:
   - `kind: "file"`: `path` is a relative POSIX path separated by `/` (§3.5). `size` is an optional `u64` (`null`/omitted for live streams or unknown-length pipes). `blake3` is an optional 64-char lowercase hex BLAKE3 digest of the full file, for senders that already know it. Every data stream ends in the same digest (§3.3), so senders that stream in one pass omit it or send `null`.
   - `kind: "dir"`: Declares an empty directory so directory structure survives transfer. Non-empty directories are implied by file `path`s.
   - `kind: "text"`: Inline UTF-8 text payload (up to 64 KiB). No data stream is opened for inline text items; accepting the offer delivers them immediately.
@@ -251,7 +255,7 @@ Field rules:
 }
 ```
 
-- **Selective accept:** Only item IDs listed in `accept.items` are transferred. An omitted item is `skipped`, unless an earlier attempt already saved it (§3.7). `complete` gives the result of both.
+- **Selective accept:** Only item IDs listed in `accept.items` are transferred. A receiver leaves out each item whose path it refuses (§3.5). If it can take no item at all, it declines with `"unsupported"`. An omitted item is `skipped`, unless an earlier attempt already saved it (§3.7). `complete` gives the result of both.
 - **Byte-offset resume** (only if the file sender advertised `"resume"`): The receiver asks to continue a partial file by sending `offset > 0` and `prefix_blake3`, the BLAKE3 digest of **all** of the first `offset` bytes (byte `0` up to, but not including, byte `offset`).
   - The receiver MUST compute `prefix_blake3` by reading the partial file back from storage. A digest saved earlier does not show damage that happened since.
   - The receiver MUST NOT offer a partial file that came from a different `peer_id`. The digest would tell this sender about another peer's file.
@@ -272,7 +276,7 @@ Field rules:
 
 `transfer_id` is omitted when declining a `fetch` or a `hello`, which have none.
 
-Standard `reason` codes: `"user_declined"`, `"unauthorized"`, `"token_invalid"`, `"token_expired"`, `"token_used_up"` (§3.4), `"delivery_conflict"` (§3.7), `"busy"` (try again later), `"too_large"` (over a limit the receiver set), `"storage_full"` (not enough room), `"unsupported"`, `"internal"`.
+Standard `reason` codes: `"user_declined"`, `"unauthorized"`, `"token_invalid"`, `"token_expired"`, `"token_used_up"` (§3.4), `"delivery_conflict"` (§3.7), `"busy"` (try again later), `"too_large"` (over a limit the receiver set), `"storage_full"` (not enough room), `"unsupported"`, `"internal"`. A reason that a peer does not know reads as `"internal"`.
 
 #### Pull Transfer (`fetch` → `offer` → `accept` → Data Streams → `complete`)
 
@@ -506,7 +510,7 @@ Unknown, revoked and wrong-operation tokens all get the same answer, so a peer c
 2. **Path sanitization:** Receivers MUST reject or sanitize any `item.path` that:
    - Is empty, exceeds 1,024 UTF-8 bytes, or contains NUL or ASCII control characters (`0x00..=0x1F`, `0x7F`)
    - Starts with `/` or `\`, contains `\` as a path separator, or contains a drive prefix (e.g. `C:`)
-   - Contains `.` or `..` path segments
+   - Contains an empty, `.` or `..` path segment
    - Collides case-insensitively with another item in the same transfer or an existing destination file (follow the host's conflict policy, e.g. prompt keep-both / replace, never silently overwrite).
 3. **Resource caps:** Enforce per-peer connection rate limits, `MAX_CONTROL_MESSAGE`, max `10,000` items per offer, and the storage limits in §3.6.
 
@@ -608,15 +612,17 @@ The **iroh v1 binding** is the primary transport binding for PeerDrop (used by W
   - File sender opens QUIC unidirectional streams (`conn.open_uni()`) for Layer 1 data streams on the **same QUIC connection** — regardless of whether the transfer started via `offer` (push) or `fetch` (pull).
 - **No `iroh-blobs` required:** Implementations depend only on `iroh` (not `iroh-blobs`).
 
+- **Flow control:** A receiver SHOULD offer at most 2 MiB of window for one stream. Current QUIC stacks (noq and quinn) end the whole connection once a stream holds more than 1,024 parts with holes between them, and a burst of packet loss in a larger window reaches that. The transfer then breaks on a connection that works.
+
 ### 4.2 Privacy-Preserving LAN Discovery (mDNS)
 
 Full peers operating in discoverable LAN mode advertise and browse using DNS-SD / mDNS (compatible with `iroh-mdns-address-lookup`, Apple Bonjour, Android `NsdManager`, and Linux Avahi):
 
 - **Service type:** `_peerdrop._udp.local.`
+- **Instance label:** The iroh `EndpointId`, in the spelling `iroh-mdns-address-lookup` uses: RFC 4648 base32, lowercase, no padding (52 characters). The `A`/`AAAA` and `SRV` records give its addresses and port.
 - **TXT records (minimal, privacy-preserving):**
-  - `v=1` — PeerDrop major version (`0` during draft)
-  - `id=<endpoint_id>` — iroh `EndpointId`
-  - `rev=<opaque_8char_token>` — random or hashed token that changes whenever the device's display name or capabilities change (lets browsers skip redundant `Probe` calls)
+  - `user-data=v=<version> rev=<token>` — one record, its two parts split by a space. `v` is the PeerDrop major version (`0` during draft). `rev` is an opaque token of at most 8 characters that changes whenever the device's display name or capabilities change, which lets browsers skip a `probe`. Readers MUST ignore parts they do not know.
+  - `relay=<url>` (optional) — the relay the peer is reachable at
 - **No PII in multicast:** Display names, user names, and photos MUST NOT be placed in cleartext mDNS TXT records. Peers fetch display metadata over an encrypted QUIC `probe` only when the target allows discovery.
 - **Deduplication with app-specific protocols:** An app that also speaks its own protocol (such as Waft's `waft/control/1`) MAY advertise both services using the same `EndpointId`; peers that speak the app-specific protocol deduplicate by `EndpointId` and upgrade automatically.
 
@@ -632,6 +638,7 @@ peerdrop://v1/<endpoint_id>?m=<push|pull>&r=<relay_url>&a=<ip:port>#<token>
 - `<endpoint_id>`: Target peer's iroh `EndpointId`.
 - `m` (mode): `"push"` (default — caller connects and sends `offer`) or `"pull"` (caller connects and sends `fetch`).
 - `r` (optional, repeatable): Percent-encoded iroh relay URL hint.
+- Readers MUST ignore query parameters they do not know, and refuse a link whose binding version they do not speak.
 - `a` (optional, repeatable): Direct `ip:port` socket address hint (IPv6 bracketed and percent-encoded).
 - `#<token>` (optional URI fragment): Capability token (`pdt_...`). Its grant MUST match `m`: a `push` token with `m=push`, a `pull` token with `m=pull`. Placing the secret in the fragment prevents it from leaking in HTTP proxy logs or `Referer` headers if wrapped in web links.
 - **App-level web wrappers:** Apps MAY wrap a `peerdrop://` payload inside their own HTTPS URL (for example `https://example.app/receive#<encoded>`) so people without an installed app land in a web client; web domains are never part of the PeerDrop specification itself.
@@ -701,7 +708,7 @@ Before freezing `/peerdrop/1`, the standalone protocol kit (incubated in this re
 
 ## 7. Before v1 Freezes
 
-No rule is known to be missing, but none has been built yet. Implementers should still expect changes until these are done:
+The Rust reference (`crates/peerdrop`) builds every rule here. Implementers should still expect changes until these are done:
 
 - The fixtures in §6 pass.
 - Waft sends and receives over this protocol.

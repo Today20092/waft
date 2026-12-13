@@ -44,6 +44,32 @@ pub struct Incoming {
     pub conn: Connection,
 }
 
+impl Incoming {
+    /// Whether the sender is on this network: one of its paths is a direct one
+    /// to a private, link-local or loopback address. A relay never counts.
+    #[must_use]
+    pub fn is_nearby(&self) -> bool {
+        is_nearby(&self.conn)
+    }
+}
+
+/// [`Incoming::is_nearby`] for a bare connection, as [`Host::profile`] gets.
+#[must_use]
+pub fn is_nearby(conn: &Connection) -> bool {
+    use std::net::IpAddr;
+    conn.paths().iter().any(|path| {
+        let iroh::TransportAddr::Ip(addr) = path.remote_addr() else {
+            return false;
+        };
+        match addr.ip().to_canonical() {
+            IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+            IpAddr::V6(ip) => {
+                ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+            }
+        }
+    })
+}
+
 /// A host's yes to an offer.
 pub struct Accepted {
     /// The ids to take; `None` takes every item.
