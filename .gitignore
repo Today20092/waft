@@ -22,3 +22,6 @@ playwright-report/
 
 # Per-checkout cargo hash (.githooks/post-checkout)
 .cargo/worktree.toml
+
+# Python bytecode (interop/python)
+__pycache__/

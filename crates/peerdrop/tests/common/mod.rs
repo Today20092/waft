@@ -47,6 +47,7 @@ pub struct TestHost {
     pub share: Mutex<Vec<PathBuf>>,
     pub text: Mutex<Option<String>>,
     pub shared: Mutex<Vec<SendReport>>,
+    pub refused: Mutex<Vec<DeclineReason>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -86,6 +87,10 @@ impl Host for TestHost {
                 events: Events::default(),
             })
         })
+    }
+
+    fn refused(&self, reason: DeclineReason) {
+        self.refused.lock().unwrap().push(reason);
     }
 
     fn received(&self, report: ReceiveReport) {
@@ -142,6 +147,7 @@ impl Receiver {
             share: Mutex::new(share),
             text: Mutex::default(),
             shared: Mutex::default(),
+            refused: Mutex::default(),
             reports: tx,
         });
         let node = node(Some(key)).await;

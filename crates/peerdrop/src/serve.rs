@@ -1,8 +1,8 @@
 //! The side that was connected to (spec §2.3, §3.2, §3.4, §3.7): greets,
 //! checks proofs, and runs whichever transfer the other peer starts.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
@@ -13,7 +13,7 @@ use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
-use crate::state::State;
+use crate::state::{State, lock};
 use crate::token::{Operation, Token, new_id, random};
 use crate::wire::{
     Auth, DeclineReason, Hello, Item, ItemKind, ItemResult, MAX_CONTROL_MESSAGE, MAX_LIST_MESSAGE,
@@ -23,6 +23,9 @@ use crate::wire::{
 /// How long an attempt waits for an earlier one at the same delivery, whose
 /// dead connection may take iroh's 30 s to notice.
 pub(crate) const TURN: Duration = Duration::from_secs(40);
+/// How long a peer without a token has to show that it is on this network.
+/// Most need milliseconds; a path iroh's first round misses comes 5 s later.
+const LOCAL_PATH: Duration = Duration::from_secs(6);
 /// The most messages on one control stream outside a transfer.
 const MESSAGES: usize = 64;
 /// A person's time to answer an offer (§3.1).
@@ -59,18 +62,30 @@ impl Incoming {
 /// [`Incoming::is_nearby`] for a bare connection, as [`Host::profile`] gets.
 #[must_use]
 pub fn is_nearby(conn: &Connection) -> bool {
+    conn.paths().iter().any(|path| is_local(path.remote_addr()))
+}
+
+/// Whether `addr` is a private, link-local or loopback one.
+pub(crate) fn is_local(addr: &iroh::TransportAddr) -> bool {
     use std::net::IpAddr;
-    conn.paths().iter().any(|path| {
-        let iroh::TransportAddr::Ip(addr) = path.remote_addr() else {
-            return false;
-        };
-        match addr.ip().to_canonical() {
-            IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
-            IpAddr::V6(ip) => {
-                ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
-            }
-        }
-    })
+    let iroh::TransportAddr::Ip(addr) = addr else {
+        return false;
+    };
+    match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+/// Waits a moment for [`is_nearby`] to become true: a connection opens on the
+/// first path that answers, such as a VPN's, and finds the others after.
+async fn find_local_path(conn: &Connection) {
+    use n0_future::StreamExt;
+    let found = async {
+        let mut events = conn.path_events();
+        while !is_nearby(conn) && events.next().await.is_some() {}
+    };
+    let _ = n0_future::time::timeout(LOCAL_PATH, found).await;
 }
 
 /// A host's yes to an offer.
@@ -95,6 +110,11 @@ pub trait Host: Send + Sync + 'static {
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
 
+    /// An offer the host took could not start: its destination had no room.
+    fn refused(&self, reason: DeclineReason) {
+        let _ = reason;
+    }
+
     /// A receive ended. Called before the sender has heard the results.
     fn received(&self, report: ReceiveReport);
 
@@ -115,15 +135,82 @@ pub trait Host: Send + Sync + 'static {
     }
 }
 
-/// Serves one connection on [`ALPN`](crate::ALPN) to its end. `me` is this
-/// endpoint's own id.
-pub async fn serve(conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
-    serve_known(conn, me, host, &AtomicBool::new(false)).await
+/// Connections served at once, in all and for one peer.
+const CONNECTIONS: usize = 64;
+const PER_PEER: usize = 8;
+
+/// Serves the connections an endpoint accepts on [`ALPN`](crate::ALPN), held
+/// to the caps of §3.5. Clones share them.
+#[derive(Clone, Default)]
+pub struct Server(Arc<Mutex<Vec<Served>>>);
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Server")
+    }
 }
 
-/// [`serve`], which sets `known` once the host took an offer or a share from
+struct Served {
+    conn: Connection,
+    since: n0_future::time::Instant,
+    /// Whether the host let it do something. The others are strangers.
+    known: Arc<AtomicBool>,
+}
+
+impl Server {
+    /// Serves one connection to its end. `me` is this endpoint's own id.
+    pub async fn serve(&self, conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
+        let Some(slot) = self.take(&conn) else {
+            conn.close(1u32.into(), b"busy");
+            return Ok(());
+        };
+        serve_known(conn, me, host, &slot.known).await
+    }
+
+    /// A place for `conn`, or `None`. When every place is taken, the stranger
+    /// that has been here longest leaves: idle ones must not lock others out.
+    fn take(&self, conn: &Connection) -> Option<Slot> {
+        let mut served = lock(&self.0);
+        let peer = conn.remote_id();
+        if served.iter().filter(|s| s.conn.remote_id() == peer).count() >= PER_PEER {
+            return None;
+        }
+        if served.len() >= CONNECTIONS {
+            let stranger = |s: &&Served| !s.known.load(Ordering::Relaxed);
+            let oldest = served.iter().filter(stranger).min_by_key(|s| s.since)?;
+            let id = oldest.conn.stable_id();
+            oldest.conn.close(1u32.into(), b"busy");
+            served.retain(|s| s.conn.stable_id() != id);
+        }
+        let known = Arc::new(AtomicBool::new(false));
+        served.push(Served {
+            conn: conn.clone(),
+            since: n0_future::time::Instant::now(),
+            known: known.clone(),
+        });
+        Some(Slot {
+            server: self.clone(),
+            id: conn.stable_id(),
+            known,
+        })
+    }
+}
+
+struct Slot {
+    server: Server,
+    id: usize,
+    known: Arc<AtomicBool>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        lock(&self.server.0).retain(|s| s.conn.stable_id() != self.id);
+    }
+}
+
+/// Serves `conn`, and sets `known` once the host took an offer or a share from
 /// this peer. Until then it is a stranger, who may have to make room.
-pub(crate) async fn serve_known(
+async fn serve_known(
     conn: Connection,
     me: &str,
     host: &dyn Host,
@@ -237,6 +324,7 @@ impl Serving<'_> {
     }
 
     async fn probe(&mut self) -> Result<(), Error> {
+        find_local_path(self.conn).await;
         let answer = match self.host.profile(&self.peer, self.conn) {
             Some(profile) => Message::Profile {
                 protocol: PROTOCOL,
@@ -335,6 +423,9 @@ impl Serving<'_> {
             receive::tell(self.conn, &mut self.control, offer, results, None).await?;
             return Ok(Ok(()));
         }
+        if token.is_none() {
+            find_local_path(self.conn).await;
+        }
         let incoming = Incoming {
             peer: self.peer.clone(),
             sender: offer.sender.clone().unwrap_or_default().cleaned(),
@@ -344,7 +435,7 @@ impl Serving<'_> {
             token: token.clone(),
             conn: self.conn.clone(),
         };
-        let accepted = match self.ask(self.host.incoming(incoming)).await {
+        let accepted = match self.ask(self.host.incoming(incoming), token.as_ref()).await {
             Asked::Yes(accepted) => accepted,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
@@ -356,6 +447,7 @@ impl Serving<'_> {
             return Ok(Err(DeclineReason::UserDeclined));
         }
         if let Err(reason) = accepted.destination.prepare(&take).await {
+            self.host.refused(reason);
             return Ok(Err(reason));
         }
         // All on disk before `accept` leaves, so a crash keeps the use spent
@@ -407,10 +499,21 @@ impl Serving<'_> {
         Ok(Ok(()))
     }
 
-    /// Waits for the host's answer, unless the peer gives up first.
-    async fn ask<T>(&mut self, asking: BoxFuture<Result<T, DeclineReason>>) -> Asked<T> {
+    /// Waits for the host's answer, unless the peer gives up first or the
+    /// token is revoked.
+    async fn ask<T>(
+        &mut self,
+        asking: BoxFuture<Result<T, DeclineReason>>,
+        token: Option<&Token>,
+    ) -> Asked<T> {
+        let state = self.host.state().clone();
+        let token = token.map(Token::id);
+        let never = Cancel::never();
         tokio::select! {
             biased;
+            () = stopped(&state, token.as_deref(), &never) => {
+                Asked::No(DeclineReason::TokenInvalid)
+            }
             answer = asking => match answer {
                 Ok(yes) => Asked::Yes(yes),
                 Err(reason) => Asked::No(reason),
@@ -430,7 +533,7 @@ impl Serving<'_> {
         };
         let state = self.host.state().clone();
         let sharing = self.host.share(self.peer.clone(), token.clone());
-        let outgoing = match self.ask(sharing).await {
+        let outgoing = match self.ask(sharing, token.as_ref()).await {
             Asked::Yes(outgoing) => outgoing,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),

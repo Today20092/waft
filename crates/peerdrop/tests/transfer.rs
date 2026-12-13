@@ -15,8 +15,8 @@ use peerdrop::wire::{
     DataHeader, DeclineReason, FailReason, Item, ItemResult, Message, Offer, Status,
 };
 use peerdrop::{
-    Answer, Canceller, Destination, Event, Events, FetchOptions, ItemWriter, Node, SendEnd,
-    SendOptions, SourceReader, from_paths, from_reader,
+    Answer, Canceller, Destination, Event, Events, FetchOptions, FolderOptions, ItemWriter, Node,
+    SendEnd, SendOptions, SourceReader, from_paths, from_reader,
 };
 use tokio::sync::watch;
 
@@ -379,6 +379,8 @@ async fn cancelling_stops_what_is_not_saved_and_keeps_what_is() {
 struct Slow {
     reached: watch::Sender<bool>,
     go: watch::Receiver<bool>,
+    /// Why the files it took cannot be handed over together at the end.
+    fails: Option<FailReason>,
 }
 
 impl Destination for Slow {
@@ -409,6 +411,11 @@ impl Destination for Slow {
 
     fn discard_partials(&self) -> BoxFuture<()> {
         Box::pin(async {})
+    }
+
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        let end = self.fails.map_or(Ok(()), Err);
+        Box::pin(async move { end })
     }
 }
 
@@ -462,6 +469,7 @@ async fn a_cancel_during_the_last_step_lets_it_finish() {
         let slow = Slow {
             reached,
             go: let_go,
+            fails: None,
         };
         let choose =
             async move |_: &Offer, items| Ok((items, Box::new(slow) as Box<dyn Destination>));
@@ -477,6 +485,60 @@ async fn a_cancel_during_the_last_step_lets_it_finish() {
     go.send_replace(true);
     let report = fetching.await.unwrap().unwrap();
     assert!(report.arrived(), "{report:?}");
+}
+
+#[tokio::test]
+async fn files_that_fail_together_at_the_end_are_sent_again() {
+    let sharer = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "x").unwrap();
+    *sharer.host.share.lock().unwrap() = vec![dir.path().join("a")];
+    let token = sharer.token(Grant::Pull("a".into()), None);
+    let link = sharer.link(Mode::Pull, Some(&token)).await;
+    let me = node(None).await;
+    let state = std::sync::Arc::new(State::new(Memory::default()));
+    let mut delivery_id = None;
+    for fails in [Some(FailReason::StorageFull), None] {
+        let slow = Slow {
+            reached: watch::channel(false).0,
+            go: watch::channel(true).1,
+            fails,
+        };
+        let choose =
+            async move |_: &Offer, items| Ok((items, Box::new(slow) as Box<dyn Destination>));
+        let options = FetchOptions {
+            delivery_id: delivery_id.take(),
+            ..FetchOptions::default()
+        };
+        let session = dial(&me, &link).await;
+        let token = link.token.as_ref();
+        let report = session.fetch(&state, token, options, choose).await;
+        let report = report.unwrap();
+        let end = fails.map_or(ItemResult::new("1", Status::Saved), |why| {
+            ItemResult::failed("1", why)
+        });
+        assert_eq!(report.items[0].result.status, end.status, "{report:?}");
+        assert_eq!(report.items[0].result.reason, end.reason);
+        delivery_id = Some(report.delivery_id);
+    }
+}
+
+#[tokio::test]
+async fn a_host_hears_that_an_offer_it_took_had_no_room() {
+    let options = FolderOptions {
+        max_bytes: Some(1),
+        ..FolderOptions::default()
+    };
+    let receiver = Receiver::with(true, options).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    std::fs::write(&path, "hello").unwrap();
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let report = send(&sender, &link, &[&path], "d1").await;
+    assert_eq!(report.declined, Some(DeclineReason::TooLarge));
+    let refused = receiver.host.refused.lock().unwrap();
+    assert_eq!(*refused, [DeclineReason::TooLarge]);
 }
 
 #[tokio::test]

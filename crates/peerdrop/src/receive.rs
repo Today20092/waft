@@ -38,6 +38,14 @@ pub trait Destination: Send + Sync {
     fn text(&self, item: &Item) -> BoxFuture<ItemResult>;
     /// Deletes what this delivery left unfinished.
     fn discard_partials(&self) -> BoxFuture<()>;
+    /// No more files come; `whole` says every accepted one was committed. A
+    /// destination that hands its files over together, such as a page filling
+    /// one zip, does it here. On an error none of the files it committed in
+    /// this attempt count as arrived.
+    fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
+        let _ = whole;
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// One file on its way in, under a temporary name.
@@ -168,7 +176,30 @@ impl Run<'_> {
             };
             self.journal.note(&result)?;
         }
-        self.files(plans).await
+        let outcome = self.files(plans).await?;
+        self.finish(&outcome).await?;
+        Ok(outcome)
+    }
+
+    async fn finish(&mut self, outcome: &Outcome) -> Result<(), Error> {
+        let arrived: Vec<String> = self
+            .take
+            .iter()
+            .filter_map(|i| self.journal.record.result(&i.id))
+            .filter(|r| r.arrived())
+            .map(|r| r.id.clone())
+            .collect();
+        let whole = arrived.len() == self.take.len();
+        if let Err(reason) = self.destination.finish(whole).await {
+            for id in arrived {
+                self.journal.withdraw(&if outcome.cancelled {
+                    ItemResult::new(&id, Status::Cancelled)
+                } else {
+                    ItemResult::failed(&id, reason)
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// How much of `item` an earlier attempt left, and that part's hash, read
@@ -304,7 +335,7 @@ pub(crate) async fn tell(
     let stay = async {
         loop {
             tokio::select! {
-                _ = conn.closed() => return,
+                biased;
                 // Cancel rule 7: too late to change a result, but nothing
                 // half-written stays.
                 heard = control.hear(MAX_LIST_MESSAGE) => match heard {
@@ -315,6 +346,7 @@ pub(crate) async fn tell(
                     }
                     _ => return,
                 },
+                _ = conn.closed() => return,
             }
         }
     };

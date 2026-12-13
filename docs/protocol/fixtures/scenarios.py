@@ -241,6 +241,11 @@ acceptor(
     tokens={**PUSH, "U": {"grant": "push", "target": "other"}},
 )
 acceptor(
+    "no_token_is_another_target", 8, "§3.7",
+    meet(), offer(A, auth=prove()), accept("1"), stream("1"), complete(_1="saved"), hang_up(),
+    meet("a2"), offer(A, t="t2", on="a2"), decline("delivery_conflict", "a2"), tokens=PUSH,
+)
+acceptor(
     "a_newer_token_for_the_folder_goes_on", 8, "§3.7",
     meet(), offer(A, B, auth=prove()), accept("1", "2"), stream("1"), stream("2", end="reset", send=0), complete(_1="saved", _2=NOT_RECEIVED), hang_up(),
     {"revoke": "T"},
@@ -309,6 +314,11 @@ acceptor(
     meet(), offer(A), {"asked": 1}, say("cancel", transfer_id="t1", reason="user_cancelled"), closed(), {"files": {}}, person="waits",
 )
 acceptor(
+    "a_cancel_overtaken_by_its_reset", 9, "§3.2",
+    meet(), offer(file("1", "big", 300_000)), accept("1"), stream("1", BIG, send=250_000, end="open"), {"unfinished": 1},
+    {"on": "a", "reset": True}, say("cancel", transfer_id="t1"), complete(_1={"status": "*"}), hang_up(), {"unfinished": 0}, {"files": {}},
+)
+acceptor(
     "a_cancel_keeps_what_is_saved", 9, "§3.2",
     meet(), offer(A, B), accept("1", "2"), stream("1"), IN_A, say("cancel", transfer_id="t1"),
     complete(_1="saved", _2="cancelled"), IN_A, hang_up(), meet("a2"), check("ended", [*saved(), {"id": "2", "status": "cancelled"}], on="a2"),
@@ -358,6 +368,10 @@ acceptor(
     hear("cancel", transfer_id="t1"), complete(_1="saved", _2="cancelled"), {"files": {"in/a.txt": TEXT}}, tokens=PUSH,
 )
 acceptor(
+    "revoking_ends_an_offer_that_waits", 3, "§3.4",
+    meet(), offer(A, auth=prove()), {"asked": 1}, {"revoke": "T"}, decline("token_invalid"), {"person": "yes"}, {"files": {}}, tokens=PUSH, person="waits",
+)
+acceptor(
     "two_race_for_one_use", 10, "§3.4",
     meet(), offer(A, auth=prove()), {"asked": 1},
     meet("b"), offer(A, d="d2", on="b", auth=prove()), decline("busy", "b"),
@@ -389,6 +403,12 @@ acceptor(
     {"on": "a2", "receive": {"transfer_id": "$t2", "item": "$i", "content": TEXT}},
     say("complete", "a2", transfer_id="$t2", items=[{"id": "$i", "status": "saved"}, {"id": "$n", "status": "saved"}]), closed("a2"),
     meet("a3"), say("fetch", "a3", protocol=0, auth=prove(operation="fetch")), decline("token_used_up", "a3"),
+    tokens={"T": {**PULL["T"], "max_uses": 1}}, share=NOTE,
+)
+acceptor(
+    "a_declined_text_stays_spent", 10, "§3.4",
+    meet(), FETCH, shared(items=BOTH), say("decline", transfer_id="$t", reason="user_declined"), closed(),
+    meet("a2"), say("fetch", "a2", protocol=0, auth=prove(operation="fetch")), decline("token_used_up", "a2"),
     tokens={"T": {**PULL["T"], "max_uses": 1}}, share=NOTE,
 )
 acceptor(

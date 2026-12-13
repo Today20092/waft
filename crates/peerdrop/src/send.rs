@@ -162,7 +162,7 @@ impl Run<'_> {
         };
         self.say_cancel().await;
         // An answer already on its way still counts (§3.2, cancel rule 6).
-        let late = n0_future::time::timeout(Duration::from_millis(500), self.hear_answer());
+        let late = n0_future::time::timeout(Duration::from_secs(1), self.hear_answer());
         match (late.await, why) {
             (Ok(Ok(answer @ (Answered::Accept(_) | Answered::Complete(_)))), _) => Ok(answer),
             (_, Error::Cancelled) => Ok(Answered::Cancelled),

@@ -262,6 +262,11 @@ impl Script {
                 let wire = self.wires.remove(on).unwrap();
                 wire.conn.close(0u32.into(), b"");
             }
+            "reset" => {
+                for mut out in self.wires.get_mut(on).unwrap().open.drain(..) {
+                    out.reset(1u32.into()).unwrap();
+                }
+            }
             "finish" => self.wires.get_mut(on).unwrap().send.finish().unwrap(),
             "stream" => self.stream(on, with).await,
             "receive" => self.receive(on, with).await,
@@ -290,7 +295,8 @@ impl Script {
                 let least = with.as_u64().unwrap();
                 until(&self.at, || {
                     let sizes = partials(inbox).into_iter().map(std::fs::metadata);
-                    sizes.flatten().map(|m| m.len()).sum::<u64>() >= least
+                    let sizes: Vec<_> = sizes.flatten().map(|m| m.len()).collect();
+                    sizes.iter().sum::<u64>() >= least && (least > 0 || sizes.is_empty())
                 })
                 .await;
             }

@@ -2,11 +2,10 @@
 //! don't have one already.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
-use iroh::endpoint::{Connection, QuicTransportConfig, presets};
+use iroh::endpoint::{QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use noq_proto::congestion::Bbr3Config;
 
@@ -15,13 +14,8 @@ use crate::client::Session;
 use crate::control::Error;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
-use crate::serve::{Host, serve_known};
-use crate::state::lock;
+use crate::serve::{Host, Server};
 use crate::token::Secret;
-
-/// Connections served at once, in all and for one peer.
-const CONNECTIONS: usize = 64;
-const PER_PEER: usize = 8;
 
 #[derive(Debug, Clone, Default)]
 pub struct NodeOptions {
@@ -121,20 +115,16 @@ impl Node {
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
-        let slots: Arc<Slots> = Arc::default();
+        let server = Server::default();
         while let Some(incoming) = self.endpoint.accept().await {
-            let (host, slots, me) = (host.clone(), slots.clone(), self.id());
+            let (host, server, me) = (host.clone(), server.clone(), self.id());
             tokio::spawn(async move {
                 let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await
                 else {
                     return;
                 };
-                let Some(slot) = slots.take(&conn) else {
-                    conn.close(1u32.into(), b"busy");
-                    return;
-                };
                 // A peer that breaks the rules only loses its connection.
-                let _ = serve_known(conn, &me, &*host, &slot.known).await;
+                let _ = server.serve(conn, &me, &*host).await;
             });
         }
     }
@@ -142,59 +132,6 @@ impl Node {
     /// Lets the last messages out, then ends every connection.
     pub async fn close(&self) {
         self.endpoint.close().await;
-    }
-}
-
-/// The connections being served, held to the caps (§3.5).
-#[derive(Default)]
-struct Slots(Mutex<Vec<Served>>);
-
-struct Served {
-    conn: Connection,
-    since: Instant,
-    /// Whether the host let it do something. The others are strangers.
-    known: Arc<AtomicBool>,
-}
-
-impl Slots {
-    /// A place for `conn`, or `None`. When every place is taken, the stranger
-    /// that has been here longest leaves: idle ones must not lock others out.
-    fn take(self: &Arc<Self>, conn: &Connection) -> Option<Slot> {
-        let mut served = lock(&self.0);
-        let peer = conn.remote_id();
-        if served.iter().filter(|s| s.conn.remote_id() == peer).count() >= PER_PEER {
-            return None;
-        }
-        if served.len() >= CONNECTIONS {
-            let stranger = |s: &&Served| !s.known.load(Ordering::Relaxed);
-            let oldest = served.iter().filter(stranger).min_by_key(|s| s.since)?;
-            let id = oldest.conn.stable_id();
-            oldest.conn.close(1u32.into(), b"busy");
-            served.retain(|s| s.conn.stable_id() != id);
-        }
-        let known = Arc::new(AtomicBool::new(false));
-        served.push(Served {
-            conn: conn.clone(),
-            since: Instant::now(),
-            known: known.clone(),
-        });
-        Some(Slot {
-            slots: self.clone(),
-            id: conn.stable_id(),
-            known,
-        })
-    }
-}
-
-struct Slot {
-    slots: Arc<Slots>,
-    id: usize,
-    known: Arc<AtomicBool>,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        lock(&self.slots.0).retain(|s| s.conn.stable_id() != self.id);
     }
 }
 

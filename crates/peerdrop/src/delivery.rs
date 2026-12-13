@@ -150,6 +150,14 @@ impl Journal {
         self.write()
     }
 
+    /// Takes back an item's arrival: its destination never handed it over.
+    pub(crate) fn withdraw(&mut self, result: &ItemResult) -> Result<()> {
+        if let Some(kept) = self.record.items.iter_mut().find(|k| k.id == result.id) {
+            kept.result = None;
+        }
+        self.note(result)
+    }
+
     pub(crate) fn write(&mut self) -> Result<()> {
         self.record.touched_ms = crate::now_ms();
         self.state.put(&self.key.0, &self.record)?;
