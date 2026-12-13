@@ -143,7 +143,7 @@ Give the agent the name of a link file, not the link. The command refuses a secr
 - [The test cases](https://github.com/Today20092/waft/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/waft/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
 - [A small Python version](https://github.com/Today20092/waft/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
 
-The spec is a draft until version 1 is frozen, so use the same version on both sides.
+Version 1 is frozen: what speaks it today will still work with later programs.
 
 ## Without PeerDrop
 

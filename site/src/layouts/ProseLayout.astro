@@ -44,13 +44,13 @@ const sections = headings.filter((h) => h.depth === 2)
 		button.type = 'button'
 		button.className = 'copy'
 		button.textContent = 'Copy'
-		button.setAttribute('aria-label', `Copy: ${pre.innerText.trim().split('\n')[0]}`)
+		button.setAttribute('aria-label', `Copy: ${pre.textContent.trim().split('\n')[0]}`)
 		const said = document.createElement('span')
 		said.className = 'sr-only'
 		said.role = 'status'
 		let timer = 0
 		button.addEventListener('click', async () => {
-			const copied = await navigator.clipboard.writeText(pre.innerText.trim()).then(
+			const copied = await navigator.clipboard.writeText(pre.textContent.trim()).then(
 				() => true,
 				() => false
 			)
