@@ -143,7 +143,14 @@ Give the agent the name of a link file, not the link. The command refuses a secr
 - [The test cases](https://github.com/Today20092/waft/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/waft/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
 - [A small Python version](https://github.com/Today20092/waft/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
 
-Version 1 is frozen: what speaks it today will still work with later programs.
+## What works today
+
+- **The command and the Rust library:** Windows, macOS and Linux.
+- **Waft on a computer or Android:** sends and receives, by link or on the same network, and lets programs in through App access. The Android app has been tested on an emulator, not yet on a phone.
+- **Waft in a browser:** opens a program's link to send or receive. It has no App access and can't find programs on the network. Large files are slow, because a browser always goes through a relay.
+- **iPhone:** there is no app yet.
+
+Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).
 
 ## Without PeerDrop
 
