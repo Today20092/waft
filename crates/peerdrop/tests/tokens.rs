@@ -5,13 +5,14 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::*;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Token};
 use peerdrop::wire::{Auth, DeclineReason, Hello, Message, PROTOCOL, capability};
-use peerdrop::{Error, FetchOptions, Node, SendEnd, SendOptions, from_reader};
+use peerdrop::{Error, Event, Events, FetchOptions, Node, SendEnd, SendOptions, from_reader};
 
 /// A proof made by hand for the greeting `hello`.
 fn prove(token: &Token, hello: &Hello, link: &Link, me: &Node, operation: Operation) -> Auth {
@@ -221,4 +222,114 @@ async fn a_text_whose_offer_was_lost_is_fetched_again_on_the_same_use() {
         .unwrap();
     assert_eq!(report.delivery_id, lost.delivery());
     assert!(report.arrived());
+}
+
+/// The app that fetches need not keep the delivery id itself.
+#[tokio::test]
+async fn a_cut_fetch_carries_on_where_it_stopped() {
+    let receiver = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let content = noise(40_000_000);
+    std::fs::write(dir.path().join("a"), &content).unwrap();
+    *receiver.host.share.lock().unwrap() = vec![dir.path().join("a")];
+    let token = receiver.token(Grant::Pull("album".into()), Some(1));
+    let link = receiver.link(Mode::Pull, Some(&token)).await;
+    let to = tempfile::tempdir().unwrap();
+    let state = Arc::new(State::new(Memory::default()));
+    let me = node(None).await;
+    let (tx, mut moved) = tokio::sync::mpsc::unbounded_channel();
+    let cut = FetchOptions {
+        carry_on: true,
+        events: Events::new(move |event| {
+            let _ = tx.send(event);
+        }),
+        ..FetchOptions::default()
+    };
+    let fetching = tokio::spawn({
+        let (me, link, state, to) = (me.clone(), link, state.clone(), to.path().to_owned());
+        async move { fetch(&me, &link, &state, &to, cut).await }
+    });
+    let moving = |e| matches!(e, Some(Event::Progress { done, .. }) if done > 0);
+    while !moving(moved.recv().await) {}
+    let receiver = receiver.restart().await;
+    let first = fetching.await.unwrap().unwrap();
+    assert!(first.error.is_some() && !first.arrived(), "{first:?}");
+    let link = receiver.link(Mode::Pull, Some(&token)).await;
+    let resumed = Arc::new(AtomicU64::new(0));
+    let again = || FetchOptions {
+        carry_on: true,
+        events: Events::new({
+            let resumed = resumed.clone();
+            move |event| {
+                if let Event::Resumed(from) = event {
+                    resumed.store(from, Ordering::Relaxed);
+                }
+            }
+        }),
+        ..FetchOptions::default()
+    };
+    let second = fetch(&me, &link, &state, to.path(), again()).await.unwrap();
+    assert!(second.arrived(), "{second:?}");
+    assert_eq!(second.delivery_id, first.delivery_id);
+    assert!(resumed.load(Ordering::Relaxed) > 0);
+    assert_eq!(files_in(to.path()), [("a".to_owned(), content)]);
+    // It arrived, so the next fetch is a new delivery, and the use is spent.
+    let third = fetch(&me, &link, &state, to.path(), again()).await;
+    assert!(
+        matches!(third, Err(Error::Declined(DeclineReason::TokenUsedUp))),
+        "{third:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_list_too_long_to_send_says_so_and_spends_nothing() {
+    let receiver = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    for n in 1..=peerdrop::wire::MAX_ITEMS {
+        std::fs::write(dir.path().join(n.to_string()), "").unwrap();
+    }
+    *receiver.host.share.lock().unwrap() = vec![dir.path().to_path_buf()];
+    *receiver.host.text.lock().unwrap() = Some("one more".into());
+    let token = receiver.token(Grant::Pull("all".into()), Some(1));
+    let link = receiver.link(Mode::Pull, Some(&token)).await;
+    let to = tempfile::tempdir().unwrap();
+    let state = Arc::new(State::new(Memory::default()));
+    let me = node(None).await;
+    let many = fetch(&me, &link, &state, to.path(), FetchOptions::default()).await;
+    assert!(
+        matches!(many, Err(Error::Declined(DeclineReason::TooLarge))),
+        "{many:?}"
+    );
+    // Split, it goes on the same use.
+    *receiver.host.share.lock().unwrap() = vec![dir.path().join("1")];
+    let few = fetch(&me, &link, &state, to.path(), FetchOptions::default()).await;
+    assert!(few.unwrap().arrived());
+}
+
+#[tokio::test]
+async fn strangers_cannot_push_out_one_who_waits_for_an_answer() {
+    let receiver = Receiver::start(true).await;
+    receiver.host.answer.send_replace(None);
+    let token = receiver.token(Grant::Push(".".into()), None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    std::fs::write(&path, "x").unwrap();
+    let waiting = {
+        let link = receiver.link(Mode::Push, Some(&token)).await;
+        tokio::spawn(async move { send(&node(None).await, &link, &[&path], "d").await })
+    };
+    let offers = &receiver.host.offers;
+    until("it is asked", || offers.lock().unwrap().len() == 1).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let mut idle = Vec::new();
+    for _ in 0..9 {
+        let stranger = node(None).await;
+        for _ in 0..8 {
+            let mut raw = Raw::dial(&stranger, &link).await;
+            raw.greet(&[]).await;
+            idle.push((stranger.clone(), raw));
+        }
+    }
+    receiver.host.answer.send_replace(Some(Ok(())));
+    assert!(waiting.await.unwrap().arrived());
 }

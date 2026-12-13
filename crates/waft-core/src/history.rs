@@ -12,6 +12,7 @@ use crate::nearby::is_localsend;
 use crate::outbox::{OutboxEntry, OutboxId, OutboxState};
 use crate::platform::{SendAction, Storage, load_json, lock, save_json};
 use crate::transfer::delivery::SentDelivery;
+use crate::transfer::is_peerdrop;
 use crate::transfer::retry::{Attempt, Claimed, Left};
 use crate::transfer::{
     Delivery, Direction, ItemSummary, Recipient, RecipientResult, RecipientState, Retries, Route,
@@ -149,8 +150,9 @@ impl HistoryEntry {
             let failed = (self.results.get(&key)).is_some_and(|r| match r.delivery {
                 Delivery::Failed | Delivery::Expired | Delivery::Removed => true,
                 Delivery::Partial => {
+                    // A PeerDrop app is offered it all, and skips what it has.
                     r.items.is_some_and(|i| i.unconfirmed == 0)
-                        && self.retries.left.contains_key(&key)
+                        && (is_peerdrop(to) || self.retries.left.contains_key(&key))
                 }
                 _ => false,
             });
@@ -194,6 +196,7 @@ impl HistoryEntry {
         self.delivery.get_or_insert_with(|| SentDelivery {
             id: self.id.0.clone(),
             root: String::new(),
+            files: 0,
         });
     }
 
@@ -444,6 +447,16 @@ impl History {
 
     pub(crate) fn remember_delivery(&self, id: &TransferId, delivery: SentDelivery) {
         lock(&self.details).entry(id.clone()).or_default().delivery = Some(delivery);
+    }
+
+    /// A PeerDrop app is offered `files` files. A retry may offer fewer.
+    pub(crate) fn remember_files(&self, id: &TransferId, files: usize) {
+        if let Some(sent) = lock(&self.details)
+            .get_mut(id)
+            .and_then(|d| d.delivery.as_mut())
+        {
+            sent.files = sent.files.max(files);
+        }
     }
 
     /// The delivery a running send is an attempt at.
@@ -1199,6 +1212,7 @@ mod tests {
         let delivery = SentDelivery {
             id: delivery.into(),
             root: "r".into(),
+            files: 0,
         };
         h.remember_delivery(&TransferId(id.into()), delivery);
         for (who, state) in ends {

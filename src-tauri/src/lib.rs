@@ -29,11 +29,12 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 use waft_core::{
-    Contact, ContactId, ContactKind, Core, CoreError, CoreEvent, DeliveryCheck, Diagnostics,
-    Discoverability, DropFolder, FileStorage, HandOver, HistoryEntry, Holding, InviteLink,
-    MyDevice, NearbyDevice, NearbyUnavailable, Offer, OutboxEntry, OutboxId, PairRequestId,
-    PendingDropFile, Questions, ReceiveSink, Recipient, RequestLink, Retried, SendItem, Sent,
-    Settings, SettingsPatch, TransferId, TransferStatus, UsageReport,
+    AppToken, AppTokenLink, Contact, ContactId, ContactKind, Core, CoreError, CoreEvent,
+    DeliveryCheck, Diagnostics, Discoverability, DropFolder, FileStorage, HandOver, HistoryEntry,
+    Holding, InviteLink, MyDevice, NearbyDevice, NearbyUnavailable, NewAppToken, Offer,
+    OutboxEntry, OutboxId, PairRequestId, PendingDropFile, Questions, ReceiveSink, Recipient,
+    RequestLink, Retried, SendItem, Sent, Settings, SettingsPatch, TransferId, TransferStatus,
+    UsageReport,
 };
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -257,6 +258,24 @@ async fn turn_on_holding(core: CoreState<'_>, device: ContactId) -> Result<()> {
 #[specta::specta]
 fn keep_outbox(core: CoreState<'_>, id: OutboxId) -> Result<()> {
     core.keep_outbox(&id)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn create_app_token(core: CoreState<'_>, token: NewAppToken) -> Result<AppTokenLink> {
+    core.create_app_token(token).await
+}
+
+#[tauri::command]
+#[specta::specta]
+fn list_app_tokens(core: CoreState<'_>) -> Result<Vec<AppToken>> {
+    core.app_tokens()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn revoke_app_token(core: CoreState<'_>, id: String) -> Result<()> {
+    core.revoke_app_token(&id)
 }
 
 #[tauri::command]
@@ -599,6 +618,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             resolve_conflict,
             nearby_unavailable,
             keep_outbox,
+            create_app_token,
+            list_app_tokens,
+            revoke_app_token,
             list_drop_folders,
             add_drop_folder,
             remove_drop_folder,

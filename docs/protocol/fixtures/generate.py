@@ -46,7 +46,7 @@ def compact(message):
 
 hello = {
     "type": "hello",
-    "protocol": 0,
+    "protocol": 1,
     "app": "example/1.0",
     "device_name": "Büro",
     "device_kind": "cli",
@@ -61,7 +61,7 @@ items = [
 ]
 offer = {
     "type": "offer",
-    "protocol": 0,
+    "protocol": 1,
     "transfer_id": ID,
     "delivery_id": "d-1",
     "sender": {"app": "example/1.0", "device_name": "Büro", "device_kind": "cli"},
@@ -85,18 +85,18 @@ def one(**change):
 
 valid = [
     ("probe", {"type": "probe"}),
-    ("profile", {"type": "profile", "app": "example/1.0", "device_name": "Büro", "device_kind": "cli", "protocol": 0, "capabilities": ["text"]}),
+    ("profile", {"type": "profile", "app": "example/1.0", "device_name": "Büro", "device_kind": "cli", "protocol": 1, "capabilities": ["text"]}),
     ("refused", {"type": "refused", "reason": "not_discoverable"}),
     ("hello", hello),
-    ("hello that says nothing of itself", {"type": "hello", "protocol": 0, "capabilities": []}),
+    ("hello that says nothing of itself", {"type": "hello", "protocol": 1, "capabilities": []}),
     ("offer of a file, a folder, a text and a stream", offer),
     ("offer with a token proof", {**offer, "auth": auth}),
     ("offer without delivery_id and sender", edited(delivery_id=None, sender=None)),
     ("accept that chooses and resumes", {"type": "accept", "transfer_id": ID, "items": [{"id": "1", "offset": 3, "prefix_blake3": blake3(b"hel").hexdigest()}, {"id": "2"}]}),
     ("decline", {"type": "decline", "transfer_id": ID, "reason": "user_declined"}),
     ("decline of a fetch", {"type": "decline", "reason": "token_expired"}),
-    ("fetch", {"type": "fetch", "protocol": 0, "auth": auth}),
-    ("fetch that carries a delivery on", {"type": "fetch", "protocol": 0, "auth": auth, "delivery_id": "d-1"}),
+    ("fetch", {"type": "fetch", "protocol": 1, "auth": auth}),
+    ("fetch that carries a delivery on", {"type": "fetch", "protocol": 1, "auth": auth, "delivery_id": "d-1"}),
     ("cancel", {"type": "cancel", "transfer_id": ID}),
     ("complete", {"type": "complete", "transfer_id": ID, "items": ended(status="saved") + [{"id": "2", "status": "failed", "reason": "hash_mismatch"}]}),
     ("delivery_check", {"type": "delivery_check", "delivery_id": "d-1"}),
@@ -125,7 +125,7 @@ malformed = [
     ("an empty transfer id", compact(edited(transfer_id=""))),
     ("a transfer id that climbs", compact(edited(transfer_id="../x"))),
     ("a delivery_check whose id climbs", compact({"type": "delivery_check", "delivery_id": "../x"})),
-    ("a fetch whose delivery id is empty", compact({"type": "fetch", "protocol": 0, "auth": auth, "delivery_id": ""})),
+    ("a fetch whose delivery id is empty", compact({"type": "fetch", "protocol": 1, "auth": auth, "delivery_id": ""})),
     ("an integer over 2^53 - 1", compact(one(size=2**53))),
     ("a negative size", compact(one(size=-1))),
     ("a file without a path", compact(one(path=None))),
@@ -272,10 +272,10 @@ def link(text, **read):
     return {"link": text, **base, **read}
 
 
-p = "peerdrop://v0/"
+p = "peerdrop://v1/"
 write(
     "links.json",
-    "peerdrop:// links (§4.3) while the protocol is a draft. `invalid` must be refused.",
+    "peerdrop:// links (§4.3). `invalid` must be refused.",
     {
         "valid": [
             link(p + A),
@@ -285,8 +285,9 @@ write(
             link(p + A + "?new=1&m=push"),
         ],
         "invalid": [
-            {"name": "another scheme", "link": "https://v0/" + A},
+            {"name": "another scheme", "link": "https://v1/" + A},
             {"name": "another version", "link": "peerdrop://v9/" + A},
+            {"name": "the draft's version", "link": "peerdrop://v0/" + A},
             {"name": "no peer", "link": p},
             {"name": "a short peer", "link": p + A[:-2]},
             {"name": "an unknown mode", "link": p + A + "?m=both"},

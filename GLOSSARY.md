@@ -18,11 +18,15 @@
 
 **Invite link**: a one-time, expiring link that starts Pairing with this device. Not the same as a Link share, which sends files.
 
-**Nearby**: unpaired Waft and LocalSend devices on the same local network. Waft devices are found by mDNS, LocalSend devices by LocalSend's multicast announcements; both share one list.
+**Nearby**: unpaired Waft, LocalSend and PeerDrop devices on the same local network. Waft and PeerDrop devices are found by mDNS, LocalSend devices by LocalSend's multicast announcements; all share one list.
 
 **Offline network**: a Wi-Fi network without internet that an Android phone hosts (`startLocalOnlyHotspot`), for devices that share no network. The other device joins it by scanning a Wi-Fi QR code with its camera; Nearby and direct transfers then run over it unchanged. In code: `start_hotspot`, `Hotspot`.
 
 **LocalSend device**: a Nearby device running LocalSend. It can send and receive, never be paired; its offers always ask. In code: `NearbyApp::LocalSend`.
+
+**PeerDrop app**: a program that speaks PeerDrop, Waft's open protocol (ADR 0019, `docs/protocol/`). It is never paired. Without an app token it can only offer, from the local network, and always asks. In code: `NearbyApp::PeerDrop`.
+
+**App token**: what lets one program do one thing: send into one folder here, or fetch one file or folder. The owner makes it under Settings > App access and can remove it, which also stops what it is running. The program holds it as a link. In code: `AppToken`, `app_tokens.rs`.
 
 **Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN. LocalSend devices see this device, and can send to it, only with `everyone`.
 
@@ -36,7 +40,7 @@
 
 **Leg**: one Recipient's part of a send (or a receive's one sender). A Transfer to three Contacts runs three legs at once; their ends decide its outcome.
 
-**Carrier**: the protocol that moves one leg's bytes: iroh (Contacts, Nearby Waft devices, Links), LocalSend or Magic Wormhole (ADR 0009). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
+**Carrier**: the protocol that moves one leg's bytes: iroh (Contacts, Nearby Waft devices, Links), PeerDrop, LocalSend or Magic Wormhole (ADR 0009). Carriers only report; the Transfer state machine turns reports into events and History. In code: `transfer::carrier`.
 
 **Route**: how a Transfer's bytes travel: `local` (same network), `direct` (hole-punched across networks) or `relay` (through a relay that sees only encrypted traffic).
 

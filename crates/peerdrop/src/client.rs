@@ -67,6 +67,10 @@ pub struct FetchOptions {
     /// Takes whatever the share holds now when that delivery is gone. It may
     /// make second copies, so a person decides.
     pub accept_new_delivery: bool,
+    /// Carries on the last fetch with this token that did not finish, as
+    /// `state` remembers it, for an app that keeps no `delivery_id` itself.
+    /// When that delivery is gone, the next fetch starts over.
+    pub carry_on: bool,
     pub cancel: Cancel,
     pub events: Events,
 }
@@ -76,6 +80,7 @@ impl Default for FetchOptions {
         Self {
             delivery_id: None,
             accept_new_delivery: false,
+            carry_on: false,
             cancel: Cancel::never(),
             events: Events::default(),
         }
@@ -187,6 +192,7 @@ impl Session {
             items: items.iter().map(|o| o.item.clone()).collect(),
             transfer_id,
         };
+        send::fits(&offer)?;
         offer
             .check()
             .map_err(|_| Error::Invalid("these items can't be offered as they are".into()))?;
@@ -261,10 +267,26 @@ impl Session {
             Vec<Item>,
         ) -> Result<(Vec<Item>, Box<dyn Destination>), DeclineReason>,
     ) -> Result<ReceiveReport, Error> {
+        let peer = self.conn.remote_id().to_string();
+        let unfinished = options.carry_on.then(|| {
+            let token = token.map(Secret::id).unwrap_or_default();
+            format!("fetching-{token}-{peer}")
+        });
+        let mut wanted = options.delivery_id.clone();
+        if let Some(key) = &unfinished
+            && wanted.is_none()
+            && self.can(capability::DELIVERY)
+        {
+            wanted = state.get(key)?;
+        }
+        let finished = || match &unfinished {
+            Some(key) => state.storage().remove(key),
+            None => Ok(()),
+        };
         let fetch = Message::Fetch {
             protocol: PROTOCOL,
             auth: self.proof(token, Operation::Fetch),
-            delivery_id: options.delivery_id.clone(),
+            delivery_id: wanted.clone(),
         };
         self.control.say(&fetch).await?;
         // A person may have to allow it.
@@ -279,12 +301,12 @@ impl Session {
         };
         offer.check()?;
         let delivery = offer.delivery().to_owned();
-        let asked = options.delivery_id.as_deref();
+        let asked = wanted.as_deref();
         if asked.is_some_and(|id| id != delivery) && !options.accept_new_delivery {
+            finished()?;
             self.decline(&offer, DeclineReason::UserDeclined).await?;
             return Err(Error::DeliveryGone);
         }
-        let peer = self.conn.remote_id().to_string();
         let key = Key::new(Side::Receiver, &peer, &delivery);
         let Some(_turn) = state.attempt(&key, TURN).await else {
             self.decline(&offer, DeclineReason::Busy).await?;
@@ -293,6 +315,7 @@ impl Session {
         let known = state.record(&key)?;
         if known.as_ref().is_some_and(|k| !k.matches(&offer.items)) {
             let conflict = DeclineReason::DeliveryConflict;
+            finished()?;
             self.decline(&offer, conflict).await?;
             return Err(Error::Declined(conflict));
         }
@@ -304,6 +327,7 @@ impl Session {
         if arrived.len() == offer.items.len() {
             let report = ReceiveReport::new(&peer, &offer, &arrived);
             receive::tell(&self.conn, &mut self.control, &offer, arrived, None).await?;
+            finished()?;
             return Ok(report);
         }
         let open: Vec<Item> = offer
@@ -328,6 +352,10 @@ impl Session {
                 return Err(Error::Declined(reason));
             }
         };
+        // Kept before the first byte, so a crash loses nothing.
+        if let Some(key) = &unfinished {
+            state.put(key, &delivery)?;
+        }
         let mut journal = state.journal(&key, &peer, &delivery, &offer.items, None)?;
         let outcome = receive::Run {
             conn: &self.conn,
@@ -353,6 +381,9 @@ impl Session {
             let destination = Some(&*destination);
             let told = receive::tell(&self.conn, &mut self.control, &offer, results, destination);
             report.error = told.await.err();
+        }
+        if report.arrived() {
+            finished()?;
         }
         Ok(report)
     }

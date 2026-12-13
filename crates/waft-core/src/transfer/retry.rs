@@ -181,7 +181,7 @@ impl Inner {
         }
         let mut ready = Vec::new();
         for (left, to) in groups {
-            match self.read_again(&row, left).await {
+            match self.read_again(&row, left, &to).await {
                 Ok((items, content)) => ready.push((items, content, to)),
                 Err(error) => {
                     let all: Vec<_> = claimed.into_iter().map(|(to, _)| to).collect();
@@ -232,6 +232,7 @@ impl Inner {
         &self,
         row: &HistoryEntry,
         left: Option<Left>,
+        to: &[Recipient],
     ) -> Result<(Vec<SendItem>, Content)> {
         let sent = row.delivery.as_ref();
         let (items, root) = match &left {
@@ -242,8 +243,8 @@ impl Inner {
         if !missing.is_empty() || items.is_empty() {
             return Err(CoreError::FilesGone);
         }
-        let mut content = self.import(&items).await?;
-        let same = if root.is_empty() {
+        let mut content = self.content_for(&items, to).await?;
+        let same = if root.is_empty() || !content.read() {
             // Nobody kept which bytes they were: their sizes must do.
             let was = |i: usize| left.as_ref().map_or(i, |l| l.items[i] as usize);
             (content.items.iter().enumerate())

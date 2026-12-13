@@ -7,12 +7,13 @@
 
 use tokio::sync::{mpsc, watch};
 
-use super::{ItemEnd, Route};
+use super::{ItemEnd, ItemTally, Route};
 use crate::error::CoreError;
 
 pub(super) mod iroh;
 #[cfg(not(target_family = "wasm"))]
 pub(super) mod localsend;
+pub(super) mod peerdrop;
 #[cfg(not(target_family = "wasm"))]
 pub(super) mod wormhole;
 
@@ -98,6 +99,9 @@ pub(super) enum End {
     Failed(CoreError),
     /// Some of the items were saved before it failed; how each one ended.
     Partial(CoreError, Vec<ItemEnd>),
+    /// As [`End::Partial`], from a protocol whose receiver can also leave
+    /// items out: how many ended each way.
+    Tallied(CoreError, ItemTally),
     /// The device went away before it answered the offer: a direct send to a
     /// Contact waits in the Outbox instead (#173).
     Unreachable(CoreError),
@@ -183,6 +187,8 @@ pub(super) async fn until_cancelled<T>(
 pub(super) enum Carrier {
     /// Waft devices: an offer over `waft/control/1`, then iroh-blobs.
     Iroh(::iroh::EndpointId),
+    /// Any app that speaks PeerDrop (ADR 0019).
+    PeerDrop(peerdrop::Peer),
     /// LocalSend devices: their HTTPS upload API.
     #[cfg(not(target_family = "wasm"))]
     LocalSend(crate::localsend::Peer),

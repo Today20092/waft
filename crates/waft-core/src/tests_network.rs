@@ -26,7 +26,7 @@ async fn poll_gap(d: Duration) {
 
 /// Proves something does *not* happen within `d`: it can only pass wrongly,
 /// never fail wrongly.
-async fn quiet_for(d: Duration) {
+pub(crate) async fn quiet_for(d: Duration) {
     nap(d).await;
 }
 
@@ -523,7 +523,7 @@ impl Device {
         }
     }
 
-    fn id(&self) -> ContactId {
+    pub(crate) fn id(&self) -> ContactId {
         ContactId(self.core.my_device().id)
     }
 
@@ -687,6 +687,16 @@ impl Device {
         }
     }
 
+    /// What the page was given to keep.
+    pub(crate) fn page_files(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
+        self.platform.sunk.lock().unwrap().files.clone()
+    }
+
+    /// The page's browser won't finish a file.
+    pub(crate) fn page_refuses(&self) {
+        self.platform.sunk.lock().unwrap().refuses = true;
+    }
+
     pub(crate) fn data_dir(&self) -> &std::path::Path {
         self.platform.data.path()
     }
@@ -777,7 +787,7 @@ async fn paired_as(kind: DeviceKind) -> (Device, Device) {
     (a, b)
 }
 
-async fn pair(a: &mut Device, b: &Device) {
+pub(crate) async fn pair(a: &mut Device, b: &Device) {
     let invite = a.core.create_invite_link().await.unwrap();
     assert_eq!(invite.code.len(), 9, "XXXX-XXXX");
     // A link without a route can't be joined (#192): the core waits for one first.
@@ -1822,7 +1832,8 @@ async fn an_offer_says_who_sent_it() {
         Some(OfferSender {
             name: "Bobby".into(),
             photo: None,
-            known: true
+            known: true,
+            app: None,
         })
     );
     a.core.respond_to_offer(&offer.id, false).unwrap();
@@ -1845,7 +1856,8 @@ async fn an_offer_says_who_sent_it() {
         Some(OfferSender {
             name: "Bravo".into(),
             photo: None,
-            known: false
+            known: false,
+            app: None,
         })
     );
     a.core.respond_to_offer(&offer.id, false).unwrap();

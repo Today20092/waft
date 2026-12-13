@@ -21,7 +21,7 @@ import {
 	usePairWaiting,
 } from '@/core'
 import { useTranslation } from '@/i18n'
-import { deviceLabel, toFace } from '@/lib/format'
+import { deviceLabel, nearbyAppName, toFace } from '@/lib/format'
 import { inviteKind } from '@/lib/invite'
 import { IS_MOBILE, IS_NEARBY_CAPABLE } from '@/lib/platform'
 import { ContactFace } from './ContactFace'
@@ -398,12 +398,13 @@ function NearbyTab({
 			<ContactList
 				rows={devices.map((d) => {
 					const name = d.name || `${d.id.slice(0, 8)}…`
-					// LocalSend devices take sends but can't be paired: no Add.
-					if (d.app === 'localSend')
+					// Other apps take sends but can't be paired: no Add.
+					const app = nearbyAppName(d)
+					if (app)
 						return {
 							contact: { name },
 							status: t('contacts.add.localSendNote'),
-							badge: t('nearby.localSend'),
+							badge: app,
 						}
 					return {
 						contact: {

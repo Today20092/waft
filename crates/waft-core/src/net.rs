@@ -58,6 +58,9 @@ pub(crate) struct Node {
     pub(crate) guests: Arc<Guests>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) mdns: Arc<mdns::Mdns>,
+    /// Shows this device to PeerDrop apps, and finds them.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) peerdrop_mdns: Arc<mdns::Mdns>,
     router: Mutex<Option<Router>>,
 }
 
@@ -90,7 +93,9 @@ impl Node {
         let blobs = crate::blobs::Blobs::open(platform.data_dir(), held_dir).await?;
         Ok(Self {
             #[cfg(not(target_family = "wasm"))]
-            mdns: mdns::Mdns::attach(&endpoint)?,
+            mdns: mdns::Mdns::attach(&endpoint, mdns::SERVICE)?,
+            #[cfg(not(target_family = "wasm"))]
+            peerdrop_mdns: mdns::Mdns::attach(&endpoint, peerdrop::nearby::SERVICE)?,
             endpoint,
             blobs,
             guests: Arc::new(Guests::default()),
@@ -98,9 +103,13 @@ impl Node {
         })
     }
 
-    /// Starts accepting connections: `control` for `waft/control/1`, the blob
-    /// store (behind the guest list) for iroh-blobs.
-    pub(crate) fn serve(&self, control: impl iroh::protocol::ProtocolHandler) {
+    /// Starts accepting connections: `control` for `waft/control/1`, `apps`
+    /// for PeerDrop, the blob store (behind the guest list) for iroh-blobs.
+    pub(crate) fn serve(
+        &self,
+        control: impl iroh::protocol::ProtocolHandler,
+        apps: impl iroh::protocol::ProtocolHandler,
+    ) {
         let events = self.guests.clone().sender();
         let blobs = Guarded {
             blobs: iroh_blobs::BlobsProtocol::new(self.blobs.serving(), None),
@@ -109,9 +118,15 @@ impl Node {
         };
         let router = Router::builder(self.endpoint.clone())
             .accept(CONTROL_ALPN, control)
-            .accept(iroh_blobs::ALPN, blobs)
-            .spawn();
-        *lock(&self.router) = Some(router);
+            .accept(iroh_blobs::ALPN, blobs);
+        // No app can reach a page: it has no local network and gives out no
+        // App access. Leaving this half out keeps the page's download small.
+        let router = if cfg!(target_family = "wasm") {
+            router
+        } else {
+            router.accept(peerdrop::ALPN, apps)
+        };
+        *lock(&self.router) = Some(router.spawn());
     }
 
     pub(crate) fn device_id(&self) -> String {
@@ -239,12 +254,29 @@ const WINDOWS: (u32, u32) = if cfg!(any(
     (16 << 20, 32 << 20)
 };
 
+/// The streams a PeerDrop sender may fill at once.
+const UNI_STREAMS: u32 = 4;
+
+/// A connection's window when all its streams but one may wait their turn: it
+/// still has room for the one being read.
+pub(crate) const ALL_STREAMS: u32 = (UNI_STREAMS + 1) * WINDOWS.0;
+
 /// QUIC settings for every Waft endpoint.
 pub(crate) fn transport() -> QuicTransportConfig {
-    let (stream, conn) = WINDOWS;
+    quic(WINDOWS.0, WINDOWS.1)
+}
+
+/// The settings for a connection to a PeerDrop app: each stream within the
+/// 2 MiB its receiver should stay under (spec §4.1).
+pub(crate) fn peerdrop_transport() -> QuicTransportConfig {
+    quic(2 << 20, (UNI_STREAMS + 1) * (2 << 20))
+}
+
+fn quic(stream: u32, conn: u32) -> QuicTransportConfig {
     let builder = QuicTransportConfig::builder()
         // Requests are short and offers few; a peer can't open streams without end.
         .max_concurrent_bidi_streams(32u32.into())
+        .max_concurrent_uni_streams(UNI_STREAMS.into())
         .stream_receive_window(stream.into())
         .receive_window(conn.into())
         // noq's 10 MB default would cap what we have in flight below the peer's window.
@@ -695,6 +727,7 @@ pub(crate) mod mdns {
 
     #[derive(Debug, Default)]
     pub(crate) struct Mdns {
+        service: &'static str,
         current: RwLock<Option<Arc<MdnsAddressLookup>>>,
         /// A token that changes with this device's name and photo, carried in
         /// mDNS only (never published to DNS), so Nearby peers look it up again.
@@ -706,8 +739,11 @@ pub(crate) mod mdns {
     }
 
     impl Mdns {
-        pub(super) fn attach(endpoint: &Endpoint) -> Result<Arc<Self>> {
-            let mdns = Arc::new(Self::default());
+        pub(super) fn attach(endpoint: &Endpoint, service: &'static str) -> Result<Arc<Self>> {
+            let mdns = Arc::new(Self {
+                service,
+                ..Self::default()
+            });
             endpoint
                 .address_lookup()
                 .map_err(CoreError::network)?
@@ -725,7 +761,7 @@ pub(crate) mod mdns {
                 return Ok(false);
             }
             let next = MdnsAddressLookup::builder()
-                .service_name(SERVICE)
+                .service_name(self.service)
                 .advertise(advertise)
                 .build(endpoint.id())
                 .map_err(CoreError::network)?;
@@ -733,6 +769,14 @@ pub(crate) mod mdns {
             *advertising = Some(advertise);
             self.swapped.notify_waiters();
             Ok(true)
+        }
+
+        /// Neither advertises nor listens until the next [`Self::set`].
+        pub(crate) fn stop(&self) {
+            let mut advertising = self.advertising.write().unwrap_or_else(|e| e.into_inner());
+            *self.current.write().unwrap_or_else(|e| e.into_inner()) = None;
+            *advertising = None;
+            self.swapped.notify_waiters();
         }
 
         /// Sets the profile token peers see (`None` hides it) and announces it.

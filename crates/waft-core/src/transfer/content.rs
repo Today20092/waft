@@ -26,6 +26,8 @@ pub(crate) struct Content {
     /// The names among `items` that are folders.
     pub(crate) folders: HashSet<String>,
     pub(crate) total: u64,
+    /// What it was read from: a PeerDrop send reads each file from there.
+    pub(super) sources: Vec<SendItem>,
     _lease: Lease,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
@@ -53,11 +55,25 @@ fn stamp_of(meta: &std::fs::Metadata) -> Option<(u64, std::time::SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
+/// One file of what was picked, under the name it is sent as.
+pub(super) struct SourceFile {
+    pub(super) name: String,
+    /// `None` when only reading it to its end tells.
+    pub(super) size: Option<u64>,
+    pub(super) modified_ms: Option<u64>,
+    pub(super) source: ItemSource,
+}
+
 /// Files of a sent folder hashed into the store at once: one at a time, each
 /// small file waited on the store's round trip (#413).
 const IMPORTS: usize = 16;
 
 impl Content {
+    /// Whether the store has it, and `root` says which bytes it is.
+    pub(super) fn read(&self) -> bool {
+        self.root != Hash::EMPTY
+    }
+
     /// The first sent file that changed or vanished since it was imported.
     /// Its bytes no longer match the hash, so no receiver can finish it.
     pub(crate) fn changed(&self) -> Option<&str> {
@@ -70,7 +86,7 @@ impl Content {
 
 impl Inner {
     /// Opens an item to send through the Platform; pasted text the core holds.
-    async fn open_item(&self, source: ItemSource) -> Result<ItemData> {
+    pub(super) async fn open_item(&self, source: ItemSource) -> Result<ItemData> {
         match source {
             ItemSource::Text { text } => Ok(ItemData::Bytes(text.into_bytes())),
             source => self.platform.read_item(source).await,
@@ -132,6 +148,99 @@ impl Inner {
         (there, gone)
     }
 
+    /// The files `items` hold, under the names [`Self::import`] gives them,
+    /// without reading them.
+    pub(super) async fn list_files(&self, items: &[SendItem]) -> Result<Vec<SourceFile>> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for item in items {
+            let name = unique(&mut seen, clean(&item.name)?);
+            let mut add = |name, size, modified_ms, source| {
+                found.push(SourceFile {
+                    name,
+                    size,
+                    modified_ms,
+                    source,
+                });
+            };
+            let source = item.source.clone();
+            match self.open_item(source.clone()).await? {
+                ItemData::Folder { files, .. } => {
+                    for file in files {
+                        let child = unique(&mut seen, format!("{name}/{}", clean(&file.name)?));
+                        safe_relative_path(&child)?;
+                        add(child, Some(file.size), None, file.source);
+                    }
+                }
+                ItemData::Bytes(bytes) => add(name, Some(bytes.len() as u64), None, source),
+                ItemData::Chunks { size, .. } => add(name, Some(size), None, source),
+                #[cfg(not(target_family = "wasm"))]
+                ItemData::File(file) => {
+                    // A cloud provider hands over a pipe, which has no length.
+                    let meta = file.metadata().ok().filter(std::fs::Metadata::is_file);
+                    let size = meta.as_ref().map(std::fs::Metadata::len);
+                    add(name, size, meta.as_ref().and_then(modified_ms), source);
+                }
+                ItemData::Path(path) => {
+                    for (rel, file, meta) in files_in(&name, &path).await? {
+                        let rel = if rel == name {
+                            rel
+                        } else {
+                            unique(&mut seen, rel)
+                        };
+                        let file = std::path::absolute(file).map_err(CoreError::platform)?;
+                        let path = file.to_string_lossy().into_owned();
+                        let source = ItemSource::Path { path };
+                        add(rel, Some(meta.len()), modified_ms(&meta), source);
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// What to send `items` to `to` from.
+    pub(super) async fn content_for(
+        &self,
+        items: &[SendItem],
+        to: &[super::Recipient],
+    ) -> Result<Content> {
+        if to.iter().all(super::is_peerdrop) {
+            self.unread(items).await
+        } else {
+            self.import(items).await
+        }
+    }
+
+    /// `items` as a [`Content`] nothing was read into, for a send that only
+    /// streams them from where they are: a browser's store is its memory.
+    async fn unread(&self, items: &[SendItem]) -> Result<Content> {
+        let files = self.list_files(items).await?;
+        let sizes = files.iter().map(|f| (f.name.as_str(), f.size.unwrap_or(0)));
+        let (mut summaries, total) = top_level(sizes)
+            .ok_or_else(|| CoreError::invalid("the files are too big to add up"))?;
+        for file in &files {
+            if let ItemSource::Text { text } = &file.source
+                && text.len() <= MAX_TEXT
+                && let Some(s) = summaries.iter_mut().find(|s| s.name == file.name)
+            {
+                s.text = Some(text.clone());
+            }
+        }
+        Ok(Content {
+            root: Hash::EMPTY,
+            items: summaries,
+            folders: folder_names(files.iter().map(|f| f.name.as_str())),
+            total,
+            sources: items.to_vec(),
+            _lease: self.node.blobs.send_lease(),
+            referenced: Vec::new(),
+            sealed: None,
+            drop_folder: None,
+            delivery: None,
+        })
+    }
+
     /// Reads every item through the Platform seam into the blob store.
     pub(crate) async fn import(&self, items: &[SendItem]) -> Result<Content> {
         let store = self.node.blobs.serving();
@@ -189,6 +298,7 @@ impl Inner {
             items: summaries,
             folders,
             total,
+            sources: items.to_vec(),
             _lease: lease,
             referenced,
             sealed: None,
@@ -236,6 +346,7 @@ impl Inner {
             items: content.items.clone(),
             folders: content.folders.clone(),
             total,
+            sources: Vec::new(),
             _lease: lease,
             // The store holds its own ciphertext; the sources no longer matter.
             referenced: Vec::new(),
@@ -468,6 +579,12 @@ impl Import<'_> {
         }
         Ok(size)
     }
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> Option<u64> {
+    let at = meta.modified().ok()?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
 }
 
 /// Every file under `path` as (collection name, path, metadata), walked off

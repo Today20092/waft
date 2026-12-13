@@ -317,7 +317,7 @@ async def ask_the_receiver():
         conn, control = await me._dial(link)
         proof = auth or me._auth(link, await me._hello(control), "offer")
         await control.send({
-            "type": "offer", "protocol": 0, "transfer_id": "t", "delivery_id": delivery,
+            "type": "offer", "protocol": 1, "transfer_id": "t", "delivery_id": delivery,
             "items": items, **proof,
         })  # fmt: skip
         if fin:
@@ -381,7 +381,7 @@ async def ask_the_sender():
             control = Control(await conn.accept_bi())
             await control.receive()
             await control.send({
-                "type": "hello", "protocol": 0, "capabilities": CAPS, "challenge": "0" * 64,
+                "type": "hello", "protocol": 1, "capabilities": CAPS, "challenge": "0" * 64,
             })  # fmt: skip
             offer = await control.receive()
         entry = {"id": offer["items"][0]["id"]} | entry

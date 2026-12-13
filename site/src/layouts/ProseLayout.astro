@@ -34,6 +34,37 @@ const sections = headings.filter((h) => h.depth === 2)
 	</div>
 </PageLayout>
 
+<script>
+	// A Copy button on each block of commands. Without JavaScript the text is still there to select.
+	for (const pre of document.querySelectorAll<HTMLPreElement>('.prose pre')) {
+		const box = document.createElement('div')
+		box.className = 'code'
+		pre.replaceWith(box)
+		const button = document.createElement('button')
+		button.type = 'button'
+		button.className = 'copy'
+		button.textContent = 'Copy'
+		button.setAttribute('aria-label', `Copy: ${pre.textContent.trim().split('\n')[0]}`)
+		const said = document.createElement('span')
+		said.className = 'sr-only'
+		said.role = 'status'
+		let timer = 0
+		button.addEventListener('click', async () => {
+			const copied = await navigator.clipboard.writeText(pre.textContent.trim()).then(
+				() => true,
+				() => false
+			)
+			button.textContent = said.textContent = copied ? 'Copied' : 'Copy failed'
+			clearTimeout(timer)
+			timer = window.setTimeout(() => {
+				button.textContent = 'Copy'
+				said.textContent = ''
+			}, 2000)
+		})
+		box.append(pre, button, said)
+	}
+</script>
+
 <style>
 	.doc {
 		display: grid;
@@ -81,7 +112,37 @@ const sections = headings.filter((h) => h.depth === 2)
 			text-decoration: underline;
 		}
 	}
+	.prose :global(pre) {
+		margin: 0;
+		padding: 1rem 5.5rem 1rem 1.25rem;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		border-radius: var(--radius-xl);
+		background: var(--surface-tint);
+		font-size: 0.875rem;
+		line-height: 1.6;
+	}
+	.prose :global(.code) {
+		position: relative;
+		margin-block: 1rem;
+	}
+	.prose :global(.copy) {
+		position: absolute;
+		top: 0.5rem;
+		right: 0.5rem;
+		min-height: 2rem;
+		padding: 0.25rem 0.75rem;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		background: var(--background);
+		color: var(--foreground);
+		font: inherit;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
 	.prose {
+		min-width: 0;
 		grid-row: 1;
 		@media (max-width: 59.99rem) {
 			grid-row: 2;

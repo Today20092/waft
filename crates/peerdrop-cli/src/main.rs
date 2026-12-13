@@ -258,4 +258,18 @@ mod tests {
             assert!(known.contains(&name), "the skill names `peerdrop {name}`");
         }
     }
+
+    /// Every command on usewaft.app/peerdrop, in a block or in a sentence.
+    #[test]
+    fn the_web_page_shows_only_commands_that_parse() {
+        const PAGE: &str = include_str!("../../../site/src/pages/peerdrop.md");
+        let in_blocks = PAGE.lines().filter(|line| line.starts_with("peerdrop "));
+        let in_text = (PAGE.split('`')).filter(|part| part.starts_with("peerdrop "));
+        let shown: Vec<_> = in_blocks.chain(in_text).collect();
+        assert!(shown.len() > 12, "the page lost its commands");
+        for command in shown {
+            let parsed = Cli::command().try_get_matches_from(command.split_whitespace());
+            assert!(parsed.is_ok(), "`{command}`: {}", parsed.unwrap_err());
+        }
+    }
 }

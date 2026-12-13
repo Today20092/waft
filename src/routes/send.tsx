@@ -64,11 +64,13 @@ import type { SendAttempt } from '@/hooks/useSender'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import { deliveryText, outcomeParts, outcomeTone } from '@/i18n/outcome'
+import { isAppLink } from '@/lib/app-link'
 import {
 	allMoved,
 	asksBeforeStop,
 	fileAt,
 	formatFileSize,
+	nearbyAppName,
 	percent,
 	pickId,
 	requestLinkName,
@@ -130,7 +132,7 @@ function toItem(
 	}
 }
 
-/** Someone to send to: a contact, a LocalSend device in Nearby, or a request link's maker. */
+/** Someone to send to: a contact, another app in Nearby, or a request link's maker. */
 interface Target {
 	id: string
 	name: string
@@ -181,13 +183,15 @@ export function SendPage() {
 	const sendTo = routeState?.sendTo
 	// Kept once taken: the route state is cleared so Back doesn't bring it again.
 	const [request, setRequest] = useState<string>()
-	// Then LocalSend devices on this network: they can't be contacts, but take sends.
+	// Then other apps on this network: they can't be contacts, but take sends.
 	const nearby = useNearby().data
 	const targets = useMemo<Target[]>(() => {
 		// Sending with a request link: only the person who asked, so
 		// someone without Waft has nothing else to pick by mistake.
 		if (request) {
-			const name = requestLinkName(request) ?? t('sendScreen.requester')
+			const name = isAppLink(request)
+				? t('nearby.app')
+				: (requestLinkName(request) ?? t('sendScreen.requester'))
 			return [
 				{
 					id: request,
@@ -223,7 +227,7 @@ export function SendPage() {
 				}
 			}),
 			...(nearby ?? [])
-				.filter((d) => d.app === 'localSend')
+				.filter((d) => d.app !== 'waft')
 				.map((d) => ({
 					id: d.id,
 					name: d.name,
@@ -231,7 +235,7 @@ export function SendPage() {
 					face: {
 						id: d.id,
 						name: d.name,
-						device: t('nearby.localSend'),
+						device: nearbyAppName(d),
 						presence: 'online' as const,
 					},
 				})),
@@ -1086,7 +1090,9 @@ export function SendPage() {
 				{!request && !hasFiles && <OpenAtLoginCard />}
 				{request && (
 					<p className="text-muted-foreground text-sm">
-						{t('sendScreen.requestIntro', { name: targets[0]?.name ?? '' })}
+						{isAppLink(request)
+							? t('sendScreen.appIntro')
+							: t('sendScreen.requestIntro', { name: targets[0]?.name ?? '' })}
 					</p>
 				)}
 				{hasFiles && (

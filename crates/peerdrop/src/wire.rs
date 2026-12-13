@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::path;
 
-/// What `protocol` says while the specification is a draft (§2.3).
-pub const PROTOCOL: u32 = 0;
+/// The major version, as `protocol` names it (§2.3).
+pub const PROTOCOL: u32 = 1;
 /// The most a control message may hold, but for the lists below (§3.1).
 pub const MAX_CONTROL_MESSAGE: usize = 64 * 1024;
 /// The most an `offer`, `accept`, `complete` or `delivery_status` may hold.

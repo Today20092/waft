@@ -555,6 +555,17 @@ export function SettingsPage() {
 					} satisfies Setting,
 				]
 			: []),
+		...(IS_TAURI
+			? [
+					{
+						kind: 'value',
+						label: t('appAccess.title'),
+						description: t('appAccess.hint'),
+						value: '',
+						onClick: () => navigate('/settings/apps'),
+					} satisfies Setting,
+				]
+			: []),
 		...(IS_ANDROID
 			? [
 					{

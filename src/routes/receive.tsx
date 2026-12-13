@@ -41,6 +41,7 @@ import { useKeptDownload } from '@/hooks/useKeptDownload'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
 import { partlySaved } from '@/i18n/outcome'
+import { takesFiles } from '@/lib/app-link'
 import {
 	CAN_PICK_FOLDER,
 	chooseSaveFolder,
@@ -171,6 +172,14 @@ export function ReceivePage() {
 			setStarting(false)
 		}
 	}
+	// A link that takes files belongs on the Send screen.
+	const sendsThere = takesFiles(ticket)
+	const go = () =>
+		sendsThere
+			? navigate(IS_WEB ? '/request' : '/', {
+					state: { request: ticket.trim() },
+				})
+			: void receive()
 	const reset = () => {
 		if (id) dismissed.current.add(id)
 		setId(undefined)
@@ -272,12 +281,10 @@ export function ReceivePage() {
 				// Hidden until there's a link or code: a greyed-out button shouldn't be the loudest thing here.
 				action={
 					ticket.trim() && (
-						<Button
-							size="lg"
-							disabled={starting}
-							onClick={() => void receive()}
-						>
-							{t('receiveScreen.receive')}
+						<Button size="lg" disabled={starting} onClick={go}>
+							{t(
+								sendsThere ? 'receiveScreen.sendThere' : 'receiveScreen.receive'
+							)}
 						</Button>
 					)
 				}
@@ -357,7 +364,7 @@ export function ReceivePage() {
 								autoCorrect="off"
 								spellCheck={false}
 								onKeyDown={(e) => {
-									if (e.key === 'Enter' && ticket.trim()) void receive()
+									if (e.key === 'Enter' && ticket.trim()) go()
 								}}
 							/>
 							{!ticket && (
@@ -379,6 +386,12 @@ export function ReceivePage() {
 								</Button>
 							)}
 						</div>
+						<p
+							role="status"
+							className="m-0 text-muted-foreground text-sm empty:hidden"
+						>
+							{sendsThere && t('receiveScreen.sendThereNote')}
+						</p>
 					</section>
 				)}
 				<BrowserLinkNotes

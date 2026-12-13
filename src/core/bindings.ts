@@ -58,6 +58,9 @@ export const commands = {
 	resolveConflict: (transfer: TransferId, replace: boolean, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("resolve_conflict", { transfer, replace }, options)),
 	nearbyUnavailable: (options?: InvokeOptions) => __TAURI_INVOKE<NearbyUnavailable | null>("nearby_unavailable", undefined, options),
 	keepOutbox: (id: OutboxId, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("keep_outbox", { id }, options)),
+	createAppToken: (token: NewAppToken_Deserialize, options?: InvokeOptions) => typedError<AppTokenLink_Serialize, CoreError>(__TAURI_INVOKE("create_app_token", { token }, options)),
+	listAppTokens: (options?: InvokeOptions) => typedError<AppToken_Serialize[], CoreError>(__TAURI_INVOKE("list_app_tokens", undefined, options)),
+	revokeAppToken: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("revoke_app_token", { id }, options)),
 	listDropFolders: (options?: InvokeOptions) => __TAURI_INVOKE<DropFolder_Serialize[]>("list_drop_folders", undefined, options),
 	addDropFolder: (contact: ContactId, path: string, options?: InvokeOptions) => typedError<DropFolder_Serialize, CoreError>(__TAURI_INVOKE("add_drop_folder", { contact, path }, options)),
 	removeDropFolder: (id: string, options?: InvokeOptions) => typedError<null, CoreError>(__TAURI_INVOKE("remove_drop_folder", { id }, options)),
@@ -168,6 +171,67 @@ export type Access = "granted" |
 "ask" | 
 /**  Only the system's settings can turn it on. */
 "blocked";
+
+/**  What a token lets its app do. */
+export type AppAccess = AppAccess_Serialize | AppAccess_Deserialize;
+
+/**  What a token lets its app do. */
+export type AppAccess_Deserialize = 
+/**  Send files into `folder`; `None` is the Download folder. */
+{ kind: "send"; folder?: string | null } | 
+/**  Fetch what is at `path`, as it is then. */
+{ kind: "fetch"; path: string };
+
+/**  What a token lets its app do. */
+export type AppAccess_Serialize = 
+/**  Send files into `folder`; `None` is the Download folder. */
+{ kind: "send"; folder: string | null } | 
+/**  Fetch what is at `path`, as it is then. */
+{ kind: "fetch"; path: string };
+
+/**  A token, without its secret. */
+export type AppToken = AppToken_Serialize | AppToken_Deserialize;
+
+/**  A new token, and the link that holds its secret. */
+export type AppTokenLink = AppTokenLink_Serialize | AppTokenLink_Deserialize;
+
+/**  A new token, and the link that holds its secret. */
+export type AppTokenLink_Deserialize = {
+	token: AppToken_Deserialize,
+	link: string,
+};
+
+/**  A new token, and the link that holds its secret. */
+export type AppTokenLink_Serialize = {
+	token: AppToken_Serialize,
+	link: string,
+};
+
+/**  A token, without its secret. */
+export type AppToken_Deserialize = {
+	id: string,
+	label: string,
+	access: AppAccess_Deserialize,
+	ask: boolean,
+	createdAtMs: number,
+	expiresAtMs?: number | null,
+	maxUses?: number | null,
+	/**  How many of `max_uses` are gone; without a limit nobody counts. */
+	uses: number,
+};
+
+/**  A token, without its secret. */
+export type AppToken_Serialize = {
+	id: string,
+	label: string,
+	access: AppAccess_Serialize,
+	ask: boolean,
+	createdAtMs: number,
+	expiresAtMs: number | null,
+	maxUses: number | null,
+	/**  How many of `max_uses` are gone; without a limit nobody counts. */
+	uses: number,
+};
 
 /**  Bytes moved for one recipient. */
 export type Bytes = {
@@ -1059,7 +1123,9 @@ export type MyDevice_Serialize = {
 };
 
 /**  What a Nearby device runs. Only Waft devices can be paired. */
-export type NearbyApp = "waft" | "localSend";
+export type NearbyApp = "waft" | "localSend" | 
+/**  Any app that speaks PeerDrop (ADR 0019). */
+"peerDrop";
 
 /**  An unpaired device seen on the local network. */
 export type NearbyDevice = NearbyDevice_Serialize | NearbyDevice_Deserialize;
@@ -1071,6 +1137,8 @@ export type NearbyDevice_Deserialize = {
 	photo?: string | null,
 	deviceKind?: DeviceKind_Deserialize,
 	app: NearbyApp,
+	/**  What a PeerDrop app calls itself. */
+	appName?: string | null,
 };
 
 /**  An unpaired device seen on the local network. */
@@ -1080,12 +1148,38 @@ export type NearbyDevice_Serialize = {
 	photo: string | null,
 	deviceKind: DeviceKind_Serialize,
 	app: NearbyApp,
+	/**  What a PeerDrop app calls itself. */
+	appName: string | null,
 };
 
 /**  Why Nearby can't run here (multicast blocked, no network). */
 export type NearbyUnavailable = {
 	/**  The network stack's own words, for a details line. */
 	reason: string,
+};
+
+export type NewAppToken = NewAppToken_Serialize | NewAppToken_Deserialize;
+
+export type NewAppToken_Deserialize = {
+	/**  Which app it is for, in the owner's words. */
+	label: string,
+	access: AppAccess_Deserialize,
+	/**  Asks before each delivery. Only for sending: a fetch never asks. */
+	ask: boolean,
+	expiresAtMs?: number | null,
+	/**  How many deliveries it is good for. */
+	maxUses?: number | null,
+};
+
+export type NewAppToken_Serialize = {
+	/**  Which app it is for, in the owner's words. */
+	label: string,
+	access: AppAccess_Serialize,
+	/**  Asks before each delivery. Only for sending: a fetch never asks. */
+	ask: boolean,
+	expiresAtMs: number | null,
+	/**  How many deliveries it is good for. */
+	maxUses: number | null,
 };
 
 /**
@@ -1244,6 +1338,8 @@ export type OfferSender_Deserialize = {
 	name: string,
 	photo?: string | null,
 	known: boolean,
+	/**  What an app's token allows; its `name` is then the owner's word for it. */
+	app?: AppAccess_Deserialize | null,
 };
 
 /**
@@ -1255,6 +1351,8 @@ export type OfferSender_Serialize = {
 	name: string,
 	photo: string | null,
 	known: boolean,
+	/**  What an app's token allows; its `name` is then the owner's word for it. */
+	app: AppAccess_Serialize | null,
 };
 
 export type OutboxEntry = OutboxEntry_Serialize | OutboxEntry_Deserialize;

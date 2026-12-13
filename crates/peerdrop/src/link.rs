@@ -5,8 +5,8 @@ use std::net::SocketAddr;
 
 use crate::token::Secret;
 
-/// The binding version a link names while the specification is a draft.
-const VERSION: &str = "v0";
+/// The binding version a link names (§4.3).
+const VERSION: &str = "v1";
 const SCHEME: &str = "peerdrop://";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

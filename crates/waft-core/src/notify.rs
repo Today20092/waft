@@ -670,6 +670,7 @@ mod tests {
                 name: "Pixel".into(),
                 photo: None,
                 known: false,
+                app: None,
             }),
             ..offer("folder")
         };

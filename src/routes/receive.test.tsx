@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '@/components/ui/toast'
 import type { WaftClient } from '@/core/client'
@@ -152,6 +152,51 @@ describe('after a receive', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Open' }))
 		await settle()
 		expect(revealInFolder).toHaveBeenCalledWith(saved)
+	})
+})
+
+function Sent() {
+	return <p>{JSON.stringify(useLocation().state)}</p>
+}
+
+describe('a link that takes files', () => {
+	afterEach(cleanup)
+
+	it('opens the Send screen instead of receiving', async () => {
+		const receive = vi.fn()
+		const client = {
+			onEvent: () => () => {},
+			getSettings: async () => ({ downloadDir: { kind: 'default' } }),
+			listHistory: async () => [],
+			listTransfers: async () => [],
+			questions: async () => ({ offers: [], pairRequests: [], conflicts: [] }),
+			requestLink: async () => null,
+			receive,
+		} as unknown as WaftClient
+		render(
+			<CoreProvider client={client}>
+				<TransfersProvider>
+					<MemoryRouter initialEntries={['/receive']}>
+						<Routes>
+							<Route path="/receive" element={<ReceivePage />} />
+							<Route path="/" element={<Sent />} />
+						</Routes>
+					</MemoryRouter>
+				</TransfersProvider>
+			</CoreProvider>
+		)
+		fireEvent.change(screen.getByRole('textbox', { name: 'Link or code' }), {
+			target: { value: ' peerdrop://v1/abc?m=push#t=x ' },
+		})
+		expect(button('Receive')).toBeNull()
+		fireEvent.click(
+			screen.getByRole('button', { name: 'Choose files to send' })
+		)
+		await settle()
+		expect(
+			screen.getByText('{"request":"peerdrop://v1/abc?m=push#t=x"}')
+		).toBeTruthy()
+		expect(receive).not.toHaveBeenCalled()
 	})
 })
 

@@ -17,6 +17,8 @@ sha2 = "0.10"
 data-encoding = "2.8"
 # Why the core refused something, for logcat and the log file (the shell's logger).
 log = "0.4"
+# The open protocol other apps speak (ADR 0019).
+peerdrop = { path = "../peerdrop" }
 n0-future = "0.3"
 serde.workspace = true
 serde_json.workspace = true
@@ -27,7 +29,7 @@ specta.workspace = true
 # BaoContentItem, the verified pieces of a streamed blob (iroh-blobs doesn't re-export it).
 bao-tree = { version = "0.17", default-features = false }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync", "macros"] }
+tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 tracing = "0.1"
 web-time = "1.1"
 
@@ -44,7 +46,7 @@ iroh-mdns-address-lookup = "0.6.1"
 iroh-dns = "1.6"
 n0-mainline = "0.7"
 getrandom = "0.3"
-tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt", "net", "fs", "io-util", "time"] }
 # LocalSend (ADR 0009): HTTPS server and client, multicast discovery.
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }

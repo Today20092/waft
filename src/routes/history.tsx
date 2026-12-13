@@ -63,6 +63,7 @@ import {
 	outcomeTone,
 	partlySaved,
 } from '@/i18n/outcome'
+import { isAppLink } from '@/lib/app-link'
 import { saveAgain } from '@/lib/browser-save'
 import {
 	asksBeforeStop,
@@ -212,6 +213,8 @@ function peerOf(
 	if (peer?.kind === 'link') return { name: t('sendScreen.someoneWithLink') }
 	if (peer?.kind === 'wormhole')
 		return { name: t('sendScreen.someoneWithCode') }
+	if (peer?.kind === 'request' && isAppLink(peer.link))
+		return { name: record.peerName ?? t('nearby.app') }
 	return { name: record.peerName ?? t('history.row.unknownDevice') }
 }
 
