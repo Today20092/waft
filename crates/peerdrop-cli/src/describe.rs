@@ -5,12 +5,22 @@ use clap::{Arg, Command};
 use peerdrop::wire::DeclineReason;
 use serde_json::{Value, json};
 
-use crate::reply::{EXITS, REASONS, Reply, declined};
+use crate::reply::{EXITS, Exit, REASONS, Reply, Result, declined};
 
-pub fn describe(root: &Command) -> Reply {
+/// All of it, or the one command whose name is `only`.
+pub fn describe(root: &Command, only: &str) -> Result<Reply> {
     let mut commands = Vec::new();
     for command in root.get_subcommands() {
         walk(command, "peerdrop", &mut commands);
+    }
+    if !only.is_empty() {
+        let name = format!("peerdrop {only}");
+        commands.retain(|c| c["command"].as_str().is_some_and(|c| c.starts_with(&name)));
+        if commands.is_empty() {
+            let none = Reply::fail(Exit::Usage, "usage", format!("there is no command {only}"));
+            return Err(none.next("peerdrop describe"));
+        }
+        return Ok(Reply::ok(json!({ "commands": commands })));
     }
     let exits: Vec<_> = EXITS
         .iter()
@@ -42,13 +52,13 @@ pub fn describe(root: &Command) -> Reply {
             "reason": line["reason"], "when": line["message"], "exit": reply.exit as u8,
         }));
     }
-    Reply::ok(json!({
+    Ok(Reply::ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "protocol": String::from_utf8_lossy(peerdrop::ALPN),
         "commands": commands,
         "exit_codes": exits,
         "reasons": reasons,
-    }))
+    })))
 }
 
 fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {

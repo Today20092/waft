@@ -65,9 +65,10 @@ pub(crate) struct Record {
     peer: String,
     pub(crate) delivery: String,
     touched_ms: u64,
-    /// The token that let it in.
+    /// What it belongs to: the token's id for a share that was fetched, the
+    /// grant ([`Grant::digest`](crate::token::Grant)) for one that came in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) token: Option<String>,
+    pub(crate) scope: Option<String>,
     /// Whether the receiver ever answered this offer (§3.4, inline text).
     #[serde(default)]
     pub(crate) answered: bool,
@@ -222,7 +223,7 @@ impl State {
         peer: &str,
         delivery: &str,
         items: &[Item],
-        token: Option<String>,
+        scope: Option<String>,
     ) -> Result<Journal> {
         let record = match self.record(key)? {
             Some(mut known) => {
@@ -231,7 +232,7 @@ impl State {
                 for kept in &mut known.items {
                     kept.result.take_if(|result| !result.arrived());
                 }
-                Record { token, ..known }
+                Record { scope, ..known }
             }
             None => {
                 self.prune()?;
@@ -239,7 +240,7 @@ impl State {
                     peer: peer.to_owned(),
                     delivery: delivery.to_owned(),
                     touched_ms: 0,
-                    token,
+                    scope,
                     answered: false,
                     items: items
                         .iter()
@@ -312,7 +313,7 @@ impl State {
             let Some(record) = self.get::<Record>(&key)? else {
                 continue;
             };
-            let ours = record.token.as_deref() == Some(token) && record.peer == peer;
+            let ours = record.scope.as_deref() == Some(token) && record.peer == peer;
             if ours
                 && last
                     .as_ref()

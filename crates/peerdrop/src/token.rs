@@ -149,6 +149,16 @@ pub enum Grant {
 }
 
 impl Grant {
+    /// Tells two grants apart without naming the target.
+    pub(crate) fn digest(&self) -> String {
+        let (kind, target) = match self {
+            Self::Push(target) => ("push", target),
+            Self::Pull(target) => ("pull", target),
+        };
+        let digest = blake3::hash(format!("{kind}\0{target}").as_bytes());
+        HEXLOWER.encode(&digest.as_bytes()[..16])
+    }
+
     fn allows(&self, operation: Operation) -> bool {
         matches!(
             (self, operation),

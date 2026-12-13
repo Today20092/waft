@@ -112,6 +112,9 @@ pub enum Event {
     Offered,
     /// Bytes move from here on.
     Accepted,
+    /// A file goes on from an earlier attempt: this many bytes are not sent
+    /// again.
+    Resumed(u64),
     Progress {
         done: u64,
         /// `None` when an item has no known length.
@@ -154,6 +157,12 @@ impl Meter {
             events,
             total,
             seen: std::sync::Mutex::default(),
+        }
+    }
+
+    pub(crate) fn resumed(&self, offset: u64) {
+        if offset > 0 {
+            self.events.emit(Event::Resumed(offset));
         }
     }
 

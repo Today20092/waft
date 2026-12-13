@@ -53,12 +53,14 @@ enum Command {
     ///
     /// Example: peerdrop fetch --from album.link --into ./album
     Fetch(FetchArgs),
-    /// Ask the receiver whether a transfer arrived. Sends no files
+    /// Ask the receiver whether a transfer arrived. Sends no files. Uses the
+    /// link and the `--local` the transfer was started with
     Check {
         /// The `id` that `send` or `fetch` printed
         id: String,
     },
-    /// Go on with a transfer that did not finish. What arrived is not sent again
+    /// Go on with a transfer that did not finish. What arrived is not sent
+    /// again. Uses the link and the `--local` the transfer was started with
     Retry {
         /// The `id` that `send` or `fetch` printed
         id: String,
@@ -114,7 +116,10 @@ enum Command {
         into: Option<PathBuf>,
     },
     /// Print every command, option, reason and exit code as JSON
-    Describe,
+    Describe {
+        /// Only this command, for example `send` or `token create`
+        command: Vec<String>,
+    },
 }
 
 const SKILL: &str = include_str!("../skill/SKILL.md");
@@ -147,7 +152,9 @@ fn end(reply: &Reply) -> ExitCode {
 async fn run(cli: Cli) -> Result<Reply> {
     // These two need no home, so they work before anything is set up.
     match &cli.command {
-        Command::Describe => return Ok(describe::describe(&Cli::command())),
+        Command::Describe { command } => {
+            return describe::describe(&Cli::command(), &command.join(" "));
+        }
         Command::Skill { into } => return skill(into.clone()),
         _ => {}
     }
@@ -180,7 +187,7 @@ async fn run(cli: Cli) -> Result<Reply> {
             let serving = home.serving()?.is_some();
             Ok(Reply::ok(json!({ "peer": peer, "serving": serving })))
         }
-        Command::Describe | Command::Skill { .. } => unreachable!("answered above"),
+        Command::Describe { .. } | Command::Skill { .. } => unreachable!("answered above"),
     }
 }
 

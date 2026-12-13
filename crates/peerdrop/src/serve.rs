@@ -10,14 +10,14 @@ use iroh::endpoint::Connection;
 use n0_future::boxed::BoxFuture;
 
 use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT};
-use crate::delivery::{Key, Side};
+use crate::delivery::{Key, Record, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
 use crate::state::State;
 use crate::token::{Operation, Token, new_id, random};
 use crate::wire::{
-    Auth, DeclineReason, Hello, Item, ItemKind, MAX_CONTROL_MESSAGE, MAX_LIST_MESSAGE, Message,
-    Offer, PROTOCOL, Profile, capability,
+    Auth, DeclineReason, Hello, Item, ItemKind, ItemResult, MAX_CONTROL_MESSAGE, MAX_LIST_MESSAGE,
+    Message, Offer, PROTOCOL, Profile, Status, capability,
 };
 
 /// How long an attempt waits for an earlier one at the same delivery, whose
@@ -305,7 +305,11 @@ impl Serving<'_> {
             Err(reason) => return Ok(Err(reason)),
         };
         let known = state.record(&key)?;
-        if known.as_ref().is_some_and(|k| !k.matches(&offer.items)) {
+        // A delivery stays with its target: "saved" must never speak of
+        // another token's folder (§3.7). A newer token for the same one is fine.
+        let scope = token.as_ref().map(|t| t.grant.digest());
+        let other = |k: &Record| k.scope != scope || !k.matches(&offer.items);
+        if known.as_ref().is_some_and(other) {
             return Ok(Err(DeclineReason::DeliveryConflict));
         }
         let here = |item: &Item| {
@@ -313,10 +317,6 @@ impl Serving<'_> {
             result.filter(|r| r.arrived()).cloned()
         };
         let arrived: Vec<_> = offer.items.iter().filter_map(here).collect();
-        if arrived.len() == offer.items.len() {
-            receive::tell(self.conn, &mut self.control, offer, arrived, None).await?;
-            return Ok(Ok(()));
-        }
         let mut take: Vec<Item> = offer
             .items
             .iter()
@@ -324,7 +324,16 @@ impl Serving<'_> {
             .cloned()
             .collect();
         if take.is_empty() {
-            return Ok(Err(DeclineReason::Unsupported));
+            if arrived.is_empty() {
+                return Ok(Err(DeclineReason::Unsupported));
+            }
+            // Nothing is left to take: the sender learns how each item ended.
+            let left_out = |item: &Item| ItemResult::new(&item.id, Status::Skipped);
+            let results = offer.items.iter();
+            let results = results.map(|i| here(i).unwrap_or_else(|| left_out(i)));
+            let results = results.collect();
+            receive::tell(self.conn, &mut self.control, offer, results, None).await?;
+            return Ok(Ok(()));
         }
         let incoming = Incoming {
             peer: self.peer.clone(),
@@ -352,8 +361,7 @@ impl Serving<'_> {
         // All on disk before `accept` leaves, so a crash keeps the use spent
         // and the retry matching (§3.4, §3.7).
         let token_id = token.as_ref().map(Token::id);
-        let mut journal =
-            state.journal(&key, &self.peer, delivery, &offer.items, token_id.clone())?;
+        let mut journal = state.journal(&key, &self.peer, delivery, &offer.items, scope)?;
         if let Some(reserved) = &mut reserved {
             reserved.spend()?;
         }
@@ -438,7 +446,7 @@ impl Serving<'_> {
             (None, Some(token)) if has_text => state.unanswered(token, &self.peer)?,
             _ => None,
         };
-        let known = known.filter(|k| k.token == token_id && k.matches(&items));
+        let known = known.filter(|k| k.scope == token_id && k.matches(&items));
         let retry = known.is_some();
         let delivery = known.map_or_else(new_id, |k| k.delivery);
         let key = Key::new(Side::Sender, &self.peer, &delivery);

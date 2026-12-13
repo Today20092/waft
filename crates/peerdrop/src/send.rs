@@ -424,6 +424,7 @@ async fn send_file(
             body_len: body,
         };
         out.write_all(&header.encode()).await.map_err(|_| NotSent)?;
+        meter.resumed(offset);
         let mut sent = 0u64;
         loop {
             let mut chunk = bytes::BytesMut::with_capacity(CHUNK);

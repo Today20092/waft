@@ -44,9 +44,11 @@ pub struct FolderOptions {
 impl Folder {
     /// Makes the folder if it isn't there, and clears old unfinished files.
     pub fn open(root: impl AsRef<Path>, options: FolderOptions) -> io::Result<Self> {
+        // Rebuilt without `.` segments: Unix cannot create "inbox/.".
+        let root: PathBuf = root.as_ref().components().collect();
         fs::create_dir_all(&root)?;
         // Resolved once: what is inside is judged against the real folder.
-        let root = root.as_ref().canonicalize()?;
+        let root = root.canonicalize()?;
         prune(&root.join(PARTIALS));
         Ok(Self { root, options })
     }

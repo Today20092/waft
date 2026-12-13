@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -296,11 +296,25 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
                 "id": record.id,
                 "kind": record.kind,
                 "created_ms": record.created_ms,
-                "outcome": record.outcome.as_deref().unwrap_or("unfinished"),
+                "outcome": record.outcome.as_deref().unwrap_or("unknown"),
             });
             match &record.into {
                 Some(into) => line["into"] = into.display().to_string().into(),
-                None => line["files"] = record.files.len().into(),
+                None => {
+                    let paths = record.paths.iter().take(5);
+                    line["paths"] = paths.map(|p| p.display().to_string()).collect();
+                    line["files"] = record.files.len().into();
+                    line["bytes"] = record
+                        .files
+                        .iter()
+                        .filter_map(|f| f.size)
+                        .sum::<u64>()
+                        .into();
+                }
+            }
+            if record.outcome.is_none() {
+                // Its process runs still, or died before it could say.
+                line["next"] = json!([reply::command(format!("peerdrop check {}", record.id))]);
             }
             line
         })
@@ -355,6 +369,8 @@ struct Peer {
     node: Node,
     link: Link,
     _nearby: Option<Nearby>,
+    /// What an earlier attempt had brought over already.
+    kept: Arc<AtomicU64>,
 }
 
 impl Peer {
@@ -372,6 +388,7 @@ impl Peer {
             node,
             link,
             _nearby: nearby,
+            kept: Arc::default(),
         })
     }
 
@@ -447,7 +464,7 @@ async fn run_send(
     let last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
             doubt.clear();
-            sent_reply(report)
+            resumed(sent_reply(report), &peer.kept)
         }
         Some(Ok(Tried::Forgotten)) => {
             let reply = Reply::fail(Exit::Unconfirmed, "unconfirmed", FORGOTTEN);
@@ -513,7 +530,7 @@ async fn send_once(
         }
     }
     let (marked, told) = (home.clone(), id.to_owned());
-    let show = progress(trying.progress);
+    let show = progress(trying.progress, peer.kept.clone());
     let options = SendOptions {
         delivery_id: Some(id.to_owned()),
         answer_within: trying.answer_timeout,
@@ -553,7 +570,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
                 cancel: canceller.token(),
-                events: Events::new(progress(trying.progress)),
+                events: Events::new(progress(trying.progress, peer.kept.clone())),
             };
             let (folder, offered_to, from) = (&folder, offered.clone(), &peer.link.peer);
             let record_now = &mut record;
@@ -593,6 +610,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
         Some(Err(error)) if !late => error.into(),
         _ => timed_out(),
     };
+    reply = resumed(reply, &peer.kept);
     if let Some((_, delivery)) = &*lock(&offered) {
         reply = reply.with("saved", saved(delivery));
     }
@@ -601,6 +619,14 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
         &mut record,
         reply.with("into", into.display().to_string()),
     )
+}
+
+/// Says how much of the last attempt was there before it.
+fn resumed(reply: Reply, kept: &AtomicU64) -> Reply {
+    match kept.load(Ordering::Relaxed) {
+        0 => reply,
+        bytes => reply.with("resumed_bytes", bytes),
+    }
 }
 
 /// Waits before the next attempt, longer each time.
@@ -730,10 +756,20 @@ pub fn received_reply(report: &ReceiveReport) -> Reply {
 /// Where the files are now: a taken name gets a number, so it can differ.
 pub fn saved(delivery: &FolderDelivery) -> Vec<String> {
     let saved = delivery.saved();
-    let mut paths: Vec<_> = saved.values().map(|p| p.display().to_string()).collect();
+    let mut paths: Vec<_> = saved.values().map(|p| plain(p)).collect();
     paths.sort();
     paths.truncate(50);
     paths
+}
+
+/// A path as people and shells write it, without the `\\\\?\\` that Windows puts
+/// before a resolved one.
+fn plain(path: &std::path::Path) -> String {
+    let path = path.display().to_string();
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => rest.to_owned(),
+        _ => path,
+    }
 }
 
 fn result_end(result: &ItemResult) -> (&'static str, Option<String>) {
@@ -801,16 +837,30 @@ fn absolute(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(absolute.collect::<std::io::Result<_>>()?)
 }
 
-/// Progress on stderr, at most once in two seconds.
-fn progress(wanted: bool) -> impl Fn(Event) + Send + Sync + 'static {
+/// Progress on stderr, at most once in two seconds. Adds to `kept` what an
+/// earlier attempt had brought over.
+fn progress(wanted: bool, kept: Arc<AtomicU64>) -> impl Fn(Event) + Send + Sync + 'static {
     let last = Mutex::new(None::<Instant>);
-    move |event| match event {
-        _ if !wanted => {}
+    move |event| {
+        match event {
+            Event::Accepted => kept.store(0, Ordering::Relaxed),
+            Event::Resumed(bytes) => drop(kept.fetch_add(bytes, Ordering::Relaxed)),
+            _ => {}
+        }
+        if wanted {
+            show(&event, &last);
+        }
+    }
+}
+
+fn show(event: &Event, last: &Mutex<Option<Instant>>) {
+    match event {
         Event::Offered => eprintln!("offered; waiting for the answer"),
         Event::Accepted => eprintln!("accepted"),
         Event::AllSent => eprintln!("all bytes sent; waiting for the confirmation"),
+        Event::Resumed(bytes) => eprintln!("{bytes} bytes are there already"),
         Event::Progress { done, total } => {
-            let mut last = lock(&last);
+            let mut last = lock(last);
             if last.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
                 *last = Some(Instant::now());
                 let total = total.map_or("?".into(), |t: u64| t.to_string());

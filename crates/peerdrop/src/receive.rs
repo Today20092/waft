@@ -366,6 +366,7 @@ async fn receive_file(
         Ok(writer) => writer,
         Err(reason) => return Some(ItemResult::failed(&id, reason)),
     };
+    meter.resumed(header.offset);
     let hasher = if header.offset == plan.offset {
         plan.hasher
     } else {

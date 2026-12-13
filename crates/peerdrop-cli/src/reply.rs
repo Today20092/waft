@@ -90,6 +90,14 @@ pub const REASONS: [(&str, &str); 19] = [
 /// The `--home` given on the command line, for the commands in `next`.
 pub static HOME_FLAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// A command to run next, on the same home as this one.
+pub fn command(command: String) -> String {
+    match HOME_FLAG.get() {
+        Some(home) => command.replacen("peerdrop", &format!("peerdrop --home \"{home}\""), 1),
+        None => command,
+    }
+}
+
 /// Takes token secrets out of a text. None should be in one, but a wrong
 /// command line can bring one into an error.
 pub fn redact(text: &str) -> String {
@@ -129,11 +137,7 @@ impl Reply {
 
     /// The command that fixes it, or goes on from here.
     pub fn next(mut self, command: impl Into<String>) -> Self {
-        let mut command = command.into();
-        if let Some(home) = HOME_FLAG.get() {
-            let with_home = format!("peerdrop --home \"{home}\"");
-            command = command.replacen("peerdrop", &with_home, 1);
-        }
+        let command = self::command(command.into());
         let next = self.body.entry("next").or_insert_with(|| json!([]));
         if let Value::Array(next) = next {
             next.push(Value::String(command));

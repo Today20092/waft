@@ -118,6 +118,15 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
+/// Whether a file of at least `len` bytes is somewhere in `folder`.
+fn holds(folder: &Path, len: u64) -> bool {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.map(|e| e.path()).any(|path| {
+        let found = std::fs::metadata(&path);
+        found.is_ok_and(|m| m.is_file() && m.len() >= len) || holds(&path, len)
+    })
+}
+
 #[test]
 fn files_go_both_ways_between_two_programs() {
     let (a, b) = (Machine::new(), Machine::new());
@@ -137,6 +146,8 @@ fn files_go_both_ways_between_two_programs() {
     let (code, got) = b.run(&["fetch", "--from", "peer.link", "--into", "got", "--local"]);
     assert_eq!(code, 0, "{got}");
     assert!(std::fs::read(b.path("got/album")).unwrap() == noise(500_000));
+    let saved = got["saved"][0].as_str().unwrap();
+    assert!(!saved.starts_with(r"\\?\"), "a path to paste: {saved}");
     assert_eq!(serve.until("shared")["state"], "arrived");
 }
 
@@ -206,7 +217,7 @@ fn a_send_whose_receiver_dies_goes_on_later() {
         .unwrap();
     let partial = a.path("inbox/.peerdrop-partial");
     let start = std::time::Instant::now();
-    while !partial.exists() {
+    while !holds(&partial, 1_000_000) {
         assert!(start.elapsed() < SOON);
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -219,6 +230,7 @@ fn a_send_whose_receiver_dies_goes_on_later() {
     let _serve = a.serve(&[]);
     let (code, reply) = b.run(&["retry", "big"]);
     assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
 }
 
@@ -257,6 +269,11 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     let record = b.path("home/transfers/t-x.json");
     let text = std::fs::read_to_string(&record).unwrap();
     std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+    // Whoever looks for it is told to ask, not that it failed.
+    let listed = &b.run(&["list"]).1["transfers"][0];
+    assert_eq!(listed["outcome"], "unknown");
+    assert_eq!(listed["next"][0], "peerdrop check x");
+    assert_eq!(listed["bytes"], 6);
     std::fs::write(b.path("home/say/sent-x"), "").unwrap();
     let _serve = a.serve(&[]);
     let (code, reply) = b.run(&["check", "x"]);
@@ -381,7 +398,7 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
         stdin.write_all(&noise(300_000)).unwrap();
         let partial = a.path("inbox/.peerdrop-partial");
         let start = std::time::Instant::now();
-        while !partial.exists() {
+        while !holds(&partial, 1_000_000) {
             assert!(start.elapsed() < SOON);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -464,4 +481,16 @@ fn the_interface_describes_itself() {
             .unwrap()
             .starts_with("---\nname: peerdrop")
     );
+}
+
+#[test]
+fn one_command_can_be_described_alone() {
+    let a = Machine::new();
+    let (code, reply) = a.run(&["describe", "token", "create"]);
+    assert_eq!(code, 0, "{reply}");
+    let commands = reply["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["command"], "peerdrop token create");
+    let (code, reply) = a.run(&["describe", "teleport"]);
+    assert_eq!((code, &reply["next"][0]), (2, &"peerdrop describe".into()));
 }
