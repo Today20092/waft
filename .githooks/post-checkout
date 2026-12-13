@@ -8,7 +8,7 @@
 # (sh .githooks/post-checkout) in a checkout made before it existed.
 root=$(git rev-parse --show-toplevel) || exit 0
 file="$root/.cargo/worktree.toml"
-crates="waft-core waft-web waft waft-holder iroh-blobs swarm-discovery"
+crates="waft-core waft-web waft waft-holder peerdrop peerdrop-cli iroh-blobs swarm-discovery"
 
 if [ -f "$file" ]; then
 	# Up to date when it names every crate; an older file is rewritten with its own value.

@@ -1,0 +1,493 @@
+//! The side that was connected to (spec §2.3, §3.2, §3.4, §3.7): greets,
+//! checks proofs, and runs whichever transfer the other peer starts.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use data_encoding::HEXLOWER;
+use iroh::endpoint::Connection;
+use n0_future::boxed::BoxFuture;
+
+use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT};
+use crate::delivery::{Key, Side};
+use crate::receive::{self, Destination, ReceiveReport};
+use crate::send::{self, Outgoing, SendReport};
+use crate::state::State;
+use crate::token::{Operation, Token, new_id, random};
+use crate::wire::{
+    Auth, DeclineReason, Hello, Item, ItemKind, MAX_CONTROL_MESSAGE, MAX_LIST_MESSAGE, Message,
+    Offer, PROTOCOL, Profile, capability,
+};
+
+/// How long an attempt waits for an earlier one at the same delivery, whose
+/// dead connection may take iroh's 30 s to notice.
+pub(crate) const TURN: Duration = Duration::from_secs(40);
+/// A person's time to answer an offer (§3.1).
+pub(crate) const PROMPT: Duration = Duration::from_secs(5 * 60);
+
+/// An offer that arrived, checked and with its token proved.
+#[derive(Debug, Clone)]
+pub struct Incoming {
+    /// The sender's id, as the transport proved it.
+    pub peer: String,
+    /// What the sender calls itself: display only, and cleaned.
+    pub sender: Profile,
+    pub delivery_id: String,
+    /// The items that can be taken. Names are untrusted.
+    pub items: Vec<Item>,
+    /// How many items an earlier attempt already saved.
+    pub already_here: usize,
+    /// The token it came with. `None`: an unknown peer, whom a host refuses
+    /// over the internet (§3.5).
+    pub token: Option<Token>,
+    /// The connection, for where the peer is.
+    pub conn: Connection,
+}
+
+/// A host's yes to an offer.
+pub struct Accepted {
+    /// The ids to take; `None` takes every item.
+    pub items: Option<Vec<String>>,
+    pub destination: Box<dyn Destination>,
+    /// Cancels the transfer from this side.
+    pub cancel: Cancel,
+    pub events: Events,
+}
+
+/// What an app decides. Everything else is the protocol's, and done here.
+pub trait Host: Send + Sync + 'static {
+    /// The tokens issued and the deliveries remembered.
+    fn state(&self) -> &Arc<State>;
+
+    /// How this peer shows itself to `peer`; `None` hides it (§3.2).
+    fn profile(&self, peer: &str, conn: &Connection) -> Option<Profile>;
+
+    /// Answers an offer. Dropped when the sender gives up meanwhile. A token
+    /// whose policy is `Ask` still needs a person's yes.
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
+
+    /// A receive ended. Called before the sender has heard the results.
+    fn received(&self, report: ReceiveReport);
+
+    /// The items behind a pull token, or without one behind an open share. A
+    /// token whose policy is `Ask` needs a person's yes here too.
+    fn share(
+        &self,
+        peer: String,
+        token: Option<Token>,
+    ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
+        let _ = (peer, token);
+        Box::pin(async { Err(DeclineReason::Unauthorized) })
+    }
+
+    /// A share was fetched, or not.
+    fn shared(&self, peer: String, report: SendReport) {
+        let _ = (peer, report);
+    }
+}
+
+/// Serves one connection on [`ALPN`](crate::ALPN) to its end. `me` is this
+/// endpoint's own id.
+pub async fn serve(conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
+    let peer = conn.remote_id().to_string();
+    let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
+    let mut serving = Serving {
+        conn: &conn,
+        control: opened.await.map_err(|_| Error::Timeout)??,
+        me,
+        peer,
+        host,
+        theirs: None,
+        challenge: None,
+    };
+    let served = serving.run().await;
+    if let Err(Error::Unexpected | Error::Protocol(_)) = &served {
+        conn.close(2u32.into(), b"protocol error");
+    } else {
+        serving.control.finish();
+        // The last message must arrive before the connection goes.
+        let _ = n0_future::time::timeout(Duration::from_secs(5), conn.closed()).await;
+        conn.close(0u32.into(), b"");
+    }
+    served
+}
+
+struct Serving<'a> {
+    conn: &'a Connection,
+    control: Control,
+    me: &'a str,
+    peer: String,
+    host: &'a dyn Host,
+    /// What the other peer can do, once it greeted.
+    theirs: Option<Vec<String>>,
+    /// Good for one proof (§3.4).
+    challenge: Option<[u8; 32]>,
+}
+
+/// What became of an offer or a fetch: run to its end, or declined.
+type Handled = Result<Result<(), DeclineReason>, Error>;
+
+impl Serving<'_> {
+    async fn run(&mut self) -> Result<(), Error> {
+        loop {
+            let message = match self.control.reply(MAX_LIST_MESSAGE).await {
+                Ok(message) => message,
+                // It said all it had to, or fell silent.
+                Err(Error::Connection(_) | Error::Timeout) => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            match message {
+                Message::Probe => return self.probe().await,
+                Message::Hello(hello) if hello.protocol == PROTOCOL => self.greet(hello).await?,
+                Message::Offer(offer) if offer.protocol == PROTOCOL => {
+                    offer.check()?;
+                    match self.offer(&offer).await? {
+                        Ok(()) => return Ok(()),
+                        Err(reason) => self.decline(Some(offer.transfer_id), reason).await?,
+                    }
+                }
+                Message::Fetch {
+                    protocol: PROTOCOL,
+                    auth,
+                    delivery_id,
+                } if self.theirs.is_some() => match self.fetch(auth, delivery_id).await? {
+                    Ok(()) => return Ok(()),
+                    Err(reason) => self.decline(None, reason).await?,
+                },
+                Message::DeliveryCheck { delivery_id } if self.theirs.is_some() => {
+                    let (state, items) = self.host.state().status(&self.peer, &delivery_id)?;
+                    let status = Message::DeliveryStatus {
+                        delivery_id,
+                        state,
+                        items,
+                    };
+                    self.control.say(&status).await?;
+                }
+                Message::Hello(Hello { protocol, .. }) | Message::Fetch { protocol, .. }
+                    if protocol != PROTOCOL =>
+                {
+                    return self.decline(None, DeclineReason::Unsupported).await;
+                }
+                Message::Offer(offer) => {
+                    let id = Some(offer.transfer_id);
+                    return self.decline(id, DeclineReason::Unsupported).await;
+                }
+                // Late word on an offer that was declined.
+                Message::Cancel { .. } => {}
+                _ => return Err(Error::Unexpected),
+            }
+        }
+    }
+
+    fn can(&self, capability: &str) -> bool {
+        let theirs = self.theirs.as_ref();
+        theirs.is_some_and(|all| all.iter().any(|c| c == capability))
+    }
+
+    async fn decline(&mut self, id: Option<String>, reason: DeclineReason) -> Result<(), Error> {
+        let decline = Message::Decline {
+            transfer_id: id,
+            reason,
+        };
+        self.control.say(&decline).await
+    }
+
+    async fn probe(&mut self) -> Result<(), Error> {
+        let answer = match self.host.profile(&self.peer, self.conn) {
+            Some(profile) => Message::Profile {
+                protocol: PROTOCOL,
+                profile,
+                capabilities: capability::ALL.map(str::to_owned).to_vec(),
+            },
+            None => Message::Refused {
+                reason: "not_discoverable".into(),
+            },
+        };
+        self.control.say(&answer).await
+    }
+
+    async fn greet(&mut self, hello: Hello) -> Result<(), Error> {
+        self.theirs = Some(hello.capabilities);
+        let challenge = random::<32>();
+        self.challenge = Some(challenge);
+        let profile = self.host.profile(&self.peer, self.conn);
+        let challenge = Some(HEXLOWER.encode(&challenge));
+        let hello = Hello::new(profile, &capability::ALL, challenge);
+        self.control.say(&Message::Hello(hello)).await
+    }
+
+    /// Checks the proof in a message. The challenge is spent either way.
+    fn prove(
+        &mut self,
+        auth: Option<&Auth>,
+        operation: Operation,
+    ) -> Result<Option<Token>, DeclineReason> {
+        let Some(auth) = auth else {
+            return Ok(None);
+        };
+        let challenge = self.challenge.take();
+        self.host
+            .state()
+            .check_proof(auth, challenge, self.me, &self.peer, operation)
+            .map(Some)
+    }
+
+    /// Whether the token went while the attempt waited for its turn.
+    fn revoked(&self, token: Option<&Token>) -> Result<bool, Error> {
+        match token {
+            Some(token) => Ok(self.host.state().token(&token.id())?.is_none()),
+            None => Ok(false),
+        }
+    }
+
+    /// Receives what `offer` holds.
+    async fn offer(&mut self, offer: &Offer) -> Handled {
+        let token = match self.prove(offer.auth.as_ref(), Operation::Offer) {
+            Ok(token) => token,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let state = self.host.state().clone();
+        let delivery = offer.delivery();
+        let key = Key::new(Side::Receiver, &self.peer, delivery);
+        let Some(_turn) = state.attempt(&key, TURN).await else {
+            return Ok(Err(DeclineReason::Busy));
+        };
+        if self.revoked(token.as_ref())? {
+            return Ok(Err(DeclineReason::TokenInvalid));
+        }
+        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let mut reserved = match reserved.transpose() {
+            Ok(reserved) => reserved,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let known = state.record(&key)?;
+        if known.as_ref().is_some_and(|k| !k.matches(&offer.items)) {
+            return Ok(Err(DeclineReason::DeliveryConflict));
+        }
+        let here = |item: &Item| {
+            let result = known.as_ref().and_then(|k| k.result(&item.id));
+            result.filter(|r| r.arrived()).cloned()
+        };
+        let arrived: Vec<_> = offer.items.iter().filter_map(here).collect();
+        if arrived.len() == offer.items.len() {
+            receive::tell(self.conn, &mut self.control, offer, arrived, None).await?;
+            return Ok(Ok(()));
+        }
+        let mut take: Vec<Item> = offer
+            .items
+            .iter()
+            .filter(|i| receive::acceptable(i) && here(i).is_none())
+            .cloned()
+            .collect();
+        if take.is_empty() {
+            return Ok(Err(DeclineReason::Unsupported));
+        }
+        let incoming = Incoming {
+            peer: self.peer.clone(),
+            sender: offer.sender.clone().unwrap_or_default().cleaned(),
+            delivery_id: delivery.to_owned(),
+            items: take.clone(),
+            already_here: arrived.len(),
+            token: token.clone(),
+            conn: self.conn.clone(),
+        };
+        let accepted = match self.ask(self.host.incoming(incoming)).await {
+            Asked::Yes(accepted) => accepted,
+            Asked::No(reason) => return Ok(Err(reason)),
+            Asked::Withdrawn => return Ok(Ok(())),
+        };
+        if let Some(wanted) = &accepted.items {
+            take.retain(|i| wanted.contains(&i.id));
+        }
+        if take.is_empty() {
+            return Ok(Err(DeclineReason::UserDeclined));
+        }
+        if let Err(reason) = accepted.destination.prepare(&take).await {
+            return Ok(Err(reason));
+        }
+        // All on disk before `accept` leaves, so a crash keeps the use spent
+        // and the retry matching (§3.4, §3.7).
+        let token_id = token.as_ref().map(Token::id);
+        let mut journal =
+            state.journal(&key, &self.peer, delivery, &offer.items, token_id.clone())?;
+        if let Some(reserved) = &mut reserved {
+            reserved.spend()?;
+        }
+        let canceller = Canceller::default();
+        let resume = self.can(capability::RESUME);
+        let outcome = {
+            let running = receive::Run {
+                conn: self.conn,
+                control: &mut self.control,
+                offer,
+                take: &take,
+                destination: &*accepted.destination,
+                journal: &mut journal,
+                resume,
+                cancel: canceller.token(),
+                events: accepted.events,
+            }
+            .go();
+            tokio::pin!(running);
+            tokio::select! {
+                outcome = &mut running => outcome,
+                () = stopped(&state, token_id.as_deref(), &accepted.cancel) => {
+                    canceller.cancel();
+                    running.await
+                }
+            }
+        };
+        // Saved, remembered, then told (§3.7).
+        journal.write()?;
+        let results = receive::results(offer, &journal, &take);
+        let mut report = ReceiveReport::new(&self.peer, offer, &results);
+        match outcome {
+            Ok(outcome) => (report.cancelled, report.error) = (outcome.cancelled, outcome.lost),
+            Err(error) => report.error = Some(error),
+        }
+        let lost = report.error.is_some();
+        self.host.received(report);
+        if !lost {
+            let destination = Some(&*accepted.destination);
+            receive::tell(self.conn, &mut self.control, offer, results, destination).await?;
+        }
+        Ok(Ok(()))
+    }
+
+    /// Waits for the host's answer, unless the peer gives up first.
+    async fn ask<T>(&mut self, asking: BoxFuture<Result<T, DeclineReason>>) -> Asked<T> {
+        tokio::select! {
+            biased;
+            answer = asking => match answer {
+                Ok(yes) => Asked::Yes(yes),
+                Err(reason) => Asked::No(reason),
+            },
+            // A cancel, or anything else that does not belong here.
+            _ = self.control.hear(MAX_CONTROL_MESSAGE) => Asked::Withdrawn,
+            _ = self.conn.closed() => Asked::Withdrawn,
+            () = n0_future::time::sleep(PROMPT) => Asked::No(DeclineReason::UserDeclined),
+        }
+    }
+
+    /// Sends the share a `fetch` asks for.
+    async fn fetch(&mut self, auth: Option<Auth>, wanted: Option<String>) -> Handled {
+        let token = match self.prove(auth.as_ref(), Operation::Fetch) {
+            Ok(token) => token,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let state = self.host.state().clone();
+        let sharing = self.host.share(self.peer.clone(), token.clone());
+        let outgoing = match self.ask(sharing).await {
+            Asked::Yes(outgoing) => outgoing,
+            Asked::No(reason) => return Ok(Err(reason)),
+            Asked::Withdrawn => return Ok(Ok(())),
+        };
+        let items: Vec<Item> = outgoing.iter().map(|o| o.item.clone()).collect();
+        let token_id = token.as_ref().map(Token::id);
+        let has_text = items.iter().any(|i| i.kind == ItemKind::Text);
+        // Carry on the delivery asked for, if it is this peer's, on this
+        // token, and unchanged; or the one it may have missed the offer of.
+        let known = match (&wanted, &token_id) {
+            (Some(id), _) => state.record(&Key::new(Side::Sender, &self.peer, id))?,
+            (None, Some(token)) if has_text => state.unanswered(token, &self.peer)?,
+            _ => None,
+        };
+        let known = known.filter(|k| k.token == token_id && k.matches(&items));
+        let retry = known.is_some();
+        let delivery = known.map_or_else(new_id, |k| k.delivery);
+        let key = Key::new(Side::Sender, &self.peer, &delivery);
+        let Some(_turn) = state.attempt(&key, TURN).await else {
+            return Ok(Err(DeclineReason::Busy));
+        };
+        if self.revoked(token.as_ref())? {
+            return Ok(Err(DeclineReason::TokenInvalid));
+        }
+        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let mut reserved = match reserved.transpose() {
+            Ok(reserved) => reserved,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let mut journal = None;
+        let mut begin = || -> Result<(), Error> {
+            if journal.is_none() {
+                let token = token_id.clone();
+                journal = Some(state.journal(&key, &self.peer, &delivery, &items, token)?);
+                if let Some(reserved) = &mut reserved {
+                    reserved.spend()?;
+                }
+            }
+            Ok(())
+        };
+        if has_text {
+            // The offer itself gives the text away (§3.4).
+            begin()?;
+        }
+        let offer = Offer {
+            protocol: PROTOCOL,
+            transfer_id: new_id(),
+            delivery_id: Some(delivery.clone()),
+            sender: self.host.profile(&self.peer, self.conn),
+            auth: None,
+            items: items.clone(),
+        };
+        let canceller = Canceller::default();
+        let never = Cancel::never();
+        let resume = self.can(capability::RESUME);
+        let report = {
+            let running = send::Run {
+                conn: self.conn,
+                control: &mut self.control,
+                offer,
+                sources: send::sources(outgoing),
+                resume,
+                retry,
+                answer_within: PROMPT,
+                cancel: canceller.token(),
+                events: Events::default(),
+            }
+            .go(begin);
+            tokio::pin!(running);
+            tokio::select! {
+                report = &mut running => report?,
+                () = stopped(&state, token_id.as_deref(), &never) => {
+                    canceller.cancel();
+                    running.await?
+                }
+            }
+        };
+        if let Some(journal) = &mut journal {
+            journal.record.answered |= report.error.is_none();
+            journal.write()?;
+        }
+        self.host.shared(self.peer.clone(), report);
+        // The sender ends the connection once it has the results (§3.2).
+        self.conn.close(0u32.into(), b"");
+        Ok(Ok(()))
+    }
+}
+
+enum Asked<T> {
+    Yes(T),
+    No(DeclineReason),
+    /// The peer cancelled or left: say nothing (§3.2, cancel rule 6).
+    Withdrawn,
+}
+
+/// Resolves when this side cancels, or when the token is revoked, which also
+/// stops what it started (§3.4).
+async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
+    let revoked = async {
+        let Some(token) = token else {
+            return std::future::pending().await;
+        };
+        // shortcut: asks the store once a second, as another process may have
+        // revoked it; watch the store if that ever costs too much.
+        while !matches!(state.token(token), Ok(None)) {
+            n0_future::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        () = revoked => {}
+        () = cancel.cancelled() => {}
+    }
+}
