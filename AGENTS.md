@@ -16,7 +16,7 @@ Other threads share this checkout: leave `main` to them (no stash, pull, reset o
 
 Before you start, look for open PRs and remote branches in the same area and build on them (`docs/branch-workflow.md`), then claim the issue: it is your first write, so two threads never work on the same one. `docs/agents/issue-tracker.md` has the labels and how to hand an issue back.
 
-- `pnpm ticket next [--map <n>]`: `ready-for-agent` issues nobody has claimed (the sub-issues of map `<n>` in order), active claims and open PRs.
+- `pnpm ticket next [--map <n>]`: `ready-for-agent` issues nobody has claimed, highest priority first (or the sub-issues of map `<n>` in order), active claims and open PRs.
 - `pnpm ticket claim <n> --scope <paths...>`: claims the issue for 4 hours and warns when the paths overlap another claim or an open PR. Exit 0 claimed, 2 already claimed or an open PR closes it, 3 lost the race to another thread: pick another issue.
 - `pnpm ticket heartbeat <n>` renews the claim on long work; `pnpm ticket pr <n> <url>` records the PR, and a claim with an open PR does not expire; `pnpm ticket release <n> --reason <text>` gives it up. `pnpm ticket status` and `pnpm ticket reap` show and clear expired claims. Every command takes `--json`.
 

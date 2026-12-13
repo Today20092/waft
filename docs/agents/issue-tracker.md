@@ -14,6 +14,19 @@ The triage labels say who can take an issue:
 
 An issue with none of these has not been triaged. Take it only when the owner asks you to.
 
+## Priority
+
+The owner sets the priority on the parent issue, and its sub-issues inherit it. An issue with no parent gets its own label. An issue with both takes the higher one.
+
+| Label | Meaning                                                                    |
+| ----- | -------------------------------------------------------------------------- |
+| `P0`  | Files get lost, Waft misleads people, or other work is blocked. Do it now. |
+| `P1`  | The current focus: two parents at most.                                    |
+| `P2`  | Worth doing, not now.                                                      |
+| none  | Not decided yet.                                                           |
+
+`pnpm ticket next` lists P0 first, and sub-issues in the order their parent shows them. Take the first one you can do. To make one issue wait for another, use GitHub's "blocked by" link: `next` hides an issue until its blockers close.
+
 ## Claim it
 
 ```sh

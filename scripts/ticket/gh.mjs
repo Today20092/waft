@@ -32,6 +32,7 @@ const RestIssue = z.object({
 	labels: z.array(z.object({ name: z.string() })),
 	pull_request: z.unknown().optional(),
 	issue_dependencies_summary: z.object({ blocked_by: z.number() }).optional(),
+	sub_issues_summary: z.object({ total: z.number() }).optional(),
 })
 
 export const github = {
@@ -103,6 +104,20 @@ export const github = {
 				assignees: i.assignees.length,
 				openBlockers: i.issue_dependencies_summary?.blocked_by ?? 0,
 			})),
+	// The open issues with this label, oldest first, each after its sub-issues in their order.
+	prioritised: (label) =>
+		lines(
+			RestIssue,
+			`repos/{owner}/{repo}/issues?state=open&per_page=100&sort=created&direction=asc&labels=${encodeURIComponent(label)}`
+		).flatMap((i) => [
+			...(i.sub_issues_summary?.total
+				? lines(
+						RestIssue,
+						`repos/{owner}/{repo}/issues/${i.number}/sub_issues?per_page=100`
+					).map((s) => s.number)
+				: []),
+			i.number,
+		]),
 	openPullRequests: () =>
 		json(
 			z.array(

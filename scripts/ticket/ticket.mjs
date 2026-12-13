@@ -9,6 +9,7 @@ import * as z from 'zod'
 export const LEASE_HOURS = 4
 export const CLAIMED_LABEL = 'agent:claimed'
 export const READY_LABEL = 'ready-for-agent'
+const PRIORITY_LABELS = ['P0', 'P1', 'P2']
 const LEASE_MS = LEASE_HOURS * 60 * 60 * 1000
 const MARKER = /<!-- waft:claim (\{.*\}) -->/s
 
@@ -197,6 +198,20 @@ function readLeases(deps, openPrs) {
 		)
 }
 
+// Highest priority first, from an issue's own label or its parent's; no priority last.
+function byPriority(deps, issues) {
+	const ranked = PRIORITY_LABELS.flatMap((priority) =>
+		deps.github.prioritised(priority).map((number) => ({ number, priority }))
+	)
+	const rank = (i) => {
+		const at = ranked.findIndex((r) => r.number === i.number)
+		return at === -1 ? ranked.length : at
+	}
+	return issues
+		.map((i) => ({ ...i, priority: ranked[rank(i)]?.priority ?? null }))
+		.sort((a, b) => rank(a) - rank(b))
+}
+
 export function board(deps, map) {
 	const prs = deps.github.openPullRequests()
 	const states = readLeases(deps, new Set(prs.map((pr) => pr.url)))
@@ -206,6 +221,11 @@ export function board(deps, map) {
 		...live.map((l) => l.issue),
 		...prs.flatMap((pr) => linkedIssues(pr.body)),
 	])
+	const frontier = deps.github
+		.issues(READY_LABEL, map)
+		.filter(
+			(i) => i.assignees === 0 && i.openBlockers === 0 && !taken.has(i.number)
+		)
 	return {
 		live,
 		expired,
@@ -217,11 +237,8 @@ export function board(deps, map) {
 			modules: [...new Set(pr.files.map(moduleOf))],
 		})),
 		overlaps: overlaps([...live.map(leaseWork), ...prs.map(prWork)]),
-		frontier: deps.github
-			.issues(READY_LABEL, map)
-			.filter(
-				(i) => i.assignees === 0 && i.openBlockers === 0 && !taken.has(i.number)
-			),
+		// A map's sub-issues already come in the order to work them.
+		frontier: map === undefined ? byPriority(deps, frontier) : frontier,
 	}
 }
 
