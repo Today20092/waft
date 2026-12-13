@@ -47,11 +47,11 @@ struct Cli {
 enum Command {
     /// Send files and folders, and wait until the receiver has saved them
     ///
-    /// Example: peerdrop send ./report.pdf ./photos --to inbox.link
+    /// Example: peerdrop send ./report.pdf ./photos --to inbox.secret
     Send(SendArgs),
     /// Fetch what a link shares, into a folder
     ///
-    /// Example: peerdrop fetch --from album.link --into ./album
+    /// Example: peerdrop fetch --from album.secret --into ./album
     Fetch(FetchArgs),
     /// Ask the receiver whether a transfer arrived. Sends no files. Uses the
     /// link and the `--local` the transfer was started with

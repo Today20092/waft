@@ -297,6 +297,8 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
                 "kind": record.kind,
                 "created_ms": record.created_ms,
                 "outcome": record.outcome.as_deref().unwrap_or("unknown"),
+                "peer": Link::parse(&record.link).map(|l| l.peer).unwrap_or_default(),
+                "local": record.local,
             });
             match &record.into {
                 Some(into) => line["into"] = into.display().to_string().into(),
@@ -312,9 +314,15 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
                         .into();
                 }
             }
-            if record.outcome.is_none() {
+            let next = match record.outcome.as_deref() {
                 // Its process runs still, or died before it could say.
-                line["next"] = json!([reply::command(format!("peerdrop check {}", record.id))]);
+                None | Some("unconfirmed") => Some("check"),
+                Some("connection_lost" | "timeout" | "items_failed") => Some("retry"),
+                Some(_) => None,
+            };
+            if let Some(next) = next {
+                let next = reply::command(format!("peerdrop {next} {}", record.id));
+                line["next"] = json!([next]);
             }
             line
         })
