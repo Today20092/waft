@@ -338,13 +338,13 @@ After `accept`, the receiver MUST send `complete`, whatever happened to the item
 
 #### Item Results
 
-| `status`      | Meaning                                                                                             |
-| ------------- | --------------------------------------------------------------------------------------------------- |
-| `"saved"`     | The item has its final name at its destination. A file passed every check in §3.3 first, and its bytes were flushed to storage where the system can do that             |
-| `"received"`  | Every byte arrived and passed the checks, but the receiver cannot see the save (a browser download) |
-| `"skipped"`   | The receiver left the item out on purpose                                                           |
-| `"cancelled"` | A cancel stopped the item before it was saved                                                       |
-| `"failed"`    | The item was not saved. `reason` says why                                                           |
+| `status`      | Meaning                                                                                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"saved"`     | The item has its final name at its destination. A file passed every check in §3.3 first, and its bytes were flushed to storage where the system can do that |
+| `"received"`  | Every byte arrived and passed the checks, but the receiver cannot see the save (a browser download)                                                         |
+| `"skipped"`   | The receiver left the item out on purpose                                                                                                                   |
+| `"cancelled"` | A cancel stopped the item before it was saved                                                                                                               |
+| `"failed"`    | The item was not saved. `reason` says why                                                                                                                   |
 
 An inline `text` item is `"saved"` once the receiving app has stored it or shown it. Where it stores one is the app's choice.
 

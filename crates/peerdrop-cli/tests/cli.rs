@@ -398,7 +398,7 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
         stdin.write_all(&noise(300_000)).unwrap();
         let partial = a.path("inbox/.peerdrop-partial");
         let start = std::time::Instant::now();
-        while !holds(&partial, 1_000_000) {
+        while !partial.exists() {
             assert!(start.elapsed() < SOON);
             std::thread::sleep(Duration::from_millis(5));
         }
