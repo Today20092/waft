@@ -47,6 +47,7 @@ export type {
 } from './bindings'
 
 import type {
+	AppToken_Serialize,
 	Contact_Serialize,
 	CoreEvent_Serialize,
 	DeviceKind_Serialize,
@@ -56,6 +57,7 @@ import type {
 	Holding_Serialize,
 	Hotspot_Serialize,
 	NearbyDevice_Serialize,
+	NewAppToken_Serialize,
 	OutboxEntry_Serialize,
 	PairRequest_Serialize,
 	Permissions_Serialize,
@@ -71,6 +73,8 @@ import type {
 export type Contact = Contact_Serialize
 export type CoreEvent = CoreEvent_Serialize
 export type DeviceKind = DeviceKind_Serialize
+export type AppToken = AppToken_Serialize
+export type NewAppToken = NewAppToken_Serialize
 export type DropFolder = DropFolder_Serialize
 export type SharedDevice = SharedDevice_Serialize
 export type ExternalItems = ExternalItems_Serialize

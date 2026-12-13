@@ -7800,6 +7800,7 @@ dependencies = [
  "n0-watcher",
  "noq-proto",
  "noq-udp",
+ "peerdrop",
  "rcgen",
  "rustls",
  "serde",

@@ -12,6 +12,7 @@ use crate::nearby::is_localsend;
 use crate::outbox::{OutboxEntry, OutboxId, OutboxState};
 use crate::platform::{SendAction, Storage, load_json, lock, save_json};
 use crate::transfer::delivery::SentDelivery;
+use crate::transfer::is_peerdrop;
 use crate::transfer::retry::{Attempt, Claimed, Left};
 use crate::transfer::{
     Delivery, Direction, ItemSummary, Recipient, RecipientResult, RecipientState, Retries, Route,
@@ -149,8 +150,9 @@ impl HistoryEntry {
             let failed = (self.results.get(&key)).is_some_and(|r| match r.delivery {
                 Delivery::Failed | Delivery::Expired | Delivery::Removed => true,
                 Delivery::Partial => {
+                    // A PeerDrop app is offered it all, and skips what it has.
                     r.items.is_some_and(|i| i.unconfirmed == 0)
-                        && self.retries.left.contains_key(&key)
+                        && (is_peerdrop(to) || self.retries.left.contains_key(&key))
                 }
                 _ => false,
             });

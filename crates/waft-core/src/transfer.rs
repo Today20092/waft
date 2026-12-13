@@ -28,11 +28,12 @@ use tokio::sync::mpsc;
 use tokio::sync::{oneshot, watch};
 
 use crate::Inner;
+use crate::app_tokens::AppAccess;
 use crate::contacts::{Contact, ContactId};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::{History, now_ms};
-use crate::nearby::is_localsend;
+use crate::nearby::{is_localsend, peerdrop_device, peerdrop_id};
 use crate::net;
 use crate::outbox::OutboxId;
 use crate::platform::{Platform, lock, random_bytes};
@@ -52,6 +53,7 @@ mod status;
 pub(crate) mod target;
 pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 use carrier::iroh::{NOT_SAVED, RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED, not_saved};
+pub(crate) use carrier::peerdrop::{APP, Handler as PeerDrop};
 #[cfg(not(target_family = "wasm"))]
 use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
@@ -351,6 +353,9 @@ pub struct OfferSender {
     pub name: String,
     pub photo: Option<String>,
     pub known: bool,
+    /// What an app's token allows; its `name` is then the owner's word for it.
+    #[serde(default)]
+    pub app: Option<AppAccess>,
 }
 
 /// A receive would write over files that already exist; answer with
@@ -980,6 +985,10 @@ impl Transfers {
                     error: error.clone(),
                 }
             }
+            End::Tallied(error, items) => RecipientState::Partial {
+                items: *items,
+                error: error.clone(),
+            },
             End::Expired => RecipientState::Failed {
                 error: link_expired(),
             },
@@ -1221,7 +1230,7 @@ impl Inner {
             return Err(CoreError::invalid("nothing to send"));
         }
         self.peers_of(&to)?;
-        let content = Arc::new(self.import(&items).await?);
+        let content = Arc::new(self.content_for(&items, &to).await?);
         self.send_imported(content, items, to, IfUnreachable::Fail)
     }
 
@@ -1253,7 +1262,7 @@ impl Inner {
             None
         } else {
             self.peers_of(&now)?;
-            let mut content = self.import(&items).await?;
+            let mut content = self.content_for(&items, &now).await?;
             content.drop_folder = drop_folder.clone();
             content.delivery = delivery.clone();
             Some(content)
@@ -1341,7 +1350,11 @@ impl Inner {
         self.history.remember_sources(&id, items.clone());
         let delivery = SentDelivery {
             id: content.delivery.clone().unwrap_or_else(|| id.0.clone()),
-            root: content.root.to_string(),
+            root: if content.read() {
+                content.root.to_string()
+            } else {
+                String::new()
+            },
         };
         self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, &to);
@@ -1477,11 +1490,20 @@ impl Inner {
             Recipient::Nearby { device_id } if is_localsend(device_id) => {
                 (device_id.clone(), self.localsend_carrier(device_id)?)
             }
+            Recipient::Nearby { device_id } if peerdrop_id(device_id).is_some() => {
+                let peer = self.peerdrop_nearby(device_id)?;
+                (device_id.clone(), Carrier::PeerDrop(peer))
+            }
             Recipient::Nearby { device_id } => {
                 (device_id.clone(), Carrier::Iroh(net::parse_id(device_id)?))
             }
             // No device: a code reaches whoever types it.
             Recipient::Wormhole => ("wormhole".into(), wormhole_carrier()?),
+            Recipient::Request { link } if carrier::peerdrop::is_link(link) => {
+                let peer = carrier::peerdrop::push_link(link)?;
+                let id = peerdrop_device(&peer.id().to_string());
+                (id, Carrier::PeerDrop(peer))
+            }
             Recipient::Request { link } => {
                 let (peer, _) = parse_request(link)?;
                 (peer.to_string(), Carrier::Iroh(peer))
@@ -1506,7 +1528,7 @@ impl Inner {
 
     /// One Recipient's leg of a send, through whichever adapter reaches it.
     async fn deliver(
-        &self,
+        self: &Arc<Self>,
         id: &TransferId,
         content: &Content,
         recipient: Recipient,
@@ -1552,6 +1574,9 @@ impl Inner {
                             .await
                     }
                 }
+                Some((_, Carrier::PeerDrop(peer))) => {
+                    self.send_peerdrop(id, content, peer, cancel, report).await
+                }
                 #[cfg(not(target_family = "wasm"))]
                 Some((_, Carrier::LocalSend(peer))) => {
                     self.send_localsend(content, peer, cancel, report).await
@@ -1595,6 +1620,9 @@ impl Inner {
         let ticket = offer.ticket.trim();
         if ticket.is_empty() {
             return Err(CoreError::invalid("the link or code is empty"));
+        }
+        if carrier::peerdrop::is_link(ticket) {
+            return self.receive_peerdrop(ticket, sink).await;
         }
         #[cfg(not(target_family = "wasm"))]
         if let Some(code) = crate::wormhole::parse_code(ticket) {
@@ -1815,11 +1843,13 @@ impl Inner {
                 name: c.name.clone(),
                 photo: c.photo.clone(),
                 known: true,
+                app: None,
             }),
             None => offer.profile.map(|p| OfferSender {
                 name: p.name,
                 photo: p.photo,
                 known: false,
+                app: None,
             }),
         };
         Some(CheckedOffer {
@@ -2144,9 +2174,11 @@ impl Inner {
                 // No room, or a folder it can't write: trying again by itself
                 // would only copy it all once more.
                 End::Failed(CoreError::Storage { .. }) => Reply::failed(NOT_SAVED),
-                End::Failed(_) | End::Unreachable(_) | End::Declined | End::Queued(_) => {
-                    Reply::failed("failed")
-                }
+                End::Failed(_)
+                | End::Tallied(..)
+                | End::Unreachable(_)
+                | End::Declined
+                | End::Queued(_) => Reply::failed("failed"),
                 End::Cancelled | End::Expired => Reply::failed(stopped_by),
             };
             #[cfg(test)]
@@ -2361,6 +2393,7 @@ impl Inner {
                 name: d.name,
                 photo: d.photo,
                 known: false,
+                app: None,
             });
         let recipient = Recipient::Nearby { device_id: from };
         let folders = folder_names(files.iter().map(|(name, _)| name.as_str()));
@@ -2882,10 +2915,17 @@ fn outcome(ends: &[(Recipient, End)], stopped: bool) -> TransferOutcome {
     let served_link = ends
         .iter()
         .any(|(to, end)| *to == Recipient::Link && *end == End::Done);
-    let done = ends.iter().any(|(_, end)| *end == End::Done);
+    let done = ends.iter().any(|(_, end)| match end {
+        End::Done => true,
+        // Everything they took arrived; the rest they left out on purpose.
+        End::Tallied(_, items) => items.delivered + items.skipped == items.total,
+        _ => false,
+    });
     let cancelled = (ends.iter()).any(|(_, end)| match end {
         End::Cancelled => true,
-        End::Partial(CoreError::Cancelled, _) => stopped || !done,
+        End::Partial(CoreError::Cancelled, _) | End::Tallied(CoreError::Cancelled, _) => {
+            stopped || !done
+        }
         _ => false,
     });
     if served_link || (!cancelled && done) {
@@ -2894,9 +2934,10 @@ fn outcome(ends: &[(Recipient, End)], stopped: bool) -> TransferOutcome {
         TransferOutcome::Cancelled
     } else {
         let error = ends.iter().find_map(|(_, end)| match end {
-            End::Failed(error) | End::Partial(error, _) | End::Unreachable(error) => {
-                Some(error.clone())
-            }
+            End::Failed(error)
+            | End::Partial(error, _)
+            | End::Tallied(error, _)
+            | End::Unreachable(error) => Some(error.clone()),
             _ => None,
         });
         match error {
@@ -3204,7 +3245,15 @@ enum Consent<'a> {
     },
 }
 
-/// The device a Recipient names; `None` for a link or a Wormhole code.
+/// Whether PeerDrop reaches `to`: a device found nearby, or behind a link.
+pub(crate) fn is_peerdrop(to: &Recipient) -> bool {
+    match to {
+        Recipient::Nearby { device_id } => peerdrop_id(device_id).is_some(),
+        Recipient::Request { link } => carrier::peerdrop::is_link(link),
+        _ => false,
+    }
+}
+
 /// Writes a held send's receipt before its "done", when the holder reads one.
 async fn write_receipt(send: &mut SendStream, receipt: Option<&wire::Receipt>) {
     if let Some(receipt) = receipt {
@@ -3212,6 +3261,7 @@ async fn write_receipt(send: &mut SendStream, receipt: Option<&wire::Receipt>) {
     }
 }
 
+/// The device a Recipient names; `None` for a link or a Wormhole code.
 fn device_id(recipient: &Recipient) -> Option<&str> {
     match recipient {
         Recipient::Contact { id } => Some(&id.0),

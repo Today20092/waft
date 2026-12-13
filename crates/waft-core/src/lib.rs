@@ -4,6 +4,7 @@
 //! Modules: Transfer, Contacts, Nearby, Outbox, History, Settings. Seams:
 //! [`Platform`] and [`Storage`], with one adapter per platform.
 
+mod app_tokens;
 mod blobs;
 mod contacts;
 mod control;
@@ -42,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
+pub use app_tokens::{AppAccess, AppToken, AppTokenLink, NewAppToken};
 pub use contacts::{Contact, ContactId, ContactKind};
 pub use diagnostics::{Diagnostics, Method, RecentError};
 pub use drop_folder::{AcceptedDropFolder, DropFolder, DropFolderStatus, PendingDropFile};
@@ -117,6 +119,8 @@ pub(crate) struct Inner {
     faces: faces::FaceStore,
     pairing: pairing::Pairing,
     nearby: nearby::Nearby,
+    /// PeerDrop: the tokens given to apps, and the deliveries from them.
+    app_state: Arc<peerdrop::state::State>,
     #[cfg(not(target_family = "wasm"))]
     localsend: localsend::LocalSend,
     #[cfg(not(target_family = "wasm"))]
@@ -198,6 +202,7 @@ impl Core {
             transfers,
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
+            app_state: Arc::new(app_tokens::open(platform.data_dir())?),
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref(), platform.as_ref())?,
             #[cfg(not(target_family = "wasm"))]
@@ -253,9 +258,10 @@ impl Core {
                 dirs.iter().for_each(|dir| transfer::sweep_parts(dir, day))
             });
         }
-        inner
-            .node
-            .serve(control::Control::new(Arc::downgrade(&inner)));
+        inner.node.serve(
+            control::Control::new(Arc::downgrade(&inner)),
+            transfer::PeerDrop::new(Arc::downgrade(&inner)),
+        );
         // A headless holder has nobody to answer strangers (LocalSend, Nearby)
         // and no download folder for direct sends (issue #487).
         let settings = inner.settings.get();
@@ -290,7 +296,9 @@ impl Core {
         #[cfg(not(target_family = "wasm"))]
         n0_future::task::spawn(contacts::run_address_watch(weak.clone()));
         #[cfg(not(target_family = "wasm"))]
-        n0_future::task::spawn(nearby::run_discovery(weak));
+        n0_future::task::spawn(nearby::run_discovery(weak.clone(), true));
+        #[cfg(not(target_family = "wasm"))]
+        n0_future::task::spawn(nearby::run_discovery(weak, false));
         Ok(Self {
             inner,
             #[cfg(not(target_family = "wasm"))]
@@ -387,6 +395,23 @@ impl Core {
     /// Receives from a link or QR ticket, or a Magic Wormhole code.
     pub async fn receive(&self, offer: Offer, sink: ReceiveSink) -> Result<TransferId> {
         self.inner.receive(offer, sink).await
+    }
+
+    /// Lets an app that isn't Waft send to this device, or fetch one thing
+    /// from it, over PeerDrop. Its link holds the secret and is told only now.
+    pub async fn create_app_token(&self, new: NewAppToken) -> Result<AppTokenLink> {
+        self.inner.create_app_token(new).await
+    }
+
+    /// What apps were allowed, oldest first.
+    pub fn app_tokens(&self) -> Result<Vec<AppToken>> {
+        self.inner.app_tokens()
+    }
+
+    /// Takes a permission back: its link stops working, and so does a transfer
+    /// it started.
+    pub fn revoke_app_token(&self, id: &str) -> Result<()> {
+        self.inner.revoke_app_token(id)
     }
 
     /// Running Transfers and the most recent finished ones, oldest first.

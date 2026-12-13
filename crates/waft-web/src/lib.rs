@@ -12,8 +12,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use waft_core::{
     BoxFuture, ContactId, ContactKind, Core, CoreError, CoreEvent, DeviceKind, Discoverability,
-    FileSink, ItemData, ItemSource, Notification, Offer, OutboxId, PairRequestId, Platform,
-    ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId,
+    FileSink, ItemData, ItemSource, NewAppToken, Notification, Offer, OutboxId, PairRequestId,
+    Platform, ReceiveSink, Recipient, SendItem, SettingsPatch, Storage, TransferId,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -541,6 +541,12 @@ impl WaftCore {
                     core.turn_on_holding(&from_js::<ContactId>(arg("device"))?)
                         .await,
                 ),
+                "create_app_token" => settle(
+                    core.create_app_token(from_js::<NewAppToken>(arg("token"))?)
+                        .await,
+                ),
+                "list_app_tokens" => settle(core.app_tokens()),
+                "revoke_app_token" => settle(core.revoke_app_token(&from_js::<String>(arg("id"))?)),
                 "list_drop_folders" => settle(Ok(core.drop_folders())),
                 "add_drop_folder" => settle(core.add_drop_folder(
                     &from_js::<ContactId>(arg("contact"))?,

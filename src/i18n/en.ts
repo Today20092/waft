@@ -117,6 +117,8 @@ export const en = {
 		'Links stop working after 24 hours. Share a new link to send these files again.',
 	'sendScreen.someoneWithLink': 'Someone with the link',
 	'sendScreen.requester': 'Whoever sent the link',
+	'sendScreen.appIntro':
+		'This link sends files to an app that isn’t Waft. Pick what to send.',
 	'sendScreen.requestIntro':
 		'{name} asked you for files. Pick what to send and it goes straight to them. No account needed.',
 	'sendScreen.stop': 'Stop sharing',
@@ -190,6 +192,9 @@ export const en = {
 	'receiveScreen.arrive':
 		'Files from your contacts and nearby devices arrive on their own.',
 	'receiveScreen.receive': 'Receive',
+	'receiveScreen.sendThere': 'Choose files to send',
+	'receiveScreen.sendThereNote':
+		'This link takes files. It has none to give you.',
 	'receiveScreen.pasteTitle': 'Got a link or code?',
 	'receiveScreen.askTitle': 'Ask for files',
 	'receiveScreen.askBody':
@@ -708,6 +713,7 @@ export const en = {
 	'contacts.verify.match': 'Codes match',
 	'contacts.verify.codeHint': 'Check {name} sees the same code.',
 	'nearby.localSend': 'LocalSend',
+	'nearby.app': 'An app',
 	'pairing.verification.description': 'Waiting for {name} to accept.',
 	'pairing.verification.unavailable':
 		"Couldn't show a code. Ask {name} to accept if they trust it.",
@@ -789,6 +795,49 @@ export const en = {
 	'settingsScreen.themeLight': 'Light',
 	'settingsScreen.themeDark': 'Dark',
 	'settingsScreen.app': 'App',
+	// App access (ADR 0019)
+	'appAccess.title': 'App access',
+	'appAccess.hint': 'Let a script or another app send files here.',
+	'appAccess.intro':
+		'Let a script, an AI agent or another app send files here, or fetch something from you. Each one gets a link of its own that does only that.',
+	'appAccess.learn': 'How apps connect',
+	'appAccess.none': 'No app has access.',
+	'appAccess.allow': 'Allow an app',
+	'appAccess.which': 'Which app is it for?',
+	'appAccess.whichExample': 'Backup script',
+	'appAccess.whichMissing': 'Name the app, so you know it later.',
+	'appAccess.may': 'It may',
+	'appAccess.maySend': 'Send files here',
+	'appAccess.mayFetch': 'Fetch from here',
+	'appAccess.folder': 'Save to',
+	'appAccess.askFirst': 'Ask me each time',
+	'appAccess.askFirstHint': 'Off: its files are saved without asking.',
+	'appAccess.lasts': 'Works for',
+	'appAccess.lastsOnce': 'One time, within a day',
+	'appAccess.lastsMonth': '30 days',
+	'appAccess.lastsAlways': 'Until I remove it',
+	'appAccess.nothingPicked': 'Pick what it may fetch.',
+	'appAccess.pathMissing': 'Pick a file or folder first.',
+	'appAccess.pickFile': 'Choose a file',
+	'appAccess.pickFolder': 'Choose a folder',
+	'appAccess.makeLink': 'Make its link',
+	'appAccess.linkTitle': 'Give this link to the app',
+	'appAccess.linkBody':
+		'Copy it into {name} now. Waft won’t show it again; you can always make a new one.',
+	'appAccess.linkSecret':
+		'Treat it like a password: whoever has it can use this access.',
+	'appAccess.done': 'Done',
+	'appAccess.sendsTo': 'Sends to {folder}',
+	'appAccess.fetches': 'Fetches {path}',
+	'appAccess.asks': 'asks each time',
+	'appAccess.until': 'until {date}',
+	'appAccess.expired': 'expired',
+	'appAccess.usedUp': 'used',
+	'appAccess.remove': 'Remove',
+	'appAccess.removeLabel': 'Remove access for {name}',
+	'appAccess.removeTitle': 'Remove access for {name}?',
+	'appAccess.removeBody':
+		'Its link stops working, and so does a transfer it has running. Files it already sent stay.',
 	'holding.title': 'Hold sends',
 	'holding.myDevices': 'My devices',
 	'holding.myDevicesHint': 'Keep sends for your phone while it’s off',

@@ -15,6 +15,11 @@ import { type ReactNode, useRef, useState } from 'react'
 import { NavCounts } from '@/components/layouts/AppNav'
 import { ScreenShell } from '@/components/layouts/ScreenShell'
 import { TextMorph } from '@/components/motion/text-morph'
+import {
+	AllowAppForm,
+	AppAccessSettings,
+	AppLink,
+} from '@/components/sections/AppAccess'
 import { BrowserLinkNotes } from '@/components/sections/BrowserLinkNotes'
 import { CodeCompare } from '@/components/sections/CodeCompare'
 import { type Contact, ContactFace } from '@/components/sections/ContactFace'
@@ -528,6 +533,45 @@ const holdingClient = {
 	}),
 	patchSettings: async () => ({}),
 	dropHeld: async () => {},
+} as unknown as WaftClient
+/** Programs the owner let in (ADR 0019). */
+const appsClient = {
+	...holdingClient,
+	listAppTokens: async () => [
+		{
+			id: '1',
+			label: 'Backup script',
+			access: { kind: 'send', folder: 'D:\\Backups' },
+			ask: false,
+			createdAtMs: 0,
+			expiresAtMs: null,
+			maxUses: null,
+			uses: 0,
+		},
+		{
+			id: '2',
+			label: 'Photo frame in the living room',
+			access: {
+				kind: 'fetch',
+				path: 'C:\\Users\\Sam\\Pictures\\Holiday 2026',
+			},
+			ask: false,
+			createdAtMs: 0,
+			expiresAtMs: Date.UTC(2030, 5, 1),
+			maxUses: null,
+			uses: 0,
+		},
+		{
+			id: '3',
+			label: 'Research agent',
+			access: { kind: 'send', folder: null },
+			ask: true,
+			createdAtMs: 0,
+			expiresAtMs: Date.UTC(2030, 5, 1),
+			maxUses: 1,
+			uses: 1,
+		},
+	],
 } as unknown as WaftClient
 /** A desktop with linked devices where nothing holds yet (#570). */
 const idleHoldingClient = {
@@ -3445,6 +3489,81 @@ export const flows: Flow[] = [
 							<HoldSends />
 						</ScreenShell>
 					</CoreProvider>
+				),
+			},
+		],
+	},
+	{
+		id: 'app-access',
+		title: 'App access',
+		quote: 'Can my script put files here by itself?',
+		decisions: [
+			['Which app, what it may do, for how long.', '—', 'Make its link.'],
+			['Is this still needed?', '—', 'Remove.'],
+		],
+		counts: {
+			today: 'Not possible: only Waft, LocalSend and Wormhole.',
+			proposed: 'Settings → App access → Allow an app.',
+		},
+		gaps: [],
+		states: [
+			{
+				id: 'list',
+				label: 'What was allowed',
+				screen: (
+					<CoreProvider client={appsClient}>
+						<ScreenShell title="App access" back nav="settings">
+							<AppAccessSettings />
+						</ScreenShell>
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'allow',
+				label: 'Allow an app',
+				screen: (
+					<CoreProvider client={appsClient}>
+						<SheetPreview title="Allow an app" behind={sendIdle}>
+							<AllowAppForm id="allow" onAllow={() => {}} />
+							{P('Make its link')}
+						</SheetPreview>
+					</CoreProvider>
+				),
+			},
+			{
+				id: 'link',
+				label: 'Its link, shown once',
+				screen: (
+					<SheetPreview title="Give this link to the app" behind={sendIdle}>
+						<AppLink
+							name="Backup script"
+							link="peerdrop://v1/ae58ff8833241ac8?m=push#t=sample"
+						/>
+						{P('Done')}
+					</SheetPreview>
+				),
+			},
+			{
+				id: 'request',
+				label: 'An allowed app asks',
+				screen: (
+					<SheetPreview
+						title="Research agent wants to send you files"
+						behind={sendIdle}
+					>
+						<IncomingRequestDetails
+							request={{
+								sender: { name: 'Research agent' },
+								title: 'report.pdf + 2',
+								totalSize: 3_400_000,
+								savesTo: 'Downloads',
+							}}
+						/>
+						<div className="flex gap-2 *:flex-1 *:rounded-full">
+							{S('Decline')}
+							{P('Accept')}
+						</div>
+					</SheetPreview>
 				),
 			},
 		],

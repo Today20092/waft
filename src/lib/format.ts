@@ -3,6 +3,7 @@ import type { Stage } from '@/components/sections/RecipientProgress'
 import type {
 	Contact,
 	ItemSummary,
+	NearbyDevice,
 	Recipient,
 	Route,
 	TransferView,
@@ -268,6 +269,15 @@ export function requestLinkName(link: string): string | null {
 	} catch {
 		return null
 	}
+}
+
+/** What a device in Nearby runs when it isn't Waft. */
+export function nearbyAppName(
+	device: Pick<NearbyDevice, 'app' | 'appName'>
+): string | undefined {
+	if (device.app === 'localSend') return t('nearby.localSend')
+	if (device.app === 'peerDrop') return device.appName || t('nearby.app')
+	return undefined
 }
 
 /** The id a face is picked by on the Send screen, for a contact or Nearby recipient. */

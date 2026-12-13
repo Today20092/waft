@@ -12,7 +12,7 @@ import {
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { saveFolderName } from '@/lib/browser-save'
-import { folderLabel, itemsTitle, toFace } from '@/lib/format'
+import { folderLabel, itemsTitle, nearbyAppName, toFace } from '@/lib/format'
 import { IS_MOBILE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { IncomingRequestSheet } from './IncomingRequestSheet'
 import { PairRequestSheet } from './PairRequestSheet'
@@ -92,10 +92,12 @@ export function CorePrompts() {
 	const chosen = picked && picked.offer === offerId ? picked : undefined
 	// A Drop folder's files go where its own prompt says, not the sender's folder.
 	const senderDir = offer?.dropFolder ? undefined : from?.saveDir
+	const app = offer?.sender?.app
+	const appDir = app?.kind === 'send' ? app.folder : undefined
 	const savesTo = chosen
 		? folderLabel(chosen.path)
-		: senderDir
-			? folderLabel(senderDir)
+		: (senderDir ?? appDir)
+			? folderLabel(senderDir ?? appDir ?? '')
 			: IS_WEB
 				? (webFolder ?? t('receiveScreen.downloads'))
 				: normalFolder
@@ -137,12 +139,10 @@ export function CorePrompts() {
 											(near ? near.name : t('history.row.unknownDevice')),
 										photo: offer.sender?.photo ?? undefined,
 										seed: offer.from,
-										device:
-											near && near.app === 'localSend'
-												? t('nearby.localSend')
-												: undefined,
+										device: near ? nearbyAppName(near) : undefined,
 									},
-							unverified: !from,
+							// An app's token proved it is the one that was allowed in.
+							unverified: !from && !offer.sender?.app,
 							title: itemsTitle(offer.items),
 							totalSize: offer.items.reduce((sum, i) => sum + i.size, 0),
 							savesTo,

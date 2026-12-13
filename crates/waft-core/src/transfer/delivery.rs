@@ -214,6 +214,16 @@ impl Inner {
             Recipient::Contact { id } => self.contacts.get(id),
             _ => None,
         };
+        if let (Some(sent), Some((_, Carrier::PeerDrop(peer)))) = (&row.delivery, self.carrier(to)?)
+        {
+            let (check, result) = self.check_peerdrop(&sent.id, peer).await?;
+            if let Some(result) = result
+                && self.history.confirm(id, to, result, None).is_some()
+            {
+                self.transfers.results_changed(id);
+            }
+            return Ok(check);
+        }
         let too_old = (contact.as_ref()).is_some_and(|c| c.protocol < DELIVERY_PROTOCOL);
         let browser = contact.is_some_and(|c| c.device_kind == DeviceKind::Browser);
         let (Some(sent), Some((_, Carrier::Iroh(peer))), false) =
