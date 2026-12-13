@@ -19,6 +19,7 @@ function fakeGitHub(start) {
 	const comments = new Map()
 	const claimed = new Set()
 	const ready = []
+	const priorities = {}
 	const prs = []
 	const hooks = {}
 	const post = (issue, body) => {
@@ -61,6 +62,7 @@ function fakeGitHub(start) {
 						...i,
 						assignees: claimed.has(i.number) ? 1 : i.assignees,
 					})),
+		prioritised: (label) => priorities[label] ?? [],
 		openPullRequests: () => prs,
 	}
 	return {
@@ -68,6 +70,7 @@ function fakeGitHub(start) {
 		comments,
 		claimed,
 		ready,
+		priorities,
 		prs,
 		hooks,
 		advance: (ms) => {
@@ -177,6 +180,24 @@ describe('pnpm ticket', () => {
 		})
 		claim(gh.deps('a'), 5, ['docs'])
 		expect(board(gh.deps('a')).frontier.map((i) => i.number)).toEqual([1])
+	})
+
+	it('puts the highest priority first, but keeps the order of a map', () => {
+		const gh = fakeGitHub(new Date('2026-12-10T10:00:00Z'))
+		for (const number of [5, 4, 3, 2, 1])
+			gh.ready.push({ number, title: '', assignees: 0, openBlockers: 0 })
+		// #2 is P1 itself and a sub-issue of a P0 parent.
+		Object.assign(gh.priorities, { P0: [3, 2, 90], P1: [1, 2] })
+		const listed = (map) =>
+			board(gh.deps('a'), map).frontier.map((i) => [i.number, i.priority])
+		expect(listed()).toEqual([
+			[3, 'P0'],
+			[2, 'P0'],
+			[1, 'P1'],
+			[5, null],
+			[4, null],
+		])
+		expect(listed(90).map(([number]) => number)).toEqual([5, 4, 3, 2, 1])
 	})
 
 	it("warns when a claim's scope overlaps another claim or an open PR", () => {

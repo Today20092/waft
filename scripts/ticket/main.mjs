@@ -15,7 +15,7 @@ import {
 } from './ticket.mjs'
 
 const USAGE = `Usage: pnpm ticket <command> [--json]
-  next [--map <n>]                 ready, unclaimed tickets, active claims and open PRs
+  next [--map <n>]                 ready, unclaimed tickets by priority, active claims and open PRs
   status                           active and expired claims, overlaps, ready tickets
   claim <n> --scope <paths...>     claim a ticket for ${LEASE_HOURS} hours
   heartbeat <n>                    renew your claim
@@ -67,7 +67,9 @@ function printBoard(b, frontierFirst) {
 	const frontier = () =>
 		section(
 			'Ready tickets',
-			b.frontier.map((i) => `#${i.number}  ${i.title}`)
+			b.frontier.map(
+				(i) => `${i.priority ? `${i.priority}  ` : ''}#${i.number}  ${i.title}`
+			)
 		)
 	if (frontierFirst) frontier()
 	section('Active claims', b.live.map(leaseLine))
