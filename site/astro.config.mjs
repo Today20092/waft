@@ -44,6 +44,8 @@ export default defineConfig({
 			}),
 		},
 	},
+	// Code stays in the page's own colours, so it follows light and dark.
+	markdown: { syntaxHighlight: false },
 	// The web app under /receive is a separate build (scripts/assemble.mjs), so it isn't listed.
 	integrations: [sitemap()],
 	// Tailwind v4, reading the app's tokens from ../src/styles/tokens.css (see styles/global.css).
