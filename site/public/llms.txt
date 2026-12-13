@@ -15,6 +15,7 @@ Files go straight between devices, encrypted end to end, over the local network 
 ## Project
 
 - [Source code](https://github.com/Today20092/waft): the Rust core, the desktop and Android apps, and this website
+- [Connect an app, script or agent](https://github.com/Today20092/waft/blob/main/docs/protocol/README.md): how a program or AI agent exchanges files with Waft today, and the draft of PeerDrop, the open protocol planned for it
 - [Releases](https://github.com/Today20092/waft/releases): installers and release notes
 - [Ideas and fixes](https://usewaft.app/ideas): what people have asked for and where each one stands
 - [Feedback](https://usewaft.app/feedback): report a problem or ask for a feature

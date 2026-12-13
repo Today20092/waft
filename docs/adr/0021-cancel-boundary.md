@@ -24,4 +24,4 @@ Either side can cancel at any time, and the press can race the end of the save. 
 ## Consequences
 
 - Cancel can take a moment, and can end in "Delivered". The screens stay until the result is known.
-- PeerDrop v1 doesn't define a cancel during the save yet (`docs/protocol/peerdrop-v1.md`, section 7). This is the rule to carry over (#597).
+- PeerDrop v1 has the same rule (`docs/protocol/peerdrop-v1.md`, section 3.2).
