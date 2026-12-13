@@ -75,6 +75,9 @@ impl DeliveryKey {
 pub struct SentDelivery {
     pub(crate) id: String,
     pub(crate) root: String,
+    /// How many files it offers a PeerDrop app; 0 for other recipients.
+    #[serde(default)]
+    pub(crate) files: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -216,7 +219,7 @@ impl Inner {
         };
         if let (Some(sent), Some((_, Carrier::PeerDrop(peer)))) = (&row.delivery, self.carrier(to)?)
         {
-            let (check, result) = self.check_peerdrop(&sent.id, peer).await?;
+            let (check, result) = self.check_peerdrop(sent, peer).await?;
             if let Some(result) = result
                 && self.history.confirm(id, to, result, None).is_some()
             {

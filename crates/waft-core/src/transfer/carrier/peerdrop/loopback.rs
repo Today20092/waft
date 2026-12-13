@@ -8,8 +8,10 @@ use ::iroh::EndpointAddr;
 use peerdrop::link::{Link, Mode};
 use peerdrop::nearby::on_this_network;
 use peerdrop::token::Grant;
-use peerdrop::wire::{DeclineReason, Status};
-use peerdrop::{FetchOptions, Node, SendEnd, SendReport};
+use peerdrop::wire::{DeclineReason, FailReason, Status};
+use peerdrop::{
+    FetchOptions, Node, Outgoing, SendEnd, SendOptions, SendReport, from_reader, from_text,
+};
 
 use crate::tests_network::{Device, pair, quiet_for};
 use crate::*;
@@ -17,7 +19,7 @@ use crate::*;
 #[path = "../../../../../peerdrop/tests/common/mod.rs"]
 mod app;
 
-use app::{Receiver, fetch, files_in, node, noise, send};
+use app::{Receiver, dial, fetch, files_in, node, noise, send};
 
 fn to_link(link: &Link) -> Vec<Recipient> {
     vec![Recipient::Request {
@@ -222,7 +224,7 @@ async fn apps_on_the_network_are_listed_once_and_sent_to() {
     );
 
     everyone(&waft);
-    inner.discovered_app(addr(&app.node), Some("v=0 rev=1".into()));
+    inner.discovered_app(addr(&app.node), Some("v=1 rev=1".into()));
     waft.until(|core| listed(core, &app.node.id())).await;
     let nearby = waft.core.nearby();
     let found = nearby.iter().find(|d| d.id.contains(&app.node.id()));
@@ -236,7 +238,7 @@ async fn apps_on_the_network_are_listed_once_and_sent_to() {
     let other = Device::start("Bravo").await;
     everyone(&other);
     let there = other.core.inner.node.endpoint.addr();
-    inner.discovered_app(there.clone(), Some("v=0 rev=2".into()));
+    inner.discovered_app(there.clone(), Some("v=1 rev=2".into()));
     inner.discovered(there, Some("token".into()));
     let key = other.id().0;
     waft.until(|core| core.nearby().iter().any(|d| d.id == key))
@@ -564,6 +566,14 @@ async fn an_unconfirmed_send_to_an_app_is_settled_by_asking() {
     waft.core.inner.history.edit(&id, |row| {
         row.results.values_mut().for_each(|r| *r = unknown.clone());
     });
+    // An app leaves out the files it can't speak for: that settles nothing.
+    let offers = |files| {
+        (waft.core.inner.history).edit(&id, |row| row.delivery.as_mut().unwrap().files = files);
+    };
+    offers(2);
+    let check = waft.core.check_delivery(&id, &to[0]).await;
+    assert_eq!(check, Ok(DeliveryCheck::Unknown));
+    offers(1);
     let check = waft.core.check_delivery(&id, &to[0]).await;
     assert_eq!(check, Ok(DeliveryCheck::Settled));
     assert_eq!(result(&row(&waft, &id).await), Delivery::Delivered.into());
@@ -615,4 +625,128 @@ async fn an_app_that_stops_partway_leaves_what_arrived() {
     let saved = saved.iter().filter(|i| i.result.status == Status::Saved);
     assert_eq!(saved.count(), 1);
     assert!(!row.retries.to.is_empty(), "it can be tried again");
+}
+
+/// Sends `items` as they are, so a name Waft's own side would clean goes out.
+async fn send_items(app: &Node, link: &Link, items: Vec<Outgoing>) -> SendReport {
+    let session = dial(app, link).await;
+    let sending = session.send(items, link.token.as_ref(), SendOptions::default());
+    sending.await.unwrap()
+}
+
+fn bytes(name: &str, content: &'static [u8]) -> Outgoing {
+    from_reader(name, Box::pin(content)).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_question_shows_the_names_files_are_saved_under() {
+    let mut waft = Device::start("Alpha").await;
+    everyone(&waft);
+    let app = node(None).await;
+    let mut disguised = bytes("a.txt", b"one");
+    disguised.item.path = Some("photo\u{202e}gpj.exe".into());
+    let link = nearby_link(&waft);
+    // A text that takes a file's name must not stand in for that file.
+    let items = vec![
+        disguised,
+        bytes("message.txt", b"two"),
+        from_text("just words").unwrap(),
+    ];
+    let answer = async {
+        let offer = waft.offered().await;
+        waft.core.respond_to_offer(&offer.id, true).unwrap();
+        offer
+    };
+    let (report, offer) = tokio::join!(send_items(&app, &link, items), answer);
+    assert!(report.arrived(), "{report:?}");
+    let shown = |item: &ItemSummary| !item.name.contains('\u{202e}') && item.text.is_none();
+    assert!(offer.items.iter().all(shown), "{:?}", offer.items);
+    let saved = files_in(waft.downloads_dir());
+    assert!(saved.iter().all(|(name, _)| !name.contains('\u{202e}')));
+    let names = offer.items.iter().map(|i| &i.name);
+    for name in names {
+        assert!(saved.iter().any(|(n, _)| n == name), "{name}: {saved:?}");
+    }
+}
+
+/// A phone's folder can't say how full it is; the disk Waft is on can.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_phone_refuses_before_and_during_a_send() {
+    let waft = Device::start("Alpha").await;
+    let access = AppAccess::Send {
+        folder: Some("content://tree".into()),
+    };
+    let (_, link) = token_link(&waft, access, false).await;
+    let app = node(None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"four").unwrap();
+    let disk_has = |bytes| *waft.core.inner.transfers.free.lock().unwrap() = Some(bytes);
+    disk_has(3);
+    let report = push(&app, &link, &file, "d1").await;
+    assert_eq!(report.declined, Some(DeclineReason::StorageFull));
+    // Its length is only known once it is here.
+    let report = send_items(&app, &link, vec![bytes("b.txt", b"four")]).await;
+    assert_eq!(sent(&report), [SendEnd::Failed(FailReason::StorageFull)]);
+    disk_has(1 << 30);
+    let report = push(&app, &link, &file, "d1").await;
+    assert_eq!(sent(&report), [SendEnd::Saved]);
+    assert_eq!(
+        waft.core.inner.held_room(),
+        0,
+        "what was promised is free again"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_fetches_a_share_with_an_empty_folder() {
+    let mut waft = Device::start("Alpha").await;
+    let app = Receiver::start(false).await;
+    let token = app.token(Grant::Pull("share".into()), None);
+    let link = app.link(Mode::Pull, Some(&token)).await;
+    let folder = app.home().join("Photos");
+    std::fs::create_dir_all(folder.join("empty")).unwrap();
+    std::fs::write(folder.join("a.jpg"), b"one").unwrap();
+    app.host.share.lock().unwrap().push(folder);
+    let offer = Offer {
+        ticket: link.expose(),
+    };
+    let id = waft.core.receive(offer, ReceiveSink::Browser).await;
+    assert_eq!(
+        waft.finished(&id.unwrap()).await,
+        TransferOutcome::Completed
+    );
+    let files = waft.page_files();
+    assert_eq!(files.into_values().collect::<Vec<_>>(), [b"one".to_vec()]);
+}
+
+/// On a link good for one use: the second go is the same delivery.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_that_stopped_carries_on() {
+    let mut waft = Device::start("Alpha").await;
+    let app = Receiver::start(false).await;
+    let token = app.token(Grant::Pull("share".into()), Some(1));
+    let link = app.link(Mode::Pull, Some(&token)).await;
+    let file = app.home().join("big.bin");
+    let big = noise(80_000_000);
+    std::fs::write(&file, &big).unwrap();
+    app.host.share.lock().unwrap().push(file);
+    let offer = || Offer {
+        ticket: link.expose(),
+    };
+    let id = waft.core.receive(offer(), ReceiveSink::DownloadDir).await;
+    let id = id.unwrap();
+    let parts = waft.downloads_dir().to_path_buf();
+    waft.until(|_| !app::partials(&parts).is_empty()).await;
+    waft.core.cancel_transfer(&id).unwrap();
+    assert_ne!(waft.finished(&id).await, TransferOutcome::Completed);
+    let id = waft.core.receive(offer(), ReceiveSink::DownloadDir).await;
+    assert_eq!(
+        waft.finished(&id.unwrap()).await,
+        TransferOutcome::Completed
+    );
+    assert_eq!(
+        files_in(waft.downloads_dir()),
+        [("big.bin".to_owned(), big)]
+    );
 }

@@ -41,8 +41,8 @@ pub use serve::{Accepted, Host, Incoming, Server, is_nearby};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{Paths, from_paths, from_reader, from_text};
 
-/// The iroh binding's protocol name while the specification is a draft (§4.1).
-pub const ALPN: &[u8] = b"/peerdrop/0";
+/// The iroh binding's protocol name (§4.1).
+pub const ALPN: &[u8] = b"/peerdrop/1";
 
 /// Milliseconds since 1970.
 pub(crate) fn now_ms() -> u64 {

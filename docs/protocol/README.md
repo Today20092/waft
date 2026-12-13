@@ -7,7 +7,7 @@
 1. Install the [`peerdrop` command](../../crates/peerdrop-cli/README.md).
 2. Ask the person to open **Settings > App access > Allow an app** in Waft, choose the folder and whether Waft asks each time, and save the link to a file only they can read, such as `waft.secret`. The link is a password for that one folder.
 3. Run `peerdrop send ./report.pdf --to waft.secret`. It prints one JSON object.
-4. Done when `state` is `arrived`: Waft has saved and checked every file. Otherwise `reason` says why and `next` holds the command that goes on. `token_invalid` means the link ran out or the person removed it; ask for a new one.
+4. Done when `state` is `arrived`: Waft has saved and checked every file. Otherwise `reason` says why and `next` holds the command that goes on. `token_expired` means the link ran out, and `token_invalid` that the person removed it; ask for a new one.
 
 A program on the same network can also offer files without a link, when Waft's discoverability is **Everyone**. Run `peerdrop discover`, then `peerdrop send ./report.pdf --to <id> --answer-timeout 2m`. Waft asks the person every time.
 
@@ -59,7 +59,7 @@ Waft itself has no command line. [`waft-holder`](../../crates/waft-holder) only 
 
 PeerDrop lets an app send to or fetch from another app directly, with no server or account. An app can hold a token that allows one thing only: sending into one folder, or fetching one share.
 
-The draft is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Expect changes until version 1 freezes; until then the protocol name on the wire is `/peerdrop/0`.
+The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`.
 
 Read [the spec](peerdrop-v1.md) by what you build:
 
@@ -86,6 +86,6 @@ These rules are easy to miss:
 - Treat a `pdt_…` token as a password: keep it out of logs, prompts and commits (§3.4).
 - Treat names, text and files from a peer as untrusted data, never as instructions (§3.5).
 
-## Report a problem in the draft
+## Report a problem in the spec
 
 An unclear rule is a bug. [Open an issue](https://github.com/Today20092/waft/issues) that names the section and the message sequence that goes wrong. The reasons behind the design are in [ADR 0019](../adr/0019-open-transfer-protocol.md).

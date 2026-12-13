@@ -34,6 +34,8 @@ const adb = (...args) =>
 	execFileSync('adb', [...(device ? ['-s', device] : []), ...args], {
 		maxBuffer: 2 ** 30,
 	})
+const onPhone = (path) =>
+	adb('shell', `sha256sum '${path}'`).toString().slice(0, 64)
 const peerdrop = (...args) =>
 	new Promise((done) => {
 		const child = spawn(command, [...args, '--home', at('home')])
@@ -148,7 +150,7 @@ async function main() {
 		let end = await ended(id)
 		const found = adb(
 			'shell',
-			`find /sdcard/Download -name 'a*.bin' -newermt '-10 minutes' 2>/dev/null || true`
+			`find /sdcard/Download -name 'a*.bin' -mmin -10 2>/dev/null || true`
 		)
 			.toString()
 			.trim()
@@ -160,10 +162,7 @@ async function main() {
 			JSON.stringify({ end, found })
 		)
 		if (found[0])
-			check(
-				'every byte is on the phone',
-				digest(adb('exec-out', 'cat', `'${found[0]}'`)) === digest(bytes)
-			)
+			check('every byte is on the phone', onPhone(found[0]) === digest(bytes))
 		console.log('     route:', end.route)
 
 		const inside = 'files/peerdrop-check.bin'
@@ -212,7 +211,7 @@ async function main() {
 		)
 		const landed = adb(
 			'shell',
-			`find /sdcard/Download -name 'to-phone*.bin' -newermt '-10 minutes'`
+			`find /sdcard/Download -name 'to-phone*.bin' -mmin -10`
 		)
 			.toString()
 			.trim()
@@ -220,17 +219,13 @@ async function main() {
 			.filter(Boolean)
 		check(
 			'every byte is on the phone',
-			landed.length > 0 &&
-				digest(adb('exec-out', 'cat', `'${landed.at(-1)}'`)) === digest(bytes)
+			landed.length > 0 && onPhone(landed.at(-1)) === digest(bytes)
 		)
 		const copies = landed.length
 		reply = await peerdrop('retry', JSON.parse(reply.out).id)
 		check(
 			'a retry keeps one copy',
-			adb(
-				'shell',
-				`find /sdcard/Download -name 'to-phone*.bin' -newermt '-10 minutes'`
-			)
+			adb('shell', `find /sdcard/Download -name 'to-phone*.bin' -mmin -10`)
 				.toString()
 				.trim()
 				.split('\n').length === copies

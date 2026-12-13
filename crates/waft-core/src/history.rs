@@ -196,6 +196,7 @@ impl HistoryEntry {
         self.delivery.get_or_insert_with(|| SentDelivery {
             id: self.id.0.clone(),
             root: String::new(),
+            files: 0,
         });
     }
 
@@ -446,6 +447,16 @@ impl History {
 
     pub(crate) fn remember_delivery(&self, id: &TransferId, delivery: SentDelivery) {
         lock(&self.details).entry(id.clone()).or_default().delivery = Some(delivery);
+    }
+
+    /// A PeerDrop app is offered `files` files. A retry may offer fewer.
+    pub(crate) fn remember_files(&self, id: &TransferId, files: usize) {
+        if let Some(sent) = lock(&self.details)
+            .get_mut(id)
+            .and_then(|d| d.delivery.as_mut())
+        {
+            sent.files = sent.files.max(files);
+        }
     }
 
     /// The delivery a running send is an attempt at.
@@ -1201,6 +1212,7 @@ mod tests {
         let delivery = SentDelivery {
             id: delivery.into(),
             root: "r".into(),
+            files: 0,
         };
         h.remember_delivery(&TransferId(id.into()), delivery);
         for (who, state) in ends {

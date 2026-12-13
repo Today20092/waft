@@ -577,6 +577,8 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
             let options = FetchOptions {
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
+                // The record above remembers it.
+                carry_on: false,
                 cancel: canceller.token(),
                 events: Events::new(progress(trying.progress, peer.kept.clone())),
             };

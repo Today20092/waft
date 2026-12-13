@@ -179,7 +179,8 @@ The far end is the `peerdrop` command, or the Python implementation written from
 | Internet, n0's relay         | Chromium | `e2e/peerdrop.spec.ts`: 2 MB each way                                                                                                                        | pass, about 40 KB/s |
 | Relay on the same PC         | Chromium | the same test with 300 MB: to a program in 40 s, from one in 36 s; the core held 22 MB and 5 MB of memory                                                    | pass, about 8 MB/s  |
 | Two computers on one network | any      | needs a second computer                                                                                                                                      | **not run**         |
-| Local network and internet   | Android  | needs a phone                                                                                                                                                | **not run**         |
+| Emulator on the same PC      | Android  | `node scripts/peerdrop-android-check.mjs`: 100 MB each way by link, App access, one copy on a second try, removing access. Nearby needs a phone              | pass (7 of 7)       |
+| Local network and internet   | Android  | needs a phone: the same script, with the phone attached                                                                                                      | **not run**         |
 | Local network and internet   | iOS      | needs an iPhone                                                                                                                                              | **not run**         |
 
 ## Findings

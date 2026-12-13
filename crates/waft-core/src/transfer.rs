@@ -1357,6 +1357,7 @@ impl Inner {
             } else {
                 String::new()
             },
+            files: 0,
         };
         self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, &to);
@@ -2292,6 +2293,7 @@ impl Inner {
         let delivery = SentDelivery {
             id: delivery,
             root: String::new(),
+            files: 0,
         };
         self.history.remember_delivery(&id, delivery);
         self.remember_peer_name(&id, std::slice::from_ref(&to));
@@ -2822,7 +2824,7 @@ impl Inner {
 
     /// As [`Inner::check_room`], for a receive streamed straight into the
     /// folder. The store's disk stands in for a folder whose space is unknown.
-    fn check_room_streamed(&self, sink: &ReceiveSink, needed: u64) -> Result<Room> {
+    pub(crate) fn check_room_streamed(&self, sink: &ReceiveSink, needed: u64) -> Result<Room> {
         let (store, folder) = self.disks(sink);
         let disk = folder.or(store).map(|disk| (disk, needed));
         reserve(&self.transfers.reserved, disk, None)

@@ -26,7 +26,7 @@
 
 **PeerDrop app**: a program that speaks PeerDrop, Waft's open protocol (ADR 0019, `docs/protocol/`). It is never paired. Without an app token it can only offer, from the local network, and always asks. In code: `NearbyApp::PeerDrop`.
 
-**App token**: what lets one program do one thing: send into one folder here. The owner makes it under Settings > App access and can remove it, which also stops what it is running. The program holds it as a link. In code: `AppToken`, `app_tokens.rs`.
+**App token**: what lets one program do one thing: send into one folder here, or fetch one file or folder. The owner makes it under Settings > App access and can remove it, which also stops what it is running. The program holds it as a link. In code: `AppToken`, `app_tokens.rs`.
 
 **Discoverability**: who sees this device in Nearby: `everyone`, `contactsOnly`, or `off`. With `contactsOnly` and `off` the device still listens, so Contacts resolve it on the LAN. LocalSend devices see this device, and can send to it, only with `everyone`.
 

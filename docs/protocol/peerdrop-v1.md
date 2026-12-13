@@ -1,7 +1,7 @@
-# PeerDrop v1 — Open Peer-to-Peer File Transfer Protocol (Draft)
+# PeerDrop v1 — Open Peer-to-Peer File Transfer Protocol
 
-- **Status:** Draft (`0.1-draft`)
-- **Wire ALPN (iroh binding):** `/peerdrop/0` during prototyping; `/peerdrop/1` on v1 freeze
+- **Status:** Version 1, frozen on 2026-12-13 (§7)
+- **Wire ALPN (iroh binding):** `/peerdrop/1`
 - **Licence:** This specification and its conformance fixtures are dedicated to the public domain under **CC0-1.0**, and are also dual-licensed under **MIT OR Apache-2.0** at your option. Anyone may freely implement, extend, embed, or republish this specification in open-source or commercial software without restriction or attribution.
 
 ---
@@ -54,21 +54,19 @@ A peer that only sends implements the sender's side of each row, and a peer that
 
 Each optional feature has a capability string. A peer advertises in `capabilities` only what it implements, and the other peer uses a feature only after seeing its string. Either peer lists all that it implements, whichever role it has on this connection. A `challenge` belongs to the acceptor's `hello` alone.
 
-| Capability     | Adds                                                                            | If the other peer does not advertise it                                                         |
-| -------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `"resume"`     | The file sender can continue a file from `offset > 0`                           | The receiver requests every file from `offset = 0`                                              |
-| `"fetch"`      | The acceptor answers `fetch` (pull)                                             | The initiator does not send `fetch`. It tells the user that the share cannot be opened          |
-| `"token"`      | The acceptor checks capability tokens (§3.4)                                    | The initiator omits `auth`. The acceptor's policy for unknown peers applies (§3.5)              |
-| `"delivery"`   | The receiver remembers how deliveries ended and answers `delivery_check` (§3.7) | The sender does not send `delivery_check`. It warns that sending again may make a second copy   |
-| `"text"`       | The receiver takes inline `text` items                                          | The sender MAY still offer one. The receiver leaves it out of `accept`, so it counts as skipped |
-| `"pake-pair"`  | Pairing (§5.1)                                                                  | Pairing is not offered                                                                          |
-| `"short-code"` | Short codes (§5.2)                                                              | The user needs a URI or QR code                                                                 |
+| Capability   | Adds                                                                            | If the other peer does not advertise it                                                         |
+| ------------ | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `"resume"`   | The file sender can continue a file from `offset > 0`                           | The receiver requests every file from `offset = 0`                                              |
+| `"fetch"`    | The acceptor answers `fetch` (pull)                                             | The initiator does not send `fetch`. It tells the user that the share cannot be opened          |
+| `"token"`    | The acceptor checks capability tokens (§3.4)                                    | The initiator omits `auth`. The acceptor's policy for unknown peers applies (§3.5)              |
+| `"delivery"` | The receiver remembers how deliveries ended and answers `delivery_check` (§3.7) | The sender does not send `delivery_check`. It warns that sending again may make a second copy   |
+| `"text"`     | The receiver takes inline `text` items                                          | The sender MAY still offer one. The receiver leaves it out of `accept`, so it counts as skipped |
 
 LAN discovery (`probe` and the binding's advertisement) is also optional. A peer without it is reached through a URI.
 
 ### 2.3 Version and Capability Negotiation
 
-- **Version:** The transport binding selects the major version before any message is sent (in the iroh binding, the ALPN). `protocol` repeats it: `1` for this version, `0` while this document is a draft. The examples below show the final `1`; until the freeze, send `0`. A peer that receives any other value MUST answer `decline` with `"unsupported"`, or close the connection if the message has no `decline` reply.
+- **Version:** The transport binding selects the major version before any message is sent (in the iroh binding, the ALPN). `protocol` repeats it: `1` for this version. A peer that receives any other value MUST answer `decline` with `"unsupported"`, or close the connection if the message has no `decline` reply.
 - **With a greeting:** The initiator sends `hello` first and waits for the acceptor's `hello`. The two `capabilities` lists then apply until the connection closes. An acceptor closes the connection on a `fetch` or `delivery_check` that comes before any `hello`. An `offer` with `auth` before `hello` is `"token_invalid"` (§3.4).
 - **Without a greeting:** An initiator MAY send `offer` as its first message to save a round trip. Only the baseline then applies, with one exception: the `text` rule in §2.2. The initiator MUST NOT send `auth` or `fetch`, and the receiver MUST NOT request `offset > 0`.
 - **A feature that was not negotiated:** A peer MUST NOT send a message type or field that belongs to a capability the other peer has not advertised. A peer that receives an unknown message type MUST close the connection.
@@ -104,12 +102,12 @@ Every message on the control stream is framed as:
 
 **Mandatory limits and forward compatibility:**
 
-- `MAX_CONTROL_MESSAGE`: **65,536 bytes** (64 KiB) for every message without a list of items. `offer`, `accept`, `complete` and `delivery_status` MAY be up to **2,097,152 bytes** (2 MiB), because 10,000 items do not fit in less. Items with long paths can pass that limit sooner: the sender MUST then split them over several deliveries. A peer allows the larger size only while it waits for one of these messages. Receivers MUST reject frames exceeding the limit before allocating the full buffer (e.g. read in 16 KiB steps).
+- `MAX_CONTROL_MESSAGE`: **65,536 bytes** (64 KiB) for every message without a list of items. `offer`, `accept`, `complete` and `delivery_status` MAY be up to **2,097,152 bytes** (2 MiB), because 10,000 items do not fit in less. Items with long paths can pass that limit sooner: the sender MUST then split them over several deliveries, or refuse to send them. A peer allows the larger size only while it waits for one of these messages. Receivers MUST reject frames exceeding the limit before allocating the full buffer (e.g. read in 16 KiB steps).
 - **Timeouts:** Initiator MUST send the first control message promptly after opening the stream (recommended: 15–30 s). Waiting for human accept/decline uses a longer prompt timeout (recommended: 5 minutes).
 - **Unknown fields:** Parsers MUST ignore unrecognized JSON object fields.
 - **Integers:** Every integer in a control message MUST be from `0` to `9,007,199,254,740,991` (2^53 - 1), so that every JSON parser reads it exactly. The binary data-stream header (§3.3) keeps the full `u64` range.
 - **Ids:** `transfer_id`, `delivery_id`, an item's `id` and a share's ids are 1 to 64 ASCII letters, digits, `-` or `_`.
-- **Malformed messages:** A frame over the limit, a payload that is not valid JSON, a missing required field, an unknown `type`, an id or integer outside its rule, an empty `items`, more than 10,000 items, two items with one `id`, or a `text` over 64 KiB: the receiver MUST close the connection. The same goes for an `accept` that names an item twice or one that was not offered, that has an `offset` over the item's `size`, or an `offset` above `0` without `prefix_blake3`. `items` MAY be empty in one place: a `delivery_status` that remembers no result. It sends no `decline`, because it cannot trust what it read. Two things are not malformed: a path that breaks §3.5, where only that item is left out, and an `auth` whose `token_id` or `mac` has the wrong form, which is `"token_invalid"`.
+- **Malformed messages:** A frame over the limit, a payload that is not valid JSON, a missing required field, an unknown `type`, an id or integer outside its rule, an empty `items` (an `accept` of nothing is a `decline`), more than 10,000 items, two items with one `id`, or a `text` over 64 KiB: the receiver MUST close the connection. The same goes for an `accept` that names an item twice or one that was not offered, that has an `offset` over the item's `size`, or an `offset` above `0` without `prefix_blake3`. `items` MAY be empty in one place: a `delivery_status` that remembers no result. It sends no `decline`, because it cannot trust what it read. Two things are not malformed: a path that breaks §3.5, where only that item is left out, and an `auth` whose `token_id` or `mac` has the wrong form, which is `"token_invalid"`.
 - **Order on a control stream:** One control stream carries at most one accepted transfer. After a `decline` the initiator MAY send another `hello`, `offer`, `fetch` or `delivery_check` on the same stream. After an accepted transfer ends, a new one needs a new connection.
 - **Ending the control stream:** An initiator MUST keep its sending side open until it has the last answer it waits for: the `complete` of an offer, or the end of a fetch. A peer that finds the stream ended during a transfer treats the connection as lost.
 - **Who closes:** The file sender closes the connection once it has `complete`, with the transport's code `0`. No close code carries a meaning: the messages say it all.
@@ -135,15 +133,7 @@ If discoverable, the receiver responds and closes the stream:
 	"app": "Waft",
 	"device_name": "Alex's Laptop",
 	"device_kind": "desktop",
-	"capabilities": [
-		"text",
-		"resume",
-		"fetch",
-		"token",
-		"delivery",
-		"pake-pair",
-		"short-code"
-	]
+	"capabilities": ["text", "resume", "fetch", "token", "delivery"]
 }
 ```
 
@@ -308,7 +298,7 @@ Used when the **receiver** initiates the connection — such as opening a share 
 
 While data streams are active, the control stream stays open:
 
-- **Advisory progress** (receiver → sender, optional, rate-limited e.g. ≤ 4 Hz):
+- **Advisory progress** (receiver → sender, optional, rate-limited e.g. ≤ 4 Hz). It is part of the baseline and has no capability: a receiver need never send it, and every sender MUST accept it and MAY ignore it:
 
   ```json
   { "type": "progress", "transfer_id": "...", "bytes_done": 12582912 }
@@ -613,10 +603,7 @@ The **iroh v1 binding** is the primary transport binding for PeerDrop (used by W
 ### 4.1 Transport Mapping
 
 - **Peer identity (`peer_id`):** The `iroh::EndpointId` (32-byte Ed25519 public key) as 64 lowercase hex characters, in links, proofs and everywhere else but the mDNS label (§4.2).
-- **ALPN:**
-  - Prototyping / draft implementations: `b"/peerdrop/0"`
-  - Frozen v1.0 release: `b"/peerdrop/1"`
-  - Breaking wire revisions bump the integer suffix (`b"/peerdrop/2"`).
+- **ALPN:** `b"/peerdrop/1"`. A breaking change raises the number (`b"/peerdrop/2"`).
 - **Streams:**
   - Initiator opens one QUIC bidirectional stream (`conn.open_bi()`) for the Layer 1 control stream.
   - File sender opens QUIC unidirectional streams (`conn.open_uni()`) for Layer 1 data streams on the **same QUIC connection** — regardless of whether the transfer started via `offer` (push) or `fetch` (pull).
@@ -631,7 +618,7 @@ Full peers operating in discoverable LAN mode advertise and browse using DNS-SD 
 - **Service type:** `_peerdrop._udp.local.`
 - **Instance label:** The iroh `EndpointId`, in the spelling `iroh-mdns-address-lookup` uses: RFC 4648 base32, lowercase, no padding (52 characters). The `A`/`AAAA` and `SRV` records give its addresses and port. A peer that has a local address among them SHOULD be dialled only at those, so that it sees a local path at once (§3.5).
 - **TXT records (minimal, privacy-preserving):**
-  - `user-data=v=<version> rev=<token>` — one record, its two parts split by a space. `v` is the PeerDrop major version (`0` during draft). `rev` is an opaque token of at most 8 characters that changes whenever the device's display name or capabilities change, which lets browsers skip a `probe`. Readers MUST ignore parts they do not know.
+  - `user-data=v=<version> rev=<token>` — one record, its two parts split by a space. `v` is the PeerDrop major version, `1`. `rev` is an opaque token of at most 8 characters that changes whenever the device's display name or capabilities change, which lets browsers skip a `probe`. Readers MUST ignore parts they do not know.
   - `relay=<url>` (optional) — the relay the peer is reachable at
 - **No PII in multicast:** Display names, user names, and photos MUST NOT be placed in cleartext mDNS TXT records. Peers fetch display metadata over an encrypted QUIC `probe` only when the target allows discovery.
 - **Deduplication with app-specific protocols:** An app that also speaks its own protocol (such as Waft's `waft/control/1`) MAY advertise both services using the same `EndpointId`; peers that speak the app-specific protocol deduplicate by `EndpointId` and upgrade automatically.
@@ -644,7 +631,7 @@ PeerDrop defines a compact, serverless URI suitable for copy-paste and QR codes:
 peerdrop://v1/<endpoint_id>?m=<push|pull>&r=<relay_url>&a=<ip:port>#<token>
 ```
 
-- `v1` (`v0` during draft): Binding version.
+- `v1`: Binding version. A reader refuses a link with any other.
 - `<endpoint_id>`: Target peer's iroh `EndpointId`.
 - `m` (mode): `"push"` (default — caller connects and sends `offer`) or `"pull"` (caller connects and sends `fetch`).
 - `r` (optional, repeatable): Percent-encoded iroh relay URL hint.
@@ -673,9 +660,9 @@ _(Peers must still share a Layer 2 transport — or connect through a dual-trans
 
 ---
 
-## 5. Optional v1 Extensions
+## 5. Reserved for Later (informative)
 
-Send-only and pull-only clients do NOT need to implement extensions. Full peers advertise support in `hello.capabilities` / `profile.capabilities`.
+This section is not part of version 1. Nothing implements it, and it leaves out what two implementers would need to agree on. It records the plan and keeps two capability names, `"pake-pair"` and `"short-code"`: a version 1 peer MUST NOT advertise them, and ignores them as it does any capability it does not know.
 
 ### 5.1 Interactive PAKE Pairing (`"pake-pair"`)
 
@@ -699,9 +686,9 @@ Allows two peers across the internet to connect using a short human-readable cod
 
 ---
 
-## 6. Conformance Test Vectors & Implementation Plan
+## 6. Conformance Test Vectors
 
-Before freezing `/peerdrop/1`, the standalone protocol kit (incubated in this repo first and structured to graduate to its own neutral repository) will ship deterministic golden fixtures and cross-implementation conformance tests covering:
+The [fixtures](fixtures) and [scenarios](conformance.md) cover:
 
 1. **Control framing:** Exact byte encodings of `probe`, `profile`, `hello`, `offer` (file + dir + inline text), `accept` (selective + resume offset), `decline`, `fetch`, `cancel`, `complete`, `delivery_check` and `delivery_status`, plus ignored unknown fields and the fallbacks for an unknown `status` and `reason`.
 2. **Data streams and resume:** Exact `"PDD1"` headers and trailers for fresh, resumed and unknown-length (`u64::MAX`) streams, with known BLAKE3 digests. A partial file larger than 128 KiB with one damaged byte in the middle restarts from `0`. A wrong trailer never produces a saved file. A non-zero `flags` byte is rejected.
@@ -717,10 +704,10 @@ Before freezing `/peerdrop/1`, the standalone protocol kit (incubated in this re
 
 ---
 
-## 7. Before v1 Freezes
+## 7. Version 1 and Later
 
-The Rust reference (`crates/peerdrop`) builds every rule here. Implementers should still expect changes until these are done:
+Version 1 was frozen on 2026-12-13, once the fixtures of §6 passed, Waft sent and received over this protocol, and a second implementation, in another language and written from this document alone, exchanged files with Waft.
 
-- The fixtures in §6 pass.
-- Waft sends and receives over this protocol.
-- A second implementation, in another language and written from this document alone, exchanges files with Waft.
+- **What may change:** wording, when it was unclear, with a fixture for each rule it settles. New fields, capabilities, reasons and item kinds, which a version 1 peer ignores or answers as §2.3, §3.1 and §3.2 say.
+- **What may not:** anything that makes two version 1 peers fail together. That is version 2, with its own ALPN. A peer can speak both by accepting both ALPNs.
+- **Programs built on the draft:** the draft used `/peerdrop/0`, `"protocol": 0`, `v=0` in the mDNS record and `peerdrop://v0/` links. No release of Waft spoke it. Version 1 peers do not: the connection is refused when it opens, and a draft link is refused as one of another version. Nothing is sent in either case. Update the program and make new links. The messages are the same but for that number, the `accept` of nothing that now closes the connection, and the rule that every sender accepts `progress`.

@@ -165,7 +165,7 @@ def test_bad_streams(tmp_path):
                 {"id": "t", "kind": "text", "text": "hello"},
             ]  # fmt: skip
             await control.send({
-                "type": "offer", "protocol": 0, "transfer_id": "t1", "items": items,
+                "type": "offer", "protocol": 1, "transfer_id": "t1", "items": items,
                 **p.b._auth(link, hello, "offer"),
             })  # fmt: skip
             accept = await control.receive(10)
@@ -206,7 +206,7 @@ def test_broken_protocol(tmp_path):
         async with Pair(tmp_path) as p:
             link = p.a.issue("push", tmp_path / "in")
             conn, control = await p.b._dial(link)
-            offer = {"type": "offer", "protocol": 0, "transfer_id": "t1",
+            offer = {"type": "offer", "protocol": 1, "transfer_id": "t1",
                      "items": [{"id": "1", "kind": "dir", "path": "../no"}]}  # fmt: skip
             auth = p.b._auth(link, await p.b._hello(control), "offer")
             for reason in ("unsupported", "token_invalid"):

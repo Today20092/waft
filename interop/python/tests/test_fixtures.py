@@ -69,12 +69,12 @@ LONG = {
         {"type": "accept", "transfer_id": "t", "items": [{"id": "1"}]},
         {"type": "complete", "transfer_id": "t", "items": [{"id": "1", "status": "saved"}]},
         {"type": "delivery_status", "delivery_id": "d", "state": "unknown"},
-        {"type": "offer", "protocol": 0, "transfer_id": "t",
+        {"type": "offer", "protocol": 1, "transfer_id": "t",
          "items": [{"id": "1", "kind": "dir", "path": "a"}]},
     ),
     "every other message": (
         {"type": "probe"}, {"type": "cancel", "transfer_id": "t"},
-        {"type": "hello", "protocol": 0, "capabilities": []},
+        {"type": "hello", "protocol": 1, "capabilities": []},
     ),
 }  # fmt: skip
 
@@ -91,7 +91,7 @@ def test_control_limits(case):
 
 def test_largest_text():
     def offer(n):
-        return rules.encode({"type": "offer", "protocol": 0, "transfer_id": "t",
+        return rules.encode({"type": "offer", "protocol": 1, "transfer_id": "t",
                              "items": [{"id": "1", "kind": "text", "text": "x" * n}]})  # fmt: skip
 
     read_frame(offer(CONTROL["largest_text"]))

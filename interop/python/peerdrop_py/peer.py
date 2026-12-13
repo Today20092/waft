@@ -322,7 +322,7 @@ class Peer:
                 named = {k: v for k, v in message.items() if k == "transfer_id"}
                 await control.send({"type": "decline", **named, "reason": "unsupported"})
             elif kind == "probe":
-                profile = {"type": "profile", "protocol": 0, "capabilities": CAPS, **about}
+                profile = {"type": "profile", "protocol": 1, "capabilities": CAPS, **about}
                 refused = {"type": "refused", "reason": "not_discoverable"}
                 await control.send(profile if self.inbox else refused)
                 return await self._linger(conn, control)

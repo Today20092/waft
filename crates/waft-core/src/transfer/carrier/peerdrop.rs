@@ -32,11 +32,11 @@ use crate::nearby::peerdrop_id;
 use crate::platform::{DeviceKind, FileSink, ItemData, lock};
 use crate::settings::Discoverability;
 use crate::transfer::content::SourceFile;
-use crate::transfer::delivery::DeliveryCheck;
+use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
 use crate::transfer::target::Target;
 use crate::transfer::{
     CONNECT_TIMEOUT, Consent, Content, Direction, ItemSource, ItemSummary, ItemTally, OfferSender,
-    Receive, ReceiveSink, Recipient, RecipientResult, Route, TransferChange, TransferId,
+    Receive, ReceiveSink, Recipient, RecipientResult, Room, TransferChange, TransferId,
     TransferOutcome, UNWRITTEN, cut_short, item_of_each, link_expired, numbered, stopped_short,
     top_level,
 };
@@ -147,6 +147,7 @@ impl Inner {
             Ok::<_, End>((files, self.peerdrop_session(&peer).await?))
         };
         let (files, (session, conn)) = until_cancelled(cancel.clone(), opened).await?;
+        self.history.remember_files(id, files.len());
         let items = item_of_each(files.iter().map(|f| f.name.as_str()));
         report.report(Step::Waiting);
         let canceller = Canceller::default();
@@ -216,14 +217,14 @@ impl Inner {
         files.into_iter().map(one).collect()
     }
 
-    /// Asks a PeerDrop app how the delivery `id` ended there.
+    /// Asks a PeerDrop app how the delivery `sent` ended there.
     pub(in crate::transfer) async fn check_peerdrop(
         &self,
-        id: &str,
+        sent: &SentDelivery,
         peer: Peer,
     ) -> Result<(DeliveryCheck, Option<RecipientResult>)> {
         let (mut session, _conn) = self.peerdrop_session(&peer).await?;
-        let answer = session.check(id).await;
+        let answer = session.check(&sent.id).await;
         session.close();
         let results = match answer {
             Ok(peerdrop::Answer::Ended(results)) => results,
@@ -236,7 +237,9 @@ impl Inner {
         };
         // shortcut: only a delivery that arrived whole is settled. Its ids are
         // of files, and a History row has only items; ask the person otherwise.
-        if results.is_empty() || !results.iter().all(ItemResult::arrived) {
+        // An app leaves out the files it can't speak for (§3.7).
+        let all = sent.files > 0 && results.len() >= sent.files;
+        if !all || !results.iter().all(ItemResult::arrived) {
             return Ok((DeliveryCheck::Unknown, None));
         }
         let saved = results.iter().all(|r| r.status == Status::Saved);
@@ -406,6 +409,10 @@ fn error(error: peerdrop::Error) -> CoreError {
         peerdrop::Error::Cancelled => CoreError::Cancelled,
         peerdrop::Error::State(e) => CoreError::storage(e),
         peerdrop::Error::Invalid(reason) => CoreError::invalid(reason),
+        peerdrop::Error::DeliveryGone => CoreError::invalid(
+            "what this link shares has changed since it was cut off. \
+             Receive it again to start over: files you have already may come twice",
+        ),
         e => CoreError::network(e),
     }
 }
@@ -544,11 +551,19 @@ struct Offered {
     size: u64,
 }
 
+/// Where `item` goes, as a person may read it: the name it is saved under, so
+/// no hidden character can disguise what it is.
+fn shown_path(item: &Item) -> String {
+    let path = item.path.as_deref().unwrap_or("message.txt");
+    let parts: Vec<_> = path.split('/').map(crate::text::safe_name).collect();
+    parts.join("/")
+}
+
 impl Offered {
     fn of(item: &Item) -> Self {
         Self {
             id: item.id.clone(),
-            path: item.path.clone().unwrap_or_else(|| "message.txt".into()),
+            path: shown_path(item),
             size: item.size.unwrap_or(0),
         }
     }
@@ -558,12 +573,8 @@ impl Inner {
     /// Whether a device nobody here knows may see this one and offer it files:
     /// only on the same network, while this device is visible to everyone.
     fn open_to_strangers(&self, conn: &Connection) -> bool {
-        let ours = net::own_ips(&self.node.endpoint);
         self.settings.get().discoverability == Discoverability::Everyone
-            && conn
-                .paths()
-                .iter()
-                .any(|p| net::route_of(p.remote_addr(), &ours) == Route::Local)
+            && peerdrop::is_nearby(conn)
     }
 
     /// Registers a receive from `from` of `items`.
@@ -577,13 +588,15 @@ impl Inner {
         let (mut shown, _) = top_level(offered.iter().map(|o| (o.path.as_str(), o.size)))
             .ok_or_else(|| CoreError::invalid("the sender's sizes don't add up"))?;
         let mut folders = crate::transfer::folder_names(offered.iter().map(|o| o.path.as_str()));
-        for item in items {
-            let path = item.path.as_deref().unwrap_or("message.txt");
+        let at = |path: &str| offered.iter().filter(|o| o.path == path).count();
+        for (item, Offered { path, .. }) in items.iter().zip(&offered) {
             if item.kind == ItemKind::Dir && !path.contains('/') {
-                folders.insert(path.to_owned());
+                folders.insert(path.clone());
             }
+            // A text in a file's place would hide that file's name.
             if let (ItemKind::Text, Some(text)) = (item.kind, &item.text)
-                && let Some(summary) = shown.iter_mut().find(|s| s.name == path)
+                && at(path) == 1
+                && let Some(summary) = shown.iter_mut().find(|s| s.name == *path)
             {
                 summary.text = Some(text.clone());
             }
@@ -648,7 +661,7 @@ impl Inner {
                 drop_folder: None,
             },
         };
-        let (inner, answer, recipient) = (&*self, &answer, &recipient);
+        let (inner, answer, recipient) = (&self, &answer, &recipient);
         let (offer, offered) = (&offer, &offered);
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
             let Some(sink) = sink.map(|sink| folder.unwrap_or(sink)) else {
@@ -732,7 +745,7 @@ impl Inner {
         sink: ReceiveSink,
         started: oneshot::Sender<Result<TransferId>>,
     ) {
-        let inner = &*self;
+        let inner = &self;
         let canceller = Canceller::default();
         let (reporter, mut steps) = Reporter::new();
         let (begun, beginning) = oneshot::channel();
@@ -750,6 +763,7 @@ impl Inner {
             Ok((items, destination.ok_or(DeclineReason::Internal)?))
         };
         let options = peerdrop::FetchOptions {
+            carry_on: true,
             cancel: canceller.token(),
             events: events(reporter.clone(), 0),
             ..Default::default()
@@ -850,13 +864,13 @@ impl Inner {
     /// Where a delivery of `files` items goes.
     #[cfg_attr(target_family = "wasm", allow(unused_variables))]
     async fn place(
-        &self,
-        sink: &ReceiveSink,
+        self: &Arc<Self>,
+        into: &ReceiveSink,
         peer: &str,
         delivery: &str,
         files: usize,
     ) -> Result<Place> {
-        match self.target(sink, files).await? {
+        match self.target(into, files).await? {
             #[cfg(not(target_family = "wasm"))]
             Target::Folder(folder) => {
                 let at = folder.clone();
@@ -869,7 +883,10 @@ impl Inner {
             }
             Target::Host { sink, folder } => Ok(Place::Host(ToHost(Arc::new(Hosted {
                 room: Mutex::default(),
-                check_room: self.room_check(),
+                check_room: {
+                    let (inner, into) = (Arc::downgrade(self), into.clone());
+                    Box::new(move |bytes| inner.upgrade()?.check_room_streamed(&into, bytes).ok())
+                },
                 keeps: sink.can_resume(),
                 sink,
                 folder,
@@ -990,15 +1007,7 @@ fn plain(path: &str) -> &str {
     }
 }
 
-type CheckRoom = Box<dyn Fn(u64) -> bool + Send + Sync>;
-
-impl Inner {
-    /// Whether the platform's disk has room for so many bytes.
-    fn room_check(&self) -> CheckRoom {
-        let platform = self.platform.clone();
-        Box::new(move |bytes| platform.free_space().is_none_or(|free| bytes <= free))
-    }
-}
+type CheckRoom = Box<dyn Fn(u64) -> Option<Room> + Send + Sync>;
 
 /// Files for a destination the platform writes: the page, an Android folder.
 /// It takes one file at a time, so the others wait their turn.
@@ -1018,8 +1027,10 @@ struct Hosted {
     names: Mutex<HashMap<String, String>>,
     places: Mutex<Vec<String>>,
     open: AtomicUsize,
+    /// Finds room on the disk, and holds it until dropped.
     check_room: CheckRoom,
-    room: Mutex<u64>,
+    /// The room this delivery holds, and the bytes still to come.
+    room: Mutex<Option<(Room, u64)>>,
 }
 
 impl Hosted {
@@ -1072,15 +1083,11 @@ impl Destination for ToHost {
             let mut sizes = items.iter().map(|i| i.size.unwrap_or(0));
             let total = sizes.try_fold(0u64, |sum, size| sum.checked_add(size));
             let total = total.ok_or(DeclineReason::TooLarge)?;
-            *lock(&to.room) = total;
-            if !(to.check_room)(total) {
-                return Err(DeclineReason::StorageFull);
-            }
+            let room = (to.check_room)(total).ok_or(DeclineReason::StorageFull)?;
+            *lock(&to.room) = Some((room, total));
             let mut taken = std::collections::HashSet::new();
             for item in items.iter().filter(|i| i.kind != ItemKind::Dir) {
-                let path = item.path.as_deref().unwrap_or("message.txt");
-                let parts = path.split('/').map(crate::text::safe_name);
-                let path = parts.collect::<Vec<_>>().join("/");
+                let path = shown_path(item);
                 let (mut name, mut n) = (path.clone(), 2);
                 let there = |name: String| {
                     let sink = &to.sink;
@@ -1107,12 +1114,17 @@ impl Destination for ToHost {
         _: u64,
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
         let (to, name) = (self.0.clone(), self.0.name(item));
+        let sized = item.size.is_some();
         Box::pin(async move {
             let name = name?;
             let turn = to.turn.clone().lock_owned().await;
             (to.begin(name).await).map_err(|_| FailReason::NotSaved)?;
             to.open.fetch_add(1, Ordering::Relaxed);
-            let writer: Box<dyn ItemWriter> = Box::new(HostWriter { to, _turn: turn });
+            let writer: Box<dyn ItemWriter> = Box::new(HostWriter {
+                to,
+                sized,
+                _turn: turn,
+            });
             Ok(writer)
         })
     }
@@ -1162,13 +1174,23 @@ impl Destination for ToHost {
 
 struct HostWriter {
     to: Arc<Hosted>,
+    sized: bool,
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl ItemWriter for HostWriter {
     fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<std::result::Result<(), FailReason>> {
-        let to = self.to.clone();
+        let (to, sized) = (self.to.clone(), self.sized);
         Box::pin(async move {
+            // Room for a file of unknown length is found as it comes (§3.6).
+            let len = bytes.len() as u64;
+            if !sized && (to.check_room)(len).is_none() {
+                return Err(FailReason::StorageFull);
+            }
+            if sized && let Some((room, left)) = lock(&to.room).as_mut() {
+                *left = left.saturating_sub(len);
+                room.left(*left);
+            }
             let written = to.sink.write_chunk(bytes.to_vec()).await;
             written.map_err(|_| FailReason::NotSaved)
         })

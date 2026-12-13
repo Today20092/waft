@@ -2,7 +2,7 @@
 
 Send files directly from one machine to another, from a script or an agent. No account and no server in between. Each command prints one JSON object, and exits only when it knows how the transfer ended.
 
-It speaks [PeerDrop](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md), an open protocol. The protocol is a draft: use the same version on both machines.
+It speaks [PeerDrop](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md), an open protocol.
 
 ```sh
 cargo install --locked --git https://github.com/Today20092/waft peerdrop-cli

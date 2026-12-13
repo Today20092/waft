@@ -2,7 +2,7 @@
 
 A Rust library for [PeerDrop](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
 
-The protocol is a draft: both programs must speak `/peerdrop/0`.
+It speaks version 1 of the protocol, `/peerdrop/1`.
 
 | Module             | What it does                                                                       |
 | ------------------ | ---------------------------------------------------------------------------------- |

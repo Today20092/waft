@@ -13,8 +13,8 @@ from urllib.parse import quote, unquote
 
 from blake3 import blake3
 
-PROTOCOL = 0  # the draft; 1 once v1 freezes
-ALPN = b"/peerdrop/0"
+PROTOCOL = 1
+ALPN = b"/peerdrop/1"
 MAX_MESSAGE = 65_536
 MAX_LIST_MESSAGE = 2_097_152
 LIST_TYPES = {"offer", "accept", "complete", "delivery_status"}
@@ -306,9 +306,9 @@ class Link:
 
 
 def parse_link(link: str) -> Link:
-    match = re.fullmatch(r"peerdrop://v0/([0-9a-f]{64})(?:\?([^#]*))?(?:#(.*))?", link.strip())
+    match = re.fullmatch(r"peerdrop://v1/([0-9a-f]{64})(?:\?([^#]*))?(?:#(.*))?", link.strip())
     if not match:
-        raise ValueError("not a PeerDrop v0 link")
+        raise ValueError("not a PeerDrop v1 link")
     peer, query, token = match.groups()
     out = Link(peer, "push", [], [], token or None)
     if out.token:
@@ -340,7 +340,7 @@ def format_link(link: Link) -> str:
     query = [f"m={link.mode}"]
     query += [f"r={quote(r, safe='')}" for r in link.relays]
     query += [f"a={quote(a, safe='')}" for a in link.addrs]
-    return f"peerdrop://v0/{link.peer}?{'&'.join(query)}" + (f"#{link.token}" if link.token else "")
+    return f"peerdrop://v1/{link.peer}?{'&'.join(query)}" + (f"#{link.token}" if link.token else "")
 
 
 # --- Data streams (§3.3) ---

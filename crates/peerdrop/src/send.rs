@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 
 use crate::control::{Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter};
 use crate::wire::{
-    AcceptItem, DataHeader, DeclineReason, FailReason, Item, ItemKind, ItemResult,
+    AcceptItem, DataHeader, DeclineReason, FailReason, Item, ItemKind, ItemResult, MAX_ITEMS,
     MAX_LIST_MESSAGE, Message, Offer, Status, WireError,
 };
 
@@ -96,6 +96,23 @@ impl SendReport {
 /// How many files travel at once (§3.3).
 const PARALLEL: usize = 4;
 const CHUNK: usize = 256 * 1024;
+
+/// Whether one message can list what is offered (§3.1).
+pub(crate) fn fits(offer: &Offer) -> Result<(), Error> {
+    let too_long = || {
+        matches!(
+            Message::Offer(offer.clone()).frame(),
+            Err(WireError::TooLong(_))
+        )
+    };
+    if offer.items.len() > MAX_ITEMS || too_long() {
+        return Err(Error::Invalid(format!(
+            "more files than one transfer can list ({MAX_ITEMS}, fewer with long names): \
+             send them in parts, or as one archive"
+        )));
+    }
+    Ok(())
+}
 
 pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
@@ -202,6 +219,9 @@ impl Run<'_> {
     /// Whether `accept` keeps its rules: offered items only, once each, and a
     /// resume only where it was agreed.
     fn check(&self, wanted: &[AcceptItem]) -> Result<(), Error> {
+        if wanted.is_empty() {
+            return Err(Error::Unexpected);
+        }
         let offered: HashMap<_, _> = self.offer.items.iter().map(|i| (&i.id, i)).collect();
         let mut seen = std::collections::HashSet::new();
         for want in wanted {

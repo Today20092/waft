@@ -189,7 +189,13 @@ impl Run<'_> {
             .filter(|r| r.arrived())
             .map(|r| r.id.clone())
             .collect();
-        let whole = arrived.len() == self.take.len();
+        // An empty folder it has no way to make is left out, not missing.
+        let left_out = |i: &&Item| {
+            let result = self.journal.record.result(&i.id);
+            result.is_some_and(|r| r.status == Status::Skipped)
+        };
+        let left_out = self.take.iter().filter(left_out).count();
+        let whole = arrived.len() + left_out == self.take.len();
         if let Err(reason) = self.destination.finish(whole).await {
             for id in arrived {
                 self.journal.withdraw(&if outcome.cancelled {

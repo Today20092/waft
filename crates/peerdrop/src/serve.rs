@@ -358,10 +358,11 @@ impl Serving<'_> {
             return Ok(None);
         };
         let challenge = self.challenge.take();
-        self.host
-            .state()
-            .check_proof(auth, challenge, self.me, &self.peer, operation)
-            .map(Some)
+        let state = self.host.state();
+        let token = state.check_proof(auth, challenge, self.me, &self.peer, operation)?;
+        // Strangers can't push out one who waits for a person's answer.
+        self.known.store(true, Ordering::Relaxed);
+        Ok(Some(token))
     }
 
     /// Whether the token went while the attempt waited for its turn.
@@ -575,10 +576,6 @@ impl Serving<'_> {
             }
             Ok(())
         };
-        if has_text {
-            // The offer itself gives the text away (§3.4).
-            begin()?;
-        }
         let offer = Offer {
             protocol: PROTOCOL,
             transfer_id: new_id(),
@@ -587,6 +584,13 @@ impl Serving<'_> {
             auth: None,
             items: items.clone(),
         };
+        if send::fits(&offer).is_err() {
+            return Ok(Err(DeclineReason::TooLarge));
+        }
+        if has_text {
+            // The offer itself gives the text away (§3.4).
+            begin()?;
+        }
         let canceller = Canceller::default();
         let never = Cancel::never();
         let resume = self.can(capability::RESUME);

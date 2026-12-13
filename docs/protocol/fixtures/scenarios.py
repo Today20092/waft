@@ -58,8 +58,8 @@ def hang_up(on="a"):
 
 def greet(on="a", caps=ALL, challenge="*"):
     """Both sides of the greeting, with the script as initiator."""
-    hello = say("hello", on, protocol=0, app="script", device_name="script", device_kind="cli", capabilities=caps)
-    return [hello, hear("hello", on, protocol=0, challenge=challenge)]
+    hello = say("hello", on, protocol=1, app="script", device_name="script", device_kind="cli", capabilities=caps)
+    return [hello, hear("hello", on, protocol=1, challenge=challenge)]
 
 
 def meet(on="a", **kw):
@@ -77,7 +77,7 @@ def prove(token="T", operation="offer", **more):
 
 def offer(*items, t="t1", d="d1", on="a", auth=None):
     more = {"auth": auth} if auth else {}
-    return say("offer", on, protocol=0, transfer_id=t, delivery_id=d, items=list(items), **more)
+    return say("offer", on, protocol=1, transfer_id=t, delivery_id=d, items=list(items), **more)
 
 
 def accept(*ids, t="t1", on="a"):
@@ -157,7 +157,7 @@ acceptor(
     hear("accept", "a2", transfer_id="t2", items=[{"id": "1", "offset": "*"}]),
     stream("1", BIG, t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), {"files": {"big": BIG}},
 )
-acceptor("a_fetch_before_the_greeting", 7, "§2.3", connect(), say("fetch", protocol=0), closed(), share=ALBUM)
+acceptor("a_fetch_before_the_greeting", 7, "§2.3", connect(), say("fetch", protocol=1), closed(), share=ALBUM)
 acceptor("a_check_before_the_greeting", 7, "§2.3", connect(), say("delivery_check", delivery_id="d1"), closed())
 acceptor("an_unknown_message", 7, "§2.3", meet(), say("teleport"), closed())
 acceptor("another_protocol_version", 7, "§2.3", connect(), say("hello", protocol=99, capabilities=[]), decline("unsupported"))
@@ -178,10 +178,10 @@ acceptor("a_stranger_is_refused", 5, "§3.5", meet(), offer(A), decline("unautho
 acceptor("a_private_peer_hides_its_profile", 5, "§3.2", connect(), say("probe"), hear("refused", reason="not_discoverable"), unknown_peers="refuse")
 acceptor(
     "a_private_peer_greets_without_a_name", 5, "§3.2",
-    connect(), say("hello", protocol=0, capabilities=ALL),
-    hear("hello", protocol=0, app=None, device_name=None, device_kind=None), unknown_peers="refuse",
+    connect(), say("hello", protocol=1, capabilities=ALL),
+    hear("hello", protocol=1, app=None, device_name=None, device_kind=None), unknown_peers="refuse",
 )
-acceptor("a_visible_peer_answers_a_probe", 5, "§3.2", connect(), say("probe"), hear("profile", protocol=0, app="*", device_name="*", capabilities="*"))
+acceptor("a_visible_peer_answers_a_probe", 5, "§3.2", connect(), say("probe"), hear("profile", protocol=1, app="*", device_name="*", capabilities="*"))
 acceptor(
     "a_path_out_of_the_folder_is_left_out", 3, "§3.5",
     meet(), offer(file("1", "../a.txt"), file("2", "/b.txt"), file("3", "c.txt"), auth=prove()), accept("3"), stream("3"),
@@ -271,11 +271,11 @@ acceptor(
     meet("a2"), offer(A, file("2", "big", 300_000), t="t2", on="a2"), hear("accept", "a2", transfer_id="t2", items=[{"id": "2"}]),
     stream("2", BIG, t="t2", on="a2"), complete(t="t2", on="a2", _1="saved", _2="saved"), {"files": {"a.txt": TEXT, "big": BIG}},
 )
-FETCH = say("fetch", protocol=0, auth=prove(operation="fetch"))
+FETCH = say("fetch", protocol=1, auth=prove(operation="fetch"))
 
 
 def shared(on="a", d="$d", t="$t", items=None):
-    return hear("offer", on, protocol=0, transfer_id=t, delivery_id=d, items=items or [{"id": "$i", "kind": "file", "path": "a.txt", "size": 5}])
+    return hear("offer", on, protocol=1, transfer_id=t, delivery_id=d, items=items or [{"id": "$i", "kind": "file", "path": "a.txt", "size": 5}])
 
 
 TAKE = [
@@ -286,7 +286,7 @@ acceptor(
     "a_share_is_fetched_again_by_its_id", 8, "§3.7",
     meet(), FETCH, shared(), TAKE, hang_up(),
     meet("a2"), check("unknown", d="$d", on="a2"),
-    say("fetch", "a2", protocol=0, auth=prove(operation="fetch"), delivery_id="$d"), shared("a2", t="$t2"),
+    say("fetch", "a2", protocol=1, auth=prove(operation="fetch"), delivery_id="$d"), shared("a2", t="$t2"),
     say("complete", "a2", transfer_id="$t2", items=[{"id": "$i", "status": "saved"}]), closed("a2"),
     tokens={"T": {**PULL["T"], "max_uses": 1}}, share=ALBUM,
 )
@@ -398,23 +398,23 @@ BOTH = [{"id": "$i", "kind": "file", "path": "a.txt"}, {"id": "$n", "kind": "tex
 acceptor(
     "a_text_whose_offer_was_lost_is_offered_again", 10, "§3.4",
     meet(), FETCH, shared(items=BOTH), hang_up(),
-    meet("a2"), say("fetch", "a2", protocol=0, auth=prove(operation="fetch")), shared("a2", t="$t2", items=BOTH),
+    meet("a2"), say("fetch", "a2", protocol=1, auth=prove(operation="fetch")), shared("a2", t="$t2", items=BOTH),
     say("accept", "a2", transfer_id="$t2", items=[{"id": "$i"}, {"id": "$n"}]),
     {"on": "a2", "receive": {"transfer_id": "$t2", "item": "$i", "content": TEXT}},
     say("complete", "a2", transfer_id="$t2", items=[{"id": "$i", "status": "saved"}, {"id": "$n", "status": "saved"}]), closed("a2"),
-    meet("a3"), say("fetch", "a3", protocol=0, auth=prove(operation="fetch")), decline("token_used_up", "a3"),
+    meet("a3"), say("fetch", "a3", protocol=1, auth=prove(operation="fetch")), decline("token_used_up", "a3"),
     tokens={"T": {**PULL["T"], "max_uses": 1}}, share=NOTE,
 )
 acceptor(
     "a_declined_text_stays_spent", 10, "§3.4",
     meet(), FETCH, shared(items=BOTH), say("decline", transfer_id="$t", reason="user_declined"), closed(),
-    meet("a2"), say("fetch", "a2", protocol=0, auth=prove(operation="fetch")), decline("token_used_up", "a2"),
+    meet("a2"), say("fetch", "a2", protocol=1, auth=prove(operation="fetch")), decline("token_used_up", "a2"),
     tokens={"T": {**PULL["T"], "max_uses": 1}}, share=NOTE,
 )
 acceptor(
     "a_holder_that_never_confirms_gets_one_delivery", 10, "§3.4",
     meet(), FETCH, shared(), TAKE, hang_up(),
-    meet("a2"), say("fetch", "a2", protocol=0, auth=prove(operation="fetch")), decline("token_used_up", "a2"),
+    meet("a2"), say("fetch", "a2", protocol=1, auth=prove(operation="fetch")), decline("token_used_up", "a2"),
     tokens={"T": {**PULL["T"], "max_uses": 1}}, share=ALBUM,
 )
 
@@ -438,13 +438,13 @@ C = "5f" * 32
 
 def start(caps=ALL, challenge=C, **what):
     """The implementation connects and greets; the script answers."""
-    hello = say("hello", protocol=0, capabilities=caps, **({"challenge": challenge} if challenge else {}))
-    return [{"start": what}, hear("hello", protocol=0, capabilities="*", challenge=None), hello]
+    hello = say("hello", protocol=1, capabilities=caps, **({"challenge": challenge} if challenge else {}))
+    return [{"start": what}, hear("hello", protocol=1, capabilities="*", challenge=None), hello]
 
 
 SEND = {"send": ["a.txt"], "delivery": "d1"}
 HAVE = {"a.txt": TEXT, "big": BIG}
-OFFERED = hear("offer", protocol=0, transfer_id="$t", delivery_id="d1", items=[{"id": "$i", "kind": "file", "path": "a.txt", "size": 5}])
+OFFERED = hear("offer", protocol=1, transfer_id="$t", delivery_id="d1", items=[{"id": "$i", "kind": "file", "path": "a.txt", "size": 5}])
 YES = say("accept", transfer_id="$t", items=[{"id": "$i"}])
 GET = {"on": "a", "receive": {"transfer_id": "$t", "item": "$i", "content": TEXT}}
 
@@ -461,12 +461,12 @@ initiator("a_send_that_is_confirmed", 1, "§3.2", start(**SEND), OFFERED, YES, G
 initiator(
     "a_send_that_proves_its_token", 3, "§3.4",
     start(**SEND, token="T"),
-    hear("offer", protocol=0, transfer_id="$t", delivery_id="d1", auth={"$proof": {"token": "T", "operation": "offer", "challenge": C}}, items=[{"id": "$i"}]),
+    hear("offer", protocol=1, transfer_id="$t", delivery_id="d1", auth={"$proof": {"token": "T", "operation": "offer", "challenge": C}}, items=[{"id": "$i"}]),
     YES, GET, told("saved"), report("saved"), files=HAVE, tokens=PUSH,
 )
 initiator(
     "a_receiver_without_tokens_gets_no_proof", 7, "§2.2",
-    start(caps=["text"], challenge=None, **SEND, token="T"), hear("offer", protocol=0, transfer_id="$t", auth=None, items=[{"id": "$i"}]),
+    start(caps=["text"], challenge=None, **SEND, token="T"), hear("offer", protocol=1, transfer_id="$t", auth=None, items=[{"id": "$i"}]),
     YES, GET, told("saved"), report("saved"), files=HAVE, tokens=PUSH,
 )
 initiator("a_peer_without_fetch_is_not_asked", 7, "§2.2", start(caps=["token"], fetch=True, token="T"), closed(), tokens=PULL)
@@ -504,8 +504,13 @@ for name, items in [
     ("an_accept_of_an_item_never_offered", [{"id": "nope"}]),
     ("an_accept_past_the_end", [{"id": "$i", "offset": 6, "prefix_blake3": "00" * 32}]),
     ("an_accept_with_no_digest", [{"id": "$i", "offset": 2}]),
+    ("an_accept_of_nothing", []),
 ]:
     initiator(name, 1, "§3.1", start(**SEND), OFFERED, say("accept", transfer_id="$t", items=items), closed(), report("not_delivered"), files=HAVE)
+initiator(
+    "a_receiver_that_tells_its_progress", 7, "§2.2",
+    start(**SEND), OFFERED, YES, say("progress", transfer_id="$t", bytes_done=1), GET, say("progress", transfer_id="$t", bytes_done=5), told("saved"), report("saved"), files=HAVE,
+)
 initiator(
     "a_sender_cancels", 9, "§3.2",
     start(**SEND), OFFERED, YES, GET, {"person": "cancels"}, hear("cancel", transfer_id="$t"), told("failed", reason="not_received"), report("cancelled", cancelled=True), files=HAVE,
@@ -519,8 +524,8 @@ initiator(
     start(**SEND), OFFERED, YES, GET, {"person": "cancels"}, hear("cancel", transfer_id="$t"), {"silence": 15}, report("unconfirmed", cancelled=True), files=HAVE,
 )
 initiator("a_cancel_before_the_answer_is_at_once", 9, "§3.2", start(**SEND), OFFERED, {"person": "cancels"}, hear("cancel", transfer_id="$t"), report("cancelled", cancelled=True), files=HAVE)
-GIVE = say("offer", protocol=0, transfer_id="t1", delivery_id="d1", items=[A])
-ASKED = hear("fetch", protocol=0, delivery_id=None, auth={"$proof": {"token": "T", "operation": "fetch", "challenge": C}})
+GIVE = say("offer", protocol=1, transfer_id="t1", delivery_id="d1", items=[A])
+ASKED = hear("fetch", protocol=1, delivery_id=None, auth={"$proof": {"token": "T", "operation": "fetch", "challenge": C}})
 initiator(
     "a_fetch", 1, "§3.2",
     start(fetch=True, token="T"), ASKED, GIVE, accept("1"), stream("1"), complete(_1="saved"), hang_up(), IN_A, report("saved"), tokens=PULL,
@@ -529,12 +534,12 @@ initiator(
     "a_fetch_that_had_everything_says_so", 8, "§3.7",
     start(fetch=True, token="T"), ASKED, GIVE, accept("1"), stream("1"), IN_A, hang_up(), {"report": {}},
     start(fetch=True, token="T", delivery="d1"), hear("fetch", delivery_id="d1", auth="*"),
-    say("offer", protocol=0, transfer_id="t2", delivery_id="d1", items=[A]), complete(t="t2", _1="saved"), hang_up(), IN_A, report("saved"), tokens=PULL,
+    say("offer", protocol=1, transfer_id="t2", delivery_id="d1", items=[A]), complete(t="t2", _1="saved"), hang_up(), IN_A, report("saved"), tokens=PULL,
 )
 initiator(
     "a_fetch_that_gets_another_delivery_takes_nothing", 8, "§3.7",
     start(fetch=True, token="T", delivery="d1"), hear("fetch", delivery_id="d1"),
-    say("offer", protocol=0, transfer_id="t2", delivery_id="d2", items=[A]), {"on": "a", "refused": True}, {"files": {}}, tokens=PULL,
+    say("offer", protocol=1, transfer_id="t2", delivery_id="d2", items=[A]), {"on": "a", "refused": True}, {"files": {}}, tokens=PULL,
 )
 
 out = pathlib.Path(__file__).with_name("scenarios.json")
