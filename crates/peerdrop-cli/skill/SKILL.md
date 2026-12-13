@@ -31,14 +31,14 @@ The command blocks until the end, up to `--timeout` (1h). Run it once and wait.
 
 Every transfer has an `id`. The same id never makes a second copy, so go on with it and do not start a new one.
 
-| You have | Do |
-| --- | --- |
-| `unconfirmed`, `timeout`, or your own process died | `peerdrop check ID` (send only), then `peerdrop retry ID` unless it says `arrived` |
-| `connection_lost`, `items_failed` | `peerdrop retry ID`: it sends only what is missing |
-| `source_changed`, `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
-| `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link; trying again cannot help |
-| `user_declined` | A person said no. Stop and report it |
-| The id is lost | `peerdrop list` |
+| You have                                               | Do                                                                                 |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `unconfirmed`, `timeout`, or your own process died     | `peerdrop check ID` (send only), then `peerdrop retry ID` unless it says `arrived` |
+| `connection_lost`, `items_failed`                      | `peerdrop retry ID`: it sends only what is missing                                 |
+| `source_changed`, `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user       |
+| `token_invalid`, `token_expired`, `token_used_up`      | The permission is over. Ask its owner for a new link; trying again cannot help     |
+| `user_declined`                                        | A person said no. Stop and report it                                               |
+| The id is lost                                         | `peerdrop list`                                                                    |
 
 To be safe against your own restarts, choose the id yourself: `--id nightly-report-3`. The same command again then goes on with the same transfer.
 

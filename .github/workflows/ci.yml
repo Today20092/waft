@@ -250,7 +250,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # .config/nextest.toml: a failing test gets two more tries and shows as FLAKY.
       - name: Tests (core, holder, shell)
-        run: cargo nextest run -p waft-core -p waft-holder -p waft --profile ci
+        run: cargo nextest run -p waft-core -p waft-holder -p waft -p peerdrop -p peerdrop-cli --profile ci
       - name: File an issue for each FLAKY test (main only)
         if: always() && github.ref == 'refs/heads/main'
         env:
@@ -266,7 +266,7 @@ jobs:
       - name: Browser core
         if: runner.os == 'Linux'
         # clippy, not check: code behind cfg(target_family = "wasm") is linted nowhere else.
-        run: cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p waft-web -p waft-core -p peerdrop --target wasm32-unknown-unknown -- -D warnings
       - name: Bindings are current
         if: runner.os == 'Linux'
         run: |

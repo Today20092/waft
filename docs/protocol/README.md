@@ -44,7 +44,12 @@ Read [the spec](peerdrop-v1.md) by what you build:
 | A receiver                                     | §2 and all of §3, then §4            |
 | Another transport than iroh                    | §3, then §4.5                        |
 
-Build the baseline in §2.1 first; every other feature is optional and negotiated. Section 6 lists the cases to test. The fixtures themselves do not exist yet.
+Build the baseline in §2.1 first; every other feature is optional and negotiated. Section 6 lists the cases to test. [`fixtures/`](fixtures) holds the first ones as plain JSON, for any language: control messages, data streams, tokens, links and paths. Each file says at its top how to read it.
+
+Or use what is built already. Neither needs the Waft app, and a program on one exchanges files with a program on the other:
+
+- [`peerdrop`](../../crates/peerdrop-cli), a command for scripts and agents, with a skill that teaches it.
+- [`peerdrop`](../../crates/peerdrop), a Rust library. [`swap.rs`](../../crates/peerdrop/examples/swap.rs) is a whole program on it.
 
 These rules are easy to miss:
 

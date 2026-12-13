@@ -9,7 +9,7 @@ repo="${1:-file:///${here#/}}"
 rev="${2:-$(git -C "$here" rev-parse HEAD)}"
 room="$(mktemp -d)"
 serve=
-trap '[ -z "$serve" ] || kill "$serve" 2>/dev/null || true; rm -rf "$room"' EXIT
+trap '[ -z "$serve" ] || { kill "$serve"; wait "$serve"; } 2>/dev/null || true; rm -rf "$room"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$room/target}"
 cd "$room"
 
