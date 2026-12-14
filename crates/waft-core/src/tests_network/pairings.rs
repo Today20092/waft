@@ -58,6 +58,7 @@ fn list_nearby(device: &Device, id: iroh::EndpointId, name: &str) {
         device_kind: DeviceKind::Computer,
         app: crate::nearby::NearbyApp::Waft,
         app_name: None,
+        over_bluetooth: false,
     });
 }
 

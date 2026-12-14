@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CoreEvent } from '@/core'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
+import type { Settings } from '@/core/types'
 import { AddContactSheet } from './AddContactSheet'
 
 // The installed app; a browser can't run Nearby at all.
@@ -12,6 +13,7 @@ vi.mock('@/lib/platform', async (original) => ({
 }))
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
 const button = (name: string) => screen.queryByRole('button', { name })
 
 async function openNearby(
@@ -22,6 +24,7 @@ async function openNearby(
 		onEvent: () => () => {},
 		listContacts: async () => [],
 		listNearby: async () => [],
+		getSettings: async () => ({ bluetoothNearby: false }),
 		nearbyUnavailable: async () => unavailable && { reason: unavailable },
 		createInviteLink: async () => ({
 			url: 'waft://pair#abc',
@@ -53,6 +56,33 @@ describe('Nearby with no one to show', () => {
 		expect(screen.queryByText(/No one found yet/)).toBeNull()
 
 		await wait(1_000)
+		expect(screen.queryByText(/No one found yet/)).not.toBeNull()
+	})
+
+	it('lists a phone Bluetooth found where the network is blocked', async () => {
+		const device = (name: string, overBluetooth: boolean) => ({
+			id: name,
+			name,
+			photo: null,
+			deviceKind: 'phone' as const,
+			app: 'waft' as const,
+			appName: null,
+			overBluetooth,
+		})
+		await openNearby('mDNS is blocked', {
+			listNearby: async () => [device('Bravo', true), device('Stale', false)],
+		})
+		expect(screen.queryByText('Bravo')).not.toBeNull()
+		expect(screen.queryByText('Found over Bluetooth')).not.toBeNull()
+		expect(screen.queryByText('Stale')).toBeNull()
+	})
+
+	it('keeps looking over Bluetooth where the network is blocked', async () => {
+		await openNearby('mDNS is blocked', {
+			getSettings: async () => ({ bluetoothNearby: true }) as Settings,
+		})
+		expect(screen.queryByText('Looking for devices nearby…')).not.toBeNull()
+		await wait(10_000)
 		expect(screen.queryByText(/No one found yet/)).not.toBeNull()
 	})
 

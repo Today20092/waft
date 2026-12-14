@@ -20,6 +20,7 @@ import {
 	useNearby,
 	useNearbyUnavailable,
 	usePairWaiting,
+	useSettings,
 } from '@/core'
 import { useShare } from '@/hooks/useShare'
 import { useTranslation } from '@/i18n'
@@ -278,8 +279,13 @@ const FIRST_SCAN_MS = 10_000
 function Nearby({ onSent }: { onSent: () => void }) {
 	const { t } = useTranslation()
 	const client = useClient()
-	const devices = useNearby().data ?? []
-	const unavailable = useNearbyUnavailable()?.reason ?? null
+	const unavailableReason = useNearbyUnavailable()?.reason ?? null
+	const bluetooth = useSettings().data?.bluetoothNearby
+	// Bluetooth needs no network, so it goes on where the network can't.
+	const devices = (useNearby().data ?? []).filter(
+		(d) => !unavailableReason || d.overBluetooth
+	)
+	const unavailable = bluetooth || devices.length ? null : unavailableReason
 	const [pending, setPending] = useState<{ id: string; name: string } | null>(
 		null
 	)
@@ -370,8 +376,12 @@ function Nearby({ onSent }: { onSent: () => void }) {
 									seed: d.id,
 									device: deviceLabel(d.deviceKind),
 								},
-								status: t('contacts.add.onThisNetwork'),
-								trailing: (
+								status: t(
+									d.overBluetooth
+										? 'contacts.add.overBluetooth'
+										: 'contacts.add.onThisNetwork'
+								),
+								trailing: !d.overBluetooth && (
 									<Button
 										size="sm"
 										className="rounded-full"
@@ -387,9 +397,11 @@ function Nearby({ onSent }: { onSent: () => void }) {
 							}
 						})}
 					/>
-					<p className="text-muted-foreground text-xs">
-						{t('contacts.add.nearbyNote')}
-					</p>
+					{devices.some((d) => !d.overBluetooth && !nearbyAppName(d)) && (
+						<p className="text-muted-foreground text-xs">
+							{t('contacts.add.nearbyNote')}
+						</p>
+					)}
 				</>
 			)}
 		</section>

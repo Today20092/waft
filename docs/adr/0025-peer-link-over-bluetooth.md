@@ -12,13 +12,13 @@ Anyone within about 30 m can hear Bluetooth, answer on it, and replay what they 
 
 ### The seam
 
-`PeerLink` (`crates/waft-core/src/peer_link.rs`) is a phone's radios: advertise and scan, carry one request and its answer, host or join a Wi-Fi network. The platform supplies it through `Platform::peer_link`; the default is none. Android is its first real adapter (#574 for Bluetooth, #575 for Wi-Fi) and iOS its second (#252). Until then only tests have one, in memory, and no shipped app uses it.
+`PeerLink` (`crates/waft-core/src/peer_link.rs`) is a phone's radios: advertise and scan, carry one request and its answer, host or join a Wi-Fi network. The platform supplies it through `Platform::peer_link`; the default is none. Android is its first real adapter (#574 for Bluetooth, #575 for Wi-Fi) and iOS its second (#252). Until #575 only debug builds use Android's.
 
 The adapter decides nothing. The core decides who is asked and answered, encrypts, lists devices, and says when Wi-Fi goes up and down. So both phones' systems share one set of rules, tested without a radio.
 
 ### A send, step by step
 
-1. Both phones advertise and scan, only while Discoverability is `everyone`.
+1. Both phones advertise and scan, only while Discoverability is `everyone`, the user has turned on Bluetooth in Settings, and Waft is on screen.
 2. Each asks the devices it hears who they are (a _probe_) and lists those that answer in Nearby. A device found by mDNS too is listed once, by its device key, and the network wins while it is there.
 3. The user sends to a device that only Bluetooth reaches. The sender hosts a Wi-Fi network.
 4. The sender opens a session with the receiver, checks that it is the device the user picked, and hands over the network's name, its password, and the sender's own address there.

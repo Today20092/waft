@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use jni::objects::{GlobalRef, JObject, JString};
@@ -21,8 +21,9 @@ use crate::platform::AppPlatform;
 /// is none once Waft is swiped from Recents (tauri-apps/tauri#15671).
 static PLUGIN: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 type Reply = Result<String, String>;
+type Callback = Box<dyn FnOnce(Reply) + Send>;
 /// Commands `WaftPlugin` has yet to answer.
-static CALLS: LazyLock<Mutex<HashMap<i64, Sender<Reply>>>> = LazyLock::new(Mutex::default);
+static CALLS: LazyLock<Mutex<HashMap<i64, Callback>>> = LazyLock::new(Mutex::default);
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static PLATFORM: OnceLock<Arc<AppPlatform>> = OnceLock::new();
@@ -68,7 +69,7 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeReply(
     let data = env.get_string(&data).map(String::from);
     let call = CALLS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     if let Some(call) = call {
-        let _ = call.send(match data {
+        call(match data {
             Ok(data) if ok != 0 => Ok(data),
             Ok(data) => Err(data),
             Err(err) => Err(err.to_string()),
@@ -76,14 +77,32 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeReply(
     }
 }
 
-/// Runs a command on Android's main thread and waits for its answer.
-fn run(command: &str, args: &str) -> Reply {
+/// Forget the reply if the caller goes away, e.g. a Bluetooth call timed out.
+struct Pending(i64);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// Posts in call order, even when a cancelled request must be followed by a stop.
+fn post(command: &str, args: impl Serialize, reply: Callback) -> waft_core::Result<Pending> {
+    let error = |reason| CoreError::Platform { reason };
+    let args = serde_json::to_string(&args).map_err(crate::shell_error)?;
     static NEXT: AtomicI64 = AtomicI64::new(0);
-    let (vm, plugin) = PLUGIN.get().ok_or("the Android plugin is not loaded")?;
+    let (vm, plugin) = PLUGIN
+        .get()
+        .ok_or_else(|| error("the Android plugin is not loaded".into()))?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = channel();
-    let calls = || CALLS.lock().unwrap_or_else(|e| e.into_inner());
-    calls().insert(id, tx);
+    let pending = Pending(id);
+    CALLS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, reply);
     let sent = vm.attach_current_thread().and_then(|mut env| {
         let command = env.new_string(command)?;
         let args = env.new_string(args)?;
@@ -95,22 +114,44 @@ fn run(command: &str, args: &str) -> Reply {
         )
         .map(drop)
     });
-    if let Err(err) = sent {
-        calls().remove(&id);
-        return Err(err.to_string());
-    }
-    rx.recv().map_err(|err| err.to_string())?
+    sent.map_err(crate::shell_error)?;
+    Ok(pending)
 }
 
-fn call<T: serde::de::DeserializeOwned>(
+fn decode<T: serde::de::DeserializeOwned>(reply: Reply) -> waft_core::Result<T> {
+    let data = reply.map_err(|reason| CoreError::Platform { reason })?;
+    serde_json::from_str(&data).map_err(crate::shell_error)
+}
+
+pub(crate) fn call<T: serde::de::DeserializeOwned>(
     command: &str,
     args: impl Serialize,
 ) -> waft_core::Result<T> {
-    serde_json::to_string(&args)
-        .map_err(|err| err.to_string())
-        .and_then(|args| run(command, &args))
-        .and_then(|answer| serde_json::from_str(&answer).map_err(|err| err.to_string()))
-        .map_err(|reason| CoreError::Platform { reason })
+    let (tx, rx) = channel();
+    let _pending = post(
+        command,
+        args,
+        Box::new(move |reply| {
+            let _ = tx.send(reply);
+        }),
+    )?;
+    decode(rx.recv().map_err(crate::shell_error)?)
+}
+
+/// Like call, but a long-running radio call doesn't occupy a thread.
+pub(crate) async fn call_async<T: serde::de::DeserializeOwned>(
+    command: &str,
+    args: impl Serialize,
+) -> waft_core::Result<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _pending = post(
+        command,
+        args,
+        Box::new(move |reply| {
+            let _ = tx.send(reply);
+        }),
+    )?;
+    decode(rx.await.map_err(crate::shell_error)?)
 }
 
 #[derive(Serialize)]
@@ -874,9 +915,20 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeVpnTakesLan(
     VPN_TAKES_LAN.store(takes != 0, Ordering::Relaxed);
 }
 
-/// Notifications and the local network, as Android allows them now.
+/// What Android allows now.
 pub fn permissions() -> waft_core::Result<crate::permissions::Permissions> {
-    call("permissions", ())
+    call("permissions", ()).map(bluetooth_in_debug)
+}
+
+/// TODO(waft): offer Bluetooth in releases once it can send (#575); until
+/// then it only lists phones, so only debug builds have it.
+fn bluetooth_in_debug(
+    mut permissions: crate::permissions::Permissions,
+) -> crate::permissions::Permissions {
+    if !crate::platform::HAS_BLUETOOTH {
+        permissions.bluetooth = None;
+    }
+    permissions
 }
 
 #[derive(Serialize)]
@@ -888,7 +940,7 @@ struct PermissionArgs {
 pub fn ask_permission(
     permission: crate::permissions::Permission,
 ) -> waft_core::Result<crate::permissions::Permissions> {
-    call("askPermission", PermissionArgs { permission })
+    call("askPermission", PermissionArgs { permission }).map(bluetooth_in_debug)
 }
 
 /// Starts the offline network; Android shows its permission dialog first.

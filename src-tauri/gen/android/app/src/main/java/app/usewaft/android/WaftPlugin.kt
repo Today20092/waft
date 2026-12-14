@@ -13,6 +13,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -101,15 +102,34 @@ class InstallApkArgs {
 
 @InvokeArg
 class PermissionArgs {
-  /** "notifications" or "localNetwork". */
+  /** "notifications", "localNetwork" or "bluetooth". */
   lateinit var permission: String
+}
+
+@InvokeArg
+class BluetoothVisibleArgs {
+  var visible: Boolean = false
+  var hint: String? = null
+}
+
+@InvokeArg
+class BluetoothCallArgs {
+  var id: Long = 0
+  lateinit var peer: String
+  lateinit var request: String
+}
+
+@InvokeArg
+class BluetoothAnswerArgs {
+  var id: Long = 0
+  var answer: String? = null
 }
 
 /**
  * Android services for the Rust shell (`src-tauri/src/android.rs`): the Tauri
  * commands, activity and permission callbacks, and lifecycle. The work lives
  * in [ReceivedStorage] (received files), [ShareTargets] (shares in and out),
- * [OfflineHotspot], [SelfUpdate], [PresenceService] and [NetworkWatch].
+ * [OfflineHotspot], [BluetoothLink], [SelfUpdate], [PresenceService] and [NetworkWatch].
  */
 // The annotation must sit on the class: R8 keeps only classes that carry it.
 // Its permissions let Tauri remember a refusal, and so tell "ask" from "blocked".
@@ -123,9 +143,18 @@ class PermissionArgs {
       strings = ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"],
       alias = "location",
     ),
+    // Finding phones over Bluetooth: Android 12+; older ones ask for location.
+    Permission(
+      strings = [
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.BLUETOOTH_ADVERTISE",
+        "android.permission.BLUETOOTH_CONNECT",
+      ],
+      alias = "bluetooth",
+    ),
   ]
 )
-class WaftPlugin(first: Activity) : Plugin(first) {
+class WaftPlugin(first: Activity) : Plugin(first), BluetoothLink.Listener {
   /** The Activity on screen: a new one after Waft was swiped from Recents and opened again. */
   private var activity = first
 
@@ -177,6 +206,21 @@ class WaftPlugin(first: Activity) : Plugin(first) {
   /** Implemented in Rust; Android or the user stopped the offline network. */
   private external fun nativeHotspotStopped()
 
+  /** Implemented in Rust; a phone with Waft was heard over Bluetooth. */
+  private external fun nativeBluetoothSeen(peer: String, hint: ByteArray?)
+
+  /** Implemented in Rust; a phone called over Bluetooth, and waits for `answerBluetooth`. */
+  private external fun nativeBluetoothCalled(id: Long, peer: String, request: ByteArray)
+
+  /** Implemented in Rust; that phone hung up. */
+  private external fun nativeBluetoothCallerGone(id: Long)
+
+  override fun seen(peer: String, hint: ByteArray?) = nativeBluetoothSeen(peer, hint)
+
+  override fun called(id: Long, peer: String, request: ByteArray) = nativeBluetoothCalled(id, peer, request)
+
+  override fun callerGone(id: Long) = nativeBluetoothCallerGone(id)
+
   /**
    * The process, not the Activity: the core outlives the Activity once Waft is
    * swiped from Recents, and push wakes, the background service and file work
@@ -221,6 +265,7 @@ class WaftPlugin(first: Activity) : Plugin(first) {
     WakeService.coreRunning = true
     PhoneNotifications.taps.attach(::nativeNotificationTap)
     NetworkWatch.start(this, app)
+    BluetoothLink.start(this, app)
     // Loaded once the activity is already on screen, after its first onResume.
     nativeForeground(true)
     holdMulticast(true)
@@ -527,6 +572,7 @@ class WaftPlugin(first: Activity) : Plugin(first) {
   private fun permissionStates() = JSObject().apply {
     put("notifications", notificationAccess())
     if (Build.VERSION.SDK_INT >= 36) put("localNetwork", access("localNetwork"))
+    put("bluetooth", if (BluetoothLink.supported(app)) access(bluetoothAlias) else "unsupported")
     put("pushWake", Push.available(app))
   }
 
@@ -548,8 +594,14 @@ class WaftPlugin(first: Activity) : Plugin(first) {
   /** Shows the system dialog, or Android's settings page once the dialog can't show. */
   @Command
   fun askPermission(invoke: Invoke) {
-    val alias = invoke.parseArgs(PermissionArgs::class.java).permission
+    val permission = invoke.parseArgs(PermissionArgs::class.java).permission
+    if (permission == "bluetooth" && !BluetoothLink.supported(app)) return invoke.resolve(permissionStates())
+    val alias = if (permission == "bluetooth") bluetoothAlias else permission
     val state = if (alias == "notifications") notificationAccess() else access(alias)
+    if (permission == "bluetooth" && state != "blocked") {
+      if (state == "ask") return requestPermissionForAlias(alias, invoke, "bluetoothAnswered")
+      return bluetoothAnswered(invoke)
+    }
     when (state) {
       "ask" -> requestPermissionForAlias(alias, invoke, "permissionAnswered")
       "blocked" -> {
@@ -563,6 +615,13 @@ class WaftPlugin(first: Activity) : Plugin(first) {
   @PermissionCallback
   private fun permissionAnswered(invoke: Invoke) = invoke.resolve(permissionStates())
 
+  /** Allowed, but Bluetooth itself may be off: Android offers to turn it on. */
+  @PermissionCallback
+  private fun bluetoothAnswered(invoke: Invoke) {
+    if (access(bluetoothAlias) == "granted") BluetoothLink.askToTurnOn(activity)
+    invoke.resolve(permissionStates())
+  }
+
   private fun openPermissionSettings(alias: String) {
     val intent = if (alias == "notifications" && Build.VERSION.SDK_INT >= 26) {
       Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -575,6 +634,46 @@ class WaftPlugin(first: Activity) : Plugin(first) {
       )
     }
     activity.startActivity(intent)
+  }
+
+  /** Android 12+ has Bluetooth's own permissions; older ones ask for location. */
+  private val bluetoothAlias get() = if (Build.VERSION.SDK_INT >= 31) "bluetooth" else "location"
+
+  private fun bytes(text: String) = Base64.decode(text, Base64.NO_WRAP)
+
+  private fun text(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+  /** Shows this phone over Bluetooth and looks for others ([BluetoothLink]), or stops. */
+  @Command
+  fun setBluetoothVisible(invoke: Invoke) {
+    val args = invoke.parseArgs(BluetoothVisibleArgs::class.java)
+    BluetoothLink.setVisible(args.visible, args.hint?.let(::bytes))
+    invoke.resolve()
+  }
+
+  /** Sends a request to a phone heard over Bluetooth; resolves its answer. */
+  @Command
+  fun callBluetooth(invoke: Invoke) {
+    val args = invoke.parseArgs(BluetoothCallArgs::class.java)
+    BluetoothLink.call(
+      args.id, args.peer, bytes(args.request),
+      answered = { invoke.resolve(JSObject().put("answer", text(it))) },
+      failed = { invoke.reject(it) },
+    )
+  }
+
+  @Command
+  fun hangUpBluetooth(invoke: Invoke) {
+    BluetoothLink.hangUp(invoke.parseArgs(BluetoothAnswerArgs::class.java).id)
+    invoke.resolve()
+  }
+
+  /** Answers a phone's call; without an answer, hangs up. */
+  @Command
+  fun answerBluetooth(invoke: Invoke) {
+    val args = invoke.parseArgs(BluetoothAnswerArgs::class.java)
+    BluetoothLink.answer(args.id, args.answer?.let(::bytes))
+    invoke.resolve()
   }
 
   private val hotspotAlias get() = if (Build.VERSION.SDK_INT >= 33) "nearbyWifi" else "location"
