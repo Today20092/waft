@@ -297,12 +297,14 @@ async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
         })
         .await;
 
-    // Blocked, Alpha is a stranger to Bravo.
+    // Blocked, Alpha is a stranger to Bravo, whose old hint is gone too.
+    let before = b.radio.hint();
     b.device
         .core
         .set_contact_blocked(&a.device.id(), true)
         .unwrap();
     assert!(!b.hears(&a));
+    assert_ne!(b.radio.hint(), before);
     let opening = a.device.core.inner.opening(Intent::Probe, b.radio.hint());
     let answer = a.radio.call("Bravo".into(), opening.message()).await;
     assert_eq!(answer.unwrap(), REFUSAL);

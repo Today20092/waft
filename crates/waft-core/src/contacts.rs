@@ -1036,7 +1036,8 @@ impl Inner {
         #[cfg(not(target_family = "wasm"))]
         {
             self.nearby.forget(&id.0);
-            self.show_contacts_heard();
+            // A new hint, or they would go on recognising this device by it.
+            self.show_over_bluetooth();
         }
     }
 }
