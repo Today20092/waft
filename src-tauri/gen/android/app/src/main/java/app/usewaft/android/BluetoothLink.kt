@@ -71,7 +71,7 @@ internal object BluetoothLink {
   /** Android stops answering after five scan starts in 30 seconds. */
   private const val SCAN_AGAIN_MS = 30_000L
 
-  /** How long a connected phone may take to send its request. */
+  /** How long a phone may stay connected without a call. */
   private const val REQUEST_WAIT_MS = 20_000L
   private const val MAX_CALLERS = 8
   private const val MAX_DEVICES = 256
@@ -390,14 +390,23 @@ internal object BluetoothLink {
   }
 
   private fun connected(device: BluetoothDevice) {
+    // Said again for a connection both phones use.
+    if (callers.containsKey(device.address)) return
     if (callers.size >= MAX_CALLERS) {
       server?.cancelConnection(device)
       return
     }
     val caller = Caller(device)
     callers[device.address] = caller
+    dropIfIdle(caller)
+  }
+
+  /** Nobody keeps a place here without a call, unless this phone calls it meanwhile. */
+  private fun dropIfIdle(caller: Caller) {
+    val device = caller.device
     handler.postDelayed({
-      if (callers[device.address] === caller && caller.id == null) hangUpOn(device)
+      val idle = callers[device.address] === caller && caller.id == null
+      if (idle && calls.values.none { it.device.address == device.address }) hangUpOn(device)
     }, REQUEST_WAIT_MS)
   }
 
@@ -440,6 +449,7 @@ internal object BluetoothLink {
     if (frame == null) {
       // Sent: the caller hangs up.
       caller.id = null
+      dropIfIdle(caller)
       closeServerIfIdle()
       return
     }
@@ -499,7 +509,7 @@ internal object BluetoothLink {
   /** One call: connect, agree on a frame size, subscribe, write, and read the answer. */
   private class Call(
     private val id: Long,
-    private val device: BluetoothDevice,
+    val device: BluetoothDevice,
     request: ByteArray,
     private val answered: (ByteArray) -> Unit,
     private val failed: (String) -> Unit,

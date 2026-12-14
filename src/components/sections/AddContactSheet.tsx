@@ -422,7 +422,8 @@ function NearbyTab({
 								? 'contacts.add.overBluetooth'
 								: 'contacts.add.onThisNetwork'
 						),
-						trailing: (
+						// Pairing needs a network (ADR 0022).
+						trailing: !d.overBluetooth && (
 							<Button
 								size="sm"
 								className="rounded-full"
@@ -438,9 +439,11 @@ function NearbyTab({
 					}
 				})}
 			/>
-			<p className="text-muted-foreground text-xs">
-				{t('contacts.add.nearbyNote')}
-			</p>
+			{devices.some((d) => !d.overBluetooth) && (
+				<p className="text-muted-foreground text-xs">
+					{t('contacts.add.nearbyNote')}
+				</p>
+			)}
 		</>
 	)
 }

@@ -79,7 +79,9 @@ describe('Nearby with no one to show', () => {
 			listNearby: async () => [device('Bravo', true), device('Stale', false)],
 		})
 		expect(screen.queryByText('Bravo')).not.toBeNull()
-		expect(screen.queryByText('Found over Bluetooth')).not.toBeNull()
+		expect(screen.queryByText(/^Found over Bluetooth/)).not.toBeNull()
+		// Pairing needs a network.
+		expect(button('Add')).toBeNull()
 		expect(screen.queryByText('Stale')).toBeNull()
 	})
 
