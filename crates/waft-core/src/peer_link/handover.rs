@@ -5,7 +5,7 @@
 //! (later the Wi-Fi host), the side that answers the responder:
 //!
 //! ```text
-//! open      1 | 1 | intent | eph_i
+//! open      1 | 1 | intent | eph_i | marks
 //! opened    1 | 2 | eph_r | seal(id_r | sig_r | card)
 //! handover  1 | 3 | eph_r | seal(id_i | sig_i | wifi, address, name)
 //! answer    1 | 4 | seal(answer)
@@ -16,6 +16,11 @@
 //! sealed part has its own key, used once, and covers all that came before it.
 //! Each signature covers both fresh keys, so it can't be used again elsewhere;
 //! the initiator's also names the responder.
+//!
+//! The marks let a device that hides from strangers answer its Contacts: one
+//! for each Contact of the initiator, which only that Contact can recognise.
+
+use std::collections::HashSet;
 
 use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead, Payload};
@@ -41,6 +46,11 @@ pub(super) const REFUSAL: [u8; 2] = [VERSION, REFUSED];
 pub(super) const MAX_MESSAGE: usize = 24 * 1024;
 /// The largest thumbnail a card carries.
 pub const MAX_THUMBNAIL: usize = 16 * 1024;
+/// The bytes of one mark.
+const MARK: usize = 16;
+/// Made-up marks fill an `open` up to a multiple of this, so it doesn't tell
+/// how many Contacts its sender has.
+const MARKS_STEP: usize = 8;
 
 /// What an `open` is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +123,40 @@ pub(super) fn is_probe(message: &[u8]) -> bool {
 pub(super) fn session_of(message: &[u8]) -> Option<[u8; 32]> {
     let rest = message.strip_prefix(&[VERSION, HANDOVER])?;
     rest.first_chunk().copied()
+}
+
+/// What `opener` puts in an `open` with `eph` for the Contact at the other end
+/// of `me` and `other`, whose Bluetooth hint is `hint`. Only these two can make
+/// it: it comes from the secret their device keys share. Knowing their public
+/// keys, which any shared network shows, isn't enough.
+fn mark(
+    me: &SecretKey,
+    other: EndpointId,
+    opener: EndpointId,
+    eph: &[u8; 32],
+    hint: &[u8; 8],
+) -> [u8; MARK] {
+    let theirs = other.as_verifying_key().to_montgomery();
+    let shared = theirs.mul_clamped(me.as_signing_key().to_scalar_bytes());
+    let key = blake3::derive_key("waft/peer-link/1 contact", shared.as_bytes());
+    let said = [opener.as_bytes().as_slice(), eph, hint].concat();
+    let hash = blake3::keyed_hash(&key, &said);
+    *hash.as_bytes().first_chunk().expect("a hash is longer")
+}
+
+/// Which of `contacts` sent `open` to this device while its hint was `hint`,
+/// and that message's fresh key. `None`: a stranger did, or one who repeats
+/// what a Contact said to another device, or under an earlier hint.
+pub(super) fn contact_in(
+    open: &[u8],
+    me: &SecretKey,
+    contacts: &[EndpointId],
+    hint: &[u8; 8],
+) -> Option<(EndpointId, [u8; 32])> {
+    let (eph, marks) = open.get(3..)?.split_first_chunk::<32>()?;
+    let marks: HashSet<&[u8; MARK]> = marks.as_chunks().0.iter().collect();
+    let by = (contacts.iter()).find(|c| marks.contains(&mark(me, **c, **c, eph, hint)))?;
+    Some((*by, *eph))
 }
 
 fn agree(secret: [u8; 32], theirs: &[u8; 32]) -> Result<[u8; 32]> {
@@ -231,6 +275,23 @@ impl Opening {
         }
     }
 
+    /// Marks it for `contacts`, in case the device with `hint` is one of them.
+    pub(super) fn marked(
+        mut self,
+        me: &SecretKey,
+        contacts: &[EndpointId],
+        hint: Option<[u8; 8]>,
+    ) -> Self {
+        let mark = |c: &EndpointId| hint.map(|hint| mark(me, *c, me.public(), &self.eph, &hint));
+        let mut marks: Vec<[u8; MARK]> = contacts.iter().filter_map(mark).collect();
+        let full = marks.len().max(1).next_multiple_of(MARKS_STEP);
+        marks.resize_with(full, random_bytes);
+        // In no order of their own, or the made-up ones would be the last.
+        marks.sort_unstable();
+        self.message.extend(marks.as_flattened());
+        self
+    }
+
     pub(super) fn message(&self) -> Vec<u8> {
         self.message.clone()
     }
@@ -299,7 +360,7 @@ impl Responder {
             .strip_prefix(&[VERSION, OPEN])
             .and_then(<[u8]>::split_first)
             .ok_or_else(wrong)?;
-        let eph_i: [u8; 32] = eph_i.try_into().map_err(|_| wrong())?;
+        let eph_i = *eph_i.first_chunk().ok_or_else(wrong)?;
         let keep = intent == Intent::Handover as u8;
         if keep {
             card.photo = None;
@@ -582,6 +643,42 @@ mod tests {
         assert!(Opening::new(Intent::Handover).opened(&opened).is_err());
         let (_, later, _) = exchange(&a, &b);
         assert!(later.accept(b.public(), &message).is_err());
+    }
+
+    #[test]
+    fn only_the_contact_meant_recognises_an_open() {
+        let [a, b, c, stranger] = [(); 4].map(|()| SecretKey::generate());
+        let (hint, later) = ([1; 8], [2; 8]);
+        let knows = |me: &SecretKey, open: &[u8], hint| {
+            let all = [a.public(), b.public(), c.public()];
+            contact_in(open, me, &all, hint).map(|(by, _)| by)
+        };
+        let opening = Opening::new(Intent::Probe).marked(&a, &[c.public(), b.public()], Some(hint));
+        let open = opening.message();
+        assert_eq!(knows(&b, &open, &hint), Some(a.public()));
+        assert_eq!(knows(&c, &open, &hint), Some(a.public()));
+        assert_eq!(knows(&stranger, &open, &hint), None);
+        assert_eq!(knows(&b, &open, &later), None, "said under an earlier hint");
+        assert_eq!(knows(&a, &open, &hint), None, "sent back to its sender");
+        assert_eq!(contact_in(&open, &b, &[c.public()], &hint), None);
+        // It still opens an exchange.
+        let (opened, _) = Responder::open(&b, &open, card()).unwrap();
+        assert!(opening.opened(&opened).unwrap().is_some());
+
+        // Nothing in it stays the same, names its sender, or counts Contacts.
+        let again = Opening::new(Intent::Probe)
+            .marked(&a, &[], Some(hint))
+            .message();
+        assert_eq!(again.len(), open.len());
+        for mark in open[35..].as_chunks::<MARK>().0 {
+            assert!(!contains(&again[35..], mark));
+        }
+        for id in [a.public(), b.public()] {
+            assert!(!contains(&open, id.as_bytes()));
+        }
+        for cut in 0..open.len() {
+            contact_in(&open[..cut], &b, &[a.public()], &hint);
+        }
     }
 
     #[test]

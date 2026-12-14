@@ -3,6 +3,8 @@
 //! (`pairing.rs`) adds to it only through [`Inner::add_paired`].
 
 use std::collections::HashMap;
+#[cfg(not(target_family = "wasm"))]
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -146,6 +148,9 @@ pub struct Contact {
     pub blocked: bool,
     pub paired_at_ms: u64,
     pub online: bool,
+    /// Bluetooth hears it (ADR 0022): a send can reach it with no network.
+    #[serde(default)]
+    pub over_bluetooth: bool,
     /// When the contact was last connected; `None` if never since pairing.
     #[serde(default)]
     pub last_seen_ms: Option<u64>,
@@ -279,6 +284,7 @@ impl Contact {
             blocked: false,
             paired_at_ms: now_ms(),
             online: false,
+            over_bluetooth: false,
             last_seen_ms: None,
             photo: None,
             device_kind,
@@ -331,6 +337,7 @@ impl Contacts {
         // Presence is live state; nobody is online until the network says so.
         for contact in &mut list {
             contact.online = false;
+            contact.over_bluetooth = false;
             contact.route = None;
         }
         Self {
@@ -389,6 +396,31 @@ impl Contacts {
     pub(crate) fn is_blocked(&self, peer: EndpointId) -> bool {
         let id = peer.to_string();
         lock(&self.list).iter().any(|c| c.blocked && c.id.0 == id)
+    }
+
+    /// The device keys of everyone who isn't blocked.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn peers(&self) -> Vec<EndpointId> {
+        (lock(&self.list).iter())
+            .filter(|c| !c.blocked)
+            .filter_map(|c| net::parse_id(&c.id.0).ok())
+            .collect()
+    }
+
+    /// Bluetooth hears the contacts in `ids` and no others.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn set_over_bluetooth(&self, ids: &HashSet<String>) {
+        // Asked every few seconds; a change copies every contact's photo.
+        let right = |c: &Contact| c.over_bluetooth == ids.contains(&c.id.0);
+        if lock(&self.list).iter().all(right) {
+            return;
+        }
+        let _ = self.change(|list| {
+            for c in list {
+                c.over_bluetooth = ids.contains(&c.id.0);
+            }
+            Ok(())
+        });
     }
 
     pub(crate) fn rename(&self, id: &ContactId, name: &str) -> Result<()> {
@@ -648,8 +680,8 @@ impl Contacts {
     }
 
     /// Applies `edit` to a copy, persists it, then swaps it in and announces it.
-    /// A change only to presence (`online`, `route`) isn't written: `load`
-    /// clears both anyway.
+    /// A change only to presence (`online`, `over_bluetooth`, `route`) isn't
+    /// written: `load` clears it anyway.
     fn change(&self, edit: impl FnOnce(&mut Vec<Contact>) -> Result<()>) -> Result<()> {
         let mut list = lock(&self.list);
         let mut next = list.clone();
@@ -672,9 +704,10 @@ fn same_on_disk(old: &[Contact], new: &mut [Contact]) -> bool {
     old.len() == new.len()
         && old.iter().zip(new.iter_mut()).all(|(o, n)| {
             let online = std::mem::replace(&mut n.online, o.online);
+            let heard = std::mem::replace(&mut n.over_bluetooth, o.over_bluetooth);
             let route = std::mem::replace(&mut n.route, o.route);
             let same = o == n;
-            (n.online, n.route) = (online, route);
+            (n.online, n.over_bluetooth, n.route) = (online, heard, route);
             same
         })
 }
@@ -1000,6 +1033,12 @@ impl Inner {
         self.node.guests.revoke_everywhere(peer);
         self.transfers.cancel_with(peer);
         self.outbox.forget_unsure(id);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.nearby.forget(&id.0);
+            // A new hint, or they would go on recognising this device by it.
+            self.show_over_bluetooth();
+        }
     }
 }
 
@@ -1202,6 +1241,7 @@ mod tests {
             blocked: false,
             paired_at_ms: 1,
             online: true,
+            over_bluetooth: false,
             last_seen_ms: None,
             photo: None,
             device_kind: DeviceKind::default(),

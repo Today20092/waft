@@ -109,6 +109,16 @@ describe('Older version hint', () => {
 	})
 })
 
+// #576: a contact only Bluetooth reaches says so instead of when it was seen.
+it('says a contact is nearby over Bluetooth, until it is online', async () => {
+	const label = 'Nearby over Bluetooth'
+	await openDetail({ overBluetooth: true })
+	expect(screen.getByText(label)).not.toBeNull()
+	cleanup()
+	await openDetail({ overBluetooth: true, online: true })
+	expect(screen.queryByText(label)).toBeNull()
+})
+
 // #567: any of my devices changes another one's face, on that device's page.
 describe('Face of another of my devices', () => {
 	const synced = {
