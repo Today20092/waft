@@ -5,6 +5,8 @@
 mod android;
 mod autostart;
 mod background;
+#[cfg(target_os = "android")]
+mod bluetooth;
 mod crash;
 mod external;
 mod firewall;

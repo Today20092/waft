@@ -40,7 +40,7 @@ pub(super) const REFUSAL: [u8; 2] = [VERSION, REFUSED];
 /// No message is longer: a card with its thumbnail, and room to spare.
 pub(super) const MAX_MESSAGE: usize = 24 * 1024;
 /// The largest thumbnail a card carries.
-const MAX_THUMBNAIL: usize = 16 * 1024;
+pub const MAX_THUMBNAIL: usize = 16 * 1024;
 
 /// What an `open` is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +102,11 @@ fn wrong() -> CoreError {
 
 pub(super) fn is_open(message: &[u8]) -> bool {
     message.starts_with(&[VERSION, OPEN])
+}
+
+/// An `open` whose answer carries a thumbnail.
+pub(super) fn is_probe(message: &[u8]) -> bool {
+    message.starts_with(&[VERSION, OPEN, Intent::Probe as u8])
 }
 
 /// The session a handover belongs to.
@@ -336,16 +341,18 @@ impl Answering {
     }
 }
 
+/// The type (`jpeg`) and the bytes of a photo's data URL.
+pub(super) fn photo_bytes(photo: &str) -> Option<(String, Vec<u8>)> {
+    let (kind, data) = photo.strip_prefix("data:image/")?.split_once(";base64,")?;
+    let bytes = data_encoding::BASE64.decode(data.as_bytes()).ok()?;
+    Some((kind.to_owned(), bytes))
+}
+
 /// A card is its JSON, with that JSON's length (2 bytes, big-endian) before it
 /// and the thumbnail's bytes after it.
 fn write_card(card: &Card) -> Result<Vec<u8>> {
-    // TODO(waft): make a small thumbnail of a larger photo (#574); until then
-    // such a device shows its initials over Bluetooth.
-    let photo = card.photo.as_deref().and_then(|photo| {
-        let (kind, data) = photo.strip_prefix("data:image/")?.split_once(";base64,")?;
-        let bytes = data_encoding::BASE64.decode(data.as_bytes()).ok()?;
-        (bytes.len() <= MAX_THUMBNAIL).then(|| (kind.to_owned(), bytes))
-    });
+    let photo = (card.photo.as_deref().and_then(photo_bytes))
+        .filter(|(_, bytes)| bytes.len() <= MAX_THUMBNAIL);
     let (photo_type, thumbnail) = photo.unzip();
     let head = serde_json::to_vec(&CardHead {
         name: card.name.clone(),

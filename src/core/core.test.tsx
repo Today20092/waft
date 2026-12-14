@@ -38,6 +38,7 @@ const settings: Settings = {
 	heldDir: null,
 	installUpdatesAutomatically: true,
 	wakeByPush: true,
+	bluetoothNearby: false,
 }
 
 describe('unwrap', () => {

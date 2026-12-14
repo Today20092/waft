@@ -19,6 +19,7 @@ import {
 	useNearby,
 	useNearbyUnavailable,
 	usePairWaiting,
+	useSettings,
 } from '@/core'
 import { useTranslation } from '@/i18n'
 import { deviceLabel, nearbyAppName, toFace } from '@/lib/format'
@@ -321,8 +322,12 @@ function NearbyTab({
 }) {
 	const { t } = useTranslation()
 	const client = useClient()
-	const devices = useNearby().data ?? []
 	const unavailableReason = useNearbyUnavailable()?.reason ?? null
+	const bluetooth = useSettings().data?.bluetoothNearby
+	// Bluetooth needs no network, so it goes on where the network can't.
+	const devices = (useNearby().data ?? []).filter(
+		(d) => !unavailableReason || d.overBluetooth
+	)
 	const [pending, setPending] = useState<{ id: string; name: string } | null>(
 		null
 	)
@@ -339,10 +344,10 @@ function NearbyTab({
 		return () => clearTimeout(id)
 	}, [])
 
-	if (!IS_NEARBY_CAPABLE || unavailableReason || devices.length === 0) {
+	if (!IS_NEARBY_CAPABLE || devices.length === 0) {
 		const blocked = !IS_NEARBY_CAPABLE
 			? t('contacts.add.nearbyNotSupported')
-			: unavailableReason
+			: unavailableReason && !bluetooth
 				? t('contacts.add.nearbyBlocked')
 				: undefined
 		if (!blocked && !scanned)
@@ -412,7 +417,11 @@ function NearbyTab({
 							photo: d.photo ?? undefined,
 							device: deviceLabel(d.deviceKind),
 						},
-						status: t('contacts.add.onThisNetwork'),
+						status: t(
+							d.overBluetooth
+								? 'contacts.add.overBluetooth'
+								: 'contacts.add.onThisNetwork'
+						),
 						trailing: (
 							<Button
 								size="sm"

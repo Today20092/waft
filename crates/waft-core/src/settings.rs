@@ -115,6 +115,9 @@ pub struct Settings {
     /// Android with Play Services only: Contacts may wake this device through
     /// Google's push service when Waft is closed (ADR 0016).
     pub wake_by_push: bool,
+    /// Show this device over Bluetooth, and look for others, while Waft is on
+    /// screen (ADR 0022). Off until the user asks: the system asks them too.
+    pub bluetooth_nearby: bool,
 }
 
 pub(crate) const GB: u64 = 1 << 30;
@@ -150,6 +153,7 @@ impl Default for Settings {
             held_dir: None,
             install_updates_automatically: true,
             wake_by_push: true,
+            bluetooth_nearby: false,
         }
     }
 }
@@ -185,6 +189,7 @@ pub struct SettingsPatch {
     pub hold_keep_days: Option<u32>,
     pub install_updates_automatically: Option<bool>,
     pub wake_by_push: Option<bool>,
+    pub bluetooth_nearby: Option<bool>,
 }
 
 /// Whether a photo and the recipe behind it may be kept and sent.
@@ -323,6 +328,9 @@ impl SettingsStore {
         }
         if let Some(v) = patch.wake_by_push {
             next.wake_by_push = v;
+        }
+        if let Some(v) = patch.bluetooth_nearby {
+            next.bluetooth_nearby = v;
         }
         if let Some(v) = patch.install_updates_automatically {
             next.install_updates_automatically = v;

@@ -33,6 +33,7 @@ const browserPermissions = (): Permissions => ({
 				Notification.permission
 			],
 	localNetwork: null,
+	bluetooth: null,
 	pushWake: false,
 })
 

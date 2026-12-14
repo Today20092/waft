@@ -38,6 +38,10 @@ Check routine changes on an emulator and leave the owner's phone for what needs 
 4. Use the other steps with `WAFT_DEVICE=emulator-5554`, so a phone that is also attached is left alone. `smoke` does this by itself.
 5. Shut it down: `adb -s emulator-5554 emu kill`.
 
+**Bluetooth between two emulators** (ADR 0022): emulators on one PC hear each other over simulated Bluetooth. Start two AVDs with `-port 5554` and `-port 5556`, give each 3 GB (`hw.ramSize=3072`), install Waft on both, and in each turn on Settings → Find phones over Bluetooth. Simulated radios prove the messages, not range, timing or a phone maker's behaviour.
+
+Kotlin unit tests (after a build): `./gradlew :app:testUniversalDebugUnitTest -x rustBuildUniversalDebug` in `src-tauri/gen/android`.
+
 ## Device gotchas
 
 - **Samsung kills Waft on install while it is in front** (#45). `install` presses Home first for this reason.

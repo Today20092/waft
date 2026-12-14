@@ -43,12 +43,25 @@ fn plugin() -> waft_core::Result<&'static PluginHandle<Wry>> {
     })
 }
 
-fn call<T: serde::de::DeserializeOwned>(
+pub(crate) fn call<T: serde::de::DeserializeOwned>(
     command: &str,
     args: impl Serialize,
 ) -> waft_core::Result<T> {
     plugin()?
         .run_mobile_plugin(command, args)
+        .map_err(|err| CoreError::Platform {
+            reason: err.to_string(),
+        })
+}
+
+/// [`call`] for a command that takes a while: holds no thread meanwhile.
+pub(crate) async fn call_async<T: serde::de::DeserializeOwned>(
+    command: &str,
+    args: impl Serialize,
+) -> waft_core::Result<T> {
+    plugin()?
+        .run_mobile_plugin_async(command, args)
+        .await
         .map_err(|err| CoreError::Platform {
             reason: err.to_string(),
         })
@@ -739,9 +752,20 @@ pub extern "system" fn Java_app_usewaft_android_WaftPlugin_nativeVpnTakesLan(
     VPN_TAKES_LAN.store(takes != 0, Ordering::Relaxed);
 }
 
-/// Notifications and the local network, as Android allows them now.
+/// What Android allows now.
 pub fn permissions() -> waft_core::Result<crate::permissions::Permissions> {
-    call("permissions", ())
+    call("permissions", ()).map(bluetooth_in_debug)
+}
+
+/// TODO(waft): offer Bluetooth in releases once it can send (#575); until
+/// then it only lists phones, so only debug builds have it.
+fn bluetooth_in_debug(
+    mut permissions: crate::permissions::Permissions,
+) -> crate::permissions::Permissions {
+    if !crate::platform::HAS_BLUETOOTH {
+        permissions.bluetooth = None;
+    }
+    permissions
 }
 
 #[derive(Serialize)]
@@ -753,7 +777,7 @@ struct PermissionArgs {
 pub fn ask_permission(
     permission: crate::permissions::Permission,
 ) -> waft_core::Result<crate::permissions::Permissions> {
-    call("askPermission", PermissionArgs { permission })
+    call("askPermission", PermissionArgs { permission }).map(bluetooth_in_debug)
 }
 
 /// Starts the offline network; Android shows its permission dialog first.

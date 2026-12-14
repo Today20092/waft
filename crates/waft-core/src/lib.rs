@@ -60,7 +60,7 @@ pub use notify::{ContentKind, ContentSummary, RunningSummary, TransferPeer};
 pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeStage};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
 #[cfg(not(target_family = "wasm"))]
-pub use peer_link::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
+pub use peer_link::{HostedWifi, MAX_THUMBNAIL, PeerLink, PeerLinkEvent, WifiNetwork};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
 pub use platform::{
@@ -515,7 +515,13 @@ impl Core {
     /// says so at each change; until then notifications show. In view the
     /// screens say it all, so there are no notifications.
     pub fn set_in_view(&self, in_view: bool) {
-        self.inner.alerts.in_view.send_replace(in_view);
+        let was = self.inner.alerts.in_view.send_replace(in_view);
+        #[cfg(not(target_family = "wasm"))]
+        if was != in_view {
+            self.inner.show_over_bluetooth();
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = was;
     }
 
     /// Accepts an offer from `questions` into `folder`. For a Drop folder's
@@ -1056,6 +1062,10 @@ impl Core {
         } else if profile_changed {
             #[cfg(not(target_family = "wasm"))]
             self.inner.announce_profile();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if settings.bluetooth_nearby != before.bluetooth_nearby {
+            self.inner.show_over_bluetooth();
         }
         Ok(settings)
     }

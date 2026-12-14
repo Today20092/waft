@@ -12,6 +12,7 @@ describe('PermissionList', () => {
 				permissions={{
 					notifications: 'blocked',
 					localNetwork: 'ask',
+					bluetooth: null,
 					pushWake: false,
 				}}
 				onAsk={onAsk}
@@ -28,6 +29,7 @@ describe('PermissionList', () => {
 				permissions={{
 					notifications: 'granted',
 					localNetwork: null,
+					bluetooth: null,
 					pushWake: false,
 				}}
 				onAsk={onAsk}
@@ -44,6 +46,7 @@ describe('PermissionList', () => {
 			needsAttention({
 				notifications: 'granted',
 				localNetwork: null,
+				bluetooth: null,
 				pushWake: false,
 			})
 		).toBe(false)
@@ -51,6 +54,7 @@ describe('PermissionList', () => {
 			needsAttention({
 				notifications: 'granted',
 				localNetwork: 'blocked',
+				bluetooth: null,
 				pushWake: false,
 			})
 		).toBe(true)
@@ -61,6 +65,7 @@ describe('shouldOpen', () => {
 	const granted = {
 		notifications: 'granted',
 		localNetwork: null,
+		bluetooth: null,
 		pushWake: false,
 	} as const
 	it('opens for a permission never asked or a name never chosen, once', () => {
@@ -73,6 +78,7 @@ describe('shouldOpen', () => {
 				permissions: {
 					notifications: 'ask',
 					localNetwork: null,
+					bluetooth: null,
 					pushWake: false,
 				},
 				deviceName: 'Desk',

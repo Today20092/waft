@@ -510,6 +510,12 @@ export function SettingsPage() {
 			notifyAttentionOnly: value === 'attention',
 		})
 	}
+	// Android asks only now, when the user wants it.
+	const setBluetooth = async (on: boolean) => {
+		if (on && (await askPermission('bluetooth'))?.bluetooth !== 'granted')
+			return
+		patch({ bluetoothNearby: on })
+	}
 	const receiving: Setting[] = [
 		// The browser saves where the Receive screen picks; desktop and Android here too.
 		...(IS_WEB
@@ -563,6 +569,22 @@ export function SettingsPage() {
 						description: t('appAccess.hint'),
 						value: '',
 						onClick: () => navigate('/settings/apps'),
+					} satisfies Setting,
+				]
+			: []),
+		...(permissions?.bluetooth
+			? [
+					{
+						kind: 'toggle',
+						label: t('bluetooth.setting'),
+						description: t(
+							permissions.bluetooth === 'unsupported'
+								? 'bluetooth.unsupported'
+								: 'bluetooth.settingHint'
+						),
+						on: settings.bluetoothNearby && permissions.bluetooth === 'granted',
+						disabled: permissions.bluetooth === 'unsupported',
+						onChange: (on) => void setBluetooth(on),
 					} satisfies Setting,
 				]
 			: []),

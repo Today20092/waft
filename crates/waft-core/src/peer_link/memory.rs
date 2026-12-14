@@ -133,6 +133,11 @@ impl PeerLink for Radio {
         })
     }
 
+    /// Not an image: the core doesn't look inside.
+    fn thumbnail(&self, photo: Vec<u8>) -> BoxFuture<Option<Vec<u8>>> {
+        Box::pin(async move { Some(photo[..8].to_vec()) })
+    }
+
     fn host(&self) -> BoxFuture<Result<HostedWifi>> {
         let wifi = WifiNetwork {
             ssid: format!("AndroidShare {}", self.name),
