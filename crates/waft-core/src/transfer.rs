@@ -1267,7 +1267,7 @@ impl Inner {
         }
         // On the whole list: a Link or code beside an offline Contact is refused too.
         alone_if_link_or_code(&unique)?;
-        let (now, offline) = self.split_offline(unique);
+        let (now, offline) = self.split_offline(unique, drop_folder.is_some());
         let content = if now.is_empty() {
             None
         } else {
@@ -1280,14 +1280,33 @@ impl Inner {
         self.start(content, items, now, offline, drop_folder, delivery)
     }
 
+    /// Whether a send to the Contact `id` has to bring up a Peer link
+    /// (ADR 0022). The other device asks its person to join, so only a send
+    /// someone starts does this: the Outbox waits until the Contact is online.
+    fn only_over_bluetooth(&self, id: &ContactId) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let heard = self.nearby.bluetooth_only(&id.0).is_some();
+        #[cfg(target_family = "wasm")]
+        let heard = false;
+        heard && self.usable_contact(id).is_ok_and(|c| !c.online)
+    }
+
     /// Splits `to` into who is sent to now and the Contacts that are offline.
-    fn split_offline(&self, to: Vec<Recipient>) -> (Vec<Recipient>, Vec<ContactId>) {
+    /// A `drop_folder` sends by itself, so Bluetooth alone doesn't reach.
+    fn split_offline(
+        &self,
+        to: Vec<Recipient>,
+        drop_folder: bool,
+    ) -> (Vec<Recipient>, Vec<ContactId>) {
         let mut offline: Vec<ContactId> = Vec::new();
         let mut now = Vec::new();
         for recipient in to {
             match &recipient {
                 // A blocked or unknown Contact fails its own leg, in `peers_of`.
-                Recipient::Contact { id } if self.usable_contact(id).is_ok_and(|c| !c.online) => {
+                Recipient::Contact { id }
+                    if self.usable_contact(id).is_ok_and(|c| !c.online)
+                        && (drop_folder || !self.only_over_bluetooth(id)) =>
+                {
                     offline.push(id.clone())
                 }
                 _ => now.push(recipient),
@@ -1579,18 +1598,33 @@ impl Inner {
                     };
                     // Held until the send ends; then the Wi-Fi goes down.
                     #[cfg(not(target_family = "wasm"))]
-                    let _link = match &recipient {
+                    let link = match &recipient {
                         Recipient::Nearby { device_id }
                             if self.nearby.bluetooth_only(device_id).is_some() =>
                         {
+                            Some(device_id)
+                        }
+                        Recipient::Contact { id }
+                            if content.drop_folder.is_none() && self.only_over_bluetooth(id) =>
+                        {
+                            Some(&id.0)
+                        }
+                        _ => None,
+                    };
+                    #[cfg(not(target_family = "wasm"))]
+                    let link = match link {
+                        Some(device_id) => {
                             report.report(Step::Connecting);
                             let link = self.host_for(device_id);
                             let link = async { link.await.map_err(End::Unreachable) };
                             Some(until_cancelled(cancel.clone(), link).await?)
                         }
-                        _ => None,
+                        None => None,
                     };
-                    if reach.len() > 1 {
+                    #[cfg(target_family = "wasm")]
+                    let link = None::<()>;
+                    // The link reaches that one device only.
+                    if reach.len() > 1 && link.is_none() {
                         self.send_fork(id, content, &recipient, reach, cancel, report)
                             .await
                     } else {

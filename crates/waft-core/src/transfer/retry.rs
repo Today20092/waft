@@ -193,7 +193,7 @@ impl Inner {
         let mut retried = Vec::new();
         let mut failed = None;
         for (items, content, to) in ready {
-            let (now, offline) = self.split_offline(to.clone());
+            let (now, offline) = self.split_offline(to.clone(), false);
             let delivery = content.delivery.clone();
             let content = (!now.is_empty()).then_some(content);
             match self.start(content, items, now, offline, None, delivery) {

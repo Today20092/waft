@@ -8,7 +8,7 @@ use super::handover::{Intent, Opening, REFUSAL};
 use super::memory::{Air, Radio};
 use super::*;
 use crate::tests_network::Device;
-use crate::{Recipient, TransferId, TransferOutcome};
+use crate::{Contact, DeviceKind, Recipient, TransferId, TransferOutcome};
 
 struct Phone {
     device: Device,
@@ -38,6 +38,16 @@ impl Phone {
         self.device.core.patch_settings(patch).unwrap();
     }
 
+    fn radio_name(&self) -> String {
+        self.device.core.inner.device_name()
+    }
+
+    /// Whether Bluetooth reaches its Contact `other`.
+    fn hears(&self, other: &Phone) -> bool {
+        let contact = self.device.core.inner.contacts.get(&other.device.id());
+        contact.unwrap().over_bluetooth
+    }
+
     async fn lists(&self, other: &Phone) {
         let id = other.device.id().0;
         self.device
@@ -64,6 +74,16 @@ impl Phone {
             })
             .await;
         assert!(lock(&links.guest).is_none());
+    }
+}
+
+/// Makes `a` and `b` Contacts that have no other way to reach each other.
+fn befriend(a: &Phone, b: &Phone) {
+    for (me, other) in [(a, b), (b, a)] {
+        let inner = &me.device.core.inner;
+        let contact = Contact::new(other.device.id(), &other.radio_name(), DeviceKind::Phone);
+        inner.contacts.upsert(contact).unwrap();
+        inner.nearby.forget(&other.device.id().0);
     }
 }
 
@@ -191,11 +211,12 @@ async fn a_device_in_anothers_place_gets_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hidden_device_is_silent_and_refuses_everyone() {
+async fn a_hidden_device_refuses_strangers() {
     let (mut a, b) = two_phones().await;
     for hidden in [Discoverability::ContactsOnly, Discoverability::Off] {
         b.show(hidden);
-        assert!(!b.radio.visible());
+        // Its Contacts may still find it, unless it is off.
+        assert_eq!(b.radio.visible(), hidden != Discoverability::Off);
         assert!(b.device.core.nearby().is_empty());
         for intent in [Intent::Probe, Intent::Handover] {
             let request = Opening::new(intent).message();
@@ -214,6 +235,78 @@ async fn a_hidden_device_is_silent_and_refuses_everyone() {
     assert!(b.radio.visible());
     b.lists(&a).await;
     shutdown([a, b]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn contacts_who_hide_from_strangers_find_each_other_and_send() {
+    let air = Arc::<Air>::default();
+    let mut a = Phone::start(&air, "Alpha").await;
+    let mut b = Phone::start(&air, "Bravo").await;
+    let stranger = Phone::start(&air, "Mallory").await;
+    for phone in [&a, &b] {
+        phone.show(Discoverability::ContactsOnly);
+    }
+    stranger.show(Discoverability::Everyone);
+    befriend(&a, &b);
+    a.device.until(|_| a.hears(&b)).await;
+    b.device.until(|_| b.hears(&a)).await;
+
+    // The stranger asked both, and learned nothing; nor do they list it.
+    stranger
+        .device
+        .until(|_| {
+            let said = stranger.radio.said();
+            said.iter().filter(|m| **m == REFUSAL).count() >= 2
+        })
+        .await;
+    for phone in [&a, &b, &stranger] {
+        assert_eq!(phone.device.core.nearby(), []);
+    }
+    for intent in [Intent::Probe, Intent::Handover] {
+        let guess = stranger.device.core.inner.opening(intent, b.radio.hint());
+        let answer = (stranger.radio).call("Bravo".into(), guess.message()).await;
+        assert_eq!(answer.unwrap(), REFUSAL);
+    }
+
+    // Repeating what a Contact said doesn't find Bravo either.
+    let opening = a.device.core.inner.opening(Intent::Probe, b.radio.hint());
+    let say = |from: &Phone| from.radio.call("Bravo".into(), opening.message());
+    assert_ne!(say(&a).await.unwrap(), REFUSAL);
+    assert_eq!(say(&stranger).await.unwrap(), REFUSAL);
+
+    let to = Recipient::Contact { id: b.device.id() };
+    let item = a.device.file("photo.jpg", b"a photo");
+    let sent = a.device.core.send_one(vec![item], to).await.unwrap();
+    let offer = b.device.offered().await;
+    assert_eq!(offer.from, a.device.id());
+    assert!(a.radio.hosts());
+    b.device.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.device.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(b.device.downloaded("photo.jpg"), b"a photo");
+    a.back_to_normal().await;
+    b.back_to_normal().await;
+
+    // A new hint, as after a quarter of an hour, and they still know each other.
+    let before = b.radio.hint();
+    b.device.core.inner.show_over_bluetooth();
+    assert_ne!(b.radio.hint(), before);
+    a.device
+        .until(|core| {
+            let seen = core.inner.nearby.bluetooth_only(&b.device.id().0);
+            seen.is_some_and(|s| s.hint == b.radio.hint())
+        })
+        .await;
+
+    // Blocked, Alpha is a stranger to Bravo.
+    b.device
+        .core
+        .set_contact_blocked(&a.device.id(), true)
+        .unwrap();
+    assert!(!b.hears(&a));
+    let opening = a.device.core.inner.opening(Intent::Probe, b.radio.hint());
+    let answer = a.radio.call("Bravo".into(), opening.message()).await;
+    assert_eq!(answer.unwrap(), REFUSAL);
+    shutdown([a, b, stranger]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -96,6 +96,9 @@ const MAX_LOOKUPS: usize = 8;
 pub(crate) const LOCALSEND_LOOKUP: &str = "register:";
 const MAX_ASKED: usize = 256;
 
+#[cfg(not(target_family = "wasm"))]
+type Heard = (Option<NearbyDevice>, Sighting, n0_future::time::Instant);
+
 pub(crate) struct Nearby {
     events: EventBus,
     devices: Mutex<Vec<NearbyDevice>>,
@@ -112,10 +115,10 @@ pub(crate) struct Nearby {
     /// Waft devices listed because they answered on the network.
     #[cfg(not(target_family = "wasm"))]
     on_network: Mutex<HashSet<String>>,
-    /// Waft devices Bluetooth hears: how each showed itself there, where, and
-    /// when it was last heard.
+    /// Waft devices Bluetooth hears: how each showed itself there (`None` for
+    /// a Contact, which isn't listed here), where, and when it was last heard.
     #[cfg(not(target_family = "wasm"))]
-    bluetooth: Mutex<HashMap<String, (NearbyDevice, Sighting, n0_future::time::Instant)>>,
+    bluetooth: Mutex<HashMap<String, Heard>>,
     /// Where each listed PeerDrop device was heard.
     peerdrop: Mutex<HashMap<String, iroh::EndpointAddr>>,
     /// How to reach each listed LocalSend device, and when it was last heard;
@@ -698,11 +701,24 @@ impl Nearby {
             if bluetooth.len() >= MAX_DEVICES / 2 && !bluetooth.contains_key(&device.id) {
                 return;
             }
-            bluetooth.insert(device.id.clone(), (device.clone(), seen, now));
+            bluetooth.insert(device.id.clone(), (Some(device.clone()), seen, now));
         }
         if !lock(&self.on_network).contains(&device.id) {
             self.list_stranger(device);
         }
+    }
+
+    /// Contact `id` proved its key over Bluetooth.
+    pub(crate) fn saw_contact(&self, id: String, seen: Sighting, now: n0_future::time::Instant) {
+        lock(&self.bluetooth).insert(id, (None, seen, now));
+    }
+
+    /// The Contacts Bluetooth hears.
+    pub(crate) fn contacts_heard(&self) -> HashSet<String> {
+        (lock(&self.bluetooth).iter())
+            .filter(|(_, (device, ..))| device.is_none())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Bluetooth hears `seen`: whether that is a device it knows, unchanged.
@@ -744,7 +760,7 @@ impl Nearby {
     pub(crate) fn left_network(&self, id: &str) {
         lock(&self.asked).remove(id);
         lock(&self.on_network).remove(id);
-        let heard = lock(&self.bluetooth).get(id).map(|(d, ..)| d.clone());
+        let heard = (lock(&self.bluetooth).get(id)).and_then(|(d, ..)| d.clone());
         match heard {
             Some(device) => {
                 self.list_stranger(device);

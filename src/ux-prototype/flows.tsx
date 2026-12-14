@@ -107,6 +107,7 @@ const device = (id: string, extra: Partial<CoreContact> = {}): CoreContact => ({
 	saveDir: null,
 	blocked: false,
 	pairedAtMs: 0,
+	overBluetooth: false,
 	seals: true,
 	holds: false,
 	holdsForContacts: false,
@@ -2473,6 +2474,21 @@ export const flows: Flow[] = [
 									tone: 'success',
 									badge: 'Added by link',
 								},
+								{ contact: mum, status: 'Seen yesterday' },
+							]}
+						/>
+					</ScreenShell>
+				),
+			},
+			{
+				id: 'list-bluetooth',
+				label: 'List: nearby over Bluetooth',
+				screen: (
+					<ScreenShell title="Contacts" nav="contacts">
+						<ContactList
+							label="People"
+							rows={[
+								{ contact: omar, status: 'Nearby over Bluetooth' },
 								{ contact: mum, status: 'Seen yesterday' },
 							]}
 						/>

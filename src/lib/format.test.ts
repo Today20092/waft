@@ -225,6 +225,7 @@ describe('toFace', () => {
 		name: 'Ayoub',
 		kind: 'person',
 		seals: true,
+		overBluetooth: false,
 		holds: false,
 		holdsForContacts: false,
 		canHold: false,
@@ -257,6 +258,12 @@ describe('toFace', () => {
 		expect(kind('tablet')).toBe('Tablet')
 		expect(kind('toaster')).toBe('Computer')
 		expect(kind(undefined)).toBe('Computer')
+	})
+
+	it('shows a contact as there when only Bluetooth reaches it', () => {
+		const away = { ...contact, online: false }
+		expect(toFace(away).presence).toBe('offline')
+		expect(toFace({ ...away, overBluetooth: true }).presence).toBe('online')
 	})
 })
 

@@ -70,6 +70,7 @@ import {
 	asksBeforeStop,
 	fileAt,
 	formatFileSize,
+	isReachable,
 	nearbyAppName,
 	percent,
 	pickId,
@@ -168,7 +169,7 @@ export function SendPage() {
 					(a, b) =>
 						Number(b.favorite) - Number(a.favorite) ||
 						Number(b.kind === 'myDevice') - Number(a.kind === 'myDevice') ||
-						Number(b.online) - Number(a.online)
+						Number(isReachable(b)) - Number(isReachable(a))
 				),
 		[allContacts]
 	)
@@ -210,7 +211,7 @@ export function SendPage() {
 					devicesOfPerson(devices, c.id).includes(d)
 				)
 				if (theirs[0] !== c) return []
-				const to = theirs.find((d) => d.online) ?? c
+				const to = theirs.find((d) => d.online) ?? theirs.find(isReachable) ?? c
 				const face = toFace(to)
 				return {
 					id: to.id,

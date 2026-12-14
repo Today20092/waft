@@ -6,13 +6,13 @@
 //! Bluetooth (`handover`), and when the Wi-Fi comes up and goes down. Over it,
 //! offers and files go through iroh as on any network.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
-use iroh::{EndpointAddr, EndpointId, TransportAddr};
+use iroh::{EndpointAddr, EndpointId, SecretKey, TransportAddr};
 use n0_future::time::{Instant, timeout};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
@@ -104,6 +104,9 @@ pub(crate) const FORGET_AFTER: Duration = Duration::from_secs(30);
 /// How long a device that wasn't listed (it refused, didn't answer, or is a
 /// Contact) is left alone.
 const ASK_AGAIN: Duration = Duration::from_secs(30);
+/// How long this device keeps one hint. A phone changes its Bluetooth address
+/// about as often, and an old hint would show that it is the same one.
+const HINT_FOR: Duration = Duration::from_secs(15 * 60);
 const MAX_REMEMBERED: usize = 256;
 /// Devices asked at once: Bluetooth is slow.
 const MAX_PROBES: usize = 2;
@@ -131,10 +134,20 @@ pub(crate) struct PeerLinks {
     /// The device a hosted network is for.
     guest: Mutex<Option<Guest>>,
     sessions: Mutex<HashMap<[u8; 32], (Instant, Responder)>>,
+    /// The hint this device shows now.
+    hint: Mutex<Option<Hint>>,
     /// Devices asked lately, and when.
     asked: Mutex<HashMap<Sighting, Instant>>,
     /// Places to ask in.
     probes: Arc<tokio::sync::Semaphore>,
+}
+
+struct Hint {
+    bytes: [u8; 8],
+    since: Instant,
+    /// The fresh keys Contacts used under it: each message counts once, so a
+    /// recorded one can't find this device again.
+    used: HashSet<[u8; 32]>,
 }
 
 struct Guest {
@@ -159,6 +172,7 @@ impl PeerLinks {
             wifi: Arc::default(),
             guest: Mutex::default(),
             sessions: Mutex::default(),
+            hint: Mutex::default(),
             asked: Mutex::default(),
             probes: Arc::new(tokio::sync::Semaphore::new(MAX_PROBES)),
         }
@@ -174,10 +188,35 @@ impl PeerLinks {
     /// Shows this device with a new hint, so those who know it ask again, or
     /// hides it.
     pub(crate) fn set_visible(&self, visible: bool) {
+        let hint = visible.then(random_bytes);
+        *lock(&self.hint) = hint.map(|bytes| Hint {
+            bytes,
+            since: Instant::now(),
+            used: HashSet::new(),
+        });
         if let Some(link) = &self.link {
-            link.set_visible(visible.then(random_bytes));
+            link.set_visible(hint);
         }
         lock(&self.asked).clear();
+    }
+
+    fn hint_is_old(&self, now: Instant) -> bool {
+        let hint = lock(&self.hint);
+        (hint.as_ref()).is_some_and(|h| now.duration_since(h.since) >= HINT_FOR)
+    }
+
+    /// Whether one of `contacts` sent `open` to this device, just now.
+    fn contact_asks(&self, open: &[u8], me: &SecretKey, contacts: &[EndpointId]) -> bool {
+        let Some(hint) = lock(&self.hint).as_ref().map(|h| h.bytes) else {
+            return false;
+        };
+        let Some((_, key)) = handover::contact_in(open, me, contacts, &hint) else {
+            return false;
+        };
+        let mut shown = lock(&self.hint);
+        // Only Contacts' messages get this far, so they are few.
+        (shown.as_mut())
+            .is_some_and(|h| h.bytes == hint && h.used.len() < MAX_REMEMBERED && h.used.insert(key))
     }
 
     /// Ends any link at once: the app is closing.
@@ -250,7 +289,12 @@ pub(crate) async fn run(inner: Weak<Inner>, mut events: mpsc::Receiver<PeerLinkE
             event = events.recv() => event,
             _ = tick.tick() => {
                 let Some(this) = inner.upgrade() else { return };
-                this.nearby.forget_quiet_bluetooth(Instant::now());
+                let now = Instant::now();
+                this.nearby.forget_quiet_bluetooth(now);
+                this.show_contacts_heard();
+                if this.peer_links.hint_is_old(now) {
+                    this.show_over_bluetooth();
+                }
                 continue;
             }
         };
@@ -349,11 +393,33 @@ impl Inner {
         settings.bluetooth_nearby && settings.discoverability == Discoverability::Everyone
     }
 
+    /// Whether anyone may: its Contacts, at least.
+    fn open_to_contacts(&self) -> bool {
+        let settings = self.settings.get();
+        settings.bluetooth_nearby && settings.discoverability != Discoverability::Off
+    }
+
     /// Tells the radios whether to show this device, with a new hint: only
-    /// while strangers may see it and Waft is on screen.
+    /// while someone may see it and Waft is on screen. The hint says nothing
+    /// about whose device it is.
     pub(crate) fn show_over_bluetooth(&self) {
         let in_view = *self.alerts.in_view.borrow();
-        self.peer_links.set_visible(in_view && self.open_to_all());
+        self.peer_links
+            .set_visible(in_view && self.open_to_contacts());
+        self.show_contacts_heard();
+    }
+
+    /// Marks the Contacts that Bluetooth hears now.
+    pub(crate) fn show_contacts_heard(&self) {
+        self.contacts
+            .set_over_bluetooth(&self.nearby.contacts_heard());
+    }
+
+    /// Asks the device showing `hint` who it is, in a way that tells this
+    /// device's Contacts, and nobody else, who asks.
+    fn opening(&self, intent: Intent, hint: Option<[u8; 8]>) -> Opening {
+        let me = self.node.endpoint.secret_key();
+        Opening::new(intent).marked(me, &self.contacts.peers(), hint)
     }
 
     /// This device's photo, small enough for Bluetooth.
@@ -370,7 +436,7 @@ impl Inner {
     /// Bluetooth heard a device: refreshes a listed one, asks any other.
     fn seen(self: &Arc<Self>, seen: Sighting) {
         let now = Instant::now();
-        if !self.open_to_all() || self.nearby.heard_bluetooth(&seen, now) {
+        if !self.open_to_contacts() || self.nearby.heard_bluetooth(&seen, now) {
             return;
         }
         // Busy asking others: it is asked when it is heard again.
@@ -394,7 +460,7 @@ impl Inner {
         let Some(link) = &self.peer_links.link else {
             return Ok(());
         };
-        let opening = Opening::new(Intent::Probe);
+        let opening = self.opening(Intent::Probe, seen.hint);
         let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
         if let Some((device, card)) = opening.opened(&answer)? {
             self.list_bluetooth(device.peer, card, seen);
@@ -402,13 +468,21 @@ impl Inner {
         Ok(())
     }
 
-    /// Lists a device that proved its key, unless it is a Contact or this very
-    /// device, or this one hides by now.
+    /// Lists a device that proved its key, or marks the Contact it is, unless
+    /// this one hides from it by now.
     fn list_bluetooth(&self, peer: EndpointId, card: Card, seen: Sighting) {
         let id = peer.to_string();
-        // TODO(waft): find Contacts over Bluetooth too (#576).
-        let contact = self.contacts.get(&ContactId(id.clone())).is_some();
-        if contact || peer == self.node.endpoint.id() || !self.open_to_all() {
+        if peer == self.node.endpoint.id() {
+            return;
+        }
+        if let Some(contact) = self.contacts.get(&ContactId(id.clone())) {
+            if !contact.blocked && self.open_to_contacts() {
+                self.nearby.saw_contact(id, seen, Instant::now());
+                self.show_contacts_heard();
+            }
+            return;
+        }
+        if !self.open_to_all() {
             return;
         }
         let device = NearbyDevice {
@@ -423,7 +497,7 @@ impl Inner {
         self.nearby.saw_bluetooth(device, seen, Instant::now());
     }
 
-    /// Brings up Wi-Fi for a send to the Nearby device `device_id`, which only
+    /// Brings up Wi-Fi for a send to the device `device_id`, which only
     /// Bluetooth reaches. The send goes over it until the link is dropped.
     pub(crate) async fn host_for(self: &Arc<Self>, device_id: &str) -> Result<Hosting> {
         let link = self.peer_links.link.as_ref().ok_or_else(no_answer)?;
@@ -444,7 +518,7 @@ impl Inner {
         // Looked up again: its Bluetooth address may have changed meanwhile.
         let seen = (self.nearby.bluetooth_only(device_id)).ok_or_else(no_answer)?;
         let refused = || CoreError::network("the nearby device doesn't take files from others now");
-        let opening = Opening::new(Intent::Handover);
+        let opening = self.opening(Intent::Handover, seen.hint);
         let answer = call(link, &seen.peer, opening.message(), CALL_WAIT).await?;
         let (mut session, _) = opening.opened(&answer)?.ok_or_else(refused)?;
         if session.peer != expected {
@@ -511,11 +585,15 @@ impl Inner {
         let refuse = |answer: oneshot::Sender<_>| {
             let _ = answer.send(handover::REFUSAL.to_vec());
         };
-        if !self.open_to_all() || request.len() > handover::MAX_MESSAGE {
+        if !self.open_to_contacts() || request.len() > handover::MAX_MESSAGE {
             return refuse(answer);
         }
         let me = self.node.endpoint.secret_key();
         if handover::is_open(&request) {
+            let known = || (self.peer_links).contact_asks(&request, me, &self.contacts.peers());
+            if !self.open_to_all() && !known() {
+                return refuse(answer);
+            }
             let profile = self.profile();
             let photo = match &profile.photo {
                 Some(photo) if handover::is_probe(&request) => self.thumbnail(photo).await,
@@ -540,6 +618,10 @@ impl Inner {
         let Some((from, handover, answering)) = taken else {
             return refuse(answer);
         };
+        let contact = self.contacts.peers().contains(&from);
+        if !contact && !self.open_to_all() {
+            return refuse(answer);
+        }
         let addr = on_hosted_network(handover.addr);
         if addr.id != from || addr.addrs.is_empty() || self.contacts.is_blocked(from) {
             return refuse(answer);
@@ -575,11 +657,8 @@ impl Inner {
             log::warn!("joined a nearby device's Wi-Fi network, but couldn't connect to it");
             return;
         };
-        // Only a listed device's offer is asked about.
-        if !self
-            .nearby
-            .keep_bluetooth(&from.to_string(), Instant::now())
-        {
+        // Only a Contact's or a listed device's offer is asked about.
+        if !(self.nearby).keep_bluetooth(&from.to_string(), Instant::now()) && !contact {
             let card = Card {
                 name: handover::clean_name(&handover.name),
                 kind: handover.kind,
@@ -653,6 +732,16 @@ mod tests {
             links.keep_session(id, one, now + Duration::from_millis(i));
         }
         assert_eq!(lock(&links.sessions).len(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn a_hint_is_changed_in_time() {
+        let links = PeerLinks::new(None);
+        let now = Instant::now();
+        assert!(!links.hint_is_old(now + HINT_FOR), "hidden");
+        links.set_visible(true);
+        assert!(!links.hint_is_old(now));
+        assert!(links.hint_is_old(Instant::now() + HINT_FOR));
     }
 
     #[test]
