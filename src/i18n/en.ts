@@ -655,7 +655,8 @@ export const en = {
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',
 	'contacts.add.onThisNetwork': 'On this network',
-	'contacts.add.overBluetooth': 'Found over Bluetooth',
+	'contacts.add.overBluetooth':
+		'Found over Bluetooth. Join the same Wi-Fi to add it.',
 	'contacts.add.localSendNote': 'Send to it from the Send screen',
 	'contacts.add.nearbyNote': "You'll both get a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
