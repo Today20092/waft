@@ -39,7 +39,7 @@ This uses only what both Android and iOS (CoreBluetooth) allow.
 | Answer  | `f534f067-b50c-4be3-ab4e-790eec9b8442` | Indicate, after the caller subscribes      |
 
 - **Advertisement:** the service UUID and nothing else. An iPhone can't add data of its own.
-- **Scan response, optional:** service data under the same UUID with an 8-byte hint. It is random, and new each time Waft becomes visible or the profile changes, and every 15 minutes. It only says "ask again": anyone can copy it, so it never says who a device is, not even to Contacts, who recognise each other in the exchange below. The system's Bluetooth name is never changed.
+- **Scan response, optional:** service data under the same UUID with an 8-byte hint. It is random, and new each time Waft becomes visible or the profile changes, when a Contact is blocked or removed, and every 15 minutes. It only says "ask again": anyone can copy it, so it never says who a device is, not even to Contacts, who recognise each other in the exchange below. The system's Bluetooth name is never changed.
 - **Frames:** a message is cut to fit the connection (MTU less 3 bytes, at most 512). Each frame starts with a call number, which the caller picks and the answer repeats, and a flags byte: 1 for the first frame, 2 for the last (3 for both). The first frame then has the message's length as 4 bytes, big-endian. GATT keeps frames in order.
 - **Limits:** a message is at most 24 KiB. A longer one, a frame out of place, or a disconnect ends the call. One request, one answer; the answer to a handover may take 90 seconds, as a person may be asked.
 
