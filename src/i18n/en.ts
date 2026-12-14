@@ -655,6 +655,7 @@ export const en = {
 	'contacts.add.done': 'Done',
 	'contacts.add.add': 'Add',
 	'contacts.add.onThisNetwork': 'On this network',
+	'contacts.add.overBluetooth': 'Found over Bluetooth',
 	'contacts.add.localSendNote': 'Send to it from the Send screen',
 	'contacts.add.nearbyNote': "You'll both get a code to compare.",
 	'contacts.add.nearbyScanning': 'Looking for devices nearby…',
@@ -1018,6 +1019,10 @@ export const en = {
 	'usage.anonymous': "No names, files, contacts or ID. Can't be linked to you.",
 	'usage.exact': 'The exact message',
 	'usage.privacy': 'Privacy policy',
+	'bluetooth.setting': 'Find phones over Bluetooth',
+	'bluetooth.settingHint':
+		'Android phones with Waft open find each other with no Wi-Fi. On Android 10 and 11, keep Location on too.',
+	'bluetooth.unsupported': 'Needs Android 10 or later, and Bluetooth.',
 	'offline.setting': 'Send without Wi-Fi',
 	'offline.settingHint':
 		'Make a Wi-Fi network on this phone for a device beside you.',

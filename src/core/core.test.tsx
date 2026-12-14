@@ -40,6 +40,7 @@ const settings: Settings = {
 	installUpdatesAutomatically: true,
 	wakeByPush: true,
 	appsMaySend: false,
+	bluetoothNearby: false,
 }
 
 describe('unwrap', () => {

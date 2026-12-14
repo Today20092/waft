@@ -118,6 +118,9 @@ pub struct Settings {
     /// Macs only: other programs of this user may list the contacts and send
     /// to them through the command-line tool (ADR 0023).
     pub apps_may_send: bool,
+    /// Show this device over Bluetooth, and look for others, while Waft is on
+    /// screen (ADR 0025). Off until the user asks: the system asks them too.
+    pub bluetooth_nearby: bool,
 }
 
 pub(crate) const GB: u64 = 1 << 30;
@@ -154,6 +157,7 @@ impl Default for Settings {
             install_updates_automatically: true,
             wake_by_push: true,
             apps_may_send: false,
+            bluetooth_nearby: false,
         }
     }
 }
@@ -189,6 +193,7 @@ pub struct SettingsPatch {
     pub hold_keep_days: Option<u32>,
     pub install_updates_automatically: Option<bool>,
     pub wake_by_push: Option<bool>,
+    pub bluetooth_nearby: Option<bool>,
     pub apps_may_send: Option<bool>,
 }
 
@@ -342,6 +347,9 @@ impl SettingsStore {
         }
         if let Some(v) = patch.wake_by_push {
             next.wake_by_push = v;
+        }
+        if let Some(v) = patch.bluetooth_nearby {
+            next.bluetooth_nearby = v;
         }
         if let Some(v) = patch.install_updates_automatically {
             next.install_updates_automatically = v;

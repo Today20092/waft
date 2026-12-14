@@ -24,8 +24,9 @@ export function usePermissions() {
 			return result.then(
 				(value) => {
 					if (request === latest.current) setPermissions(value)
+					return value
 				},
-				() => {}
+				() => undefined
 			)
 		},
 		[client]
