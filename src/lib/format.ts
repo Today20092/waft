@@ -83,6 +83,9 @@ export function olderVersion(contact: Contact): string | undefined {
 		: t('contacts.older')
 }
 
+/** Whether a send reaches it now: over a network, or through Bluetooth. */
+export const isReachable = (c: Contact) => c.online || c.overBluetooth
+
 /** A contact as the face components draw it. */
 export function toFace(contact: Contact): Face {
 	return {
@@ -92,7 +95,7 @@ export function toFace(contact: Contact): Face {
 		photo: contact.photo ?? undefined,
 		// A paired device without a picture wears its device icon.
 		icon: deviceKind(contact.deviceKind),
-		presence: contact.online ? 'online' : 'offline',
+		presence: isReachable(contact) ? 'online' : 'offline',
 		seed: contact.id,
 	}
 }

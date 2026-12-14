@@ -272,6 +272,8 @@ export type Contact_Deserialize = {
 	blocked: boolean,
 	pairedAtMs: number,
 	online: boolean,
+	/**  Bluetooth hears it (ADR 0025): a send can reach it with no network. */
+	overBluetooth?: boolean,
 	/**  When the contact was last connected; `None` if never since pairing. */
 	lastSeenMs?: number | null,
 	/**  The contact's own profile photo (an image data URL). */
@@ -360,6 +362,8 @@ export type Contact_Serialize = {
 	blocked: boolean,
 	pairedAtMs: number,
 	online: boolean,
+	/**  Bluetooth hears it (ADR 0025): a send can reach it with no network. */
+	overBluetooth: boolean,
 	/**  When the contact was last connected; `None` if never since pairing. */
 	lastSeenMs: number | null,
 	/**  The contact's own profile photo (an image data URL). */
