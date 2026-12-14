@@ -21,11 +21,21 @@ impl Phone {
         let device = Device::start_with_radio(name, radio.clone()).await;
         let phone = Self { device, radio };
         phone.show(Discoverability::Everyone);
+        phone.opt_in(true);
+        phone.device.core.set_in_view(true);
         phone
     }
 
     fn show(&self, to: Discoverability) {
         self.device.core.set_discoverability(to).unwrap();
+    }
+
+    fn opt_in(&self, on: bool) {
+        let patch = crate::SettingsPatch {
+            bluetooth_nearby: Some(on),
+            ..Default::default()
+        };
+        self.device.core.patch_settings(patch).unwrap();
     }
 
     async fn lists(&self, other: &Phone) {
@@ -203,6 +213,51 @@ async fn a_hidden_device_is_silent_and_refuses_everyone() {
     b.show(Discoverability::Everyone);
     assert!(b.radio.visible());
     b.lists(&a).await;
+    shutdown([a, b]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bluetooth_is_on_only_when_asked_for_and_on_screen() {
+    let air = Arc::<Air>::default();
+    let radio = air.radio("Alpha");
+    let device = Device::start_with_radio("Alpha", radio.clone()).await;
+    let a = Phone { device, radio };
+    a.show(Discoverability::Everyone);
+    a.device.core.set_in_view(true);
+    assert!(!a.radio.visible(), "nobody asked for it");
+    a.opt_in(true);
+    assert!(a.radio.visible());
+    a.device.core.set_in_view(false);
+    assert!(!a.radio.visible(), "off screen");
+    a.device.core.set_in_view(true);
+    assert!(a.radio.visible());
+    a.opt_in(false);
+    assert!(!a.radio.visible());
+    shutdown([a]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_photo_too_big_for_bluetooth_goes_as_a_thumbnail() {
+    let air = Arc::<Air>::default();
+    let a = Phone::start(&air, "Alpha").await;
+    let b = Phone::start(&air, "Bravo").await;
+    let photo = |bytes: &[u8]| {
+        let data = data_encoding::BASE64.encode(bytes);
+        format!("data:image/jpeg;base64,{data}")
+    };
+    let patch = crate::SettingsPatch {
+        photo: Some(photo(&[7; MAX_THUMBNAIL + 1])),
+        ..Default::default()
+    };
+    b.device.core.patch_settings(patch).unwrap();
+    let small = photo(&[7; 8]);
+    a.device
+        .until(|core| {
+            core.nearby()
+                .iter()
+                .any(|d| d.photo.as_ref() == Some(&small))
+        })
+        .await;
     shutdown([a, b]).await;
 }
 

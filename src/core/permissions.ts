@@ -31,7 +31,13 @@ export function usePermissions() {
 
 	const ask = useCallback(
 		(permission: Permission) =>
-			client.askPermission(permission).then(setPermissions, () => {}),
+			client.askPermission(permission).then(
+				(answer) => {
+					setPermissions(answer)
+					return answer
+				},
+				() => undefined
+			),
 		[client]
 	)
 

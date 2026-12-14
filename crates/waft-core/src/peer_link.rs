@@ -29,6 +29,7 @@ mod loopback;
 #[cfg(test)]
 pub(crate) mod memory;
 
+pub use handover::MAX_THUMBNAIL;
 use handover::{Answer, Card, Handover, Intent, Opening, Responder};
 
 /// A phone's Bluetooth and Wi-Fi, as a Peer link uses them. The adapter only
@@ -39,12 +40,17 @@ pub trait PeerLink: Send + Sync {
     fn start(&self, events: mpsc::Sender<PeerLinkEvent>);
 
     /// `Some`: show this device over Bluetooth, carrying this hint, and look
-    /// for others. `None`: do neither, and answer nobody.
+    /// for others. `None`: do neither, and take no new calls; those under way
+    /// go on.
     fn set_visible(&self, hint: Option<[u8; 8]>);
 
     /// Sends `request` to a device a `Seen` named, and returns its one answer.
     /// Dropping the future hangs up.
     fn call(&self, peer: String, request: Vec<u8>) -> BoxFuture<Result<Vec<u8>>>;
+
+    /// A small JPEG of `photo` (a PNG, JPEG or WebP): about 96 pixels a side,
+    /// at most [`MAX_THUMBNAIL`] bytes. `None` if it can't make one.
+    fn thumbnail(&self, photo: Vec<u8>) -> BoxFuture<Option<Vec<u8>>>;
 
     /// Starts a Wi-Fi network without internet on this device.
     fn host(&self) -> BoxFuture<Result<HostedWifi>>;
@@ -337,9 +343,28 @@ async fn call(
 }
 
 impl Inner {
-    /// Whether strangers may see this device.
+    /// Whether strangers may see this device over Bluetooth.
     fn open_to_all(&self) -> bool {
-        self.settings.get().discoverability == Discoverability::Everyone
+        let settings = self.settings.get();
+        settings.bluetooth_nearby && settings.discoverability == Discoverability::Everyone
+    }
+
+    /// Tells the radios whether to show this device, with a new hint: only
+    /// while strangers may see it and Waft is on screen.
+    pub(crate) fn show_over_bluetooth(&self) {
+        let in_view = *self.alerts.in_view.borrow();
+        self.peer_links.set_visible(in_view && self.open_to_all());
+    }
+
+    /// This device's photo, small enough for Bluetooth.
+    async fn thumbnail(&self, photo: &str) -> Option<String> {
+        let (_, bytes) = handover::photo_bytes(photo)?;
+        if bytes.len() <= MAX_THUMBNAIL {
+            return Some(photo.to_owned());
+        }
+        let small = self.peer_links.link.as_ref()?.thumbnail(bytes).await?;
+        let data = data_encoding::BASE64.encode(&small);
+        Some(format!("data:image/jpeg;base64,{data}"))
     }
 
     /// Bluetooth heard a device: refreshes a listed one, asks any other.
@@ -393,6 +418,7 @@ impl Inner {
             device_kind: card.kind,
             app: NearbyApp::Waft,
             app_name: None,
+            over_bluetooth: true,
         };
         self.nearby.saw_bluetooth(device, seen, Instant::now());
     }
@@ -491,10 +517,14 @@ impl Inner {
         let me = self.node.endpoint.secret_key();
         if handover::is_open(&request) {
             let profile = self.profile();
+            let photo = match &profile.photo {
+                Some(photo) if handover::is_probe(&request) => self.thumbnail(photo).await,
+                _ => None,
+            };
             let card = Card {
                 name: profile.name,
                 kind: profile.kind,
-                photo: profile.photo,
+                photo,
             };
             let Ok((message, session)) = Responder::open(me, &request, card) else {
                 return refuse(answer);

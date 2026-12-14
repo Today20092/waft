@@ -23,7 +23,7 @@ use crate::platform::lock;
 use crate::settings::Discoverability;
 use crate::{DeviceKind, Inner};
 
-/// An unpaired device seen on the local network.
+/// An unpaired device seen on the local network or over Bluetooth.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NearbyDevice {
@@ -37,6 +37,9 @@ pub struct NearbyDevice {
     /// What a PeerDrop app calls itself.
     #[serde(default)]
     pub app_name: Option<String>,
+    /// Only Bluetooth reaches it (ADR 0022): it isn't on this network.
+    #[serde(default)]
+    pub over_bluetooth: bool,
 }
 
 /// What a Nearby device runs. Only Waft devices can be paired.
@@ -474,6 +477,7 @@ impl Inner {
                     app: NearbyApp::Waft,
                     device_kind: profile.kind,
                     app_name: None,
+                    over_bluetooth: false,
                 };
                 // Waft's own protocol reaches it, which does more.
                 self.nearby.forget_app(&peerdrop_device(&device.id));
@@ -497,7 +501,7 @@ impl Inner {
         let token =
             visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
-        self.peer_links.set_visible(visible);
+        self.show_over_bluetooth();
         let rev = data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<4>());
         let details = format!("v={} rev={rev}", peerdrop::wire::PROTOCOL);
         self.node
@@ -578,6 +582,7 @@ impl Inner {
             },
             app: NearbyApp::PeerDrop,
             app_name: Some(app_name).filter(|n| !n.is_empty()),
+            over_bluetooth: false,
         };
         // Before the list shows it, so that a tap finds it.
         lock(&self.nearby.peerdrop).insert(id.clone(), addr);
@@ -637,6 +642,7 @@ impl Nearby {
             },
             app: NearbyApp::LocalSend,
             app_name: None,
+            over_bluetooth: false,
         };
         if self.list_stranger(device) {
             lock(&self.proven_gone).remove(&id);
@@ -865,6 +871,7 @@ mod tests {
             device_kind: DeviceKind::Phone,
             app: NearbyApp::Waft,
             app_name: None,
+            over_bluetooth: false,
         };
         let at = |peer: &str| Sighting {
             peer: peer.into(),

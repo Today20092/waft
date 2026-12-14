@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WaftClient } from '@/core/client'
 import { CoreProvider } from '@/core/react'
+import type { Settings } from '@/core/types'
 import { AddContactSheet } from './AddContactSheet'
 
 // The installed app; a browser can't run Nearby at all.
@@ -21,6 +22,7 @@ async function openNearby(
 		onEvent: () => () => {},
 		listContacts: async () => [],
 		listNearby: async () => [],
+		getSettings: async () => ({ bluetoothNearby: false }),
 		nearbyUnavailable: async () => unavailable && { reason: unavailable },
 		createInviteLink: async () => ({
 			url: 'waft://pair#abc',
@@ -61,6 +63,35 @@ describe('Nearby with no one to show', () => {
 		await openNearby('mDNS is blocked')
 		expect(button('Pair with a code')).not.toBeNull()
 		expect(button('Share an invite link')).not.toBeNull()
+	})
+
+	it('lists a phone Bluetooth found where the network is blocked', async () => {
+		const device = (name: string, overBluetooth: boolean) => ({
+			id: name,
+			name,
+			photo: null,
+			deviceKind: 'phone' as const,
+			app: 'waft' as const,
+			appName: null,
+			overBluetooth,
+		})
+		await openNearby('mDNS is blocked', {
+			listNearby: async () => [device('Bravo', true), device('Stale', false)],
+		})
+		expect(screen.queryByText('Bravo')).not.toBeNull()
+		expect(screen.queryByText(/^Found over Bluetooth/)).not.toBeNull()
+		// Pairing needs a network.
+		expect(button('Add')).toBeNull()
+		expect(screen.queryByText('Stale')).toBeNull()
+	})
+
+	it('keeps looking over Bluetooth where the network is blocked', async () => {
+		await openNearby('mDNS is blocked', {
+			getSettings: async () => ({ bluetoothNearby: true }) as Settings,
+		})
+		expect(button('Pair with a code')).toBeNull()
+		await wait(10_000)
+		expect(button('Pair with a code')).not.toBeNull()
 	})
 
 	it('opens the code pairing screen', async () => {

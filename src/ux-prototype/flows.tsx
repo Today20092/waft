@@ -1758,6 +1758,24 @@ export const flows: Flow[] = [
 				),
 			},
 			{
+				id: 'nearby-bluetooth',
+				label: 'Nearby: found over Bluetooth',
+				screen: (
+					<SheetPreview title="Add a contact" behind={sendIdle}>
+						{addTabs('nearby')}
+						<ContactList
+							rows={[
+								{
+									contact: { name: 'Bravo', device: 'Phone' },
+									status:
+										'Found over Bluetooth. Join the same Wi-Fi to add it.',
+								},
+							]}
+						/>
+					</SheetPreview>
+				),
+			},
+			{
 				id: 'nearby-scanning',
 				label: 'Nearby: first scan',
 				screen: (

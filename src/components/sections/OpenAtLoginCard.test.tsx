@@ -28,6 +28,7 @@ async function launch({ login = false, deviceName = 'Desk', fails = false }) {
 		permissions: async () => ({
 			notifications: 'ask',
 			localNetwork: null,
+			bluetooth: null,
 			pushWake: false,
 		}),
 		openAtLogin: async () => login,

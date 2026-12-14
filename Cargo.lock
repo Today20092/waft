@@ -7734,6 +7734,7 @@ version = "0.15.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
+ "data-encoding",
  "dirs 7.0.0",
  "fs4",
  "jni 0.21.1",
