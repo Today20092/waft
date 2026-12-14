@@ -458,6 +458,7 @@ export const en = {
 	'contacts.thisDevice': 'This device',
 	'contacts.online': 'Online',
 	'contacts.offline': 'Offline',
+	'contacts.overBluetooth': 'Nearby over Bluetooth',
 	'contacts.lastSeen': 'Seen {when}',
 	'contacts.older': 'Running an older version of Waft.',
 	'contacts.olderVersion': 'Running an older version of Waft ({version}).',

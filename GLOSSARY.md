@@ -22,7 +22,7 @@
 
 **Offline network**: a Wi-Fi network without internet that an Android phone hosts (`startLocalOnlyHotspot`), for devices that share no network. The other device joins it by scanning a Wi-Fi QR code with its camera; Nearby and direct transfers then run over it unchanged. A Peer link hosts one by itself for a single send, with no QR code. In code: `start_hotspot`, `Hotspot`.
 
-**Peer link**: how two phones with no network in common send: they find each other over Bluetooth, the sender hosts a Wi-Fi network and hands over its password encrypted, and the receiver joins for that one transfer (ADR 0025). The core's side is built; Android's radios come with #574 and #575. In code: `peer_link`, `PeerLink`.
+**Peer link**: how two phones with no network in common send: they find each other over Bluetooth, the sender hosts a Wi-Fi network and hands over its password encrypted, and the receiver joins for that one transfer (ADR 0025). Contacts find each other this way even when hidden from strangers (`Contact.over_bluetooth`). Android discovery is in debug builds while automatic Wi-Fi join is built (#575). In code: `peer_link`, `PeerLink`.
 
 **LocalSend device**: a Nearby device running LocalSend. It can send and receive, never be paired; its offers always ask. In code: `NearbyApp::LocalSend`.
 

@@ -1,6 +1,6 @@
 # 0025: Phones with no shared network meet over Bluetooth and send over Wi-Fi
 
-Status: accepted (2026-12-13). Issue #573, part of #572.
+Status: accepted (2026-12-13). Issue #573, part of #572. Contacts (#576) added 2026-12-14.
 
 ## Context
 
@@ -18,9 +18,9 @@ The adapter decides nothing. The core decides who is asked and answered, encrypt
 
 ### A send, step by step
 
-1. Both phones advertise and scan, only while Discoverability is `everyone`, the user has turned on Bluetooth in Settings, and Waft is on screen.
-2. Each asks the devices it hears who they are (a _probe_) and lists those that answer in Nearby. A device found by mDNS too is listed once, by its device key, and the network wins while it is there.
-3. The user sends to a device that only Bluetooth reaches. The sender hosts a Wi-Fi network.
+1. Both phones advertise and scan, only while Discoverability is `everyone` or `contactsOnly`, the user has turned on Bluetooth in Settings, and Waft is on screen.
+2. Each asks the devices it hears who they are (a _probe_) and lists those that answer in Nearby. A device found by mDNS too is listed once, by its device key, and the network wins while it is there. A Contact isn't listed in Nearby: it shows as reachable wherever Contacts are.
+3. The user sends to a device that only Bluetooth reaches. The sender hosts a Wi-Fi network. Only a send that someone starts does this, as the other phone asks its person: a queued send or a Drop folder waits until the Contact is online. If the link fails, a send to a Contact is queued.
 4. The sender opens a session with the receiver, checks that it is the device the user picked, and hands over the network's name, its password, and the sender's own address there.
 5. The receiver joins. Its system may ask its person first. It answers that it joined and opens a PeerDrop v2 session to the sender over iroh. It sends an `x-waft-profile` message with `peerLink` set to the lowercase hex of this handover’s `eph_r`. The sender accepts it only on a connection from the expected device for this handover, and answers with an empty body. A simultaneous discovery probe or presence connection cannot take its place.
 6. The Bluetooth handover proves proximity for that connection alone, even if iroh has already switched paths by the time PeerDrop checks. The normal offer runs on that connection: the receiver's person is asked, and files go as on any network.
@@ -39,7 +39,7 @@ This uses only what both Android and iOS (CoreBluetooth) allow.
 | Answer  | `f534f067-b50c-4be3-ab4e-790eec9b8442` | Indicate, after the caller subscribes      |
 
 - **Advertisement:** the service UUID and nothing else. An iPhone can't add data of its own.
-- **Scan response, optional:** service data under the same UUID with an 8-byte hint. It is random, and new each time Waft becomes visible or the profile changes. It only says "ask again": anyone can copy it, so it never says who a device is. It must not be derived from the device key; #576 defines the one that Contacts recognise. The system's Bluetooth name is never changed.
+- **Scan response, optional:** service data under the same UUID with an 8-byte hint. It is random, and new each time Waft becomes visible or the profile changes, and every 15 minutes. It only says "ask again": anyone can copy it, so it never says who a device is, not even to Contacts, who recognise each other in the exchange below. The system's Bluetooth name is never changed.
 - **Frames:** a message is cut to fit the connection (MTU less 3 bytes, at most 512). Each frame starts with a call number, which the caller picks and the answer repeats, and a flags byte: 1 for the first frame, 2 for the last (3 for both). The first frame then has the message's length as 4 bytes, big-endian. GATT keeps frames in order.
 - **Limits:** a message is at most 24 KiB. A longer one, a frame out of place, or a disconnect ends the call. One request, one answer; the answer to a handover may take 90 seconds, as a person may be asked.
 
@@ -48,7 +48,7 @@ This uses only what both Android and iOS (CoreBluetooth) allow.
 Numbers are single bytes. `|` joins. `seal` is ChaCha20-Poly1305.
 
 ```text
-open      1 | 1 | intent | eph_i                       sender, or whoever probes
+open      1 | 1 | intent | eph_i | marks               sender, or whoever probes
 opened    1 | 2 | eph_r | seal(id_r | sig_r | card)
 handover  1 | 3 | eph_r | seal(id_i | sig_i | body)
 answer    1 | 4 | seal(answer)
@@ -63,7 +63,18 @@ refused   1 | 0
 - **Handover body:** JSON with `wifi` (`ssid`, `password`, `wpa3Only`), `addr`, `name` and `kind`. The receiver keeps only private IPv4 addresses with a nonzero port from `addr`, so a stranger can't make it dial the internet.
 - **Answer:** the JSON string `joined`, `notJoined` or `busy`.
 
-A device that hides (`contactsOnly` or `off`) doesn't advertise and answers `refused`.
+### Contacts, while hidden from strangers
+
+With `off` a device doesn't advertise and answers everyone `refused`. With `contactsOnly` it answers so too, unless a Contact asks. The asker doesn't know whom it asks, so it says who it is in a way only its Contacts can read:
+
+- **Marks:** `open` ends with one 16-byte mark for each of the asker's Contacts that isn't blocked. Random ones fill them up to a multiple of 8, at least 8, and they are sorted, so they don't tell how many Contacts there are.
+- **A mark** is the first 16 bytes of keyed BLAKE3 over `asker's device key | eph_i | hint`, where `hint` is the one the asked device shows. Its key is BLAKE3 `derive_key` with context `"waft/peer-link/1 contact"` over the X25519 secret of the two device keys in Montgomery form.
+- **The asked device** works out the mark each of its own Contacts would send, and answers if one is there. It takes each `eph_i` once per hint, so a recorded `open` can't find it again.
+- **A handover** must come from a Contact too. A device that answers is shown only if it is a Contact, unless this one is open to everyone.
+
+Issue #576 proposed a tag in the advertisement, made from the device's public key. We didn't use it, because the public key is no secret: mDNS shows it on every shared network, and everyone who was ever nearby has it. They could all follow the phone by its tag. A mark needs a private key of one of the two. It also needs no clock, and fits any number of Contacts where the hint has room for one tag.
+
+The cost is that a device has to be asked before it is known, so each phone connects to every other Waft phone it hears, at most once in 30 seconds. A hint is required: where a system can't advertise one (iOS), Contacts are found only while open to everyone, until #252 finds another way to read it.
 
 No code to compare: a send to a stranger in Nearby has none on a shared network either. The device key is proven, the name is only claimed, and the receiver's person is still asked. Pairing keeps its PAKE and six digits (ADR 0005).
 
@@ -72,5 +83,6 @@ No code to compare: a send to a stranger in Nearby has none on a shared network 
 - No new crates. The exchange uses the ones that sealed sends do (ADR 0012).
 - Someone listening can tell that a phone nearby runs Waft, while it is visible, but not whose it is. Someone who asks gets its name. As on a shared network, a personal photo stays private until pairing.
 - A stranger can make a visible phone show its system's question to join a Wi-Fi network. That question is the consent to join. The adapter must use an API that asks, or ask by itself.
-- Not yet possible over Bluetooth alone: pairing or finding Contacts (#576).
+- Someone who relays messages between two Contacts as they ask learns that those two know each other, but not who they are.
+- Not yet possible over Bluetooth alone: pairing.
 - The network's password is used for one link. The adapter should take a new one each time, as Android's local-only hotspot does.

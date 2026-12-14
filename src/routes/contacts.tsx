@@ -33,6 +33,7 @@ import { useTranslation } from '@/i18n'
 import {
 	deviceKind,
 	folderLabel,
+	isReachable,
 	olderVersion,
 	timeAgo,
 	toFace,
@@ -42,9 +43,11 @@ import { IS_MOBILE, IS_TAURI } from '@/lib/platform'
 
 type T = ReturnType<typeof useTranslation>['t']
 
-/** "Seen 2 hours ago" when away; nothing otherwise, since the face's dot says online or away. */
+/** "Seen 2 hours ago" when away, or that only Bluetooth reaches it; nothing otherwise, since the face's dot says online or away. */
 export function presenceLabel(d: Contact, t: T): string {
-	if (d.online || d.lastSeenMs == null) return ''
+	if (d.online) return ''
+	if (d.overBluetooth) return t('contacts.overBluetooth')
+	if (d.lastSeenMs == null) return ''
 	return t('contacts.lastSeen', { when: timeAgo(d.lastSeenMs) })
 }
 
@@ -55,7 +58,7 @@ function sortContacts(contacts: Contact[]): Contact[] {
 		.sort(
 			(a, b) =>
 				Number(b.favorite) - Number(a.favorite) ||
-				Number(b.online) - Number(a.online) ||
+				Number(isReachable(b)) - Number(isReachable(a)) ||
 				a.name.localeCompare(b.name)
 		)
 }
