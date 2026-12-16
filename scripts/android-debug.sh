@@ -27,10 +27,23 @@ build() {
 }
 
 # From the home screen: Samsung kills Waft if it is in front during install (#45).
-install() {
+install() (
+	# Both builds share the output path. Install exactly the bytes we checked.
+	local sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$LOCALAPPDATA/Android/Sdk}} aapt actual dir
+	dir=$(mktemp -d) || exit 1
+	trap 'rm -f "$dir/waft.apk"; rmdir "$dir"' EXIT
+	cp "$APK" "$dir/waft.apk" || exit 1
+	for aapt in "$sdk"/build-tools/*/aapt{,.exe}; do
+		if [ -x "$aapt" ]; then break; fi
+	done
+	actual=$("$aapt" dump badging "$dir/waft.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p") || exit 1
+	if [ "$actual" != "$PKG" ]; then
+		echo "Expected $PKG, found ${actual:-unknown package}. Rebuild with the intended WAFT_DEV setting." >&2
+		exit 1
+	fi
 	adb shell input keyevent KEYCODE_HOME
-	adb install -r "$APK"
-}
+	adb install -r "$dir/waft.apk"
+)
 
 run() {
 	adb logcat -c
