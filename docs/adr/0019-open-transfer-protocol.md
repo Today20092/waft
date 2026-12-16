@@ -1,6 +1,6 @@
 # 0019: An open, neutral peer-to-peer transfer protocol (`peerdrop`) alongside `waft/control/1`
 
-Status: accepted (2026-12-12).
+Status: superseded by ADR 0022 (2026-12-16). Accepted 2026-12-12.
 
 ## Context
 
