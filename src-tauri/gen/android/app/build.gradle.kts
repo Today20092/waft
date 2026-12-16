@@ -43,7 +43,8 @@ android {
     namespace = "app.usewaft.android"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.usewaft.android"
+        // Tauri removes applicationIdSuffix during Android builds.
+        applicationId = if (waftDev) "app.usewaft.android.dev" else "app.usewaft.android"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -67,7 +68,6 @@ android {
             isJniDebuggable = true
             isMinifyEnabled = false
             if (waftDev) {
-                applicationIdSuffix = ".dev"
                 buildConfigField("boolean", "WAFT_DEV", "true")
             }
         }
