@@ -187,8 +187,8 @@ The far end is the `peerdrop` command, or the Python implementation written from
 
 Waft on the standalone `peerdrop` library at commit 8eb7143, against the `peerdrop` command built from that commit, which speaks v2 by the links Waft and it give out, and PeerDrop's Python implementation, which reads v1 links only.
 
-| Path   | Waft    | What was run                                                                                                                                             | Result                                                                                                       |
-| ------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Path   | Waft    | What was run                                                                                                                                               | Result                                                                                                      |
+| ------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | One PC | Windows | `node scripts/peerdrop-app-check.mjs` with `PEERDROP_PYTHON`: the command both ways by link and Nearby, folders both ways, 300 MB, App access, removing it | 27 of 29. The 2 that fail: the Python peer can't read the v2 link App access now gives, so it can't use one |
 
 ## Findings
