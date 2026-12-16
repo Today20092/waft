@@ -557,13 +557,89 @@ impl ProtocolHandler for Handler {
 /// How an offer this device took ended.
 type Outcome = std::result::Result<ReceiveReport, DeclineReason>;
 
+/// The destination owns the sender so a dropped operation wakes its waiter
+/// even if other operations keep the connection alive.
+struct Completion(Mutex<Option<oneshot::Sender<Outcome>>>);
+
+impl Completion {
+    fn channel() -> (Arc<Self>, oneshot::Receiver<Outcome>) {
+        let (tx, rx) = oneshot::channel();
+        (Arc::new(Self(Mutex::new(Some(tx)))), rx)
+    }
+
+    fn send(&self, outcome: Outcome) {
+        if let Some(tx) = lock(&self.0).take() {
+            let _ = tx.send(outcome);
+        }
+    }
+}
+
+/// Host::refused has no delivery id. Capture the error here, where we
+/// still know which of the concurrent offers failed to reserve space.
+struct Receiving {
+    inner: Box<dyn Destination>,
+    ended: Arc<Completion>,
+}
+
+impl Destination for Receiving {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<std::result::Result<(), DeclineReason>> {
+        let prepared = self.inner.prepare(items);
+        let ended = self.ended.clone();
+        Box::pin(async move {
+            prepared
+                .await
+                .inspect_err(|reason| ended.send(Err(*reason)))
+        })
+    }
+
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        self.inner.partial(item)
+    }
+
+    fn open(
+        &self,
+        item: &Item,
+        offset: u64,
+    ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
+        self.inner.open(item, offset)
+    }
+
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<peerdrop::Opened>> {
+        self.inner.parts(item, keep)
+    }
+
+    fn reuse(&self, item: &Item) -> BoxFuture<bool> {
+        self.inner.reuse(item)
+    }
+
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.inner.dir(item)
+    }
+
+    fn link(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.inner.link(item)
+    }
+
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.inner.text(item)
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        self.inner.discard_partials()
+    }
+
+    fn finish(&self, whole: bool) -> BoxFuture<std::result::Result<(), FailReason>> {
+        self.inner.finish(whole)
+    }
+}
+
 /// One connection's host. Dropped with the connection, which ends the receive.
 struct Serving {
     inner: Arc<Inner>,
     state: Arc<State>,
     /// Tells each running receive, by its delivery id, how it ended. A v2
     /// connection may carry more than one.
-    receiving: Mutex<Vec<(String, oneshot::Sender<Outcome>)>>,
+    receiving: Mutex<HashMap<String, Weak<Completion>>>,
 }
 
 impl Host for Serving {
@@ -582,34 +658,32 @@ impl Host for Serving {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let (answer, mut answered) = mpsc::channel(1);
-        let (ended, outcome) = oneshot::channel();
+        let (ended, outcome) = Completion::channel();
         let mut receiving = lock(&self.receiving);
-        receiving.retain(|(_, ended)| !ended.is_closed());
-        receiving.push((offer.delivery_id.clone(), ended));
+        receiving.retain(|_, ended| ended.strong_count() != 0);
+        if receiving.contains_key(&offer.delivery_id) {
+            return Box::pin(async { Err(DeclineReason::Busy) });
+        }
+        receiving.insert(offer.delivery_id.clone(), Arc::downgrade(&ended));
         drop(receiving);
         let inner = self.inner.clone();
         Box::pin(async move {
             n0_future::task::spawn(async move {
                 inner.take_peerdrop(offer, answer, outcome).await;
             });
-            answered.recv().await.unwrap_or(Err(DeclineReason::Busy))
+            let mut accepted = answered.recv().await.ok_or(DeclineReason::Busy)??;
+            accepted.destination = Box::new(Receiving {
+                inner: accepted.destination,
+                ended,
+            });
+            Ok(accepted)
         })
     }
 
-    fn refused(&self, reason: DeclineReason) {
-        // It names no delivery: it is the one that was taken last.
-        if let Some((_, ended)) = lock(&self.receiving).pop() {
-            let _ = ended.send(Err(reason));
-        }
-    }
-
     fn received(&self, report: ReceiveReport) {
-        let mut receiving = lock(&self.receiving);
-        let at = receiving
-            .iter()
-            .position(|(id, _)| *id == report.delivery_id);
-        if let Some((_, ended)) = at.map(|at| receiving.remove(at)) {
-            let _ = ended.send(Ok(report));
+        let ended = lock(&self.receiving).remove(&report.delivery_id);
+        if let Some(ended) = ended.and_then(|end| end.upgrade()) {
+            ended.send(Ok(report));
         }
     }
 
@@ -1338,6 +1412,44 @@ mod loopback;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn refusing_the_first_of_two_receives_does_not_end_the_second() {
+        use tokio::sync::oneshot::error::TryRecvError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let options = peerdrop::FolderOptions {
+            budget: Some(Arc::new(peerdrop::Budget::with_free_space(|_| Some(0)))),
+            ..Default::default()
+        };
+        let folder = peerdrop::Folder::open(dir.path(), options).unwrap();
+        let start = |id| {
+            let (ended, rx) = Completion::channel();
+            let inner = Box::new(folder.delivery("sender", id));
+            (Receiving { inner, ended }, rx)
+        };
+        let (first, mut one) = start("one");
+        let (second, mut two) = start("two");
+        let item = Item {
+            id: "1".into(),
+            kind: ItemKind::File,
+            path: Some("a".into()),
+            size: Some(42),
+            ..Default::default()
+        };
+        assert_eq!(
+            first.prepare(&[item]).await,
+            Err(DeclineReason::StorageFull)
+        );
+        assert!(matches!(
+            one.try_recv(),
+            Ok(Err(DeclineReason::StorageFull))
+        ));
+        assert!(matches!(two.try_recv(), Err(TryRecvError::Empty)));
+        drop(second);
+        assert!(matches!(two.try_recv(), Err(TryRecvError::Closed)));
+    }
 
     fn report(ends: &[SendEnd]) -> Said {
         Said {
