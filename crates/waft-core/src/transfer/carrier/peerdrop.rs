@@ -207,27 +207,54 @@ impl Inner {
         cancel: &watch::Receiver<bool>,
         report: &Reporter,
     ) -> Ended {
-        report.report(Step::Connecting);
-        let opened = async {
-            let files = self.list_files(&content.sources).await?;
-            Ok::<_, End>((files, self.peerdrop_session(&peer).await?))
-        };
-        let (files, (session, conn)) = until_cancelled(cancel.clone(), opened).await?;
+        let files = until_cancelled(cancel.clone(), async {
+            Ok(self.list_files(&content.sources).await?)
+        })
+        .await?;
         self.history.remember_files(id, files.len());
         let items = item_of_each(files.iter().map(|f| f.name.as_str()));
-        report.report(Step::Waiting);
-        let canceller = Canceller::default();
-        let options = SendOptions {
-            // Its attempts share it, so a receiver never saves one twice.
-            delivery_id: Some((content.delivery.clone()).unwrap_or_else(|| id.0.clone())),
-            cancel: canceller.token(),
-            events: events(report.clone(), content.total),
-            ..SendOptions::default()
-        };
         let outgoing = self.outgoing(files);
-        let sending = session.send(outgoing, peer.token.as_ref(), options);
-        let ended = self.with_route(&conn, report, canceller, cancel, sending);
-        sent(&ended.await.map_err(error)?.into(), &items, report)
+        loop {
+            let (session, conn) = self.connect_in_view(&peer, cancel, report).await?;
+            report.report(Step::Waiting);
+            let canceller = Canceller::default();
+            let options = SendOptions {
+                // Its attempts share it, so a receiver never saves one twice.
+                delivery_id: Some((content.delivery.clone()).unwrap_or_else(|| id.0.clone())),
+                cancel: canceller.token(),
+                events: events(report.clone(), content.total),
+                ..SendOptions::default()
+            };
+            let sending = session.send(outgoing.clone(), peer.token.as_ref(), options);
+            let (result, paused) = self
+                .with_route(&conn, report, canceller, cancel, peer.v2, sending)
+                .await;
+            if paused
+                && (matches!(&result, Err(peerdrop::Error::Paused))
+                    || result
+                        .as_ref()
+                        .is_ok_and(|r| r.items.iter().any(|i| i.end == SendEnd::Paused)))
+            {
+                continue;
+            }
+            return sent(&result.map_err(error)?.into(), &items, report);
+        }
+    }
+
+    async fn connect_in_view(
+        &self,
+        peer: &Peer,
+        cancel: &watch::Receiver<bool>,
+        report: &Reporter,
+    ) -> Ended<(Greeted, Connection)> {
+        until_cancelled(cancel.clone(), async {
+            if peer.v2 {
+                let _ = self.backgrounded.subscribe().wait_for(|away| !*away).await;
+            }
+            report.report(Step::Connecting);
+            Ok(self.peerdrop_session(peer).await?)
+        })
+        .await
     }
 
     /// Runs `work` to its end, showing the route; a cancel is passed on, and
@@ -238,8 +265,9 @@ impl Inner {
         report: &Reporter,
         canceller: Canceller,
         cancel: &watch::Receiver<bool>,
+        can_resume: bool,
         work: impl Future<Output = T>,
-    ) -> T {
+    ) -> (T, bool) {
         let route = net::watch_route(conn, &self.node.endpoint, |route| {
             report.report(Step::Route(route));
         });
@@ -247,9 +275,15 @@ impl Inner {
         let mut work = std::pin::pin!(work);
         let mut route = std::pin::pin!(route);
         let (mut stopped, mut routed) = (false, false);
+        let mut background = self.backgrounded.subscribe();
+        let mut paused = false;
         loop {
             tokio::select! {
-                done = &mut work => return done,
+                done = &mut work => return (done, paused),
+                _ = background.wait_for(|away| *away), if can_resume && !stopped && !paused => {
+                    paused = true;
+                    canceller.pause(v2::PauseReason::Backgrounded);
+                }
                 () = &mut route, if !routed => routed = true,
                 () = cancelled(&mut cancel), if !stopped => {
                     stopped = true;
@@ -858,8 +892,10 @@ impl Inner {
                 if answer.try_send(Ok(accepted)).is_err() {
                     return Err(End::Cancelled);
                 }
-                let outcome = inner
-                    .with_route(&offer.conn, &report, canceller, &cancel, outcome)
+                // Only an offer's sender can restart it. Keep receiving with
+                // the Android service rather than stranding an incoming push.
+                let (outcome, _) = inner
+                    .with_route(&offer.conn, &report, canceller, &cancel, false, outcome)
                     .await;
                 let received = match outcome {
                     Ok(Ok(received)) => received,
@@ -922,7 +958,7 @@ impl Inner {
             let (receive, offered) = begin.map_err(internal)?;
             let place = this.place(&sink, &from, &delivery, items.len()).await;
             let destination = place.as_ref().map(Place::destination).ok();
-            let _ = begun.send((receive, offered, place));
+            let _ = begun.send((receive, offered, place, delivery));
             Ok((items, destination.ok_or(DeclineReason::Internal)?))
         };
         let options = FetchOptions {
@@ -964,7 +1000,7 @@ impl Inner {
                 beginning.await.ok()
             }
         };
-        let Some((receive, offered, place)) = begun else {
+        let Some((receive, offered, place, delivery)) = begun else {
             let e = match early {
                 Some(Err(e)) => error(e),
                 // It had it all already, from an earlier try.
@@ -991,9 +1027,42 @@ impl Inner {
                         }
                     }
                 };
-                let fetched = inner.with_route(&conn, &report, canceller, &cancel, work);
-                let fetched = fetched.await.map_err(error)?;
-                inner.ended(id, &place, fetched, offered, &report).await
+                let mut attempt = inner
+                    .with_route(&conn, &report, canceller, &cancel, peer.v2, work)
+                    .await;
+                loop {
+                    let (result, paused) = attempt;
+                    let resume = paused
+                        && (matches!(&result, Err(peerdrop::Error::Paused))
+                            || result.as_ref().is_ok_and(|r| {
+                                r.items.iter().any(|i| i.result.status == Status::Paused)
+                            }));
+                    if !resume {
+                        return inner
+                            .ended(id, &place, result.map_err(error)?, offered, &report)
+                            .await;
+                    }
+                    let (session, conn) = inner.connect_in_view(&peer, &cancel, &report).await?;
+                    let Greeted::V2(session) = session else {
+                        unreachable!()
+                    };
+                    let canceller = Canceller::default();
+                    let options = FetchOptions {
+                        delivery_id: Some(delivery.clone()),
+                        cancel: canceller.token(),
+                        events: events(report.clone(), 0),
+                        ..Default::default()
+                    };
+                    let destination = place.destination();
+                    let choose = move |offer: Incoming| -> BoxFuture<v2::Chosen> {
+                        Box::pin(async move { Ok((offer.items, destination)) })
+                    };
+                    let work =
+                        (*session).fetch(&inner.app_state, peer.token.as_ref(), options, choose);
+                    attempt = inner
+                        .with_route(&conn, &report, canceller, &cancel, true, work)
+                        .await;
+                }
             };
             inner.transfers.run_leg(id, &Recipient::Link, leg).await
         };

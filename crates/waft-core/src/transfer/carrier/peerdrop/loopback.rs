@@ -120,6 +120,69 @@ async fn waft_sends_to_an_app_behind_a_v2_link() {
     sends_to_an_app_behind_a_link(true).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn backgrounded_send_resumes_the_same_delivery() {
+    let mut waft = Device::start("Alpha").await;
+    let mut app = Receiver::start(true).await;
+    let link = app.link(Mode::Push, None).await;
+    let big = noise(32_000_000);
+    let files = vec![waft.file("big.bin", &big)];
+    let id = waft
+        .core
+        .send(files, to_v2_link(&link))
+        .await
+        .unwrap()
+        .transfer
+        .unwrap();
+    waft.until(|_| !app::partials(&app.host.inbox).is_empty())
+        .await;
+    waft.core.set_backgrounded(true);
+    let paused = app.report().await;
+    assert_eq!(paused.items[0].result.status, Status::Paused);
+    assert!(!app::partials(&app.host.inbox).is_empty());
+    waft.core.set_backgrounded(false);
+    assert_eq!(waft.finished(&id).await, TransferOutcome::Completed);
+    assert_eq!(app.files(), [("big.bin".to_owned(), big)]);
+    let offers = app.host.offers.lock().unwrap();
+    assert_eq!(offers.len(), 2);
+    assert_eq!(offers[0].delivery_id, offers[1].delivery_id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backgrounded_fetch_resumes_the_same_delivery() {
+    let mut waft = Device::start("Alpha").await;
+    let app = Receiver::start(false).await;
+    let token = app.token(Grant::Pull("share".into()), Some(1));
+    let link = app.link(Mode::Pull, Some(&token)).await;
+    let file = app.home().join("big.bin");
+    let big = noise(32_000_000);
+    std::fs::write(&file, &big).unwrap();
+    app.host.share.lock().unwrap().push(file);
+    let offer = Offer {
+        ticket: v2::link::expose(&link),
+    };
+    let id = waft
+        .core
+        .receive(offer, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    let parts = waft.downloads_dir().to_path_buf();
+    waft.until(|_| !app::partials(&parts).is_empty()).await;
+    waft.core.set_backgrounded(true);
+    waft.until(|_| !app.host.shared.lock().unwrap().is_empty())
+        .await;
+    assert_eq!(
+        app.host.shared.lock().unwrap()[0].items[0].end,
+        SendEnd::Paused
+    );
+    waft.core.set_backgrounded(false);
+    assert_eq!(waft.finished(&id).await, TransferOutcome::Completed);
+    assert_eq!(
+        files_in(waft.downloads_dir()),
+        [("big.bin".to_owned(), big)]
+    );
+}
+
 /// A folder, a file and a text, over v2 or v1 as the link says.
 async fn sends_to_an_app_behind_a_link(v2: bool) {
     let waft = Device::start("Alpha").await;

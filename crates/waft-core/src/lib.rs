@@ -129,6 +129,8 @@ pub(crate) struct Inner {
     drop_folders: Arc<drop_folder::DropFolders>,
     usage: usage::Usage,
     alerts: notify::AlertState,
+    /// A stopped mobile activity, distinct from merely losing focus.
+    backgrounded: tokio::sync::watch::Sender<bool>,
     /// Holding work running now: sealing and handing off, pulling, delivering.
     hold_work: Arc<std::sync::atomic::AtomicUsize>,
     /// Devices a send can't connect to, though presence still shows them online.
@@ -219,6 +221,7 @@ impl Core {
             ),
             drop_folders,
             alerts: notify::AlertState::default(),
+            backgrounded: Default::default(),
             hold_work: Arc::default(),
             #[cfg(test)]
             cut_off: std::sync::Mutex::default(),
@@ -500,6 +503,11 @@ impl Core {
     /// screens say it all, so there are no notifications.
     pub fn set_in_view(&self, in_view: bool) {
         self.inner.alerts.in_view.send_replace(in_view);
+    }
+
+    /// Native lifecycle notification. Permission prompts only change focus.
+    pub fn set_backgrounded(&self, stopped: bool) {
+        self.inner.backgrounded.send_replace(stopped);
     }
 
     /// Accepts an offer from `questions` into `folder`. For a Drop folder's
