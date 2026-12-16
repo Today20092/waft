@@ -35,6 +35,7 @@ use crate::platform::{DeviceKind, FileSink, ItemData, lock};
 use crate::settings::Discoverability;
 use crate::transfer::content::SourceFile;
 use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
+use crate::transfer::kept::{Claim, Kept};
 use crate::transfer::target::Target;
 use crate::transfer::{
     CONNECT_TIMEOUT, Consent, Content, Direction, ItemSource, ItemSummary, ItemTally, OfferSender,
@@ -1134,6 +1135,8 @@ impl Inner {
                 Ok(Place::Folder(opened.delivery(peer, delivery), folder))
             }
             Target::Host { sink, folder } => Ok(Place::Host(ToHost(Arc::new(Hosted {
+                inner: Arc::downgrade(self),
+                delivery: format!("peerdrop/{peer}/{delivery}/"),
                 room: Mutex::default(),
                 check_room: {
                     let (inner, into) = (Arc::downgrade(self), into.clone());
@@ -1263,12 +1266,12 @@ type CheckRoom = Box<dyn Fn(u64) -> Option<Room> + Send + Sync>;
 
 /// Files for a destination the platform writes: the page, an Android folder.
 /// It takes one file at a time, so the others wait their turn.
-// shortcut: a cut-off file starts over, while one in a folder of this
-// computer carries on. Keep the part (`FileSink::resume`) if that costs people.
 #[derive(Clone)]
 struct ToHost(Arc<Hosted>);
 
 struct Hosted {
+    inner: Weak<Inner>,
+    delivery: String,
     sink: Arc<dyn FileSink>,
     /// A folder the platform named; `None` for a page.
     folder: Option<String>,
@@ -1286,6 +1289,18 @@ struct Hosted {
 }
 
 impl Hosted {
+    fn key(&self, item: &Item) -> iroh_blobs::Hash {
+        iroh_blobs::Hash::new(format!("{}{}", self.delivery, item.id).as_bytes())
+    }
+
+    fn forget(&self, key: iroh_blobs::Hash) {
+        if self.keeps
+            && let Some(inner) = self.inner.upgrade()
+        {
+            inner.kept.remove(key, self.folder.as_deref());
+        }
+    }
+
     fn name(&self, item: &Item) -> std::result::Result<String, FailReason> {
         (lock(&self.names).get(&item.id).cloned()).ok_or(FailReason::NotSaved)
     }
@@ -1356,23 +1371,119 @@ impl Destination for ToHost {
         })
     }
 
-    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
-        Box::pin(async { None })
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        #[cfg(target_family = "wasm")]
+        return {
+            let _ = item;
+            Box::pin(async { None })
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (to, key) = (self.0.clone(), self.0.key(item));
+            Box::pin(async move {
+                if !to.keeps {
+                    return None;
+                }
+                let _turn = to.turn.lock().await;
+                let inner = to.inner.upgrade()?;
+                let _claim = inner.kept.claim(key, to.folder.clone())?;
+                let old = inner.kept.find(key, to.folder.as_deref())?;
+                let (held, uri) = to
+                    .sink
+                    .resume(old.names.first()?.clone(), Some(old.part.clone()?))
+                    .await
+                    .ok()?;
+                if held == 0 || old.part.as_ref() != Some(&uri) {
+                    let _ = to.sink.abort().await;
+                    to.forget(key);
+                    return None;
+                }
+                let reader = to.sink.written().await;
+                to.sink.keep().await.ok()?;
+                let mut reader = reader.ok()?;
+                // PeerDrop verifies the prefix hash before either peer trusts the offset.
+                let (send, chunks) = mpsc::channel(2);
+                tokio::task::spawn_blocking(move || {
+                    loop {
+                        let mut bytes = vec![0; 256 * 1024];
+                        match reader.read(&mut bytes) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                bytes.truncate(n);
+                                if send.blocking_send(Ok(bytes)).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = send.blocking_send(Err(error));
+                                break;
+                            }
+                        }
+                    }
+                });
+                Some((
+                    held,
+                    Box::pin(Chunks {
+                        chunks,
+                        rest: bytes::Bytes::new(),
+                    }) as SourceReader,
+                ))
+            })
+        }
     }
 
     fn open(
         &self,
         item: &Item,
-        _: u64,
+        offset: u64,
     ) -> BoxFuture<std::result::Result<Box<dyn ItemWriter>, FailReason>> {
         let (to, name) = (self.0.clone(), self.0.name(item));
+        let key = to.key(item);
         let sized = item.size.is_some();
         Box::pin(async move {
             let name = name?;
             let turn = to.turn.clone().lock_owned().await;
-            (to.begin(name).await).map_err(|_| FailReason::NotSaved)?;
+            let claim = if to.keeps {
+                let inner = to.inner.upgrade().ok_or(FailReason::NotSaved)?;
+                let claim = inner
+                    .kept
+                    .claim(key, to.folder.clone())
+                    .ok_or(FailReason::NotSaved)?;
+                let mut part = inner
+                    .kept
+                    .find(key, to.folder.as_deref())
+                    .and_then(|old| old.part);
+                if offset == 0
+                    && let Some(stale) = part.take()
+                {
+                    to.sink
+                        .discard(stale)
+                        .await
+                        .map_err(|_| FailReason::NotSaved)?;
+                    to.forget(key);
+                }
+                let (held, uri) = to
+                    .sink
+                    .resume(name.clone(), part)
+                    .await
+                    .map_err(|_| FailReason::NotSaved)?;
+                if held != offset {
+                    let _ = to.sink.abort().await;
+                    to.forget(key);
+                    return Err(FailReason::NotSaved);
+                }
+                let mut kept = Kept::new(key, to.folder.clone(), vec![name]);
+                kept.part = Some(uri);
+                inner.kept.put(&kept);
+                Some(claim)
+            } else {
+                to.begin(name).await.map_err(|_| FailReason::NotSaved)?;
+                None
+            };
             to.open.fetch_add(1, Ordering::Relaxed);
             let writer: Box<dyn ItemWriter> = Box::new(HostWriter {
+                key,
+                _claim: claim,
                 to,
                 sized,
                 _turn: turn,
@@ -1425,6 +1536,8 @@ impl Destination for ToHost {
 }
 
 struct HostWriter {
+    key: iroh_blobs::Hash,
+    _claim: Option<Claim>,
     to: Arc<Hosted>,
     sized: bool,
     _turn: tokio::sync::OwnedMutexGuard<()>,
@@ -1454,6 +1567,8 @@ impl ItemWriter for HostWriter {
     fn commit(self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             // The crate fills in the id.
+            // A published URI must never be reopened for append or swept as a part.
+            self.to.forget(self.key);
             match self.to.close().await {
                 Ok(()) => ItemResult::new("", self.to.arrived()),
                 Err(_) => {
@@ -1465,12 +1580,18 @@ impl ItemWriter for HostWriter {
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {
-        self.discard()
+        if !self.to.keeps {
+            return self.discard();
+        }
+        Box::pin(async move {
+            let _ = self.to.sink.keep().await;
+        })
     }
 
     fn discard(self: Box<Self>) -> BoxFuture<()> {
         Box::pin(async move {
             let _ = self.to.sink.abort().await;
+            self.to.forget(self.key);
         })
     }
 }

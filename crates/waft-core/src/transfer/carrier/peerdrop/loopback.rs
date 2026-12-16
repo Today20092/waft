@@ -163,11 +163,17 @@ async fn backgrounded_fetch_resumes_the_same_delivery() {
     };
     let id = waft
         .core
-        .receive(offer, ReceiveSink::DownloadDir)
+        .receive(
+            offer,
+            ReceiveSink::Directory {
+                path: "content://tree/Waft".into(),
+            },
+        )
         .await
         .unwrap();
-    let parts = waft.downloads_dir().to_path_buf();
-    waft.until(|_| !app::partials(&parts).is_empty()).await;
+    let part = waft.downloads_dir().join("big.bin.part");
+    waft.until(|_| part.metadata().is_ok_and(|meta| meta.len() > 0))
+        .await;
     waft.core.set_backgrounded(true);
     waft.until(|_| !app.host.shared.lock().unwrap().is_empty())
         .await;
@@ -175,6 +181,7 @@ async fn backgrounded_fetch_resumes_the_same_delivery() {
         app.host.shared.lock().unwrap()[0].items[0].end,
         SendEnd::Paused
     );
+    assert!(part.metadata().unwrap().len() > 0);
     waft.core.set_backgrounded(false);
     assert_eq!(waft.finished(&id).await, TransferOutcome::Completed);
     assert_eq!(
