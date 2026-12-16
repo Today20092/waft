@@ -141,6 +141,10 @@ async function main() {
 	await page.getByRole('button', { name: 'Make its link' }).click()
 	const shown = page.locator('span.font-mono', { hasText: 'peerdrop://' })
 	const pushLink = linkFile('push.secret', await shown.textContent())
+	await page
+		.getByRole('button', { name: 'Use a v1 link for older apps' })
+		.click()
+	const legacyPush = linkFile('push-v1.secret', await shown.textContent())
 	await page.getByRole('button', { name: 'Done' }).click()
 	check(
 		'the app lists what it allowed',
@@ -357,19 +361,37 @@ async function main() {
 			)
 			return child
 		}
-		let run = py('send', '--to-link-file', pushLink, at('album/sub/b.bin'))
+		mkdirSync(at('legacy/sub'), { recursive: true })
+		writeFileSync(at('legacy/sub/sample.txt'), 'from Python')
+		let run = py(
+			'send',
+			'--to-link-file',
+			legacyPush,
+			at('album/sub/b.bin'),
+			at('legacy')
+		)
 		await run.ended
 		check(
-			'Python -> Waft',
-			existsSync(at('in/b.bin')) &&
+			'Python -> Waft, file and folder',
+			existsSync(at('in/legacy/sub/sample.txt')) &&
+				readFileSync(at('in/legacy/sub/sample.txt'), 'utf8') ===
+					'from Python' &&
+				existsSync(at('in/b.bin')) &&
 				digest(at('in/b.bin')) === digest(at('album/sub/b.bin')),
 			run.out
 		)
-		run = py('fetch', '--link-file', pullLink, '--into', at('py-in'))
+		run = py(
+			'fetch',
+			'--link-file',
+			linkFile('pull-v1.secret', shares.legacyLink),
+			'--into',
+			at('py-in')
+		)
 		await run.ended
 		check(
 			'Waft -> Python, by fetching',
-			existsSync(at('py-in/album/sub/b.bin')),
+			existsSync(at('py-in/album/sub/b.bin')) &&
+				digest(at('py-in/album/sub/b.bin')) === digest(at('album/sub/b.bin')),
 			run.out
 		)
 		run = py(

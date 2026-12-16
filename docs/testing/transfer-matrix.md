@@ -189,7 +189,7 @@ Waft on the standalone `peerdrop` library at commit 8eb7143, against the `peerdr
 
 | Path   | Waft    | What was run                                                                                                                                               | Result                                                                                                      |
 | ------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| One PC | Windows | `node scripts/peerdrop-app-check.mjs` with `PEERDROP_PYTHON`: the command both ways by link and Nearby, folders both ways, 300 MB, App access, removing it | 27 of 29. The 2 that fail: the Python peer can't read the v2 link App access now gives, so it can't use one |
+| One PC | Windows | `node scripts/peerdrop-app-check.mjs` with `PEERDROP_PYTHON`: the command both ways by link and Nearby, folders both ways, 300 MB, App access, removing it | All 28 passed. Python sent a file and folder and fetched a folder using the v1 links from App access. |
 
 ## Findings
 

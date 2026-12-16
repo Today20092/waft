@@ -265,12 +265,27 @@ export function AllowAppForm({
 }
 
 /** The new link, shown this once. */
-export function AppLink({ link, name }: { link: string; name: string }) {
+type MadeLink = { link: string; legacyLink: string; name: string }
+
+export function AppLink({ link, legacyLink, name }: MadeLink) {
 	const { t } = useTranslation()
+	const [legacy, setLegacy] = useState(false)
 	return (
 		<div className="flex flex-col gap-3">
 			<p className="m-0 text-sm">{t('appAccess.linkBody', { name })}</p>
-			<ShareLink url={link} note={t('appAccess.linkSecret')} />
+			<ShareLink
+				key={String(legacy)}
+				url={legacy ? legacyLink : link}
+				note={t('appAccess.linkSecret')}
+			/>
+			<Button
+				variant={legacy ? 'secondary' : 'outline'}
+				type="button"
+				aria-pressed={legacy}
+				onClick={() => setLegacy(!legacy)}
+			>
+				{t('appAccess.legacyLink')}
+			</Button>
 		</div>
 	)
 }
@@ -283,7 +298,7 @@ export function AppAccessSettings() {
 	const [tokens, setTokens] = useState<AppToken[]>()
 	const [allowing, setAllowing] = useState(false)
 	const [busy, setBusy] = useState(false)
-	const [made, setMade] = useState<{ link: string; name: string }>()
+	const [made, setMade] = useState<MadeLink>()
 	const [removing, setRemoving] = useState<AppToken>()
 	const fail = (e: unknown) =>
 		toastManager.add({
@@ -298,8 +313,8 @@ export function AppAccessSettings() {
 	const allow = async (token: NewAppToken) => {
 		setBusy(true)
 		try {
-			const { link } = await client.createAppToken(token)
-			setMade({ link, name: token.label })
+			const { link, legacyLink } = await client.createAppToken(token)
+			setMade({ link, legacyLink, name: token.label })
 			await load()
 		} catch (e) {
 			fail(e)

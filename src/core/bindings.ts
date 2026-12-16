@@ -199,12 +199,16 @@ export type AppTokenLink = AppTokenLink_Serialize | AppTokenLink_Deserialize;
 export type AppTokenLink_Deserialize = {
 	token: AppToken_Deserialize,
 	link: string,
+	/**  Same credential for apps that only understand v1 links. */
+	legacyLink: string,
 };
 
 /**  A new token, and the link that holds its secret. */
 export type AppTokenLink_Serialize = {
 	token: AppToken_Serialize,
 	link: string,
+	/**  Same credential for apps that only understand v1 links. */
+	legacyLink: string,
 };
 
 /**  A token, without its secret. */

@@ -33,7 +33,11 @@ async function open(tokens: AppToken[] = []) {
 		listAppTokens: async () => kept,
 		createAppToken: vi.fn(async (_: object) => {
 			kept = [...kept, script]
-			return { token: script, link: 'peerdrop://v1/me?m=push#t=secret' }
+			return {
+				token: script,
+				link: 'peerdrop://v2/me?m=push#t=secret',
+				legacyLink: 'peerdrop://v1/me?m=push#t=secret',
+			}
 		}),
 		revokeAppToken: vi.fn(async () => {
 			kept = []
@@ -74,7 +78,12 @@ describe('App access', () => {
 			expiresAtMs: expect.any(Number),
 			maxUses: null,
 		})
+		expect(screen.getByText('peerdrop://v2/me?m=push#t=secret')).toBeTruthy()
+		await press('Use a v1 link for older apps')
 		expect(screen.getByText('peerdrop://v1/me?m=push#t=secret')).toBeTruthy()
+		await press('Use a v1 link for older apps')
+		expect(screen.getByText('peerdrop://v2/me?m=push#t=secret')).toBeTruthy()
+		expect(client.createAppToken).toHaveBeenCalledTimes(1)
 
 		// Closed, the link is gone for good.
 		await press('Done')

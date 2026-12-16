@@ -69,6 +69,9 @@ pub struct AppToken {
 pub struct AppTokenLink {
     pub token: AppToken,
     pub link: String,
+    /// Same credential for apps that only understand v1 links.
+    #[serde(rename = "legacyLink")]
+    pub legacy_link: String,
 }
 
 // The link must not reach a log.
@@ -137,6 +140,7 @@ impl Inner {
             // A v2 link: an app that reads it speaks v2, and the token works
             // in both versions.
             link: peerdrop::v2::link::expose(&link),
+            legacy_link: link.expose(),
             token: self.app_token(token),
         })
     }

@@ -824,6 +824,7 @@ export const en = {
 	'appAccess.linkTitle': 'Give this link to the app',
 	'appAccess.linkBody':
 		'Copy it into {name} now. Waft won’t show it again; you can always make a new one.',
+	'appAccess.legacyLink': 'Use a v1 link for older apps',
 	'appAccess.linkSecret':
 		'Treat it like a password: whoever has it can use this access.',
 	'appAccess.done': 'Done',
