@@ -104,11 +104,12 @@ impl Node {
     }
 
     /// Starts accepting connections: `control` for `waft/control/1`, `apps`
-    /// for PeerDrop, the blob store (behind the guest list) for iroh-blobs.
+    /// for PeerDrop v1 and v2, the blob store (behind the guest list) for
+    /// iroh-blobs.
     pub(crate) fn serve(
         &self,
         control: impl iroh::protocol::ProtocolHandler,
-        apps: impl iroh::protocol::ProtocolHandler,
+        apps: impl iroh::protocol::ProtocolHandler + Clone,
     ) {
         let events = self.guests.clone().sender();
         let blobs = Guarded {
@@ -124,7 +125,9 @@ impl Node {
         let router = if cfg!(target_family = "wasm") {
             router
         } else {
-            router.accept(peerdrop::ALPN, apps)
+            router
+                .accept(peerdrop::v2::ALPN, apps.clone())
+                .accept(peerdrop::ALPN, apps)
         };
         *lock(&self.router) = Some(router.spawn());
     }

@@ -28,7 +28,6 @@ jobs:
       ios_only: ${{ steps.filter.outputs.ios_only == 'true' }}
       android_jvm: ${{ steps.filter.outputs.android_jvm == 'true' }}
       api: ${{ steps.filter.outputs.api == 'true' }}
-      peerdrop: ${{ steps.filter.outputs.peerdrop == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Two steps: predicate-quantifier applies to every filter in a step.
@@ -63,10 +62,6 @@ jobs:
             api:
               - 'services/api/**'
               - 'biome.json'
-              - '.github/workflows/ci.yml'
-            peerdrop:
-              - '{crates/peerdrop,crates/peerdrop-cli,interop,docs/protocol}/**'
-              - 'Cargo.lock'
               - '.github/workflows/ci.yml'
             ios:
               - '{crates,src-tauri,src,vendor,.cargo}/**'
@@ -255,7 +250,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # .config/nextest.toml: a failing test gets two more tries and shows as FLAKY.
       - name: Tests (core, holder, shell)
-        run: cargo nextest run -p waft-core -p waft-holder -p waft -p peerdrop -p peerdrop-cli --profile ci
+        run: cargo nextest run -p waft-core -p waft-holder -p waft --profile ci
       - name: File an issue for each FLAKY test (main only)
         if: always() && github.ref == 'refs/heads/main'
         env:
@@ -271,7 +266,7 @@ jobs:
       - name: Browser core
         if: runner.os == 'Linux'
         # clippy, not check: code behind cfg(target_family = "wasm") is linted nowhere else.
-        run: cargo clippy -p waft-web -p waft-core -p peerdrop --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p waft-web -p waft-core --target wasm32-unknown-unknown -- -D warnings
       - name: Bindings are current
         if: runner.os == 'Linux'
         run: |
@@ -292,30 +287,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The one part that others run on a Mac without the app.
-      - run: cargo test -p peerdrop -p peerdrop-cli
-
-  # The protocol, as docs/protocol/conformance.md says to run it: the fixtures against the Rust
-  # SDK and the Python implementation, then real transfers between the two programs.
-  peerdrop:
-    needs: changes
-    if: needs.changes.outputs.peerdrop == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: The scenarios are what their script writes
-        run: |
-          uv run docs/protocol/fixtures/scenarios.py
-          git diff --exit-code docs/protocol/fixtures
-      - run: cargo test -p peerdrop
-      - run: uv run --project interop/python pytest interop/python
-      - run: cargo build -p peerdrop-cli
-      - run: uv run --project interop/python python interop/python/live.py --peer target/debug/peerdrop
 
   # cargo deny: licences (deny.toml) and RustSec advisories; dependency review for new packages.
   licences:
@@ -478,7 +449,6 @@ jobs:
         transfer,
         rust,
         rust-macos,
-        peerdrop,
         licences,
         package,
         android,

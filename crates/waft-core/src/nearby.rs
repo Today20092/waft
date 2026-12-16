@@ -68,6 +68,15 @@ pub(crate) fn peerdrop_id(id: &str) -> Option<&str> {
     id.strip_prefix(PEERDROP_PREFIX)
 }
 
+/// Whether a PeerDrop app's mDNS details (`v=2 rev=…`) name v2 or later. One
+/// that names none speaks v1.
+#[cfg(not(target_family = "wasm"))]
+fn speaks_v2(details: Option<&str>) -> bool {
+    let mut parts = details.unwrap_or_default().split(' ');
+    let version = parts.find_map(|part| part.strip_prefix("v="));
+    version.and_then(|v| v.parse::<u32>().ok()).unwrap_or(1) >= 2
+}
+
 /// Why Nearby can't run here (multicast blocked, no network).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct NearbyUnavailable {
@@ -102,8 +111,8 @@ pub(crate) struct Nearby {
     /// advertised: mDNS reports each once, so turning visible looks them up here.
     #[cfg(not(target_family = "wasm"))]
     heard: Mutex<HashMap<String, (iroh::EndpointAddr, Option<String>)>>,
-    /// Where each listed PeerDrop device was heard.
-    peerdrop: Mutex<HashMap<String, iroh::EndpointAddr>>,
+    /// Where each listed PeerDrop device was heard, and whether it speaks v2.
+    peerdrop: Mutex<HashMap<String, (iroh::EndpointAddr, bool)>>,
     /// How to reach each listed LocalSend device, and when it was last heard;
     /// `true` once the device proved its fingerprint.
     #[cfg(not(target_family = "wasm"))]
@@ -194,8 +203,8 @@ impl Nearby {
         lock(&self.devices).iter().any(|d| d.id == id)
     }
 
-    /// Where a listed PeerDrop device was heard.
-    pub(crate) fn peerdrop_addr(&self, id: &str) -> Option<iroh::EndpointAddr> {
+    /// Where a listed PeerDrop device was heard, and whether it speaks v2.
+    pub(crate) fn peerdrop_addr(&self, id: &str) -> Option<(iroh::EndpointAddr, bool)> {
         lock(&self.peerdrop).get(id).cloned()
     }
 
@@ -482,7 +491,8 @@ impl Inner {
             visible.then(|| data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<6>()));
         self.node.mdns.set_version(&self.node.endpoint, token);
         let rev = data_encoding::HEXLOWER.encode(&crate::platform::random_bytes::<4>());
-        let details = format!("v={} rev={rev}", peerdrop::wire::PROTOCOL);
+        // It answers v1 too; the newest is the one named.
+        let details = format!("v={} rev={rev}", peerdrop::v2::PROTOCOL);
         self.node
             .peerdrop_mdns
             .set_version(&self.node.endpoint, Some(details));
@@ -501,15 +511,16 @@ impl Inner {
             return;
         }
         let id = peerdrop_device(&key);
+        let v2 = speaks_v2(version.as_deref());
         if let Some(listed) = lock(&self.nearby.peerdrop).get_mut(&id) {
-            *listed = addr.clone();
+            *listed = (addr.clone(), v2);
         }
         if !self.nearby.should_ask(&id, &version) {
             return;
         }
         let this = self.clone();
         n0_future::task::spawn(async move {
-            let answered = this.look_up_app(addr).await.is_some();
+            let answered = this.look_up_app(addr, v2).await.is_some();
             this.nearby.asked(&id, version, answered);
         });
     }
@@ -517,7 +528,7 @@ impl Inner {
     /// Asks a PeerDrop app who it is, and lists it if it says. `None` if it
     /// never answered. Only a device visible to everyone asks: asking shows
     /// them this device's id.
-    async fn look_up_app(&self, addr: iroh::EndpointAddr) -> Option<()> {
+    async fn look_up_app(&self, addr: iroh::EndpointAddr, v2: bool) -> Option<()> {
         let visible = || self.settings.get().discoverability == Discoverability::Everyone;
         if !visible() {
             return None;
@@ -528,6 +539,8 @@ impl Inner {
             let session = peerdrop::Session::open(conn, self.node.device_id()).await;
             session.ok()?.probe().await.ok()
         };
+        // shortcut: asks over v1, which every peer of the library answers, as
+        // it has no v2 probe without its own `Node`; use one once it does.
         // It may first wait to see a path on this network.
         let within = std::time::Duration::from_secs(10);
         let answer = n0_future::time::timeout(within, ask).await.ok()??;
@@ -563,7 +576,7 @@ impl Inner {
             app_name: Some(app_name).filter(|n| !n.is_empty()),
         };
         // Before the list shows it, so that a tap finds it.
-        lock(&self.nearby.peerdrop).insert(id.clone(), addr);
+        lock(&self.nearby.peerdrop).insert(id.clone(), (addr, v2));
         if !self.nearby.list_stranger(device) {
             lock(&self.nearby.peerdrop).remove(&id);
         }
@@ -715,6 +728,15 @@ impl Nearby {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peerdrop_app_is_dialled_in_the_version_it_names() {
+        assert!(speaks_v2(Some("v=2 rev=0a1b2c3d")));
+        assert!(speaks_v2(Some("later=1 v=3 rev=x slot=12")));
+        assert!(!speaks_v2(Some("v=1 rev=x")));
+        assert!(!speaks_v2(Some("rev=x")));
+        assert!(!speaks_v2(None));
+    }
 
     #[test]
     fn a_device_is_asked_once_per_profile_token() {

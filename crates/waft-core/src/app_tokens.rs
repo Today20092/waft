@@ -1,6 +1,6 @@
-//! App tokens (ADR 0019): what one app that isn't Waft may do here, over
-//! PeerDrop. A token opens one direction and one folder or file. `peerdrop`
-//! keeps and checks them; this makes, lists and revokes them.
+//! App tokens (ADR 0022): what one app that isn't Waft may do here, over
+//! PeerDrop v2 or v1. A token opens one direction and one folder or file.
+//! `peerdrop` keeps and checks them; this makes, lists and revokes them.
 
 use std::path::PathBuf;
 
@@ -129,15 +129,14 @@ impl Inner {
         token.expires_ms = new.expires_at_ms;
         token.max_uses = new.max_uses;
         self.app_state.issue(&token).map_err(CoreError::storage)?;
-        let link = Link {
-            peer: self.node.device_id(),
-            mode,
-            relays: addr.relay_urls().map(ToString::to_string).collect(),
-            addrs: addr.ip_addrs().copied().collect(),
-            token: Some(token.secret.clone()),
-        };
+        let mut link = Link::new(self.node.device_id(), mode);
+        link.relays = addr.relay_urls().map(ToString::to_string).collect();
+        link.addrs = addr.ip_addrs().copied().collect();
+        link.token = Some(token.secret.clone());
         Ok(AppTokenLink {
-            link: link.expose(),
+            // A v2 link: an app that reads it speaks v2, and the token works
+            // in both versions.
+            link: peerdrop::v2::link::expose(&link),
             token: self.app_token(token),
         })
     }

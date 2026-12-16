@@ -9,13 +9,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const TITLE = 'iroh updates available'
-const MANIFESTS = [
-	'crates/waft-core',
-	'crates/waft-holder',
-	'crates/waft-web',
-	'crates/peerdrop',
-	'crates/peerdrop-cli',
-]
+const MANIFESTS = ['crates/waft-core', 'crates/waft-holder', 'crates/waft-web']
 const VENDORED = ['iroh-blobs', 'swarm-discovery']
 
 /** Names of `iroh` and `iroh-*` dependencies in a Cargo.toml, any section. */

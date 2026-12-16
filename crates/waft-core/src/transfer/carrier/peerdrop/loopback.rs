@@ -1,5 +1,6 @@
 //! Waft and an app that isn't Waft, over loopback: the other side is the
-//! `peerdrop` crate's own test peer, which knows nothing of Waft.
+//! `peerdrop` library's own test peer (`loopback/app.rs`), which knows
+//! nothing of Waft.
 
 use std::path::Path;
 use std::time::Duration;
@@ -10,21 +11,41 @@ use peerdrop::nearby::on_this_network;
 use peerdrop::token::Grant;
 use peerdrop::wire::{DeclineReason, FailReason, Status};
 use peerdrop::{
-    FetchOptions, Node, Outgoing, SendEnd, SendOptions, SendReport, from_reader, from_text,
+    FetchOptions, Node, Outgoing, SendEnd, SendOptions, SendReport, from_reader, from_text, v2,
 };
 
 use crate::tests_network::{Device, pair, quiet_for};
 use crate::*;
 
-#[path = "../../../../../peerdrop/tests/common/mod.rs"]
 mod app;
 
-use app::{Receiver, dial, fetch, files_in, node, noise, send};
+use app::{Receiver, dial, fetch, fetch_v2, files_in, node, noise, send};
 
 fn to_link(link: &Link) -> Vec<Recipient> {
     vec![Recipient::Request {
         link: link.expose(),
     }]
+}
+
+/// The same, as a v2 link.
+fn to_v2_link(link: &Link) -> Vec<Recipient> {
+    vec![Recipient::Request {
+        link: v2::link::expose(link),
+    }]
+}
+
+/// Sends `paths` from `app` over v2, as the `peerdrop` command does.
+async fn push_v2(app: &Node, link: &Link, paths: &[&Path], delivery: &str) -> SendReport {
+    let paths: Vec<_> = paths.iter().map(|p| p.to_path_buf()).collect();
+    let items = v2::from_paths(&paths).unwrap().items;
+    let options = SendOptions {
+        delivery_id: Some(delivery.to_owned()),
+        ..SendOptions::default()
+    };
+    let us = app::profile();
+    let session = app.connect_v2(link, app::SOON, Some(&us)).await.unwrap();
+    let sending = session.send(items, link.token.as_ref(), options);
+    sending.await.unwrap()
 }
 
 fn text(name: &str, text: &str) -> SendItem {
@@ -56,19 +77,16 @@ async fn token_link(device: &Device, access: AppAccess, ask: bool) -> (AppToken,
     };
     let made = device.core.create_app_token(new).await.unwrap();
     assert!(!format!("{made:?}").contains("pdt_"), "no secret in a log");
-    (made.token, Link::parse(&made.link).unwrap())
+    // Apps get a v2 link; the token is good in both versions.
+    (made.token, v2::link::parse(&made.link).unwrap())
 }
 
 /// A link to `device` without a token, as Nearby would lead an app to it.
 fn nearby_link(device: &Device) -> Link {
     let addr = on_this_network(device.core.inner.node.endpoint.addr());
-    Link {
-        peer: addr.id.to_string(),
-        mode: Mode::Push,
-        relays: Vec::new(),
-        addrs: addr.ip_addrs().copied().collect(),
-        token: None,
-    }
+    let mut link = Link::new(addr.id.to_string(), Mode::Push);
+    link.addrs = addr.ip_addrs().copied().collect();
+    link
 }
 
 fn everyone(device: &Device) {
@@ -94,6 +112,16 @@ fn sent(report: &SendReport) -> Vec<SendEnd> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn waft_sends_to_an_app_behind_a_link() {
+    sends_to_an_app_behind_a_link(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waft_sends_to_an_app_behind_a_v2_link() {
+    sends_to_an_app_behind_a_link(true).await;
+}
+
+/// A folder, a file and a text, over v2 or v1 as the link says.
+async fn sends_to_an_app_behind_a_link(v2: bool) {
     let waft = Device::start("Alpha").await;
     let app = Receiver::start(false).await;
     let token = app.token(Grant::Push("from-waft".into()), None);
@@ -108,9 +136,12 @@ async fn waft_sends_to_an_app_behind_a_link() {
     items.push(waft.file("big.bin", &big));
     items.push(text("note.txt", "hello"));
 
-    let id = (waft.core.send(items, to_link(&link)).await.unwrap())
-        .transfer
-        .unwrap();
+    let to = if v2 {
+        to_v2_link(&link)
+    } else {
+        to_link(&link)
+    };
+    let id = (waft.core.send(items, to).await.unwrap()).transfer.unwrap();
     let row = row(&waft, &id).await;
     assert_eq!(row.outcome, TransferOutcome::Completed);
     assert_eq!(result(&row), Delivery::Delivered.into());
@@ -128,6 +159,8 @@ async fn waft_sends_to_an_app_behind_a_link() {
         (&*offers[0].sender.app, &*offers[0].sender.device_name),
         ("Waft", "Alpha")
     );
+    let alpn = if v2 { v2::ALPN } else { peerdrop::ALPN };
+    assert_eq!(offers[0].conn.alpn(), alpn);
 }
 
 /// A refusal says what the person can do, and Retry is the same delivery.
@@ -749,4 +782,124 @@ async fn a_fetch_that_stopped_carries_on() {
         files_in(waft.downloads_dir()),
         [("big.bin".to_owned(), big)]
     );
+}
+
+/// An app that names v2 on the network is listed by its app's name and sent
+/// to over v2.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_speaks_v2_is_listed_and_sent_to_over_v2() {
+    let waft = Device::start("Alpha").await;
+    let app = Receiver::start(true).await;
+    everyone(&waft);
+    let inner = &waft.core.inner;
+    inner.discovered_app(addr(&app.node), Some("v=2 rev=1".into()));
+    let id = app.node.id();
+    let find = |core: &Core| core.nearby().into_iter().find(|d| d.id.contains(&id));
+    waft.until(|core| find(core).is_some()).await;
+    let found = find(&waft.core).unwrap();
+    assert_eq!(
+        (found.app, found.app_name.as_deref()),
+        (NearbyApp::PeerDrop, Some("test"))
+    );
+    let to = vec![Recipient::Nearby {
+        device_id: found.id,
+    }];
+    let sent = waft.core.send(vec![waft.file("a.txt", b"one")], to).await;
+    let row = row(&waft, &sent.unwrap().transfer.unwrap()).await;
+    assert_eq!(result(&row), Delivery::Delivered.into());
+    assert_eq!(app.names(), ["a.txt"]);
+    assert_eq!(app.host.offers.lock().unwrap()[0].conn.alpn(), v2::ALPN);
+}
+
+/// The `peerdrop` command sends a folder and a file over v2 with the link
+/// Waft's App access gave it, until the token is revoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_sends_a_folder_over_v2_with_its_token() {
+    let waft = Device::start("Alpha").await;
+    let app = node(None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("scans");
+    let trip = dir.path().join("Trip");
+    std::fs::create_dir_all(trip.join("day 1")).unwrap();
+    std::fs::write(trip.join("day 1/a.jpg"), b"aaa").unwrap();
+    let file = dir.path().join("scan.pdf");
+    std::fs::write(&file, b"one").unwrap();
+    let access = AppAccess::Send {
+        folder: Some(inbox.to_string_lossy().into_owned()),
+    };
+    let (token, link) = token_link(&waft, access, false).await;
+
+    let report = push_v2(&app, &link, &[&trip, &file], "d1").await;
+    assert!(report.arrived(), "{report:?}");
+    let expected = [
+        ("Trip/day 1/a.jpg".to_owned(), b"aaa".to_vec()),
+        ("scan.pdf".to_owned(), b"one".to_vec()),
+    ];
+    assert_eq!(files_in(&inbox), expected);
+    let row = row(&waft, &waft.core.history()[0].id).await;
+    assert_eq!(row.outcome, TransferOutcome::Completed);
+    assert_eq!(row.direction, Direction::Receive);
+    assert_eq!(waft.core.app_tokens().unwrap()[0].uses, 1);
+
+    waft.core.revoke_app_token(&token.id).unwrap();
+    let us = app::profile();
+    let session = app.connect_v2(&link, app::SOON, Some(&us));
+    let items = v2::from_paths(&[file]).unwrap().items;
+    let options = SendOptions::default();
+    let refused = session
+        .await
+        .unwrap()
+        .send(items, link.token.as_ref(), options);
+    let declined = match refused.await {
+        Ok(report) => report.declined,
+        Err(peerdrop::Error::Declined(reason)) => Some(reason),
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(declined, Some(DeclineReason::TokenInvalid));
+    assert_eq!(files_in(&inbox).len(), 2);
+}
+
+/// The `peerdrop` command fetches a folder over v2 with Waft's pull token.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_fetches_over_v2_with_its_token() {
+    let waft = Device::start("Alpha").await;
+    let shared = waft.data_dir().join("Report");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("a.txt"), b"one").unwrap();
+    let access = AppAccess::Fetch {
+        path: shared.to_string_lossy().into_owned(),
+    };
+    let (_, link) = token_link(&waft, access, false).await;
+    let app = Receiver::start(false).await;
+    let to = app.home().join("got");
+    let token = link.token.as_ref();
+    let state = &app.host.state;
+    let fetched = fetch_v2(&app.node, &link, token, state, &to, FetchOptions::default());
+    assert!(fetched.await.unwrap().arrived());
+    assert_eq!(files_in(&to), [("Report/a.txt".into(), b"one".to_vec())]);
+    waft.until(|core| !core.history().is_empty()).await;
+    assert_eq!(waft.core.history()[0].direction, Direction::Send);
+}
+
+/// Waft opens an app's v2 pull link and takes its folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn waft_fetches_from_an_app_over_v2() {
+    let mut waft = Device::start("Alpha").await;
+    let app = Receiver::start(false).await;
+    let token = app.token(Grant::Pull("share".into()), None);
+    let link = app.link(Mode::Pull, Some(&token)).await;
+    let folder = app.home().join("Photos");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.jpg"), b"one").unwrap();
+    app.host.share.lock().unwrap().push(folder);
+    let offer = Offer {
+        ticket: v2::link::expose(&link),
+    };
+    let id = waft.core.receive(offer, ReceiveSink::DownloadDir).await;
+    assert_eq!(
+        waft.finished(&id.unwrap()).await,
+        TransferOutcome::Completed
+    );
+    let expected = [("Photos/a.jpg".to_owned(), b"one".to_vec())];
+    assert_eq!(files_in(waft.downloads_dir()), expected);
 }

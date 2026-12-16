@@ -1,6 +1,7 @@
-//! The PeerDrop adapter (ADR 0019): files to and from apps that aren't Waft,
-//! over `crates/peerdrop`. That crate owns the protocol; this decides who may
-//! send or fetch, and turns its reports into Transfer's.
+//! The PeerDrop adapter (ADR 0022): files to and from apps that aren't Waft,
+//! over the `peerdrop` library (`Today20092/peerdrop`). It speaks v2, and v1
+//! to a peer that only has that. The library owns the protocol; this decides
+//! who may send or fetch, and turns its reports into Transfer's.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -13,13 +14,14 @@ use ::iroh::protocol::{AcceptError, ProtocolHandler};
 use ::iroh::{EndpointAddr, EndpointId};
 use n0_future::boxed::BoxFuture;
 use n0_future::time::timeout;
-use peerdrop::link::{Link, Mode};
+use peerdrop::link::{BadLink, Link, Mode};
 use peerdrop::state::State;
 use peerdrop::token::{Grant, Policy, Secret, Token};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile, Status};
 use peerdrop::{
-    Accepted, Canceller, Destination, Event, Events, Host, Incoming, ItemWriter, Outgoing,
-    ReceiveReport, SendEnd, SendOptions, SendReport, Session, Source, SourceReader,
+    Accepted, Answer, Canceller, Destination, Event, Events, FetchOptions, Host, Incoming, Intent,
+    ItemWriter, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, Source,
+    SourceReader, v2,
 };
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -49,6 +51,8 @@ pub(crate) const APP: &str = "Waft";
 pub(in crate::transfer) struct Peer {
     addr: EndpointAddr,
     token: Option<Secret>,
+    /// It speaks PeerDrop v2; else only v1.
+    v2: bool,
 }
 
 impl Peer {
@@ -56,7 +60,7 @@ impl Peer {
         self.addr.id
     }
 
-    fn of(link: Link) -> Result<Self> {
+    fn of(link: Link, v2: bool) -> Result<Self> {
         let damaged = || CoreError::invalid("that PeerDrop link is damaged");
         let mut addr = EndpointAddr::new(link.peer.parse().map_err(|_| damaged())?);
         for relay in &link.relays {
@@ -65,9 +69,12 @@ impl Peer {
         for ip in link.addrs {
             addr = addr.with_ip_addr(ip);
         }
+        // shortcut: a v2 link's host names (`h=`) are left out, as Waft never
+        // looks names up; resolve them once an app gives out such links.
         Ok(Self {
             addr,
             token: link.token,
+            v2,
         })
     }
 }
@@ -77,11 +84,55 @@ pub(in crate::transfer) fn is_link(text: &str) -> bool {
     text.trim().starts_with("peerdrop://")
 }
 
+/// A link of either version, and whether it is v2's.
+fn parse_link(text: &str) -> Result<(Link, bool)> {
+    let read = match Link::parse(text) {
+        Err(BadLink::Version) => v2::link::parse(text).map(|link| (link, true)),
+        read => read.map(|link| (link, false)),
+    };
+    read.map_err(|e| CoreError::invalid(e.to_string()))
+}
+
 /// Who the link to send to names.
 pub(in crate::transfer) fn push_link(text: &str) -> Result<Peer> {
-    match Link::parse(text).map_err(|e| CoreError::invalid(e.to_string()))? {
-        link if link.mode == Mode::Push => Peer::of(link),
+    match parse_link(text)? {
+        (link, v2) if link.mode == Mode::Push => Peer::of(link, v2),
         _ => Err(CoreError::invalid("that link is to receive from")),
+    }
+}
+
+/// A connection with a PeerDrop app, greeted, in the version they share.
+enum Greeted {
+    // Boxed: both are large, and far apart in size.
+    V1(Box<Session>),
+    V2(Box<v2::Session>),
+}
+
+impl Greeted {
+    async fn send(
+        self,
+        items: Vec<Outgoing>,
+        token: Option<&Secret>,
+        options: SendOptions,
+    ) -> std::result::Result<SendReport, peerdrop::Error> {
+        match self {
+            Self::V1(session) => (*session).send(items, token, options).await,
+            Self::V2(session) => (*session).send(items, token, options).await,
+        }
+    }
+
+    async fn check(&mut self, id: &str) -> std::result::Result<Answer, peerdrop::Error> {
+        match self {
+            Self::V1(session) => session.check(id).await,
+            Self::V2(session) => session.check(id).await,
+        }
+    }
+
+    fn close(self) {
+        match self {
+            Self::V1(session) => (*session).close(),
+            Self::V2(session) => (*session).close(),
+        }
     }
 }
 
@@ -104,32 +155,47 @@ fn profile(inner: &Inner) -> Profile {
 impl Inner {
     pub(in crate::transfer) fn peerdrop_nearby(&self, device_id: &str) -> Result<Peer> {
         let id = peerdrop_id(device_id).ok_or_else(|| CoreError::not_found("nearby device"))?;
-        let known = self.nearby.peerdrop_addr(device_id);
+        let (addr, v2) = match self.nearby.peerdrop_addr(device_id) {
+            Some((addr, v2)) => (addr, v2),
+            None => (EndpointAddr::new(net::parse_id(id)?), true),
+        };
         Ok(Peer {
-            addr: known.unwrap_or(EndpointAddr::new(net::parse_id(id)?)),
+            addr,
             token: None,
+            v2,
         })
     }
 
-    async fn peerdrop_session(&self, peer: &Peer) -> Result<(Session, Connection)> {
+    async fn peerdrop_connect(&self, peer: &Peer) -> Result<Connection> {
         let options = ::iroh::endpoint::ConnectOptions::new()
             .with_transport_config(net::peerdrop_transport());
         let endpoint = &self.node.endpoint;
+        let alpn = if peer.v2 { v2::ALPN } else { peerdrop::ALPN };
         let connecting = async {
             endpoint
-                .connect_with_opts(peer.addr.clone(), peerdrop::ALPN, options)
+                .connect_with_opts(peer.addr.clone(), alpn, options)
                 .await
                 .map_err(CoreError::network)?
                 .await
                 .map_err(CoreError::network)
         };
-        let conn = timeout(CONNECT_TIMEOUT, connecting)
+        timeout(CONNECT_TIMEOUT, connecting)
             .await
-            .map_err(|_| CoreError::network("the device didn't answer"))??;
-        let opened = Session::open(conn.clone(), self.node.device_id()).await;
-        let mut session = opened.map_err(error)?;
-        session.greet(&profile(self)).await.map_err(error)?;
-        Ok((session, conn))
+            .map_err(|_| CoreError::network("the device didn't answer"))?
+    }
+
+    async fn peerdrop_session(&self, peer: &Peer) -> Result<(Greeted, Connection)> {
+        let conn = self.peerdrop_connect(peer).await?;
+        let (me, us) = (self.node.device_id(), profile(self));
+        let greeted = if peer.v2 {
+            let opened = v2::Session::open(conn.clone(), me, Some(&us)).await;
+            Greeted::V2(Box::new(opened.map_err(error)?))
+        } else {
+            let mut session = Session::open(conn.clone(), me).await.map_err(error)?;
+            session.greet(&us).await.map_err(error)?;
+            Greeted::V1(Box::new(session))
+        };
+        Ok((greeted, conn))
     }
 
     /// Sends `content` to a PeerDrop app, streaming each file from where it is.
@@ -161,7 +227,7 @@ impl Inner {
         let outgoing = self.outgoing(files);
         let sending = session.send(outgoing, peer.token.as_ref(), options);
         let ended = self.with_route(&conn, report, canceller, cancel, sending);
-        sent(&ended.await.map_err(error)?, &items, report)
+        sent(&ended.await.map_err(error)?.into(), &items, report)
     }
 
     /// Runs `work` to its end, showing the route; a cancel is passed on, and
@@ -205,8 +271,7 @@ impl Inner {
                     size: file.size,
                     mime: None,
                     modified_ms: file.modified_ms,
-                    blake3: None,
-                    text: None,
+                    ..Item::default()
                 },
                 source: Some(Source::new(move || {
                     let (inner, source) = (inner.clone(), source.clone());
@@ -227,12 +292,13 @@ impl Inner {
         let answer = session.check(&sent.id).await;
         session.close();
         let results = match answer {
-            Ok(peerdrop::Answer::Ended(results)) => results,
-            Ok(peerdrop::Answer::Active) => return Ok((DeliveryCheck::Saving, None)),
-            Ok(peerdrop::Answer::Unknown) => return Ok((DeliveryCheck::Unknown, None)),
+            Ok(Answer::Ended(results)) => results,
+            Ok(Answer::Active) => return Ok((DeliveryCheck::Saving, None)),
             Err(peerdrop::Error::Unsupported(_)) => {
                 return Ok((DeliveryCheck::Unsupported, None));
             }
+            // `Unknown`, and whatever a later version says.
+            Ok(_) => return Ok((DeliveryCheck::Unknown, None)),
             Err(e) => return Err(error(e)),
         };
         // shortcut: only a delivery that arrived whole is settled. Its ids are
@@ -307,17 +373,37 @@ fn events(report: Reporter, total: u64) -> Events {
     })
 }
 
+/// What a send's report says, as [`sent`] reads it. The library makes
+/// reports, so tests make this instead.
+struct Said {
+    declined: Option<DeclineReason>,
+    ends: Vec<SendEnd>,
+    cancelled: bool,
+    error: Option<peerdrop::Error>,
+}
+
+impl From<SendReport> for Said {
+    fn from(report: SendReport) -> Self {
+        Self {
+            declined: report.declined,
+            ends: report.items.iter().map(|i| i.end).collect(),
+            cancelled: report.cancelled,
+            error: report.error,
+        }
+    }
+}
+
 /// How a send ended, from what is known of each file. `items` is the item
 /// each file belongs to.
-fn sent(sent: &SendReport, items: &[u32], report: &Reporter) -> Ended {
+fn sent(sent: &Said, items: &[u32], report: &Reporter) -> Ended {
     if let Some(reason) = sent.declined {
         return match reason {
             DeclineReason::UserDeclined => Ok(End::Declined),
             reason => Err(End::Failed(declined(reason))),
         };
     }
-    let ends: Vec<SendEnd> = sent.items.iter().map(|i| i.end).collect();
-    let items = tally(&ends, items);
+    let ends = &sent.ends;
+    let items = tally(ends, items);
     if items.delivered == items.total {
         if ends.contains(&SendEnd::Received) {
             report.report(Step::ReceivedOnly);
@@ -361,9 +447,11 @@ fn tally(ends: &[SendEnd], items: &[u32]) -> ItemTally {
     let rank = |end: SendEnd| match end {
         SendEnd::Saved | SendEnd::Received => 0,
         SendEnd::Skipped => 1,
-        SendEnd::Cancelled => 2,
-        SendEnd::Failed(_) | SendEnd::NotDelivered => 3,
+        // Waft never pauses a send, so a pause there is a stop.
+        SendEnd::Cancelled | SendEnd::Paused => 2,
         SendEnd::Unconfirmed => 4,
+        // `Failed`, `NotDelivered`, and whatever a later version says.
+        _ => 3,
     };
     for (end, item) in ends.iter().zip(items) {
         let so_far = &mut worst[*item as usize];
@@ -379,9 +467,9 @@ fn tally(ends: &[SendEnd], items: &[u32]) -> ItemTally {
         *match end {
             SendEnd::Saved | SendEnd::Received => &mut tally.delivered,
             SendEnd::Skipped => &mut tally.skipped,
-            SendEnd::Cancelled => &mut tally.cancelled,
-            SendEnd::Failed(_) | SendEnd::NotDelivered => &mut tally.failed,
+            SendEnd::Cancelled | SendEnd::Paused => &mut tally.cancelled,
             SendEnd::Unconfirmed => &mut tally.unconfirmed,
+            _ => &mut tally.failed,
         } += 1;
     }
     tally
@@ -398,7 +486,10 @@ fn declined(reason: DeclineReason) -> CoreError {
         R::DeliveryConflict => CoreError::FilesChanged,
         R::Busy => CoreError::Busy,
         R::TooLarge | R::StorageFull => not_saved(),
-        R::Unsupported => CoreError::invalid("that app can't take or give these files"),
+        R::Unsupported | R::ManifestInvalid => {
+            CoreError::invalid("that app can't take or give these files")
+        }
+        R::RoutePolicy => CoreError::network("that app takes nothing over this kind of route"),
         R::Internal => CoreError::network("the other app had a problem"),
     }
 }
@@ -448,7 +539,7 @@ impl ProtocolHandler for Handler {
         let serving = Serving {
             state: inner.app_state.clone(),
             inner,
-            ended: Mutex::default(),
+            receiving: Mutex::default(),
         };
         let server = self.server.clone();
         // A task, because a browser's futures can't move between threads and the
@@ -470,16 +561,9 @@ type Outcome = std::result::Result<ReceiveReport, DeclineReason>;
 struct Serving {
     inner: Arc<Inner>,
     state: Arc<State>,
-    /// Tells the running receive how it ended.
-    ended: Mutex<Option<oneshot::Sender<Outcome>>>,
-}
-
-impl Serving {
-    fn end(&self, outcome: Outcome) {
-        if let Some(ended) = lock(&self.ended).take() {
-            let _ = ended.send(outcome);
-        }
-    }
+    /// Tells each running receive, by its delivery id, how it ended. A v2
+    /// connection may carry more than one.
+    receiving: Mutex<Vec<(String, oneshot::Sender<Outcome>)>>,
 }
 
 impl Host for Serving {
@@ -487,19 +571,22 @@ impl Host for Serving {
         &self.state
     }
 
-    fn profile(&self, _peer: &str, conn: &Connection) -> Option<Profile> {
+    fn profile(&self, _peer: &str, nearby: bool) -> Option<Profile> {
         self.inner
-            .open_to_strangers(conn)
+            .open_to_strangers(nearby)
             .then(|| profile(&self.inner))
     }
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
-        if offer.token.is_none() && !self.inner.open_to_strangers(&offer.conn) {
+        if offer.token.is_none() && !self.inner.open_to_strangers(offer.is_nearby()) {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let (answer, mut answered) = mpsc::channel(1);
         let (ended, outcome) = oneshot::channel();
-        *lock(&self.ended) = Some(ended);
+        let mut receiving = lock(&self.receiving);
+        receiving.retain(|(_, ended)| !ended.is_closed());
+        receiving.push((offer.delivery_id.clone(), ended));
+        drop(receiving);
         let inner = self.inner.clone();
         Box::pin(async move {
             n0_future::task::spawn(async move {
@@ -510,11 +597,20 @@ impl Host for Serving {
     }
 
     fn refused(&self, reason: DeclineReason) {
-        self.end(Err(reason));
+        // It names no delivery: it is the one that was taken last.
+        if let Some((_, ended)) = lock(&self.receiving).pop() {
+            let _ = ended.send(Err(reason));
+        }
     }
 
     fn received(&self, report: ReceiveReport) {
-        self.end(Ok(report));
+        let mut receiving = lock(&self.receiving);
+        let at = receiving
+            .iter()
+            .position(|(id, _)| *id == report.delivery_id);
+        if let Some((_, ended)) = at.map(|at| receiving.remove(at)) {
+            let _ = ended.send(Ok(report));
+        }
     }
 
     fn share(
@@ -572,9 +668,8 @@ impl Offered {
 impl Inner {
     /// Whether a device nobody here knows may see this one and offer it files:
     /// only on the same network, while this device is visible to everyone.
-    fn open_to_strangers(&self, conn: &Connection) -> bool {
-        self.settings.get().discoverability == Discoverability::Everyone
-            && peerdrop::is_nearby(conn)
+    fn open_to_strangers(&self, nearby: bool) -> bool {
+        self.settings.get().discoverability == Discoverability::Everyone && nearby
     }
 
     /// Registers a receive from `from` of `items`.
@@ -684,12 +779,8 @@ impl Inner {
                 }
                 let canceller = Canceller::default();
                 let total = offered.iter().map(|o| o.size).sum();
-                let accepted = Accepted {
-                    items: None,
-                    destination: place.destination(),
-                    cancel: canceller.token(),
-                    events: events(report.clone(), total),
-                };
+                let mut accepted = Accepted::new(place.destination(), canceller.token());
+                accepted.events = events(report.clone(), total);
                 if answer.try_send(Ok(accepted)).is_err() {
                     return Err(End::Cancelled);
                 }
@@ -716,13 +807,13 @@ impl Inner {
         link: &str,
         sink: ReceiveSink,
     ) -> Result<TransferId> {
-        let link = Link::parse(link).map_err(|e| CoreError::invalid(e.to_string()))?;
+        let (link, v2) = parse_link(link)?;
         if link.mode != Mode::Pull {
             return Err(CoreError::invalid(
                 "that link is to send to: pick your files first, then open it",
             ));
         }
-        let peer = Peer::of(link)?;
+        let peer = Peer::of(link, v2)?;
         let (session, conn) = self.peerdrop_session(&peer).await?;
         // The sender's list starts the receive; until then this call waits.
         let (started, start) = oneshot::channel();
@@ -739,7 +830,7 @@ impl Inner {
 
     async fn fetch_peerdrop(
         self: Arc<Self>,
-        session: Session,
+        session: Greeted,
         conn: Connection,
         peer: Peer,
         sink: ReceiveSink,
@@ -749,27 +840,45 @@ impl Inner {
         let canceller = Canceller::default();
         let (reporter, mut steps) = Reporter::new();
         let (begun, beginning) = oneshot::channel();
-        let choose = async |offer: &peerdrop::wire::Offer, items: Vec<Item>| {
-            let from = Recipient::Link;
-            let sender = offer.sender.clone().unwrap_or_default().cleaned();
+        let (this, from) = (self.clone(), peer.id().to_string());
+        // The sender's name, the delivery, and the items it offers.
+        let choose = move |name: String, delivery: String, items: Vec<Item>| async move {
             let internal = |_| DeclineReason::Internal;
-            let begin = inner.begin_peerdrop(from, &sender.device_name, &items);
+            let begin = this.begin_peerdrop(Recipient::Link, &name, &items);
             let (receive, offered) = begin.map_err(internal)?;
-            let peer = peer.id().to_string();
-            let place = inner.place(&sink, &peer, offer.delivery(), items.len());
-            let place = place.await;
+            let place = this.place(&sink, &from, &delivery, items.len()).await;
             let destination = place.as_ref().map(Place::destination).ok();
             let _ = begun.send((receive, offered, place));
             Ok((items, destination.ok_or(DeclineReason::Internal)?))
         };
-        let options = peerdrop::FetchOptions {
+        let options = FetchOptions {
             carry_on: true,
             cancel: canceller.token(),
             events: events(reporter.clone(), 0),
             ..Default::default()
         };
-        let fetching = session.fetch(&inner.app_state, peer.token.as_ref(), options, choose);
-        let mut fetching = std::pin::pin!(fetching);
+        let (state, token) = (inner.app_state.clone(), peer.token.clone());
+        let mut fetching: BoxFuture<std::result::Result<ReceiveReport, peerdrop::Error>> =
+            match session {
+                Greeted::V1(session) => Box::pin(async move {
+                    let choose = async |offer: &peerdrop::wire::Offer, items| {
+                        let sender = offer.sender.clone().unwrap_or_default().cleaned();
+                        choose(sender.device_name, offer.delivery().into(), items).await
+                    };
+                    (*session)
+                        .fetch(&state, token.as_ref(), options, choose)
+                        .await
+                }),
+                Greeted::V2(session) => Box::pin(async move {
+                    let choose = move |offer: Incoming| -> BoxFuture<v2::Chosen> {
+                        let name = offer.sender.device_name;
+                        Box::pin(choose(name, offer.delivery_id, offer.items))
+                    };
+                    (*session)
+                        .fetch(&state, token.as_ref(), options, choose)
+                        .await
+                }),
+            };
         let mut beginning = std::pin::pin!(beginning);
         // Until the sender's list is here there is no transfer to show.
         let mut early = None;
@@ -1196,7 +1305,10 @@ impl ItemWriter for HostWriter {
         })
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    // shortcut: the platform's sink can't say which name a file gets before it
+    // closes, so `intent` hears nothing and a crash then leaves the file
+    // unknown; tell it once a sink can.
+    fn commit(self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             // The crate fills in the id.
             match self.to.close().await {
@@ -1227,17 +1339,10 @@ mod loopback;
 mod tests {
     use super::*;
 
-    fn report(ends: &[SendEnd]) -> SendReport {
-        let items = ends.iter().enumerate().map(|(n, end)| peerdrop::Sent {
-            id: n.to_string(),
-            path: Some(n.to_string()),
-            end: *end,
-        });
-        SendReport {
-            transfer_id: "t".into(),
-            delivery_id: "d".into(),
-            items: items.collect(),
+    fn report(ends: &[SendEnd]) -> Said {
+        Said {
             declined: None,
+            ends: ends.to_vec(),
             cancelled: false,
             error: None,
         }
