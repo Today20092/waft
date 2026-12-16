@@ -7905,6 +7905,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "tokio",
+ "tracing",
  "waft-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",
