@@ -25,6 +25,9 @@ struct Ping<'a> {
 }
 
 pub fn spawn(core: Arc<Core>) {
+    if crate::WAFT_DEV {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let client = match client() {
             Ok(client) => client,

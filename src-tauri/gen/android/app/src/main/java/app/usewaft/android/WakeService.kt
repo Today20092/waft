@@ -33,7 +33,8 @@ object Push {
   private const val PREFS = "waft_push"
   private const val API = "https://api.usewaft.app/push/"
 
-  fun available(context: Context) =
+  // Waft Dev has no Firebase registration, so never offers Wake by push.
+  fun available(context: Context) = !BuildConfig.WAFT_DEV &&
     GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
 
   private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
