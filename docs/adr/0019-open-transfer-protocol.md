@@ -12,7 +12,7 @@ Meanwhile, transport pipes like Tailscale's `tailcat` (Go/WireGuard/DERP + brows
 
 ## Decision
 
-Define and support **`peerdrop`** — a minimal, neutral, serverless peer-to-peer file-transfer protocol specified in [peerdrop-v1.md](../protocol/peerdrop-v1.md) — spoken by Waft alongside `waft/control/1`.
+Define and support **`peerdrop`** — a minimal, neutral, serverless peer-to-peer file-transfer protocol specified in [peerdrop-v1.md](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) — spoken by Waft alongside `waft/control/1`.
 
 1. **Two-layer, single-data-plane design:**
    - **Layer 1 (transport-agnostic wire protocol):** One bidirectional control stream (big-endian `u32` length-prefixed UTF-8 JSON, unknown fields ignored) plus raw unidirectional data streams for file bytes — no `iroh-blobs` store required. Supports files, directory trees, short UTF-8 text drops, selective accept, byte-offset resume that checks the whole file, a trailing BLAKE3 digest on every file so senders still stream in a single pass, both push (`Offer`) and pull (`Fetch`), and clean cancellation.

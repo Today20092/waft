@@ -1,10 +1,12 @@
 // Real transfers between the Waft desktop app and other PeerDrop programs, on one Windows PC.
 //
-//     pnpm tauri build --debug --no-bundle && cargo build -p peerdrop-cli
+//     pnpm tauri build --debug --no-bundle
+//     cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli --root <folder>
 //     node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>
 //
 // It drives the app's own window, with its own data folder, so an installed Waft is left alone.
-// With `uv` installed it also runs the Python implementation (interop/python) against the app.
+// With `uv` installed and PEERDROP_PYTHON naming the `interop/python` folder of a PeerDrop
+// checkout, it also runs that Python implementation against the app.
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -25,7 +27,8 @@ import { chromium } from '@playwright/test'
 const bin = resolve(process.argv[2] ?? 'target/debug')
 const work = mkdtempSync(join(tmpdir(), 'peerdrop-app-'))
 const at = (...parts) => join(work, ...parts)
-const python = resolve('interop/python')
+const python =
+	process.env.PEERDROP_PYTHON && resolve(process.env.PEERDROP_PYTHON)
 const PORT = 9437
 const started = []
 let failed = 0
@@ -335,7 +338,7 @@ async function main() {
 	check('accepted: it arrives', sent.code === 0, sent.out)
 
 	// --- The Python implementation, which knows nothing of Waft
-	if (spawnSync('uv', ['--version']).status === 0) {
+	if (python && spawnSync('uv', ['--version']).status === 0) {
 		const py = (...args) => {
 			const child = start(
 				'uv',
@@ -409,7 +412,7 @@ async function main() {
 			run.out
 		)
 		stop(run)
-	} else console.log('SKIP the Python implementation: no uv')
+	} else console.log('SKIP the Python implementation: no uv or PEERDROP_PYTHON')
 
 	// --- Taking it back
 	await go('/settings/apps')

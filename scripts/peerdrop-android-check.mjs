@@ -1,7 +1,7 @@
 // Runs a debug build of Waft on an attached phone or emulator against the real `peerdrop`
 // command on this computer, and compares every file that moves byte for byte.
 //
-//     cargo build -p peerdrop-cli && scripts/android-debug.sh
+//     cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli && scripts/android-debug.sh
 //     node scripts/peerdrop-android-check.mjs <path to peerdrop> [MB]
 //
 // WAFT_DEVICE=<adb serial> picks the phone. A phone on this computer's network also tests Nearby;

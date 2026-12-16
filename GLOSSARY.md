@@ -24,7 +24,7 @@
 
 **LocalSend device**: a Nearby device running LocalSend. It can send and receive, never be paired; its offers always ask. In code: `NearbyApp::LocalSend`.
 
-**PeerDrop app**: a program that speaks PeerDrop, Waft's open protocol (ADR 0019, `docs/protocol/`). It is never paired. Without an app token it can only offer, from the local network, and always asks. In code: `NearbyApp::PeerDrop`.
+**PeerDrop app**: a program that speaks PeerDrop, the open protocol Waft speaks (ADR 0022, `docs/protocol/`). It is never paired. Without an app token it can only offer, from the local network, and always asks. In code: `NearbyApp::PeerDrop`.
 
 **App token**: what lets one program do one thing: send into one folder here, or fetch one file or folder. The owner makes it under Settings > App access and can remove it, which also stops what it is running. The program holds it as a link. In code: `AppToken`, `app_tokens.rs`.
 

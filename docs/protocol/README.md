@@ -1,10 +1,10 @@
 # Connect an app, script or agent to Waft
 
-[PeerDrop](peerdrop-v1.md) is Waft's open protocol for programs. Waft speaks it from version 0.15.0, under **Settings > App access**. With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
+[PeerDrop](https://github.com/Today20092/peerdrop) is the open protocol for programs. Waft speaks it from version 0.15.0, under **Settings > App access**. With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
 
 ## Send files to Waft
 
-1. Install the [`peerdrop` command](../../crates/peerdrop-cli/README.md).
+1. Install the [`peerdrop` command](https://github.com/Today20092/peerdrop/blob/main/crates/peerdrop-cli/README.md).
 2. Ask the person to open **Settings > App access > Allow an app** in Waft, choose the folder and whether Waft asks each time, and save the link to a file only they can read, such as `waft.secret`. The link is a password for that one folder.
 3. Run `peerdrop send ./report.pdf --to waft.secret`. It prints one JSON object.
 4. Done when `state` is `arrived`: Waft has saved and checked every file. Otherwise `reason` says why and `next` holds the command that goes on. `token_expired` means the link ran out, and `token_invalid` that the person removed it; ask for a new one.
@@ -59,9 +59,9 @@ Waft itself has no command line. [`waft-holder`](../../crates/waft-holder) only 
 
 PeerDrop lets an app send to or fetch from another app directly, with no server or account. An app can hold a token that allows one thing only: sending into one folder, or fetching one share.
 
-The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`.
+The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. It lives in [its own repository](https://github.com/Today20092/peerdrop). Waft speaks version 2 (`/peerdrop/2`), and still answers version 1 (`/peerdrop/1`), which is frozen. The links Waft gives out under **Settings > App access** are version 2 links.
 
-Read [the spec](peerdrop-v1.md) by what you build:
+Read [the version 1 spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) by what you build; [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md) builds on it:
 
 | You build                                      | Read                                 |
 | ---------------------------------------------- | ------------------------------------ |
@@ -71,13 +71,13 @@ Read [the spec](peerdrop-v1.md) by what you build:
 | A receiver                                     | §2 and all of §3, then §4            |
 | Another transport than iroh                    | §3, then §4.5                        |
 
-Build the baseline in §2.1 first; every other feature is optional and negotiated. Then [test it](conformance.md): [`fixtures/`](fixtures) holds every case of section 6 as plain JSON, for any language.
+Build the baseline in §2.1 first; every other feature is optional and negotiated. Then [test it](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md): [`fixtures/`](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) holds every case of section 6 as plain JSON, for any language.
 
 Or use what is built already. None needs the Waft app, and a program on one exchanges files with a program on another:
 
-- [`peerdrop`](../../crates/peerdrop-cli), a command for scripts and agents, with a skill that teaches it.
-- [`peerdrop`](../../crates/peerdrop), a Rust library. [`swap.rs`](../../crates/peerdrop/examples/swap.rs) is a whole program on it.
-- [`interop/python`](../../interop/python), a second implementation, written from the spec alone, to read and to test against.
+- [`peerdrop`](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop-cli), a command for scripts and agents, with a skill that teaches it.
+- [`peerdrop`](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop), a Rust library. [`swap.rs`](https://github.com/Today20092/peerdrop/blob/main/crates/peerdrop/examples/swap.rs) is a whole program on it.
+- [`interop/python`](https://github.com/Today20092/peerdrop/tree/main/interop/python), a second implementation, written from the spec alone, to read and to test against.
 
 These rules are easy to miss:
 
@@ -88,4 +88,4 @@ These rules are easy to miss:
 
 ## Report a problem in the spec
 
-An unclear rule is a bug. [Open an issue](https://github.com/Today20092/waft/issues) that names the section and the message sequence that goes wrong. The reasons behind the design are in [ADR 0019](../adr/0019-open-transfer-protocol.md).
+An unclear rule is a bug. [Open an issue](https://github.com/Today20092/peerdrop/issues) that names the section and the message sequence that goes wrong. Why Waft speaks it is in [ADR 0022](../adr/0022-waft-runs-on-peerdrop-v2.md).

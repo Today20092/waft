@@ -105,7 +105,7 @@ The website shows [who can see what](https://usewaft.app/how-it-works) along the
 
 Want a script, an app or an AI agent to exchange files with Waft? Start with [PeerDrop for developers](https://usewaft.app/peerdrop), or [Connect an app, script or agent to Waft](docs/protocol/README.md).
 
-- **PeerDrop**, from Waft 0.15.0: an open protocol for any program to send files straight to another, with no server or account. Use the [`peerdrop` command](crates/peerdrop-cli), the [Rust library](crates/peerdrop), or [the spec](docs/protocol/peerdrop-v1.md), which is free to use.
+- **PeerDrop**, from Waft 0.15.0: an open protocol for any program to send files straight to another, with no server or account. Use the [`peerdrop` command](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop-cli), the [Rust library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop), or [the spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), which is free to use.
 - **With any version:** [Magic Wormhole](https://magic-wormhole.readthedocs.io) from any terminal, or [LocalSend](https://github.com/localsend/protocol) on the same network.
 
 ## Build from source

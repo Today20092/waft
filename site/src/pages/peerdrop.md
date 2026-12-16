@@ -16,16 +16,16 @@ AI agents: this page is also [plain Markdown](/peerdrop.md).
 
 - **Move files from a script or a terminal:** [the `peerdrop` command](#install-the-command).
 - **Let an AI agent do it:** [the skill](#give-it-to-an-ai-agent) that comes with the command.
-- **Build it into a Rust program:** [the library](https://github.com/Today20092/waft/tree/main/crates/peerdrop).
-- **Write your own, in any language:** [the spec](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md) and [its test cases](#write-your-own).
-- **Report a problem:** [the issue tracker](https://github.com/Today20092/waft/issues).
+- **Build it into a Rust program:** [the library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop).
+- **Write your own, in any language:** [the spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) and [its test cases](#write-your-own).
+- **Report a problem:** [the issue tracker](https://github.com/Today20092/peerdrop/issues).
 
 ## Install the command
 
 You need [Rust](https://rustup.rs). Then:
 
 ```sh
-cargo install --locked --git https://github.com/Today20092/waft peerdrop-cli
+cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
 ```
 
 Every command prints one JSON object and exits when it knows how the transfer ended. Act on `ok`, `reason` and `next`: `next` holds the commands that go on from there.
@@ -128,7 +128,7 @@ peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 
 ## Give it to an AI agent
 
-The command carries a [skill](https://github.com/Today20092/waft/blob/main/crates/peerdrop-cli/skill/SKILL.md) that matches its version. Put it in your agent's folder of skills:
+The command carries a [skill](https://github.com/Today20092/peerdrop/blob/main/crates/peerdrop-cli/skill/SKILL.md) that matches its version. Put it in your agent's folder of skills:
 
 ```sh
 peerdrop skill --into ~/.claude/skills
@@ -138,10 +138,10 @@ Give the agent the name of a link file, not the link. The command refuses a secr
 
 ## Write your own
 
-[The spec](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md) is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
+[The spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
 
-- [The test cases](https://github.com/Today20092/waft/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/waft/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
-- [A small Python version](https://github.com/Today20092/waft/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
+- [The test cases](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
+- [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
 
 ## What works today
 
@@ -150,7 +150,7 @@ Give the agent the name of a link file, not the link. The command refuses a secr
 - **Waft in a browser:** opens a program's link to send or receive. It has no App access and can't find programs on the network. Large files are slow, because a browser always goes through a relay.
 - **iPhone:** there is no app yet.
 
-Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/waft/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).
+Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).
 
 ## Without PeerDrop
 
