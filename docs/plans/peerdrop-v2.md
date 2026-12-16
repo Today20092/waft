@@ -4,7 +4,7 @@ Waft stops using its own protocol, `waft/control/1`, and talks to every peer ove
 
 ## How the work lands
 
-Each step is one issue and one PR into the `peerdrop-v2` branch. That branch merges into `main` once, when every step is closed. Merge `main` into the branch as it moves, so work on `main` (such as the Bluetooth PRs for #572) comes along.
+Each step is one issue and one PR into the `peerdrop-v2` branch. That branch merges into `main` once, when every step is closed. Merge `main` into the branch as it moves. The Bluetooth work (#572) is paused until this lands, and resumes on top of PeerDrop v2 (#649).
 
 ```mermaid
 flowchart LR
