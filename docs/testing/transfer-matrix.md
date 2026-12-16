@@ -191,6 +191,13 @@ Waft on the standalone `peerdrop` library at commit 8eb7143, against the `peerdr
 | ------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | One PC | Windows | `node scripts/peerdrop-app-check.mjs` with `PEERDROP_PYTHON`: the command both ways by link and Nearby, folders both ways, 300 MB, App access, removing it | All 28 passed. Python sent a file and folder and fetched a folder using the v1 links from App access. |
 
+### PeerDrop v2 recovery on Android (#640, 2026-12-16)
+
+Waft Dev on a physical Samsung SM-S938U, Android 17, fetched separate 320 MiB random files from the Windows PeerDrop CLI at 8eb7143. Each link allowed one delivery. The phone used Downloads. The CLI trace records a pause but omits its wire reason.
+
+- **Background and return, 346a458d.** Home during the fetch made the CLI report one paused item. Reopening Waft Dev resumed automatically. The CLI reported one saved item under the same delivery and the phone had one matching file (SHA-256 `99be2a7fb7a6dd5c852297b60d19fbc6895e08571924d375c431bdf2b48688d1`).
+- **Process death, 346a458d.** Force-relaunch during the fetch changed the app PID. Reopening the same link took the delivery from connection lost to saved, with one matching published file. A 107,898,512-byte hidden pending file remained. This exposed a gap in how the Android destination kept parts.
+
 ## Findings
 
 No Core bug turned up. The new tests passed on the first real run (one test-harness mistake of
