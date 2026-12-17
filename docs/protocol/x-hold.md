@@ -2,7 +2,7 @@
 
 An experiment for [PeerDrop v2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), as an app's own experiment (§11.7). It is written so that any app can build it from this page alone. Once it has a second app, it moves into PeerDrop's specification as an experiment.
 
-**Where Waft is.** From #647, Waft sends and takes the four messages that follow a hand-off (`x-hold-cancel`, `x-hold-release`, `x-hold-copies` and `x-hold-ended`) on a persistent session that lists them. The hand-off itself and the held offer still use Waft's own protocol, `waft/control/1`, until the rest of #647 moves them; their messages below are the design they move to, and may still change.
+Waft and the headless `waft-holder` use PeerDrop v2 for hand-off, copying, delivery and receipts. Each transfer starts with an `x-hold` message on the same persistent session as its offer. A holder and recipient can open a session without pairing. A headless holder accepts pairing only through its own invite link.
 
 ## Why
 
@@ -13,7 +13,7 @@ A peer can only send to a peer that is online. With `x-hold`, the sender encrypt
 - **Sender**: the peer whose files they are.
 - **Recipient**: the device the send is for, named by its PeerDrop peer id. `also` may name the recipient's other devices, which may collect it instead.
 - **Holder**: a peer that keeps the send for the recipient.
-- **Send id** (`id`): a string that names the send, at most 128 ASCII letters, digits and `-`. The sender chooses it. With `for`, the recipient's id, it names one held send.
+- **Send id** (`id`) is the sender's ciphertext collection root, a 32-byte hash in lowercase hex. With `for`, the recipient's id, it names one held send. Each attempt on each leg gets a fresh PeerDrop `delivery_id`.
 
 ## Sealing
 
@@ -47,13 +47,21 @@ From the sender, or from a holder copying a send to another holder:
 }
 ```
 
-The holder answers once it has room and wants to keep it for this sender. The sender then sends the ciphertext as a normal `offer` with that `delivery_id`, its items named `0`, `1`, … in file order. The holder takes that offer without asking, checks that its sizes add up to `size`, and keeps the files. PeerDrop's hash checks cover the bytes, so the holder needs no store of its own beyond the files.
+The `header` is standard padded base64 of the UTF-8 JSON object `{"sender","eph","slots","body"}`. The peer id is a string, `eph` and `body` are arrays of bytes, and `slots` is an array of byte arrays. The encrypted body contains the header JSON followed by its 64-byte signature. The signed JSON can also include `plain`, the plaintext collection root, for recognizing a direct offer of the same files. An optional `push` gives a trusted holder the recipient's wake id.
+
+For an `x-hold` body longer than 60 KiB, send its JSON text in order as `x-hold` messages with `{"id":"<delivery_id>","data":"<piece>"}`. Wait for each answer, then send `{"parts":"<delivery_id>"}` as the body of `x-hold`. Waft sends at most 10 KiB per piece and accepts at most 384 KiB of reassembled JSON.
+
+The holder checks who is asking. Only another holder in its own group can pass on a send sealed by someone else. An empty answer invites the offer. An answer of `{"kept":true}` means the holder already has this copy, for example after a lost confirmation.
+
+The sender sends a normal `offer` with that `delivery_id`, its files named `0`, `1`, … in order. The holder rechecks consent, checks that every file has a known size and the sizes add up to `size`, and reserves room before accepting. A full holder declines with `storage_full`. The sender considers the hand-off complete only after the holder confirms every file. The holder keeps the numbered files and sealed header once PeerDrop has checked all the bytes. A failed attempt releases the reservation and discards its files.
 
 `standby: true` marks a copy kept beside a direct offer that is still waiting for its answer: the holder doesn't offer it while the sender is online, until `x-hold-release`.
 
 ### Offering a held send: `x-hold`
 
-From the holder to the recipient (or to one of `also`, while the recipient is away), before the `offer` of the ciphertext, the same message with `"held": true`. The recipient opens the header, shows the files under their real names as from `sender`, and, once the person says yes, decrypts each item as it arrives. A header the recipient can't open is a `decline`.
+The holder sends the same message with `"held": true` to the recipient, or to one of `also` while the recipient is away. The recipient checks the signature, send id, intended device and contact before answering. It refuses a header it can't open and answers `{"outdated":true}` for a header sealed before senders named the recipients.
+
+The numbered offer follows. The recipient checks each encrypted size against its signed plaintext size and shows the real names under the signer's identity. Once accepted, it decrypts and authenticates each file as it arrives. A concurrent copy hears `busy`. A copy already received hears `delivery_conflict` and can collect the receipt again.
 
 ### `x-hold-cancel` and `x-hold-release`
 
@@ -65,7 +73,7 @@ Between the sender and its holders, when a send is kept twice: `{"id", "for", "c
 
 ### `x-hold-ended`
 
-From a holder to the sender, and from the recipient to the sender, once the send ended:
+After a successful transfer or a duplicate, the holder asks for the receipt on the same session with `{"type":"x-hold-ended","delivery_id":"…"}`. The recipient answers with the end message below only once the files have arrived. If the answer is lost the holder can offer again. The holder forwards the end to the sender, and the recipient also queues it directly for the sender.
 
 ```json
 {
