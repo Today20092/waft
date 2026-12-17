@@ -564,7 +564,7 @@ impl Core {
 
     /// Stops request links before they expire: new sends to them are refused.
     pub fn stop_request_link(&self) {
-        self.inner.transfers.stop_request_links()
+        self.inner.stop_request_links()
     }
 
     /// Answers a `pairRequest`: accept (the codes match) or decline.

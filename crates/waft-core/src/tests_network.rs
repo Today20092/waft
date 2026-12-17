@@ -1724,6 +1724,42 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
     stranger.core.shutdown().await;
 }
 
+/// #644: a request link's token is a PeerDrop one, and a sender on
+/// `waft/control/1` (a browser, until #645) still sends with it; it isn't
+/// listed among app tokens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_links_peerdrop_token_still_takes_an_old_offer() {
+    let a = Device::start("Alpha").await;
+    let mut stranger = Device::start("Stranger").await;
+    old_sends(&[&stranger]);
+    let link = a.core.create_request_link().await.unwrap();
+    assert!(a.core.app_tokens().unwrap().is_empty());
+    let to = Recipient::Request { link: link.url };
+    let sent = stranger
+        .core
+        .send_one(vec![stranger.file("old.txt", b"old way")], to.clone())
+        .await
+        .unwrap();
+    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("old.txt"), b"old way");
+
+    a.core.stop_request_link();
+    let sent = stranger
+        .core
+        .send_one(vec![stranger.file("after.txt", b"after")], to)
+        .await
+        .unwrap();
+    assert_eq!(
+        stranger.finished(&sent).await,
+        TransferOutcome::Failed {
+            error: CoreError::LinkExpired
+        }
+    );
+
+    a.core.shutdown().await;
+    stranger.core.shutdown().await;
+}
+
 /// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list
 /// (and `addr` as the fallback address); the open stream to read replies from.
 async fn raw_offer_stream(
@@ -10305,13 +10341,12 @@ async fn a_drop_folder_catches_up_after_a_restart_and_never_sends_twice() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("while-closed.txt"), b"saved while closed");
 
-    // Edited: the new version goes, once.
+    // Edited: the new version goes, once, beside the old one (PeerDrop
+    // numbers a name that is taken).
     std::fs::write(dir.join("sent.txt"), b"second version").unwrap();
     let got = a.incoming().await;
-    a.conflict().await;
-    a.core.resolve_conflict(&got, true).unwrap();
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
-    assert_eq!(a.downloaded("sent.txt"), b"second version");
+    assert_eq!(a.downloaded("sent (2).txt"), b"second version");
 
     // Renamed: the receiver has its bytes, so they don't go again.
     std::fs::rename(dir.join("while-closed.txt"), dir.join("renamed.txt")).unwrap();

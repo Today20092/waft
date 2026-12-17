@@ -1,10 +1,11 @@
 //! Waft devices over PeerDrop v2 (ADR 0022): a direct send to a Contact, or to
 //! a Waft device in Nearby, is a PeerDrop transfer on a session where both
 //! list `x-waft-profile`. A text's words ride `x-text`, and a send to a
-//! person withdraws its other offers with `x-waft-taken` (#309). A device
-//! with no such session (a browser, an older Waft) gets the `waft/control/1`
-//! offer, as do the sends PeerDrop doesn't carry yet: sealed ones, Drop
-//! folders and request links (#644, #647).
+//! person withdraws its other offers with `x-waft-taken` (#309). A Drop
+//! folder's send names its folder with `x-drop-folder`, and a send to a
+//! request link proves the link's capability token (#644). A device with no
+//! such session (a browser, an older Waft) gets the `waft/control/1` offer,
+//! as do sealed sends (#647).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,7 +27,9 @@ use crate::transfer::content::SourceFile;
 use crate::transfer::delivery::{DeliveryCheck, SentDelivery};
 use crate::transfer::{
     Content, ItemSource, MAX_TEXT, Recipient, RecipientResult, TransferId, item_of_each,
+    parse_request,
 };
+use crate::wire::DropTag;
 use crate::{ContactId, DeviceKind, Inner};
 
 /// The open experiment that carries a text's words before its offer, so the
@@ -35,9 +38,16 @@ pub(crate) const X_TEXT: &str = "x-text";
 /// Waft's own: another of the person's devices took this delivery, so the
 /// offer that follows is withdrawn, not cancelled, and leaves no History row.
 pub(crate) const X_WAFT_TAKEN: &str = "x-waft-taken";
+/// The open experiment that names the Drop folder a delivery comes from, so
+/// the receiver can keep taking its files (`docs/protocol/x-drop-folder.md`).
+pub(crate) const X_DROP_FOLDER: &str = "x-drop-folder";
 /// What a Waft device lists in its `hello`.
-pub(crate) const WAFT_EXPERIMENTS: [&str; 3] =
-    [crate::waft_profile::X_WAFT_PROFILE, X_TEXT, X_WAFT_TAKEN];
+pub(crate) const WAFT_EXPERIMENTS: [&str; 4] = [
+    crate::waft_profile::X_WAFT_PROFILE,
+    X_TEXT,
+    X_WAFT_TAKEN,
+    X_DROP_FOLDER,
+];
 
 /// How long a withdrawn offer's device has to hear why.
 const WITHDRAW_WAIT: Duration = Duration::from_secs(3);
@@ -93,11 +103,35 @@ pub(super) fn read_texts(body: &Map<String, Value>) -> Option<(String, HashMap<S
     Some((delivery, texts.iter().filter_map(one).collect()))
 }
 
+/// An `x-drop-folder` message: the Drop folder `tag` sends the delivery that follows.
+fn folder_body(delivery: &str, tag: &DropTag) -> Map<String, Value> {
+    let body = json!({ "delivery_id": delivery, "folder": { "id": tag.id, "name": tag.name } });
+    body.as_object().cloned().unwrap_or_default()
+}
+
+/// Reads an `x-drop-folder` message: its delivery, and the folder, cleaned.
+fn read_folder(body: &Map<String, Value>) -> Option<(String, DropTag)> {
+    let delivery = body.get("delivery_id")?.as_str()?.to_owned();
+    let tag: DropTag = serde_json::from_value(body.get("folder")?.clone()).ok()?;
+    (!tag.id.is_empty()).then_some((delivery, tag))
+}
+
+/// The capability token in a request link (#140), where it is a PeerDrop one;
+/// an older Waft's link holds a token only `waft/control/1` takes.
+pub(super) fn request_token(recipient: &Recipient) -> Option<peerdrop::token::Secret> {
+    let Recipient::Request { link } = recipient else {
+        return None;
+    };
+    peerdrop::token::Secret::parse(&parse_request(link).ok()?.1).ok()
+}
+
 /// What one connection was told of its deliveries before their offers.
 #[derive(Default)]
 pub(super) struct Told {
     /// The words of texts, by delivery and item.
     pub texts: HashMap<String, HashMap<String, String>>,
+    /// The Drop folder each delivery comes from.
+    pub folders: HashMap<String, DropTag>,
     /// Deliveries another of this person's devices took.
     pub taken: Vec<String>,
 }
@@ -112,6 +146,13 @@ impl Told {
                     return None;
                 }
                 self.texts.insert(delivery, texts);
+            }
+            X_DROP_FOLDER => {
+                let (delivery, tag) = read_folder(body)?;
+                if self.folders.len() >= KEPT && !self.folders.contains_key(&delivery) {
+                    return None;
+                }
+                self.folders.insert(delivery, tag);
             }
             X_WAFT_TAKEN => {
                 let delivery = body.get("delivery_id")?.as_str()?.to_owned();
@@ -143,10 +184,10 @@ impl Inner {
             (self.contacts.get(id)).is_some_and(|c| c.device_kind == DeviceKind::Browser)
         };
         content.sealed.is_none()
-            && content.drop_folder.is_none()
             && match recipient {
                 Recipient::Contact { id } => !browser(id),
                 Recipient::Nearby { .. } => true,
+                Recipient::Request { .. } => request_token(recipient).is_some(),
                 _ => false,
             }
             && cfg!(not(target_family = "wasm"))
@@ -241,6 +282,7 @@ impl Inner {
         self.history.remember_files(id, files.len());
         let items = item_of_each(files.iter().map(|f| f.name.as_str()));
         let texts = texts_of(&files);
+        let token = request_token(recipient);
         let outgoing = self.outgoing(files);
         // Its attempts share it, so a receiver never saves one twice.
         let mut delivery = (content.delivery.clone()).unwrap_or_else(|| id.0.clone());
@@ -255,6 +297,17 @@ impl Inner {
                     log::debug!("the words of a text didn't go ahead of it: {e}");
                 }
             }
+            // Without it, the receiver asks about each file as about any send.
+            if let Some(tag) = &content.drop_folder
+                && link.session.negotiated().has(X_DROP_FOLDER)
+            {
+                let told = link
+                    .session
+                    .extension(X_DROP_FOLDER, folder_body(&delivery, tag));
+                if let Err(e) = told.await {
+                    log::debug!("a Drop folder's send went without its name: {e}");
+                }
+            }
             let canceller = Canceller::default();
             let (accepted, answers) = mpsc::unbounded_channel();
             let options = SendOptions {
@@ -263,7 +316,7 @@ impl Inner {
                 events: accepting(report.clone(), content.total, accepted),
                 ..SendOptions::default()
             };
-            let sending = link.session.send(outgoing.clone(), None, options);
+            let sending = link.session.send(outgoing.clone(), token.as_ref(), options);
             let offer = Offer {
                 id,
                 peer,
@@ -308,6 +361,7 @@ impl Inner {
                 recipient,
                 peer,
                 race,
+                folder: content.drop_folder.as_ref(),
                 gone,
                 ours: *cancel.borrow(),
             };
@@ -386,6 +440,7 @@ impl Inner {
             recipient,
             peer,
             race,
+            folder,
             gone,
             ours,
         } = to;
@@ -404,6 +459,13 @@ impl Inner {
                 && !race.claim(peer)
             {
                 return Err(End::Cancelled);
+            }
+            // A person's no to a Drop folder pauses it until its owner resumes it.
+            if let Some(tag) = folder
+                && reason == R::UserDeclined
+                && let Err(e) = self.drop_folders.set_declined(&tag.id, true)
+            {
+                log::warn!("couldn't pause a declined Drop folder: {e}");
             }
             // As over `waft/control/1`, where a refusal read as a no too.
             if matches!(reason, R::UserDeclined | R::Unauthorized | R::Busy) {
@@ -466,6 +528,8 @@ struct Sent<'a> {
     recipient: &'a Recipient,
     peer: EndpointId,
     race: Option<&'a Race>,
+    /// The Drop folder it came from.
+    folder: Option<&'a DropTag>,
     /// The connection closed under it.
     gone: bool,
     /// Cancelled here.
@@ -528,5 +592,38 @@ mod tests {
         assert_eq!(told.taken.len(), KEPT, "the oldest withdrawal goes");
         assert!(!told.taken.contains(&"0".into()));
         assert_eq!(told.hear("x-other", &Map::new()), None);
+    }
+
+    #[test]
+    fn a_drop_folders_name_goes_ahead_of_its_send_cleaned() {
+        let tag = DropTag {
+            id: "f1".into(),
+            name: "Scans".into(),
+        };
+        let mut told = Told::default();
+        assert_eq!(told.hear(X_DROP_FOLDER, &folder_body("d1", &tag)), Some(()));
+        assert_eq!(told.folders["d1"], tag);
+        // A name from a peer is cleaned; a folder with no id is no folder.
+        let body =
+            json!({ "delivery_id": "d2", "folder": { "id": "f2", "name": "Sc\u{202e}ans" } });
+        assert!(
+            told.hear(X_DROP_FOLDER, body.as_object().unwrap())
+                .is_some()
+        );
+        assert_eq!(told.folders["d2"].name, "Scans");
+        let body = json!({ "delivery_id": "d3", "folder": { "id": "", "name": "x" } });
+        assert_eq!(told.hear(X_DROP_FOLDER, body.as_object().unwrap()), None);
+    }
+
+    #[test]
+    fn a_request_link_holds_a_peerdrop_token_or_an_older_one() {
+        let secret = peerdrop::token::Secret::generate();
+        let device = ::iroh::SecretKey::generate().public();
+        let link = |token: &str| Recipient::Request {
+            link: format!("https://usewaft.app/request#{device}.{token}.QQ"),
+        };
+        assert!(request_token(&link(&secret.expose())) == Some(secret));
+        assert!(request_token(&link("abcdefgh")).is_none());
+        assert!(request_token(&Recipient::Link).is_none());
     }
 }

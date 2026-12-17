@@ -779,10 +779,13 @@ impl Host for Serving {
         }
         receiving.insert(offer.delivery_id.clone(), Arc::downgrade(&ended));
         drop(receiving);
+        let mut told = lock(&self.told);
         let heard = Heard {
-            texts: (lock(&self.told).texts.remove(&offer.delivery_id)).unwrap_or_default(),
+            texts: (told.texts.remove(&offer.delivery_id)).unwrap_or_default(),
+            folder: told.folders.remove(&offer.delivery_id),
             told: self.told.clone(),
         };
+        drop(told);
         let inner = self.inner.clone();
         Box::pin(async move {
             n0_future::task::spawn(async move {
@@ -835,6 +838,8 @@ impl Host for Serving {
 struct Heard {
     /// The words of its texts, by item id.
     texts: HashMap<String, String>,
+    /// The Drop folder it comes from, by its sender's word.
+    folder: Option<crate::wire::DropTag>,
     /// What its connection was told, such as that another device took it.
     told: Arc<Mutex<waft::Told>>,
 }
@@ -967,6 +972,12 @@ impl Inner {
             },
             _ => crate::transfer::default_sink(),
         });
+        // The Drop folder a yes approves, and whether it saves where one chose.
+        let (mut approving, mut drop_folder) = (None, false);
+        // Few receives at once go unasked (#483).
+        let auto = (offer.token.as_ref())
+            .filter(|t| t.policy == Policy::AutoAccept)
+            .and_then(|_| self.transfers.auto_slot());
         let consent = match (&offer.token, &folder) {
             (None, _) if let Some(c) = &contact => {
                 let sender = OfferSender {
@@ -975,9 +986,14 @@ impl Inner {
                     known: true,
                     app: None,
                 };
-                (self.consent(slot, Some(c), false, None, Some(sender), None)).0
+                let tag = heard.folder.clone();
+                let (consent, approves, _) =
+                    self.consent(slot, Some(c), false, tag, Some(sender), None);
+                drop_folder = matches!(consent, Consent::Given(_)) || approves.is_some();
+                approving = approves;
+                consent
             }
-            (Some(token), Some(folder)) if token.policy == Policy::AutoAccept => {
+            (Some(_), Some(folder)) if auto.is_some() => {
                 drop(slot);
                 Consent::Given(folder.clone())
             }
@@ -987,7 +1003,10 @@ impl Inner {
                     name,
                     photo: None,
                     known: false,
-                    app: offer.token.as_ref().map(|t| AppAccess::from(&t.grant)),
+                    // A request link's token is no app's.
+                    app: (offer.token.as_ref())
+                        .filter(|t| !crate::app_tokens::is_request(t))
+                        .map(|t| AppAccess::from(&t.grant)),
                 }),
                 instead_of: None,
                 drop_folder: None,
@@ -996,6 +1015,9 @@ impl Inner {
         let (inner, answer, recipient) = (&self, &answer, &recipient);
         let (offer, offered, contact, told) = (&offer, &offered, &contact, &heard.told);
         let carry = |sink: Option<ReceiveSink>, cancel: watch::Receiver<bool>| async move {
+            if let (Some(sink), Some(tag), Some(c)) = (&sink, approving, contact) {
+                inner.accept_drop_folder(&c.id, tag, sink.clone());
+            }
             let Some(sink) = sink.map(|sink| folder.unwrap_or(sink)) else {
                 // Another of my person's devices took it (#309): no row here.
                 if lock(told).taken.contains(&offer.delivery_id) {
@@ -1005,7 +1027,7 @@ impl Inner {
                 return End::Cancelled;
             };
             let sink = match contact {
-                Some(c) => inner.sender_sink(Some(c), sink, false).await,
+                Some(c) => inner.sender_sink(Some(c), sink, drop_folder).await,
                 None => sink,
             };
             let leg = |report: Reporter| async move {
@@ -1046,6 +1068,7 @@ impl Inner {
         self.transfers
             .run_receive(receive, consent, answer.closed(), carry)
             .await;
+        drop(auto);
     }
 
     /// Fetches what a PeerDrop link shares. Opening it is the consent.

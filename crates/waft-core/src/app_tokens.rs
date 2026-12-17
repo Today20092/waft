@@ -88,10 +88,30 @@ pub(crate) fn open(dir: Option<PathBuf>) -> Result<State> {
     #[cfg(not(target_family = "wasm"))]
     if let Some(dir) = dir {
         let files = peerdrop::state::Files::open(dir.join("peerdrop"));
-        return Ok(State::new(files.map_err(CoreError::storage)?));
+        let state = State::new(files.map_err(CoreError::storage)?);
+        // Request links close with the app: the last run's stop working.
+        for token in state.tokens().unwrap_or_default() {
+            if is_request(&token) {
+                let _ = state.revoke(&token.id());
+            }
+        }
+        return Ok(state);
     }
     let _ = dir;
     Ok(State::new(peerdrop::state::Memory::default()))
+}
+
+/// A request link's token (#140, #644): its holder sends into the Download
+/// folder, unasked, until `expires_ms`.
+pub(crate) fn request_token(expires_ms: u64) -> Token {
+    let mut token = Token::new(Grant::Push(String::new()), Policy::AutoAccept);
+    token.expires_ms = Some(expires_ms);
+    token
+}
+
+/// Whether `token` is a request link's: only an app's token has a label.
+pub(crate) fn is_request(token: &Token) -> bool {
+    token.label.is_none()
 }
 
 impl Inner {
@@ -147,7 +167,8 @@ impl Inner {
 
     pub(crate) fn app_tokens(&self) -> Result<Vec<AppToken>> {
         let tokens = self.app_state.tokens().map_err(CoreError::storage)?;
-        Ok(tokens.into_iter().map(|t| self.app_token(t)).collect())
+        let apps = tokens.into_iter().filter(|t| !is_request(t));
+        Ok(apps.map(|t| self.app_token(t)).collect())
     }
 
     pub(crate) fn revoke_app_token(&self, id: &str) -> Result<()> {

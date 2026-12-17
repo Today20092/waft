@@ -236,7 +236,7 @@ impl Inner {
         let link = match offer.request.as_deref() {
             _ if offer.held => Link::None,
             None => Link::None,
-            Some(t) if self.transfers.request_open(t) => Link::Open,
+            Some(t) if self.request_open(t) => Link::Open,
             Some(_) => Link::Stale,
         };
         let me = self.node.device_id();

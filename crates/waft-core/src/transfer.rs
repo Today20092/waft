@@ -466,9 +466,9 @@ pub(crate) struct Transfers {
     /// Offers being checked (fetching their listing) before they can wait for
     /// an answer, per device; they count against the offer caps.
     checking: Mutex<HashMap<String, usize>>,
-    /// Open request links, by token. In memory:
-    /// shortcut: a restart closes them all, like link shares; persist them if
-    /// people want links that outlive the app.
+    /// Open request links, by the id of their PeerDrop token (#644). In
+    /// memory: shortcut: a restart closes them all, like link shares; keep
+    /// them if people want links that outlive the app.
     requests: Mutex<Vec<(String, RequestLink)>>,
     /// Bytes receives under way still write, by disk, so receives together
     /// can't each pass [`Inner::check_room`] for the same free space (#483).
@@ -604,18 +604,15 @@ impl Transfers {
         LINK_LIFETIME
     }
 
-    /// Opens a new request link, made by `link` from its token and expiry.
-    fn open_request(&self, link: impl FnOnce(&str, u64) -> RequestLink) -> RequestLink {
-        let token = data_encoding::BASE32_NOPAD
-            .encode(&random_bytes::<16>())
-            .to_lowercase();
-        let link = link(&token, now_ms() + self.link_lifetime().as_millis() as u64);
+    /// Lists a new request link by its token's id; returns the ids of those
+    /// it closed.
+    fn open_request(&self, token: String, link: RequestLink) -> Vec<String> {
         let mut requests = self.open_requests();
         // The oldest closes past the cap, so links can't pile up (#483).
         let extra = (requests.len() + 1).saturating_sub(MAX_REQUEST_LINKS);
-        requests.drain(..extra);
-        requests.push((token, link.clone()));
-        link
+        let closed = requests.drain(..extra).map(|(t, _)| t).collect();
+        requests.push((token, link));
+        closed
     }
 
     /// A place among the receives taken without asking, if one is free.
@@ -635,7 +632,7 @@ impl Transfers {
         requests
     }
 
-    /// Whether `token` belongs to a request link that is still open.
+    /// Whether the token `token` names belongs to a request link still open.
     fn request_open(&self, token: &str) -> bool {
         self.open_requests().iter().any(|(t, _)| t == token)
     }
@@ -645,9 +642,9 @@ impl Transfers {
         self.open_requests().last().map(|(_, link)| link.clone())
     }
 
-    /// Closes every open request link; sends already under way finish.
-    pub(crate) fn stop_request_links(&self) {
-        lock(&self.requests).clear();
+    /// Closes every open request link; returns their tokens' ids.
+    fn stop_request_links(&self) -> Vec<String> {
+        lock(&self.requests).drain(..).map(|(t, _)| t).collect()
     }
 
     fn undo_window(&self) -> Duration {
@@ -1470,18 +1467,50 @@ impl Inner {
         }
     }
 
-    /// A new request link to this device (#140).
+    /// A new request link to this device (#140). It holds a PeerDrop
+    /// capability token (#644): its holder sends into the Download folder
+    /// only, unasked, until it expires or is stopped.
     pub(crate) async fn create_request_link(&self) -> Result<RequestLink> {
         // Never hand out a link nobody can reach (#192).
         net::dialable_addr(&self.node.endpoint).await?;
         let device = self.node.device_id();
         let name = data_encoding::BASE64URL_NOPAD.encode(self.device_name().as_bytes());
-        Ok(self
-            .transfers
-            .open_request(|token, expires_at_ms| RequestLink {
-                url: format!("{REQUEST_PREFIX}{device}.{token}.{name}"),
-                expires_at_ms,
-            }))
+        let expires_at_ms = now_ms() + self.transfers.link_lifetime().as_millis() as u64;
+        let token = crate::app_tokens::request_token(expires_at_ms);
+        self.app_state.issue(&token).map_err(CoreError::storage)?;
+        let link = RequestLink {
+            url: format!("{REQUEST_PREFIX}{device}.{}.{name}", token.secret.expose()),
+            expires_at_ms,
+        };
+        for closed in self.transfers.open_request(token.id(), link.clone()) {
+            self.revoke_request(&closed);
+        }
+        Ok(link)
+    }
+
+    /// Stops request links before they expire: their tokens stop working,
+    /// and sends under way with them stop.
+    pub(crate) fn stop_request_links(&self) {
+        for closed in self.transfers.stop_request_links() {
+            self.revoke_request(&closed);
+        }
+    }
+
+    fn revoke_request(&self, id: &str) {
+        if let Err(e) = self.app_state.revoke(id) {
+            log::warn!("a closed request link's token stays until it expires: {e}");
+        }
+    }
+
+    /// Whether `token`, as an offer over `waft/control/1` names it, is the
+    /// token of a request link still open.
+    pub(super) fn request_open(&self, token: &str) -> bool {
+        let Ok(secret) = peerdrop::token::Secret::parse(token) else {
+            return false;
+        };
+        let id = secret.id();
+        let issued = self.app_state.token(&id).ok().flatten();
+        self.transfers.request_open(&id) && issued.is_some_and(|t| t.secret == secret)
     }
 
     /// Which protocol reaches `recipient`, with its device id; `None` for a link.
@@ -3531,18 +3560,19 @@ mod tests {
     fn request_links_and_their_receives_are_capped() {
         let (transfers, _, _) = offline();
         let open = |n: usize| {
-            transfers.open_request(|token, expires_at_ms| RequestLink {
-                url: format!("{n} {token}"),
-                expires_at_ms,
-            })
+            let link = RequestLink {
+                url: n.to_string(),
+                expires_at_ms: now_ms() + 60_000,
+            };
+            transfers.open_request(n.to_string(), link)
         };
-        let first = open(0);
-        let token = first.url.split(' ').nth(1).unwrap().to_owned();
-        assert!(transfers.request_open(&token));
-        for n in 1..=MAX_REQUEST_LINKS {
-            open(n);
+        assert!(open(0).is_empty());
+        assert!(transfers.request_open("0"));
+        for n in 1..MAX_REQUEST_LINKS {
+            assert!(open(n).is_empty());
         }
-        assert!(!transfers.request_open(&token), "the oldest closed");
+        assert_eq!(open(MAX_REQUEST_LINKS), vec!["0".to_owned()]);
+        assert!(!transfers.request_open("0"), "the oldest closed");
         assert_eq!(transfers.open_requests().len(), MAX_REQUEST_LINKS);
         let slots: Vec<_> = (0..MAX_AUTO_RECEIVES)
             .map(|_| transfers.auto_slot().unwrap())
