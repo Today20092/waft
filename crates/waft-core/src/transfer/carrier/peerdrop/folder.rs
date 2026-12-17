@@ -1709,7 +1709,7 @@ mod sys {
                     | libc::O_NOFOLLOW
                     | libc::O_CLOEXEC;
                 // SAFETY: `new` is a valid C string and `to_fd` is open.
-                let _placeholder = from_fd(unsafe {
+                let _placeholder = self::from_fd(unsafe {
                     libc::openat(to_fd, new.as_ptr(), flags, 0o666 as libc::c_uint)
                 })?;
                 // SAFETY: `old` and `new` are valid C strings and both fds are open.
