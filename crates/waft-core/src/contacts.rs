@@ -491,7 +491,7 @@ impl Contacts {
         self.presence(peer).map(|p| p.conn().clone())
     }
 
-    fn presence(&self, peer: EndpointId) -> Option<Presence> {
+    pub(crate) fn presence(&self, peer: EndpointId) -> Option<Presence> {
         lock(&self.links)
             .get(&peer)
             .map(|(p, _)| p)
@@ -1159,7 +1159,8 @@ impl Inner {
         };
         let us = named.then(|| crate::transfer::peerdrop_profile(self));
         let me = self.node.device_id();
-        let opened = v2::Session::open_with(conn.clone(), me, us.as_ref(), &[X_WAFT_PROFILE]);
+        let experiments = crate::transfer::WAFT_EXPERIMENTS;
+        let opened = v2::Session::open_with(conn.clone(), me, us.as_ref(), &experiments);
         let session = opened.await.map_err(CoreError::network)?;
         if !session.negotiated().has(X_WAFT_PROFILE) {
             session.close();

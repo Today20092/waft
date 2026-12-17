@@ -55,7 +55,9 @@ pub(crate) use carrier::iroh::{HandOff, HoldAsk, Withdrawn};
 use carrier::iroh::{NOT_SAVED, RECEIVER_CANCELLED, SEALED_OUTDATED, SENDER_CANCELLED, not_saved};
 pub(crate) use carrier::peerdrop::Handler as PeerDrop;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use carrier::peerdrop::{host as peerdrop_host, profile as peerdrop_profile};
+pub(crate) use carrier::peerdrop::{
+    WAFT_EXPERIMENTS, host as peerdrop_host, profile as peerdrop_profile,
+};
 #[cfg(not(target_family = "wasm"))]
 use carrier::until_cancelled;
 use carrier::{Carrier, End, Ended, Reporter, Step, cancelled};
@@ -1573,7 +1575,7 @@ impl Inner {
                         self.send_fork(id, content, &recipient, reach, cancel, report)
                             .await
                     } else {
-                        self.send_iroh(id, content, &recipient, peer, cancel, report, None)
+                        self.send_waft(id, content, &recipient, peer, cancel, report, None)
                             .await
                     }
                 }

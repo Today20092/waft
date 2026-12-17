@@ -370,7 +370,7 @@ impl Inner {
                     let race = &race;
                     legs.push(async move {
                         let end = self
-                            .send_iroh(id, content, recipient, peer, cancel, report, Some(race))
+                            .send_waft(id, content, recipient, peer, cancel, report, Some(race))
                             .await;
                         (peer, end)
                     });

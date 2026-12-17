@@ -161,6 +161,9 @@ pub(crate) struct Inner {
     /// Tests: the next offer's check connection closes before its answer.
     #[cfg(test)]
     close_offer_conn: std::sync::atomic::AtomicBool,
+    /// Tests: direct sends take `waft/control/1` instead of PeerDrop v2.
+    #[cfg(test)]
+    old_sends: std::sync::atomic::AtomicBool,
     /// Tests run this once while an offer's list of files is being read.
     #[cfg(test)]
     during_check: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -242,6 +245,8 @@ impl Core {
             early_dials: Default::default(),
             #[cfg(test)]
             close_offer_conn: Default::default(),
+            #[cfg(test)]
+            old_sends: Default::default(),
             #[cfg(test)]
             during_check: Default::default(),
             #[cfg(test)]

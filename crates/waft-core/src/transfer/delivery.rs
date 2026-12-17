@@ -227,8 +227,21 @@ impl Inner {
             }
             return Ok(check);
         }
+        let browser = (contact.as_ref()).is_some_and(|c| c.device_kind == DeviceKind::Browser);
+        // Sent over PeerDrop (ADR 0022): a Waft device answers there.
+        if let (Some(sent), Some((_, Carrier::Iroh(peer))), false) =
+            (&row.delivery, self.carrier(to)?, browser)
+            && sent.files > 0
+            && let Some((check, result)) = self.check_waft(sent, peer).await?
+        {
+            if let Some(result) = result
+                && self.history.confirm(id, to, result, None).is_some()
+            {
+                self.transfers.results_changed(id);
+            }
+            return Ok(check);
+        }
         let too_old = (contact.as_ref()).is_some_and(|c| c.protocol < DELIVERY_PROTOCOL);
-        let browser = contact.is_some_and(|c| c.device_kind == DeviceKind::Browser);
         let (Some(sent), Some((_, Carrier::Iroh(peer))), false) =
             (row.delivery, self.carrier(to)?, too_old)
         else {

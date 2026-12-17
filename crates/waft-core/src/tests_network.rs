@@ -497,11 +497,18 @@ impl Device {
             accepting,
             ..
         } = self;
+        let old = core
+            .inner
+            .old_sends
+            .load(std::sync::atomic::Ordering::Relaxed);
         core.shutdown().await;
         drop(core);
         let device = Self::open(platform, storage).await;
         for from in accepting.into_inner().unwrap() {
             device.accept_from(&from);
+        }
+        if old {
+            old_sends(&[&device]);
         }
         device
     }
@@ -775,6 +782,17 @@ async fn try_next_event<T>(
 }
 
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
+/// Direct sends between `devices` take `waft/control/1`, not PeerDrop v2: for
+/// tests of that protocol's own steps, and of what PeerDrop doesn't carry for
+/// Waft yet (the name question, room before an answer, a lost last word, a
+/// file edited mid-send, a held copy beside a direct send). Gone with the
+/// old protocol (#650).
+fn old_sends(devices: &[&Device]) {
+    for device in devices {
+        (device.core.inner.old_sends).store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 async fn paired() -> (Device, Device) {
     paired_as(DeviceKind::Computer).await
 }
@@ -842,6 +860,7 @@ async fn a_contact_keeps_the_device_kind_its_profile_announced() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pair_then_send_on_the_lan_and_resend_from_history() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
 
     let item = b.file("hello.txt", b"hello over the lan");
@@ -1294,6 +1313,7 @@ async fn a_waiting_offer_keeps_its_list_of_files_from_the_gc() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_untrusted_offer_waits_and_replace_overwrites() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
 
     let sent = b
@@ -1401,6 +1421,7 @@ async fn a_decline_undone_in_its_window_can_still_be_accepted() {
 async fn a_notification_answers_only_the_question_it_showed() {
     use crate::{QuestionAnswer, QuestionId};
     let (mut a, b) = paired().await;
+    old_sends(&[&a, &b]);
     // Long enough that Undo, not the window's end, is what brings the offer back.
     *crate::platform::lock(&a.core.inner.transfers.undo_window) = Duration::from_secs(30);
     std::fs::write(a.downloads_dir().join("two.txt"), b"old").unwrap();
@@ -1538,6 +1559,7 @@ async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
     let (mut a, b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
     // The question and the transfer both wake on cancel, so one try can pass
@@ -4599,6 +4621,29 @@ async fn either_side_can_cancel_mid_way() {
     b.core.shutdown().await;
 }
 
+/// #643: Check delivery asks a Waft device over PeerDrop (ADR 0020).
+#[tokio::test(flavor = "multi_thread")]
+async fn check_delivery_asks_over_peerdrop() {
+    let (mut a, mut b) = paired().await;
+    a.accept_from(&b.id());
+    let to = Recipient::Contact { id: a.id() };
+    let item = b.file("asked.txt", b"here");
+    let sent = b.core.send_one(vec![item], to.clone()).await.unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    // As if its last word had been lost.
+    b.core.inner.history.edit(&sent, |row| {
+        row.results.values_mut().next().unwrap().delivery = Delivery::Unconfirmed;
+    });
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
+    let checked = b.core.check_delivery(&sent, &to).await.unwrap();
+    assert_eq!(checked, DeliveryCheck::Settled);
+    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 /// Who presses Cancel in the tests below: the sender, or the receiver.
 const SIDES: [bool; 2] = [true, false];
 
@@ -4632,6 +4677,7 @@ fn hold_close(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_save_wins_over_a_cancel() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     for by_sender in SIDES {
@@ -4663,6 +4709,7 @@ async fn a_finished_save_wins_over_a_cancel() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_keeps_the_files_already_saved() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     for by_sender in SIDES {
@@ -4734,6 +4781,7 @@ async fn a_queued_send_their_cancel_stopped_partway_is_in_history() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sender_cancel_at_the_name_question_saves_nothing() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
     let item = b.file("note.txt", b"new");
@@ -4757,6 +4805,7 @@ async fn a_sender_cancel_at_the_name_question_saves_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_nobody_answers_is_not_called_cancelled() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
@@ -4785,6 +4834,7 @@ async fn a_cancel_nobody_answers_is_not_called_cancelled() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_edited_mid_send_fails_with_send_it_again() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     let item = b.big_file("live.bin", 128);
     let ItemSource::Path { path } = item.source.clone() else {
@@ -4840,6 +4890,7 @@ async fn a_transfer_carries_on_through_a_network_change() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_off_download_resumes_when_sent_again() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     let item = b.big_file("resume.bin", 128);
     // Cut once the first bytes arrive: on a fast loopback the whole file
@@ -4904,6 +4955,7 @@ fn damage(path: &std::path::Path) -> u64 {
 async fn a_damaged_part_never_reaches_the_folder() {
     for tree in [false, true] {
         let (mut a, mut b) = paired().await;
+        old_sends(&[&a, &b]);
         a.accept_from(&b.id());
         let item = b.big_file("resume.bin", 64);
         let sent = if tree {
@@ -5005,6 +5057,7 @@ async fn a_receive_that_saves_some_of_its_files_is_delivered_in_part() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_last_reply_leaves_the_delivery_unconfirmed() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     std::fs::write(a.platform.downloads.path().join("same.txt"), b"mine").unwrap();
     let to = Recipient::Contact { id: a.id() };
@@ -5050,6 +5103,7 @@ fn saved_names(device: &Device) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_confirmation_is_recovered_by_asking() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
     let a = a.restart().await;
     let b = b.restart().await;
@@ -5097,6 +5151,7 @@ async fn a_lost_confirmation_is_recovered_by_asking() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_after_sending_keeps_a_lost_reply_unconfirmed() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
@@ -5121,6 +5176,7 @@ async fn an_edit_after_sending_keeps_a_lost_reply_unconfirmed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_confirmation_settles_by_itself() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
     b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
         .await;
@@ -5134,6 +5190,7 @@ async fn a_lost_confirmation_settles_by_itself() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sending_again_what_arrived_unconfirmed_saves_one_copy() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
@@ -5199,6 +5256,7 @@ async fn retry_failed_goes_once_to_the_one_it_failed_for() {
     let (mut a, mut ok) = paired().await;
     let mut bad = Device::start("Bad").await;
     let mut lost = Device::start("Lost").await;
+    old_sends(&[&a, &ok, &bad, &lost]);
     pair(&mut a, &bad).await;
     pair(&mut a, &lost).await;
     for device in [&ok, &bad, &lost] {
@@ -5263,6 +5321,7 @@ async fn retry_failed_goes_once_to_the_one_it_failed_for() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_sends_only_the_item_that_failed() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let mut items: Vec<_> = (0..9)
@@ -5400,6 +5459,7 @@ async fn a_retry_for_an_offline_contact_waits_and_is_not_started_twice() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_end_nobody_kept_stays_unconfirmed() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Save).await;
     let to = Recipient::Contact { id: a.id() };
     let checked = b.core.check_delivery(&sent, &to).await.unwrap();
@@ -5424,6 +5484,7 @@ async fn an_end_nobody_kept_stays_unconfirmed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_after_a_lost_confirmation_saves_one_copy() {
     let (a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     let a_id = a.id();
     a.accept_from(&b.id());
     *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
@@ -5465,6 +5526,7 @@ fn part_len(a: &Device, name: &str) -> Option<u64> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_off_android_receive_carries_on_from_its_part() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let small = b.file("first.txt", b"saved before the cut");
@@ -5518,6 +5580,7 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_android_receive_of_a_file_already_there_skips_it() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let item = b.big_file("same.bin", 2);
@@ -5551,6 +5614,7 @@ async fn an_android_receive_of_a_file_already_there_skips_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kept_part_goes_on_cancel_and_restarts_where_it_cant_append() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/no-append");
     let item = b.big_file("resume.bin", 8);
@@ -7265,6 +7329,7 @@ async fn an_older_holder_gets_no_copy_beside_a_waiting_offer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_copy_of_an_open_prompt_is_not_asked_again() {
     let (a, h, mut r) = right_away_holder_and_online_contact().await;
+    old_sends(&[&a, &h, &r]);
     let (a_id, r_id) = (a.id(), r.id());
     let to = vec![Recipient::Contact { id: r_id.clone() }];
     let sent = a
@@ -9404,6 +9469,7 @@ async fn a_receive_holds_room_only_for_what_is_still_to_come() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_receive_that_no_longer_fits_is_refused_until_the_first_ends() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     disk_has(&a, 12 * M);
@@ -9442,6 +9508,7 @@ async fn a_second_receive_that_no_longer_fits_is_refused_until_the_first_ends() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_receive_needs_room_only_for_the_rest() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let item = b.big_file("resume.bin", 8);
@@ -9464,6 +9531,7 @@ async fn a_resumed_receive_needs_room_only_for_the_rest() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_appears_during_a_receive_is_not_replaced() {
     let (mut a, b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     *a.platform.appears.lock().unwrap() = Some("photo.jpg".into());
@@ -9487,6 +9555,7 @@ async fn a_file_that_appears_during_a_receive_is_not_replaced() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_replacement_leaves_the_old_file() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     std::fs::write(a.downloads_dir().join("photo.jpg"), b"old").unwrap();
@@ -9552,6 +9621,7 @@ async fn blocking_takes_back_a_waiting_offer_and_a_late_accept_saves_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sender_blocked_while_its_offer_is_checked_is_refused() {
     let (a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     let (inner, id) = (a.core.inner.clone(), b.id());
     let block = move || inner.contacts.set_blocked(&id, true).unwrap();
@@ -10746,6 +10816,7 @@ fn blob_dials(d: &Device) -> u64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_send_reuses_its_offer_check_connection() {
     let (mut a, mut b) = paired().await;
+    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     for (name, close, dials) in [("one.txt", false, 1), ("two.txt", true, 3)] {
         (a.core.inner.close_offer_conn).store(close, std::sync::atomic::Ordering::SeqCst);
