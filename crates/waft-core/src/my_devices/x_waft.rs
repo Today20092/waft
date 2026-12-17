@@ -1,7 +1,7 @@
 //! My devices over PeerDrop v2 (ADR 0022): Waft-only extensions, `x-waft-…`,
-//! on a Contact's session. Each carries one of the `waft/control/1` requests
-//! that My devices (ADR 0011) and what it keeps in step (ADR 0017) send, and
-//! is answered as that request was. A message bigger than PeerDrop's control
+//! on a Contact's session. Each carries one of the requests that My devices
+//! (ADR 0011), synced contacts and faces (ADR 0017), and remote holding
+//! activation (ADR 0013) exchange. A message bigger than PeerDrop's control
 //! limit (a contact's photo) goes ahead in `x-waft-part` pieces, and then
 //! names them.
 
@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use super::{Entry, SharedDevice};
 use crate::error::{CoreError, Result};
 use crate::synced::Synced;
-use crate::wire::{MAX_MESSAGE, Reply, Request};
+use crate::waft_profile::MAX_MESSAGE;
 
 /// "This is my device": answered with whether the receiver confirmed.
 pub(crate) const X_WAFT_ASK: &str = "x-waft-my-device-ask";
@@ -25,18 +25,49 @@ pub(crate) const X_WAFT_MY_DEVICES: &str = "x-waft-my-devices";
 pub(crate) const X_WAFT_SHARED: &str = "x-waft-shared-devices";
 /// Contacts, rules and faces from another member, to merge.
 pub(crate) const X_WAFT_SYNCED: &str = "x-waft-synced";
+/// "Hold sends for our devices from now on" (ADR 0013), from another of My devices.
+pub(crate) const X_WAFT_TURN_ON_HOLDING: &str = "x-waft-turn-on-holding";
 /// A piece of a message too big for one: `id` names the message, `data` is
 /// the next piece of its JSON text.
 pub(crate) const X_WAFT_PART: &str = "x-waft-part";
 /// What a Waft device lists in its `hello` for My devices.
-pub(crate) const KINDS: [&str; 6] = [
+pub(crate) const KINDS: [&str; 7] = [
     X_WAFT_ASK,
     X_WAFT_DECLINE,
     X_WAFT_MY_DEVICES,
     X_WAFT_SHARED,
     X_WAFT_SYNCED,
+    X_WAFT_TURN_ON_HOLDING,
     X_WAFT_PART,
 ];
+
+/// Requests exchanged between Contacts for My devices and synced state.
+#[derive(Debug)]
+pub(crate) enum Request {
+    MyDeviceAsk,
+    MyDeviceDecline,
+    MyDevices(Vec<Entry>),
+    SharedDevices(Vec<SharedDevice>),
+    Synced(Synced),
+    TurnOnHolding,
+}
+
+/// Replies to [`Request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Done,
+    Refused,
+    Failed(String),
+    MyDeviceAnswer { confirmed: bool },
+    Digested,
+    Unsupported,
+}
+
+impl Reply {
+    pub(crate) fn failed(reason: impl Into<String>) -> Self {
+        Self::Failed(reason.into())
+    }
+}
 
 /// The most JSON text one message carries whole: under PeerDrop's 64 KiB
 /// control limit with its `type`.
@@ -47,7 +78,7 @@ const PIECE: usize = 10 * 1024;
 /// The messages one connection keeps pieces of at once.
 const KEPT: usize = 8;
 
-/// The message carrying `request`; `None` for one that isn't My devices'.
+/// The message carrying `request`.
 pub(crate) fn message(request: &Request) -> Option<(&'static str, Map<String, Value>)> {
     let (kind, body) = match request {
         Request::MyDeviceAsk => (X_WAFT_ASK, json!({})),
@@ -55,7 +86,7 @@ pub(crate) fn message(request: &Request) -> Option<(&'static str, Map<String, Va
         Request::MyDevices(entries) => (X_WAFT_MY_DEVICES, json!({ "devices": entries })),
         Request::SharedDevices(list) => (X_WAFT_SHARED, json!({ "devices": list })),
         Request::Synced(synced) => (X_WAFT_SYNCED, serde_json::to_value(synced).ok()?),
-        _ => return None,
+        Request::TurnOnHolding => (X_WAFT_TURN_ON_HOLDING, json!({})),
     };
     Some((kind, body.as_object()?.clone()))
 }
@@ -73,6 +104,7 @@ pub(crate) fn request(kind: &str, mut body: Map<String, Value>) -> Option<Reques
             serde_json::from_value::<Vec<SharedDevice>>(devices(&mut body)?).ok()?,
         ),
         X_WAFT_SYNCED => Request::Synced(serde_json::from_value::<Synced>(body.into()).ok()?),
+        X_WAFT_TURN_ON_HOLDING => Request::TurnOnHolding,
         _ => return None,
     })
 }
@@ -80,10 +112,11 @@ pub(crate) fn request(kind: &str, mut body: Map<String, Value>) -> Option<Reques
 /// The answer saying `reply`; `None`, no answer, refuses.
 pub(crate) fn answer(reply: &Reply) -> Option<Map<String, Value>> {
     let body = match reply {
-        Reply::Refused => return None,
+        Reply::Refused | Reply::Unsupported => return None,
+        Reply::Failed(reason) => json!({ "failed": reason }),
         Reply::MyDeviceAnswer { confirmed } => json!({ "confirmed": confirmed }),
         Reply::Digested => json!({ "digested": true }),
-        _ => json!({}),
+        Reply::Done => json!({}),
     };
     body.as_object().cloned()
 }
@@ -93,6 +126,9 @@ pub(crate) fn reply(kind: &str, answer: Option<Map<String, Value>>) -> Reply {
     let Some(answer) = answer else {
         return Reply::Refused;
     };
+    if let Some(reason) = answer.get("failed").and_then(Value::as_str) {
+        return Reply::Failed(reason.to_owned());
+    }
     let yes = |key: &str| answer.get(key).and_then(Value::as_bool) == Some(true);
     match kind {
         X_WAFT_ASK => Reply::MyDeviceAnswer {
@@ -154,7 +190,7 @@ pub(crate) struct Parts(Vec<(String, String)>);
 
 impl Parts {
     /// Takes an `x-waft-part`; `None` refuses one that doesn't read, or that
-    /// would make its message longer than any `waft/control/1` one.
+    /// would make its message longer than [`MAX_MESSAGE`].
     pub(crate) fn add(&mut self, body: &Map<String, Value>) -> Option<()> {
         let id = body.get("id")?.as_str()?;
         let data = body.get("data")?.as_str()?;
@@ -213,6 +249,10 @@ mod tests {
             trip(&Request::MyDeviceDecline),
             Request::MyDeviceDecline
         ));
+        assert!(matches!(
+            trip(&Request::TurnOnHolding),
+            Request::TurnOnHolding
+        ));
         let entry = Entry {
             id: "a".into(),
             name: "Alpha".into(),
@@ -248,7 +288,6 @@ mod tests {
             panic!("not synced");
         };
         assert_eq!(back.digest.unwrap().contacts, vec![("c".into(), 9, true)]);
-        assert!(message(&Request::TurnOnHolding).is_none(), "holders' own");
         assert!(request(X_WAFT_MY_DEVICES, Map::new()).is_none());
         assert!(request("x-waft-other", Map::new()).is_none());
     }
@@ -256,23 +295,21 @@ mod tests {
     #[test]
     fn each_reply_reads_back_and_no_answer_is_a_refusal() {
         let back = |kind, reply: Reply| super::reply(kind, answer(&reply));
-        assert!(matches!(
+        assert_eq!(
             back(X_WAFT_ASK, Reply::MyDeviceAnswer { confirmed: true }),
             Reply::MyDeviceAnswer { confirmed: true }
-        ));
-        assert!(matches!(
+        );
+        assert_eq!(
             back(X_WAFT_ASK, Reply::MyDeviceAnswer { confirmed: false }),
             Reply::MyDeviceAnswer { confirmed: false }
-        ));
-        assert!(matches!(
-            back(X_WAFT_SYNCED, Reply::Digested),
-            Reply::Digested
-        ));
-        assert!(matches!(back(X_WAFT_SYNCED, Reply::Done), Reply::Done));
-        assert!(matches!(
-            back(X_WAFT_DECLINE, Reply::Refused),
-            Reply::Refused
-        ));
+        );
+        assert_eq!(back(X_WAFT_SYNCED, Reply::Digested), Reply::Digested);
+        assert_eq!(back(X_WAFT_SYNCED, Reply::Done), Reply::Done);
+        assert_eq!(back(X_WAFT_DECLINE, Reply::Refused), Reply::Refused);
+        assert_eq!(
+            back(X_WAFT_TURN_ON_HOLDING, Reply::failed("cannot hold")),
+            Reply::Failed("cannot hold".into())
+        );
     }
 
     #[test]

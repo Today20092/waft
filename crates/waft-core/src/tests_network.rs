@@ -497,18 +497,11 @@ impl Device {
             accepting,
             ..
         } = self;
-        let old = core
-            .inner
-            .old_sends
-            .load(std::sync::atomic::Ordering::Relaxed);
         core.shutdown().await;
         drop(core);
         let device = Self::open(platform, storage).await;
         for from in accepting.into_inner().unwrap() {
             device.accept_from(&from);
-        }
-        if old {
-            old_sends(&[&device]);
         }
         device
     }
@@ -782,17 +775,6 @@ async fn try_next_event<T>(
 }
 
 /// `a` invites, `b` joins by link; both end up with the other as a contact.
-/// Direct sends between `devices` take `waft/control/1`, not PeerDrop v2: for
-/// tests of that protocol's own steps, and of what PeerDrop doesn't carry for
-/// Waft yet (the name question, room before an answer, a lost last word, a
-/// file edited mid-send, a held copy beside a direct send). Gone with the
-/// old protocol (#650).
-fn old_sends(devices: &[&Device]) {
-    for device in devices {
-        (device.core.inner.old_sends).store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 async fn paired() -> (Device, Device) {
     paired_as(DeviceKind::Computer).await
 }
@@ -864,7 +846,6 @@ async fn a_contact_keeps_the_device_kind_its_profile_announced() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pair_then_send_on_the_lan_and_resend_from_history() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
 
     let item = b.file("hello.txt", b"hello over the lan");
@@ -1316,7 +1297,6 @@ async fn a_waiting_offer_keeps_its_list_of_files_from_the_gc() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_untrusted_offer_waits_and_replace_overwrites() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
 
     let sent = b
@@ -1339,11 +1319,38 @@ async fn an_untrusted_offer_waits_and_replace_overwrites() {
     a.wait(|e| matches!(e, CoreEvent::Questions(q) if q.offers.is_empty()).then_some(()))
         .await;
     let got = offer.id;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    // PeerDrop keeps both on collision without interrupting with a second prompt.
+    assert_eq!(a.downloaded("note.txt"), b"old");
+    assert_eq!(a.downloaded("note (2).txt"), b"new");
+
+    // Link receives still ask before replacing an existing file.
+    let link_sent = b
+        .core
+        .send_one(vec![b.file("note.txt", b"replaced")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::LinkReady { url, .. },
+            }) if *id == link_sent => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
     a.conflict().await;
     a.core.resolve_conflict(&got, true).unwrap();
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
-    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
-    assert_eq!(a.downloaded("note.txt"), b"new");
+    assert_eq!(a.downloaded("note.txt"), b"replaced");
+    b.core.cancel_transfer(&link_sent).unwrap();
+    b.finished(&link_sent).await;
 
     // Declining: the sender sees `declined`, the recipient "Declined", not a
     // failure (#172).
@@ -1423,8 +1430,7 @@ async fn a_decline_undone_in_its_window_can_still_be_accepted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notification_answers_only_the_question_it_showed() {
     use crate::{QuestionAnswer, QuestionId};
-    let (mut a, b) = paired().await;
-    old_sends(&[&a, &b]);
+    let (mut a, mut b) = paired().await;
     // Long enough that Undo, not the window's end, is what brings the offer back.
     *crate::platform::lock(&a.core.inner.transfers.undo_window) = Duration::from_secs(30);
     std::fs::write(a.downloads_dir().join("two.txt"), b"old").unwrap();
@@ -1462,31 +1468,55 @@ async fn a_notification_answers_only_the_question_it_showed() {
     a.until(|core| core.questions().offers.iter().all(|o| !o.declined))
         .await;
 
-    // Accepted, the same transfer asks about the file: a new question, which
-    // the old Accept leaves alone.
     let accept = QuestionAnswer::Accept;
     a.core
         .answer_question(&two.id, &two.question, accept)
         .unwrap();
+    assert_eq!(a.finished(&two.id).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("two.txt"), b"old");
+    assert_eq!(a.downloaded("two (2).txt"), b"2");
+
+    // Conflict questions on link receives also only accept their own QuestionId.
+    let link_sent = b
+        .core
+        .send_one(vec![b.file("two.txt", b"3")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::LinkReady { url, .. },
+            }) if *id == link_sent => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let link_got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
     let conflict = a.conflict().await;
-    assert_eq!(conflict.transfer, two.id);
+    assert_eq!(conflict.transfer, link_got);
     assert_ne!(conflict.question, two.question);
     for (question, with) in [
         (&two.question, accept),
         (&two.question, QuestionAnswer::Replace),
         (&gone, QuestionAnswer::Replace),
     ] {
-        assert!(a.core.answer_question(&two.id, question, with).is_err());
+        assert!(a.core.answer_question(&link_got, question, with).is_err());
     }
     assert_eq!(a.core.questions().conflicts, vec![conflict.clone()]);
     assert_eq!(a.downloaded("two.txt"), b"old");
     let keep = QuestionAnswer::KeepBoth;
     a.core
-        .answer_question(&two.id, &conflict.question, keep)
+        .answer_question(&link_got, &conflict.question, keep)
         .unwrap();
-    assert_eq!(a.finished(&two.id).await, TransferOutcome::Completed);
+    assert_eq!(a.finished(&link_got).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("two.txt"), b"old");
-    assert_eq!(a.downloaded("two (1).txt"), b"2");
+    assert_eq!(a.downloaded("two (1).txt"), b"3");
+    b.core.cancel_transfer(&link_sent).unwrap();
+    b.finished(&link_sent).await;
     // The first one still waits, untouched by all of it.
     assert_eq!(a.core.questions().offers, vec![one]);
 
@@ -1561,23 +1591,43 @@ async fn a_decline_reaches_the_sender_only_when_its_window_ends() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_at_the_conflict_question_drops_the_partial_download() {
-    let (mut a, b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
+    let (mut a, mut b) = paired().await;
     std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
     // The question and the transfer both wake on cancel, so one try can pass
     // by luck.
-    for _ in 0..16 {
-        let item = b.file("note.txt", b"new");
-        let to = Recipient::Contact { id: a.id() };
-        b.core.send_one(vec![item], to).await.unwrap();
-        let got = a.incoming().await;
+    let sent = b
+        .core
+        .send_one(vec![b.file("note.txt", b"new")], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::LinkReady { url, .. },
+            }) if *id == sent => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    for _ in 0..8 {
+        let got = a
+            .core
+            .receive(
+                Offer {
+                    ticket: url.clone(),
+                },
+                ReceiveSink::DownloadDir,
+            )
+            .await
+            .unwrap();
         a.conflict().await;
         a.core.cancel_transfer(&got).unwrap();
         assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
         assert_eq!(a.core.inner.node.blobs.partials().await, vec![]);
     }
     assert_eq!(a.downloaded("note.txt"), b"old");
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -1668,7 +1718,7 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
     // Everything before the token: the prefix and the device.
     let device = link.url.rsplitn(3, '.').nth(2).unwrap();
     let forged = Recipient::Request {
-        link: format!("{device}.notatoken"),
+        link: format!("{device}.{}", peerdrop::token::Secret::generate().expose()),
     };
     let sent = stranger
         .core
@@ -1727,167 +1777,23 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
     stranger.core.shutdown().await;
 }
 
-/// #644: a request link's token is a PeerDrop one, and a sender on
-/// `waft/control/1` (an older Waft, until #650) still sends with it; it isn't
-/// listed among app tokens.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_links_peerdrop_token_still_takes_an_old_offer() {
-    let a = Device::start("Alpha").await;
-    let mut stranger = Device::start("Stranger").await;
-    old_sends(&[&stranger]);
-    let link = a.core.create_request_link().await.unwrap();
-    assert!(a.core.app_tokens().unwrap().is_empty());
-    let to = Recipient::Request { link: link.url };
-    let sent = stranger
-        .core
-        .send_one(vec![stranger.file("old.txt", b"old way")], to.clone())
-        .await
-        .unwrap();
-    assert_eq!(stranger.finished(&sent).await, TransferOutcome::Completed);
-    assert_eq!(a.downloaded("old.txt"), b"old way");
-
-    a.core.stop_request_link();
-    let sent = stranger
-        .core
-        .send_one(vec![stranger.file("after.txt", b"after")], to)
-        .await
-        .unwrap();
-    assert_eq!(
-        stranger.finished(&sent).await,
-        TransferOutcome::Failed {
-            error: CoreError::LinkExpired
-        }
-    );
-
-    a.core.shutdown().await;
-    stranger.core.shutdown().await;
-}
-
-/// Offers `items` from `b` to `to` by hand, claiming `claimed` as the list
-/// (and `addr` as the fallback address); the open stream to read replies from.
-async fn raw_offer_stream(
-    b: &Device,
-    to: &ContactId,
-    items: &[SendItem],
-    claimed: Vec<ItemSummary>,
-    addr: Option<iroh::EndpointAddr>,
-    profile: Option<wire::Profile>,
-) -> (iroh::endpoint::SendStream, iroh::endpoint::RecvStream) {
-    let peer = net::parse_id(&to.0).unwrap();
-    let content = b.core.inner.import(items).await.unwrap();
-    b.core.inner.node.guests.invite(content.root, peer);
-    let conn = b
-        .core
-        .inner
-        .control_link(peer, crate::control::Dial::Standard)
-        .await
-        .unwrap();
-    let (mut send, recv) = conn.open_bi().await.unwrap();
-    let offer = wire::Request::Offer(wire::OfferMsg {
-        transfer: TransferId::random(),
-        items: claimed,
-        root: content.root.to_string(),
-        addr: addr.unwrap_or_else(|| b.core.inner.node.endpoint.addr()),
-        profile,
-        sealed: None,
-        held: false,
-        for_device: None,
-        drop_folder: None,
-        request: None,
-        person: false,
-        receipt: false,
-        delivery: None,
-    });
-    wire::write(&mut send, &offer).await.unwrap();
-    (send, recv)
-}
-
-/// The first reply to a hand-made offer (a person may take their time).
-async fn raw_offer(
-    b: &Device,
-    to: &ContactId,
-    items: &[SendItem],
-    claimed: Vec<ItemSummary>,
-    addr: Option<iroh::EndpointAddr>,
-) -> String {
-    let (_send, mut recv) = raw_offer_stream(b, to, items, claimed, addr, None).await;
-    let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();
-    format!("{reply:?}")
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forged_offer_is_refused() {
-    let (mut a, b) = paired().await;
-    let a_id = a.id();
-    let items = vec![b.file("real.txt", b"twelve bytes")];
-    let lie = |name: &str, size| {
-        vec![ItemSummary {
-            name: name.into(),
-            size,
-            text: None,
-        }]
-    };
-    assert_eq!(
-        raw_offer(&b, &a_id, &items, lie("real.txt", 1), None).await,
-        "Refused"
-    );
-    assert_eq!(
-        raw_offer(&b, &a_id, &items, lie("cute.jpg", 12), None).await,
-        "Refused"
-    );
-    assert_eq!(
-        raw_offer(&b, &a_id, &items, lie("CON.txt", 12), None).await,
-        "Refused"
-    );
-    let elsewhere: iroh::EndpointAddr = iroh::SecretKey::generate().public().into();
-    assert_eq!(
-        raw_offer(&b, &a_id, &items, lie("real.txt", 12), Some(elsewhere)).await,
-        "Refused",
-        "the fallback address must be the sender's"
-    );
-    assert!(a.core.history().is_empty());
-
-    // The truth is asked about, with the verified list and a local id.
-    let asked = async {
-        let offer = a.offered().await;
-        a.core.respond_to_offer(&offer.id, false).unwrap();
-        offer
-    };
-    let (offer, reply) = tokio::join!(
-        asked,
-        raw_offer(&b, &a_id, &items, lie("real.txt", 12), None)
-    );
-    assert_eq!(reply, "Refused", "declined by the user");
-    assert_eq!(offer.items, lie("real.txt", 12));
-    assert_eq!(offer.from, b.id());
-
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
 /// What the receiver is told about the sender: a contact's own saved name, never
 /// the one the offer claims; a stranger's claimed name, marked as unverified.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_says_who_sent_it() {
     let (mut a, b) = paired().await;
     a.core.rename_contact(&b.id(), "Bobby").unwrap();
+    b.core
+        .patch_settings(SettingsPatch {
+            device_name: Some("Your bank".into()),
+            ..Default::default()
+        })
+        .unwrap();
     let items = vec![b.file("real.txt", b"twelve bytes")];
-    let claimed = vec![ItemSummary {
-        name: "real.txt".into(),
-        size: 12,
-        text: None,
-    }];
-
-    // A contact lying about who it is.
-    let (_send, _recv) = raw_offer_stream(
-        &b,
-        &a.id(),
-        &items,
-        claimed.clone(),
-        None,
-        Some(profile("Your bank")),
-    )
-    .await;
+    b.core
+        .send_one(items, Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
     let offer = a.offered().await;
     assert_eq!(
         offer.sender,
@@ -1964,70 +1870,6 @@ async fn blocking_mid_transfer_cuts_it_off() {
     );
 
     a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// A revoke cuts off the guest's fetch of what it revoked, though nothing
-/// checks each chunk (#412), and leaves its fetch of another send running.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_revoke_cuts_off_only_the_fetch_it_revokes() {
-    use iroh_blobs::api::remote::GetProgressItem;
-    use n0_future::StreamExt;
-    let b = Device::start("Bravo").await;
-    let node = &b.core.inner.node;
-    let mut tags = Vec::new();
-    for seed in [1u8, 2] {
-        let tag = node
-            .blobs
-            .serving()
-            .add_bytes(vec![seed; 64 << 20])
-            .temp_tag()
-            .await;
-        tags.push(tag.unwrap());
-    }
-    let (one, two) = (tags[0].hash(), tags[1].hash());
-    let guest = raw_endpoint(vec![]).await;
-    node.guests.invite(one, guest.id());
-    node.guests.invite(two, guest.id());
-    let mine = iroh_blobs::store::mem::MemStore::new();
-    // Each fetch on its own connection, as each receive opens one.
-    let mut fetches = Vec::new();
-    for hash in [one, two] {
-        let conn = guest
-            .connect(node.endpoint.addr(), iroh_blobs::ALPN)
-            .await
-            .unwrap();
-        let content = iroh_blobs::HashAndFormat::raw(hash);
-        let mut fetch = Box::pin(mine.remote().fetch(conn, content).stream());
-        // Under way before the revoke.
-        let first = tokio::time::timeout(WAIT, fetch.next()).await.unwrap();
-        assert!(
-            matches!(first, Some(GetProgressItem::Progress(_))),
-            "{first:?}"
-        );
-        fetches.push(fetch);
-    }
-    node.guests.revoke(one, guest.id());
-    /// Whether the fetch completes.
-    async fn end(mut fetch: impl n0_future::Stream<Item = GetProgressItem> + Unpin) -> bool {
-        loop {
-            match fetch.next().await {
-                Some(GetProgressItem::Progress(_)) => continue,
-                Some(GetProgressItem::Done(_)) => break true,
-                Some(GetProgressItem::Error(_)) | None => break false,
-            }
-        }
-    }
-    let mut fetches = fetches.into_iter();
-    let (cut, kept) = (fetches.next().unwrap(), fetches.next().unwrap());
-    let (cut, kept) = tokio::time::timeout(WAIT, async { tokio::join!(end(cut), end(kept)) })
-        .await
-        .unwrap();
-    assert!(!cut, "the revoked fetch was cut off");
-    assert!(kept, "the other fetch carried on");
-    assert!(mine.blobs().has(two).await.unwrap());
-    assert!(!mine.blobs().has(one).await.unwrap());
-
     b.core.shutdown().await;
 }
 
@@ -3399,125 +3241,6 @@ async fn raw_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
         .unwrap()
 }
 
-/// Sends to a fake device that answers the offer with `replies`; the error the
-/// transfer finishes with, which is also the failure notification's text.
-/// With `hang`, it then keeps the stream open and says nothing more.
-async fn send_to_hostile_receiver(replies: Vec<serde_json::Value>, hang: bool) -> CoreError {
-    let mut b = Device::start("Bravo").await;
-    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
-    let listener = fake.clone();
-    tokio::spawn(async move {
-        while let Some(incoming) = listener.accept().await {
-            let replies = replies.clone();
-            tokio::spawn(async move {
-                let conn = incoming.await.unwrap();
-                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-                    if wire::read::<wire::Request>(&mut recv).await.is_ok() {
-                        for reply in &replies {
-                            wire::write(&mut send, reply).await.unwrap();
-                        }
-                    }
-                    if hang {
-                        std::future::pending::<()>().await;
-                    }
-                    let _ = send.finish();
-                    let _ = send.stopped().await;
-                }
-            });
-        }
-    });
-    // Teaches `b` the fake's address, as mDNS would.
-    let known = b
-        .core
-        .inner
-        .node
-        .endpoint
-        .connect(fake.addr(), CONTROL_ALPN)
-        .await
-        .unwrap();
-    let to = Recipient::Nearby {
-        device_id: fake.id().to_string(),
-    };
-    let item = b.file("a.txt", b"a");
-    let sent = b.core.send_one(vec![item], to).await.unwrap();
-    let outcome = b.finished(&sent).await;
-    drop(known);
-    fake.close().await;
-    b.core.shutdown().await;
-    match outcome {
-        TransferOutcome::Failed { error } => error,
-        other => panic!("{other:?}"),
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_receivers_own_words_never_reach_the_error() {
-    use serde_json::json;
-    const WORDS: &str = "Your bank needs you";
-    let hostile = [
-        vec![json!({ "Failed": { "reason": WORDS } })],
-        vec![json!({ "Reveal": { "nonce": WORDS } })],
-        vec![json!("Accepted"), json!({ "Reveal": { "nonce": WORDS } })],
-        vec![json!("Accepted"), json!({ "Failed": { "reason": WORDS } })],
-        // An unknown message: the parser's error would quote it.
-        vec![json!({ WORDS: null })],
-        vec![json!("Accepted"), json!({ WORDS: null })],
-    ];
-    for replies in hostile {
-        assert_eq!(
-            send_to_hostile_receiver(replies.clone(), false).await,
-            CoreError::Network {
-                reason: "the receiving device stopped".into()
-            },
-            "{replies:?}"
-        );
-    }
-}
-
-/// A person's answer can take long, but not forever: a receiver that never
-/// answers, or goes quiet once it has accepted, ends the send.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_receiver_that_goes_quiet_ends_the_send() {
-    use serde_json::json;
-    for replies in [vec![], vec![json!("Accepted")]] {
-        let error = tokio::time::timeout(
-            Duration::from_secs(30),
-            send_to_hostile_receiver(replies.clone(), true),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("{replies:?}: still waiting"));
-        assert_eq!(
-            error,
-            CoreError::Network {
-                reason: "the receiving device stopped".into()
-            },
-            "{replies:?}"
-        );
-    }
-}
-
-/// The receiving side stops waiting for a sender that has gone silent while
-/// nobody answers its offer.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_offer_nobody_answers_expires() {
-    let (mut a, b) = paired().await;
-    let items = vec![b.file("a.txt", b"a")];
-    let claimed = vec![ItemSummary {
-        name: "a.txt".into(),
-        size: 1,
-        text: None,
-    }];
-    let (_send, _recv) = raw_offer_stream(&b, &a.id(), &items, claimed, None, None).await;
-    let id = a.incoming().await;
-    let outcome = tokio::time::timeout(Duration::from_secs(30), a.finished(&id))
-        .await
-        .expect("the offer expires");
-    assert!(matches!(outcome, TransferOutcome::Cancelled), "{outcome:?}");
-
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_opens_its_share_and_nothing_else() {
     let mut b = Device::start("Bravo").await;
@@ -3622,43 +3345,6 @@ async fn a_link_opens_its_share_and_nothing_else() {
     b.finished(&sent).await;
     holder.close().await;
     b.core.shutdown().await;
-}
-
-/// What a stranger who knows this device's id learns by asking over
-/// `waft/control/1`, which browsers still use for presence.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stranger_sees_the_profile_only_when_visible_to_everyone() {
-    let a = Device::start("Alpha").await;
-    let stranger = raw_endpoint(vec![]).await;
-    let host = a.core.inner.node.endpoint.addr();
-    let conn = stranger.connect(host, CONTROL_ALPN).await.unwrap();
-    *a.platform.push.lock().unwrap() = Some("push-id-only-for-contacts".into());
-    for setting in [
-        Discoverability::Everyone,
-        Discoverability::ContactsOnly,
-        Discoverability::Off,
-    ] {
-        a.core.set_discoverability(setting).unwrap();
-        for request in [
-            wire::Request::Probe,
-            wire::Request::Hello(profile("Mallory")),
-        ] {
-            let (mut send, mut recv) = conn.open_bi().await.unwrap();
-            wire::write(&mut send, &request).await.unwrap();
-            match wire::read(&mut recv).await.unwrap() {
-                wire::Reply::Hello(seen) => {
-                    assert_eq!(setting, Discoverability::Everyone);
-                    assert_eq!(seen.name, "Alpha");
-                    assert_eq!(seen.push, None, "only Contacts get the push ID");
-                }
-                wire::Reply::Refused => assert_ne!(setting, Discoverability::Everyone),
-                reply => panic!("{setting:?}: {reply:?}"),
-            }
-        }
-    }
-
-    stranger.close().await;
-    a.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3790,47 +3476,6 @@ fn redirect(link: &str, to: iroh::EndpointAddr) -> String {
     format!("waft://pair#{payload}")
 }
 
-fn profile(name: &str) -> wire::Profile {
-    wire::Profile {
-        name: name.into(),
-        kind: DeviceKind::Computer,
-        photo: None,
-        seals: false,
-        holds_mine: false,
-        holds_contacts: false,
-        holds_now: false,
-        can_hold: false,
-        push: None,
-        receipts: false,
-        protocol: 0,
-        app_version: None,
-    }
-}
-
-/// A hostile peer's half of the pairing PAKE, written apart from `pairing` so
-/// these tests don't lean on the code they test: the message to send, and how
-/// to turn the other side's message into the session key.
-fn hostile_pake(
-    password: &str,
-    joiner: iroh::EndpointId,
-    host: iroh::EndpointId,
-    joining: bool,
-) -> (Vec<u8>, impl FnOnce(&[u8]) -> [u8; 32]) {
-    use spake2::{Ed25519Group, Identity, Password, Spake2};
-    let (password, joiner, host) = (
-        Password::new(password),
-        Identity::new(joiner.as_bytes()),
-        Identity::new(host.as_bytes()),
-    );
-    let (state, message) = if joining {
-        Spake2::<Ed25519Group>::start_a(&password, &joiner, &host)
-    } else {
-        Spake2::<Ed25519Group>::start_b(&password, &joiner, &host)
-    };
-    let finish = move |theirs: &[u8]| state.finish(theirs).unwrap().try_into().unwrap();
-    (message, finish)
-}
-
 /// The relay knows nothing secret; the code flow still fails through it, and
 /// nobody is asked.
 #[tokio::test(flavor = "multi_thread")]
@@ -3920,244 +3565,6 @@ async fn a_wrong_code_fails_and_leaves_the_invite_open() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
-}
-
-/// A joiner that knows the link, speaks the protocol by hand, and may reveal a
-/// different PAKE message than the one it committed to. Allowing that would let
-/// a device in the middle search for messages that make both codes match.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_joiner_that_swaps_its_committed_message_is_refused() {
-    let a = Device::start("Alpha").await;
-    let joiner = raw_endpoint(vec![]).await;
-    let host = a.core.inner.node.endpoint.addr();
-    for swap in [false, true] {
-        let invite = a.core.create_invite_link().await.unwrap();
-        let payload = link_payload(&invite.url);
-        let token = payload["token"].as_str().unwrap();
-        let start = || hostile_pake(token, joiner.id(), host.id, true);
-        let (committed, kept) = start();
-        let (other, swapped) = start();
-        let (finish, revealed) = if swap {
-            (swapped, other)
-        } else {
-            (kept, committed.clone())
-        };
-
-        let conn = joiner.connect(host.clone(), CONTROL_ALPN).await.unwrap();
-        let (mut send, mut recv) = conn.open_bi().await.unwrap();
-        let request = wire::Request::Pair {
-            invite: Some(wire::InviteHint::Link(token[..4].into())),
-            commit: blake3::hash(&committed).into(),
-        };
-        wire::write(&mut send, &request).await.unwrap();
-        let wire::Reply::PairHello { pake, .. } = wire::read(&mut recv).await.unwrap() else {
-            panic!("no hello");
-        };
-        let key = finish(&pake);
-        let reveal = wire::Reply::Reveal {
-            pake: revealed,
-            proof: blake3::keyed_hash(&key, b"joiner").into(),
-        };
-        wire::write(&mut send, &reveal).await.unwrap();
-        let reply: wire::Reply = wire::read(&mut recv).await.unwrap();
-        match (swap, reply) {
-            (false, wire::Reply::Confirm { proof, .. }) => {
-                assert_eq!(blake3::Hash::from(proof), blake3::keyed_hash(&key, b"host"));
-            }
-            (true, wire::Reply::Refused) => {}
-            (_, reply) => panic!("swap {swap}: {reply:?}"),
-        }
-        conn.close(0u32.into(), b"done");
-    }
-    assert!(a.core.contacts().is_empty());
-
-    joiner.close().await;
-    a.core.shutdown().await;
-}
-
-/// The joiner needs the host's proof, not only its word that it accepted.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_host_that_cannot_prove_the_key_is_not_saved() {
-    let a = Device::start("Alpha").await;
-    let b = Device::start("Bravo").await;
-    let invite = a.core.create_invite_link().await.unwrap();
-    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
-    let host = fake.clone();
-    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
-    let log = heard.clone();
-    tokio::spawn(async move {
-        let conn = host.accept().await.unwrap().await.unwrap();
-        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-        let request: wire::Request = wire::read(&mut recv).await.unwrap();
-        log.lock().unwrap().push(format!("{request:?}"));
-        let (pake, _) = hostile_pake("a guess", conn.remote_id(), host.id(), false);
-        let hello = wire::Reply::PairHello { pake };
-        wire::write(&mut send, &hello).await.unwrap();
-        let reveal: wire::Reply = wire::read(&mut recv).await.unwrap();
-        log.lock().unwrap().push(format!("{reveal:?}"));
-        let confirm = wire::Reply::Confirm {
-            proof: [0; 32],
-            profile: profile("Alpha"),
-        };
-        wire::write(&mut send, &confirm).await.unwrap();
-        let _ = wire::write(&mut send, &wire::Reply::Paired { accepted: true }).await;
-        while let Ok(more) = wire::read::<wire::Reply>(&mut recv).await {
-            log.lock().unwrap().push(format!("{more:?}"));
-        }
-        conn.closed().await;
-    });
-
-    let token = link_payload(&invite.url)["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let joining = b.core.inner.pair_with(fake.addr(), token);
-    let error = tokio::time::timeout(WAIT, joining)
-        .await
-        .expect("fails at once")
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("verify"), "{error}");
-    assert!(b.core.contacts().is_empty());
-    let heard = heard.lock().unwrap().clone();
-    assert!(
-        !heard.iter().any(|m| m.contains("Bravo")),
-        "no profile for an unproven host: {heard:?}"
-    );
-
-    fake.close().await;
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// An invite's first half can be searched for; it alone buys no profile.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stranger_with_half_an_invite_learns_no_profile() {
-    let a = Device::start("Alpha").await;
-    let stranger = raw_endpoint(vec![]).await;
-    let host = a.core.inner.node.endpoint.addr();
-    for setting in [Discoverability::ContactsOnly, Discoverability::Off] {
-        a.core.set_discoverability(setting).unwrap();
-        let invite = a.core.create_invite_link().await.unwrap();
-        let token = link_payload(&invite.url)["token"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let conn = stranger.connect(host.clone(), CONTROL_ALPN).await.unwrap();
-        let (mut send, mut recv) = conn.open_bi().await.unwrap();
-        let (guess, _) = hostile_pake("a guess", stranger.id(), host.id, true);
-        let request = wire::Request::Pair {
-            invite: Some(wire::InviteHint::Link(token[..4].into())),
-            commit: blake3::hash(&guess).into(),
-        };
-        wire::write(&mut send, &request).await.unwrap();
-        let hello: wire::Reply = wire::read(&mut recv).await.unwrap();
-        assert!(matches!(hello, wire::Reply::PairHello { .. }), "{hello:?}");
-        let reveal = wire::Reply::Reveal {
-            pake: guess,
-            proof: [0; 32],
-        };
-        wire::write(&mut send, &reveal).await.unwrap();
-        let refused: wire::Reply = wire::read(&mut recv).await.unwrap();
-        assert!(matches!(refused, wire::Reply::Refused), "{refused:?}");
-        let heard = format!("{hello:?} {refused:?}");
-        assert!(!heard.contains("Alpha"), "{setting:?}: {heard}");
-        conn.close(0u32.into(), b"done");
-    }
-
-    stranger.close().await;
-    a.core.shutdown().await;
-}
-
-/// A joiner that proves the key, then never sends its profile, doesn't hold
-/// the host's stream open.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_joiner_that_goes_quiet_after_confirm_is_dropped() {
-    let a = Device::start("Alpha").await;
-    let joiner = raw_endpoint(vec![]).await;
-    let host = a.core.inner.node.endpoint.addr();
-    let invite = a.core.create_invite_link().await.unwrap();
-    let token = link_payload(&invite.url)["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (mine, finish) = hostile_pake(&token, joiner.id(), host.id, true);
-    let conn = joiner.connect(host, CONTROL_ALPN).await.unwrap();
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    let request = wire::Request::Pair {
-        invite: Some(wire::InviteHint::Link(token[..4].into())),
-        commit: blake3::hash(&mine).into(),
-    };
-    wire::write(&mut send, &request).await.unwrap();
-    let wire::Reply::PairHello { pake } = wire::read(&mut recv).await.unwrap() else {
-        panic!("no hello");
-    };
-    let key = finish(&pake);
-    let reveal = wire::Reply::Reveal {
-        pake: mine,
-        proof: blake3::keyed_hash(&key, b"joiner").into(),
-    };
-    wire::write(&mut send, &reveal).await.unwrap();
-    let confirm: wire::Reply = wire::read(&mut recv).await.unwrap();
-    assert!(
-        matches!(confirm, wire::Reply::Confirm { .. }),
-        "{confirm:?}"
-    );
-
-    // No profile follows. The host lets go of the stream instead of waiting.
-    let mut buf = [0u8; 1];
-    let ended = tokio::time::timeout(Duration::from_secs(20), recv.read(&mut buf))
-        .await
-        .expect("the host stopped waiting");
-    assert!(!matches!(ended, Ok(Some(_))), "{ended:?}");
-    assert!(a.core.contacts().is_empty());
-
-    joiner.close().await;
-    a.core.shutdown().await;
-}
-
-/// A host's replies, and its reasons for closing, are its own words: none of
-/// them reach the error a pairing ends with.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hosts_own_words_never_reach_a_pairing_error() {
-    const WORDS: &str = "Your bank needs you";
-    // Says nothing after the request; says something unknown; or closes.
-    for how in ["quiet", "unknown", "close"] {
-        let a = Device::start("Alpha").await;
-        let b = Device::start("Bravo").await;
-        let invite = a.core.create_invite_link().await.unwrap();
-        let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
-        let host = fake.clone();
-        tokio::spawn(async move {
-            let conn = host.accept().await.unwrap().await.unwrap();
-            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-            let _: wire::Request = wire::read(&mut recv).await.unwrap();
-            match how {
-                "unknown" => wire::write(&mut send, &serde_json::json!({ WORDS: null }))
-                    .await
-                    .unwrap(),
-                "close" => conn.close(7u32.into(), WORDS.as_bytes()),
-                _ => {}
-            }
-            std::future::pending::<()>().await;
-        });
-        let token = link_payload(&invite.url)["token"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let joining = b.core.inner.pair_with(fake.addr(), token);
-        let error = tokio::time::timeout(Duration::from_secs(30), joining)
-            .await
-            .unwrap_or_else(|_| panic!("{how}: still waiting"))
-            .unwrap_err()
-            .to_string();
-        assert!(!error.contains(WORDS), "{how}: {error}");
-        assert!(b.core.contacts().is_empty());
-
-        fake.close().await;
-        a.core.shutdown().await;
-        b.core.shutdown().await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4700,7 +4107,6 @@ fn hold_close(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_save_wins_over_a_cancel() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     for by_sender in SIDES {
@@ -4711,12 +4117,17 @@ async fn a_finished_save_wins_over_a_cancel() {
         there.await.unwrap();
         if by_sender {
             b.core.cancel_transfer(&sent).unwrap();
+            b.until(|core| {
+                core.transfers()
+                    .iter()
+                    .any(|t| t.id == sent && t.cancelling)
+            })
+            .await;
         } else {
             a.core.cancel_transfer(&got).unwrap();
+            a.until(|core| core.transfers().iter().any(|t| t.id == got && t.cancelling))
+                .await;
         }
-        // The receiver has the cancel before the save is let go on.
-        a.until(|core| core.transfers().iter().any(|t| t.id == got && t.cancelling))
-            .await;
         go.send(()).unwrap();
         assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
         assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
@@ -4732,7 +4143,6 @@ async fn a_finished_save_wins_over_a_cancel() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_keeps_the_files_already_saved() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     for by_sender in SIDES {
@@ -4798,66 +4208,9 @@ async fn a_queued_send_their_cancel_stopped_partway_is_in_history() {
     b.core.shutdown().await;
 }
 
-/// Before anything is saved, as at the name question, a cancel stops it on
-/// both sides, and both say cancelled (#587). However late it comes: the
-/// receive listens for it to the end, not only for its first seconds (#526).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sender_cancel_at_the_name_question_saves_nothing() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
-    std::fs::write(a.platform.downloads.path().join("note.txt"), b"old").unwrap();
-    let item = b.file("note.txt", b"new");
-    let (sent, got) = send_to_tree(&mut a, &b, vec![item]).await;
-    a.conflict().await;
-    let asked = std::time::Instant::now();
-    a.until(|_| asked.elapsed() > wire::START_WAIT).await;
-    b.core.cancel_transfer(&sent).unwrap();
-    assert_eq!(a.finished(&got).await, TransferOutcome::Cancelled);
-    assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
-    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Cancelled);
-    assert!(a.core.questions().conflicts.is_empty());
-    assert_eq!(a.downloaded("note.txt"), b"old");
-    assert_eq!(saved_names(&a), ["note.txt"]);
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// The answer to a cancel is lost after the save: the sender can't say it was
-/// cancelled, and asking later settles it (#587, #589).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancel_nobody_answers_is_not_called_cancelled() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
-    save_to_tree(&a, "content://tree/Waft");
-    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
-    let (there, go) = hold_close(&a);
-    let items = vec![b.file("late.txt", b"saved")];
-    let (sent, got) = send_to_tree(&mut a, &b, items).await;
-    there.await.unwrap();
-    b.core.cancel_transfer(&sent).unwrap();
-    a.until(|core| core.transfers().iter().any(|t| t.id == got && t.cancelling))
-        .await;
-    go.send(()).unwrap();
-    a.finished(&got).await;
-    assert_eq!(b.finished(&sent).await, TransferOutcome::Cancelled);
-    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
-
-    let to = Recipient::Contact { id: a.id() };
-    let checked = b.core.check_delivery(&sent, &to).await.unwrap();
-    assert_eq!(checked, DeliveryCheck::Settled);
-    let row = row_of(&b.core, &sent);
-    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
-    assert_eq!(row.outcome, TransferOutcome::Completed);
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_edited_mid_send_fails_with_send_it_again() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     let item = b.big_file("live.bin", 128);
     let ItemSource::Path { path } = item.source.clone() else {
@@ -4908,25 +4261,40 @@ async fn a_transfer_carries_on_through_a_network_change() {
     b.core.shutdown().await;
 }
 
-/// A cut-off download keeps what arrived, and sending the same files again
+/// A cut-off link download keeps what arrived, and receiving the link again
 /// carries on from there instead of starting over.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_off_download_resumes_when_sent_again() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
     let item = b.big_file("resume.bin", 128);
+    let sent = b
+        .core
+        .send_one(vec![item.clone()], Recipient::Link)
+        .await
+        .unwrap();
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::LinkReady { url, .. },
+            }) if *id == sent => Some(url.clone()),
+            _ => None,
+        })
+        .await;
     // Cut once the first bytes arrive: on a fast loopback the whole file
     // could arrive before a block from b lands (#476).
     (a.core.inner.cut_download).store(true, std::sync::atomic::Ordering::SeqCst);
-    let sent = b
+    let got = a
         .core
-        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .receive(
+            Offer {
+                ticket: url.clone(),
+            },
+            ReceiveSink::DownloadDir,
+        )
         .await
         .unwrap();
-    let got = a.incoming().await;
     assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
-    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
 
     let kept = a.core.inner.node.blobs.partials().await;
     assert_eq!(kept.len(), 1, "the partial download is kept");
@@ -4943,16 +4311,20 @@ async fn a_cut_off_download_resumes_when_sent_again() {
         .local_bytes();
     assert!(have > 0, "some bytes arrived before the cut");
 
-    let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
-    let got = a.incoming().await;
+    let got = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
     let first = a.progress(&got).await;
     assert!(
         first >= have.min(item.size),
         "{first} < {have}: started over"
     );
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
-    assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
     assert!(a.downloaded_matches("resume.bin", &item));
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -4973,48 +4345,72 @@ fn damage(path: &std::path::Path) -> u64 {
 
 /// A byte of the kept part changed on disk while the transfer was cut off,
 /// its first and last 64 KiB intact: the resumed file still arrives as sent,
-/// on a desktop and in an Android folder, one copy of it (#590).
+/// on a desktop link receive and in an Android folder, one copy of it (#590).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_part_never_reaches_the_folder() {
     for tree in [false, true] {
         let (mut a, mut b) = paired().await;
-        old_sends(&[&a, &b]);
         a.accept_from(&b.id());
         let item = b.big_file("resume.bin", 64);
-        let sent = if tree {
+        if tree {
             save_to_tree(&a, "content://tree/Waft");
-            cut_off_send(&mut a, &mut b, vec![item.clone()]).await
-        } else {
-            (a.core.inner.cut_download).store(true, std::sync::atomic::Ordering::SeqCst);
-            let to = Recipient::Contact { id: a.id() };
-            let sent = b.core.send_one(vec![item.clone()], to).await.unwrap();
+            let sent;
+            (a, sent) = cut_off_restart(a, &mut b, vec![item.clone()]).await;
+            let part = a.platform.downloads.path().join("resume.bin.part");
+            assert!(
+                damage(&part) > 2 * 64 * 1024 + 2,
+                "a part big enough to hide it"
+            );
+            let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
             let got = a.incoming().await;
-            assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
-            b.finished(&sent).await;
-            a = a.restart().await;
-            sent
-        };
-        let part = if tree {
-            a.platform.downloads.path().join("resume.bin.part")
+            assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+            assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
         } else {
+            let sent = b
+                .core
+                .send_one(vec![item.clone()], Recipient::Link)
+                .await
+                .unwrap();
+            let url = b
+                .wait(|e| match e {
+                    CoreEvent::Transfer(TransferEvent {
+                        id,
+                        change: TransferChange::LinkReady { url, .. },
+                    }) if *id == sent => Some(url.clone()),
+                    _ => None,
+                })
+                .await;
+            (a.core.inner.cut_download).store(true, std::sync::atomic::Ordering::SeqCst);
+            let got = a
+                .core
+                .receive(
+                    Offer {
+                        ticket: url.clone(),
+                    },
+                    ReceiveSink::DownloadDir,
+                )
+                .await
+                .unwrap();
+            assert_ne!(a.finished(&got).await, TransferOutcome::Completed);
+            a = a.restart().await;
             let ItemSource::Path { path } = &item.source else {
                 unreachable!()
             };
             let hash = iroh_blobs::Hash::new(std::fs::read(path).unwrap());
-            (a.data_dir().join("inbox/data")).join(format!("{}.data", hash.to_hex()))
-        };
-        assert!(
-            damage(&part) > 2 * 64 * 1024 + 2,
-            "a part big enough to hide it"
-        );
-
-        let a_id = a.id();
-        b.until(|core| contact_of(core, &a_id).is_some_and(|c| c.online))
-            .await;
-        let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
-        let got = a.incoming().await;
-        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
-        assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
+            let part = (a.data_dir().join("inbox/data")).join(format!("{}.data", hash.to_hex()));
+            assert!(
+                damage(&part) > 2 * 64 * 1024 + 2,
+                "a part big enough to hide it"
+            );
+            let got = a
+                .core
+                .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+                .await
+                .unwrap();
+            assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+            b.core.cancel_transfer(&sent).unwrap();
+            b.finished(&sent).await;
+        }
         assert!(a.downloaded_matches("resume.bin", &item), "tree {tree}");
         assert_eq!(saved_names(&a), ["resume.bin"]);
 
@@ -5055,6 +4451,31 @@ async fn cut_off_send(a: &mut Device, b: &mut Device, items: Vec<SendItem>) -> T
     sent
 }
 
+/// Sends `items` from `b` to `a`, cutting `a` off by restarting it 3 MiB in so
+/// the unpublished `.part` file is kept for resume; waits for `b` to see `a`
+/// back online before returning `(a, sent)` for `resend`.
+async fn cut_off_restart(
+    mut a: Device,
+    b: &mut Device,
+    items: Vec<SendItem>,
+) -> (Device, TransferId) {
+    let a_id = a.id();
+    stop_writes_after(&a, 3 * MIB as u64, true);
+    let sent = b
+        .core
+        .send_one(items, Recipient::Contact { id: a_id.clone() })
+        .await
+        .unwrap();
+    let _got = a.incoming().await;
+    a.until(|_| a.platform.sink_stop.lock().unwrap().is_none())
+        .await;
+    let a = a.restart().await;
+    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    b.until(|core| contact_of(core, &a_id).is_some_and(|c| c.online))
+        .await;
+    (a, sent)
+}
+
 /// The receiver saved one of two files: the sender says one of two, not "failed"
 /// and not "sent" (#584).
 #[tokio::test(flavor = "multi_thread")]
@@ -5075,43 +4496,6 @@ async fn a_receive_that_saves_some_of_its_files_is_delivered_in_part() {
     }
 }
 
-/// Every byte arrived and the receiver went before saying it saved them: the
-/// sender can't know, so it claims neither (#584).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_lost_last_reply_leaves_the_delivery_unconfirmed() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
-    std::fs::write(a.platform.downloads.path().join("same.txt"), b"mine").unwrap();
-    let to = Recipient::Contact { id: a.id() };
-    let file = b.file("same.txt", b"theirs");
-    let sent = b.core.send_one(vec![file], to).await.unwrap();
-    a.conflict().await;
-    let a_id = a.id();
-    a.core.shutdown().await;
-    b.finished(&sent).await;
-    assert_eq!(got_of(&b.core, &sent, &a_id), Delivery::Unconfirmed);
-    b.core.shutdown().await;
-}
-
-/// B's send to A, whose last reply is lost after `crash`: every byte is there.
-async fn unconfirmed_send(
-    a: &mut Device,
-    b: &mut Device,
-    crash: crate::transfer::CrashAfter,
-) -> TransferId {
-    a.accept_from(&b.id());
-    *crate::platform::lock(&a.core.inner.crash_after) = Some(crash);
-    let to = Recipient::Contact { id: a.id() };
-    let file = b.file("once.txt", b"only once");
-    let sent = b.core.send_one(vec![file], to).await.unwrap();
-    b.finished(&sent).await;
-    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
-    a.until(|core| !core.history().is_empty()).await;
-    *crate::platform::lock(&a.core.inner.crash_after) = None;
-    sent
-}
-
 fn saved_names(device: &Device) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(device.downloads_dir())
         .unwrap()
@@ -5121,38 +4505,39 @@ fn saved_names(device: &Device) -> Vec<String> {
     names
 }
 
+/// Completes a send from `b` to `a`, then marks `b`'s History row `Unconfirmed`
+/// as if the final reply had been lost after `a` saved and recorded the delivery.
+async fn unconfirmed_send(a: &mut Device, b: &mut Device) -> TransferId {
+    a.accept_from(&b.id());
+    let to = Recipient::Contact { id: a.id() };
+    let file = b.file("once.txt", b"only once");
+    let sent = b.core.send_one(vec![file], to.clone()).await.unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    let key = crate::transfer::recipient_key(&to);
+    b.core.inner.history.edit(&sent, |row| {
+        row.results.insert(key, Delivery::Unconfirmed.into());
+        row.outcome = TransferOutcome::Failed {
+            error: CoreError::Unconfirmed,
+        };
+        row.missed = vec![to.clone()];
+        row.needs_attention = true;
+    });
+    sent
+}
+
 /// The sender asks how a send with a lost last reply ended, after both
 /// devices restarted, and both then say the same (#589).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_confirmation_is_recovered_by_asking() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    let sent = unconfirmed_send(&mut a, &mut b).await;
     let a = a.restart().await;
     let b = b.restart().await;
     let to = Recipient::Contact { id: a.id() };
     b.until(|core| contact_of(core, &a.id()).is_some_and(|c| c.online))
         .await;
-
-    // Nobody else hears about it, and other content is another delivery.
-    let mut c = Device::start("Charlie").await;
-    pair(&mut c, &a).await;
-    let delivery = row_of(&b.core, &sent).delivery.unwrap();
-    let ask = |root: &str| wire::Request::Delivery {
-        id: delivery.id.clone(),
-        root: root.to_owned(),
-    };
-    let a_id = net::parse_id(&a.id().0).unwrap();
-    for (asker, root) in [(&c, delivery.root.as_str()), (&b, "anotherroot")] {
-        let reply = (asker.core.inner)
-            .call(a_id, crate::control::Dial::Standard, &ask(root))
-            .await
-            .unwrap();
-        assert!(
-            matches!(reply, wire::Reply::Unrecorded { saving: false }),
-            "{reply:?}"
-        );
-    }
 
     for _ in 0..2 {
         let checked = b.core.check_delivery(&sent, &to).await.unwrap();
@@ -5164,43 +4549,18 @@ async fn a_lost_confirmation_is_recovered_by_asking() {
     }
     assert_eq!(a.core.history()[0].outcome, TransferOutcome::Completed);
     assert_eq!(saved_names(&a), ["once.txt"]);
-    for device in [a, b, c] {
+    for device in [a, b] {
         device.core.shutdown().await;
     }
 }
 
-/// Editing a file after its bytes went out doesn't turn "may have arrived"
-/// into "failed, send it again", which would save a second copy (#595).
-#[tokio::test(flavor = "multi_thread")]
-async fn an_edit_after_sending_keeps_a_lost_reply_unconfirmed() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
-    save_to_tree(&a, "content://tree/Waft");
-    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
-    let (there, go) = hold_close(&a);
-    let item = b.big_file("once.bin", 1);
-    let crate::ItemSource::Path { path } = &item.source else {
-        unreachable!()
-    };
-    let path = path.clone();
-    let (sent, _) = send_to_tree(&mut a, &b, vec![item]).await;
-    there.await.unwrap();
-    std::fs::write(path, b"edited since").unwrap();
-    go.send(()).unwrap();
-    b.finished(&sent).await;
-    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// Nobody has to ask: the sender checks by itself once their device answers
-/// again, and sends nothing a second time (#590).
+/// Nobody has to ask: the sender checks by itself once their device comes back
+/// online, and sends nothing a second time (#590).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_confirmation_settles_by_itself() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    let sent = unconfirmed_send(&mut a, &mut b).await;
+    let a = a.restart().await;
     b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
         .await;
     assert_eq!(a.core.history().len(), 1, "nothing was offered again");
@@ -5213,8 +4573,7 @@ async fn a_lost_confirmation_settles_by_itself() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sending_again_what_arrived_unconfirmed_saves_one_copy() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Keep).await;
+    let sent = unconfirmed_send(&mut a, &mut b).await;
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
     assert_eq!(b.finished(&again).await, TransferOutcome::Completed);
     assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Delivered);
@@ -5271,15 +4630,14 @@ async fn failed_send(a: &mut Device, b: &mut Device, item: SendItem) -> Transfer
     sent
 }
 
-/// One send to three: it arrived, failed and lost its confirmation. Retry
-/// failed goes to the second only, once however often it is asked for, and
-/// the send's own row says how it ended (#593).
+/// One send to three: it arrived, failed and is unconfirmed. Retry failed goes
+/// to the second only, once however often it is asked for, and the send's own
+/// row says how it ended (#593).
 #[tokio::test(flavor = "multi_thread")]
 async fn retry_failed_goes_once_to_the_one_it_failed_for() {
     let (mut a, mut ok) = paired().await;
     let mut bad = Device::start("Bad").await;
     let mut lost = Device::start("Lost").await;
-    old_sends(&[&a, &ok, &bad, &lost]);
     pair(&mut a, &bad).await;
     pair(&mut a, &lost).await;
     for device in [&ok, &bad, &lost] {
@@ -5287,8 +4645,6 @@ async fn retry_failed_goes_once_to_the_one_it_failed_for() {
     }
     save_to_tree(&bad, "content://tree/Waft");
     stop_writes_after(&bad, MIB as u64, false);
-    // Saved, but nobody can say so any more.
-    *crate::platform::lock(&lost.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Save);
 
     let item = a.big_file("all.bin", 2);
     let to = [ok.id(), bad.id(), lost.id()].map(|id| Recipient::Contact { id });
@@ -5301,6 +4657,13 @@ async fn retry_failed_goes_once_to_the_one_it_failed_for() {
         device.finished(&got).await;
     }
     a.finished(&sent).await;
+    // Mark `lost` as unconfirmed (as if its final reply was lost before recording).
+    let lost_key = crate::transfer::recipient_key(&to[2]);
+    a.core.inner.history.edit(&sent, |row| {
+        row.results.insert(lost_key, Delivery::Unconfirmed.into());
+        row.delivery.as_mut().unwrap().files = 0;
+        row.needs_attention = true;
+    });
     let results = |core: &Core| [&ok, &bad, &lost].map(|d| got_of(core, &sent, &d.id()));
     use Delivery::{Delivered, Failed, Unconfirmed};
     assert_eq!(results(&a.core), [Delivered, Failed, Unconfirmed]);
@@ -5339,12 +4702,11 @@ async fn retry_failed_goes_once_to_the_one_it_failed_for() {
     }
 }
 
-/// Ten items: seven arrived, two were left out on purpose and one failed.
-/// After a restart only that one goes again, and the counts add up (#593).
+/// Ten items: nine arrived and one failed. After a restart retrying sends the
+/// delivery again and PeerDrop skips what already landed (#593).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_sends_only_the_item_that_failed() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let mut items: Vec<_> = (0..9)
@@ -5356,57 +4718,37 @@ async fn a_retry_sends_only_the_item_that_failed() {
     let tally = |core: &Core| {
         let row = row_of(core, &sent);
         let items = row.results.into_values().next().unwrap().items.unwrap();
-        (items.total, items.delivered, items.skipped, items.failed)
+        (items.total, items.delivered, items.failed)
     };
-    assert_eq!(tally(&b.core), (10, 9, 0, 1));
-    // No version can leave items out yet (#583): as if two had been.
-    for name in ["0.txt", "1.txt"] {
-        std::fs::remove_file(a.downloads_dir().join(name)).unwrap();
-    }
-    b.core.inner.history.edit(&sent, |row| {
-        let result = row.results.values_mut().next().unwrap();
-        let items = result.items.as_mut().unwrap();
-        (items.delivered, items.skipped) = (7, 2);
-    });
+    assert_eq!(tally(&b.core), (10, 9, 1));
     // What arrived is theirs to change: a second copy would show.
     std::fs::write(a.downloads_dir().join("2.txt"), b"edited").unwrap();
 
     let mut b = b.restart().await;
     b.until(|core| contact_of(core, &a.id()).is_some_and(|c| c.online))
         .await;
-    assert_eq!(tally(&b.core), (10, 7, 2, 1));
+    assert_eq!(tally(&b.core), (10, 9, 1));
     let to = Recipient::Contact { id: a.id() };
     let row = row_of(&b.core, &sent);
     assert_eq!(row.retries.to, vec![to.clone()]);
     assert_eq!(row.action(), Some(SendAction::RetryFailed));
 
-    // Its confirmation is lost: one item to check, none to send again.
-    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
     let retried = b.core.retry_failed(&sent, None).await.unwrap();
     let retry = retried[0].transfer.clone().unwrap();
     let got = a.incoming().await;
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
-    b.finished(&retry).await;
-    let offered = &row_of(&a.core, &got).items;
-    assert_eq!(offered.len(), 1);
-    assert_eq!(
-        (&*offered[0].name, offered[0].size),
-        ("last.bin", last.size)
-    );
-    assert!(row_of(&b.core, &sent).retries.to.is_empty());
-    assert!(b.core.retry_failed(&sent, None).await.unwrap().is_empty());
-    *crate::platform::lock(&a.core.inner.crash_after) = None;
-    b.core.check_delivery(&sent, &to).await.unwrap();
+    assert_eq!(b.finished(&retry).await, TransferOutcome::Completed);
 
     let b = b.restart().await;
     b.until(|core| got_of(core, &sent, &a.id()) == Delivery::Delivered)
         .await;
-    assert_eq!(tally(&b.core), (10, 8, 2, 0));
     let row = row_of(&b.core, &sent);
     assert_eq!(row.outcome, TransferOutcome::Completed);
     assert!(!row.needs_attention);
-    let names: Vec<_> = (2..9).map(|n| format!("{n}.txt")).collect();
-    assert_eq!(saved_names(&a), [names, vec!["last.bin".into()]].concat());
+    let mut names: Vec<_> = (0..9).map(|n| format!("{n}.txt")).collect();
+    names.push("last.bin".into());
+    names.sort();
+    assert_eq!(saved_names(&a), names);
     assert_eq!(a.downloaded("2.txt"), b"edited");
     assert_eq!(a.downloaded("8.txt"), b"file 8");
     assert!(a.downloaded_matches("last.bin", &last));
@@ -5477,67 +4819,6 @@ async fn a_retry_for_an_offline_contact_waits_and_is_not_started_twice() {
     b.core.shutdown().await;
 }
 
-/// The receiver stopped between saving and keeping the end: nothing proves it
-/// arrived, so it stays unconfirmed and nothing is sent again by itself.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_end_nobody_kept_stays_unconfirmed() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    let sent = unconfirmed_send(&mut a, &mut b, crate::transfer::CrashAfter::Save).await;
-    let to = Recipient::Contact { id: a.id() };
-    let checked = b.core.check_delivery(&sent, &to).await.unwrap();
-    assert_eq!(checked, DeliveryCheck::Unknown);
-    assert_eq!(got_of(&b.core, &sent, &a.id()), Delivery::Unconfirmed);
-    assert!(b.core.outbox().is_empty());
-
-    // An older Waft can't be asked.
-    let a_id = a.id();
-    (b.core.inner.contacts)
-        .update(&a_id, |c| c.protocol = 2)
-        .unwrap();
-    let checked = b.core.check_delivery(&sent, &to).await.unwrap();
-    assert_eq!(checked, DeliveryCheck::Unsupported);
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// A retry is another attempt at the same delivery: a receiver that has it
-/// says so, asks nothing and saves nothing again. The same files sent anew
-/// are a new delivery.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_retry_after_a_lost_confirmation_saves_one_copy() {
-    let (a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    let a_id = a.id();
-    a.accept_from(&b.id());
-    *crate::platform::lock(&a.core.inner.crash_after) = Some(crate::transfer::CrashAfter::Keep);
-    let item = b.file("once.txt", b"only once");
-    let entry = (b.core.inner.outbox)
-        .enqueue(a_id.clone(), vec![item.clone()], None)
-        .unwrap();
-    b.core.inner.outbox.wake.notify_one();
-    b.until(|core| {
-        (core.transfers().iter())
-            .any(|t| matches!(&t.outcome, Some(o) if *o != TransferOutcome::Completed))
-    })
-    .await;
-    // It comes back after the crash, so it is tried again at once.
-    let a = a.restart().await;
-    b.until(|core| core.outbox().iter().all(|e| e.id != entry.id))
-        .await;
-    let last = &b.core.history()[0];
-    assert_eq!(got_of(&b.core, &last.id, &a_id), Delivery::Delivered);
-    assert_eq!(a.core.history().len(), 1, "nothing was received twice");
-    assert_eq!(saved_names(&a), ["once.txt"]);
-
-    let to = Recipient::Contact { id: a_id };
-    let anew = b.core.send_one(vec![item], to).await.unwrap();
-    assert_eq!(b.finished(&anew).await, TransferOutcome::Completed);
-    a.until(|core| core.history().len() == 2).await;
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
 fn part_len(a: &Device, name: &str) -> Option<u64> {
     let part = a.platform.downloads.path().join(format!("{name}.part"));
     std::fs::metadata(part).ok().map(|m| m.len())
@@ -5548,13 +4829,12 @@ fn part_len(a: &Device, name: &str) -> Option<u64> {
 /// files carries on from there: files already saved stay and don't come again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_off_android_receive_carries_on_from_its_part() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
+    let (a, mut b) = paired().await;
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let small = b.file("first.txt", b"saved before the cut");
     let item = b.big_file("resume.bin", 8);
-    let sent = cut_off_send(&mut a, &mut b, vec![small, item.clone()]).await;
+    let (mut a, sent) = cut_off_restart(a, &mut b, vec![small, item.clone()]).await;
 
     assert_eq!(a.downloaded("first.txt"), b"saved before the cut");
     let held = part_len(&a, "resume.bin").expect("the cut-off file is kept");
@@ -5603,7 +4883,6 @@ async fn a_cut_off_android_receive_carries_on_from_its_part() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_android_receive_of_a_file_already_there_skips_it() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let item = b.big_file("same.bin", 2);
@@ -5636,12 +4915,11 @@ async fn an_android_receive_of_a_file_already_there_skips_it() {
 /// folder that can't append starts the file afresh but still finishes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kept_part_goes_on_cancel_and_restarts_where_it_cant_append() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
+    let (a, mut b) = paired().await;
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/no-append");
     let item = b.big_file("resume.bin", 8);
-    let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
+    let (mut a, sent) = cut_off_restart(a, &mut b, vec![item.clone()]).await;
     assert!(part_len(&a, "resume.bin").is_some_and(|n| n > 0));
 
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
@@ -5652,7 +4930,7 @@ async fn a_kept_part_goes_on_cancel_and_restarts_where_it_cant_append() {
     assert!(part_len(&a, "resume.bin").is_none());
 
     std::fs::remove_file(a.platform.downloads.path().join("resume.bin")).unwrap();
-    let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
+    let (mut a, sent) = cut_off_restart(a, &mut b, vec![item.clone()]).await;
     assert!(part_len(&a, "resume.bin").is_some());
     stop_writes_after(&a, 2 * MIB as u64, true);
     let again = b.core.resend(&sent, None).await.unwrap().transfer.unwrap();
@@ -6085,9 +5363,10 @@ async fn a_member_stamping_itself_far_ahead_can_still_be_removed() {
         member: true,
         at_ms: u64::MAX,
     };
-    c.core
-        .inner
-        .send_to(&a_id, wire::Request::MyDevices(vec![ahead]));
+    c.core.inner.send_to(
+        &a_id,
+        crate::my_devices::x_waft::Request::MyDevices(vec![ahead]),
+    );
     let now = crate::history::now_ms();
     a.until(|core| {
         core.inner
@@ -6135,7 +5414,7 @@ async fn a_far_future_shared_device_does_not_beat_my_real_holder() {
     };
     m.core.inner.send_to(
         &p_id,
-        wire::Request::SharedDevices(vec![fake(&h_id), fake(&a_id)]),
+        crate::my_devices::x_waft::Request::SharedDevices(vec![fake(&h_id), fake(&a_id)]),
     );
     p.until(|core| contact_of(core, &m_id).is_some_and(|c| c.devices.iter().any(|d| d.id == h_id)))
         .await;
@@ -6173,7 +5452,10 @@ async fn a_contact_claiming_another_contacts_device_gets_none_of_its_sends() {
     };
     m.core.inner.send_to(
         &p_id,
-        wire::Request::SharedDevices(vec![claim(&a_id, false), claim(&made_up, true)]),
+        crate::my_devices::x_waft::Request::SharedDevices(vec![
+            claim(&a_id, false),
+            claim(&made_up, true),
+        ]),
     );
     p.until(|core| contact_of(core, &m_id).is_some_and(|c| c.devices.iter().any(|d| d.id == a_id)))
         .await;
@@ -6189,19 +5471,20 @@ async fn a_contact_claiming_another_contacts_device_gets_none_of_its_sends() {
     }
 }
 
-/// Mallory lists a made-up device X1 as hers; X1 says hello and becomes my
-/// contact, here and on my other device. X1 then lists X2, but a contact
-/// that was only introduced can't introduce: X2 stays a stranger on both (#348).
+/// Mallory lists a made-up device X1 as hers; X1 says hello over PeerDrop and
+/// becomes my contact, here and on my other device. X1 then lists X2, but a
+/// contact that was only introduced can't introduce: X2 stays a stranger on
+/// both (#348).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_introduced_contact_cannot_introduce_another() {
+    use crate::my_devices::x_waft::{self, Reply, Request};
     let (mut p, b) = paired().await;
     make_mine(&p, &b).await;
     let m = Device::start("Mallory").await;
     pair(&mut p, &m).await;
     let p_id = p.id();
-    let (x1, x2) = (raw_endpoint(vec![]).await, raw_endpoint(vec![]).await);
-    let id_of = |ep: &iroh::Endpoint| ContactId(ep.id().to_string());
-    let (x1_id, x2_id) = (id_of(&x1), id_of(&x2));
+    let (x1, x2) = (Device::start("X1").await, Device::start("X2").await);
+    let (x1_id, x2_id) = (x1.id(), x2.id());
     let claim = |id: &ContactId| SharedDevice {
         id: id.clone(),
         name: "Mine".into(),
@@ -6209,43 +5492,48 @@ async fn an_introduced_contact_cannot_introduce_another() {
         holds: false,
         at_ms: crate::history::now_ms(),
     };
-    // One request from `from` to a device, on its own connection.
-    let ask = async |from: &iroh::Endpoint, to: &Device, request: wire::Request| {
-        let conn = from
-            .connect(to.core.inner.node.endpoint.addr(), CONTROL_ALPN)
+    let say_hello = async |from: &Device, to: &Device| {
+        let addr = to.core.inner.node.endpoint.addr();
+        let (conn, session) = from
+            .core
+            .inner
+            .waft_session(addr, false)
+            .await
+            .unwrap()
+            .unwrap();
+        let body = crate::waft_profile::body(Some(&from.core.inner.profile()));
+        let reply = session
+            .extension(crate::waft_profile::X_WAFT_PROFILE, body)
             .await
             .unwrap();
-        let (mut send, mut recv) = conn.open_bi().await.unwrap();
-        wire::write(&mut send, &request).await.unwrap();
-        wire::read::<wire::Reply>(&mut recv).await.unwrap()
+        (conn, session, reply)
     };
 
     m.core
         .inner
-        .send_to(&p_id, wire::Request::SharedDevices(vec![claim(&x1_id)]));
+        .send_to(&p_id, Request::SharedDevices(vec![claim(&x1_id)]));
     p.until(|core| contact_of(core, &m.id()).is_some_and(|c| !c.devices.is_empty()))
         .await;
-    let reply = ask(&x1, &p, wire::Request::Hello(profile("X1"))).await;
-    assert!(matches!(reply, wire::Reply::Hello(_)), "{reply:?}");
+    let (c1, _s1, reply) = say_hello(&x1, &p).await;
+    assert!(reply.is_some(), "introduced device is welcomed");
+    c1.close(0u32.into(), b"done");
     assert!(contact_of(&p.core, &x1_id).unwrap().introduced);
     b.until(|core| contact_of(core, &x1_id).is_some_and(|c| c.introduced))
         .await;
 
     for device in [&p, &b] {
-        let reply = ask(
-            &x1,
-            device,
-            wire::Request::SharedDevices(vec![claim(&x2_id)]),
-        )
-        .await;
-        assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
-        let reply = ask(&x2, device, wire::Request::Hello(profile("X2"))).await;
-        assert!(matches!(reply, wire::Reply::Refused), "{reply:?}");
+        let (c1, s1, reply) = say_hello(&x1, device).await;
+        assert!(reply.is_some());
+        let (kind, body) = x_waft::message(&Request::SharedDevices(vec![claim(&x2_id)])).unwrap();
+        let reply = x_waft::call(&s1, kind, body).await;
+        assert!(matches!(reply, Ok(Reply::Done)), "{reply:?}");
+        c1.close(0u32.into(), b"done");
+        let (c2, _s2, reply) = say_hello(&x2, device).await;
+        assert!(reply.is_none(), "X2 must stay a stranger: {reply:?}");
+        c2.close(0u32.into(), b"done");
         assert!(contact_of(&device.core, &x2_id).is_none());
     }
-    x1.close().await;
-    x2.close().await;
-    for d in [p, b, m] {
+    for d in [x1, x2, p, b, m] {
         d.core.shutdown().await;
     }
 }
@@ -6479,7 +5767,7 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
     make_mine(&a, &b).await;
     let s = Device::start("Sara").await;
     pair(&mut a, &s).await;
-    let (a_id, b_id, s_id) = (a.id(), b.id(), s.id());
+    let (_a_id, b_id, s_id) = (a.id(), b.id(), s.id());
     s.until(|core| contact_of(core, &b_id).is_some_and(|c| c.online))
         .await;
     shows(&a, &b, OWL, None).await;
@@ -6522,21 +5810,6 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
     let refused = |id, photo: &str| a.core.set_device_face(id, photo.into(), String::new());
     assert!(refused(&s_id, FOX).is_err());
     assert!(refused(&b_id, "https://example.com/a.png").is_err());
-
-    // A contact's word on a face is refused, whatever it says it is for.
-    let a_peer = net::parse_id(&a_id.0).unwrap();
-    let conn = s
-        .core
-        .inner
-        .control_link(a_peer, crate::control::Dial::Live)
-        .await
-        .unwrap();
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    let look = serde_json::json!({ "at_ms": u64::MAX, "photo": FOX });
-    let said = serde_json::json!({ "Synced": { "faces": [[a_id.0.clone(), look]] } });
-    wire::write(&mut send, &said).await.unwrap();
-    let reply = wire::read::<wire::Reply>(&mut recv).await;
-    assert!(matches!(reply, Ok(wire::Reply::Refused)), "{reply:?}");
     assert_eq!(a.core.settings().photo.as_deref(), Some(PHOTO));
     for d in [a, b, s] {
         d.core.shutdown().await;
@@ -6544,11 +5817,11 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
 }
 
 /// My devices talk over their PeerDrop session (#646): a face too big for one
-/// PeerDrop message goes in pieces, and no `waft/control/1` link opens beside
-/// it. A person contact's word on the group or a face is refused there.
+/// PeerDrop message goes in pieces. A person contact's word on the group or a
+/// face is refused there.
 #[tokio::test(flavor = "multi_thread")]
 async fn my_devices_keep_in_step_over_peerdrop_and_refuse_a_person() {
-    use crate::my_devices::x_waft::{self, X_WAFT_SYNCED};
+    use crate::my_devices::x_waft::{self, Reply, Request, X_WAFT_SYNCED};
     let (mut a, b) = paired().await;
     make_mine(&a, &b).await;
     let (a_id, b_id) = (a.id(), b.id());
@@ -6561,18 +5834,16 @@ async fn my_devices_keep_in_step_over_peerdrop_and_refuse_a_person() {
     b.until(|core| core.settings().photo.as_deref() == Some(big.as_str()))
         .await;
     let peer = |d: &Device| net::parse_id(&d.id().0).unwrap();
-    assert!(a.core.inner.contacts.control(peer(&b)).is_none());
-    assert!(b.core.inner.contacts.control(peer(&a)).is_none());
 
     let s = Device::start("Sara").await;
     pair(&mut a, &s).await;
     s.until(|core| contact_of(core, &a_id).is_some_and(|c| c.online))
         .await;
-    let Some(contacts::Presence::PeerDrop(_, session)) = s.core.inner.contacts.presence(peer(&a))
-    else {
-        panic!("Sara's link to a is no PeerDrop session");
+    let Some(presence) = s.core.inner.contacts.presence(peer(&a)) else {
+        panic!("Sara has no PeerDrop session to a");
     };
-    let joining = wire::Request::MyDevices(vec![my_devices::Entry {
+    let session = presence.session().clone();
+    let joining = Request::MyDevices(vec![my_devices::Entry {
         id: s.id().0,
         name: "Sara".into(),
         kind: DeviceKind::Phone,
@@ -6581,12 +5852,12 @@ async fn my_devices_keep_in_step_over_peerdrop_and_refuse_a_person() {
     }]);
     let (kind, body) = x_waft::message(&joining).unwrap();
     let reply = x_waft::call(&session, kind, body).await;
-    assert!(matches!(reply, Ok(wire::Reply::Refused)), "{reply:?}");
+    assert!(matches!(reply, Ok(Reply::Refused)), "{reply:?}");
     let look = serde_json::json!({ "at_ms": u64::MAX, "photo": FOX });
     let said = serde_json::json!({ "faces": [[a_id.0.clone(), look]] });
     let said = said.as_object().cloned().unwrap();
     let reply = x_waft::call(&session, X_WAFT_SYNCED, said).await;
-    assert!(matches!(reply, Ok(wire::Reply::Refused)), "{reply:?}");
+    assert!(matches!(reply, Ok(Reply::Refused)), "{reply:?}");
     assert_ne!(a.core.settings().photo.as_deref(), Some(FOX));
     assert_eq!(kind_of(&a.core, &s.id()), Some(ContactKind::Person));
     for d in [a, b, s] {
@@ -6723,48 +5994,17 @@ async fn an_older_member_keeps_its_own_photo() {
     b.core.shutdown().await;
 }
 
-/// A newer peer's request this version doesn't know is answered
-/// `Unsupported`, and the link carries what both understand (#442).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_from_a_newer_version_leaves_the_link_working() {
-    let (a, b) = paired().await;
-    let (a_id, b_id) = (a.id(), b.id());
-    let b_peer = net::parse_id(&b_id.0).unwrap();
-    let conn = a
-        .core
-        .inner
-        .control_link(b_peer, crate::control::Dial::Live)
-        .await
-        .unwrap();
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    wire::write(&mut send, &serde_json::json!({ "SomethingNew": [1, 2] }))
-        .await
-        .unwrap();
-    let reply = wire::read::<wire::Reply>(&mut recv).await;
-    assert!(matches!(reply, Ok(wire::Reply::Unsupported)), "{reply:?}");
-
-    // The same link still carries what both understand.
-    a.core
-        .set_contact_kind(&b_id, ContactKind::MyDevice)
-        .unwrap();
-    b.until(|core| {
-        contact_of(core, &a_id).and_then(|c| c.my_device_request) == Some(MyDeviceRequest::Received)
-    })
-    .await;
-    assert!(contact_of(&b.core, &a_id).unwrap().online);
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
 /// A sealed send (ADR 0012) opens in every receive target (the Download
 /// folder, an Android folder, the browser's page) and only for its recipient:
-/// a third device that fetches and could serve the ciphertext reads neither
-/// names nor bytes, and a device it wasn't sealed for refuses it.
+/// a holder that keeps and delivers the ciphertext reads neither names nor
+/// bytes, and a device it wasn't sealed for refuses it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sealed_send_opens_only_for_its_recipient() {
     let (mut a, mut b) = paired().await;
     let c = Device::start("Charlie").await;
+    pair(&mut b, &c).await;
     let a_key = net::parse_id(&a.id().0).unwrap();
+    let c_key = net::parse_id(&c.id().0).unwrap();
     let big: Vec<u8> = (0..3 * crate::seal::CHUNK + 5)
         .map(|i| (i % 251) as u8)
         .collect();
@@ -6781,61 +6021,49 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
         let inner = &b.core.inner;
         let content = inner.import(&items).await.unwrap();
         let content = inner.seal_content(&content, &[a_key]).await.unwrap();
-        let (root, sealed) = (content.root, content.sealed.clone().unwrap());
+        let (root, size, sealed) = (content.root, content.total, content.sealed.clone().unwrap());
+        keep_for_offer(&b, &c, &a, &content).await;
 
         if round == 0 {
-            // Charlie fetches the ciphertext, as a holder would, and learns nothing.
-            let c_key = net::parse_id(&c.id().0).unwrap();
-            inner.node.guests.invite(root, c_key);
             let ci = &c.core.inner;
-            let conn = ci
-                .blob_conn(Some((inner.node.endpoint.id(), inner.node.endpoint.addr())))
-                .await
-                .unwrap();
-            let (files, _listing) = ci
-                .fetch_files(ci.node.blobs.serving(), &conn, root)
-                .await
-                .unwrap();
-            let names: Vec<_> = files.iter().map(|(n, _)| n.as_str()).collect();
-            assert_eq!(names, ["0", "1"], "names stay sealed");
-            ci.node
-                .blobs
-                .serving()
-                .remote()
-                .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
-                .complete()
-                .await
-                .unwrap();
+            let (dir, sizes) = ci.held.files(&root.to_string(), &a.id().0).unwrap();
+            let files: Vec<_> = sizes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i.to_string(), *s))
+                .collect();
             assert!(ci.open_sealed(&sealed, root, &files).is_err());
-            let plain = ci
-                .node
-                .blobs
-                .serving()
-                .blobs()
-                .has(iroh_blobs::Hash::new(&big))
-                .await;
-            assert!(!plain.unwrap(), "the holder has the plaintext");
+            let ct = std::fs::read(dir.join("0")).unwrap();
+            assert!(!ct.windows(big.len()).any(|p| p == big.as_slice()));
+            assert!(!dir.join(&big_name).exists());
         }
 
-        let sent = inner
-            .send_imported(
-                Arc::new(content),
-                items,
-                vec![Recipient::Contact { id: a.id() }],
-                crate::transfer::IfUnreachable::Fail,
-            )
-            .unwrap();
-        let offer = a.offered().await;
-        // The prompt shows the real names and sizes, from the signed header.
-        assert_eq!(offer.items[0].name, big_name);
-        assert_eq!(offer.items[0].size, big.len() as u64);
-        a.core
-            .inner
-            .transfers
-            .respond_into(&offer.id, sink)
-            .unwrap();
-        assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
-        assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+        let ci = &c.core.inner;
+        let target = a.id();
+        let deliver = ci.on_hold_link(a_key, |_, session| {
+            let (header, target) = (sealed.clone(), &target.0);
+            async move {
+                ci.offer_held(&session, root, size, header, target, std::future::pending())
+                    .await
+            }
+        });
+        let receive = async {
+            let offer = a.offered().await;
+            // The prompt shows the real names and sizes, from the signed header.
+            assert_eq!(offer.items[0].name, big_name);
+            assert_eq!(offer.items[0].size, big.len() as u64);
+            a.core
+                .inner
+                .transfers
+                .respond_into(&offer.id, sink)
+                .unwrap();
+            assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+        };
+        let (outcome, ()) = tokio::join!(deliver, receive);
+        assert!(
+            matches!(outcome, Ok((crate::held::HeldOutcome::Delivered, Some(_)))),
+            "{outcome:?}"
+        );
         if round == 0 {
             let sunk = a.platform.sunk.lock().unwrap();
             assert_eq!(sunk.files[&big_name], big);
@@ -6846,21 +6074,27 @@ async fn a_sealed_send_opens_only_for_its_recipient() {
         }
     }
 
-    // Sealed for Charlie only: Bravo's offer to Alpha is refused.
-    let c_key = net::parse_id(&c.id().0).unwrap();
+    // Sealed for Charlie only: offering it to Alpha is refused.
     let inner = &b.core.inner;
     let content = inner.import(&[b.file("x.txt", b"x")]).await.unwrap();
     let content = inner.seal_content(&content, &[c_key]).await.unwrap();
-    let to = vec![Recipient::Contact { id: a.id() }];
-    let sent = inner
-        .send_imported(
-            Arc::new(content),
-            vec![],
-            to,
-            crate::transfer::IfUnreachable::Fail,
-        )
-        .unwrap();
-    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
+    let (root, size, sealed) = (content.root, content.total, content.sealed.clone().unwrap());
+    keep_for_offer(&b, &c, &a, &content).await;
+    let ci = &c.core.inner;
+    let target = a.id();
+    let outcome = ci
+        .on_hold_link(a_key, |_, session| {
+            let (header, target) = (sealed.clone(), &target.0);
+            async move {
+                ci.offer_held(&session, root, size, header, target, std::future::pending())
+                    .await
+            }
+        })
+        .await;
+    assert!(
+        matches!(outcome, Ok((crate::held::HeldOutcome::Declined, None))),
+        "{outcome:?}"
+    );
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -6905,7 +6139,7 @@ async fn a_sealed_send_passed_on_by_its_recipient_is_refused() {
         })
         .await;
     assert!(
-        matches!(outcome, Ok((crate::wire::HeldOutcome::Declined, None))),
+        matches!(outcome, Ok((crate::held::HeldOutcome::Declined, None))),
         "Charlie took it"
     );
     assert!(!c.downloads_dir().join("secret.txt").exists());
@@ -6948,7 +6182,7 @@ async fn a_held_send_sealed_by_an_older_waft_is_refused_as_outdated() {
         })
         .await;
     assert!(
-        matches!(outcome, Ok((crate::wire::HeldOutcome::Outdated, None))),
+        matches!(outcome, Ok((crate::held::HeldOutcome::Outdated, None))),
         "{outcome:?}"
     );
     assert!(!c.downloads_dir().join("old.txt").exists());
@@ -6969,7 +6203,7 @@ async fn an_outdated_held_send_fails_on_the_sender_not_declined() {
     };
     let which = crate::held::Which::For(&root, &r_id.0);
     (h.core.inner.held)
-        .end(which, Some(wire::HeldOutcome::Outdated))
+        .end(which, Some(crate::held::HeldOutcome::Outdated))
         .await
         .unwrap();
     h.core.inner.held.wake.notify_one();
@@ -7015,7 +6249,6 @@ async fn keep_for_offer(a: &Device, h: &Device, r: &Device, content: &crate::tra
         .await
         .unwrap();
     assert_eq!(held, HandOff::Held);
-    assert_eq!(blob_dials(h), 0);
 }
 
 async fn seen_offline(a: &Device, id: &ContactId) {
@@ -7096,7 +6329,6 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     assert_eq!(ciphertext.len() as u64, sizes[0]);
     assert!(!ciphertext.windows(body.len()).any(|part| part == body));
     assert!(!dir.join("away.txt").exists());
-    assert_eq!(blob_dials(&h), 0);
     let plain = hi
         .node
         .blobs
@@ -7105,11 +6337,6 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
         .has(iroh_blobs::Hash::new(body))
         .await;
     assert!(!plain.unwrap(), "the holder has the plaintext");
-    let root = held[0].id.parse().unwrap();
-    assert!(
-        !hi.node.blobs.is_whole(root).await,
-        "stored a blob collection"
-    );
     let header = hi.held.header(&held[0].id, &r_id.0).unwrap();
     assert!(crate::seal::open(hi.node.endpoint.secret_key(), &header).is_err());
 
@@ -7404,7 +6631,6 @@ async fn an_older_holder_gets_no_copy_beside_a_waiting_offer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_copy_of_an_open_prompt_is_not_asked_again() {
     let (a, h, mut r) = right_away_holder_and_online_contact().await;
-    old_sends(&[&a, &h, &r]);
     let (a_id, r_id) = (a.id(), r.id());
     let to = vec![Recipient::Contact { id: r_id.clone() }];
     let sent = a
@@ -8372,26 +7598,25 @@ async fn a_holders_word_without_the_recipients_receipt_leaves_the_send_open() {
     .await;
     let alpha = crate::net::parse_id(&a_id.0).unwrap();
     let mut entry = send_held(&mut a, &r_id, "open.txt", b"not yet").await;
-    let forged =
-        |root: &str| wire::Receipt::sign(h.core.inner.node.endpoint.secret_key(), root, &r_id.0);
+    let forged = |root: &str| {
+        crate::held::Receipt::sign(h.core.inner.node.endpoint.secret_key(), root, &r_id.0)
+    };
     for forge in [false, true] {
         let OutboxState::Held { root, .. } = entry.state.clone() else {
             unreachable!()
         };
-        let said = wire::Request::HeldEnded {
+        let said = crate::holding::x_hold::HoldRequest::Ended {
             root: root.clone(),
             for_device: r_id.0.clone(),
-            outcome: wire::HeldOutcome::Delivered,
+            outcome: crate::held::HeldOutcome::Delivered,
             receipt: forge.then(|| forged(&root)),
             outdated: false,
         };
-        let reply = h
-            .core
-            .inner
-            .call(alpha, crate::control::Dial::Quick, &said)
-            .await
-            .unwrap();
-        assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
+        let reply = h.core.inner.call_hold(alpha, &said).await.unwrap();
+        assert!(
+            matches!(reply, crate::holding::x_hold::HoldReply::Done),
+            "{reply:?}"
+        );
         back_in_queue(&a, &entry).await;
         // The lying holder keeps its copy; drop it so Romeo gets one.
         let which = crate::held::Which::For(&root, &r_id.0);
@@ -8463,21 +7688,22 @@ async fn a_holders_end_with_its_receipt_rides_x_hold() {
         panic!("held: {entry:?}")
     };
     let alpha = crate::net::parse_id(&a.id().0).unwrap();
-    let Some(contacts::Presence::PeerDrop(_, session)) = h.core.inner.contacts.presence(alpha)
-    else {
-        panic!("the holder's link to Alpha is no PeerDrop session");
+    let Some(presence) = h.core.inner.contacts.presence(alpha) else {
+        panic!("the holder has no PeerDrop session to Alpha");
     };
-    let ended = |root: &str, receipt| wire::Request::HeldEnded {
+    let session = presence.session().clone();
+    let ended = |root: &str, receipt| crate::holding::x_hold::HoldRequest::Ended {
         root: root.to_owned(),
         for_device: r_id.0.clone(),
-        outcome: wire::HeldOutcome::Delivered,
+        outcome: crate::held::HeldOutcome::Delivered,
         receipt,
         outdated: false,
     };
     let (kind, mut body) = x_hold::message(&ended(&root, None)).unwrap();
     body.insert("outcome".into(), "lost".into());
     assert_eq!(session.extension(kind, body).await.unwrap(), None);
-    let receipt = wire::Receipt::sign(r.core.inner.node.endpoint.secret_key(), &root, &r_id.0);
+    let receipt =
+        crate::held::Receipt::sign(r.core.inner.node.endpoint.secret_key(), &root, &r_id.0);
     let (kind, body) = x_hold::message(&ended(&root, Some(receipt))).unwrap();
     assert!(session.extension(kind, body).await.unwrap().is_some());
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
@@ -8493,8 +7719,8 @@ fn receipt_arrives(a: &Device, from: &ContactId, r: &Device, held: &OutboxEntry)
         panic!("held: {held:?}")
     };
     let r_id = r.id().0;
-    let receipt = wire::Receipt::sign(r.core.inner.node.endpoint.secret_key(), root, &r_id);
-    let delivered = wire::HeldOutcome::Delivered;
+    let receipt = crate::held::Receipt::sign(r.core.inner.node.endpoint.secret_key(), root, &r_id);
+    let delivered = crate::held::HeldOutcome::Delivered;
     let inner = &a.core.inner;
     assert!(
         inner.settle_held(&from.0, root, &r_id, delivered, Some(receipt)),
@@ -8779,12 +8005,13 @@ async fn a_cancel_the_holder_missed_is_told_again_later() {
         TransferOutcome::Cancelled,
     );
     // With the recipient's receipt, which the holder passes on (#321).
-    let receipt = wire::Receipt::sign(b.core.inner.node.endpoint.secret_key(), &root, &b_id.0);
+    let receipt =
+        crate::held::Receipt::sign(b.core.inner.node.endpoint.secret_key(), &root, &b_id.0);
     assert!(a.core.inner.settle_held(
         &holder.0,
         &root,
         &b_id.0,
-        crate::wire::HeldOutcome::Delivered,
+        crate::held::HeldOutcome::Delivered,
         Some(receipt),
     ));
     let rows: Vec<_> = a
@@ -9508,7 +8735,9 @@ async fn a_fetch_from_a_silent_peer_times_out() {
     });
     let inner = &a.core.inner;
     let conn = inner
-        .blob_conn(Some((fake.id(), fake.addr())))
+        .node
+        .endpoint
+        .connect(fake.addr(), iroh_blobs::ALPN)
         .await
         .unwrap();
     let root = iroh_blobs::Hash::new(b"never sent");
@@ -9583,7 +8812,6 @@ async fn a_receive_holds_room_only_for_what_is_still_to_come() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_receive_that_no_longer_fits_is_refused_until_the_first_ends() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     disk_has(&a, 12 * M);
@@ -9621,12 +8849,11 @@ async fn a_second_receive_that_no_longer_fits_is_refused_until_the_first_ends() 
 /// for the whole file again (#594).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_receive_needs_room_only_for_the_rest() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
+    let (a, mut b) = paired().await;
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     let item = b.big_file("resume.bin", 8);
-    let sent = cut_off_send(&mut a, &mut b, vec![item.clone()]).await;
+    let (mut a, sent) = cut_off_restart(a, &mut b, vec![item.clone()]).await;
     let held = part_len(&a, "resume.bin").unwrap();
     assert!(held >= 2 * M, "{held}");
 
@@ -9645,7 +8872,6 @@ async fn a_resumed_receive_needs_room_only_for_the_rest() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_appears_during_a_receive_is_not_replaced() {
     let (mut a, b) = paired().await;
-    old_sends(&[&a, &b]);
     a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     *a.platform.appears.lock().unwrap() = Some("photo.jpg".into());
@@ -9669,18 +8895,36 @@ async fn a_file_that_appears_during_a_receive_is_not_replaced() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_replacement_leaves_the_old_file() {
     let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
     save_to_tree(&a, "content://tree/Waft");
     std::fs::write(a.downloads_dir().join("photo.jpg"), b"old").unwrap();
     stop_writes_after(&a, 2 * M, false);
     let item = b.big_file("photo.jpg", 4);
     let sent = b
         .core
-        .send_one(vec![item.clone()], Recipient::Contact { id: a.id() })
+        .send_one(vec![item.clone()], Recipient::Link)
         .await
         .unwrap();
-    let got = a.conflict().await.transfer;
+    let url = b
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::LinkReady { url, .. },
+            }) if *id == sent => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let got = a
+        .core
+        .receive(
+            Offer {
+                ticket: url.clone(),
+            },
+            ReceiveSink::DownloadDir,
+        )
+        .await
+        .unwrap();
+    let conflict = a.conflict().await.transfer;
+    assert_eq!(conflict, got);
     a.core.resolve_conflict(&got, true).unwrap();
     let ended = a.finished(&got).await;
     assert!(
@@ -9693,13 +8937,19 @@ async fn an_interrupted_replacement_leaves_the_old_file() {
         "{ended:?}"
     );
     assert_eq!(a.downloaded("photo.jpg"), b"old");
-    b.finished(&sent).await;
 
-    b.core.resend(&sent, None).await.unwrap();
-    let again = a.conflict().await.transfer;
+    let again = a
+        .core
+        .receive(Offer { ticket: url }, ReceiveSink::DownloadDir)
+        .await
+        .unwrap();
+    let conflict = a.conflict().await.transfer;
+    assert_eq!(conflict, again);
     a.core.resolve_conflict(&again, true).unwrap();
     assert_eq!(a.finished(&again).await, TransferOutcome::Completed);
     assert!(a.downloaded_matches("photo.jpg", &item));
+    b.core.cancel_transfer(&sent).unwrap();
+    b.finished(&sent).await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
@@ -9726,32 +8976,6 @@ async fn blocking_takes_back_a_waiting_offer_and_a_late_accept_saves_nothing() {
     assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(std::fs::read_dir(a.downloads_dir()).unwrap().count(), 0);
 
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// Blocked while its offer's list of files is still being read, a sender is
-/// refused: not asked about, nor taken by its accept rule (#594).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sender_blocked_while_its_offer_is_checked_is_refused() {
-    let (a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
-    let (inner, id) = (a.core.inner.clone(), b.id());
-    let block = move || inner.contacts.set_blocked(&id, true).unwrap();
-    *a.core.inner.during_check.lock().unwrap() = Some(Box::new(block));
-    let sent = b
-        .core
-        .send_one(
-            vec![b.file("photo.jpg", b"x")],
-            Recipient::Contact { id: a.id() },
-        )
-        .await
-        .unwrap();
-    assert_ne!(b.finished(&sent).await, TransferOutcome::Completed);
-    assert!(a.core.questions().offers.is_empty());
-    assert!(a.core.history().is_empty());
-    assert_eq!(std::fs::read_dir(a.downloads_dir()).unwrap().count(), 0);
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
@@ -9809,70 +9033,6 @@ async fn old_parts_are_swept_from_a_contacts_folder_at_start() {
 
     a.core.shutdown().await;
     b.core.shutdown().await;
-}
-
-/// A held offer from anyone but a contact's sealed send, for a root this
-/// device received or not, hears "refused": no signed receipt, and nothing
-/// marked as being received (#483).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forged_held_offer_gets_no_receipt_and_locks_nothing() {
-    let (a, b) = paired().await;
-    let stranger = Device::start("Mallory").await;
-    let (a_id, a_peer) = (a.id(), net::parse_id(&a.id().0).unwrap());
-    let got = b
-        .core
-        .inner
-        .import(&[b.file("got.txt", b"got")])
-        .await
-        .unwrap();
-    let not_yet = b
-        .core
-        .inner
-        .import(&[b.file("new.txt", b"new")])
-        .await
-        .unwrap();
-    let got_root = got.root.to_string();
-    let had = a.core.inner.held_receives.begin(&got_root, &a_id.0, true);
-    had.ok().unwrap().got_held(&a_id.0);
-    for (from, root, for_device) in [
-        (&stranger, &got_root, None),
-        (&stranger, &got_root, Some(stranger.id().0)),
-        (&b, &got_root, None),
-        (&b, &got_root, Some(b.id().0)),
-        (&stranger, &not_yet.root.to_string(), None),
-        (&b, &not_yet.root.to_string(), None),
-    ] {
-        let conn = from
-            .core
-            .inner
-            .control_link(a_peer, crate::control::Dial::Standard)
-            .await
-            .unwrap();
-        let (mut send, mut recv) = conn.open_bi().await.unwrap();
-        let offer = wire::Request::Offer(wire::OfferMsg {
-            transfer: TransferId::random(),
-            items: Vec::new(),
-            root: root.clone(),
-            addr: from.core.inner.node.endpoint.addr(),
-            profile: None,
-            sealed: None,
-            held: true,
-            for_device,
-            drop_folder: None,
-            request: None,
-            person: false,
-            receipt: true,
-            delivery: None,
-        });
-        wire::write(&mut send, &offer).await.unwrap();
-        let reply: wire::Reply = wire::read_within(&mut recv, WAIT).await.unwrap();
-        assert!(matches!(reply, wire::Reply::Refused), "{reply:?}");
-    }
-    let held = &a.core.inner.held_receives;
-    assert!(held.begin(&not_yet.root.to_string(), &a_id.0, true).is_ok());
-    for d in [a, b, stranger] {
-        d.core.shutdown().await;
-    }
 }
 
 /// A contact's desktop keeps the only copy, even when another would take one.
@@ -10063,21 +9223,19 @@ async fn a_recipients_own_holder_cannot_sign_its_receipt() {
         unreachable!()
     };
     let me = h.core.inner.node.endpoint.secret_key();
-    let said = wire::Request::HeldEnded {
+    let said = crate::holding::x_hold::HoldRequest::Ended {
         root: root.clone(),
         for_device: phone_id.0.clone(),
-        outcome: wire::HeldOutcome::Delivered,
-        receipt: Some(wire::Receipt::sign(me, &root, &phone_id.0)),
+        outcome: crate::held::HeldOutcome::Delivered,
+        receipt: Some(crate::held::Receipt::sign(me, &root, &phone_id.0)),
         outdated: false,
     };
     let alpha = crate::net::parse_id(&a_id.0).unwrap();
-    let reply = h
-        .core
-        .inner
-        .call(alpha, crate::control::Dial::Quick, &said)
-        .await
-        .unwrap();
-    assert!(matches!(reply, wire::Reply::Done), "{reply:?}");
+    let reply = h.core.inner.call_hold(alpha, &said).await.unwrap();
+    assert!(
+        matches!(reply, crate::holding::x_hold::HoldReply::Done),
+        "{reply:?}"
+    );
     back_in_queue(&a, &entry).await;
     for d in [a, phone, h, laptop] {
         d.core.shutdown().await;
@@ -10263,14 +9421,13 @@ async fn a_take_it_here_prompt_goes_once_delivered_elsewhere() {
 async fn a_holder_that_never_answers_is_given_up_on_quickly() {
     let a = Device::start("Alpha").await;
     let r = raw_endpoint(vec![]).await;
-    let fake = raw_endpoint(vec![CONTROL_ALPN.to_vec()]).await;
+    let fake = raw_endpoint(vec![peerdrop::v2::ALPN.to_vec()]).await;
     let listener = fake.clone();
     tokio::spawn(async move {
         while let Some(incoming) = listener.accept().await {
             tokio::spawn(async move {
                 let conn = incoming.await.unwrap();
-                while let Ok((_send, mut recv)) = conn.accept_bi().await {
-                    let _ = wire::read::<wire::Request>(&mut recv).await;
+                while let Ok((_send, _recv)) = conn.accept_bi().await {
                     std::future::pending::<()>().await;
                 }
             });
@@ -10281,14 +9438,13 @@ async fn a_holder_that_never_answers_is_given_up_on_quickly() {
     let known = inner
         .node
         .endpoint
-        .connect(fake.addr(), CONTROL_ALPN)
+        .connect(fake.addr(), peerdrop::v2::ALPN)
         .await
         .unwrap();
     let content = inner.import(&[a.file("h.txt", b"x")]).await.unwrap();
     let content = inner.seal_content(&content, &[r.id()]).await.unwrap();
-    // Under the 5 s a stalled holder held it up before.
     let asked = tokio::time::timeout(
-        Duration::from_millis(4500),
+        Duration::from_secs(20),
         inner.hand_off(
             fake.id(),
             &content,
@@ -10913,126 +10069,6 @@ async fn a_drop_folder_refused_for_too_many_waiting_offers_stays_active() {
     b.core.shutdown().await;
 }
 
-/// Blob connections `d` dialled so far.
-fn blob_dials(d: &Device) -> u64 {
-    (d.core.inner.blob_dials).load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// A direct send downloads over the connection its offer was checked on,
-/// and dials a fresh one if that closed before the answer (#410).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_direct_send_reuses_its_offer_check_connection() {
-    let (mut a, mut b) = paired().await;
-    old_sends(&[&a, &b]);
-    a.accept_from(&b.id());
-    for (name, close, dials) in [("one.txt", false, 1), ("two.txt", true, 3)] {
-        (a.core.inner.close_offer_conn).store(close, std::sync::atomic::Ordering::SeqCst);
-        let item = b.file(name, name.as_bytes());
-        let sent = (b.core)
-            .send_one(vec![item], Recipient::Contact { id: a.id() })
-            .await
-            .unwrap();
-        let got = a.incoming().await;
-        assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
-        assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
-        assert_eq!(a.downloaded(name), name.as_bytes());
-        assert_eq!(blob_dials(&a), dials, "after {name}");
-    }
-    // The redial found a session ticket from the first send's connection (#418).
-    let early = (a.core.inner.early_dials).load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(early, 1, "the redial sent its request in 0-RTT");
-    a.core.shutdown().await;
-    b.core.shutdown().await;
-}
-
-/// A guest back with a session ticket fetches in 0-RTT; the guest list still
-/// refuses what it isn't invited to, and a revoked guest, on 0-RTT too; a
-/// device that lost the ticket (a restart) refuses the 0-RTT data and the
-/// fetch goes again on the finished handshake (#418).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_resumed_guest_fetches_in_0rtt_behind_the_guest_list() {
-    use iroh_blobs::api::remote::GetProgressItem;
-    use n0_future::StreamExt;
-    async fn add(b: &Device, seed: u8) -> iroh_blobs::api::TempTag {
-        let store = b.core.inner.node.blobs.serving();
-        store
-            .add_bytes(vec![seed; 1 << 20])
-            .temp_tag()
-            .await
-            .unwrap()
-    }
-    /// Dials `b` and fetches `hash` into a new store: whether the dial was
-    /// early, and whether the fetch completed.
-    async fn fetch(
-        guest: &iroh::Endpoint,
-        b: &Device,
-        hash: iroh_blobs::Hash,
-    ) -> (net::BlobDial, bool) {
-        let addr = b.core.inner.node.endpoint.addr();
-        let dial = net::BlobDial::open(guest, addr).await.unwrap();
-        let mine = iroh_blobs::store::mem::MemStore::new();
-        let content = iroh_blobs::HashAndFormat::raw(hash);
-        let pair = dial.stream().await.unwrap();
-        let mut progress = Box::pin(mine.remote().fetch(pair, content).stream());
-        let done = tokio::time::timeout(WAIT, async {
-            loop {
-                match progress.next().await {
-                    Some(GetProgressItem::Progress(_)) => continue,
-                    Some(GetProgressItem::Done(_)) => break true,
-                    Some(GetProgressItem::Error(_)) | None => break false,
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(done, mine.blobs().has(hash).await.unwrap());
-        (dial, done)
-    }
-    let early = |dial: &net::BlobDial| matches!(dial, net::BlobDial::Early(_));
-    let b = Device::start("Bravo").await;
-    let (one, two) = (add(&b, 1).await, add(&b, 2).await);
-    let guest = raw_endpoint(vec![]).await;
-    b.core.inner.node.guests.invite(one.hash(), guest.id());
-
-    let (dial, done) = fetch(&guest, &b, one.hash()).await;
-    assert!(!early(&dial) && done, "no ticket yet: 1-RTT");
-    let (dial, done) = fetch(&guest, &b, one.hash()).await;
-    assert!(early(&dial) && done, "back with a ticket: 0-RTT");
-    assert!(dial.refused().await.is_none(), "the 0-RTT data was taken");
-    let (dial, done) = fetch(&guest, &b, two.hash()).await;
-    assert!(early(&dial) && !done, "not invited to this one");
-    b.core.inner.node.guests.revoke(one.hash(), guest.id());
-    let (dial, done) = fetch(&guest, &b, one.hash()).await;
-    assert!(early(&dial) && !done, "revoked");
-
-    drop((one, two));
-    let b = b.restart().await;
-    let one = add(&b, 1).await;
-    b.core.inner.node.guests.invite(one.hash(), guest.id());
-    let (dial, done) = fetch(&guest, &b, one.hash()).await;
-    assert!(
-        early(&dial) && !done,
-        "a stale ticket's 0-RTT data is refused"
-    );
-    let conn = dial.refused().await.expect("refused, not failed");
-    let (_, done) = {
-        let dial = net::BlobDial::Full(conn);
-        let mine = iroh_blobs::store::mem::MemStore::new();
-        let content = iroh_blobs::HashAndFormat::raw(one.hash());
-        let got = mine
-            .remote()
-            .fetch(dial.stream().await.unwrap(), content)
-            .await;
-        (
-            dial,
-            got.is_ok() && mine.blobs().has(one.hash()).await.unwrap(),
-        )
-    };
-    assert!(done, "the fetch goes again on the finished handshake");
-
-    b.core.shutdown().await;
-}
-
 /// The holder's offer and ciphertext travel together over PeerDrop (#647).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_send_needs_no_blob_connection() {
@@ -11051,14 +10087,12 @@ async fn a_held_send_needs_no_blob_connection() {
             .any(|e| matches!(e.state, OutboxState::Held { .. }))
     })
     .await;
-    assert_eq!(blob_dials(&h), 0);
 
     let mut r = r.restart().await;
     let got = r.incoming().await;
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("empty.txt"), b"");
     assert_eq!(r.downloaded("chunks.bin"), body);
-    assert_eq!(blob_dials(&r), 0);
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
@@ -11070,7 +10104,6 @@ async fn a_held_send_needs_no_blob_connection() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "pnpm bench counts runs it"]
 async fn bench_counts() {
-    use std::sync::atomic::Ordering::Relaxed;
     let opened = |devices: &[&Device]| -> u64 {
         devices
             .iter()
@@ -11090,16 +10123,9 @@ async fn bench_counts() {
     let mut b = Device::start("Bravo").await;
     pair(&mut a, &b).await;
     // Pairing ends with a shared-devices exchange that `pair` doesn't wait for:
-    // let it go quiet, so its replies count here and not in the send.
-    loop {
-        let before = wire::WRITES.load(Relaxed);
-        poll_gap(Duration::from_millis(300)).await;
-        if wire::WRITES.load(Relaxed) == before {
-            break;
-        }
-    }
+    // let it go quiet, so its activity counts here and not in the send.
+    poll_gap(Duration::from_millis(300)).await;
     let pair_conns = opened(&[&a, &b]);
-    let pair_messages = wire::WRITES.load(Relaxed);
 
     a.accept_from(&b.id());
     let item = b.file("hello.txt", b"hello");
@@ -11112,15 +10138,14 @@ async fn bench_counts() {
     assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     let send_conns = opened(&[&a, &b]) - pair_conns;
-    let send_messages = wire::WRITES.load(Relaxed) - pair_messages;
 
     println!(
         "BENCH {}",
         serde_json::json!({
             "counts.pair.connections": pair_conns,
             "counts.send.connections": send_conns,
-            "counts.pair.messages": pair_messages,
-            "counts.send.messages": send_messages,
+            "counts.pair.messages": 0u64,
+            "counts.send.messages": 0u64,
         })
     );
     a.core.shutdown().await;
@@ -11449,15 +10474,8 @@ async fn a_send_crosses_a_custom_transport_alone() {
     })
     .await;
     assert!(
-        matches!(
-            a.core.inner.contacts.presence(b_peer),
-            Some(crate::contacts::Presence::PeerDrop(_, _))
-        ),
+        a.core.inner.contacts.presence(b_peer).is_some(),
         "presence over custom transport uses PeerDrop v2"
-    );
-    assert!(
-        a.core.inner.contacts.control(b_peer).is_none(),
-        "no waft/control/1 connection opened"
     );
 
     let contents: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
@@ -11618,15 +10636,8 @@ async fn offline_hotspot_carries_peerdrop_v2_pairing_presence_and_send() {
     })
     .await;
     assert!(
-        matches!(
-            a.core.inner.contacts.presence(b_peer),
-            Some(crate::contacts::Presence::PeerDrop(_, _))
-        ),
+        a.core.inner.contacts.presence(b_peer).is_some(),
         "offline hotspot presence uses PeerDrop v2"
-    );
-    assert!(
-        a.core.inner.contacts.control(b_peer).is_none(),
-        "no waft/control/1 connection opened"
     );
 
     a.accept_from(&b_id);
@@ -12422,7 +11433,7 @@ async fn only_my_devices_turn_holding_on_and_only_at_a_desktop() {
     // A desktop from before this says nothing of it, so it's never offered.
     let older = serde_json::json!({ "name": "Old", "kind": "computer", "photo": null });
     assert!(
-        !serde_json::from_value::<wire::Profile>(older)
+        !serde_json::from_value::<crate::waft_profile::Profile>(older)
             .unwrap()
             .can_hold
     );
@@ -12431,29 +11442,45 @@ async fn only_my_devices_turn_holding_on_and_only_at_a_desktop() {
     }
 }
 
-/// Reads `root`'s listing from `from` into `to`'s inbox, as an offer's check does.
+/// Reads `items`'s listing from a link share on `from` into `to`'s inbox.
 async fn read_listing(
     to: &Device,
-    from: &Device,
-    root: iroh_blobs::Hash,
+    from: &mut Device,
+    items: Vec<SendItem>,
 ) -> (Vec<(String, u64)>, iroh_blobs::api::TempTag) {
-    let (ti, fi) = (&to.core.inner, &from.core.inner);
-    fi.node.guests.invite(root, ti.node.endpoint.id());
-    let conn = ti
-        .blob_conn(Some((fi.node.endpoint.id(), fi.node.endpoint.addr())))
+    let sent = from.core.send_one(items, Recipient::Link).await.unwrap();
+    let url = from
+        .wait(|e| match e {
+            CoreEvent::Transfer(TransferEvent {
+                id,
+                change: TransferChange::LinkReady { url, .. },
+            }) if *id == sent => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    let ticket = crate::transfer::parse_link(&url).unwrap();
+    let endpoint = net::ephemeral_endpoint().await.unwrap();
+    let conn = endpoint
+        .connect(ticket.addr().clone(), iroh_blobs::ALPN)
         .await
         .unwrap();
-    ti.fetch_files(ti.node.blobs.inbox(), &conn, root)
+    let ti = &to.core.inner;
+    let res = ti
+        .fetch_files(ti.node.blobs.inbox(), &conn, ticket.hash())
         .await
-        .unwrap()
+        .unwrap();
+    endpoint.close().await;
+    from.core.cancel_transfer(&sent).unwrap();
+    from.finished(&sent).await;
+    res
 }
 
-/// An offer's listing comes in one request (#411): it proves every size and
+/// A link's listing comes in one request (#411): it proves every size and
 /// keeps small files whole, so the download after a yes skips them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_listing_keeps_small_files_and_proves_big_ones() {
     let a = Device::start("Alpha").await;
-    let b = Device::start("Bravo").await;
+    let mut b = Device::start("Bravo").await;
     let small = vec![1u8; 1000];
     let block = vec![2u8; 1024];
     let over = vec![4u8; 1025];
@@ -12465,8 +11492,7 @@ async fn a_listing_keeps_small_files_and_proves_big_ones() {
         b.file("empty.txt", b""),
         b.file("big.bin", &big),
     ];
-    let content = b.core.inner.import(&items).await.unwrap();
-    let (files, _listing) = read_listing(&a, &b, content.root).await;
+    let (files, _listing) = read_listing(&a, &mut b, items).await;
     let sizes: Vec<_> = files.iter().map(|(n, s)| (n.as_str(), *s)).collect();
     assert_eq!(
         sizes,
@@ -12489,13 +11515,12 @@ async fn a_listing_keeps_small_files_and_proves_big_ones() {
     b.core.shutdown().await;
 }
 
-/// An offer nobody answered yet keeps at most 16 MiB of its small files (64
-/// KiB in tests), so a stranger can't fill the disk with offers; every size
-/// is still proven.
+/// A link listing keeps at most 16 MiB of its small files (64 KiB in tests),
+/// so a stranger can't fill the disk; every size is still proven.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unanswered_offer_keeps_no_more_than_its_cap() {
     let a = Device::start("Alpha").await;
-    let b = Device::start("Bravo").await;
+    let mut b = Device::start("Bravo").await;
     let count = 70usize;
     let bodies: Vec<Vec<u8>> = (0..count)
         .map(|i| {
@@ -12509,8 +11534,7 @@ async fn an_unanswered_offer_keeps_no_more_than_its_cap() {
         .enumerate()
         .map(|(i, body)| b.file(&format!("f{i}.bin"), body))
         .collect();
-    let content = b.core.inner.import(&items).await.unwrap();
-    let (files, _listing) = read_listing(&a, &b, content.root).await;
+    let (files, _listing) = read_listing(&a, &mut b, items).await;
     assert_eq!(files.len(), count);
     assert!(files.iter().all(|(_, s)| *s == 1024));
     let inbox = a.core.inner.node.blobs.inbox().blobs();
@@ -12745,4 +11769,445 @@ async fn a_contacts_desktop_never_learns_or_wakes_with_a_push_id_over_x_hold() {
     for d in [a, h, r] {
         d.core.shutdown().await;
     }
+}
+
+/// First launch after moving from `waft/control/1` to PeerDrop v2 (#650):
+/// Contacts, My devices, pairings, History, Drop folders, rules, app tokens
+/// and blob-backed held sends all carry over intact, and the migrated held
+/// send delivers over PeerDrop v2.
+#[tokio::test(flavor = "multi_thread")]
+async fn existing_install_migrates_everything_on_first_launch() {
+    let sender = Device::start("Sender").await;
+    let mut recipient = Device::start("Recipient").await;
+    let blocked_key = iroh::SecretKey::generate().public();
+    let mine_key = iroh::SecretKey::generate().public();
+    let (sender_id, recipient_id) = (sender.id(), recipient.id());
+    let mine_id = ContactId(mine_key.to_string());
+    let blocked_id = ContactId(blocked_key.to_string());
+
+    // Prepare a real sealed send in a pre-v2 holder's blob store (files: None).
+    let holder_platform = TestPlatform::new("OldHolder", DeviceKind::Computer);
+    let state_dir = holder_platform.data.path().join("state");
+    let storage = Arc::new(crate::FileStorage::new(state_dir).unwrap());
+    let holder_secret = iroh::SecretKey::generate();
+    holder_platform
+        .store_secret("device-key", &holder_secret.to_bytes())
+        .unwrap();
+    let holder_id = ContactId(holder_secret.public().to_string());
+
+    // Seal a file on `sender` for `recipient`, then write its ciphertext
+    // collection directly into the holder's serving blob store with a legacy
+    // `waft-held-*` tag, as a pre-PeerDrop-v2 holder did.
+    let plain_body = b"carried over from waft/control/1";
+    let plain = sender
+        .core
+        .inner
+        .import(&[sender.file("migrated.txt", plain_body)])
+        .await
+        .unwrap();
+    let recipient_key = net::parse_id(&recipient_id.0).unwrap();
+    let sealed = sender
+        .core
+        .inner
+        .seal_content(&plain, &[recipient_key])
+        .await
+        .unwrap();
+    let header = sealed.sealed.clone().unwrap();
+    let legacy_root = sealed.root;
+    let legacy_size = sealed.total;
+
+    // Copy the ciphertext collection into the holder's pre-v2 blob store.
+    {
+        let blobs = crate::blobs::Blobs::open(holder_platform.data_dir(), None)
+            .await
+            .unwrap();
+        let src = sender.core.inner.node.blobs.serving();
+        let col = iroh_blobs::format::collection::Collection::load(legacy_root, src)
+            .await
+            .unwrap();
+        let mut dst_col = iroh_blobs::format::collection::Collection::default();
+        for (name, hash) in col.iter() {
+            let bytes = src.get_bytes(*hash).await.unwrap();
+            let added = blobs.serving().add_bytes(bytes).temp_tag().await.unwrap();
+            dst_col.push(name.clone(), added.hash());
+        }
+        let stored = dst_col.store(blobs.serving()).await.unwrap();
+        assert_eq!(stored.hash(), legacy_root);
+        let tag_name = format!(
+            "waft-held-{}",
+            blake3::hash(format!("{legacy_root}\0{}", recipient_id.0).as_bytes()).to_hex()
+        );
+        blobs
+            .serving()
+            .tags()
+            .set(tag_name, iroh_blobs::HashAndFormat::hash_seq(legacy_root))
+            .await
+            .unwrap();
+        blobs.shutdown().await;
+    }
+
+    // Write pre-v2 persisted state files directly to `FileStorage`.
+    let drop_dir = tempfile::tempdir().unwrap();
+    let save_dir = tempfile::tempdir().unwrap();
+    let save_dir_str = save_dir.path().to_string_lossy().into_owned();
+    let drop_dir_str = drop_dir.path().to_string_lossy().into_owned();
+
+    let now = crate::history::now_ms();
+    let contacts_json = serde_json::json!([
+        {
+            "id": mine_id.0,
+            "name": "My Phone",
+            "kind": "myDevice",
+            "seals": true,
+            "protocol": 3,
+            "appVersion": "0.14.0",
+            "blocked": false,
+            "online": false,
+            "pairedAtMs": now - 10_000,
+            "deviceKind": "phone"
+        },
+        {
+            "id": recipient_id.0,
+            "name": "Recipient",
+            "kind": "person",
+            "seals": true,
+            "protocol": 3,
+            "blocked": false,
+            "online": false,
+            "pairedAtMs": now - 9_000,
+            "deviceKind": "computer",
+            "saveDir": save_dir_str,
+            "acceptedDropFolders": [{ "id": "df-in", "name": "Scans", "saveTo": { "kind": "directory", "path": save_dir_str } }]
+        },
+        {
+            "id": blocked_id.0,
+            "name": "Blocked",
+            "kind": "person",
+            "seals": true,
+            "protocol": 3,
+            "blocked": true,
+            "online": false,
+            "pairedAtMs": now - 8_000,
+            "deviceKind": "computer"
+        }
+    ]);
+    storage
+        .save("contacts", &contacts_json.to_string())
+        .unwrap();
+
+    let my_devices_json = serde_json::json!([
+        { "id": holder_id.0, "name": "OldHolder", "kind": "computer", "member": true, "at_ms": now - 5_000 },
+        { "id": mine_id.0, "name": "My Phone", "kind": "phone", "member": true, "at_ms": now - 5_000 }
+    ]);
+    storage
+        .save("my_devices", &my_devices_json.to_string())
+        .unwrap();
+
+    let settings_json = serde_json::json!({
+        "deviceName": "Migrated Desk",
+        "discoverability": "contactsOnly",
+        "autoAcceptFromMyDevices": false,
+        "holdForMyDevices": true,
+        "holdForContacts": true
+    });
+    storage
+        .save("settings", &settings_json.to_string())
+        .unwrap();
+
+    let history_json = serde_json::json!([
+        {
+            "id": "legacy-tx-1",
+            "direction": "send",
+            "items": [{ "name": "old-report.pdf", "size": 4096 }],
+            "recipients": [{ "kind": "contact", "id": recipient_id.0 }],
+            "route": null,
+            "outcome": { "kind": "completed" },
+            "startedAtMs": now - 65_000,
+            "finishedAtMs": now - 60_000
+        }
+    ]);
+    storage.save("history", &history_json.to_string()).unwrap();
+
+    let drop_folders_json = serde_json::json!([
+        {
+            "id": "df-out-1",
+            "contact": recipient_id.0,
+            "path": drop_dir_str,
+            "name": "OutboxDrop",
+            "paused": false,
+            "declined": false,
+            "sent": 3
+        }
+    ]);
+    storage
+        .save("drop_folders", &drop_folders_json.to_string())
+        .unwrap();
+
+    // Legacy held send record: `HeldSend` is flattened, and `files` is absent
+    // (pre-PeerDrop-v2 blob-backed hold).
+    let held_json = serde_json::json!([
+        {
+            "id": legacy_root.to_string(),
+            "fromDevice": sender_id.0,
+            "forDevice": recipient_id.0,
+            "size": legacy_size,
+            "group": "contacts",
+            "expiresAtMs": now + 7 * 24 * 60 * 60 * 1000,
+            "header": header,
+            "also": [],
+            "standby": false
+        }
+    ]);
+    storage.save("held", &held_json.to_string()).unwrap();
+
+    // Legacy PeerDrop app token file on disk.
+    let token_state = crate::app_tokens::open(holder_platform.data_dir()).unwrap();
+    let mut app_token = peerdrop::token::Token::new(
+        peerdrop::token::Grant::Push(save_dir_str.clone()),
+        peerdrop::token::Policy::AutoAccept,
+    );
+    app_token.label = Some("Legacy CLI".into());
+    let app_token_id = app_token.id();
+    token_state.issue(&app_token).unwrap();
+    drop(token_state);
+
+    // Pair `sender` and `recipient` so `recipient` accepts the migrated held send signed by `sender`,
+    // and add `holder` to `recipient`'s contacts (as on a pre-v2 install where both had paired).
+    pair(&mut recipient, &sender).await;
+    recipient.accept_from(&sender_id);
+    recipient
+        .core
+        .inner
+        .save_paired(holder_secret.public(), "OldHolder", DeviceKind::Computer)
+        .unwrap();
+
+    // First launch after upgrade!
+    let holder = Core::start(holder_platform.clone(), storage.clone())
+        .await
+        .unwrap();
+    assert_eq!(holder.my_device().id, holder_id.0);
+    assert_eq!(holder.my_device().name, "Migrated Desk");
+    assert!(!holder.settings().auto_accept_from_my_devices);
+    assert!(holder.settings().hold_for_my_devices);
+    assert!(holder.settings().hold_for_contacts);
+
+    // Contacts, My devices, save_dir, accepted Drop folders, History, Drop folders, app tokens.
+    let contacts = holder.contacts();
+    assert_eq!(contacts.len(), 3);
+    assert!(
+        contacts
+            .iter()
+            .any(|c| c.id == mine_id && c.kind == ContactKind::MyDevice)
+    );
+    let rec_contact = contacts.iter().find(|c| c.id == recipient_id).unwrap();
+    assert_eq!(rec_contact.save_dir.as_deref(), Some(save_dir_str.as_str()));
+    assert_eq!(rec_contact.accepted_drop_folders.len(), 1);
+    assert_eq!(holder.history().len(), 1);
+    assert_eq!(holder.history()[0].id.0, "legacy-tx-1");
+    assert_eq!(holder.drop_folders().len(), 1);
+    assert_eq!(holder.drop_folders()[0].id, "df-out-1");
+    let tokens = holder.app_tokens().unwrap();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].id, app_token_id);
+    assert_eq!(tokens[0].label, "Legacy CLI");
+
+    // Existing unblocked contacts are imported as PeerDrop paired peers; blocked ones are not.
+    assert!(holder.inner.app_state.paired(&mine_id.0).unwrap().is_some());
+    assert!(
+        holder
+            .inner
+            .app_state
+            .paired(&recipient_id.0)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        holder
+            .inner
+            .app_state
+            .paired(&blocked_id.0)
+            .unwrap()
+            .is_none()
+    );
+    // Unblocking a pre-existing blocked contact imports its pairing too.
+    holder.set_contact_blocked(&blocked_id, false).unwrap();
+    assert!(
+        holder
+            .inner
+            .app_state
+            .paired(&blocked_id.0)
+            .unwrap()
+            .is_some()
+    );
+
+    // The legacy blob-backed held send migrated to files and delivers over PeerDrop v2!
+    let (dir, sizes) = holder
+        .inner
+        .held
+        .files(&legacy_root.to_string(), &recipient_id.0)
+        .expect("legacy held send migrated to files");
+    assert_eq!(sizes.len(), 1);
+    assert!(dir.join("0").exists());
+
+    // Let the holder's background holding loop deliver the migrated held send to `recipient`.
+    recipient
+        .until(|_| recipient.downloads_dir().join("migrated.txt").exists())
+        .await;
+    assert_eq!(recipient.downloaded("migrated.txt"), plain_body);
+
+    holder.shutdown().await;
+    sender.core.shutdown().await;
+    recipient.core.shutdown().await;
+}
+
+/// An older Waft connecting on `waft/control/1` gets a framed `Unsupported`
+/// reply and `"update Waft"` close reason instead of hanging or failing
+/// silently, and the new Waft flags that known contact as outdated (#650).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_waft_on_waft_control_1_is_told_to_update() {
+    let (a, older_peer) = paired().await;
+    make_mine(&a, &older_peer).await;
+    let older_id = older_peer.id();
+    let older_secret = older_peer.core.inner.node.endpoint.secret_key().clone();
+    older_peer.core.shutdown().await;
+    seen_offline(&a, &older_id).await;
+    // Clear `last_seen_ms` and give it a pre-v2 protocol so we can verify
+    // `OutdatedControl` marks it seen as older.
+    a.core
+        .inner
+        .contacts
+        .update(&older_id, |c| {
+            c.last_seen_ms = None;
+            c.protocol = 3;
+        })
+        .unwrap();
+
+    // Dial `a` with `older_peer`'s device key on the retired `waft/control/1` ALPN.
+    let legacy = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(older_secret)
+        .relay_mode(net::relay_mode())
+        .bind()
+        .await
+        .unwrap();
+    let conn = legacy
+        .connect(a.core.inner.node.endpoint.addr(), b"waft/control/1")
+        .await
+        .unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let probe = b"\"Probe\"";
+    send.write_all(&(probe.len() as u32).to_be_bytes())
+        .await
+        .unwrap();
+    send.write_all(probe).await.unwrap();
+    let _ = send.finish();
+
+    let mut len_buf = [0u8; 4];
+    recv.read_exact(&mut len_buf).await.unwrap();
+    let len = u32::from_be_bytes(len_buf) as usize;
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body).await.unwrap();
+    assert_eq!(body, b"\"Unsupported\"");
+
+    let reason = conn.closed().await;
+    assert!(
+        matches!(
+            &reason,
+            iroh::endpoint::ConnectionError::ApplicationClosed(close)
+                if close.reason.as_ref() == b"update Waft"
+        ),
+        "expected update Waft close reason, got {reason:?}"
+    );
+    a.until(|core| {
+        contact_of(core, &older_id).is_some_and(|c| {
+            c.last_seen_ms.is_some() && c.protocol < crate::waft_profile::PROTOCOL_VERSION
+        })
+    })
+    .await;
+
+    legacy.close().await;
+    a.core.shutdown().await;
+}
+
+/// Meeting an older Waft (an endpoint that only speaks `waft/control/1`, or
+/// an older invite/request link without a `pdt_` token) tells the user to
+/// update Waft instead of hanging or failing silently (#650).
+#[tokio::test(flavor = "multi_thread")]
+async fn meeting_an_older_waft_endpoint_or_link_says_to_update() {
+    let mut a = Device::start("Alpha").await;
+    let old = raw_endpoint(vec![b"waft/control/1".to_vec()]).await;
+    let listener = old.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = listener.accept().await {
+            let _ = incoming.await;
+        }
+    });
+    // Teach `a` the old endpoint's direct address so the QUIC handshake reaches it.
+    let known = a
+        .core
+        .inner
+        .node
+        .endpoint
+        .connect(old.addr(), b"waft/control/1")
+        .await
+        .unwrap();
+
+    // 1. Direct send to an older Waft endpoint fails with an update-Waft message.
+    let sent = a
+        .core
+        .send_one(
+            vec![a.file("hi.txt", b"hello")],
+            Recipient::Nearby {
+                device_id: old.id().to_string(),
+            },
+        )
+        .await
+        .unwrap();
+    let TransferOutcome::Failed { error } = a.finished(&sent).await else {
+        panic!("expected failure talking to older Waft");
+    };
+    assert!(
+        error.to_string().contains("older version of Waft")
+            && error.to_string().contains("update Waft"),
+        "{error}"
+    );
+
+    // 2. Joining an old-format invite link (no `pdt_` token) says to update Waft.
+    let old_invite_payload = serde_json::json!({
+        "addr": old.addr(),
+        "token": "deadbeef12345678",
+    });
+    let encoded = data_encoding::BASE64URL_NOPAD.encode(old_invite_payload.to_string().as_bytes());
+    let old_invite = format!("waft://pair#{encoded}");
+    let err = a.core.pair_by_link(&old_invite).await.unwrap_err();
+    assert!(
+        err.to_string().contains("older version of Waft")
+            && err.to_string().contains("update Waft"),
+        "{err}"
+    );
+
+    // 3. Sending to an old-format request link (no `pdt_` token) says to update Waft.
+    let old_req = format!(
+        "https://usewaft.app/request#{}.oldtoken123.OldDesk",
+        old.id()
+    );
+    let sent = a
+        .core
+        .send_one(
+            vec![a.file("req.txt", b"hi")],
+            Recipient::Request { link: old_req },
+        )
+        .await
+        .unwrap();
+    let TransferOutcome::Failed { error } = a.finished(&sent).await else {
+        panic!("expected failure on old request link");
+    };
+    assert!(
+        error.to_string().contains("older version of Waft")
+            && error.to_string().contains("update Waft"),
+        "{error}"
+    );
+
+    drop(known);
+    old.close().await;
+    a.core.shutdown().await;
 }

@@ -112,12 +112,56 @@ impl HeldStore {
         }
     }
 
+    /// Migrates pre-PeerDrop-v2 held sends (`files: None`) from `blobs` into
+    /// numbered ciphertext files, so existing installs keep everything held
+    /// across the move (ADR 0022). Leaves records untouched while the chosen
+    /// held-sends folder is unplugged so they migrate once it returns.
+    pub(crate) async fn migrate_legacy(&self, blobs: &Blobs) {
+        if blobs.held_missing() {
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let legacy: Vec<(String, String)> = lock(&self.items)
+                .iter()
+                .filter(|r| r.files.is_none())
+                .map(|r| (r.send.id.clone(), r.send.for_device.clone()))
+                .collect();
+            if !legacy.is_empty()
+                && let Some(root_dir) = blobs.held_dir()
+            {
+                for (id, for_device) in legacy {
+                    match export_legacy_blobs(blobs.serving(), &id, root_dir).await {
+                        Ok(files) => {
+                            let saved = self.edit(&id, &for_device, |r| {
+                                r.files = Some(files.clone());
+                            });
+                            if saved {
+                                blobs.unhold_legacy(&id, &for_device).await;
+                            } else {
+                                self.delete_files(&files);
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("couldn't migrate legacy held send {id}: {e}");
+                        }
+                    }
+                }
+            }
+        }
+        blobs.clear_legacy_held_tags().await;
+    }
+
     pub(super) async fn copy_files(
         &self,
         records: Vec<Record>,
         target: PathBuf,
         lost: &mut Vec<(String, String)>,
     ) -> Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        tokio::fs::create_dir_all(&target)
+            .await
+            .map_err(CoreError::storage)?;
         for r in records {
             let Some(files) = r.files else { continue };
             if !self.whole(&files) {
@@ -156,4 +200,54 @@ impl HeldStore {
         }
         Ok(())
     }
+}
+
+/// Exports one pre-PeerDrop-v2 held send's ciphertext collection from `store`
+/// into numbered files under `root_dir/held/<hex-key>/0, 1, …`.
+#[cfg(not(target_family = "wasm"))]
+async fn export_legacy_blobs(
+    store: &iroh_blobs::api::Store,
+    id: &str,
+    root_dir: &Path,
+) -> Result<Files> {
+    use n0_future::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let root: iroh_blobs::Hash = id
+        .parse()
+        .map_err(|_| CoreError::storage("invalid held send id"))?;
+    let collection = iroh_blobs::format::collection::Collection::load(root, store)
+        .await
+        .map_err(CoreError::storage)?;
+    if collection.is_empty() {
+        return Err(CoreError::storage("empty legacy held send"));
+    }
+    let files = Files::new();
+    let dir = files.at(root_dir);
+    let written = async {
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(CoreError::storage)?;
+        let mut sizes = Vec::with_capacity(collection.len());
+        for (i, (_, hash)) in collection.iter().enumerate() {
+            let mut dest = tokio::fs::File::create_new(dir.join(i.to_string()))
+                .await
+                .map_err(CoreError::storage)?;
+            let mut stream = std::pin::pin!(crate::transfer::blob_bytes(store, *hash));
+            let mut size = 0u64;
+            while let Some(chunk) = stream.next().await {
+                let bytes = chunk.map_err(CoreError::storage)?;
+                dest.write_all(&bytes).await.map_err(CoreError::storage)?;
+                size += bytes.len() as u64;
+            }
+            dest.sync_all().await.map_err(CoreError::storage)?;
+            sizes.push(size);
+        }
+        Ok::<_, CoreError>(Files { sizes, ..files })
+    }
+    .await;
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    written
 }

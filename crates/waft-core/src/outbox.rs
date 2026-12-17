@@ -15,17 +15,17 @@ use tokio::sync::broadcast::error::RecvError;
 use iroh::EndpointId;
 
 use crate::contacts::{Contact, ContactId, ContactKind};
-use crate::control::Dial;
 use crate::drop_folder::DropFolders;
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
+use crate::held::{HeldOutcome, Receipt};
 use crate::history::{History, now_ms};
+use crate::holding::x_hold::HoldRequest;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::transfer::{
     Content, HandOff, HoldAsk, Recipient, RecipientState, SendItem, TransferChange, TransferEvent,
     TransferId, TransferOutcome,
 };
-use crate::wire::{HeldOutcome, Receipt, Request};
 use crate::{Inner, my_devices, net};
 
 mod plan;
@@ -1568,12 +1568,12 @@ impl Inner {
                     .filter(|(o, _)| o != h)
                     .map(|(o, _)| o.to_string())
                     .collect();
-                let request = Request::HoldCopies {
+                let request = HoldRequest::Copies {
                     root: root.clone(),
                     for_device: to.id.0.clone(),
                     copies,
                 };
-                if let Err(e) = self.call_hold(*h, Dial::Quick, &request).await {
+                if let Err(e) = self.call_hold(*h, &request).await {
                     log::debug!("a holder didn't hear of the other copy: {e}");
                 }
             }
@@ -1643,7 +1643,11 @@ impl Inner {
         let also = self.other_devices(&to);
         // shortcut: reads the files again, as the direct offer's content isn't
         // kept where this can reach it; share it if sealing big sends shows.
-        let plain = self.import(&entry.items).await?;
+        let mut plain = self.import(&entry.items).await?;
+        plain.delivery = entry
+            .alongside
+            .as_ref()
+            .map(|t| self.history.delivery(t).unwrap_or_else(|| t.0.clone()));
         let sealed_for: Vec<EndpointId> = std::iter::once(for_device)
             .chain(also.iter().copied())
             .collect();
@@ -1762,7 +1766,7 @@ impl Inner {
         root: String,
         for_device: String,
     ) {
-        self.tell_holder(holder, Request::HoldRelease { root, for_device });
+        self.tell_holder(holder, HoldRequest::Release { root, for_device });
     }
 
     /// Asks a holder to drop a send (answered directly, or gone another way).
@@ -1817,12 +1821,12 @@ impl Inner {
             };
             let inner = self.clone();
             n0_future::task::spawn(async move {
-                let request = Request::HoldCancel {
+                let request = HoldRequest::Cancel {
                     root: cancel.root.clone(),
                     for_device: cancel.for_device.clone(),
                 };
                 for wait in [1, 2, 4, 8, 0] {
-                    if inner.call_hold(holder, Dial::Quick, &request).await.is_ok() {
+                    if inner.call_hold(holder, &request).await.is_ok() {
                         inner.outbox.cancel_told(&cancel);
                         break;
                     }
@@ -1835,17 +1839,17 @@ impl Inner {
 
     /// Sends `request` to a holder, trying again a few times (about 15 s in
     /// all): a missed cancel would let it deliver a send that already arrived.
-    fn tell_holder(self: &Arc<Self>, holder: EndpointId, request: Request) {
+    fn tell_holder(self: &Arc<Self>, holder: EndpointId, request: HoldRequest) {
         let inner = self.clone();
         n0_future::task::spawn(async move {
             for wait in [1, 2, 4, 8] {
-                match inner.call_hold(holder, Dial::Quick, &request).await {
+                match inner.call_hold(holder, &request).await {
                     Ok(_) => return,
                     Err(e) => log::debug!("a holder missed {request:?}: {e}"),
                 }
                 n0_future::time::sleep(Duration::from_secs(wait)).await;
             }
-            let _ = inner.call_hold(holder, Dial::Quick, &request).await;
+            let _ = inner.call_hold(holder, &request).await;
         });
     }
 }

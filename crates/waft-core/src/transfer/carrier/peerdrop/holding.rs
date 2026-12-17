@@ -1,13 +1,11 @@
 //! The two PeerDrop transfers of a sealed send. The session binds the
 //! x-hold prelude, its numbered files and the recipient's signed answer.
 use super::*;
-use crate::contacts::Presence;
-use crate::held::HeldFor;
-use crate::holding::x_hold::{self, X_HOLD, X_HOLD_ENDED};
+use crate::held::{HeldFor, HeldOutcome, Receipt};
+use crate::holding::x_hold::{self, HoldRequest, X_HOLD, X_HOLD_ENDED};
 use crate::seal::Sealed;
 use crate::transfer::offer_policy::Gate;
 use crate::transfer::{HandOff, HoldAsk, Withdrawn};
-use crate::wire::{HeldOutcome, Receipt, Request};
 use data_encoding::BASE64;
 use iroh_blobs::Hash;
 use serde_json::{Map, Value, json};
@@ -164,7 +162,7 @@ impl Holds {
                 }
                 #[cfg(not(target_family = "wasm"))]
                 if group == HeldFor::MyDevices
-                    && let Some(push) = msg.push.filter(|p| crate::wire::valid_push_id(p))
+                    && let Some(push) = msg.push.filter(|p| crate::waft_profile::valid_push_id(p))
                 {
                     inner.held.set_push(&msg.id, &msg.target, push);
                     inner.held.wake.notify_one();
@@ -266,8 +264,8 @@ impl Inner {
     {
         for attempt in 0..2 {
             let (conn, session, own) = match self.contacts.presence(peer) {
-                Some(Presence::PeerDrop(conn, session)) => (conn, session, false),
-                _ => {
+                Some(presence) => (presence.conn().clone(), presence.session().clone(), false),
+                None => {
                     let opened = timeout(WAIT, self.peer_session(peer.into(), false, None))
                         .await
                         .map_err(|_| CoreError::network("offline"))??;
@@ -505,7 +503,7 @@ impl Inner {
             .await
             .ok()
             .and_then(|r| r.ok().flatten());
-        let Some(Request::HeldEnded {
+        let Some(HoldRequest::Ended {
             root: received,
             for_device,
             outcome: HeldOutcome::Delivered,

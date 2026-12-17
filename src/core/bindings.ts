@@ -304,7 +304,7 @@ export type Contact_Deserialize = {
 	 *  save folder. An accepted Drop folder's own place still wins.
 	 */
 	saveDir?: string | null,
-	/**  The `waft/control/1` level its profile gave; 0 for v0.10.0 and older. */
+	/**  The Waft protocol level its profile gave; 0 for v0.10.0 and older. */
 	protocol?: number,
 	/**  The app version its profile gave; `None` for v0.10.0 and older. */
 	appVersion?: string | null,
@@ -372,7 +372,7 @@ export type Contact_Serialize = {
 	 *  save folder. An accepted Drop folder's own place still wins.
 	 */
 	saveDir: string | null,
-	/**  The `waft/control/1` level its profile gave; 0 for v0.10.0 and older. */
+	/**  The Waft protocol level its profile gave; 0 for v0.10.0 and older. */
 	protocol: number,
 	/**  The app version its profile gave; `None` for v0.10.0 and older. */
 	appVersion: string | null,

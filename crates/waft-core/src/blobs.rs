@@ -14,12 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iroh_blobs::Hash;
+#[cfg(test)]
+use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::Store;
 use iroh_blobs::provider::events::EventSender;
 use iroh_blobs::store::GcConfig;
-use iroh_blobs::{Hash, HashAndFormat};
 
-use crate::error::{CoreError, Result};
+#[cfg(not(target_family = "wasm"))]
+use crate::error::CoreError;
+use crate::error::Result;
 
 mod lease;
 
@@ -30,7 +34,7 @@ use lease::{Leases, sweep_partials};
 
 /// The serving store's folder inside a chosen held-sends folder.
 pub(crate) const HELD_STORE: &str = "waft-blobs";
-/// Held sends are kept under `waft-held-<id>-<device>`.
+/// Legacy held sends (before PeerDrop v2) were tagged `waft-held-<id>-<device>`.
 const HELD_TAG: &str = "waft-held-";
 /// Tests sweep often, so an offer that waits for its answer meets a sweep.
 const GC_INTERVAL: Duration = if cfg!(test) {
@@ -238,88 +242,24 @@ impl Blobs {
         self.0.held_dir.as_deref()
     }
 
-    /// Keeps the held send `id` for `for_device`: `root` and every blob in it.
-    pub(crate) async fn hold(&self, id: &str, for_device: &str, root: Hash) -> Result<()> {
-        let tags = self.0.serving.tags();
-        let content = HashAndFormat::hash_seq(root);
-        tags.set(held_tag(id, for_device), content)
-            .await
-            .map_err(CoreError::storage)
-    }
-
-    /// Lets GC take a held send's data. Best effort: [`Self::sweep_held`]
-    /// clears a tag left here.
-    pub(crate) async fn unhold(&self, id: &str, for_device: &str) {
+    /// Lets GC reclaim a pre-PeerDrop-v2 held send's blobs once migrated.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn unhold_legacy(&self, id: &str, for_device: &str) {
         let _ = self.0.serving.tags().delete(held_tag(id, for_device)).await;
     }
 
-    /// Whether the held send at `root` (its hash sequence and every blob in
-    /// it) is all in the serving store.
-    pub(crate) async fn is_whole(&self, root: Hash) -> bool {
-        let store = &self.0.serving;
-        if !complete(store, root).await {
-            return false;
-        }
-        let Ok(seq) = store.get_bytes(root).await else {
-            return false;
-        };
-        let Ok(seq) = iroh_blobs::hashseq::HashSeq::try_from(seq) else {
-            return false;
-        };
-        for hash in seq.iter() {
-            if !complete(store, hash).await {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Deletes held-send data whose record is gone. `kept` gives the held
-    /// sends' (id, device): it is read after the tags are listed, as a record
-    /// is saved before its tag.
-    pub(crate) async fn sweep_held(&self, kept: impl FnOnce() -> Vec<(String, String)>) {
+    /// Removes any remaining pre-PeerDrop-v2 `waft-held-*` tags so GC reclaims
+    /// old ciphertext blobs once migration has run.
+    pub(crate) async fn clear_legacy_held_tags(&self) {
         use n0_future::StreamExt;
         let tags = self.0.serving.tags();
         let Ok(list) = tags.list_prefix(HELD_TAG).await else {
             return;
         };
         let list: Vec<_> = list.filter_map(|t| t.ok()).collect().await;
-        let kept: std::collections::HashSet<_> =
-            kept().iter().map(|(id, d)| held_tag(id, d)).collect();
         for t in list {
-            if !kept.contains(&*String::from_utf8_lossy(t.name.as_ref())) {
-                let _ = tags.delete(t.name).await;
-            }
+            let _ = tags.delete(t.name).await;
         }
-    }
-
-    /// Copies held sends, by (id, device), into a new serving store at
-    /// `target`, for a move of the held-sends folder. Returns those it
-    /// couldn't copy; fails when the copies may not last a restart.
-    pub(crate) async fn copy_held_to(
-        &self,
-        target: PathBuf,
-        held: Vec<(String, String)>,
-    ) -> Result<Vec<(String, String)>> {
-        let (to, keep) = open_store(Some(target), None).await?;
-        let mut lost = Vec::new();
-        for (id, for_device) in held {
-            let copied = match id.parse() {
-                // A missing folder has nothing to copy: its sends are lost.
-                Ok(root) if !self.0.held_missing => {
-                    copy_held(&self.0.serving, &to, root, held_tag(&id, &for_device)).await
-                }
-                _ => Err(CoreError::storage("not there")),
-            };
-            if copied.is_err() {
-                lost.push((id, for_device));
-            }
-        }
-        let synced = to.sync_db().await;
-        let _ = to.shutdown().await;
-        drop(keep);
-        synced.map_err(CoreError::storage)?;
-        Ok(lost)
     }
 }
 
@@ -338,70 +278,10 @@ impl iroh::protocol::ProtocolHandler for Lent {
     }
 }
 
-/// The tag that keeps a held send's data.
+/// The legacy tag that kept a pre-PeerDrop-v2 held send's data.
+#[cfg(not(target_family = "wasm"))]
 fn held_tag(id: &str, for_device: &str) -> String {
     format!("{HELD_TAG}{id}-{for_device}")
-}
-
-async fn complete(store: &Store, hash: Hash) -> bool {
-    use iroh_blobs::api::proto::BlobStatus;
-    let status = store.blobs().status(hash).await;
-    matches!(status, Ok(BlobStatus::Complete { .. }))
-}
-
-/// Copies a held send (its hash sequence and every blob in it) into `to`,
-/// under `tag`.
-async fn copy_held(from: &Store, to: &Store, root: Hash, tag: String) -> Result<()> {
-    let seq = from.get_bytes(root).await.map_err(CoreError::storage)?;
-    let seq = iroh_blobs::hashseq::HashSeq::try_from(seq).map_err(CoreError::storage)?;
-    for hash in std::iter::once(root).chain(seq.iter()) {
-        copy_blob(from, to, hash).await?;
-    }
-    to.tags()
-        .set(tag, HashAndFormat::hash_seq(root))
-        .await
-        .map_err(CoreError::storage)
-}
-
-/// Streams one complete blob, verified data and tree, from `from` into `to`.
-async fn copy_blob(from: &Store, to: &Store, hash: Hash) -> Result<()> {
-    use iroh_blobs::api::blobs::EncodedItem;
-    use iroh_blobs::api::proto::BlobStatus;
-    use n0_future::StreamExt;
-    let size = match from
-        .blobs()
-        .status(hash)
-        .await
-        .map_err(CoreError::storage)?
-    {
-        BlobStatus::Complete { size } => size,
-        _ => return Err(CoreError::storage("a held send is incomplete")),
-    };
-    // The empty blob is always there.
-    let Some(size) = std::num::NonZeroU64::new(size) else {
-        return Ok(());
-    };
-    let handle = to
-        .import_bao(hash, size, 32)
-        .await
-        .map_err(CoreError::storage)?;
-    let mut items = from.export_bao(hash, bao_tree::ChunkRanges::all()).stream();
-    while let Some(item) = items.next().await {
-        let item = match item {
-            EncodedItem::Parent(parent) => parent.into(),
-            EncodedItem::Leaf(leaf) => leaf.into(),
-            EncodedItem::Size(_) => continue,
-            EncodedItem::Done => break,
-            EncodedItem::Error(e) => return Err(CoreError::storage(e)),
-        };
-        handle.tx.send(item).await.map_err(CoreError::storage)?;
-    }
-    drop(handle.tx);
-    handle
-        .rx
-        .await
-        .map_err(CoreError::storage)?
-        .map_err(CoreError::storage)
 }
 
 /// A file store in `dir`, or one in memory without a `dir`.
@@ -549,7 +429,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gc_spares_listings_partial_downloads_held_sends_and_leases() {
+    async fn gc_spares_listings_partial_downloads_and_leases() {
         for blobs in modes() {
             let (inbox, serving) = (blobs.inbox(), blobs.serving());
             // An offer waiting for its answer holds its listing's temp tag.
@@ -559,10 +439,6 @@ mod tests {
             let partial = blobs.partial(cut.hash());
             partial.keep().await.unwrap();
             drop(cut);
-            // A held send.
-            let (held, kept) = one_file(serving, 3).await;
-            blobs.hold("h", "laptop", held.hash()).await.unwrap();
-            drop(held);
             // A send and a receive, by their leases.
             let mut send = blobs.send_lease();
             let sent = send.add(add(serving, vec![4; 100_000]).await);
@@ -574,46 +450,47 @@ mod tests {
             for (store, hash) in [
                 (inbox, listed),
                 (inbox, part),
-                (serving, kept),
                 (serving, sent),
                 (inbox, got),
             ] {
                 assert!(has(store, hash).await, "GC took {hash}");
             }
-            // The inbox is never served: apart, the serving store hasn't it.
-            assert_eq!(blobs.is_whole(listing.hash()).await, blobs.0.one_store);
 
             // Let go, each goes.
             drop((listing, send, receive));
             partial.release().await;
-            blobs.unhold("h", "laptop").await;
             collected(inbox).await;
             collected(serving).await;
-            for (store, hash) in [(inbox, listed), (inbox, part), (serving, kept)] {
+            for (store, hash) in [(inbox, listed), (inbox, part)] {
                 assert!(!has(store, hash).await, "{hash} stayed");
             }
         }
     }
 
     #[tokio::test]
-    async fn sweeps_drop_orphaned_holds_and_stale_partial_downloads() {
+    async fn sweeps_drop_legacy_holds_and_stale_partial_downloads() {
         for blobs in modes() {
             let serving = blobs.serving();
             let (a, _) = one_file(serving, 1).await;
             let (b, _) = one_file(serving, 2).await;
-            blobs.hold("a", "laptop", a.hash()).await.unwrap();
-            blobs.hold("b", "laptop", b.hash()).await.unwrap();
+            serving
+                .tags()
+                .set(held_tag("a", "laptop"), HashAndFormat::hash_seq(a.hash()))
+                .await
+                .unwrap();
+            serving
+                .tags()
+                .set(held_tag("b", "laptop"), HashAndFormat::hash_seq(b.hash()))
+                .await
+                .unwrap();
             serving
                 .tags()
                 .set("not-held", HashAndFormat::raw(a.hash()))
                 .await
                 .unwrap();
-            blobs
-                .sweep_held(|| vec![("a".into(), "laptop".into())])
-                .await;
-            let mut left = tag_names(serving).await;
-            left.retain(|t| t != "not-held");
-            assert_eq!(left, [held_tag("a", "laptop")]);
+            blobs.clear_legacy_held_tags().await;
+            let left = tag_names(serving).await;
+            assert_eq!(left, ["not-held"]);
 
             // A download nobody resumed for a week goes; a fresh one stays.
             let inbox = blobs.inbox();
@@ -626,45 +503,5 @@ mod tests {
             let roots: Vec<_> = blobs.partials().await.iter().map(|c| c.hash).collect();
             assert_eq!(roots, [b.hash()]);
         }
-    }
-
-    #[tokio::test]
-    async fn a_held_send_is_whole_only_with_every_blob() {
-        let blobs = Blobs::memory();
-        let store = blobs.serving();
-        let file = add(store, b"sealed".to_vec()).await;
-        let missing = Hash::new(b"never pulled");
-        let seq = |hashes: [Hash; 1]| {
-            let seq: iroh_blobs::hashseq::HashSeq = hashes.into_iter().collect();
-            store.add_bytes(seq.into_inner()).temp_tag()
-        };
-        let whole = seq([file.hash()]).await.unwrap();
-        let cut = seq([missing]).await.unwrap();
-        assert!(blobs.is_whole(whole.hash()).await);
-        assert!(!blobs.is_whole(cut.hash()).await);
-        assert!(!blobs.is_whole(missing).await);
-    }
-
-    #[tokio::test]
-    async fn a_held_send_copies_whole_into_another_store() {
-        use iroh_blobs::store::mem::MemStore;
-        let (from, to) = (MemStore::new(), MemStore::new());
-        let big = vec![7u8; 300_000];
-        let a = add(&from, big.clone()).await;
-        let b = add(&from, b"small".to_vec()).await;
-        let mut collection = Collection::default();
-        collection.push("0".into(), a.hash());
-        collection.push("1".into(), b.hash());
-        let root = collection.store(&from).await.unwrap().hash();
-
-        copy_held(&from, &to, root, "waft-held-x".into())
-            .await
-            .unwrap();
-
-        let tag = to.tags().get("waft-held-x").await.unwrap().unwrap();
-        assert_eq!(tag.hash, root);
-        assert_eq!(to.get_bytes(a.hash()).await.unwrap(), big);
-        let copied = Collection::load(root, &*to).await.unwrap();
-        assert_eq!(copied.len(), 2);
     }
 }

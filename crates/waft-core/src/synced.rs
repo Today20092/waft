@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::contacts::{Contact, ContactId, ContactKind};
 use crate::faces::{FacesDigest, Look, Shared};
 use crate::history::{now_ms, peer_ms};
+use crate::my_devices::x_waft::{Reply, Request};
 use crate::my_devices::{self, SharedDevice};
 use crate::platform::{Storage, load_json, lock, save_json};
-use crate::wire::{Profile, Reply, Request};
+use crate::waft_profile::{Profile, valid_push_id};
 use crate::{DeviceKind, Inner, net, text};
 
 const KEY: &str = "synced";
@@ -241,7 +242,7 @@ fn clean(e: Entry, me: &str) -> Option<Entry> {
         own_name,
         photo: e.photo.filter(|p| text::valid_photo(p)),
         devices,
-        push_id: e.push_id.filter(|p| crate::wire::valid_push_id(p)),
+        push_id: e.push_id.filter(|p| valid_push_id(p)),
         ..e
     })
 }

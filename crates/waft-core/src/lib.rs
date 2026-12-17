@@ -7,7 +7,6 @@
 mod app_tokens;
 mod blobs;
 mod contacts;
-mod control;
 mod diagnostics;
 mod drop_folder;
 mod error;
@@ -34,7 +33,6 @@ mod text;
 mod transfer;
 mod usage;
 mod waft_profile;
-mod wire;
 #[cfg(not(target_family = "wasm"))]
 mod wormhole;
 
@@ -54,7 +52,6 @@ pub use held::{HeldFor, HeldSend, Holding};
 pub use history::HistoryEntry;
 pub use my_devices::{MyDeviceRequest, SharedDevice};
 pub use nearby::{NearbyApp, NearbyDevice, NearbyUnavailable};
-pub use net::CONTROL_ALPN;
 pub use notify::{ContentKind, ContentSummary, RunningSummary, TransferPeer};
 pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeStage};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
@@ -152,30 +149,12 @@ pub(crate) struct Inner {
     /// Tests: the next download into the store stops at its first progress.
     #[cfg(test)]
     cut_download: std::sync::atomic::AtomicBool,
-    /// Tests: blob connections this device dialled.
-    #[cfg(test)]
-    blob_dials: std::sync::atomic::AtomicU64,
-    /// Tests: those of them that sent their first request in 0-RTT.
-    #[cfg(test)]
-    early_dials: std::sync::atomic::AtomicU64,
-    /// Tests: the next offer's check connection closes before its answer.
-    #[cfg(test)]
-    close_offer_conn: std::sync::atomic::AtomicBool,
-    /// Tests: direct sends take `waft/control/1` instead of PeerDrop v2.
-    #[cfg(test)]
-    old_sends: std::sync::atomic::AtomicBool,
-    /// Tests run this once while an offer's list of files is being read.
-    #[cfg(test)]
-    during_check: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    #[cfg(test)]
-    crash_after: std::sync::Mutex<Option<transfer::CrashAfter>>,
     /// Names receives chose and are still saving, so two never pick one.
     reservations: transfer::Reservations,
     /// Streamed receives cut off before the end, for a retry to carry on.
     kept: transfer::kept::KeptReceives,
     /// Held sends this device has or is receiving now (ADR 0013, decision 7).
     held_receives: transfer::held_receive::HeldReceives,
-    deliveries: transfer::delivery::Deliveries,
 }
 
 impl Core {
@@ -216,7 +195,6 @@ impl Core {
             usage: usage::Usage::load(storage.clone()),
             kept: transfer::kept::KeptReceives::load(storage.clone()),
             held_receives: transfer::held_receive::HeldReceives::load(storage.clone()),
-            deliveries: transfer::delivery::Deliveries::load(storage.clone()),
             outbox: outbox::Outbox::load(
                 storage,
                 events.clone(),
@@ -239,18 +217,6 @@ impl Core {
             mute_notices: Default::default(),
             #[cfg(test)]
             cut_download: Default::default(),
-            #[cfg(test)]
-            blob_dials: Default::default(),
-            #[cfg(test)]
-            early_dials: Default::default(),
-            #[cfg(test)]
-            close_offer_conn: Default::default(),
-            #[cfg(test)]
-            old_sends: Default::default(),
-            #[cfg(test)]
-            during_check: Default::default(),
-            #[cfg(test)]
-            crash_after: Default::default(),
             reservations: Default::default(),
             history,
             node,
@@ -268,8 +234,8 @@ impl Core {
             });
         }
         inner.node.serve(
-            control::Control::new(Arc::downgrade(&inner)),
             transfer::PeerDrop::new(Arc::downgrade(&inner)),
+            net::OutdatedControl::new(Arc::downgrade(&inner)),
         );
         // A headless holder has nobody to answer strangers (LocalSend, Nearby)
         // and no download folder for direct sends (issue #487).
@@ -633,6 +599,9 @@ impl Core {
         if blocked {
             self.inner.drop_peer(id);
         } else {
+            if let Some(contact) = self.inner.contacts.get(id) {
+                self.inner.import_paired_contact(&contact);
+            }
             self.inner.contacts.wake();
         }
         Ok(())
@@ -760,16 +729,18 @@ impl Core {
     pub async fn turn_on_holding(&self, device: &ContactId) -> Result<()> {
         let contact = self.inner.usable_contact(device)?;
         let reply = (self.inner)
-            .call_contact(device, &wire::Request::TurnOnHolding)
+            .call_contact(device, &my_devices::x_waft::Request::TurnOnHolding)
             .await?;
         let name = &contact.name;
         match reply {
             // Its new profile is on the way; the next hand-off needn't wait for it.
-            wire::Reply::Done => self.inner.contacts.update(device, |c| c.holds = true),
-            wire::Reply::Failed { reason, .. } => Err(CoreError::invalid(format!(
+            my_devices::x_waft::Reply::Done => {
+                self.inner.contacts.update(device, |c| c.holds = true)
+            }
+            my_devices::x_waft::Reply::Failed(reason) => Err(CoreError::invalid(format!(
                 "{name} couldn't turn on holding: {reason}"
             ))),
-            wire::Reply::Unsupported => Err(CoreError::invalid(format!(
+            my_devices::x_waft::Reply::Unsupported => Err(CoreError::invalid(format!(
                 "{name} runs an older Waft that can't be told to hold sends"
             ))),
             _ => Err(CoreError::invalid(format!(
@@ -999,7 +970,7 @@ impl Core {
     /// Drops the send `id` held for `for_device`; its data goes with it, and
     /// its sender hears "Not delivered: the holder removed it".
     pub async fn drop_held(&self, id: String, for_device: String) -> Result<()> {
-        let removed = Some(wire::HeldOutcome::Removed);
+        let removed = Some(held::HeldOutcome::Removed);
         let which = held::Which::For(&id, &for_device);
         self.inner.held.end(which, removed).await?;
         Ok(())
@@ -1078,7 +1049,7 @@ impl Inner {
         self.contacts.forget(id)?;
         self.unpair(id);
         self.drop_peer(id);
-        let removed = Some(wire::HeldOutcome::Removed);
+        let removed = Some(held::HeldOutcome::Removed);
         self.held.end_soon(held::Which::Device(&id.0), removed);
         self.drop_folders.forget_contact(id)
     }
@@ -1100,20 +1071,20 @@ impl Inner {
         true
     }
 
-    /// The `waft/control/1` level this device tells others.
+    /// The Waft protocol level this device tells others.
     fn protocol(&self) -> u16 {
         #[cfg(test)]
         if self.older.load(std::sync::atomic::Ordering::SeqCst) {
             return 0;
         }
-        wire::PROTOCOL_VERSION
+        waft_profile::PROTOCOL_VERSION
     }
 
     /// What this device tells other devices about itself.
-    fn profile(&self) -> wire::Profile {
+    fn profile(&self) -> waft_profile::Profile {
         let settings = self.settings.get();
         let holder = self.held.max().is_some() && !self.node.blobs.held_missing();
-        wire::Profile {
+        waft_profile::Profile {
             name: self.device_name(),
             kind: self.platform.device_kind(),
             photo: settings.photo,
@@ -1131,8 +1102,8 @@ impl Inner {
 
     /// The profile for a Contact, or a device that just proved pairing: with
     /// the push ID that wakes this device.
-    fn contact_profile(&self) -> wire::Profile {
-        wire::Profile {
+    fn contact_profile(&self) -> waft_profile::Profile {
+        waft_profile::Profile {
             push: self.push_id(),
             ..self.profile()
         }

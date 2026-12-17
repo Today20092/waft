@@ -60,7 +60,7 @@ pub(super) fn keeping(
             push: (group == HeldFor::MyDevices)
                 .then_some(msg.push)
                 .flatten()
-                .filter(|p| crate::wire::valid_push_id(p)),
+                .filter(|p| crate::waft_profile::valid_push_id(p)),
         }),
     )
     .map_err(|_| DeclineReason::StorageFull)?;

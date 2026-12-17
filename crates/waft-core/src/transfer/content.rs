@@ -34,7 +34,7 @@ pub(crate) struct Content {
     /// The header of a sealed send (ADR 0012): `root` is then its ciphertext.
     pub(crate) sealed: Option<crate::seal::Sealed>,
     /// The Drop folder it comes from, named in the offer (#159).
-    pub(crate) drop_folder: Option<crate::wire::DropTag>,
+    pub(crate) drop_folder: Option<crate::drop_folder::DropTag>,
     /// The delivery its sends are attempts at; `None` starts a new one (#589).
     pub(crate) delivery: Option<String>,
 }
@@ -333,13 +333,14 @@ impl Inner {
             files.push((name.clone(), size));
         }
         let root = lease.add(collection.store(store).await.map_err(CoreError::storage)?);
-        let sealed = crate::seal::seal(
+        let sealed = crate::seal::seal_with_delivery(
             self.node.endpoint.secret_key(),
             recipients,
             root,
             &key,
             files,
             Some(content.root),
+            content.delivery.clone(),
         )?;
         Ok(Content {
             root,

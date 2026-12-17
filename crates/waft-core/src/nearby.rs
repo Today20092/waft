@@ -427,8 +427,11 @@ impl Inner {
         let peer = addr.id;
         let id = peer.to_string();
         let ask = async {
-            let Some((_, session)) = self.waft_session(addr.clone(), false).await.ok()? else {
-                return Some(None);
+            let session = match self.waft_session(addr.clone(), false).await {
+                Ok(Some((_, session))) => session,
+                Ok(None) => return Some(None),
+                Err(e) if crate::contacts::is_older_waft(&e) => return Some(None),
+                Err(_) => return None,
             };
             let answer = session.extension(X_WAFT_PROFILE, body(None)).await.ok()?;
             Some(Some(answer.and_then(crate::waft_profile::profile)))

@@ -1,29 +1,27 @@
-//! The device's one long-lived iroh endpoint, its blob stores, the guest list
-//! that guards the serving store, and the protocol names it speaks.
+//! The device's one long-lived iroh endpoint, its blob stores, and the
+//! protocol names it speaks.
 
-use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Arc;
+use std::sync::{Mutex, Weak};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, QuicTransportConfig, presets};
-use iroh::protocol::Router;
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
-use iroh_blobs::Hash;
-use iroh_blobs::protocol::ERR_PERMISSION;
-use iroh_blobs::provider::events::{
-    AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
-    ThrottleMode,
+use iroh::endpoint::{
+    ConnectingError, Connection, ConnectionError, QuicTransportConfig, TransportErrorCode, presets,
 };
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use n0_future::StreamExt;
-use n0_future::time::Instant;
+use n0_future::time::timeout;
 
+use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::platform::{Platform, lock};
 use crate::transfer::Route;
 
-/// Pairing, presence and send offers between Waft devices.
-pub const CONTROL_ALPN: &[u8] = b"waft/control/1";
+/// The retired `waft/control/1` ALPN, answered only to tell older Wafts to update.
+pub(crate) const LEGACY_CONTROL_ALPN: &[u8] = b"waft/control/1";
 
 const DEVICE_KEY: &str = "device-key";
 
@@ -39,8 +37,6 @@ tokio::task_local! {
     pub(crate) static ENDPOINT_HOOK: EndpointHook;
 }
 
-/// How long an invited recipient may start fetching after being invited.
-const GUEST_TTL: Duration = Duration::from_secs(60 * 60);
 /// How long a send waits for a relay before using direct addresses only.
 /// Tests' relay never answers (see `relay_mode`), so waiting there only slows them.
 pub(crate) const RELAY_WAIT: Duration = if cfg!(test) {
@@ -55,7 +51,6 @@ pub(crate) mod dht;
 pub(crate) struct Node {
     pub(crate) endpoint: Endpoint,
     pub(crate) blobs: crate::blobs::Blobs,
-    pub(crate) guests: Arc<Guests>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) mdns: Arc<mdns::Mdns>,
     /// Shows this device to PeerDrop apps, and finds them.
@@ -98,30 +93,17 @@ impl Node {
             peerdrop_mdns: mdns::Mdns::attach(&endpoint, peerdrop::nearby::SERVICE)?,
             endpoint,
             blobs,
-            guests: Arc::new(Guests::default()),
             router: Mutex::new(None),
         })
     }
 
-    /// Starts accepting connections: `control` for `waft/control/1`, `apps`
-    /// for PeerDrop v1 and v2, the blob store (behind the guest list) for
-    /// iroh-blobs.
-    pub(crate) fn serve(
-        &self,
-        control: impl iroh::protocol::ProtocolHandler,
-        apps: impl iroh::protocol::ProtocolHandler + Clone,
-    ) {
-        let events = self.guests.clone().sender();
-        let blobs = Guarded {
-            blobs: iroh_blobs::BlobsProtocol::new(self.blobs.serving(), None),
-            events,
-            guests: self.guests.clone(),
-        };
+    /// Starts accepting connections: `apps` for PeerDrop v2 and v1, and
+    /// `outdated` on `waft/control/1` so older Wafts hear they need to update.
+    pub(crate) fn serve(&self, apps: impl ProtocolHandler + Clone, outdated: impl ProtocolHandler) {
         let router = Router::builder(self.endpoint.clone())
-            .accept(CONTROL_ALPN, control)
-            .accept(iroh_blobs::ALPN, blobs)
             .accept(peerdrop::v2::ALPN, apps.clone())
-            .accept(peerdrop::ALPN, apps);
+            .accept(peerdrop::ALPN, apps)
+            .accept(LEGACY_CONTROL_ALPN, outdated);
         *lock(&self.router) = Some(router.spawn());
     }
 
@@ -171,67 +153,56 @@ pub(crate) async fn ephemeral_endpoint() -> Result<Endpoint> {
         .map_err(CoreError::network)
 }
 
-/// A new iroh-blobs connection. With a session ticket from an earlier blob
-/// connection to the same device it is `Early`: its first request leaves with
-/// the handshake, a round trip sooner (#418). A blob request is a
-/// content-addressed read, so a replay only serves the same bytes again;
-/// `waft/control/1` never does this, as its requests change state.
-#[derive(Debug, Clone)]
-pub(crate) enum BlobDial {
-    Full(Connection),
-    Early(iroh::endpoint::OutgoingZeroRttConnection),
+/// TLS alert 120 (`no_application_protocol`): the peer answered the QUIC
+/// handshake but doesn't speak the requested ALPN (e.g. an older Waft that
+/// doesn't speak `/peerdrop/2`).
+pub(crate) fn is_alpn_mismatch(err: &ConnectingError) -> bool {
+    let ConnectingError::ConnectionError { source, .. } = err else {
+        return false;
+    };
+    let alpn = TransportErrorCode::crypto(120);
+    matches!(source, ConnectionError::ConnectionClosed(close) if close.error_code == alpn)
+        || matches!(source, ConnectionError::TransportError(t) if t.code == alpn)
 }
 
-impl From<Connection> for BlobDial {
-    fn from(conn: Connection) -> Self {
-        Self::Full(conn)
+/// Answers connections on the retired `waft/control/1` ALPN so an older Waft
+/// learns it needs to update instead of hanging or failing silently (ADR 0022).
+#[derive(Clone)]
+pub(crate) struct OutdatedControl(Weak<Inner>);
+
+impl OutdatedControl {
+    pub(crate) fn new(inner: Weak<Inner>) -> Self {
+        Self(inner)
     }
 }
 
-impl BlobDial {
-    pub(crate) async fn open(endpoint: &Endpoint, addr: EndpointAddr) -> Result<Self> {
-        let connecting = endpoint
-            .connect_with_opts(addr, iroh_blobs::ALPN, Default::default())
-            .await
-            .map_err(CoreError::network)?;
-        Ok(match connecting.into_0rtt() {
-            Ok(early) => Self::Early(early),
-            Err(connecting) => Self::Full(connecting.await.map_err(CoreError::network)?),
-        })
+impl std::fmt::Debug for OutdatedControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OutdatedControl")
     }
+}
 
-    /// A stream for one request; in 0-RTT before the handshake ends.
-    pub(crate) async fn stream(&self) -> Result<iroh_blobs::get::StreamPair> {
-        let (id, opened) = match self {
-            Self::Full(conn) => (conn.stable_id(), conn.open_bi().await),
-            Self::Early(conn) => (conn.stable_id(), conn.open_bi().await),
-        };
-        let (send, recv) = opened.map_err(CoreError::network)?;
-        Ok(iroh_blobs::get::StreamPair::new(id as u64, recv, send))
-    }
+/// Framed `waft/control/1` `Reply::Unsupported`: big-endian length 13 + `"Unsupported"`.
+const UNSUPPORTED_REPLY: &[u8] = b"\x00\x00\x00\x0d\"Unsupported\"";
 
-    /// The connection once its handshake ends.
-    pub(crate) async fn connection(&self) -> Result<Connection> {
-        use iroh::endpoint::ZeroRttStatus::{Accepted, Rejected};
-        match self {
-            Self::Full(conn) => Ok(conn.clone()),
-            Self::Early(conn) => match conn.handshake_completed().await {
-                Ok(Accepted(conn) | Rejected(conn)) => Ok(conn),
-                Err(e) => Err(CoreError::network(e)),
-            },
+impl ProtocolHandler for OutdatedControl {
+    async fn accept(&self, conn: Connection) -> std::result::Result<(), AcceptError> {
+        if let Some(inner) = self.0.upgrade() {
+            inner.mark_older_contact(conn.remote_id());
         }
-    }
-
-    /// The finished connection if the peer refused the 0-RTT data (it lost
-    /// the ticket, or restarted): requests sent so far never reached it.
-    pub(crate) async fn refused(&self) -> Option<Connection> {
-        match self {
-            Self::Early(conn) => match conn.handshake_completed().await {
-                Ok(iroh::endpoint::ZeroRttStatus::Rejected(conn)) => Some(conn),
-                _ => None,
-            },
-            Self::Full(_) => None,
+        // Answer the first stream with `Reply::Unsupported`, then close with a
+        // plain reason so logs and older peers see why immediately.
+        if let Ok(Ok((mut send, mut recv))) =
+            timeout(Duration::from_secs(5), conn.accept_bi()).await
+        {
+            let mut len = [0u8; 4];
+            let _ = timeout(Duration::from_secs(2), recv.read_exact(&mut len)).await;
+            let _ = send.write_all(UNSUPPORTED_REPLY).await;
+            let _ = send.finish();
+            let _ = timeout(Duration::from_secs(2), send.stopped()).await;
         }
+        conn.close(1u32.into(), b"update Waft");
+        Ok(())
     }
 }
 
@@ -451,261 +422,6 @@ pub(crate) async fn watch_route(
     }
 }
 
-/// Who may fetch what from the device's blob store: an invite per (transfer
-/// root, guest). Checked when a connection opens and on every request; a
-/// revoke closes the connections still fetching what it revoked, so a revoked
-/// guest is cut off mid-transfer without a check on every chunk.
-#[derive(Default)]
-pub(crate) struct Guests {
-    inner: Mutex<GuestState>,
-}
-
-#[derive(Default)]
-struct GuestState {
-    /// How many running sends invite each guest to each root, and until when
-    /// a new request may start.
-    invites: HashMap<(Hash, EndpointId), (usize, Instant)>,
-    conns: HashMap<u64, EndpointId>,
-    /// Every open blob connection, so a revoke can close one.
-    handles: HashMap<u64, iroh::endpoint::IncomingZeroRttConnection>,
-    /// Requests still being served.
-    requests: HashMap<(u64, u64), Hash>,
-}
-
-impl Guests {
-    /// Invites `guest` to fetch `root`, once per call; each call needs its `revoke`.
-    pub(crate) fn invite(&self, root: Hash, guest: EndpointId) {
-        let mut state = lock(&self.inner);
-        let (count, expires) = state
-            .invites
-            .entry((root, guest))
-            .or_insert((0, Instant::now()));
-        *count += 1;
-        *expires = Instant::now() + GUEST_TTL;
-    }
-
-    /// Restarts the clock on an invite (the guest accepted and starts now).
-    pub(crate) fn refresh(&self, root: Hash, guest: EndpointId) {
-        if let Some((_, expires)) = lock(&self.inner).invites.get_mut(&(root, guest)) {
-            *expires = Instant::now() + GUEST_TTL;
-        }
-    }
-
-    /// Ends one `invite`; the guest keeps access while other sends of the same
-    /// content still invite it.
-    pub(crate) fn revoke(&self, root: Hash, guest: EndpointId) {
-        let mut state = lock(&self.inner);
-        if let Some((count, _)) = state.invites.get_mut(&(root, guest)) {
-            *count -= 1;
-            if *count == 0 {
-                state.invites.remove(&(root, guest));
-            }
-        }
-        state.cut_revoked();
-    }
-
-    /// Drops `guest` from every invite (block, forget).
-    pub(crate) fn revoke_everywhere(&self, guest: EndpointId) {
-        let mut state = lock(&self.inner);
-        state.invites.retain(|(_, invited), _| *invited != guest);
-        state.cut_revoked();
-    }
-
-    fn check(&self, msg: &ProviderMessage) -> Option<std::result::Result<(), AbortReason>> {
-        let mut state = lock(&self.inner);
-        let allowed = match msg {
-            ProviderMessage::ClientConnected(msg) => {
-                state.connected(msg.connection_id, msg.endpoint_id)
-            }
-            ProviderMessage::ConnectionClosed(msg) => {
-                let conn = msg.connection_id;
-                state.conns.remove(&conn);
-                state.requests.retain(|(c, _), _| *c != conn);
-                return None;
-            }
-            ProviderMessage::GetRequestReceived(msg) => {
-                // Invites expire for new requests; a fetch already running carries on.
-                let key = (msg.connection_id, msg.request_id);
-                let hash = msg.request.hash;
-                let fresh = state.conns.get(&msg.connection_id).is_some_and(|id| {
-                    state
-                        .invites
-                        .get(&(hash, *id))
-                        .is_some_and(|(_, expires)| *expires > Instant::now())
-                });
-                let ok = fresh && state.admits(msg.connection_id, hash);
-                if ok {
-                    state.requests.insert(key, hash);
-                }
-                ok
-            }
-            _ => false,
-        };
-        Some(if allowed {
-            Ok(())
-        } else {
-            Err(AbortReason::Permission)
-        })
-    }
-
-    /// An [`EventSender`] that asks this guest list about every connection
-    /// and request. Pattern from iroh-blobs' `examples/limit.rs` (MIT/Apache-2.0).
-    fn sender(self: Arc<Self>) -> EventSender {
-        let mask = EventMask {
-            connected: ConnectMode::Intercept,
-            get: RequestMode::Intercept,
-            get_many: RequestMode::Disabled,
-            push: RequestMode::Disabled,
-            // Refused in `check`: it would tell anyone which blobs this device has.
-            observe: ObserveMode::Intercept,
-            // A per-chunk check cost a cross-task round trip every 16 KiB (#412).
-            throttle: ThrottleMode::None,
-        };
-        let (tx, mut rx) = EventSender::channel(64, mask);
-        n0_future::task::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                let verdict = self.check(&msg);
-                match (msg, verdict) {
-                    (ProviderMessage::ClientConnected(m), Some(v)) => {
-                        m.tx.send(v).await.ok();
-                    }
-                    (ProviderMessage::GetRequestReceived(m), Some(v)) => {
-                        let key = (m.connection_id, m.request_id);
-                        let mut updates = m.rx;
-                        m.tx.send(v).await.ok();
-                        // The updates end with the request: forget it then.
-                        let guests = self.clone();
-                        n0_future::task::spawn(async move {
-                            while let Ok(Some(_)) = updates.recv().await {}
-                            lock(&guests.inner).requests.remove(&key);
-                        });
-                    }
-                    (ProviderMessage::ObserveRequestReceived(m), Some(v)) => {
-                        m.tx.send(v).await.ok();
-                    }
-                    _ => {}
-                }
-            }
-        });
-        tx
-    }
-}
-
-impl GuestState {
-    /// Admits a connection from an invited guest. Only admitted connections are
-    /// remembered: a refused one never reports `ConnectionClosed`, so recording
-    /// it would let anyone grow this map without end.
-    fn connected(&mut self, conn: u64, id: Option<EndpointId>) -> bool {
-        let Some(id) = id else {
-            return false;
-        };
-        let invited = self.invites.keys().any(|(_, invited)| *invited == id);
-        if invited {
-            self.conns.insert(conn, id);
-        }
-        invited
-    }
-
-    fn admits(&self, conn: u64, hash: Hash) -> bool {
-        let Some(id) = self.conns.get(&conn) else {
-            return false;
-        };
-        self.invites.contains_key(&(hash, *id))
-    }
-
-    /// Closes every connection still serving a request it no longer admits.
-    /// Receives each open their own connection, so other sends to the same
-    /// guest carry on.
-    fn cut_revoked(&self) {
-        for (&(conn, _), &hash) in &self.requests {
-            if !self.admits(conn, hash)
-                && let Some(handle) = self.handles.get(&conn)
-            {
-                handle.close(ERR_PERMISSION, b"revoked");
-            }
-        }
-    }
-}
-
-/// The blob store behind the guest list, which keeps each connection's handle
-/// while it is open so a revoke can close it.
-#[derive(Debug, Clone)]
-struct Guarded {
-    blobs: iroh_blobs::BlobsProtocol,
-    events: EventSender,
-    guests: Arc<Guests>,
-}
-
-impl iroh::protocol::ProtocolHandler for Guarded {
-    /// Serves the whole connection, iroh's pattern for 0-RTT: a resumed
-    /// guest's first request is answered a round trip sooner (#418).
-    async fn on_accepting(
-        &self,
-        accepting: iroh::endpoint::Accepting,
-    ) -> std::result::Result<Connection, iroh::protocol::AcceptError> {
-        // This also allows sending before the client proves who it is
-        // (0.5-RTT); nothing is served until `id` is known.
-        let conn = accepting.into_0rtt();
-        // A resumed session names its client from the ticket, which only that
-        // client can redeem (the PSK binder proves it; rustls sets the peer's
-        // certificate from it, and takes each ticket once, so no replay). A
-        // first connection waits for the certificate itself.
-        let id = match conn.remote_id() {
-            Ok(id) => id,
-            Err(_) => conn.handshake_completed().await?.remote_id(),
-        };
-        let stable = conn.stable_id() as u64;
-        lock(&self.guests.inner)
-            .handles
-            .insert(stable, conn.clone());
-        serve(&conn, id, self.blobs.store().clone(), self.events.clone()).await;
-        lock(&self.guests.inner).handles.remove(&stable);
-        Ok(conn.handshake_completed().await?)
-    }
-
-    async fn accept(&self, _: Connection) -> std::result::Result<(), iroh::protocol::AcceptError> {
-        Ok(())
-    }
-
-    async fn shutdown(&self) {
-        self.blobs.shutdown().await;
-    }
-}
-
-/// iroh-blobs' `provider::handle_connection` (MIT/Apache-2.0) on a connection
-/// that may still be in 0-RTT, with the client `id` the caller verified.
-async fn serve(
-    conn: &iroh::endpoint::IncomingZeroRttConnection,
-    id: EndpointId,
-    store: iroh_blobs::api::Store,
-    events: EventSender,
-) {
-    use iroh_blobs::provider::events::{ClientConnected, ConnectionClosed, HasErrorCode};
-    let connection_id = conn.stable_id() as u64;
-    let connected = || ClientConnected {
-        connection_id,
-        endpoint_id: Some(id),
-    };
-    if let Err(cause) = events.client_connected(connected).await {
-        conn.close(cause.code(), cause.reason());
-        return;
-    }
-    while let Ok((send, recv)) = conn.accept_bi().await {
-        let pair = iroh_blobs::provider::StreamPair::new(connection_id, recv, send, events.clone());
-        n0_future::task::spawn(iroh_blobs::provider::handle_stream(pair, store.clone()));
-    }
-    events
-        .connection_closed(|| ConnectionClosed { connection_id })
-        .await
-        .ok();
-}
-
-impl std::fmt::Debug for Guests {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Guests")
-    }
-}
-
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod mdns {
     //! mDNS on the device endpoint, swappable so Discoverability can turn
@@ -904,50 +620,6 @@ pub(crate) mod test_lan {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refused_connections_are_not_remembered() {
-        let guests = Guests::default();
-        let stranger = SecretKey::generate().public();
-        let mut state = lock(&guests.inner);
-        for conn in 0..100 {
-            assert!(!state.connected(conn, Some(stranger)));
-        }
-        assert!(!state.connected(100, None));
-        assert!(state.conns.is_empty());
-        drop(state);
-        let guest = SecretKey::generate().public();
-        guests.invite(Hash::new(b"root"), guest);
-        assert!(lock(&guests.inner).connected(7, Some(guest)));
-        assert_eq!(lock(&guests.inner).conns.len(), 1);
-    }
-
-    #[test]
-    fn invites_count_per_root_and_guest() {
-        let guests = Guests::default();
-        let (root, guest) = (Hash::new(b"root"), SecretKey::generate().public());
-        let other = SecretKey::generate().public();
-        guests.invite(root, guest);
-        guests.invite(root, guest);
-        guests.invite(root, other);
-        let mut state = lock(&guests.inner);
-        state.conns.insert(1, guest);
-        state.conns.insert(2, other);
-        drop(state);
-        guests.revoke(root, guest);
-        assert!(
-            lock(&guests.inner).admits(1, root),
-            "the second send still invites"
-        );
-        guests.revoke(root, guest);
-        assert!(!lock(&guests.inner).admits(1, root));
-        assert!(
-            lock(&guests.inner).admits(2, root),
-            "another guest is unaffected"
-        );
-        guests.revoke_everywhere(other);
-        assert!(!lock(&guests.inner).admits(2, root));
-    }
 
     #[test]
     fn local_routes_are_private_link_local_ula_or_on_our_lan() {

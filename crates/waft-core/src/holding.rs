@@ -14,25 +14,23 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use iroh::EndpointId;
-use iroh::endpoint::{Connection, SendStream};
 use iroh_blobs::Hash;
 use n0_future::time::Instant;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::contacts::{ContactId, ContactKind};
-use crate::control::Dial;
 use crate::error::{CoreError, Result};
 use crate::event::CoreEvent;
-use crate::held::{self, HeldFor, HeldSend, Which};
+use crate::held::{self, HeldFor, HeldOutcome, HeldSend, Receipt, Which};
 
 use crate::platform::lock;
 use crate::transfer::{HandOff, HoldAsk, Withdrawn};
-use crate::wire::{self, HeldOutcome, HoldMsg, Receipt, Reply, Request};
 use crate::{Inner, net};
 
 mod schedule;
 pub(crate) mod x_hold;
 use schedule::{Ended, HolderSchedule, Job};
+use x_hold::{HoldReply, HoldRequest};
 
 /// How often held sends are tried for recipients presence can't vouch for.
 const HOLD_TICK: Duration = if cfg!(test) {
@@ -101,131 +99,20 @@ impl Inner {
         None
     }
 
-    /// Compatibility for an older sender still asking over `waft/control/1`.
-    pub(crate) async fn on_hold(
-        self: &Arc<Self>,
-        conn: Connection,
-        msg: HoldMsg,
-        mut send: SendStream,
-    ) {
-        let _work = HoldWork::start(self);
-        let peer = conn.remote_id();
-        // The send's sender, also when another own holder hands it on (#322).
-        let sender = msg.sealed.sender();
-        let from = sender.to_string();
-        let relay = sender != peer;
-        let group = match (msg.root.parse::<Hash>(), net::parse_id(&msg.for_device)) {
-            // Only the sender's own send, from the device it says it is.
-            (Ok(_), Ok(_)) if msg.addr.id == peer && !relay => {
-                self.may_hold(&from, &msg.for_device)
-            }
-            // Or the copy an own holder makes of a send for this group; a
-            // contact's desktop never gets one.
-            (Ok(_), Ok(_)) if msg.addr.id == peer && self.group.is_member(&peer.to_string()) => {
-                (self.may_hold(&from, &msg.for_device)).filter(|g| *g == HeldFor::MyDevices)
-            }
-            _ => None,
-        };
-        let (Some(group), Ok(root)) = (group, msg.root.parse::<Hash>()) else {
-            let _ = wire::write(&mut send, &Reply::Refused).await;
-            return;
-        };
-        let settings = self.settings.get();
-        // A retry after a lost "Done": already ours, so pull (a no-op) and answer again.
-        let again =
-            self.held.list().iter().any(|h| {
-                h.id == msg.root && h.for_device == msg.for_device && h.from_device == from
-            });
-        let admitted = if again {
-            Ok(())
-        } else {
-            self.held
-                .admit(
-                    msg.root.clone(),
-                    from.clone(),
-                    msg.for_device.clone(),
-                    msg.size,
-                    group,
-                    settings.hold_keep_days,
-                    settings.hold_limit_bytes,
-                    Some(*msg.sealed),
-                    msg.also.clone(),
-                )
-                .map(drop)
-        };
-        if admitted.is_err() {
-            let reason = "full";
-            let _ = wire::write(&mut send, &Reply::failed(reason)).await;
-            return;
-        }
-        // Listed before the pull, so this copy is never copied on.
-        if relay {
-            let copy = vec![peer.to_string()];
-            self.held
-                .set_copies(&msg.root, &msg.for_device, &from, copy);
-        }
-        if group == HeldFor::MyDevices
-            && let Some(push) = msg.push.clone().filter(|p| wire::valid_push_id(p))
-        {
-            self.held.set_push(&msg.root, &msg.for_device, push);
-        }
-        if msg.standby {
-            self.held
-                .set_standby(&msg.root, &msg.for_device, &from, true);
-        }
-        let pulled = match wire::write(&mut send, &Reply::Accepted).await {
-            Ok(()) => {
-                let progress = msg.progress.then_some(&mut send);
-                let held = (msg.root.as_str(), msg.for_device.as_str());
-                (self.pull_held(peer, msg.addr, root, msg.size, held, progress)).await
-            }
-            Err(e) => Err(e),
-        };
-        #[cfg(test)]
-        let pulled = match pulled {
-            Ok(()) if again && self.fail_hold_retry.swap(false, Ordering::SeqCst) => {
-                Err(CoreError::network("the test failed this pull"))
-            }
-            pulled => pulled,
-        };
-        let reply = match pulled {
-            Ok(()) => {
-                self.held.wake.notify_one();
-                #[cfg(test)]
-                if self.lose_hold_done.swap(false, Ordering::SeqCst) {
-                    return;
-                }
-                Reply::Done
-            }
-            Err(e) => {
-                log::warn!("a held send didn't arrive: {e}");
-                // A retry's copy that arrived whole the first time stays; one
-                // cut off then (the holder quit mid-pull) goes.
-                if !again || !self.node.blobs.is_whole(root).await {
-                    let which = Which::For(&msg.root, &msg.for_device);
-                    let _ = self.held.end(which, None).await;
-                }
-                Reply::failed("failed")
-            }
-        };
-        let _ = wire::write(&mut send, &reply).await;
-        let _ = send.finish();
-    }
-
     /// Answers a holding request from `from` once a send is held: a cancel,
-    /// a release, its copies or how it ended. `None` for any other request.
-    pub(crate) async fn on_hold_request(&self, from: &str, request: Request) -> Option<Reply> {
-        Some(match request {
-            Request::HoldCancel { root, for_device } => {
+    /// a release, its copies or how it ended.
+    pub(crate) async fn on_hold_request(&self, from: &str, request: HoldRequest) -> HoldReply {
+        match request {
+            HoldRequest::Cancel { root, for_device } => {
                 self.on_hold_cancel(from, &root, &for_device).await
             }
-            Request::HoldRelease { root, for_device } => {
+            HoldRequest::Release { root, for_device } => {
                 if self.held.set_standby(&root, &for_device, from, false) {
                     self.held.wake.notify_one();
                 }
-                Reply::Done
+                HoldReply::Done
             }
-            Request::HoldCopies {
+            HoldRequest::Copies {
                 root,
                 for_device,
                 copies,
@@ -235,9 +122,13 @@ impl Inner {
                     .held
                     .set_copies(&root, &for_device, from, copies.clone())
                     || self.held_copied(from, &root, &for_device, copies);
-                if mine { Reply::Done } else { Reply::Refused }
+                if mine {
+                    HoldReply::Done
+                } else {
+                    HoldReply::Refused
+                }
             }
-            Request::HeldEnded {
+            HoldRequest::Ended {
                 root,
                 for_device,
                 outcome,
@@ -250,18 +141,17 @@ impl Inner {
                 };
                 (self.on_held_ended(from, root, for_device, outcome, receipt)).await
             }
-            _ => return None,
-        })
+        }
     }
 
     /// Answers `HoldCancel`: drops the send if its sender asks.
-    async fn on_hold_cancel(&self, from: &str, root: &str, for_device: &str) -> Reply {
+    async fn on_hold_cancel(&self, from: &str, root: &str, for_device: &str) -> HoldReply {
         if let Some(held) = self.held.find_from(root, for_device, from) {
             self.held.mark_cancelled(root, for_device);
             let _ = self.held.end(Which::For(root, for_device), None).await;
             self.held.tell_copies(&held);
         }
-        Reply::Done
+        HoldReply::Done
     }
 
     /// Answers `HeldEnded` on the sender: the Outbox entry closes and History
@@ -273,7 +163,7 @@ impl Inner {
         for_device: String,
         outcome: HeldOutcome,
         receipt: Option<Receipt>,
-    ) -> Reply {
+    ) -> HoldReply {
         // From the other holder of a send kept twice: it ended there (decision 9).
         let copy = self.held.list().into_iter().find(|h| {
             h.id == root && h.for_device == for_device && h.copies.iter().any(|c| c == holder)
@@ -296,10 +186,10 @@ impl Inner {
             };
         }
         if self.settle_held(holder, &root, &for_device, outcome, receipt) {
-            Reply::Done
+            HoldReply::Done
         } else {
-            // Any other reply keeps the notice; the holder tells again.
-            Reply::failed("not held here yet")
+            // Refused keeps the notice; the holder tells again.
+            HoldReply::Refused
         }
     }
 
@@ -498,7 +388,7 @@ impl Inner {
     /// Tells a send's sender of the copy this holder made; done once it takes
     /// it or can't read it, as with [`Self::send_notice`] (#428).
     async fn send_copy_notice(self: &Arc<Self>, notice: held::CopyNotice) -> bool {
-        let request = Request::HoldCopies {
+        let request = HoldRequest::Copies {
             root: notice.root.clone(),
             for_device: notice.for_device.clone(),
             copies: vec![notice.copy.clone()],
@@ -511,8 +401,8 @@ impl Inner {
             // A refusal while the send is still held here may be the sender
             // not done recording its own hand-off: told again. Once it ended,
             // a refusal is final, so its end notice can go.
-            Ok(peer) => match self.call_hold(peer, Dial::Quick, &request).await {
-                Ok(Reply::Done | Reply::Unsupported) => true,
+            Ok(peer) => match self.call_hold(peer, &request).await {
+                Ok(HoldReply::Done | HoldReply::Unsupported) => true,
                 Ok(_) => (self.held.header(&notice.root, &notice.for_device)).is_none(),
                 Err(_) => false,
             },
@@ -533,7 +423,7 @@ impl Inner {
             self.held.told(&notice);
             return true;
         };
-        let request = Request::HeldEnded {
+        let request = HoldRequest::Ended {
             root: notice.root.clone(),
             for_device: notice.for_device.clone(),
             outcome: match notice.outcome {
@@ -545,8 +435,8 @@ impl Inner {
         };
         // A peer that can't read it never will: told, as far as it can be.
         let heard = matches!(
-            self.call_hold(peer, Dial::Quick, &request).await,
-            Ok(Reply::Done | Reply::Unsupported)
+            self.call_hold(peer, &request).await,
+            Ok(HoldReply::Done | HoldReply::Unsupported)
         );
         if heard {
             self.held.told(&notice);

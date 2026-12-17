@@ -41,7 +41,7 @@ impl Inner {
         let (id, target) = (&msg.id, &msg.target);
         let received = || {
             self.receipt_to_sender(sender, id, target);
-            let end = Request::HeldEnded {
+            let end = HoldRequest::Ended {
                 root: id.clone(),
                 for_device: target.clone(),
                 outcome: HeldOutcome::Delivered,
@@ -60,8 +60,13 @@ impl Inner {
                 return refuse(DeclineReason::DeliveryConflict);
             }
         };
-        if let Some(plain) = opened.plain
-            && let Some(got) = self.held_receives.state(&format!("same {sender} {plain}"))
+        let same = opened
+            .delivery
+            .as_deref()
+            .map(|d| format!("same {sender} {d}"))
+            .or_else(|| opened.plain.map(|plain| format!("same {sender} {plain}")));
+        if let Some(key) = same
+            && let Some(got) = self.held_receives.state(&key)
         {
             if got {
                 guard.got_held(target);
@@ -119,7 +124,7 @@ impl Inner {
             let sink = inner.sender_sink(Some(&contact), sink, false).await;
             let leg = |report: Reporter| async move {
                 let place = inner
-                    .place(&sink, &offer.peer, &offer.delivery_id, plain.len())
+                    .place(&sink, &offer.peer, &offer.delivery_id, plain.len(), false)
                     .await?;
                 if matches!(place, Place::Host(_)) {
                     offer.conn.set_receive_window(net::ALL_STREAMS.into());
@@ -136,7 +141,7 @@ impl Inner {
                     .map_err(|_| CoreError::network("the holder left"))?
                     .map_err(no_room)?;
                 inner
-                    .ended(transfer, &place, result, &offered, &report)
+                    .ended(transfer, &place, result, &offered, 0, &report)
                     .await
             };
             let end = inner.transfers.run_leg(transfer, &from, leg).await;

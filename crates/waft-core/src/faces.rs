@@ -13,10 +13,11 @@ use crate::contacts::{ContactId, ContactKind};
 use crate::error::{CoreError, Result};
 use crate::history::{now_ms, peer_ms};
 use crate::my_devices::MAX_DEVICES;
+use crate::my_devices::x_waft::Request;
 use crate::platform::{Storage, load_json, lock, save_json};
 use crate::settings::{MAX_FACE_BYTES, Settings, SettingsPatch};
 use crate::synced::Synced;
-use crate::wire::{FACES_PROTOCOL, Request};
+use crate::waft_profile::FACES_PROTOCOL;
 use crate::{Inner, net, text};
 
 const KEY: &str = "faces";

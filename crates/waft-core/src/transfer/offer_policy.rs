@@ -11,9 +11,9 @@ use iroh::EndpointId;
 use super::{Consent, OfferSender, OfferSlot, ReceiveSink, SaveFolderMissing};
 use crate::Inner;
 use crate::contacts::{Contact, ContactId, ContactKind};
+use crate::drop_folder::DropTag;
 use crate::event::CoreEvent;
 use crate::settings::Discoverability;
-use crate::wire::{DropTag, OfferMsg};
 
 /// Who the device offering is to this one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,12 +132,6 @@ pub(super) fn gate(f: &Facts) -> Gate {
     }
 }
 
-/// Whether a direct offer's sealed header may stand: it must be the sender's
-/// own. A held send's signer was checked by [`gate`].
-pub(super) fn sealed_by_sender(from: From, sealed_by_peer: Option<bool>) -> bool {
-    from == From::Signer || sealed_by_peer != Some(false)
-}
-
 /// A Drop folder a sender named with its offer (#159).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DropFolder {
@@ -223,18 +217,6 @@ pub(super) fn save_in(
 }
 
 impl Inner {
-    /// Gathers the facts about `offer` from `peer` and decides with [`gate`].
-    pub(super) fn gate_offer(&self, peer: EndpointId, offer: &OfferMsg) -> Gate {
-        self.gate_delivery(
-            peer,
-            offer.held,
-            offer.request.as_deref(),
-            offer.for_device.as_ref(),
-            offer.sealed.as_deref(),
-            &offer.root,
-        )
-    }
-
     pub(super) fn gate_delivery(
         &self,
         peer: EndpointId,
@@ -476,15 +458,6 @@ mod tests {
             ..held(Peer::Stranger, Signer::Contact, ForDevice::Me)
         };
         assert_eq!(gate(&linked), open(From::Signer, false, None));
-    }
-
-    #[test]
-    fn a_direct_sealed_send_must_be_the_senders_own() {
-        assert!(sealed_by_sender(From::Contact, None));
-        assert!(sealed_by_sender(From::Contact, Some(true)));
-        assert!(!sealed_by_sender(From::Contact, Some(false)));
-        assert!(!sealed_by_sender(From::Nearby, Some(false)));
-        assert!(sealed_by_sender(From::Signer, Some(false)));
     }
 
     fn rules(contact: Option<ContactKind>) -> Rules {

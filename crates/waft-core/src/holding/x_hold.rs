@@ -2,15 +2,13 @@
 //! (`docs/protocol/x-hold.md`). What a sender, a holder and a recipient tell
 //! each other of a held send once it is held (a cancel, a release, the other
 //! holders of a send kept twice, and how it ended with the recipient's
-//! receipt) travels as `x-hold-…` messages on the session two devices keep,
-//! and is answered as its `waft/control/1` request was, by the same code.
+//! receipt) travels as `x-hold-…` messages on the session two devices keep.
 
 use iroh::EndpointId;
 use serde_json::{Map, Value, json};
 
-use crate::control::Dial;
 use crate::error::{CoreError, Result};
-use crate::wire::{HeldOutcome, Receipt, Reply, Request};
+use crate::held::{HeldOutcome, Receipt};
 use crate::{Inner, net};
 
 pub(crate) const X_HOLD: &str = "x-hold";
@@ -31,6 +29,39 @@ pub(crate) const KINDS: [&str; 5] = [
     X_HOLD_COPIES,
     X_HOLD_ENDED,
 ];
+
+/// Holding control messages exchanged over `x-hold-…`.
+#[derive(Debug)]
+pub(crate) enum HoldRequest {
+    Cancel {
+        root: String,
+        for_device: String,
+    },
+    Release {
+        root: String,
+        for_device: String,
+    },
+    Copies {
+        root: String,
+        for_device: String,
+        copies: Vec<String>,
+    },
+    Ended {
+        root: String,
+        for_device: String,
+        outcome: HeldOutcome,
+        receipt: Option<Receipt>,
+        outdated: bool,
+    },
+}
+
+/// Replies to [`HoldRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldReply {
+    Done,
+    Refused,
+    Unsupported,
+}
 
 fn outcome_name(outcome: HeldOutcome, outdated: bool) -> &'static str {
     match outcome {
@@ -57,16 +88,16 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The message carrying `request`; `None` for one that isn't holding's.
-pub(crate) fn message(request: &Request) -> Option<(&'static str, Map<String, Value>)> {
+/// The message carrying `request`.
+pub(crate) fn message(request: &HoldRequest) -> Option<(&'static str, Map<String, Value>)> {
     let (kind, body) = match request {
-        Request::HoldCancel { root, for_device } => {
+        HoldRequest::Cancel { root, for_device } => {
             (X_HOLD_CANCEL, json!({ "id": root, "for": for_device }))
         }
-        Request::HoldRelease { root, for_device } => {
+        HoldRequest::Release { root, for_device } => {
             (X_HOLD_RELEASE, json!({ "id": root, "for": for_device }))
         }
-        Request::HoldCopies {
+        HoldRequest::Copies {
             root,
             for_device,
             copies,
@@ -74,7 +105,7 @@ pub(crate) fn message(request: &Request) -> Option<(&'static str, Map<String, Va
             X_HOLD_COPIES,
             json!({ "id": root, "for": for_device, "copies": copies }),
         ),
-        Request::HeldEnded {
+        HoldRequest::Ended {
             root,
             for_device,
             outcome,
@@ -91,19 +122,18 @@ pub(crate) fn message(request: &Request) -> Option<(&'static str, Map<String, Va
             }
             (X_HOLD_ENDED, body)
         }
-        _ => return None,
     };
     Some((kind, body.as_object()?.clone()))
 }
 
 /// The request a message carries; `None` for one that doesn't read as one.
-pub(crate) fn request(kind: &str, body: &Map<String, Value>) -> Option<Request> {
+pub(crate) fn request(kind: &str, body: &Map<String, Value>) -> Option<HoldRequest> {
     let text = |key: &str| body.get(key)?.as_str().map(str::to_owned);
     let (root, for_device) = (text("id")?, text("for")?);
     Some(match kind {
-        X_HOLD_CANCEL => Request::HoldCancel { root, for_device },
-        X_HOLD_RELEASE => Request::HoldRelease { root, for_device },
-        X_HOLD_COPIES => Request::HoldCopies {
+        X_HOLD_CANCEL => HoldRequest::Cancel { root, for_device },
+        X_HOLD_RELEASE => HoldRequest::Release { root, for_device },
+        X_HOLD_COPIES => HoldRequest::Copies {
             root,
             for_device,
             copies: serde_json::from_value(body.get("copies")?.clone()).ok()?,
@@ -125,7 +155,7 @@ pub(crate) fn request(kind: &str, body: &Map<String, Value>) -> Option<Request> 
                     sig: unhex(r.get("sig")?.as_str()?)?,
                 })
             });
-            Request::HeldEnded {
+            HoldRequest::Ended {
                 root,
                 for_device,
                 outcome,
@@ -138,8 +168,8 @@ pub(crate) fn request(kind: &str, body: &Map<String, Value>) -> Option<Request> 
 }
 
 /// The answer saying `reply`: `Done` is taken, any other refuses.
-pub(crate) fn answer(reply: &Reply) -> Option<Map<String, Value>> {
-    matches!(reply, Reply::Done).then(Map::new)
+pub(crate) fn answer(reply: HoldReply) -> Option<Map<String, Value>> {
+    matches!(reply, HoldReply::Done).then(Map::new)
 }
 
 impl Inner {
@@ -148,34 +178,32 @@ impl Inner {
     pub(crate) async fn call_hold(
         self: &std::sync::Arc<Self>,
         peer: EndpointId,
-        dial: Dial,
-        request: &Request,
-    ) -> Result<Reply> {
+        request: &HoldRequest,
+    ) -> Result<HoldReply> {
         let Some((kind, body)) = message(request) else {
-            return self.call(peer, dial, request).await;
+            return Ok(HoldReply::Unsupported);
         };
         self.on_hold_link(peer, |_, session| {
             let body = body.clone();
             async move {
                 if !session.negotiated().has(kind) {
-                    return self.call(peer, dial, request).await;
+                    return Ok(HoldReply::Unsupported);
                 }
                 let answer = session
                     .extension(kind, body)
                     .await
                     .map_err(CoreError::network)?;
                 Ok(if answer.is_some() {
-                    Reply::Done
+                    HoldReply::Done
                 } else {
-                    Reply::Refused
+                    HoldReply::Refused
                 })
             }
         })
         .await
     }
 
-    /// Answers an `x-hold-…` message from `peer`, as its `waft/control/1`
-    /// request is answered; `None` refuses.
+    /// Answers an `x-hold-…` message from `peer`; `None` refuses.
     pub(crate) async fn on_x_hold(
         &self,
         peer: &str,
@@ -183,7 +211,7 @@ impl Inner {
         body: Map<String, Value>,
     ) -> Option<Map<String, Value>> {
         let request = request(kind, &body)?;
-        answer(&self.on_hold_request(peer, request).await?)
+        answer(self.on_hold_request(peer, request).await)
     }
 }
 
@@ -191,7 +219,7 @@ impl Inner {
 mod tests {
     use super::*;
 
-    fn trip(asked: &Request) -> Request {
+    fn trip(asked: &HoldRequest) -> HoldRequest {
         let (kind, body) = message(asked).expect("a holding request");
         request(kind, &body).expect("reads back")
     }
@@ -199,26 +227,22 @@ mod tests {
     #[test]
     fn every_request_survives_the_trip() {
         let (root, for_device) = ("r".to_owned(), "d".to_owned());
-        let cancel = Request::HoldCancel {
+        let cancel = HoldRequest::Cancel {
             root: root.clone(),
             for_device: for_device.clone(),
         };
-        assert!(matches!(trip(&cancel), Request::HoldCancel { root: r, .. } if r == "r"));
-        let release = Request::HoldRelease {
+        assert!(matches!(trip(&cancel), HoldRequest::Cancel { root: r, .. } if r == "r"));
+        let release = HoldRequest::Release {
             root: root.clone(),
             for_device: for_device.clone(),
         };
-        assert!(matches!(trip(&release), Request::HoldRelease { for_device: d, .. } if d == "d"));
-        let copies = Request::HoldCopies {
+        assert!(matches!(trip(&release), HoldRequest::Release { for_device: d, .. } if d == "d"));
+        let copies = HoldRequest::Copies {
             root: root.clone(),
             for_device: for_device.clone(),
             copies: vec!["c".into()],
         };
-        assert!(matches!(trip(&copies), Request::HoldCopies { copies, .. } if copies == ["c"]));
-        assert!(
-            message(&Request::TurnOnHolding).is_none(),
-            "My devices' own"
-        );
+        assert!(matches!(trip(&copies), HoldRequest::Copies { copies, .. } if copies == ["c"]));
         assert!(request(X_HOLD_CANCEL, &Map::new()).is_none());
         assert!(
             request(
@@ -240,14 +264,14 @@ mod tests {
             (HeldOutcome::Expired, false),
             (HeldOutcome::Removed, false),
         ] {
-            let ended = Request::HeldEnded {
+            let ended = HoldRequest::Ended {
                 root: "r".into(),
                 for_device: "d".into(),
                 outcome,
                 receipt: Some(receipt.clone()),
                 outdated,
             };
-            let Request::HeldEnded {
+            let HoldRequest::Ended {
                 outcome: o,
                 outdated: old,
                 receipt: back,
@@ -259,7 +283,7 @@ mod tests {
             assert_eq!((o, old), (outcome, outdated));
             assert!(back.unwrap().checks_out("r", "d"));
         }
-        let (_, mut body) = message(&Request::HeldEnded {
+        let (_, mut body) = message(&HoldRequest::Ended {
             root: "r".into(),
             for_device: "d".into(),
             outcome: HeldOutcome::Delivered,
@@ -268,7 +292,7 @@ mod tests {
         })
         .unwrap();
         body["receipt"]["sig"] = json!("zz");
-        let Some(Request::HeldEnded { receipt, .. }) = request(X_HOLD_ENDED, &body) else {
+        let Some(HoldRequest::Ended { receipt, .. }) = request(X_HOLD_ENDED, &body) else {
             panic!("an end without its receipt still reads");
         };
         assert!(receipt.is_none(), "a receipt that doesn't read is none");
@@ -278,8 +302,8 @@ mod tests {
 
     #[test]
     fn only_done_is_taken() {
-        assert_eq!(answer(&Reply::Done), Some(Map::new()));
-        assert_eq!(answer(&Reply::Refused), None);
-        assert_eq!(answer(&Reply::failed("not held here yet")), None);
+        assert_eq!(answer(HoldReply::Done), Some(Map::new()));
+        assert_eq!(answer(HoldReply::Refused), None);
+        assert_eq!(answer(HoldReply::Unsupported), None);
     }
 }

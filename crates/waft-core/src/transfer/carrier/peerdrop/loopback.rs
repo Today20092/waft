@@ -1037,8 +1037,8 @@ async fn waft_fetches_from_an_app_over_v2() {
 async fn ask_waft_profile(
     app: &Receiver,
     waft: &Device,
-    said: Option<&crate::wire::Profile>,
-) -> Option<crate::wire::Profile> {
+    said: Option<&crate::waft_profile::Profile>,
+) -> Option<crate::waft_profile::Profile> {
     use crate::waft_profile::{X_WAFT_PROFILE, body, profile};
     let there = waft.core.inner.node.endpoint.addr();
     let conn = app.node.endpoint().connect(there, v2::ALPN).await.unwrap();
@@ -1050,14 +1050,13 @@ async fn ask_waft_profile(
     answer.unwrap().and_then(profile)
 }
 
-/// What a stranger learns by asking for the Waft profile over PeerDrop: as
-/// much as `Probe` and `Hello` told it over `waft/control/1`.
+/// What a stranger learns by asking for the Waft profile over PeerDrop.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stranger_gets_the_waft_profile_only_when_visible_to_everyone() {
     let waft = Device::start("Alpha").await;
     *waft.platform.push.lock().unwrap() = Some("push-id-only-for-contacts".into());
     let app = Receiver::start(true).await;
-    let mallory = crate::wire::Profile {
+    let mallory = crate::waft_profile::Profile {
         name: "Mallory".into(),
         ..waft.core.inner.profile()
     };
@@ -1107,7 +1106,7 @@ async fn contacts_meet_over_peerdrop_with_the_full_profile() {
     let peer = crate::net::parse_id(&b_id.0).unwrap();
     let presence = a.core.inner.contacts.live_links();
     assert!(
-        matches!(presence.as_slice(), [crate::contacts::Presence::PeerDrop(conn, _)] if conn.remote_id() == peer),
+        matches!(presence.as_slice(), [p] if p.conn().remote_id() == peer),
         "the presence link is a PeerDrop session"
     );
 

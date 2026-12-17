@@ -5,33 +5,30 @@
 //! the joiner's fingerprint. By code or from Nearby, both users confirm.
 //!
 //! A browser pairs by link over PeerDrop too; it opens no code, having no
-//! local network to show it on. An older device's link over
-//! `waft/control/1` is still answered until #650.
+//! local network to show it on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{EndpointAddr, EndpointId};
 use n0_future::time::timeout;
 use peerdrop::token::Secret;
 use peerdrop::v2;
 use peerdrop::wire::DeclineReason;
 use serde::{Deserialize, Serialize};
-use spake2::{Ed25519Group, Identity, Password, Spake2};
 use specta::Type;
 use tokio::sync::oneshot;
 
 use crate::Inner;
-use crate::contacts::{Contact, ContactId};
+use crate::contacts::{Contact, ContactId, OLDER_WAFT};
 use crate::error::{CoreError, Result};
 use crate::event::{CoreEvent, EventBus};
 use crate::history::now_ms;
-use crate::net::{self, CONTROL_ALPN};
+use crate::net;
 use crate::platform::{DeviceKind, lock, random_bytes};
 use crate::settings::Discoverability;
-use crate::wire::{self, InviteHint, Profile, Reply, Request};
+use crate::waft_profile::Profile;
 
 const INVITE_TTL: Duration = Duration::from_secs(10 * 60);
 /// Invites open at once; the shown one and the one it is about to replace.
@@ -42,16 +39,10 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Pair requests waiting for this device's user at once.
 const MAX_PAIR_REQUESTS: usize = 4;
-/// Pairings over `waft/control/1` that may try one invite's link before it
-/// is withdrawn, so its secret can't be guessed (#483).
-const MAX_INVITE_TRIES: u32 = 5;
 /// An https link, so a phone camera can open it: Android hands it to Waft
 /// (App Links), and without Waft it opens the web app. `pair_by_link` still
 /// takes the older `waft://pair#` links.
 const PAIR_LINK_PREFIX: &str = "https://usewaft.app/pair#";
-/// What each device's proof of the session key is computed over (`waft/control/1`).
-const JOINER_PROOF: &str = "joiner";
-const HOST_PROOF: &str = "host";
 /// How long a joiner looks on this network for the device that shows its
 /// code's slot; the host may still be publishing it.
 #[cfg(not(target_family = "wasm"))]
@@ -119,22 +110,13 @@ pub(crate) enum Flow {
 }
 
 struct Invite {
-    /// The link's one-time secret: proven over PeerDrop, or the password of
-    /// a browser's pairing over `waft/control/1`.
+    /// The link's one-time secret, proven over PeerDrop v2.
     secret: Secret,
     /// The slot of its code, while this device shows it. None in a browser,
     /// which has no local network to show a code on.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     slot: Option<u16>,
     expires_at_ms: u64,
-    /// Pairings over `waft/control/1` that named it so far.
-    tries: u32,
-}
-
-impl Invite {
-    fn token(&self) -> String {
-        self.secret.expose()
-    }
 }
 
 /// Link payload: where the inviting device is and the one-time token.
@@ -240,77 +222,6 @@ impl Pairing {
             .iter()
             .any(|i| v2::token_id(&i.secret) == proof.token_id() && proof.proves(&i.secret))
     }
-
-    /// The token of the open invite a `waft/control/1` pairing names. It stays
-    /// open until [`Self::use_invite`], so a pairing that can't prove the
-    /// secret doesn't burn it (#483); each try counts, and past
-    /// [`MAX_INVITE_TRIES`] that invite alone is withdrawn.
-    fn try_invite(&self, hint: &InviteHint) -> Option<String> {
-        let InviteHint::Link(name) = hint else {
-            return None;
-        };
-        let mut invites = self.open();
-        let index = invites
-            .iter()
-            .position(|i| invite_name(&i.token()) == name)?;
-        invites[index].tries += 1;
-        if invites[index].tries > MAX_INVITE_TRIES {
-            invites.remove(index);
-            return None;
-        }
-        Some(invites[index].token())
-    }
-
-    /// Whether the invite `hint` names is still open once a pairing proved its
-    /// secret; `false` if another pairing used it first.
-    fn use_invite(&self, hint: &InviteHint) -> bool {
-        let InviteHint::Link(name) = hint else {
-            return false;
-        };
-        lock(&self.invites)
-            .iter()
-            .any(|i| invite_name(&i.token()) == name)
-    }
-}
-
-/// An invite's public name over `waft/control/1`: the first characters of
-/// its link token.
-fn invite_name(secret: &str) -> &str {
-    secret.get(..4).unwrap_or(secret)
-}
-
-/// One device's half of the `waft/control/1` pairing PAKE (SPAKE2, ADR
-/// 0005), bound to both device ids: the state to finish with and the message
-/// to send.
-fn start_pake(
-    password: &str,
-    joiner: EndpointId,
-    host: EndpointId,
-    joining: bool,
-) -> (Spake2<Ed25519Group>, Vec<u8>) {
-    let password = Password::new(password);
-    let joiner = Identity::new(joiner.as_bytes());
-    let host = Identity::new(host.as_bytes());
-    if joining {
-        Spake2::start_a(&password, &joiner, &host)
-    } else {
-        Spake2::start_b(&password, &joiner, &host)
-    }
-}
-
-/// The session key: the same on both sides only if they used the same password
-/// and saw the same two ids and messages.
-fn finish_pake(state: Spake2<Ed25519Group>, theirs: &[u8]) -> Result<[u8; 32]> {
-    state
-        .finish(theirs)
-        .ok()
-        .and_then(|key| key.try_into().ok())
-        .ok_or_else(unverified)
-}
-
-/// What a side sends to prove it holds `key`. Compares in constant time.
-fn proof(key: &[u8; 32], side: &str) -> blake3::Hash {
-    blake3::keyed_hash(key, side.as_bytes())
 }
 
 fn unverified() -> CoreError {
@@ -376,7 +287,6 @@ impl Inner {
                 secret,
                 slot: code.as_ref().map(v2::Code::slot),
                 expires_at_ms,
-                tries: 0,
             });
         }
         #[cfg(not(target_family = "wasm"))]
@@ -533,13 +443,17 @@ impl Inner {
     /// enough: one paired already keeps its record.
     pub(crate) fn import_paired(&self) {
         for contact in self.contacts.list().into_iter().filter(|c| !c.blocked) {
-            let link = peerdrop::link::Link::new(contact.id.0.clone(), peerdrop::link::Mode::Push);
-            let imported = self
-                .app_state
-                .import_paired(link, &contact.id.0, contact.paired_at_ms);
-            if let Err(e) = imported {
-                log::warn!("a contact's pairing didn't carry over: {e}");
-            }
+            self.import_paired_contact(&contact);
+        }
+    }
+
+    pub(crate) fn import_paired_contact(&self, contact: &Contact) {
+        let link = peerdrop::link::Link::new(contact.id.0.clone(), peerdrop::link::Mode::Push);
+        let imported = self
+            .app_state
+            .import_paired(link, &contact.id.0, contact.paired_at_ms);
+        if let Err(e) = imported {
+            log::warn!("a contact's pairing didn't carry over: {e}");
         }
     }
 
@@ -675,18 +589,21 @@ impl Inner {
             iroh::endpoint::ConnectOptions::new().with_transport_config(net::peerdrop_transport());
         let connecting = async {
             let endpoint = &self.node.endpoint;
-            endpoint
+            let connecting = endpoint
                 .connect_with_opts(addr, v2::ALPN, options)
                 .await
-                .ok()?
-                .await
-                .ok()
+                .map_err(|_| CoreError::network("the device didn't answer"))?;
+            connecting.await.map_err(|err| {
+                if net::is_alpn_mismatch(&err) {
+                    CoreError::invalid(OLDER_WAFT)
+                } else {
+                    CoreError::network("the device didn't answer")
+                }
+            })
         };
         let conn = timeout(DIAL_TIMEOUT, connecting)
             .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| CoreError::network("the device didn't answer"))?;
+            .map_err(|_| CoreError::network("the device didn't answer"))??;
         let me = self.node.device_id();
         let pairing = v2::Pairing::open(conn.clone(), &me, &link, &self.app_state, code.as_ref())
             .await
@@ -793,242 +710,32 @@ impl Inner {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or_else(not_ours)?;
-        if let Ok(secret) = Secret::parse(&payload.token) {
-            return (self.pair_peerdrop(payload.addr, Some(secret), None, Flow::Link)).await;
-        }
-        self.pair_with(payload.addr, payload.token).await
-    }
-}
-
-// A link over `waft/control/1`, from a Waft before PeerDrop v2, until #650.
-
-impl Inner {
-    /// The joining side of a pairing over `waft/control/1`, with the invite
-    /// link's `token`.
-    pub(crate) async fn pair_with(
-        self: &Arc<Self>,
-        addr: EndpointAddr,
-        token: String,
-    ) -> Result<Contact> {
-        let peer = addr.id;
-        if peer == self.node.endpoint.id() {
-            return Err(CoreError::invalid("that's this device"));
-        }
-        let conn = timeout(DIAL_TIMEOUT, self.node.endpoint.connect(addr, CONTROL_ALPN))
+        let secret = Secret::parse(&payload.token).map_err(|_| {
+            CoreError::invalid(
+                "that invite was made by an older version of Waft; update Waft on the other device",
+            )
+        })?;
+        self.pair_peerdrop(payload.addr, Some(secret), None, Flow::Link)
             .await
-            .map_err(|_| CoreError::network("the device didn't answer"))?
-            .map_err(wire::closed)?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(wire::closed)?;
-        let (pake, mine) = start_pake(&token, self.node.endpoint.id(), peer, true);
-        let request = Request::Pair {
-            invite: Some(InviteHint::Link(invite_name(&token).to_owned())),
-            commit: blake3::hash(&mine).into(),
-        };
-        wire::write(&mut send, &request).await?;
-        let theirs = match wire::read(&mut recv).await? {
-            Reply::PairHello { pake } => pake,
-            _ => return Err(CoreError::invalid("the device refused to pair")),
-        };
-        let key = finish_pake(pake, &theirs)?;
-        let reveal = Reply::Reveal {
-            pake: mine,
-            proof: proof(&key, JOINER_PROOF).into(),
-        };
-        wire::write(&mut send, &reveal).await?;
-        let profile = match wire::read(&mut recv).await? {
-            Reply::Confirm {
-                proof: theirs,
-                profile,
-            } if proof(&key, HOST_PROOF) == theirs => profile,
-            _ => return Err(unverified()),
-        };
-        wire::write(&mut send, &Reply::Hello(self.contact_profile())).await?;
-        let paired = self
-            .agree(&conn, &profile, false, (&mut send, &mut recv))
-            .await?;
-        if !paired {
-            return Err(declined());
-        }
-        self.add_paired(peer, conn, profile, true)
-    }
-
-    /// Handles `Pair` from `conn`'s device, a browser with this device's
-    /// invite link: the inviting side.
-    pub(crate) async fn on_pair(
-        self: &Arc<Self>,
-        conn: Connection,
-        invite: Option<InviteHint>,
-        commit: [u8; 32],
-        mut send: SendStream,
-        mut recv: RecvStream,
-    ) {
-        let peer = conn.remote_id();
-        // Over `waft/control/1`, only by link; Nearby and codes go by PeerDrop.
-        let password = invite
-            .as_ref()
-            .and_then(|hint| self.pairing.try_invite(hint));
-        let (Some(hint), Some(password)) = (invite, password) else {
-            let _ = wire::write(&mut send, &Reply::Refused).await;
-            return;
-        };
-        let (pake, mine) = start_pake(&password, peer, self.node.endpoint.id(), false);
-        let hello = Reply::PairHello { pake: mine };
-        if wire::write(&mut send, &hello).await.is_err() {
-            return;
-        }
-        let Ok(Reply::Reveal {
-            pake: theirs,
-            proof: claimed,
-        }) = wire::read(&mut recv).await
-        else {
-            return;
-        };
-        // The joiner proves the key first; until it has, nobody is asked and
-        // nothing is saved.
-        let key = (blake3::hash(&theirs) == commit)
-            .then(|| finish_pake(pake, &theirs).ok())
-            .flatten()
-            .filter(|key| proof(key, JOINER_PROOF) == claimed);
-        // Used up only now: a wrong guess leaves the invite for its owner (#483).
-        let Some(key) = key.filter(|_| self.pairing.use_invite(&hint)) else {
-            let _ = wire::write(&mut send, &Reply::Refused).await;
-            return;
-        };
-        self.invites_used();
-        let confirm = Reply::Confirm {
-            proof: proof(&key, HOST_PROOF).into(),
-            profile: self.contact_profile(),
-        };
-        if wire::write(&mut send, &confirm).await.is_err() {
-            return;
-        }
-        let Ok(Reply::Hello(profile)) = wire::read(&mut recv).await else {
-            return;
-        };
-        if let Ok(true) = self
-            .agree(&conn, &profile, true, (&mut send, &mut recv))
-            .await
-        {
-            // The joiner already heard yes: closing the link is how it learns this side failed.
-            if let Err(err) = self.add_paired(peer, conn.clone(), profile, false) {
-                log::warn!("couldn't save the paired device: {err}");
-                conn.close(1u32.into(), b"pairing failed");
-            } else if self.platform.headless() {
-                // Its device confirms on its own screen.
-                let id = ContactId(peer.to_string());
-                if let Err(err) = self.ask_my_device(&id) {
-                    log::warn!("couldn't ask the paired device to join My devices: {err}");
-                }
-            }
-        }
-    }
-
-    /// Both sides send their answer and read the other's; paired only if both
-    /// agree. By link, only the host's user is asked: the link is the
-    /// joiner's consent.
-    async fn agree(
-        &self,
-        conn: &Connection,
-        peer_profile: &Profile,
-        incoming: bool,
-        (send, recv): (&mut SendStream, &mut RecvStream),
-    ) -> Result<bool> {
-        let peer = conn.remote_id();
-        let request = PairRequest {
-            id: new_request_id(),
-            device_id: peer.to_string(),
-            name: peer_profile.name.clone(),
-            photo: peer_profile.photo.clone(),
-            code: None,
-            via_link: true,
-            incoming,
-        };
-        let id = request.id.clone();
-        let mine = async {
-            // Only the side that was asked answers; nobody answers on a holder.
-            let accepted = !incoming || self.platform.headless() || self.pairing.ask(request).await;
-            wire::write(send, &Reply::Paired { accepted }).await?;
-            Ok::<_, CoreError>(accepted)
-        };
-        let theirs = async {
-            // The other side's person may still be deciding.
-            match wire::read_within::<Reply>(recv, ANSWER_TIMEOUT * 2).await {
-                Ok(Reply::Paired { accepted }) => accepted,
-                _ => false,
-            }
-        };
-        tokio::pin!(mine, theirs);
-        tokio::select! {
-            mine = &mut mine => Ok(mine? && theirs.await),
-            theirs = &mut theirs => {
-                if !theirs {
-                    // They declined or left: stop asking here.
-                    self.pairing.close_request(&id);
-                    return Ok(false);
-                }
-                mine.await
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iroh::SecretKey;
 
     fn pairing() -> Pairing {
         Pairing::new(EventBus::new())
     }
 
-    fn invite(c: &Pairing) -> String {
+    fn invite(c: &Pairing) -> Secret {
         let secret = Secret::generate();
-        let token = secret.expose();
         lock(&c.invites).push(Invite {
-            secret,
+            secret: secret.clone(),
             slot: Some(417),
             expires_at_ms: now_ms() + 60_000,
-            tries: 0,
         });
-        token
-    }
-
-    #[test]
-    fn a_browsers_link_is_one_time() {
-        let c = pairing();
-        let token = invite(&c);
-        let by_link = InviteHint::Link(invite_name(&token).into());
-        assert_eq!(c.try_invite(&by_link), Some(token.clone()));
-        // Not proven yet: still open (#483).
-        assert_eq!(c.try_invite(&by_link), Some(token));
-        assert!(c.use_invite(&by_link));
-        // As `Inner::invites_used` does then.
-        c.withdraw();
-        assert_eq!(c.try_invite(&by_link), None);
-        assert!(!c.use_invite(&by_link), "used once");
-        assert_eq!(c.slot(), None, "its code went with it");
-        invite(&c);
-        let by_code = InviteHint::Code("ABCD".into());
-        assert_eq!(c.try_invite(&by_code), None, "codes go by PeerDrop");
-    }
-
-    /// Probes naming no invite withdraw nothing; too many tries of one invite
-    /// withdraw only that one (#483).
-    #[test]
-    fn tries_withdraw_only_the_invite_tried() {
-        let c = pairing();
-        let tried = invite(&c);
-        let other = invite(&c);
-        for _ in 0..100 {
-            assert_eq!(c.try_invite(&InviteHint::Link("nope".into())), None);
-        }
-        let hint = InviteHint::Link(invite_name(&tried).into());
-        for _ in 0..MAX_INVITE_TRIES {
-            assert!(c.try_invite(&hint).is_some());
-        }
-        assert_eq!(c.try_invite(&hint), None, "the invite was withdrawn");
-        let other = InviteHint::Link(invite_name(&other).into());
-        assert!(c.try_invite(&other).is_some());
+        secret
     }
 
     #[test]
@@ -1047,34 +754,6 @@ mod tests {
         assert_eq!(slot_in("v=2 rev=0a1b2c3d slot=417"), Some(417));
         assert_eq!(slot_in("v=2 rev=0a1b2c3d"), None);
         assert_eq!(slot_in("slot=x"), None);
-    }
-
-    /// Both sides of one exchange; each is told which two ids it sees.
-    fn exchange(
-        passwords: (&str, &str),
-        joiner_sees: (EndpointId, EndpointId),
-        host_sees: (EndpointId, EndpointId),
-    ) -> ([u8; 32], [u8; 32]) {
-        let (joiner, to_host) = start_pake(passwords.0, joiner_sees.0, joiner_sees.1, true);
-        let (host, to_joiner) = start_pake(passwords.1, host_sees.0, host_sees.1, false);
-        (
-            finish_pake(joiner, &to_joiner).unwrap(),
-            finish_pake(host, &to_host).unwrap(),
-        )
-    }
-
-    #[test]
-    fn a_session_key_needs_the_same_password_and_the_same_two_devices() {
-        let [a, b, middle] = [(); 3].map(|()| SecretKey::generate().public());
-        let (joiner, host) = exchange(("pw", "pw"), (a, b), (a, b));
-        assert_eq!(joiner, host);
-        let again = exchange(("pw", "pw"), (a, b), (a, b)).0;
-        assert_ne!(joiner, again, "each session has its own key");
-
-        let (joiner, host) = exchange(("pw", "px"), (a, b), (a, b));
-        assert_ne!(joiner, host, "wrong password");
-        let (joiner, host) = exchange(("pw", "pw"), (a, middle), (middle, b));
-        assert_ne!(joiner, host, "relayed by a device in the middle");
     }
 
     #[tokio::test]

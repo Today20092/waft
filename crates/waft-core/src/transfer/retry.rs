@@ -8,16 +8,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use iroh_blobs::format::collection::Collection;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::content::picked;
-use super::delivery::MAX_ITEMS;
-use super::result::failed_items;
-use super::{
-    Content, Delivery, ItemEnd, Recipient, RecipientResult, SendItem, TransferId, item_of_each,
-};
+use super::{Content, Delivery, Recipient, RecipientResult, SendItem, TransferId};
 use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::history::HistoryEntry;
@@ -142,25 +137,6 @@ impl Attempt {
 }
 
 impl Inner {
-    /// The failed items of `content`, as one of its receivers reported its
-    /// `ends`, with the root they have on their own.
-    pub(super) async fn left_of(&self, content: &Content, ends: &[ItemEnd]) -> Option<Left> {
-        // Sealed names say nothing, and a very long list isn't kept.
-        if content.sealed.is_some() || ends.len() > MAX_ITEMS {
-            return None;
-        }
-        let items = failed_items(content.items.len() as u32, ends);
-        let store = self.node.blobs.serving();
-        let all = Collection::load(content.root, store).await.ok()?;
-        let of_each = item_of_each(all.iter().map(|(name, _)| name.as_str()));
-        let failed: Collection = (all.into_iter().zip(of_each))
-            .filter(|(_, item)| items.contains(item))
-            .map(|(file, _)| file)
-            .collect();
-        let root = failed.store(store).await.ok()?.hash().to_string();
-        (!items.is_empty()).then_some(Left { items, root })
-    }
-
     /// Another attempt for `to`, or for everyone the send `id` failed for, of
     /// those Retry failed goes to ([`Retries::to`]). Empty when there is nobody:
     /// each has an attempt already, or needs none. Fails with `filesGone` or

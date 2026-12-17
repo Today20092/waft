@@ -4,7 +4,7 @@ Status: superseded by ADR 0022 (2026-12-16). Accepted 2026-12-12.
 
 ## Context
 
-Waft already talks to LocalSend v2.2 (LAN) and Magic Wormhole v1 (short codes), and accepts bare `iroh-blobs` (`sendme`) tickets on receive (ADR 0009). Primary-source research ([p2p-transfer-protocols-landscape.md](../research/p2p-transfer-protocols-landscape.md)) found that no open, multi-app file-transfer protocol exists on iroh above pull-only `iroh-blobs` (`/iroh-bytes/4`): every iroh app with discovery, push offers, or pairing defines a private, incompatible ALPN — including Waft's `waft/control/1` (`crates/waft-core/src/wire.rs`).
+Waft already talks to LocalSend v2.2 (LAN) and Magic Wormhole v1 (short codes), and accepts bare `iroh-blobs` (`sendme`) tickets on receive (ADR 0009). Primary-source research ([p2p-transfer-protocols-landscape.md](../research/p2p-transfer-protocols-landscape.md)) found that no open, multi-app file-transfer protocol exists on iroh above pull-only `iroh-blobs` (`/iroh-bytes/4`): every iroh app with discovery, push offers, or pairing defines a private, incompatible ALPN — including Waft's `waft/control/1` (formerly `wire.rs`).
 
 Opening `waft/control/1` directly would tie third-party apps, CLIs, and embedded senders to Waft's internal product model (Contacts, My Devices, Synced rules, Drop folders, Sealed sends, Holders, and an `iroh-blobs` store) and create brand friction for independent apps. At the same time, people want to transfer files end-to-end across LAN and the internet — including from browsers and lightweight tools — without central servers or twenty incompatible apps.
 

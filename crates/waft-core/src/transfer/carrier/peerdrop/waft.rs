@@ -3,9 +3,8 @@
 //! list `x-waft-profile`. A text's words ride `x-text`, and a send to a
 //! person withdraws its other offers with `x-waft-taken` (#309). A Drop
 //! folder's send names its folder with `x-drop-folder`, and a send to a
-//! request link proves the link's capability token (#644). A device with no
-//! such session (an older Waft) gets the `waft/control/1` offer, as do direct
-//! sealed sends. Held sends use `x-hold` on PeerDrop (#647).
+//! request link proves the link's capability token (#644). Held sends use
+//! `x-hold` on PeerDrop (#647).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +19,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::{Said, error, sent};
-use crate::contacts::Presence;
+use crate::contacts::{OLDER_WAFT, is_older_waft};
+use crate::drop_folder::DropTag;
 use crate::error::CoreError;
 use crate::transfer::carrier::{End, Ended, Race, Reporter, Step, until_cancelled};
 use crate::transfer::content::SourceFile;
@@ -29,7 +29,6 @@ use crate::transfer::{
     Content, ItemSource, MAX_TEXT, Recipient, RecipientResult, TransferId, item_of_each,
     parse_request,
 };
-use crate::wire::DropTag;
 use crate::{ContactId, Inner};
 
 /// The open experiment that carries a text's words before its offer, so the
@@ -43,7 +42,7 @@ pub(crate) const X_WAFT_TAKEN: &str = "x-waft-taken";
 pub(crate) const X_DROP_FOLDER: &str = "x-drop-folder";
 /// What a Waft device lists in its `hello`: these, My devices' (#646) and
 /// holding's (#647).
-pub(crate) const WAFT_EXPERIMENTS: [&str; 15] = {
+pub(crate) const WAFT_EXPERIMENTS: [&str; 16] = {
     use crate::holding::x_hold::KINDS as HOLD;
     use crate::my_devices::x_waft::KINDS;
     [
@@ -57,6 +56,7 @@ pub(crate) const WAFT_EXPERIMENTS: [&str; 15] = {
         KINDS[3],
         KINDS[4],
         KINDS[5],
+        KINDS[6],
         HOLD[0],
         HOLD[1],
         HOLD[2],
@@ -190,23 +190,8 @@ fn delivery_body(delivery: &str) -> Map<String, Value> {
 }
 
 impl Inner {
-    /// Whether PeerDrop carries `content` to `recipient`.
-    fn by_peerdrop(&self, content: &Content, recipient: &Recipient) -> bool {
-        #[cfg(test)]
-        if self.old_sends.load(std::sync::atomic::Ordering::Relaxed) {
-            return false;
-        }
-        content.sealed.is_none()
-            && match recipient {
-                Recipient::Contact { .. } | Recipient::Nearby { .. } => true,
-                Recipient::Request { .. } => request_token(recipient).is_some(),
-                _ => false,
-            }
-    }
-
-    /// Sends `content` to the Waft device `peer`: over PeerDrop where it has
-    /// a session for Waft, else as a `waft/control/1` offer. `race` is the
-    /// send to a person that this offer is one of (#309).
+    /// Sends `content` to the Waft device `peer` over PeerDrop v2. `race` is
+    /// the send to a person that this offer is one of (#309).
     #[allow(clippy::too_many_arguments)]
     pub(in crate::transfer) async fn send_waft(
         self: &Arc<Self>,
@@ -218,21 +203,23 @@ impl Inner {
         report: &Reporter,
         race: Option<&Race>,
     ) -> Ended {
-        if self.by_peerdrop(content, recipient) {
-            if race.is_none_or(|r| r.winner().is_none()) {
-                report.report(Step::Connecting);
-            }
-            if let Some(link) = self.waft_link(peer, cancel).await? {
-                let send = self.send_kept(id, content, recipient, peer, link, cancel, report, race);
-                return send.await;
-            }
+        if matches!(recipient, Recipient::Request { .. }) && request_token(recipient).is_none() {
+            return Err(End::Failed(CoreError::invalid(
+                "that link was made by an older version of Waft; update Waft on the other device and ask for a new link",
+            )));
         }
-        self.send_iroh(id, content, recipient, peer, cancel, report, race)
+        if race.is_none_or(|r| r.winner().is_none()) {
+            report.report(Step::Connecting);
+        }
+        let Some(link) = self.waft_link(peer, cancel).await? else {
+            return Err(End::Failed(CoreError::invalid(OLDER_WAFT)));
+        };
+        self.send_kept(id, content, recipient, peer, link, cancel, report, race)
             .await
     }
 
     /// A session for Waft with `peer`: its presence link, or a new one.
-    /// `None`: it takes none, so it is an older Waft.
+    /// `None`: it takes none, so it is not a PeerDrop v2 Waft device.
     async fn waft_link(
         self: &Arc<Self>,
         peer: EndpointId,
@@ -243,9 +230,13 @@ impl Inner {
             let error = CoreError::network("couldn't connect to the device");
             return Err(End::Unreachable(error));
         }
-        if let Some(Presence::PeerDrop(conn, session)) = self.contacts.presence(peer) {
+        if let Some(presence) = self.contacts.presence(peer) {
             let own = false;
-            return Ok(Some(Link { session, conn, own }));
+            return Ok(Some(Link {
+                session: presence.session().clone(),
+                conn: presence.conn().clone(),
+                own,
+            }));
         }
         let addr = self.nearby.waft_addr(peer).unwrap_or_else(|| peer.into());
         let dial = async { Ok(self.waft_session(addr, true).await) };
@@ -255,6 +246,10 @@ impl Inner {
                 conn,
                 own: true,
             })),
+            Err(e) if is_older_waft(&e) => {
+                self.mark_older_contact(peer);
+                Err(End::Failed(e))
+            }
             Err(e) => Err(End::Unreachable(e)),
         }
     }
@@ -287,7 +282,7 @@ impl Inner {
         let items = item_of_each(files.iter().map(|f| f.name.as_str()));
         let texts = texts_of(&files);
         let token = request_token(recipient);
-        let outgoing = self.outgoing(files);
+        let (outgoing, changed) = self.outgoing_checked(files);
         // Its attempts share it, so a receiver never saves one twice.
         let mut delivery = (content.delivery.clone()).unwrap_or_else(|| id.0.clone());
         let mut again = content.delivery.is_some();
@@ -369,7 +364,15 @@ impl Inner {
                 gone,
                 ours: *cancel.borrow(),
             };
-            return self.sent_to(to, result, &items, report);
+            let ended = self.sent_to(to, result, &items, report);
+            if changed.load(std::sync::atomic::Ordering::SeqCst)
+                && matches!(ended, Err(End::Failed(_)))
+            {
+                return Err(End::Failed(CoreError::invalid(
+                    "a file changed while it was being sent — send it again",
+                )));
+            }
+            return ended;
         }
     }
 
@@ -553,11 +556,12 @@ struct Offer<'a> {
 
 /// The events of a send, also saying on `accepted` when the receiver took it.
 fn accepting(report: Reporter, total: u64, accepted: mpsc::UnboundedSender<()>) -> Events {
+    let resumed = std::sync::atomic::AtomicU64::new(0);
     Events::new(move |event| {
         if matches!(event, Event::Accepted) {
             let _ = accepted.send(());
         }
-        super::on_event(&report, total, event);
+        super::on_event(&report, total, &resumed, event);
     })
 }
 
