@@ -120,6 +120,8 @@ pub(crate) struct Inner {
     /// PeerDrop: the tokens given to apps, and the deliveries from them.
     app_state: Arc<peerdrop::state::State>,
     #[cfg(not(target_family = "wasm"))]
+    intent_batcher: Arc<app_tokens::IntentBatcher>,
+    #[cfg(not(target_family = "wasm"))]
     localsend: localsend::LocalSend,
     #[cfg(not(target_family = "wasm"))]
     wormhole: wormhole::Wormhole,
@@ -172,6 +174,10 @@ impl Core {
             storage.clone(),
             events.clone(),
         ));
+        #[cfg(not(target_family = "wasm"))]
+        let (app_state, intent_batcher) = app_tokens::open_with_batcher(platform.data_dir())?;
+        #[cfg(target_family = "wasm")]
+        let app_state = app_tokens::open(platform.data_dir())?;
         let inner = Arc::new(Inner {
             group: my_devices::Group::load(storage.clone(), &contacts),
             synced: synced::SyncStore::load(storage.clone()),
@@ -187,7 +193,9 @@ impl Core {
             transfers,
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
-            app_state: Arc::new(app_tokens::open(platform.data_dir())?),
+            app_state: Arc::new(app_state),
+            #[cfg(not(target_family = "wasm"))]
+            intent_batcher,
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref(), platform.as_ref())?,
             #[cfg(not(target_family = "wasm"))]
