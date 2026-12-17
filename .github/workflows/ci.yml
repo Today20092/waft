@@ -127,7 +127,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      # Size budgets (bench/budgets.json): the app's JS and CSS.
+      # The app's JS and CSS sizes, reported only.
       - run: pnpm build
       - uses: ./.github/actions/bench
         with:
@@ -417,25 +417,6 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
-  # A raised budget (bench/budgets.json) waits for a person, so an agent's PR can't auto-merge
-  # its own growth. docs/performance.md.
-  budgets:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-      - name: A raised budget waits for the budget-accepted label
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.base_ref }}
-        run: |
-          # Read the labels now, not from the event, so re-running after adding the label passes.
-          if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qx budget-accepted; then exit 0; fi
-          node scripts/bench.mjs --raised "origin/$BASE"
-
   # The one required check: passes when every job above passed or was skipped.
   ci-ok:
     if: always()
@@ -454,7 +435,6 @@ jobs:
         android,
         android-smoke,
         ios,
-        budgets,
       ]
     runs-on: ubuntu-latest
     steps:

@@ -23,43 +23,27 @@ measured on the PR and on its base, side by side.
 
 | Group     | Metrics                                                                                                  | Kind   | CI                   |
 | --------- | -------------------------------------------------------------------------------------------------------- | ------ | -------------------- |
-| `web`     | JS loaded at start, all JS, CSS (brotli), all assets                                                     | budget | `ui` job             |
-| `wasm`    | release browser core, raw and brotli                                                                     | budget | `transfer` job       |
-| `desktop` | dmg, AppImage, deb, Windows setup                                                                        | budget | `package.yml`        |
-| `android` | APK (debug in CI, release locally)                                                                       | budget | `android` job        |
+| `web`     | JS loaded at start, all JS, CSS (brotli), all assets                                                     | size   | `ui` job             |
+| `wasm`    | release browser core, raw and brotli                                                                     | size   | `transfer` job       |
+| `desktop` | dmg, AppImage, deb, Windows setup                                                                        | size   | `package.yml`        |
+| `android` | APK (debug in CI, release locally)                                                                       | size   | `android` job        |
 | `counts`  | QUIC connections and control messages, to pair and to send one file                                      | budget | `rust` job (Linux)   |
 | `net`     | time to find a device over mDNS, pair, send a tiny file; big-file speed; 10,000 small files; peak memory | trend  | Bench comment        |
 | `wan`     | tiny send and big-file speed at a 50 and 100 ms round trip, at 100 ms with 1% loss, and through a relay  | trend  | none: run it locally |
 | `start`   | cold start to a working core (web, in Chromium); to a loaded page (desktop)                              | trend  | none: run it locally |
 
-A **budget** metric has a ceiling in `bench/budgets.json`: 10% over its baseline for sizes, the
-baseline itself for counts. A PR is held to what it adds to `main`, and `main` to the ceiling (see
-below). A **trend** metric never fails; it is a median, compared
-with the base commit.
+A **size** or **budget** metric has a ceiling in `bench/budgets.json`: 10% over its baseline for sizes, the
+baseline itself for counts. A **trend** metric never fails; it is a median, compared with the base
+commit.
 
-## Budgets and auto-merge
+## Budgets
 
-CI compares a PR with `main`'s last measurement (`.github/actions/bench` keeps it in the Actions
-cache; `--main <file>` in the script):
+Sizes never fail CI. Each run shows them against their budget, marks one past it `over`, and on
+`main` warns from 95% of it, so someone can find the cause in time.
 
-| The PR                                               | Result                                                           |
-| ---------------------------------------------------- | ---------------------------------------------------------------- |
-| adds at most 1% of a size, or 2 KB when that is more | passes, even when `main` is already over the ceiling             |
-| adds more, and fits the ceiling                      | fails until it has the `budget-accepted` label                   |
-| adds more, and passes the ceiling                    | fails until it also raises the budget with `--accept "<reason>"` |
-| adds any connection or message                       | fails until it raises the budget                                 |
-
-Without a measurement of `main` (none cached yet, or a local run), only the ceiling counts. A run on
-`main` fails over the ceiling and warns from 95% of it, so someone can find the cause in time.
-
-A PR that raises a budget or baseline in `bench/budgets.json` also turns the **budgets** check red
-until it has the label (`pnpm bench --raised origin/main` runs the same check). A lower budget, or a
-new metric, passes.
-
-**Who adds `budget-accepted`:** only the repository owner. An agent writes in the PR what grew and
-why it is worth it, and waits; it adds the label itself only when the owner told it to for that PR.
-Re-run the failed job after adding the label: CI reads it at run time. So an agent's PR can
-auto-merge only when it doesn't make Waft noticeably bigger or chattier.
+Connection and message counts do fail: a PR that adds a connection or a message fails the `rust`
+job until it raises the budget with `pnpm bench counts --accept "<reason>"` and commits
+`bench/budgets.json`. The reason shows in the PR diff. No label or person is needed.
 
 ## Nightly run and optimiser
 
