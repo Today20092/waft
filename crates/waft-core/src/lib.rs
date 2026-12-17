@@ -24,6 +24,8 @@ mod net;
 mod notify;
 mod outbox;
 mod pairing;
+#[cfg(not(target_family = "wasm"))]
+mod peer_link;
 mod platform;
 mod seal;
 mod settings;
@@ -57,6 +59,8 @@ pub use net::CONTROL_ALPN;
 pub use notify::{ContentKind, ContentSummary, RunningSummary, TransferPeer};
 pub use outbox::{HandOver, HeldCopy, OutboxEntry, OutboxId, OutboxState, WakeStage};
 pub use pairing::{InviteLink, PairRequest, PairRequestId, PairWaiting};
+#[cfg(not(target_family = "wasm"))]
+pub use peer_link::{HostedWifi, PeerLink, PeerLinkEvent, WifiNetwork};
 #[cfg(not(target_family = "wasm"))]
 pub use platform::FileStorage;
 pub use platform::{
@@ -119,6 +123,8 @@ pub(crate) struct Inner {
     faces: faces::FaceStore,
     pairing: pairing::Pairing,
     nearby: nearby::Nearby,
+    #[cfg(not(target_family = "wasm"))]
+    peer_links: peer_link::PeerLinks,
     /// PeerDrop: the tokens given to apps, and the deliveries from them.
     app_state: Arc<peerdrop::state::State>,
     #[cfg(not(target_family = "wasm"))]
@@ -202,6 +208,8 @@ impl Core {
             transfers,
             pairing: pairing::Pairing::new(events.clone()),
             nearby: nearby::Nearby::new(events.clone()),
+            #[cfg(not(target_family = "wasm"))]
+            peer_links: peer_link::PeerLinks::new(platform.peer_link()),
             app_state: Arc::new(app_tokens::open(platform.data_dir())?),
             #[cfg(not(target_family = "wasm"))]
             localsend: localsend::LocalSend::load(storage.as_ref(), platform.as_ref())?,
@@ -278,6 +286,11 @@ impl Core {
         }
         // A device new to faces per device starts with the one it wears.
         inner.follow_faces();
+        // Before Discoverability turns the radios on.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(events) = inner.peer_links.start() {
+            n0_future::task::spawn(peer_link::run(Arc::downgrade(&inner), events));
+        }
         inner.apply_discoverability(inner.settings.get().discoverability)?;
         let weak = Arc::downgrade(&inner);
         n0_future::task::spawn(contacts::run_presence(weak.clone()));
@@ -367,7 +380,10 @@ impl Core {
 
     pub async fn shutdown(&self) {
         #[cfg(not(target_family = "wasm"))]
-        self.inner.localsend.set_enabled(false);
+        {
+            self.inner.localsend.set_enabled(false);
+            self.inner.peer_links.shutdown();
+        }
         self.inner.node.shutdown().await;
     }
 

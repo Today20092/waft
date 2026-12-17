@@ -37,6 +37,11 @@ impl Inner {
         if let Some(conn) = self.contacts.link(peer) {
             return Ok(conn);
         }
+        // It dialled in over the Wi-Fi hosted for it: nothing else reaches it.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(conn) = self.peer_links.connection(peer) {
+            return Ok(conn);
+        }
         let wait = match dial {
             Dial::Live => return Err(CoreError::network("offline")),
             Dial::Quick => QUICK_DIAL,
@@ -140,6 +145,10 @@ impl ProtocolHandler for Control {
                 }
             },
         };
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(inner) = self.0.upgrade() {
+            inner.peer_links.arrived(&conn);
+        }
         serve(self.0.clone(), conn).await;
         Ok(())
     }
