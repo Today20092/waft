@@ -41,13 +41,22 @@ pub(crate) const X_WAFT_TAKEN: &str = "x-waft-taken";
 /// The open experiment that names the Drop folder a delivery comes from, so
 /// the receiver can keep taking its files (`docs/protocol/x-drop-folder.md`).
 pub(crate) const X_DROP_FOLDER: &str = "x-drop-folder";
-/// What a Waft device lists in its `hello`.
-pub(crate) const WAFT_EXPERIMENTS: [&str; 4] = [
-    crate::waft_profile::X_WAFT_PROFILE,
-    X_TEXT,
-    X_WAFT_TAKEN,
-    X_DROP_FOLDER,
-];
+/// What a Waft device lists in its `hello`: these, and My devices' (#646).
+pub(crate) const WAFT_EXPERIMENTS: [&str; 10] = {
+    use crate::my_devices::x_waft::KINDS;
+    [
+        crate::waft_profile::X_WAFT_PROFILE,
+        X_TEXT,
+        X_WAFT_TAKEN,
+        X_DROP_FOLDER,
+        KINDS[0],
+        KINDS[1],
+        KINDS[2],
+        KINDS[3],
+        KINDS[4],
+        KINDS[5],
+    ]
+};
 
 /// How long a withdrawn offer's device has to hear why.
 const WITHDRAW_WAIT: Duration = Duration::from_secs(3);

@@ -6543,6 +6543,57 @@ async fn each_of_my_devices_wears_its_own_face_set_from_any_of_them() {
     }
 }
 
+/// My devices talk over their PeerDrop session (#646): a face too big for one
+/// PeerDrop message goes in pieces, and no `waft/control/1` link opens beside
+/// it. A person contact's word on the group or a face is refused there.
+#[tokio::test(flavor = "multi_thread")]
+async fn my_devices_keep_in_step_over_peerdrop_and_refuse_a_person() {
+    use crate::my_devices::x_waft::{self, X_WAFT_SYNCED};
+    let (mut a, b) = paired().await;
+    make_mine(&a, &b).await;
+    let (a_id, b_id) = (a.id(), b.id());
+    let big = format!("data:image/png;base64,{}", "A".repeat(100 * 1024));
+    a.core
+        .set_device_face(&b_id, big.clone(), String::new())
+        .unwrap();
+    // shortcut: `wears` would also wait for b's profile, and `x-waft-profile`
+    // takes no photo over PeerDrop's 64 KiB control limit yet.
+    b.until(|core| core.settings().photo.as_deref() == Some(big.as_str()))
+        .await;
+    let peer = |d: &Device| net::parse_id(&d.id().0).unwrap();
+    assert!(a.core.inner.contacts.control(peer(&b)).is_none());
+    assert!(b.core.inner.contacts.control(peer(&a)).is_none());
+
+    let s = Device::start("Sara").await;
+    pair(&mut a, &s).await;
+    s.until(|core| contact_of(core, &a_id).is_some_and(|c| c.online))
+        .await;
+    let Some(contacts::Presence::PeerDrop(_, session)) = s.core.inner.contacts.presence(peer(&a))
+    else {
+        panic!("Sara's link to a is no PeerDrop session");
+    };
+    let joining = wire::Request::MyDevices(vec![my_devices::Entry {
+        id: s.id().0,
+        name: "Sara".into(),
+        kind: DeviceKind::Phone,
+        member: true,
+        at_ms: u64::MAX,
+    }]);
+    let (kind, body) = x_waft::message(&joining).unwrap();
+    let reply = x_waft::call(&session, kind, body).await;
+    assert!(matches!(reply, Ok(wire::Reply::Refused)), "{reply:?}");
+    let look = serde_json::json!({ "at_ms": u64::MAX, "photo": FOX });
+    let said = serde_json::json!({ "faces": [[a_id.0.clone(), look]] });
+    let said = said.as_object().cloned().unwrap();
+    let reply = x_waft::call(&session, X_WAFT_SYNCED, said).await;
+    assert!(matches!(reply, Ok(wire::Reply::Refused)), "{reply:?}");
+    assert_ne!(a.core.settings().photo.as_deref(), Some(FOX));
+    assert_eq!(kind_of(&a.core, &s.id()), Some(ContactKind::Person));
+    for d in [a, b, s] {
+        d.core.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_face_waits_for_a_device_that_is_off_and_reaches_it_through_another() {
     let (mut a, b) = paired().await;

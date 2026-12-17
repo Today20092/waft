@@ -23,6 +23,8 @@ use crate::platform::{Storage, load_json, lock, save_json};
 use crate::wire::{self, Reply, Request};
 use crate::{DeviceKind, Inner, net, text};
 
+pub(crate) mod x_waft;
+
 const KEY: &str = "my_devices";
 /// Set once this device has left a group: it still shares its (empty) list.
 const LEFT: &str = "my_devices_left";
@@ -512,13 +514,38 @@ impl Inner {
         }
     }
 
-    /// [`Inner::call`] to an online contact.
+    /// Asks an online contact: on its PeerDrop presence link where that
+    /// carries the request (ADR 0022), else as [`Inner::call`] does.
     pub(crate) async fn call_contact(
         self: &Arc<Self>,
         id: &ContactId,
         request: &Request,
     ) -> Result<Reply> {
-        self.call(net::parse_id(&id.0)?, Dial::Live, request).await
+        let peer = net::parse_id(&id.0)?;
+        if let Some(crate::contacts::Presence::PeerDrop(_, session)) = self.contacts.presence(peer)
+            && let Some((kind, body)) = x_waft::message(request)
+            && session.negotiated().has(kind)
+        {
+            return x_waft::call(&session, kind, body).await;
+        }
+        self.call(peer, Dial::Live, request).await
+    }
+
+    /// Answers an `x-waft-…` message of My devices from `peer`, as
+    /// [`Inner::on_my_devices`] answers its request; `None` refuses.
+    pub(crate) fn on_x_waft(
+        self: &Arc<Self>,
+        peer: &str,
+        kind: &str,
+        body: serde_json::Map<String, serde_json::Value>,
+        parts: &Mutex<x_waft::Parts>,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let contact = (self.contacts.get(&ContactId(peer.into()))).filter(|c| !c.blocked)?;
+        if kind == x_waft::X_WAFT_PART {
+            return lock(parts).add(&body).map(|()| serde_json::Map::new());
+        }
+        let body = lock(parts).body(body)?;
+        x_waft::answer(&self.answer(&contact, x_waft::request(kind, body)?))
     }
 
     /// Sends in the background; an offline device hears on its next connect.

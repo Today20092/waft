@@ -708,6 +708,8 @@ struct Serving {
     /// What a peer pairing over this connection claims to be, once this
     /// device said yes, until PeerDrop stored it.
     pairing: Arc<Mutex<Option<crate::wire::Profile>>>,
+    /// Pieces of My devices' messages still to come (#646).
+    parts: Mutex<crate::my_devices::x_waft::Parts>,
 }
 
 impl Serving {
@@ -720,6 +722,7 @@ impl Serving {
             receiving: Mutex::default(),
             told: Arc::default(),
             pairing: Arc::default(),
+            parts: Mutex::default(),
         }
     }
 }
@@ -741,7 +744,7 @@ impl Host for Serving {
 
     fn extension(
         &self,
-        _peer: &str,
+        peer: &str,
         kind: &str,
         body: serde_json::Map<String, serde_json::Value>,
     ) -> BoxFuture<Option<serde_json::Map<String, serde_json::Value>>> {
@@ -749,6 +752,9 @@ impl Host for Serving {
             crate::waft_profile::X_WAFT_PROFILE => {
                 let session = lock(&self.session).clone();
                 self.inner.on_waft_profile(&self.conn, session, body)
+            }
+            kind if crate::my_devices::x_waft::KINDS.contains(&kind) => {
+                self.inner.on_x_waft(peer, kind, body, &self.parts)
             }
             kind => (lock(&self.told).hear(kind, &body)).map(|()| serde_json::Map::new()),
         };

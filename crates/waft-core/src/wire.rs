@@ -14,7 +14,7 @@ use crate::text;
 use crate::transfer::{ItemEnd, ItemSummary, TransferId};
 
 /// Room for a profile photo (256 KB as a data URL) and its JSON framing.
-const MAX_MESSAGE: usize = 384 * 1024;
+pub(crate) const MAX_MESSAGE: usize = 384 * 1024;
 /// How long a peer may take to start a message nobody has to think about.
 pub(crate) const START_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(5)
