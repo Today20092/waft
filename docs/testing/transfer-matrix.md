@@ -205,11 +205,26 @@ The browser tests checked SHA-256 after each transfer. The Firefox test
 suppresses a premature cancel event from Playwright's file chooser, so it
 doesn't verify native picker cancellation.
 
+Waft Dev from `7b276e6d` on a physical Samsung SM-S938U running Android 17
+fetched a random 2 MiB file from the Windows command and sent it back via
+the system file picker. Each direction used its own single-use v2 link.
+The installed APK matched the local build. The original, phone download
+and returned copy all had SHA-256
+`b500594c489b968779f9cc452dff96354cd6ade7a5de715a4a22ec45b9848592`.
+The connection route wasn't measured.
+
 On Linux loopback, the CI comparison for `e0385d49` measured 182.8 MiB/s
 for a large send versus 169.1 on main. Sending 10,000 files took 3,861 ms
 versus 4,278 ms overall. The wire portion took 1,906 ms versus 1,896 ms.
 These results cover one host. [PeerDrop #34](https://github.com/Today20092/peerdrop/issues/34)
 tracks the separate network and recovery benchmarks.
+
+On Windows, the optimized PeerDrop build passed its loopback control
+against itself, seven persistent-session tests and 24 recovery cases using
+25 MiB inputs. Paged metadata took 27 MiB of peak heap for 25,000 entries
+and 278 MiB for 250,000. This measured offers and answers without creating
+directories. Other builds were running. These checks don't measure
+competing transfers or recovery of a 50 GB file.
 
 ### PeerDrop v2 recovery on Android (#640, 2026-12-16)
 
