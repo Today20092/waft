@@ -3,7 +3,7 @@
 //!
 //! - **Sender:** the Outbox hands a queued send to a holder (the recipient's
 //!   own, then the sender's own, then a contact's desktop) and marks it held.
-//! - **Holder:** checks consent, admits it into the [`HeldStore`], pulls the
+//! - **Holder:** checks consent, admits it into the [`HeldStore`], saves the
 //!   ciphertext, offers it to the recipient when it is reachable, and tells
 //!   the sender how it ended.
 //!
@@ -77,7 +77,7 @@ impl Drop for HoldWork {
 impl Inner {
     /// Whether this desktop holds a send from `from` for `for_device`, and
     /// for which group (decision 2). Strangers never get a yes.
-    fn may_hold(&self, from: &str, for_device: &str) -> Option<HeldFor> {
+    pub(crate) fn may_hold(&self, from: &str, for_device: &str) -> Option<HeldFor> {
         if self.node.blobs.held_missing() {
             return None;
         }
@@ -101,7 +101,7 @@ impl Inner {
         None
     }
 
-    /// Answers `Hold`: admits the send, then pulls it from its sender.
+    /// Compatibility for an older sender still asking over `waft/control/1`.
     pub(crate) async fn on_hold(
         self: &Arc<Self>,
         conn: Connection,
@@ -254,12 +254,7 @@ impl Inner {
 
     /// Answers `HoldCancel`: drops the send if its sender asks.
     async fn on_hold_cancel(&self, from: &str, root: &str, for_device: &str) -> Reply {
-        let theirs = self
-            .held
-            .list()
-            .into_iter()
-            .find(|h| h.id == root && h.for_device == for_device && h.from_device == from);
-        if let Some(held) = theirs {
+        if let Some(held) = self.held.find_from(root, for_device, from) {
             self.held.mark_cancelled(root, for_device);
             let _ = self.held.end(Which::For(root, for_device), None).await;
             self.held.tell_copies(&held);
@@ -351,16 +346,15 @@ impl Inner {
                 {
                     continue;
                 }
-                let instead = (device != held.for_device).then(|| held.for_device.clone());
-                let other = instead.is_some();
+                let other = device != held.for_device;
                 let why = Mutex::new(None);
-                let (mut relinked, held, header, instead) = (false, &held, &header, &instead);
+                let (mut relinked, held, header) = (false, &held, &header);
                 // Two devices that dial each other as one comes back keep one
                 // link and close the other: an offer on that one goes again on
                 // the link kept, not after the holding backoff (#465). There
                 // the device answers "busy" until it lets go of the first offer.
                 ended = self
-                    .on_link(peer, Dial::Quick, |conn| {
+                    .on_hold_link(peer, |conn, session| {
                         let (why, again) = (&why, std::mem::replace(&mut relinked, true));
                         async move {
                             let until = Instant::now() + RELINK_WAIT;
@@ -372,12 +366,11 @@ impl Inner {
                                 let withdraw = self.withdraw_when(held, other && !back);
                                 let offered = self
                                     .offer_held(
-                                        conn.clone(),
+                                        &session,
                                         root,
                                         held.size,
                                         header.clone(),
                                         &held.for_device,
-                                        instead.clone(),
                                         async move {
                                             let w = withdraw.await;
                                             *lock(why) = Some(w);
@@ -465,8 +458,8 @@ impl Inner {
         }
     }
 
-    /// Hands `held`, kept only here, to `to`, another own holder, which pulls
-    /// it from here (#322). The sender hears of the copy on its next contact.
+    /// Hands `held`, kept only here, to `to`, another own holder, over
+    /// PeerDrop (#322). The sender hears of the copy on its next contact.
     pub(crate) async fn copy_to_holder(
         self: &std::sync::Arc<Self>,
         held: &HeldSend,

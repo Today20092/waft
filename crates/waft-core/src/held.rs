@@ -1,7 +1,6 @@
 //! Held sends: what this desktop keeps for a device that is off (issue #128).
 //!
-//! The records persist here; the data lives in the serving store, held there
-//! by [`Blobs::hold`], so dropping a record and its hold lets GC remove it.
+//! New sends are numbered ciphertext files. Older holds still have a blob tag.
 //! A full holder refuses a new send; it never evicts an older one (decision 3).
 //! However a held send ends, [`HeldStore::end`] closes it in one call.
 
@@ -17,6 +16,9 @@ use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::platform::{DeviceKind, Platform, Storage, load_json, lock, save_json};
 use crate::wire::{HeldOutcome, Receipt};
+
+mod files;
+pub(crate) use files::Files;
 
 const KEY: &str = "held";
 const NOTICES: &str = "held_notices";
@@ -76,6 +78,8 @@ pub struct Holding {
 struct Record {
     #[serde(flatten)]
     send: HeldSend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<Files>,
     #[serde(default)]
     header: Option<crate::seal::Sealed>,
     /// The recipient's other devices, which may collect it (decision 8).
@@ -126,6 +130,15 @@ pub(crate) enum Which<'a> {
     ExpiredBy(u64),
 }
 
+/// Metadata reserved along with the ciphertext. None of it may lag behind
+/// publishing the files, or a standby copy might be offered immediately.
+pub(crate) struct HandOff {
+    pub files: Files,
+    pub standby: bool,
+    pub relay: Option<String>,
+    pub push: Option<String>,
+}
+
 pub(crate) struct HeldStore {
     storage: Arc<dyn Storage>,
     events: crate::event::EventBus,
@@ -171,14 +184,17 @@ impl HeldStore {
     }
 
     pub(crate) fn list(&self) -> Vec<HeldSend> {
-        lock(&self.items).iter().map(|r| r.send.clone()).collect()
+        lock(&self.items)
+            .iter()
+            .filter(|r| r.ready())
+            .map(|r| r.send.clone())
+            .collect()
     }
 
     pub(crate) fn used(&self) -> u64 {
         lock(&self.items).iter().map(|r| r.send.size).sum()
     }
 
-    /// The sealed header of a held send, to offer it with.
     /// Its sender cancelled `id` for `for_device`.
     pub(crate) fn mark_cancelled(&self, id: &str, for_device: &str) {
         lock(&self.cancelled).insert((id.to_owned(), for_device.to_owned()));
@@ -194,10 +210,22 @@ impl HeldStore {
         lock(&self.cancelled).retain(|(id, to)| keep(id, to));
     }
 
+    /// Includes a hand-off in progress. Its sender may cancel or release
+    /// the copy before it is ready for delivery.
+    pub(crate) fn find_from(&self, id: &str, target: &str, sender: &str) -> Option<HeldSend> {
+        lock(&self.items)
+            .iter()
+            .map(|r| &r.send)
+            .find(|h| h.id == id && h.for_device == target && h.from_device == sender)
+            .cloned()
+    }
+
+    /// The sealed header of a held send, to offer it with.
     pub(crate) fn header(&self, id: &str, for_device: &str) -> Option<crate::seal::Sealed> {
         lock(&self.items)
             .iter()
             .find(|r| r.send.id == id && r.send.for_device == for_device)
+            .filter(|r| r.ready())
             .and_then(|r| r.header.clone())
     }
 
@@ -223,10 +251,7 @@ impl HeldStore {
     /// Sets whether a send from `from` waits beside its direct offer; false
     /// when it isn't held here for them.
     pub(crate) fn set_standby(&self, id: &str, for_device: &str, from: &str, on: bool) -> bool {
-        let theirs = self
-            .list()
-            .iter()
-            .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        let theirs = self.find_from(id, for_device, from).is_some();
         theirs && self.edit(id, for_device, |r| r.standby = on)
     }
 
@@ -258,10 +283,7 @@ impl HeldStore {
         from: &str,
         copies: Vec<String>,
     ) -> bool {
-        let theirs = self
-            .list()
-            .iter()
-            .any(|h| h.id == id && h.for_device == for_device && h.from_device == from);
+        let theirs = self.find_from(id, for_device, from).is_some();
         // Untrusted: only device ids, and few, so the holder dials no crowd.
         let copies = copies
             .into_iter()
@@ -444,6 +466,34 @@ impl HeldStore {
         header: Option<crate::seal::Sealed>,
         also: Vec<String>,
     ) -> Result<HeldSend> {
+        self.admit_record(
+            id,
+            from_device,
+            for_device,
+            size,
+            group,
+            keep_days,
+            limit,
+            header,
+            also,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_record(
+        &self,
+        id: String,
+        from_device: String,
+        for_device: String,
+        size: u64,
+        group: HeldFor,
+        keep_days: u32,
+        limit: u64,
+        header: Option<crate::seal::Sealed>,
+        also: Vec<String>,
+        incoming: Option<HandOff>,
+    ) -> Result<HeldSend> {
         let mut items = lock(&self.items);
         if self.moving.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(CoreError::invalid("held sends are moving"));
@@ -468,6 +518,15 @@ impl HeldStore {
             .into_iter()
             .take(crate::my_devices::MAX_DEVICES)
             .collect();
+        let (files, standby, copies, push) = match incoming {
+            Some(h) => (
+                Some(h.files),
+                h.standby,
+                h.relay.into_iter().collect(),
+                h.push,
+            ),
+            None => (None, false, Vec::new(), None),
+        };
         let held = HeldSend {
             id,
             from_device,
@@ -475,15 +534,16 @@ impl HeldStore {
             size,
             expires_at_ms: now_ms() + u64::from(keep_days) * DAY_MS,
             group,
-            copies: Vec::new(),
+            copies,
         };
         let mut next = items.clone();
         next.push(Record {
             send: held.clone(),
+            files,
             header,
             also,
-            push: None,
-            standby: false,
+            push,
+            standby,
         });
         self.commit(&mut items, next)?;
         Ok(held)
@@ -499,8 +559,8 @@ impl HeldStore {
         notice: Option<HeldOutcome>,
     ) -> Result<Vec<HeldSend>> {
         let ended = self.close(which, notice, None)?;
-        free(&self.blobs, &ended).await;
-        Ok(ended)
+        free(&self.blobs, ended.legacy).await;
+        Ok(ended.sends)
     }
 
     /// [`Self::end`] for a delivered send: its notices carry the recipient's
@@ -511,17 +571,17 @@ impl HeldStore {
         receipt: Option<Receipt>,
     ) -> Result<Vec<HeldSend>> {
         let ended = self.close(which, Some(HeldOutcome::Delivered), receipt.as_ref())?;
-        free(&self.blobs, &ended).await;
-        Ok(ended)
+        free(&self.blobs, ended.legacy).await;
+        Ok(ended.sends)
     }
 
     /// [`Self::end`] for a caller that can't wait: the data is freed in the
     /// background.
     pub(crate) fn end_soon(&self, which: Which<'_>, notice: Option<HeldOutcome>) {
         match self.close(which, notice, None) {
-            Ok(ended) if !ended.is_empty() => {
+            Ok(ended) if !ended.legacy.is_empty() => {
                 let blobs = self.blobs.clone();
-                n0_future::task::spawn(async move { free(&blobs, &ended).await });
+                n0_future::task::spawn(async move { free(&blobs, ended.legacy).await });
             }
             Ok(_) => {}
             Err(e) => tracing::warn!("a held send didn't end: {e}"),
@@ -533,14 +593,14 @@ impl HeldStore {
         which: Which<'_>,
         notice: Option<HeldOutcome>,
         receipt: Option<&Receipt>,
-    ) -> Result<Vec<HeldSend>> {
+    ) -> Result<Removed> {
         let ended = match which {
             Which::For(id, d) => self.remove(|h| h.id == id && h.for_device == d),
             Which::Device(d) => self.remove(|h| h.for_device == d || h.from_device == d),
             Which::MyDevices => self.remove(|h| h.group == HeldFor::MyDevices),
             Which::ExpiredBy(now) => self.remove(|h| h.expires_at_ms <= now),
         }?;
-        if ended.is_empty() {
+        if ended.sends.is_empty() {
             return Ok(ended);
         }
         if let Some(outcome) = notice {
@@ -548,7 +608,7 @@ impl HeldStore {
                 Which::Device(d) => vec![d],
                 _ => Vec::new(),
             };
-            self.tell(&ended, outcome, &except, receipt);
+            self.tell(&ended.sends, outcome, &except, receipt);
         }
         self.wake.notify_one();
         Ok(ended)
@@ -589,19 +649,34 @@ impl HeldStore {
         }
     }
 
-    fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Vec<HeldSend>> {
+    fn remove(&self, gone: impl Fn(&HeldSend) -> bool) -> Result<Removed> {
         let mut items = lock(&self.items);
         let (removed, kept): (Vec<_>, Vec<_>) = items.iter().cloned().partition(|r| gone(&r.send));
         if !removed.is_empty() {
             self.commit(&mut items, kept)?;
         }
-        Ok(removed.into_iter().map(|r| r.send).collect())
+        drop(items);
+        let mut ended = Removed::default();
+        for r in removed {
+            if let Some(files) = r.files {
+                self.delete_files(&files);
+            } else {
+                ended
+                    .legacy
+                    .push((r.send.id.clone(), r.send.for_device.clone()));
+            }
+            ended.sends.push(r.send);
+        }
+        Ok(ended)
     }
 
     fn commit(&self, items: &mut Vec<Record>, next: Vec<Record>) -> Result<()> {
         save_json(self.storage.as_ref(), KEY, &next)?;
         self.events.emit(crate::event::CoreEvent::Held(
-            next.iter().map(|r| r.send.clone()).collect(),
+            next.iter()
+                .filter(|r| r.ready())
+                .map(|r| r.send.clone())
+                .collect(),
         ));
         *items = next;
         Ok(())
@@ -618,10 +693,16 @@ impl HeldStore {
         // A missing folder's sends are all incomplete; they are dropped by a move.
         if !self.blobs.held_missing() {
             let mut broken = std::collections::HashSet::new();
-            for held in self.list() {
-                let whole = match held.id.parse() {
-                    Ok(root) => self.blobs.is_whole(root).await,
-                    Err(_) => false,
+            let records = lock(&self.items).clone();
+            self.sweep_files(&records);
+            for record in records {
+                let held = record.send;
+                let whole = match record.files {
+                    Some(files) => self.whole(&files),
+                    None => match held.id.parse() {
+                        Ok(root) => self.blobs.is_whole(root).await,
+                        Err(_) => false,
+                    },
                 };
                 if !whole {
                     broken.insert((held.id, held.for_device));
@@ -638,6 +719,7 @@ impl HeldStore {
             let items = lock(&self.items);
             let ids = items
                 .iter()
+                .filter(|r| r.files.is_none())
                 .map(|r| (r.send.id.clone(), r.send.for_device.clone()));
             ids.collect()
         };
@@ -655,10 +737,16 @@ fn keep_last<T>(list: &mut Vec<T>, max: usize) {
     list.drain(..extra);
 }
 
-/// Lets the blob store collect what the removed entries kept.
-async fn free(blobs: &Blobs, removed: &[HeldSend]) {
-    for held in removed {
-        blobs.unhold(&held.id, &held.for_device).await;
+#[derive(Default)]
+struct Removed {
+    sends: Vec<HeldSend>,
+    /// Only pre-PeerDrop copies have a blob tag to release.
+    legacy: Vec<(String, String)>,
+}
+
+async fn free(blobs: &Blobs, legacy: Vec<(String, String)>) {
+    for (id, device) in legacy {
+        blobs.unhold(&id, &device).await;
     }
 }
 
@@ -703,7 +791,7 @@ impl HeldStore {
         // moved, until the restart opens the new store.
         {
             let _items = lock(&self.items);
-            if self.moving.swap(true, Ordering::SeqCst) {
+            if _items.iter().any(|r| !r.ready()) || self.moving.swap(true, Ordering::SeqCst) {
                 return Err(CoreError::invalid("held sends are moving already"));
             }
         }
@@ -720,9 +808,17 @@ impl HeldStore {
     }
 
     async fn copy_to(&self, target: PathBuf) -> Result<bool> {
-        let held = self.list().into_iter().map(|h| (h.id, h.for_device));
+        let records = lock(&self.items).clone();
+        let held = records
+            .iter()
+            .filter(|r| r.files.is_none())
+            .map(|r| (r.send.id.clone(), r.send.for_device.clone()));
         // Unsynced, the copies may not be there after the restart: stay put.
-        let lost = self.blobs.copy_held_to(target, held.collect()).await?;
+        let mut lost = self
+            .blobs
+            .copy_held_to(target.clone(), held.collect())
+            .await?;
+        self.copy_files(records, target, &mut lost).await?;
         for (id, for_device) in &lost {
             let which = Which::For(id, for_device);
             let _ = self.end(which, Some(HeldOutcome::Removed)).await;

@@ -4,8 +4,8 @@
 //! person withdraws its other offers with `x-waft-taken` (#309). A Drop
 //! folder's send names its folder with `x-drop-folder`, and a send to a
 //! request link proves the link's capability token (#644). A device with no
-//! such session (an older Waft) gets the `waft/control/1` offer, as do sealed
-//! sends (#647).
+//! such session (an older Waft) gets the `waft/control/1` offer, as do direct
+//! sealed sends. Held sends use `x-hold` on PeerDrop (#647).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ pub(crate) const X_WAFT_TAKEN: &str = "x-waft-taken";
 pub(crate) const X_DROP_FOLDER: &str = "x-drop-folder";
 /// What a Waft device lists in its `hello`: these, My devices' (#646) and
 /// holding's (#647).
-pub(crate) const WAFT_EXPERIMENTS: [&str; 14] = {
+pub(crate) const WAFT_EXPERIMENTS: [&str; 15] = {
     use crate::holding::x_hold::KINDS as HOLD;
     use crate::my_devices::x_waft::KINDS;
     [
@@ -61,6 +61,7 @@ pub(crate) const WAFT_EXPERIMENTS: [&str; 14] = {
         HOLD[1],
         HOLD[2],
         HOLD[3],
+        HOLD[4],
     ]
 };
 

@@ -8,12 +8,12 @@
 use iroh::EndpointId;
 use serde_json::{Map, Value, json};
 
-use crate::contacts::Presence;
 use crate::control::Dial;
 use crate::error::{CoreError, Result};
 use crate::wire::{HeldOutcome, Receipt, Reply, Request};
 use crate::{Inner, net};
 
+pub(crate) const X_HOLD: &str = "x-hold";
 /// From a send's sender to its holder: drop it.
 pub(crate) const X_HOLD_CANCEL: &str = "x-hold-cancel";
 /// From a send's sender to its holder: a copy kept beside a direct offer may
@@ -24,7 +24,13 @@ pub(crate) const X_HOLD_COPIES: &str = "x-hold-copies";
 /// From a holder, or the recipient, to the sender: how the send ended.
 pub(crate) const X_HOLD_ENDED: &str = "x-hold-ended";
 /// What a Waft device lists in its `hello` for holding.
-pub(crate) const KINDS: [&str; 4] = [X_HOLD_CANCEL, X_HOLD_RELEASE, X_HOLD_COPIES, X_HOLD_ENDED];
+pub(crate) const KINDS: [&str; 5] = [
+    X_HOLD,
+    X_HOLD_CANCEL,
+    X_HOLD_RELEASE,
+    X_HOLD_COPIES,
+    X_HOLD_ENDED,
+];
 
 fn outcome_name(outcome: HeldOutcome, outdated: bool) -> &'static str {
     match outcome {
@@ -137,25 +143,35 @@ pub(crate) fn answer(reply: &Reply) -> Option<Map<String, Value>> {
 }
 
 impl Inner {
-    /// Sends a holding request to `peer`: on its PeerDrop presence link where
-    /// that carries `x-hold` (ADR 0022), else as [`Inner::call`] does.
+    /// Control messages may also need a new session, e.g. when an unpaired
+    /// desktop tells the sender the recipient got its files.
     pub(crate) async fn call_hold(
         self: &std::sync::Arc<Self>,
         peer: EndpointId,
         dial: Dial,
         request: &Request,
     ) -> Result<Reply> {
-        if let Some(Presence::PeerDrop(_, session)) = self.contacts.presence(peer)
-            && let Some((kind, body)) = message(request)
-            && session.negotiated().has(kind)
-        {
-            let answer = session.extension(kind, body).await;
-            return Ok(match answer.map_err(CoreError::network)? {
-                Some(_) => Reply::Done,
-                None => Reply::Refused,
-            });
-        }
-        self.call(peer, dial, request).await
+        let Some((kind, body)) = message(request) else {
+            return self.call(peer, dial, request).await;
+        };
+        self.on_hold_link(peer, |_, session| {
+            let body = body.clone();
+            async move {
+                if !session.negotiated().has(kind) {
+                    return self.call(peer, dial, request).await;
+                }
+                let answer = session
+                    .extension(kind, body)
+                    .await
+                    .map_err(CoreError::network)?;
+                Ok(if answer.is_some() {
+                    Reply::Done
+                } else {
+                    Reply::Refused
+                })
+            }
+        })
+        .await
     }
 
     /// Answers an `x-hold-…` message from `peer`, as its `waft/control/1`

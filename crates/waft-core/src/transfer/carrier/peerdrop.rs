@@ -45,6 +45,7 @@ use crate::transfer::{
 };
 use crate::{Inner, net};
 
+mod holding;
 mod waft;
 
 pub(crate) use waft::WAFT_EXPERIMENTS;
@@ -695,6 +696,7 @@ struct Serving {
     inner: Arc<Inner>,
     state: Arc<State>,
     conn: Connection,
+    holds: Mutex<holding::Holds>,
     /// The session, where this device accepted it: a contact's `x-waft-profile`
     /// keeps it as the presence link. Never where this device opened it: the
     /// session holds its host, and would never end.
@@ -715,6 +717,7 @@ impl Serving {
     fn new(inner: Arc<Inner>, conn: Connection) -> Self {
         Self {
             state: inner.app_state.clone(),
+            holds: Mutex::default(),
             inner,
             conn,
             session: Mutex::default(),
@@ -747,6 +750,9 @@ impl Host for Serving {
         kind: &str,
         body: serde_json::Map<String, serde_json::Value>,
     ) -> BoxFuture<Option<serde_json::Map<String, serde_json::Value>>> {
+        if let Some(answer) = lock(&self.holds).extension(&self.inner, peer, kind, &body) {
+            return answer;
+        }
         let answer = match kind {
             crate::waft_profile::X_WAFT_PROFILE => {
                 let session = lock(&self.session).clone();
@@ -808,12 +814,16 @@ impl Host for Serving {
     }
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
+        let hold = lock(&self.holds).take(&offer.delivery_id);
+        if let Some(holding::Next::Store(msg)) = hold {
+            return holding::store(self.inner.clone(), offer, msg);
+        }
         let contact = self.inner.waft_contact(&offer.peer).is_some();
         // A Waft device that isn't a contact offers only while listed in Nearby.
         let unlisted = offer.sender.app == APP
             && !(offer.peer.parse().ok()).is_some_and(|p| self.inner.nearby.lists(p));
         let stranger = unlisted || !self.inner.open_to_strangers(offer.is_nearby());
-        if !contact && offer.token.is_none() && stranger {
+        if hold.is_none() && !contact && offer.token.is_none() && stranger {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let (answer, mut answered) = mpsc::channel(1);
@@ -835,7 +845,14 @@ impl Host for Serving {
         let inner = self.inner.clone();
         Box::pin(async move {
             n0_future::task::spawn(async move {
-                inner.take_peerdrop(offer, answer, outcome, heard).await;
+                match hold {
+                    Some(holding::Next::Receive(msg, receipt)) => {
+                        inner
+                            .take_held(offer, answer, outcome, heard, msg, receipt)
+                            .await
+                    }
+                    _ => inner.take_peerdrop(offer, answer, outcome, heard).await,
+                }
             });
             let mut accepted = answered.recv().await.ok_or(DeclineReason::Busy)??;
             accepted.destination = Box::new(Receiving {

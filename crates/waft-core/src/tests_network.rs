@@ -6888,40 +6888,21 @@ async fn a_sealed_send_passed_on_by_its_recipient_is_refused() {
     let content = ai.seal_content(&content, &[b_key]).await.unwrap();
     let (root, size, sealed) = (content.root, content.total, content.sealed.clone().unwrap());
 
-    // Bravo gets the ciphertext, as the recipient does, and can open it.
-    ai.node.guests.invite(root, b_key);
+    // Bravo holds the ciphertext and, as its intended recipient, can open it.
+    keep_for_offer(&a, &b, &c, &content).await;
     let bi = &b.core.inner;
-    let conn = bi
-        .blob_conn(Some((ai.node.endpoint.id(), ai.node.endpoint.addr())))
-        .await
-        .unwrap();
-    let (files, _) = bi
-        .fetch_files(bi.node.blobs.serving(), &conn, root)
-        .await
-        .unwrap();
-    bi.node
-        .blobs
-        .serving()
-        .remote()
-        .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
-        .complete()
-        .await
-        .unwrap();
-    assert!(bi.open_sealed(&sealed, root, &files).is_ok());
+    assert!(bi.open_sealed(&sealed, root, &[("0".into(), size)]).is_ok());
 
     let passed = crate::seal::pass_on(bi.node.endpoint.secret_key(), &sealed, c_key);
+    let target = c.id();
     let outcome = bi
-        .offer_held(
-            bi.control_link(c_key, crate::control::Dial::Quick)
-                .await
-                .unwrap(),
-            root,
-            size,
-            passed,
-            &c.id().0,
-            None,
-            std::future::pending(),
-        )
+        .on_hold_link(c_key, |_, session| {
+            let (header, target) = (passed.clone(), &target.0);
+            async move {
+                bi.offer_held(&session, root, size, header, target, std::future::pending())
+                    .await
+            }
+        })
         .await;
     assert!(
         matches!(outcome, Ok((crate::wire::HeldOutcome::Declined, None))),
@@ -6954,34 +6935,17 @@ async fn a_held_send_sealed_by_an_older_waft_is_refused_as_outdated() {
     let refused = crate::seal::open(c_secret, &old).unwrap_err();
     assert!(crate::seal::outdated(&refused), "{refused}");
 
-    // Bravo holds it, with the ciphertext, and offers it to Charlie.
-    let b_key = net::parse_id(&b.id().0).unwrap();
-    ai.node.guests.invite(root, b_key);
+    keep_for_offer(&a, &b, &c, &content).await;
     let bi = &b.core.inner;
-    let conn = bi
-        .blob_conn(Some((ai.node.endpoint.id(), ai.node.endpoint.addr())))
-        .await
-        .unwrap();
-    bi.node
-        .blobs
-        .serving()
-        .remote()
-        .fetch(conn, iroh_blobs::HashAndFormat::hash_seq(root))
-        .complete()
-        .await
-        .unwrap();
+    let target = c.id();
     let outcome = bi
-        .offer_held(
-            bi.control_link(c_key, crate::control::Dial::Quick)
-                .await
-                .unwrap(),
-            root,
-            size,
-            old,
-            &c.id().0,
-            None,
-            std::future::pending(),
-        )
+        .on_hold_link(c_key, |_, session| {
+            let (header, target) = (old.clone(), &target.0);
+            async move {
+                bi.offer_held(&session, root, size, header, target, std::future::pending())
+                    .await
+            }
+        })
         .await;
     assert!(
         matches!(outcome, Ok((crate::wire::HeldOutcome::Outdated, None))),
@@ -7028,6 +6992,30 @@ fn holds(d: &Device, mine: bool, contacts: bool) {
             ..SettingsPatch::default()
         })
         .unwrap();
+}
+
+/// Put real ciphertext at the holder but leave the test to offer its own header.
+async fn keep_for_offer(a: &Device, h: &Device, r: &Device, content: &crate::transfer::Content) {
+    use crate::transfer::{HandOff, HoldAsk};
+    holds(h, false, true);
+    let ask = HoldAsk {
+        standby: true,
+        ..HoldAsk::default()
+    };
+    let held = a
+        .core
+        .inner
+        .hand_off(
+            net::parse_id(&h.id().0).unwrap(),
+            content,
+            net::parse_id(&r.id().0).unwrap(),
+            ask,
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(held, HandOff::Held);
+    assert_eq!(blob_dials(h), 0);
 }
 
 async fn seen_offline(a: &Device, id: &ContactId) {
@@ -7102,6 +7090,13 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
         (&a_id.0, &r_id.0)
     );
     let hi = &h.core.inner;
+    let (dir, sizes) = hi.held.files(&held[0].id, &r_id.0).unwrap();
+    let ciphertext = std::fs::read(dir.join("0")).unwrap();
+    assert_eq!(sizes, [crate::seal::sealed_len(body.len() as u64)]);
+    assert_eq!(ciphertext.len() as u64, sizes[0]);
+    assert!(!ciphertext.windows(body.len()).any(|part| part == body));
+    assert!(!dir.join("away.txt").exists());
+    assert_eq!(blob_dials(&h), 0);
     let plain = hi
         .node
         .blobs
@@ -7110,6 +7105,11 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
         .has(iroh_blobs::Hash::new(body))
         .await;
     assert!(!plain.unwrap(), "the holder has the plaintext");
+    let root = held[0].id.parse().unwrap();
+    assert!(
+        !hi.node.blobs.is_whole(root).await,
+        "stored a blob collection"
+    );
     let header = hi.held.header(&held[0].id, &r_id.0).unwrap();
     assert!(crate::seal::open(hi.node.endpoint.secret_key(), &header).is_err());
 
@@ -7118,7 +7118,8 @@ async fn my_desktop_holds_what_i_send_until_the_recipient_is_online() {
     let got = r.incoming().await;
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
     assert_eq!(r.downloaded("away.txt"), body);
-    h.until(|core| core.inner.held.list().is_empty()).await;
+    h.until(|core| core.inner.held.list().is_empty() && !dir.exists())
+        .await;
     assert_eq!(held_ended(&a, &r_id).await, TransferOutcome::Completed);
     // Its end carries the entry's id, so the Sending screen can follow it there.
     assert_eq!(a.core.history()[0].id.0, entry.id.0);
@@ -9933,16 +9934,10 @@ async fn held_sends_move_to_another_folder() {
     let inner = &h.core.inner;
     let dir = folder.join(crate::blobs::HELD_STORE);
     assert_eq!(inner.node.blobs.held_dir(), Some(dir.as_path()));
-    let root: iroh_blobs::Hash = before[0].id.parse().unwrap();
-    let here = inner
-        .node
-        .blobs
-        .serving()
-        .remote()
-        .local(iroh_blobs::HashAndFormat::hash_seq(root))
-        .await
-        .unwrap();
-    assert!(here.is_complete(), "the send was copied whole");
+    let (files, sizes) = inner.held.files(&before[0].id, &r_id.0).unwrap();
+    assert!(files.starts_with(&dir));
+    assert_eq!(sizes, [before[0].size]);
+    assert_eq!(files.join("0").metadata().unwrap().len(), before[0].size);
     assert_eq!(h.core.holding().await.items, before);
     assert!(
         !h.data_dir().join("blobs").exists(),
@@ -11038,29 +11033,32 @@ async fn a_resumed_guest_fetches_in_0rtt_behind_the_guest_list() {
     b.core.shutdown().await;
 }
 
-/// A held send, offered by the holder, also downloads over the connection
-/// its offer was checked on (#410).
+/// The holder's offer and ciphertext travel together over PeerDrop (#647).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_held_send_reuses_its_offer_check_connection() {
-    let (mut a, h) = paired().await;
-    holds(&h, true, false);
-    make_mine(&a, &h).await;
-    let h_id = h.id();
-    a.until(|core| contact_of(core, &h_id).is_some_and(|c| c.holds))
-        .await;
-    let r = Device::start("Romeo").await;
-    pair(&mut a, &r).await;
-    let (a_id, r_id) = (a.id(), r.id());
-    r.accept_from(&a_id);
-    r.core.shutdown().await;
-    seen_offline(&a, &r_id).await;
+async fn a_held_send_needs_no_blob_connection() {
+    let (a, h, r) = holder_and_offline_contact().await;
+    let body = vec![42; 2 * 65536 + 1];
+    a.core
+        .send(
+            vec![a.file("empty.txt", b""), a.file("chunks.bin", &body)],
+            vec![Recipient::Contact { id: r.id() }],
+        )
+        .await
+        .unwrap();
+    a.until(|core| {
+        core.outbox()
+            .iter()
+            .any(|e| matches!(e.state, OutboxState::Held { .. }))
+    })
+    .await;
+    assert_eq!(blob_dials(&h), 0);
 
-    send_held(&mut a, &r_id, "away.txt", b"held").await;
     let mut r = r.restart().await;
     let got = r.incoming().await;
     assert_eq!(r.finished(&got).await, TransferOutcome::Completed);
-    assert_eq!(r.downloaded("away.txt"), b"held");
-    assert_eq!(blob_dials(&r), 1);
+    assert_eq!(r.downloaded("empty.txt"), b"");
+    assert_eq!(r.downloaded("chunks.bin"), body);
+    assert_eq!(blob_dials(&r), 0);
     for d in [a, h, r] {
         d.core.shutdown().await;
     }

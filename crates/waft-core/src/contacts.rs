@@ -1159,7 +1159,17 @@ impl Inner {
         addr: iroh::EndpointAddr,
         named: bool,
     ) -> Result<Option<(Connection, peerdrop::v2::Persistent)>> {
-        use crate::waft_profile::X_WAFT_PROFILE;
+        self.peer_session(addr, named, Some(crate::waft_profile::X_WAFT_PROFILE))
+            .await
+    }
+
+    /// An open experiment such as x-hold does not require a Waft profile.
+    pub(crate) async fn peer_session(
+        self: &Arc<Self>,
+        addr: iroh::EndpointAddr,
+        named: bool,
+        required: Option<&str>,
+    ) -> Result<Option<(Connection, peerdrop::v2::Persistent)>> {
         use peerdrop::v2;
         let options =
             iroh::endpoint::ConnectOptions::new().with_transport_config(net::peerdrop_transport());
@@ -1179,7 +1189,7 @@ impl Inner {
         let experiments = crate::transfer::WAFT_EXPERIMENTS;
         let opened = v2::Session::open_with(conn.clone(), me, us.as_ref(), &experiments);
         let session = opened.await.map_err(CoreError::network)?;
-        if !session.negotiated().has(X_WAFT_PROFILE) {
+        if required.is_some_and(|kind| !session.negotiated().has(kind)) {
             session.close();
             return Ok(None);
         }

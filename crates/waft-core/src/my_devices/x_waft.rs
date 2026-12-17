@@ -134,7 +134,7 @@ pub(crate) async fn call(
 }
 
 /// `text` in pieces of at most [`PIECE`] bytes, each whole characters.
-fn pieces(mut text: &str) -> Vec<&str> {
+pub(crate) fn pieces(mut text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     while !text.is_empty() {
         let mut end = PIECE.min(text.len());
