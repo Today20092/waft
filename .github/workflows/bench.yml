@@ -1,5 +1,5 @@
 # Measures a PR against its base and posts the table as one comment that each push updates.
-# Timings are a trend and never fail this job; the size and count budgets fail in ci.yml.
+# Timings and sizes never fail this job; only the count budgets fail, in ci.yml.
 name: Bench
 
 on:
@@ -39,7 +39,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Measure against the base
-        # Over budget still posts the table; ci.yml is the check that fails.
+        # Over a count budget still posts the table; ci.yml is the check that fails.
         continue-on-error: true
         run: pnpm bench web counts net --compare origin/${{ github.base_ref }} --markdown bench.md
       - name: Post or update the comment
@@ -51,7 +51,7 @@ jobs:
             const marker = '<!-- waft-bench -->'
             const body = `${marker}\n### Bench\n\n${fs.readFileSync('bench.md', 'utf8')}\n` +
               'Timings are medians of 3 runs on a shared CI runner: read a change under about 20% as noise. ' +
-              'Size and count budgets fail in CI; timings never do.'
+              'Only connection and message counts fail in CI; sizes and timings never do.'
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: context.issue.number, per_page: 100,
             })

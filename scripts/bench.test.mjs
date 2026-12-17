@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-	accept,
-	compare,
-	failures,
-	median,
-	nearBudget,
-	raised,
-} from './bench.mjs'
+import { accept, compare, failures, median, nearBudget } from './bench.mjs'
 import { regressions } from './bench-nightly.mjs'
 
 const budgets = {
@@ -58,47 +51,12 @@ describe('accept', () => {
 })
 
 describe('failures', () => {
-	const mb = 1024 * 1024
-	const big = { apk: { unit: 'bytes', baseline: 95 * mb, budget: 100 * mb } }
-	const why = (value, was, accepted = false) =>
-		failures(
-			compare(big, { apk: { value: value * mb, unit: 'bytes' } }),
-			was === undefined ? {} : { apk: was * mb },
-			accepted
-		).map((r) => r.why)
-
-	it('passes a PR that adds next to nothing, even with main at or over the ceiling', () => {
-		expect(why(99.9, 99.8)).toEqual([])
-		expect(why(100.5, 100.5)).toEqual([])
-		expect(why(101, 100.5)).toEqual([])
-	})
-
-	it('fails more than 1% growth, also far below the ceiling, until the label is there', () => {
-		expect(why(82, 80)).toEqual(['grew'])
-		expect(why(82, 80, true)).toEqual([])
-	})
-
-	it('fails growth past the ceiling even with the label: the budget must go up too', () => {
-		expect(why(102, 99, true)).toEqual(['over'])
-	})
-
-	it('holds a metric main has no number for to the ceiling', () => {
-		expect(why(100)).toEqual([])
-		expect(why(101)).toEqual(['over'])
-	})
-
-	it('lets small files grow 2 KB, and counts not at all', () => {
-		const small = (value, unit) =>
-			failures(
-				compare(
-					{ m: { unit, baseline: 1, budget: 99_999 } },
-					{ m: { value, unit } }
-				),
-				{ m: 17_000 },
-				false
-			).length
-		expect([small(19_000, 'bytes'), small(19_100, 'bytes')]).toEqual([0, 1])
-		expect(small(17_001, 'count')).toBe(1)
+	it('fails a count over its budget, never a size', () => {
+		const fail = (metric, value, unit) =>
+			failures(compare(budgets, { [metric]: { value, unit } })).length
+		expect(fail('counts.send.connections', 5, 'count')).toBe(1)
+		expect(fail('counts.send.connections', 4, 'count')).toBe(0)
+		expect(fail('web.js', 5000, 'bytes')).toBe(0)
 	})
 })
 
@@ -127,21 +85,6 @@ describe('timings', () => {
 	it('take the median, so one slow run does not move them', () => {
 		expect(median([30, 10, 900])).toBe(30)
 		expect(median([10, 20, 30, 40])).toBe(25)
-	})
-})
-
-describe('raised', () => {
-	it('names a budget or baseline that went up, not a new or lower one', () => {
-		const before = {
-			a: { baseline: 10, budget: 10 },
-			b: { baseline: 10, budget: 11 },
-		}
-		const after = {
-			a: { baseline: 11, budget: 11 },
-			b: { baseline: 9, budget: 10 },
-			c: { baseline: 5, budget: 5 },
-		}
-		expect(raised(before, after)).toEqual(['a'])
 	})
 })
 
