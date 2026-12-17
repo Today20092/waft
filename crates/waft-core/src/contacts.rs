@@ -728,8 +728,8 @@ fn take_profile(c: &mut Contact, profile: Profile) {
 /// A contact's presence link: what keeps it online and carries its profile.
 #[derive(Clone)]
 pub(crate) enum Presence {
-    /// `waft/control/1`, where `Hello` carries the profile: a browser, which
-    /// doesn't take PeerDrop v2 yet, or a link kept from pairing.
+    /// `waft/control/1`, where `Hello` carries the profile: an older Waft,
+    /// which takes no PeerDrop v2, or a link kept from pairing.
     Control(Connection),
     /// A PeerDrop v2 session, where `x-waft-profile` carries it.
     PeerDrop(Connection, peerdrop::v2::Persistent),
@@ -822,12 +822,12 @@ fn valid_name(name: &str) -> Result<String> {
 }
 
 impl Inner {
-    /// Pairing's one output over `waft/control/1` (a browser's link): adds
-    /// or updates `peer` as a Contact, as [`Self::save_paired`] does. `conn`,
-    /// the pairing's control connection, stays for what PeerDrop doesn't
-    /// carry yet, and the side that `dialed` it meets the new contact over
-    /// PeerDrop now. A browser keeps `conn` as its presence link: it takes no
-    /// PeerDrop v2 yet.
+    /// Pairing's one output over `waft/control/1` (an older Waft's link):
+    /// adds or updates `peer` as a Contact, as [`Self::save_paired`] does.
+    /// `conn`, the pairing's control connection, stays for what PeerDrop
+    /// doesn't carry yet, and the side that `dialed` it meets the new contact
+    /// over PeerDrop now. An older browser keeps `conn` as its presence link:
+    /// it takes no PeerDrop v2.
     pub(crate) fn add_paired(
         self: &Arc<Self>,
         peer: EndpointId,
@@ -1119,15 +1119,12 @@ impl Inner {
     }
 
     /// Dials `peer` for presence: over PeerDrop, or over `waft/control/1`
-    /// where it takes no PeerDrop session for Waft (a browser).
+    /// where it takes no PeerDrop session for Waft (an older Waft).
     async fn dial(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
-        #[cfg(not(target_family = "wasm"))]
         let presence = match self.waft_session(peer.into(), true).await? {
             Some((conn, session)) => Presence::PeerDrop(conn, session),
             None => self.dial_control(peer).await?,
         };
-        #[cfg(target_family = "wasm")]
-        let presence = self.dial_control(peer).await?;
         let sent = self.contact_profile();
         let reply = presence.hello(&sent).await;
         // Still holding the old link, the peer closed this one: not a failed
@@ -1157,7 +1154,6 @@ impl Inner {
     /// `x-waft-profile`. `None`: `addr` takes none, so it is no Waft device
     /// of this version. `named`: this side's `hello` names this device, as
     /// for a Contact; a Nearby look-up doesn't, as `Probe` didn't.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn waft_session(
         self: &Arc<Self>,
         addr: iroh::EndpointAddr,

@@ -686,7 +686,6 @@ impl Destination for Receiving {
 }
 
 /// The host of a PeerDrop session this device opened with `conn`.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn host(inner: Arc<Inner>, conn: Connection) -> Arc<dyn Host> {
     Arc::new(Serving::new(inner, conn))
 }
@@ -1298,7 +1297,12 @@ impl Inner {
             .map(|(index, _)| index)
             .collect();
         if arrived.len() == offered.len() {
-            report.report(Step::Saved(place.saved(id, offered).await));
+            let saved = place.saved(id, offered).await;
+            // Only handed to a browser's downloads: nothing says it was kept (#586).
+            if saved.is_none() && results.values().any(|r| r.status == Status::Received) {
+                report.report(Step::ReceivedOnly);
+            }
+            report.report(Step::Saved(saved));
             return Ok(End::Done);
         }
         if received.cancelled {

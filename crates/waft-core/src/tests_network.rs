@@ -1728,7 +1728,7 @@ async fn a_request_link_takes_a_strangers_files_until_it_expires_or_stops() {
 }
 
 /// #644: a request link's token is a PeerDrop one, and a sender on
-/// `waft/control/1` (a browser, until #645) still sends with it; it isn't
+/// `waft/control/1` (an older Waft, until #650) still sends with it; it isn't
 /// listed among app tokens.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_links_peerdrop_token_still_takes_an_old_offer() {

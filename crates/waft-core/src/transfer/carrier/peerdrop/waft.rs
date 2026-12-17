@@ -4,8 +4,8 @@
 //! person withdraws its other offers with `x-waft-taken` (#309). A Drop
 //! folder's send names its folder with `x-drop-folder`, and a send to a
 //! request link proves the link's capability token (#644). A device with no
-//! such session (a browser, an older Waft) gets the `waft/control/1` offer,
-//! as do sealed sends (#647).
+//! such session (an older Waft) gets the `waft/control/1` offer, as do sealed
+//! sends (#647).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,7 +30,7 @@ use crate::transfer::{
     parse_request,
 };
 use crate::wire::DropTag;
-use crate::{ContactId, DeviceKind, Inner};
+use crate::{ContactId, Inner};
 
 /// The open experiment that carries a text's words before its offer, so the
 /// receiver shows them ready to copy (`docs/protocol/x-text.md`).
@@ -189,17 +189,12 @@ impl Inner {
         if self.old_sends.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
-        let browser = |id: &ContactId| {
-            (self.contacts.get(id)).is_some_and(|c| c.device_kind == DeviceKind::Browser)
-        };
         content.sealed.is_none()
             && match recipient {
-                Recipient::Contact { id } => !browser(id),
-                Recipient::Nearby { .. } => true,
+                Recipient::Contact { .. } | Recipient::Nearby { .. } => true,
                 Recipient::Request { .. } => request_token(recipient).is_some(),
                 _ => false,
             }
-            && cfg!(not(target_family = "wasm"))
     }
 
     /// Sends `content` to the Waft device `peer`: over PeerDrop where it has
@@ -230,7 +225,7 @@ impl Inner {
     }
 
     /// A session for Waft with `peer`: its presence link, or a new one.
-    /// `None`: it takes none, so it is a browser or an older Waft.
+    /// `None`: it takes none, so it is an older Waft.
     async fn waft_link(
         self: &Arc<Self>,
         peer: EndpointId,
@@ -245,22 +240,14 @@ impl Inner {
             let own = false;
             return Ok(Some(Link { session, conn, own }));
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let dial = async { Ok(self.waft_session(peer.into(), true).await) };
-            match until_cancelled(cancel.clone(), dial).await? {
-                Ok(link) => Ok(link.map(|(conn, session)| Link {
-                    session,
-                    conn,
-                    own: true,
-                })),
-                Err(e) => Err(End::Unreachable(e)),
-            }
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = cancel;
-            Ok(None)
+        let dial = async { Ok(self.waft_session(peer.into(), true).await) };
+        match until_cancelled(cancel.clone(), dial).await? {
+            Ok(link) => Ok(link.map(|(conn, session)| Link {
+                session,
+                conn,
+                own: true,
+            })),
+            Err(e) => Err(End::Unreachable(e)),
         }
     }
 
