@@ -191,6 +191,26 @@ Waft on the standalone `peerdrop` library at commit 8eb7143, against the `peerdr
 | ------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | One PC | Windows | `node scripts/peerdrop-app-check.mjs` with `PEERDROP_PYTHON`: the command both ways by link and Nearby, folders both ways, 300 MB, App access, removing it | All 28 passed. Python sent a file and folder and fetched a folder using the v1 links from App access. |
 
+### PeerDrop v2 release checks (#651, 2026-12-17)
+
+Windows, with the standalone command and Waft both using PeerDrop `c40814b8`.
+The command sent a folder with two files, one inside a subfolder, to Waft
+and fetched it back over loopback. Both runs matched the paths and SHA-256
+hashes after each transfer. To repeat, set `PEERDROP` to the absolute path
+of the command and run
+`cargo test -p waft-core --lib peerdrop_cli_round_trip -- --ignored`.
+
+Chromium and Firefox each sent and received 2 MiB over the public relay.
+The browser tests checked SHA-256 after each transfer. The Firefox test
+suppresses a premature cancel event from Playwright's file chooser, so it
+doesn't verify native picker cancellation.
+
+On Linux loopback, the CI comparison for `e0385d49` measured 182.8 MiB/s
+for a large send versus 169.1 on main. Sending 10,000 files took 3,861 ms
+versus 4,278 ms overall. The wire portion took 1,906 ms versus 1,896 ms.
+These results cover one host. [PeerDrop #34](https://github.com/Today20092/peerdrop/issues/34)
+tracks the separate network and recovery benchmarks.
+
 ### PeerDrop v2 recovery on Android (#640, 2026-12-16)
 
 Waft Dev (`app.usewaft.android.dev`, a debug build of 97d0727b) on a physical Samsung SM-S938U, Android 17, fetched a separate 320 MiB random file in each test from the Windows `peerdrop` command at 8eb7143. Each link allowed one delivery. A script drove the app over adb and its debugging port, and compared each saved file's SHA-256 with the original. Every row ended with one whole file, a matching SHA-256, and no hidden pending file or `.part` left beside it.

@@ -23,6 +23,7 @@ jobs:
       ui: ${{ steps.ui.outputs.ui == 'true' }}
       site: ${{ steps.filter.outputs.site == 'true' }}
       rust: ${{ steps.filter.outputs.rust == 'true' }}
+      peerdrop: ${{ steps.filter.outputs.peerdrop == 'true' }}
       android: ${{ steps.filter.outputs.android == 'true' }}
       ios: ${{ steps.filter.outputs.ios == 'true' }}
       ios_only: ${{ steps.filter.outputs.ios_only == 'true' }}
@@ -37,6 +38,13 @@ jobs:
           # On a push, what the push changed (on a PR this is ignored).
           base: ${{ github.event.before }}
           filters: |
+            peerdrop:
+              - 'crates/waft-core/src/transfer/carrier/peerdrop{.rs,/**}'
+              - 'crates/waft-core/src/app_tokens.rs'
+              - 'crates/waft-core/Cargo.toml'
+              - 'e2e/peerdrop.spec.ts'
+              - '.github/actions/peerdrop/action.yml'
+              - '.github/workflows/ci.yml'
             rust:
               - '{crates,src-tauri,vendor,.cargo}/**'
               - '{Cargo.toml,Cargo.lock,rust-toolchain.toml}'
@@ -201,6 +209,15 @@ jobs:
       - run: bash scripts/ci-retry.sh pnpm exec playwright install --with-deps chromium
       - run: node crates/waft-web/build.mjs --dev
       - run: pnpm e2e:transfer
+      - uses: ./.github/actions/peerdrop
+        if: needs.changes.outputs.peerdrop == 'true'
+        with:
+          browser: "true"
+      - name: Browser transfers with the standalone PeerDrop command
+        if: needs.changes.outputs.peerdrop == 'true'
+        run: |
+          bash scripts/ci-retry.sh pnpm exec playwright install --with-deps firefox
+          pnpm exec playwright test peerdrop.spec.ts --project transfer --project firefox --trace off
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
@@ -263,6 +280,8 @@ jobs:
         uses: ./.github/actions/bench
         with:
           group: counts
+      - uses: ./.github/actions/peerdrop
+        if: needs.changes.outputs.peerdrop == 'true'
       - name: Browser core
         if: runner.os == 'Linux'
         # clippy, not check: code behind cfg(target_family = "wasm") is linted nowhere else.
@@ -273,7 +292,7 @@ jobs:
           cargo run -p waft --features bindings --bin export-bindings
           git diff --exit-code src/core/bindings.ts
 
-  # macOS-only Rust (cfg(target_os = "macos")) compiles and lints here; the tests run on Linux and Windows.
+  # macOS also runs the standalone PeerDrop exchange when its integration changes.
   rust-macos:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -287,6 +306,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: ./.github/actions/peerdrop
+        if: needs.changes.outputs.peerdrop == 'true'
 
   # cargo deny: licences (deny.toml) and RustSec advisories; dependency review for new packages.
   licences:

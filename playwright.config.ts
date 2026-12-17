@@ -22,6 +22,12 @@ export default defineConfig({
 	},
 	projects: [
 		{ name: 'gallery', testMatch: 'gallery.spec.ts' },
+		{
+			name: 'firefox',
+			retries: process.env.CI ? 1 : 0,
+			testMatch: 'peerdrop.spec.ts',
+			use: { browserName: 'firefox' },
+		},
 		// One retry in CI: the test crosses n0's public relay, which can blip.
 		{
 			name: 'transfer',

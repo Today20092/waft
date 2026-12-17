@@ -18,6 +18,7 @@ use crate::tests_network::{Device, pair, quiet_for, stop_writes_after};
 use crate::*;
 
 mod app;
+mod cli;
 
 use app::{Receiver, dial, fetch, fetch_v2, files_in, node, noise, send};
 
