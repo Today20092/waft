@@ -50,3 +50,16 @@ Open extensions (`x-text`, `x-drop-folder`, `x-hold`) are written into PeerDrop'
 - Every step issue above is closed.
 - The published PeerDrop v2 release is pinned (PeerDrop #45).
 - PeerDrop #34 shows v2 is not slower than today's sends, or the owner accepts the difference.
+
+## Release notes draft
+
+Copy these bullets into the GitHub draft release's `## What's new` section when cutting the release (`docs/releasing.md`; usewaft.app/whats-new and the app's What's new sheet read `## What's new` and `## Fixes`):
+
+```markdown
+## What's new
+
+- Waft now runs on PeerDrop v2 directly for all Waft-to-Waft transfers and other PeerDrop apps, and still answers PeerDrop v1 for older PeerDrop programs.
+- Update Waft on all of your devices: older Waft versions cannot connect to this release and will ask you to update. Your Contacts, My devices, History, Drop folders, rules and held sends carry over automatically on first launch.
+- Spoken pairing codes (a number and three words) work when both devices are on the same Wi-Fi. Invite links and QR codes work from anywhere.
+- For developers: Waft's open extensions (`x-text`, `x-drop-folder`, `x-hold`) are documented alongside PeerDrop v2 at [usewaft.app/peerdrop](https://usewaft.app/peerdrop), while Waft-only features stay in `x-waft-*` extensions.
+```
