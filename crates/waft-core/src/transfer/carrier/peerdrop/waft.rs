@@ -268,14 +268,19 @@ impl Inner {
         report: &Reporter,
         race: Option<&Race>,
     ) -> Ended {
-        let files = until_cancelled(cancel.clone(), async {
-            Ok(self.list_files(&content.sources).await?)
-        });
-        let files = match files.await {
-            Ok(files) => files,
-            Err(end) => {
-                link.done();
-                return Err(end);
+        let files = match &content.files {
+            Some(files) => files.clone(),
+            None => {
+                let files = until_cancelled(cancel.clone(), async {
+                    Ok(self.list_files(&content.sources).await?)
+                });
+                match files.await {
+                    Ok(files) => files,
+                    Err(end) => {
+                        link.done();
+                        return Err(end);
+                    }
+                }
             }
         };
         self.history.remember_files(id, files.len());

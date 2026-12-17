@@ -2,10 +2,18 @@
 //! PeerDrop v2 or v1. A token opens one direction and one folder or file.
 //! `peerdrop` keeps and checks them; this makes, lists and revokes them.
 
+#[cfg(not(target_family = "wasm"))]
+use std::collections::HashMap;
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 use std::path::PathBuf;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::{Arc, Mutex};
 
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::State;
+#[cfg(not(target_family = "wasm"))]
+use peerdrop::state::{Files, StateError, Storage};
 use peerdrop::token::{Grant, Policy, Token};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -14,6 +22,8 @@ use crate::Inner;
 use crate::error::{CoreError, Result};
 use crate::history::now_ms;
 use crate::net;
+#[cfg(not(target_family = "wasm"))]
+use crate::platform::lock;
 
 /// What a token lets its app do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -83,22 +93,220 @@ impl std::fmt::Debug for AppTokenLink {
     }
 }
 
+/// Batches `will-*` intent appends into one write and `sync_data` per commit
+/// batch, before any file in that batch is renamed into place.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct IntentBatcher {
+    backing: Option<(PathBuf, Arc<Files>)>,
+    /// Keys currently inside a batch commit scope, with lines awaiting flush.
+    pending: Mutex<HashMap<String, Vec<String>>>,
+    /// Serializes disk I/O so flushed batches and `load`/`save`/`remove` stay ordered.
+    io_lock: Mutex<()>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl IntentBatcher {
+    fn backed(dir: PathBuf, files: Arc<Files>) -> Self {
+        Self {
+            backing: Some((dir, files)),
+            pending: Mutex::default(),
+            io_lock: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn noop() -> Self {
+        Self {
+            backing: None,
+            pending: Mutex::default(),
+            io_lock: Mutex::default(),
+        }
+    }
+
+    /// Starts buffering `append` calls for `key` until the returned guard is
+    /// flushed. Dropping the guard without flushing discards buffered lines.
+    pub(crate) fn begin(self: &Arc<Self>, key: String) -> IntentBatchGuard {
+        let active = self.backing.is_some();
+        if active {
+            lock(&self.pending).entry(key.clone()).or_default();
+        }
+        IntentBatchGuard {
+            batcher: self.clone(),
+            key,
+            active,
+        }
+    }
+
+    /// Ends the batch for `key` and flushes all buffered lines durably to disk.
+    fn finish_batch(&self, key: &str) -> peerdrop::state::Result<()> {
+        let _io = lock(&self.io_lock);
+        let lines = lock(&self.pending).remove(key).unwrap_or_default();
+        self.write_lines_locked(key, &lines)
+    }
+
+    /// Flushes any buffered lines for `key` while keeping `io_lock` held.
+    fn flush_key_locked(&self, key: &str) -> peerdrop::state::Result<()> {
+        let lines = {
+            let mut pending = lock(&self.pending);
+            pending.get_mut(key).map(std::mem::take).unwrap_or_default()
+        };
+        self.write_lines_locked(key, &lines)
+    }
+
+    fn flush_prefix_locked(&self, prefix: &str) -> peerdrop::state::Result<()> {
+        let drained: Vec<(String, Vec<String>)> = {
+            let mut pending = lock(&self.pending);
+            pending
+                .iter_mut()
+                .filter(|(k, v)| k.starts_with(prefix) && !v.is_empty())
+                .map(|(k, v)| (k.clone(), std::mem::take(v)))
+                .collect()
+        };
+        for (key, lines) in drained {
+            self.write_lines_locked(&key, &lines)?;
+        }
+        Ok(())
+    }
+
+    fn write_lines_locked(&self, key: &str, lines: &[String]) -> peerdrop::state::Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let Some((dir, files)) = &self.backing else {
+            return Ok(());
+        };
+        let joined = lines.join("\n");
+        let path = state_path(dir, key)?;
+        match std::fs::OpenOptions::new().append(true).open(&path) {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(format!("\n{joined}").as_bytes())
+                    .and_then(|()| file.sync_data())
+                    .map_err(StateError::new)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => files.save(key, &joined),
+            Err(e) => Err(StateError::new(e)),
+        }
+    }
+}
+
+/// Keeps `key` buffering appends until [`Self::flush`] writes and syncs them.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct IntentBatchGuard {
+    batcher: Arc<IntentBatcher>,
+    key: String,
+    active: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl IntentBatchGuard {
+    pub(crate) fn flush(mut self) -> peerdrop::state::Result<()> {
+        self.active = false;
+        self.batcher.finish_batch(&self.key)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for IntentBatchGuard {
+    fn drop(&mut self) {
+        if self.active {
+            lock(&self.batcher.pending).remove(&self.key);
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn state_path(dir: &Path, key: &str) -> peerdrop::state::Result<PathBuf> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    if key.is_empty() || !key.bytes().all(plain) {
+        return Err(StateError(format!("bad key {key:?}")));
+    }
+    Ok(dir.join(format!("{key}.json")))
+}
+
+/// Wraps `peerdrop::state::Files` so batch commits can coalesce intent lines
+/// into one durable append before renaming any file in the batch.
+#[cfg(not(target_family = "wasm"))]
+struct WaftStateStorage {
+    files: Arc<Files>,
+    batcher: Arc<IntentBatcher>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Storage for WaftStateStorage {
+    fn load(&self, key: &str) -> peerdrop::state::Result<Option<String>> {
+        let _io = lock(&self.batcher.io_lock);
+        self.batcher.flush_key_locked(key)?;
+        self.files.load(key)
+    }
+
+    fn save(&self, key: &str, value: &str) -> peerdrop::state::Result<()> {
+        let _io = lock(&self.batcher.io_lock);
+        self.batcher.flush_key_locked(key)?;
+        self.files.save(key, value)
+    }
+
+    fn append(&self, key: &str, line: &str) -> peerdrop::state::Result<()> {
+        {
+            let mut pending = lock(&self.batcher.pending);
+            if let Some(lines) = pending.get_mut(key) {
+                lines.push(line.to_owned());
+                return Ok(());
+            }
+        }
+        let _io = lock(&self.batcher.io_lock);
+        self.files.append(key, line)
+    }
+
+    fn remove(&self, key: &str) -> peerdrop::state::Result<()> {
+        let _io = lock(&self.batcher.io_lock);
+        lock(&self.batcher.pending).remove(key);
+        self.files.remove(key)
+    }
+
+    fn list(&self, prefix: &str) -> peerdrop::state::Result<Vec<String>> {
+        let _io = lock(&self.batcher.io_lock);
+        self.batcher.flush_prefix_locked(prefix)?;
+        self.files.list(prefix)
+    }
+}
+
 /// The tokens and deliveries kept under `dir`; in memory without one.
-pub(crate) fn open(dir: Option<PathBuf>) -> Result<State> {
-    #[cfg(not(target_family = "wasm"))]
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn open_with_batcher(dir: Option<PathBuf>) -> Result<(State, Arc<IntentBatcher>)> {
     if let Some(dir) = dir {
-        let files = peerdrop::state::Files::open(dir.join("peerdrop"));
-        let state = State::new(files.map_err(CoreError::storage)?);
+        let peerdrop_dir = dir.join("peerdrop");
+        let files = Arc::new(Files::open(&peerdrop_dir).map_err(CoreError::storage)?);
+        let batcher = Arc::new(IntentBatcher::backed(peerdrop_dir, files.clone()));
+        let state = State::new(WaftStateStorage {
+            files,
+            batcher: batcher.clone(),
+        });
         // Request links close with the app: the last run's stop working.
         for token in state.tokens().unwrap_or_default() {
             if is_request(&token) {
                 let _ = state.revoke(&token.id());
             }
         }
-        return Ok(state);
+        return Ok((state, batcher));
     }
-    let _ = dir;
-    Ok(State::new(peerdrop::state::Memory::default()))
+    Ok((
+        State::new(peerdrop::state::Memory::default()),
+        Arc::new(IntentBatcher::noop()),
+    ))
+}
+
+/// The tokens and deliveries kept under `dir`; in memory without one.
+#[cfg(any(test, target_family = "wasm"))]
+pub(crate) fn open(dir: Option<PathBuf>) -> Result<State> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        Ok(open_with_batcher(dir)?.0)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = dir;
+        Ok(State::new(peerdrop::state::Memory::default()))
+    }
 }
 
 /// A request link's token (#140, #644): its holder sends into the Download
@@ -191,5 +399,62 @@ impl Inner {
             expires_at_ms: token.expires_ms,
             max_uses: token.max_uses,
         }
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intent_batcher_coalesces_flushes_and_preserves_consistency() {
+        let dir = tempfile::tempdir().unwrap();
+        let peerdrop_dir = dir.path().join("peerdrop");
+        let files = Arc::new(Files::open(&peerdrop_dir).unwrap());
+        let batcher = Arc::new(IntentBatcher::backed(peerdrop_dir, files.clone()));
+        let storage = WaftStateStorage {
+            files: files.clone(),
+            batcher: batcher.clone(),
+        };
+        let key = "will-got-0123456789abcdef0123456789abcdef";
+
+        // Batch 1: buffered in memory until flush, then created durably on disk.
+        let guard = batcher.begin(key.to_owned());
+        storage.append(key, "line1").unwrap();
+        storage.append(key, "line2").unwrap();
+        assert_eq!(files.load(key).unwrap(), None);
+        guard.flush().unwrap();
+        assert_eq!(files.load(key).unwrap().as_deref(), Some("line1\nline2"));
+
+        // Batch 2: appends to existing file in one write + sync_data.
+        let guard = batcher.begin(key.to_owned());
+        storage.append(key, "line3").unwrap();
+        storage.append(key, "line4").unwrap();
+        // `load` through WaftStateStorage flushes pending lines first.
+        assert_eq!(
+            storage.load(key).unwrap().as_deref(),
+            Some("line1\nline2\nline3\nline4")
+        );
+        storage.append(key, "line5").unwrap();
+        guard.flush().unwrap();
+        assert_eq!(
+            files.load(key).unwrap().as_deref(),
+            Some("line1\nline2\nline3\nline4\nline5")
+        );
+
+        // Dropped guard without flush discards buffered lines and exits batch mode.
+        {
+            let _guard = batcher.begin(key.to_owned());
+            storage.append(key, "discarded").unwrap();
+        }
+        storage.append(key, "direct").unwrap();
+        assert_eq!(
+            files.load(key).unwrap().as_deref(),
+            Some("line1\nline2\nline3\nline4\nline5\ndirect")
+        );
+
+        storage.remove(key).unwrap();
+        assert_eq!(files.load(key).unwrap(), None);
     }
 }

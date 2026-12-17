@@ -28,6 +28,9 @@ pub(crate) struct Content {
     pub(crate) total: u64,
     /// What it was read from: a PeerDrop send reads each file from there.
     pub(super) sources: Vec<SendItem>,
+    /// Pre-walked files from [`Inner::unread`] or [`Inner::import`], so a
+    /// PeerDrop send does not re-walk or re-stat every source file.
+    pub(super) files: Option<Vec<SourceFile>>,
     _lease: Lease,
     /// Files the store reads in place, as they were when imported.
     referenced: Vec<Referenced>,
@@ -56,11 +59,16 @@ fn stamp_of(meta: &std::fs::Metadata) -> Option<(u64, std::time::SystemTime)> {
 }
 
 /// One file of what was picked, under the name it is sent as.
+#[derive(Clone)]
 pub(super) struct SourceFile {
     pub(super) name: String,
     /// `None` when only reading it to its end tells.
     pub(super) size: Option<u64>,
     pub(super) modified_ms: Option<u64>,
+    /// File length and last-modified time captured when walked, avoiding an
+    /// extra `stat` per file before sending.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) stamp: Option<(u64, Option<std::time::SystemTime>)>,
     pub(super) source: ItemSource,
 }
 
@@ -153,49 +161,68 @@ impl Inner {
     pub(super) async fn list_files(&self, items: &[SendItem]) -> Result<Vec<SourceFile>> {
         let mut seen = HashSet::new();
         let mut found = Vec::new();
+        let mut pending_paths: Vec<(String, std::path::PathBuf)> = Vec::new();
         for item in items {
             let name = unique(&mut seen, clean(&item.name)?);
-            let mut add = |name, size, modified_ms, source| {
-                found.push(SourceFile {
-                    name,
-                    size,
-                    modified_ms,
-                    source,
-                });
-            };
             let source = item.source.clone();
             match self.open_item(source.clone()).await? {
+                ItemData::Path(path) => {
+                    pending_paths.push((name, path));
+                }
                 ItemData::Folder { files, .. } => {
+                    flush_pending_paths(&mut pending_paths, &mut seen, &mut found).await?;
                     for file in files {
                         let child = unique(&mut seen, format!("{name}/{}", clean(&file.name)?));
                         safe_relative_path(&child)?;
-                        add(child, Some(file.size), None, file.source);
+                        found.push(SourceFile {
+                            name: child,
+                            size: Some(file.size),
+                            modified_ms: None,
+                            #[cfg(not(target_family = "wasm"))]
+                            stamp: None,
+                            source: file.source,
+                        });
                     }
                 }
-                ItemData::Bytes(bytes) => add(name, Some(bytes.len() as u64), None, source),
-                ItemData::Chunks { size, .. } => add(name, Some(size), None, source),
+                ItemData::Bytes(bytes) => {
+                    flush_pending_paths(&mut pending_paths, &mut seen, &mut found).await?;
+                    found.push(SourceFile {
+                        name,
+                        size: Some(bytes.len() as u64),
+                        modified_ms: None,
+                        #[cfg(not(target_family = "wasm"))]
+                        stamp: None,
+                        source,
+                    });
+                }
+                ItemData::Chunks { size, .. } => {
+                    flush_pending_paths(&mut pending_paths, &mut seen, &mut found).await?;
+                    found.push(SourceFile {
+                        name,
+                        size: Some(size),
+                        modified_ms: None,
+                        #[cfg(not(target_family = "wasm"))]
+                        stamp: None,
+                        source,
+                    });
+                }
                 #[cfg(not(target_family = "wasm"))]
                 ItemData::File(file) => {
+                    flush_pending_paths(&mut pending_paths, &mut seen, &mut found).await?;
                     // A cloud provider hands over a pipe, which has no length.
                     let meta = file.metadata().ok().filter(std::fs::Metadata::is_file);
                     let size = meta.as_ref().map(std::fs::Metadata::len);
-                    add(name, size, meta.as_ref().and_then(modified_ms), source);
-                }
-                ItemData::Path(path) => {
-                    for (rel, file, meta) in files_in(&name, &path).await? {
-                        let rel = if rel == name {
-                            rel
-                        } else {
-                            unique(&mut seen, rel)
-                        };
-                        let file = std::path::absolute(file).map_err(CoreError::platform)?;
-                        let path = file.to_string_lossy().into_owned();
-                        let source = ItemSource::Path { path };
-                        add(rel, Some(meta.len()), modified_ms(&meta), source);
-                    }
+                    found.push(SourceFile {
+                        name,
+                        size,
+                        modified_ms: meta.as_ref().and_then(modified_ms),
+                        stamp: None,
+                        source,
+                    });
                 }
             }
         }
+        flush_pending_paths(&mut pending_paths, &mut seen, &mut found).await?;
         Ok(found)
     }
 
@@ -233,6 +260,7 @@ impl Inner {
             folders: folder_names(files.iter().map(|f| f.name.as_str())),
             total,
             sources: items.to_vec(),
+            files: Some(files),
             _lease: self.node.blobs.send_lease(),
             referenced: Vec::new(),
             sealed: None,
@@ -249,6 +277,7 @@ impl Inner {
             collection: Collection::default(),
             lease: self.node.blobs.send_lease(),
             referenced: Vec::new(),
+            files: Vec::new(),
             chunked: 0,
             seen: HashSet::new(),
         };
@@ -268,12 +297,13 @@ impl Inner {
                     let mut size = 0;
                     for file in files {
                         let child = add.unique(format!("{name}/{}", clean(&file.name)?));
+                        let child_source = file.source.clone();
                         let data = self.open_item(file.source).await?;
-                        size += add.leaf(&child, data).await?;
+                        size += add.leaf(&child, data, &child_source).await?;
                     }
                     size
                 }
-                data => add.leaf(&name, data).await?,
+                data => add.leaf(&name, data, &item.source).await?,
             };
             let top = name.split('/').next().unwrap_or(&name);
             sizes.push((top.to_owned(), size));
@@ -289,6 +319,7 @@ impl Inner {
             collection,
             mut lease,
             referenced,
+            files,
             ..
         } = add;
         let folders = folder_names(collection.iter().map(|(name, _)| name.as_str()));
@@ -299,6 +330,7 @@ impl Inner {
             folders,
             total,
             sources: items.to_vec(),
+            files: Some(files),
             _lease: lease,
             referenced,
             sealed: None,
@@ -348,6 +380,7 @@ impl Inner {
             folders: content.folders.clone(),
             total,
             sources: Vec::new(),
+            files: None,
             _lease: lease,
             // The store holds its own ciphertext; the sources no longer matter.
             referenced: Vec::new(),
@@ -485,6 +518,7 @@ struct Import<'a> {
     collection: Collection,
     lease: Lease,
     referenced: Vec<Referenced>,
+    files: Vec<SourceFile>,
     /// Bytes streamed in from the browser so far.
     chunked: u64,
     seen: HashSet<String>,
@@ -498,7 +532,7 @@ impl Import<'_> {
     }
 
     /// Adds one opened item under `name`; returns its size.
-    async fn leaf(&mut self, name: &str, data: ItemData) -> Result<u64> {
+    async fn leaf(&mut self, name: &str, data: ItemData, source: &ItemSource) -> Result<u64> {
         let store = self.store;
         // A file inside a folder the platform listed (an Android document, a
         // browser `File`) is named by its path ("Trip/a.jpg"). A path walks
@@ -522,6 +556,14 @@ impl Import<'_> {
                     .await
                     .map_err(CoreError::storage)?;
                 self.collection.push(name.to_owned(), self.lease.add(tag));
+                self.files.push(SourceFile {
+                    name: name.to_owned(),
+                    size: Some(size),
+                    modified_ms: None,
+                    #[cfg(not(target_family = "wasm"))]
+                    stamp: None,
+                    source: source.clone(),
+                });
             }
             ItemData::Chunks { size: len, chunks } => {
                 // Only the browser streams chunks, into a store in wasm memory
@@ -536,10 +578,21 @@ impl Import<'_> {
                 size = len;
                 let tag = add_chunks(store, chunks).await?;
                 self.collection.push(name.to_owned(), self.lease.add(tag));
+                self.files.push(SourceFile {
+                    name: name.to_owned(),
+                    size: Some(len),
+                    modified_ms: None,
+                    #[cfg(not(target_family = "wasm"))]
+                    stamp: None,
+                    source: source.clone(),
+                });
             }
             #[cfg(not(target_family = "wasm"))]
             ItemData::File(file) => {
-                size = file.metadata().map_err(CoreError::platform)?.len();
+                let meta = file.metadata().map_err(CoreError::platform)?;
+                size = meta.len();
+                let file_size = meta.is_file().then_some(size);
+                let file_mtime = meta.is_file().then(|| modified_ms(&meta)).flatten();
                 // A picked folder's files are copied in and closed: held open
                 // for the whole send, thousands of them run out of descriptors.
                 let in_place = match descriptor_path(&file) {
@@ -551,6 +604,13 @@ impl Import<'_> {
                     None => self.lease.add(add_open_file(store, file).await?),
                 };
                 self.collection.push(name.to_owned(), hash);
+                self.files.push(SourceFile {
+                    name: name.to_owned(),
+                    size: file_size,
+                    modified_ms: file_mtime,
+                    stamp: None,
+                    source: source.clone(),
+                });
             }
             ItemData::Path(path) => {
                 use n0_future::{BufferedStreamExt, StreamExt};
@@ -567,13 +627,26 @@ impl Import<'_> {
                     // Siblings can clean to one name ("a?.txt" and "a_.txt"). A
                     // single file is named `name`, which `unique` has already seen.
                     let rel = if rel == name { rel } else { self.unique(rel) };
+                    let file_path = file.to_string_lossy().into_owned();
+                    let file_mtime = modified_ms(&meta);
+                    let file_len = meta.len();
+                    #[cfg(not(target_family = "wasm"))]
+                    let file_stamp = Some((file_len, meta.modified().ok()));
                     // The walk's look at the file, taken before it was read.
                     self.referenced.push(Referenced {
                         name: rel.clone(),
                         path: file,
                         stamp: stamp_of(&meta),
                     });
-                    size += meta.len();
+                    self.files.push(SourceFile {
+                        name: rel.clone(),
+                        size: Some(file_len),
+                        modified_ms: file_mtime,
+                        #[cfg(not(target_family = "wasm"))]
+                        stamp: file_stamp,
+                        source: ItemSource::Path { path: file_path },
+                    });
+                    size += file_len;
                     self.collection.push(rel, self.lease.add(tag));
                 }
             }
@@ -588,6 +661,37 @@ fn modified_ms(meta: &std::fs::Metadata) -> Option<u64> {
     u64::try_from(since.as_millis()).ok()
 }
 
+async fn flush_pending_paths(
+    pending: &mut Vec<(String, std::path::PathBuf)>,
+    seen: &mut HashSet<String>,
+    found: &mut Vec<SourceFile>,
+) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let batch = std::mem::take(pending);
+    for (item_name, entries) in files_in_many(batch).await? {
+        for (rel, file, meta) in entries {
+            let rel = if rel == item_name {
+                rel
+            } else {
+                unique(seen, rel)
+            };
+            let path = file.to_string_lossy().into_owned();
+            let source = ItemSource::Path { path };
+            found.push(SourceFile {
+                name: rel,
+                size: Some(meta.len()),
+                modified_ms: modified_ms(&meta),
+                #[cfg(not(target_family = "wasm"))]
+                stamp: Some((meta.len(), meta.modified().ok())),
+                source,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Every file under `path` as (collection name, path, metadata), walked off
 /// the async threads. A file gives one entry named `name`; a folder gives
 /// `name/sub/file` entries.
@@ -597,6 +701,27 @@ async fn files_in(name: &str, path: &std::path::Path) -> Result<Vec<Found>> {
     tokio::task::spawn_blocking(move || walk(&name, &path))
         .await
         .map_err(CoreError::platform)?
+}
+
+/// Walks a batch of paths in a single blocking task and resolves each file's
+/// absolute path, avoiding one `spawn_blocking` hop per item.
+#[cfg(not(target_family = "wasm"))]
+async fn files_in_many(
+    items: Vec<(String, std::path::PathBuf)>,
+) -> Result<Vec<(String, Vec<Found>)>> {
+    tokio::task::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(items.len());
+        for (name, path) in items {
+            let mut walked = walk(&name, &path)?;
+            for (_, file, _) in &mut walked {
+                *file = std::path::absolute(&*file).map_err(CoreError::platform)?;
+            }
+            out.push((name, walked));
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(CoreError::platform)?
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -632,6 +757,11 @@ type Found = (String, std::path::PathBuf, std::fs::Metadata);
 
 #[cfg(target_family = "wasm")]
 async fn files_in(_: &str, _: &std::path::Path) -> Result<Vec<Found>> {
+    Err(CoreError::unimplemented("files by path in the browser"))
+}
+
+#[cfg(target_family = "wasm")]
+async fn files_in_many(_: Vec<(String, std::path::PathBuf)>) -> Result<Vec<(String, Vec<Found>)>> {
     Err(CoreError::unimplemented("files by path in the browser"))
 }
 
