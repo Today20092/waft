@@ -809,7 +809,7 @@ impl Host for Serving {
 
     fn profile(&self, _peer: &str, nearby: bool) -> Option<Profile> {
         self.inner
-            .open_to_strangers(nearby)
+            .open_to_strangers(nearby || is_custom_transport(&self.conn))
             .then(|| profile(&self.inner))
     }
 
@@ -822,7 +822,8 @@ impl Host for Serving {
         // A Waft device that isn't a contact offers only while listed in Nearby.
         let unlisted = offer.sender.app == APP
             && !(offer.peer.parse().ok()).is_some_and(|p| self.inner.nearby.lists(p));
-        let stranger = unlisted || !self.inner.open_to_strangers(offer.is_nearby());
+        let nearby = offer.is_nearby() || is_custom_transport(&offer.conn);
+        let stranger = unlisted || !self.inner.open_to_strangers(nearby);
         if hold.is_none() && !contact && offer.token.is_none() && stranger {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
@@ -895,6 +896,15 @@ impl Host for Serving {
     fn shared(&self, peer: String, report: SendReport) {
         self.inner.record_share(&peer, &report);
     }
+}
+
+/// Whether `conn` carries a path over an iroh custom transport (ADR 0018, e.g.
+/// offline peer-to-peer Wi-Fi): `peerdrop`'s IP-based local check doesn't
+/// count custom transports as nearby.
+fn is_custom_transport(conn: &Connection) -> bool {
+    conn.paths()
+        .iter()
+        .any(|p| matches!(p.remote_addr(), ::iroh::TransportAddr::Custom(_)))
 }
 
 /// What a receive heard beside its offer.

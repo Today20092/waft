@@ -247,7 +247,8 @@ impl Inner {
             let own = false;
             return Ok(Some(Link { session, conn, own }));
         }
-        let dial = async { Ok(self.waft_session(peer.into(), true).await) };
+        let addr = self.nearby.waft_addr(peer).unwrap_or_else(|| peer.into());
+        let dial = async { Ok(self.waft_session(addr, true).await) };
         match until_cancelled(cancel.clone(), dial).await? {
             Ok(link) => Ok(link.map(|(conn, session)| Link {
                 session,

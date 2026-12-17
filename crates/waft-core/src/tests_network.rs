@@ -11298,6 +11298,7 @@ fn meet(a: &Device, b: &Device) {
     for (me, peer) in [(a, b), (b, a)] {
         let contact = Contact::new(peer.id(), &peer.platform.name, DeviceKind::Computer);
         me.core.inner.contacts.upsert(contact).unwrap();
+        me.core.inner.import_paired();
     }
 }
 
@@ -11418,8 +11419,9 @@ async fn contacts_find_each_other_through_the_dht_while_dns_is_down() {
 }
 
 /// Two Cores that reach each other only through an in-memory iroh custom
-/// transport send a file: step 1 of issue #253 (ADR 0018). They meet as
-/// contacts set by hand, since an invite link needs an IP or relay address.
+/// transport carry PeerDrop v2 presence (`x-waft-profile`) and file sends:
+/// issue #253 (ADR 0018) and #649 (ADR 0022). They meet as contacts set by
+/// hand, since an invite link needs an IP or relay address.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_crosses_a_custom_transport_alone() {
     let memory = memory_transport::Memory::default();
@@ -11437,6 +11439,26 @@ async fn a_send_crosses_a_custom_transport_alone() {
     }
     meet(&a, &b);
     a.accept_from(&b.id());
+    a.core.inner.contacts.wake();
+    b.core.inner.contacts.wake();
+
+    let b_id = b.id();
+    let b_peer = net::parse_id(&b_id.0).unwrap();
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.online && c.route == Some(Route::Local))
+    })
+    .await;
+    assert!(
+        matches!(
+            a.core.inner.contacts.presence(b_peer),
+            Some(crate::contacts::Presence::PeerDrop(_, _))
+        ),
+        "presence over custom transport uses PeerDrop v2"
+    );
+    assert!(
+        a.core.inner.contacts.control(b_peer).is_none(),
+        "no waft/control/1 connection opened"
+    );
 
     let contents: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
     let item = b.file("photo.bin", &contents);
@@ -11450,6 +11472,282 @@ async fn a_send_crosses_a_custom_transport_alone() {
     assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
     assert_eq!(a.downloaded("photo.bin"), contents);
     assert!(memory.carried() > contents.len() as u64);
+    let row = b.core.history().into_iter().find(|h| h.id == sent).unwrap();
+    assert_eq!(
+        row.route,
+        Some(Route::Local),
+        "custom transport is Local, not Relay"
+    );
+
+    // Profile updates propagate via `x-waft-profile` over the custom transport.
+    b.core
+        .patch_settings(SettingsPatch {
+            device_name: Some("Bravo Offline".into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    a.until(|core| contact_of(core, &b_id).is_some_and(|c| c.own_name == "Bravo Offline"))
+        .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Unpaired devices over an iroh custom transport (ADR 0018) answer PeerDrop
+/// v2 probes and accept listed Nearby stranger sends without IP or relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn stranger_probe_and_nearby_send_cross_a_custom_transport() {
+    let memory = memory_transport::Memory::default();
+    let hook: net::EndpointHook = {
+        let memory = memory.clone();
+        Arc::new(move |builder, id| memory.only_transport(builder, id))
+    };
+    let mut a = net::ENDPOINT_HOOK
+        .scope(hook.clone(), Device::start("Alpha"))
+        .await;
+    let mut b = net::ENDPOINT_HOOK.scope(hook, Device::start("Bravo")).await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+    }
+
+    let b_peer = b.core.inner.node.endpoint.id();
+    let a_id = a.id();
+    let b_id = b.id();
+
+    // PeerDrop v2 `probe` succeeds over the custom transport when visible.
+    let probe_conn = a
+        .core
+        .inner
+        .node
+        .endpoint
+        .connect(iroh::EndpointAddr::new(b_peer), peerdrop::v2::ALPN)
+        .await
+        .unwrap();
+    let probed = peerdrop::v2::probe(&probe_conn)
+        .await
+        .unwrap()
+        .expect("custom transport probe answered when Discoverability::Everyone");
+    assert_eq!(probed.profile.device_name, "Bravo");
+
+    // `x-waft-profile` lookup lists Bravo on Alpha and Alpha on Bravo (`look_back`).
+    assert!(
+        a.core
+            .inner
+            .clone()
+            .look_up(iroh::EndpointAddr::new(b_peer))
+            .await
+    );
+    assert!(a.core.nearby().iter().any(|d| d.id == b_id.0));
+    b.until(|core| core.nearby().iter().any(|d| d.id == a_id.0))
+        .await;
+
+    // Bravo sends to Alpha as a Nearby stranger over the custom transport.
+    let sent = b
+        .core
+        .send_one(
+            vec![b.file("awdl.txt", b"stranger over custom transport")],
+            Recipient::Nearby { device_id: a_id.0 },
+        )
+        .await
+        .unwrap();
+    let offer = a.offered().await;
+    assert_eq!(offer.from, b_id);
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("awdl.txt"), b"stranger over custom transport");
+    assert!(a.core.contacts().is_empty(), "sending doesn't pair");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Offline hotspot / direct-IP link (`RelayMode::Disabled`, no DNS/DHT/test_lan):
+/// invite-link pairing, `x-waft-profile` presence, file + `x-text` sends and
+/// `network_changed()` all run over PeerDrop v2 with zero relay (#649).
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_hotspot_carries_peerdrop_v2_pairing_presence_and_send() {
+    let offline: net::EndpointHook = Arc::new(|builder, _| {
+        builder
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_address_lookup()
+    });
+    let mut a = net::ENDPOINT_HOOK
+        .scope(offline.clone(), Device::start("Alpha"))
+        .await;
+    let mut b = net::ENDPOINT_HOOK
+        .scope(offline, Device::start("Bravo"))
+        .await;
+    // No mDNS either: only direct IP addresses (like joining an offline Android hotspot).
+    for device in [&a, &b] {
+        device.core.inner.node.mdns.stop();
+        device.core.inner.node.peerdrop_mdns.stop();
+        assert!(
+            device
+                .core
+                .inner
+                .node
+                .endpoint
+                .addr()
+                .relay_urls()
+                .next()
+                .is_none(),
+            "no relay configured"
+        );
+    }
+
+    let invite = a.core.create_invite_link().await.unwrap();
+    let joining = tokio::spawn({
+        let joiner = b.core.inner.clone();
+        let url = invite.url.clone();
+        async move { joiner.pair_by_link(&url).await }
+    });
+    let ask = a.pair_request().await;
+    assert!(ask.via_link);
+    a.core.respond_to_pair_request(&ask.id, true).unwrap();
+    let paired = joining.await.unwrap().unwrap();
+    assert_eq!(paired.id, a.id());
+
+    let b_id = b.id();
+    let b_peer = net::parse_id(&b_id.0).unwrap();
+    a.until(|core| {
+        contact_of(core, &b_id).is_some_and(|c| c.online && c.route == Some(Route::Local))
+    })
+    .await;
+    assert!(
+        matches!(
+            a.core.inner.contacts.presence(b_peer),
+            Some(crate::contacts::Presence::PeerDrop(_, _))
+        ),
+        "offline hotspot presence uses PeerDrop v2"
+    );
+    assert!(
+        a.core.inner.contacts.control(b_peer).is_none(),
+        "no waft/control/1 connection opened"
+    );
+
+    a.accept_from(&b_id);
+    let text = "offline hotspot message";
+    let items = vec![
+        b.file("offline.bin", b"direct hotspot bytes"),
+        SendItem {
+            name: "Note.txt".into(),
+            size: text.len() as u64,
+            files: None,
+            source: ItemSource::Text { text: text.into() },
+        },
+    ];
+    let sent = b
+        .core
+        .send_one(items, Recipient::Contact { id: a.id() })
+        .await
+        .unwrap();
+    let got = a.incoming().await;
+    assert_eq!(a.finished(&got).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("offline.bin"), b"direct hotspot bytes");
+    assert_eq!(a.downloaded("Note.txt"), text.as_bytes());
+    let received = a.core.history().into_iter().find(|h| h.id == got).unwrap();
+    assert_eq!(received.route, Some(Route::Local));
+    assert!(
+        received
+            .items
+            .iter()
+            .any(|i| i.text.as_deref() == Some(text)),
+        "x-text arrived over offline link"
+    );
+
+    // Hotspot/interface change keeps PeerDrop v2 `x-waft-profile` working.
+    tokio::join!(a.core.network_changed(), b.core.network_changed());
+    b.core
+        .patch_settings(SettingsPatch {
+            device_name: Some("Bravo Hotspot".into()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    a.until(|core| contact_of(core, &b_id).is_some_and(|c| c.own_name == "Bravo Hotspot"))
+        .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+/// Offline link with one-way multicast (`RelayMode::Disabled`, no address lookup):
+/// Bravo learns Alpha only via `look_back(heard_from(conn))` when Alpha probes it,
+/// yet Bravo can both send to Alpha in Nearby and pair with Alpha over PeerDrop v2.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_one_way_multicast_nearby_send_and_pair_over_peerdrop_v2() {
+    let offline: net::EndpointHook = Arc::new(|builder, _| {
+        builder
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_address_lookup()
+    });
+    let mut a = net::ENDPOINT_HOOK
+        .scope(offline.clone(), Device::start("Alpha"))
+        .await;
+    let mut b = net::ENDPOINT_HOOK
+        .scope(offline, Device::start("Bravo"))
+        .await;
+    for device in [&a, &b] {
+        device
+            .core
+            .set_discoverability(Discoverability::Everyone)
+            .unwrap();
+        device.core.inner.node.mdns.stop();
+        device.core.inner.node.peerdrop_mdns.stop();
+    }
+
+    // Alpha has Bravo's direct hotspot IP; Bravo has no address lookup for Alpha.
+    let b_addr = peerdrop::nearby::on_this_network(b.core.inner.node.endpoint.addr());
+    assert!(a.core.inner.clone().look_up(b_addr).await);
+    let a_id = a.id();
+    let b_id = b.id();
+    b.until(|core| core.nearby().iter().any(|d| d.id == a_id.0))
+        .await;
+    assert!(
+        b.core
+            .inner
+            .nearby
+            .waft_addr(a.core.inner.node.endpoint.id())
+            .is_some(),
+        "look_back kept Alpha's direct address"
+    );
+
+    // Bravo sends to Alpha in Nearby using that cached direct address, with no relay.
+    let sent = b
+        .core
+        .send_one(
+            vec![b.file("oneway.txt", b"hello over one-way hotspot")],
+            Recipient::Nearby {
+                device_id: a_id.0.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let offer = a.offered().await;
+    assert_eq!(offer.from, b_id);
+    a.core.respond_to_offer(&offer.id, true).unwrap();
+    assert_eq!(a.finished(&offer.id).await, TransferOutcome::Completed);
+    assert_eq!(b.finished(&sent).await, TransferOutcome::Completed);
+    assert_eq!(a.downloaded("oneway.txt"), b"hello over one-way hotspot");
+
+    // Bravo pairs with Alpha from Nearby using that cached direct address, with no relay.
+    let joiner = b.core.inner.clone();
+    let target = a_id.0.clone();
+    let joining = tokio::spawn(async move { joiner.request_nearby_pair(&target).await });
+    let confirming = b.pair_request().await;
+    b.core
+        .respond_to_pair_request(&confirming.id, true)
+        .unwrap();
+    let asked = a.pair_request().await;
+    assert_eq!(asked.code, confirming.code);
+    a.core.respond_to_pair_request(&asked.id, true).unwrap();
+    assert_eq!(joining.await.unwrap().unwrap().id, a_id);
+    a.until(|core| contact_of(core, &b_id).is_some_and(|c| c.online))
+        .await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;

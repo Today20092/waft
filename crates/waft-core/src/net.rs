@@ -387,13 +387,16 @@ pub(crate) fn parse_id(id: &str) -> Result<EndpointId> {
 }
 
 /// Which route a path takes, given this device's own addresses. `Local` is a
-/// direct path to a private, link-local or unique-local address, or to a global
-/// IPv6 address in one of our own /64 prefixes (the same LAN). A public IPv4
-/// address equal to ours proves nothing: carrier and campus NATs share one
-/// among strangers.
+/// direct path to a private, link-local or unique-local address, to a global
+/// IPv6 address in one of our own /64 prefixes (the same LAN), or over a custom
+/// transport (ADR 0018, e.g. offline peer-to-peer Wi-Fi). A public IPv4 address
+/// equal to ours proves nothing: carrier and campus NATs share one among
+/// strangers.
 pub(crate) fn route_of(addr: &TransportAddr, ours: &[IpAddr]) -> Route {
-    let TransportAddr::Ip(addr) = addr else {
-        return Route::Relay;
+    let addr = match addr {
+        TransportAddr::Ip(addr) => addr,
+        TransportAddr::Custom(_) => return Route::Local,
+        _ => return Route::Relay,
     };
     let ip = addr.ip();
     let same_lan = ours.iter().any(|mine| match (ip, mine) {
@@ -775,6 +778,36 @@ pub(crate) mod mdns {
             self.swapped.notify_waiters();
         }
 
+        /// Rebinds an active mDNS instance after a network change (such as
+        /// starting or joining an Android offline hotspot) so multicast joins
+        /// the new interface and announces our updated addresses.
+        pub(crate) fn refresh(&self, endpoint: &Endpoint) {
+            let advertise = {
+                let advertising = self.advertising.read().unwrap_or_else(|e| e.into_inner());
+                let Some(advertise) = *advertising else {
+                    return;
+                };
+                advertise
+            };
+            match MdnsAddressLookup::builder()
+                .service_name(self.service)
+                .advertise(advertise)
+                .build(endpoint.id())
+            {
+                Ok(next) => {
+                    *self.current.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(next));
+                    self.swapped.notify_waiters();
+                    self.republish(endpoint);
+                }
+                Err(error) => {
+                    log::warn!(
+                        "couldn't refresh {} mDNS after network change: {error}",
+                        self.service
+                    );
+                }
+            }
+        }
+
         /// Sets the profile token peers see (`None` hides it) and announces it.
         pub(crate) fn set_version(&self, endpoint: &Endpoint, version: Option<String>) {
             let version = version.and_then(|v| UserData::try_from(v).ok());
@@ -933,6 +966,14 @@ mod tests {
             ),
             Route::Relay
         );
+        assert_eq!(
+            route_of(
+                &TransportAddr::Custom(iroh_base::CustomAddr::from_parts(0x57, b"peer")),
+                none
+            ),
+            Route::Local,
+            "custom transports (ADR 0018) are local peer-to-peer links, not relays"
+        );
 
         let ours: Vec<IpAddr> = vec![
             "2001:db8:1:2::10".parse().unwrap(),
@@ -971,5 +1012,35 @@ mod tests {
         for ip in ["8.8.8.8", "100.71.29.14", "2001:db8::1", "::ffff:8.8.8.8"] {
             assert!(!is_local(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn mdns_refresh_keeps_version_and_stays_stopped_when_off() {
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let mdns = mdns::Mdns::attach(&endpoint, mdns::SERVICE).unwrap();
+        // Stopped: refresh does nothing and keeps it stopped.
+        mdns.refresh(&endpoint);
+        assert!(mdns.current().is_none());
+
+        // Active: refresh swaps the instance, preserves its version, and wakes subscribers.
+        assert!(mdns.set(&endpoint, true).unwrap());
+        mdns.set_version(&endpoint, Some("v=2 rev=01234567".into()));
+        let before = mdns.current().unwrap();
+        let swapped = mdns.swapped.notified();
+        mdns.refresh(&endpoint);
+        swapped.await;
+        let after = mdns.current().unwrap();
+        assert!(!Arc::ptr_eq(&before, &after), "rebound on network change");
+        assert_eq!(mdns.version().as_deref(), Some("v=2 rev=01234567"));
+
+        mdns.stop();
+        mdns.refresh(&endpoint);
+        assert!(mdns.current().is_none());
+        endpoint.close().await;
     }
 }
