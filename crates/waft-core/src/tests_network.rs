@@ -909,7 +909,19 @@ async fn pair_then_send_on_the_lan_and_resend_from_history() {
     assert!(!a.platform.downloads.path().join("hello (1).txt").exists());
     let row = a.core.history().into_iter().find(|h| h.id == got).unwrap();
     assert!(row.already_here);
-    assert_eq!(row.saved_to, received.saved_to);
+    assert_eq!(
+        row.saved_to
+            .as_deref()
+            .map(std::fs::canonicalize)
+            .transpose()
+            .unwrap(),
+        received
+            .saved_to
+            .as_deref()
+            .map(std::fs::canonicalize)
+            .transpose()
+            .unwrap(),
+    );
     a.until(|_| {
         a.platform
             .notes
