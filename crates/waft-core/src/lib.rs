@@ -367,10 +367,22 @@ impl Core {
     pub async fn network_changed(&self) {
         self.inner.node.network_changed().await;
         self.inner.contacts.wake();
-        // A VPN coming or going decides whether Nearby can be heard.
+        // A VPN coming or going, or a new hotspot interface, decides whether
+        // Nearby can be heard and which interface mDNS uses.
         #[cfg(not(target_family = "wasm"))]
         {
-            self.inner.check_multicast();
+            if self.inner.node.mdns.current().is_none() {
+                let _ = self
+                    .inner
+                    .apply_discoverability(self.settings().discoverability);
+            } else {
+                self.inner.node.mdns.refresh(&self.inner.node.endpoint);
+                self.inner
+                    .node
+                    .peerdrop_mdns
+                    .refresh(&self.inner.node.endpoint);
+                self.inner.check_multicast();
+            }
             self.inner.localsend.announce_now();
         }
     }

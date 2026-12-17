@@ -95,7 +95,7 @@ iOS has no `TODO(waft)` of its own. Three shell commands return `CoreError::Unim
 Nothing below is half-built; each needs the 99 USD a year membership, a real iPhone, or both.
 
 1. **Signing.** Set `bundle.iOS.developmentTeam` in `src-tauri/tauri.ios.conf.json` (or `APPLE_DEVELOPMENT_TEAM`), then `pnpm ios build` for a device and `pnpm ios dev` with the phone attached. Register `app.usewaft.ios` in the developer portal.
-2. **Multicast entitlement** (`com.apple.developer.networking.multicast`). Nearby (mDNS on `_waft._udp`) and LocalSend discovery send their own multicast packets, which iOS blocks on a real device without it. Apply as soon as the account exists: approval takes time. Contacts, links and the relay work without it.
+2. **Multicast entitlement** (`com.apple.developer.networking.multicast`). Nearby (mDNS on `_waft._udp` and `_peerdrop._udp`) and LocalSend discovery send their own multicast packets, which iOS blocks on a real device without it. Apply as soon as the account exists: approval takes time. Contacts, links and the relay work without it.
 3. **Universal links.** Add `applinks:usewaft.app` to `waft_iOS.entitlements` and serve `apple-app-site-association` from `site/public/.well-known/` with the team id, so `https://usewaft.app/receive` and `/pair` links open the app, as App Links do on Android.
 4. **Device name.** Ask Apple for `com.apple.developer.device-information.user-assigned-device-name`, so My device shows the name the person gave their iPhone instead of "iPhone".
 5. **Push notifications** to wake a suspended iPhone when a Contact sends: the relay design in `docs/research/p2p-notifications.md` (a Worker that sends to APNs, a push token swapped at Pairing, a notification service extension that decrypts).

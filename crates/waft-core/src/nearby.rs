@@ -118,6 +118,9 @@ pub(crate) struct Nearby {
     asking: Mutex<HashSet<String>>,
     /// Where each listed PeerDrop device was heard, and whether it speaks v2.
     peerdrop: Mutex<HashMap<String, (iroh::EndpointAddr, bool)>>,
+    /// Where each listed Waft device was heard (from mDNS or `look_back`), so
+    /// offline links with one-way multicast still dial its direct address.
+    waft_addrs: Mutex<HashMap<iroh::EndpointId, iroh::EndpointAddr>>,
     /// How to reach each listed LocalSend device, and when it was last heard;
     /// `true` once the device proved its fingerprint.
     #[cfg(not(target_family = "wasm"))]
@@ -137,6 +140,7 @@ impl Nearby {
             asked: Mutex::new(HashMap::new()),
             asking: Mutex::new(HashSet::new()),
             peerdrop: Mutex::default(),
+            waft_addrs: Mutex::default(),
             #[cfg(not(target_family = "wasm"))]
             localsend: Mutex::new(HashMap::new()),
             #[cfg(not(target_family = "wasm"))]
@@ -211,6 +215,11 @@ impl Nearby {
         lock(&self.peerdrop).get(id).cloned()
     }
 
+    /// Where a listed Nearby Waft device was heard, if its address is known.
+    pub(crate) fn waft_addr(&self, peer: iroh::EndpointId) -> Option<iroh::EndpointAddr> {
+        lock(&self.waft_addrs).get(&peer).cloned()
+    }
+
     pub(crate) fn unavailable(&self) -> Option<NearbyUnavailable> {
         lock(&self.unavailable).clone()
     }
@@ -267,6 +276,7 @@ impl Inner {
             // Other apps too: they see this device, and it them, only for
             // everyone, or while it shows an invite's code.
             lock(&self.nearby.peerdrop).clear();
+            lock(&self.nearby.waft_addrs).clear();
             self.node.peerdrop_mdns.stop();
             if (value == Discoverability::Everyone || self.pairing.slot().is_some())
                 && let Err(e) = self.node.peerdrop_mdns.set(&self.node.endpoint, true)
@@ -367,6 +377,7 @@ pub(crate) async fn run_discovery(inner: std::sync::Weak<Inner>, peerdrop: bool)
                     let key = endpoint_id.to_string();
                     let id = peerdrop_device(&key);
                     lock(&this.nearby.asked).remove(&id);
+                    lock(&this.nearby.waft_addrs).remove(&endpoint_id);
                     this.nearby.forget_app(&id);
                     this.nearby.edit(|d| d.retain(|d| d.id != key));
                 }
@@ -413,9 +424,10 @@ impl Inner {
         if !visible() {
             return None;
         }
-        let id = addr.id.to_string();
+        let peer = addr.id;
+        let id = peer.to_string();
         let ask = async {
-            let Some((_, session)) = self.waft_session(addr, false).await.ok()? else {
+            let Some((_, session)) = self.waft_session(addr.clone(), false).await.ok()? else {
                 return Some(None);
             };
             let answer = session.extension(X_WAFT_PROFILE, body(None)).await.ok()?;
@@ -428,7 +440,11 @@ impl Inner {
         };
         match answer {
             Some(profile) if visible() => {
-                self.nearby.list_stranger(NearbyDevice {
+                // Before the list shows it, so that a tap finds its direct address.
+                if !addr.addrs.is_empty() {
+                    lock(&self.nearby.waft_addrs).insert(peer, addr);
+                }
+                let listed = self.nearby.list_stranger(NearbyDevice {
                     id,
                     name: crate::text::clean_name(&profile.name),
                     photo: profile.photo,
@@ -436,10 +452,16 @@ impl Inner {
                     device_kind: profile.kind,
                     app_name: None,
                 });
+                if !listed {
+                    lock(&self.nearby.waft_addrs).remove(&peer);
+                }
             }
             Some(_) => return None,
             // It hides from strangers now: stop showing it.
-            None => self.nearby.edit(|d| d.retain(|d| d.id != id)),
+            None => {
+                lock(&self.nearby.waft_addrs).remove(&peer);
+                self.nearby.edit(|d| d.retain(|d| d.id != id));
+            }
         }
         Some(true)
     }
@@ -503,6 +525,9 @@ impl Inner {
         let v2 = speaks_v2(version.as_deref());
         if let Some(listed) = lock(&self.nearby.peerdrop).get_mut(&id) {
             *listed = (addr.clone(), v2);
+        }
+        if !addr.addrs.is_empty() && self.nearby.lists(addr.id) {
+            lock(&self.nearby.waft_addrs).insert(addr.id, addr.clone());
         }
         // A code's slot coming or going is no new profile.
         let version = version.as_deref().map(without_slot);
@@ -708,6 +733,9 @@ impl Nearby {
     pub(crate) fn forget(&self, id: &str) {
         #[cfg(not(target_family = "wasm"))]
         {
+            if let Ok(peer) = id.parse::<iroh::EndpointId>() {
+                lock(&self.waft_addrs).remove(&peer);
+            }
             self.edit(|d| d.retain(|d| d.id != id));
             self.forget_app(&peerdrop_device(id));
         }

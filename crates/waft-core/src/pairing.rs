@@ -648,8 +648,8 @@ impl Inner {
             return Err(CoreError::not_found("nearby device"));
         }
         let peer = net::parse_id(device_id)?;
-        self.pair_peerdrop(peer.into(), None, None, Flow::Nearby)
-            .await
+        let addr = self.nearby.waft_addr(peer).unwrap_or_else(|| peer.into());
+        self.pair_peerdrop(addr, None, None, Flow::Nearby).await
     }
 }
 
