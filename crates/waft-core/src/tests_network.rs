@@ -11310,9 +11310,16 @@ async fn a_recipients_own_holder_coming_online_takes_a_waiting_send_at_once() {
     let to = vec![Recipient::Contact { id: r_id.clone() }];
     let sent = a.core.send(vec![a.file("desk.txt", b"for the desk")], to);
     sent.await.unwrap();
-    // Tried at the holder while it is off, and back in the queue.
-    a.until(|core| matches!(core.outbox()[0].state, OutboxState::Copying { .. }))
-        .await;
+    // An offline holder can fail between two polls. Observe the attempt even
+    // if the send is already back in the queue when we start waiting.
+    a.wait(|event| match event {
+        CoreEvent::Outbox(entries) => entries.iter().find_map(|entry| match &entry.state {
+            OutboxState::Copying { holder, .. } if *holder == rh_id => Some(()),
+            _ => None,
+        }),
+        _ => None,
+    })
+    .await;
     a.until(|core| core.outbox()[0].state == OutboxState::Queued)
         .await;
 
