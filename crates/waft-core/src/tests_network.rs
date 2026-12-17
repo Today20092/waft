@@ -78,7 +78,7 @@ pub(crate) struct TestPlatform {
     awake: Mutex<Vec<bool>>,
     /// The next picked-folder receive stops after this many bytes: failing
     /// (`false`) or hanging until cancelled (`true`). Taken once it stops.
-    sink_stop: Arc<Mutex<Option<(u64, bool)>>>,
+    pub(crate) sink_stop: Arc<Mutex<Option<(u64, bool)>>>,
     /// A file another app saves into the picked folder during the next write.
     appears: Arc<Mutex<Option<String>>>,
     /// The picked folder's next file, once in place, waits here to close.
@@ -489,7 +489,7 @@ impl Device {
     }
 
     /// Quits and starts again on the same saved state, on a new port.
-    async fn restart(self) -> Self {
+    pub(crate) async fn restart(self) -> Self {
         let Self {
             core,
             platform,
@@ -5003,7 +5003,7 @@ fn save_to_tree(a: &Device, folder: &str) {
 
 /// Makes `a`'s next picked-folder receive stop after `bytes`: failing, or
 /// hanging until cancelled.
-fn stop_writes_after(a: &Device, bytes: u64, hang: bool) {
+pub(crate) fn stop_writes_after(a: &Device, bytes: u64, hang: bool) {
     *a.platform.sink_stop.lock().unwrap() = Some((bytes, hang));
 }
 

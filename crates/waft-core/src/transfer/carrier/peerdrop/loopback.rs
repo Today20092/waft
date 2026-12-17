@@ -14,7 +14,7 @@ use peerdrop::{
     FetchOptions, Node, Outgoing, SendEnd, SendOptions, SendReport, from_reader, from_text, v2,
 };
 
-use crate::tests_network::{Device, pair, quiet_for};
+use crate::tests_network::{Device, pair, quiet_for, stop_writes_after};
 use crate::*;
 
 mod app;
@@ -183,6 +183,62 @@ async fn backgrounded_fetch_resumes_the_same_delivery() {
     );
     assert!(part.metadata().unwrap().len() > 0);
     waft.core.set_backgrounded(false);
+    assert_eq!(waft.finished(&id).await, TransferOutcome::Completed);
+    assert_eq!(
+        files_in(waft.downloads_dir()),
+        [("big.bin".to_owned(), big)]
+    );
+}
+
+/// Android killed Waft mid-fetch (#640): fetching the link again carries on
+/// in the kept part, and leaves one whole file and no part.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_cut_off_by_a_restart_carries_on_in_its_part() {
+    refetch_after_cut_off(true).await;
+}
+
+/// The folder filled up or lost its permission mid-fetch (#640): PeerDrop
+/// drops the part to free the room, and the next fetch starts over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_cut_off_by_a_full_folder_starts_over_without_a_half_file() {
+    refetch_after_cut_off(false).await;
+}
+
+async fn refetch_after_cut_off(restart: bool) {
+    let mut waft = Device::start("Alpha").await;
+    let app = Receiver::start(false).await;
+    let token = app.token(Grant::Pull("share".into()), Some(1));
+    let link = app.link(Mode::Pull, Some(&token)).await;
+    let file = app.home().join("big.bin");
+    let big = noise(32_000_000);
+    std::fs::write(&file, &big).unwrap();
+    app.host.share.lock().unwrap().push(file);
+    let fetch = async |waft: &Device| {
+        let offer = Offer {
+            ticket: v2::link::expose(&link),
+        };
+        let path = "content://tree/Waft".into();
+        waft.core
+            .receive(offer, ReceiveSink::Directory { path })
+            .await
+    };
+    let part = waft.downloads_dir().join("big.bin.part");
+    stop_writes_after(&waft, 8_000_000, restart);
+    let id = fetch(&waft).await.unwrap();
+    if restart {
+        waft.until(|_| waft.platform.sink_stop.lock().unwrap().is_none())
+            .await;
+        waft = waft.restart().await;
+        assert!(
+            part.metadata().unwrap().len() > 0,
+            "the cut-off part is kept"
+        );
+    } else {
+        assert_ne!(waft.finished(&id).await, TransferOutcome::Completed);
+        assert!(!part.exists(), "no half file is left");
+    }
+
+    let id = fetch(&waft).await.unwrap();
     assert_eq!(waft.finished(&id).await, TransferOutcome::Completed);
     assert_eq!(
         files_in(waft.downloads_dir()),
